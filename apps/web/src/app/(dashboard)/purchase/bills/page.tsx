@@ -23,7 +23,7 @@ import {
 import { api, ApiError, masterResource, type Paginated } from '@/lib/api'
 import { PurchaseBillDialog, type PurchaseBill } from '@/components/purchase/PurchaseBillDialog'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
-import { BillItems, BillDetailDialog, BillFilesDialog } from '@/components/purchase/BillDetail'
+import { BillItems, BillDetailDialog, BillFilesDialog, posOnBill } from '@/components/purchase/BillDetail'
 import { Pagination } from '@/components/tables/Pagination'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { describeReport, downloadReport, openRegisterPrint } from '@/lib/reportDownload'
@@ -226,17 +226,21 @@ function PurchaseBillsTable() {
    * to double.
    */
   const EXPORT_COLUMNS: ExportColumn<PurchaseBill>[] = [
-    { header: 'Their Bill No.', value: (b) => b.supplierInvoiceNo ?? '' },
-    { header: 'Their Bill Date', value: (b) => asDate(b.supplierInvoiceDate) },
-    { header: 'Our Ref', value: (b) => b.billNumber },
-    { header: 'Booked On', value: (b) => asDate(b.billDate) },
-    { header: 'Due', value: (b) => asDate(b.dueDate) },
-    { header: 'Status', value: (b) => STATUS[b.status]?.label ?? b.status },
-    { header: 'Supplier', value: (b) => b.supplier?.name ?? '' },
+    // The list's own order and names first (owner, 14 Dec 2026), then the rest.
+    { header: 'Purchase Bill No.', value: (b) => b.billNumber },
+    { header: 'Supplier Name', value: (b) => b.supplier?.name ?? '' },
+    { header: 'Supplier Bill No.', value: (b) => b.supplierInvoiceNo ?? '' },
+    { header: 'Supplier Bill Date', value: (b) => asDate(b.supplierInvoiceDate) },
+    { header: 'Bill Date', value: (b) => asDate(b.billDate) },
+    { header: 'GRN No.', value: (b) => receiptsOn(b).join(', ') },
+    { header: 'PO No.', value: (b) => posOnBill(b).join(', ') },
+    { header: 'Due Date', value: (b) => asDate(b.dueDate) },
+    { header: 'Bill Amount', value: (b) => asNumber(b.totalAmount) },
+    { header: 'Paid Amount', value: (b) => asNumber(b.paidAmount) },
+    { header: 'Outstanding Amount', value: (b) => asNumber(b.balanceAmount) },
+    { header: 'Payment Status', value: (b) => STATUS[b.status]?.label ?? b.status },
     { header: 'Supplier Code', value: (b) => b.supplier?.code ?? '' },
     { header: 'GSTIN', value: (b) => b.supplier?.gstin ?? '' },
-    { header: 'Order No.', value: (b) => b.po?.poNumber ?? '' },
-    { header: 'Against Receipts', value: (b) => receiptsOn(b).join(', ') },
     { header: 'Subtotal', value: (b) => asNumber(b.subtotal) },
     { header: 'Discount', value: (b) => asNumber(b.discountAmount) },
     { header: 'Taxable', value: (b) => asNumber(b.taxableAmount) },
@@ -244,12 +248,9 @@ function PurchaseBillsTable() {
     { header: 'SGST', value: (b) => asNumber(b.sgst) },
     { header: 'IGST', value: (b) => asNumber(b.igst) },
     { header: 'Round Off', value: (b) => asNumber(b.roundOff) },
-    { header: 'Total', value: (b) => asNumber(b.totalAmount) },
     { header: 'TDS Section', value: (b) => b.tdsSection ?? '' },
     { header: 'TDS', value: (b) => asNumber(b.tdsAmount) },
     { header: 'Reverse Charge', value: (b) => (b.isReverseCharge ? 'Yes' : 'No') },
-    { header: 'Paid', value: (b) => asNumber(b.paidAmount) },
-    { header: 'Outstanding', value: (b) => asNumber(b.balanceAmount) },
     { header: 'Booked By', value: (b) => b.createdBy?.name ?? '' },
     { header: 'Notes', value: (b) => b.notes ?? '' },
   ]
@@ -692,11 +693,8 @@ function PurchaseBillsTable() {
                             className="font-mono text-xs teal-ink underline-offset-2 hover:underline"
                             title="Open this bill to print or save"
                           >
-                            {bill.supplierInvoiceNo || bill.billNumber}
-                          </Link>
-                          <span className="text-muted-foreground font-mono text-[10px]">
                             {bill.billNumber}
-                          </span>
+                          </Link>
                           <span className={s.cls}>{s.label}</span>
                           {bill.isReverseCharge && <span className="badge-purple">RCM</span>}
                         </div>
@@ -715,7 +713,7 @@ function PurchaseBillsTable() {
                     </div>
 
                     <dl className="mt-2.5 grid grid-cols-[6.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-                      <dt className="text-muted-foreground">Their invoice</dt>
+                      <dt className="text-muted-foreground">Supplier Bill No.</dt>
                       <dd className="text-foreground min-w-0">
                         {bill.supplierInvoiceNo ? (
                           <>
@@ -731,7 +729,9 @@ function PurchaseBillsTable() {
                           <span className="text-muted-foreground">—</span>
                         )}
                       </dd>
-                      <dt className="text-muted-foreground">Against</dt>
+                      <dt className="text-muted-foreground">Bill Date</dt>
+                      <dd className="text-foreground min-w-0">{formatDate(bill.billDate)}</dd>
+                      <dt className="text-muted-foreground">GRN No.</dt>
                       <dd className="text-foreground min-w-0">
                         {receiptsOn(bill).length ? (
                           <span className="font-mono">{receiptsOn(bill).join(', ')}</span>
@@ -756,9 +756,11 @@ function PurchaseBillsTable() {
                           </button>
                         )}
                       </dd>
-                      <dt className="text-muted-foreground">Booked</dt>
-                      <dd className="text-foreground min-w-0">{formatDate(bill.billDate)}</dd>
-                      <dt className="text-muted-foreground">Due</dt>
+                      <dt className="text-muted-foreground">PO No.</dt>
+                      <dd className="text-foreground min-w-0 font-mono">
+                        {posOnBill(bill).length ? posOnBill(bill).join(', ') : <span className="text-muted-foreground font-sans">—</span>}
+                      </dd>
+                      <dt className="text-muted-foreground">Due Date</dt>
                       <dd className="min-w-0">
                         {bill.dueDate ? (
                           <span
@@ -770,7 +772,11 @@ function PurchaseBillsTable() {
                           <span className="text-muted-foreground">—</span>
                         )}
                       </dd>
-                      <dt className="text-muted-foreground">Outstanding</dt>
+                      <dt className="text-muted-foreground">Paid Amount</dt>
+                      <dd className="text-foreground min-w-0 tabular-nums">
+                        {bill.status === 'CANCELLED' ? <span className="text-muted-foreground">—</span> : <>₹{money(bill.paidAmount)}</>}
+                      </dd>
+                      <dt className="text-muted-foreground">Outstanding Amount</dt>
                       <dd className="text-foreground min-w-0 tabular-nums">
                         {bill.status === 'CANCELLED' ? (
                           <span className="text-muted-foreground">—</span>
@@ -838,27 +844,28 @@ function PurchaseBillsTable() {
                 <thead>
                   <tr className="bg-secondary">
                     <th style={{ width: 30 }} />
-                    {/* The supplier's own number leads, because that is the one
-                      both sides quote. Ours is the book reference beside it —
-                      the old ERP printed one value in both places and lost the
-                      distinction entirely. */}
-                    <th>Bill no.</th>
-                    <th className="col-full">Our ref</th>
-                    {/* The receipts this bill settles. The old ERP called it
-                      Reference# and put a GRN number in it, because that is
-                      what the accounts team reconciles against — the bill's
-                      own number means nothing to the store. */}
-                    <th className="col-wide">Against receipt</th>
-                    <th>Supplier</th>
-                    <th className="col-full">Booked</th>
-                    <th className="col-full">Due</th>
-                    <th style={{ textAlign: 'right' }}>Total</th>
-                    <th className="col-roomy" style={{ textAlign: 'right' }}>
-                      Outstanding
+                    {/* The owner's order and names (14 Dec 2026): our number first, then who and
+                      their number, the dates, the receipts and orders it settles, the money, status. */}
+                    <th title="Our number for the bill, given when it was booked">Purchase Bill No.</th>
+                    <th>Supplier Name</th>
+                    <th title="The supplier's own number on their bill, and its date">Supplier Bill No.</th>
+                    <th className="col-full" title="The date the bill was booked">
+                      Bill Date
                     </th>
-                    <th>Status</th>
-                    <th className="col-roomy">Files</th>
-                    <th />
+                    <th className="col-wide">GRN No.</th>
+                    {/* Every PO the bill covers — a Book GRN receipt holds several. */}
+                    <th className="col-wide">PO No.</th>
+                    <th className="col-full">Due Date</th>
+                    <th style={{ textAlign: 'right' }}>Bill Amount</th>
+                    <th className="col-wide" style={{ textAlign: 'right' }}>
+                      Paid Amount
+                    </th>
+                    <th className="col-roomy" style={{ textAlign: 'right' }}>
+                      Outstanding Amount
+                    </th>
+                    <th>Payment Status</th>
+                    <th className="col-roomy">Attachments</th>
+                    <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -888,40 +895,15 @@ function PurchaseBillsTable() {
                             </button>
                           </td>
                           <td className="whitespace-nowrap font-mono text-xs">
-                            {/* The number opens the printable bill, the way the
-                            old ERP's invoice number did. */}
+                            {/* Our number leads and opens the printable bill (owner, 14 Dec 2026). */}
                             <Link
                               href={`/print/purchase-bill/${bill.id}`}
                               target="_blank"
                               className="teal-ink underline-offset-2 hover:underline"
                               title="Open this bill to print or save"
                             >
-                              {bill.supplierInvoiceNo || bill.billNumber}
+                              {bill.billNumber}
                             </Link>
-                            {bill.supplierInvoiceDate && (
-                              <div className="text-muted-foreground text-[10px]">
-                                {formatDate(bill.supplierInvoiceDate)}
-                              </div>
-                            )}
-                          </td>
-                          <td className="text-muted-foreground col-full font-mono text-xs">
-                            {bill.billNumber}
-                          </td>
-                          <td className="col-wide text-xs">
-                            <div className="flex items-center gap-2">
-                              {receiptsOn(bill).length ? (
-                                <span className="text-foreground max-w-[11rem] truncate font-mono">
-                                  {receiptsOn(bill).join(', ')}
-                                </span>
-                              ) : (
-                                <span
-                                  className="text-muted-foreground"
-                                  title="Booked straight from the supplier’s invoice, with no goods receipt behind it"
-                                >
-                                  Direct (no receipt)
-                                </span>
-                              )}
-                            </div>
                           </td>
                           <td>
                             {/* Capped, because nothing else caps it. Under
@@ -941,8 +923,45 @@ function PurchaseBillsTable() {
                               {bill.isReverseCharge && <span className="badge-purple">RCM</span>}
                             </div>
                           </td>
+                          <td className="whitespace-nowrap font-mono text-xs">
+                            {bill.supplierInvoiceNo ? (
+                              <span className="text-foreground">{bill.supplierInvoiceNo}</span>
+                            ) : (
+                              <span className="text-muted-foreground font-sans">—</span>
+                            )}
+                            {bill.supplierInvoiceDate && (
+                              <div className="text-muted-foreground text-[10px]">{formatDate(bill.supplierInvoiceDate)}</div>
+                            )}
+                          </td>
                           <td className="col-full whitespace-nowrap text-xs">
                             {formatDate(bill.billDate)}
+                          </td>
+                          <td className="col-wide text-xs">
+                            <div className="flex items-center gap-2">
+                              {receiptsOn(bill).length ? (
+                                <span className="text-foreground max-w-[11rem] truncate font-mono">
+                                  {receiptsOn(bill).join(', ')}
+                                </span>
+                              ) : (
+                                <span
+                                  className="text-muted-foreground"
+                                  title="Booked straight from the supplier’s invoice, with no goods receipt behind it"
+                                >
+                                  Direct (no receipt)
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="col-wide whitespace-nowrap text-xs">
+                            {posOnBill(bill).length ? (
+                              posOnBill(bill).map((po) => (
+                                <span key={po} className="text-foreground block font-mono">
+                                  {po}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
                           </td>
                           <td className="col-full whitespace-nowrap text-xs">
                             {bill.dueDate ? (
@@ -955,6 +974,13 @@ function PurchaseBillsTable() {
                           </td>
                           <td className="whitespace-nowrap text-right font-semibold tabular-nums">
                             ₹{money(bill.totalAmount)}
+                          </td>
+                          <td className="col-wide whitespace-nowrap text-right tabular-nums">
+                            {bill.status === 'CANCELLED' ? (
+                              <span className="text-muted-foreground">—</span>
+                            ) : (
+                              <>₹{money(bill.paidAmount)}</>
+                            )}
                           </td>
                           <td className="col-roomy whitespace-nowrap text-right tabular-nums">
                             {bill.status === 'CANCELLED' ? (
@@ -997,7 +1023,7 @@ function PurchaseBillsTable() {
                         </tr>
                         {open && lines.length > 0 && (
                           <tr>
-                            <td colSpan={12} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                            <td colSpan={14} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
                               <RowPanel
                                 icon={FileText}
                                 title="Bill Items"

@@ -144,6 +144,29 @@ export const REASON_RULES: Record<
     consumesQty: false,
     commonly: 'OUR_DEBIT_NOTE',
   },
+  // Job Work Out Phase 4 (R37): what a job worker pays for. The note moves no goods:
+  // pieces stay where they are, and the settle step takes their value out of stock.
+  LOST_AT_JOB_WORKER: {
+    label: 'Lost at the job worker',
+    hint: 'Sent for job work and never came back',
+    movesGoods: false,
+    consumesQty: false,
+    commonly: 'OUR_DEBIT_NOTE',
+  },
+  EXCESS_PROCESS_LOSS: {
+    label: 'Process loss above the allowance',
+    hint: "Lost in processing beyond the order's allowed loss",
+    movesGoods: false,
+    consumesQty: false,
+    commonly: 'OUR_DEBIT_NOTE',
+  },
+  REJECTED_WORKMANSHIP: {
+    label: "Rejected for the job worker's workmanship",
+    hint: 'Came back unusable through their fault',
+    movesGoods: false,
+    consumesQty: false,
+    commonly: 'OUR_DEBIT_NOTE',
+  },
 }
 
 /**
@@ -596,7 +619,9 @@ export async function adjustableOnGrn(
     where: { id: grnId },
     select: {
       id: true,
-      po: { select: { id: true, supplierId: true } },
+      // Its own supplier, and its PO when it has exactly one (a Book GRN receipt has several, 11 Dec 2026).
+      poId: true,
+      supplierId: true,
       lines: {
         select: {
           id: true,
@@ -624,12 +649,6 @@ export async function adjustableOnGrn(
     },
   })
   if (!grn) throw new AppError('That goods receipt no longer exists', 404, 'NOT_FOUND')
-  if (!grn.po)
-    throw new AppError(
-      'The order this receipt was raised against no longer exists',
-      404,
-      'NOT_FOUND'
-    )
 
   const claims = await tx.purchaseNoteLine.findMany({
     where: {
@@ -674,7 +693,8 @@ export async function adjustableOnGrn(
     }
   })
 
-  return { lines, poId: grn.po.id, supplierId: grn.po.supplierId }
+  // single PO only: a note on a one-PO receipt is anchored to that PO; on a multi-PO receipt it has none
+  return { lines, poId: grn.poId, supplierId: grn.supplierId }
 }
 
 /**

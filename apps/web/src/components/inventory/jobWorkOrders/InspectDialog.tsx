@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Ban, ClipboardCheck, FileText, Loader2, RotateCcw, Truck } from 'lucide-react'
+import { fetchEveryPage } from '@/lib/export'
 import { api, apiErrorMessage, currentUser, masterResource } from '@/lib/api'
 import { formatDate, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -57,10 +58,11 @@ const round3 = (n: number) => Math.round(n * 1000) / 1000
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const PASSED: Check = { ok: true, qty: '', why: '' }
 
-/** Our own stores, never a job worker's: passed goods come into one of ours. */
+/** Our own stores, never a job worker's or a transit store: passed goods come into one of ours (the server checks too). */
 async function ourStores(): Promise<Store[]> {
-  const res = await masterResource<Store>('warehouses').list({ limit: 100, active: true })
-  return res.data.filter((w) => w.kind !== 'JOB_WORK')
+  // Every page: the store the goods came into must not go missing past the first (docs/16 §16.5 #8).
+  const res = await fetchEveryPage<Store>((page) => `/masters/warehouses?limit=200&active=true&page=${page}`)
+  return res.rows.filter((w) => w.kind !== 'JOB_WORK' && w.kind !== 'TRANSIT')
 }
 
 /** What each receipt now holds for rework, one group a receipt (a rework challan is one receipt's). */
@@ -93,8 +95,9 @@ const figuresOf = (r: InspRow) => {
 }
 
 /** A loss reason for rejected or damaged pieces, from Masters → Loss Reasons, with who pays under each. */
-export function ReasonSelect({ reasons, kind, value, onChange, label }: { reasons: LossReason[]; kind: 'FABRIC' | 'PIECES'; value: string; onChange: (v: string) => void; label: string }) {
-  const fits = reasons.filter((x) => x.appliesTo === 'BOTH' || x.appliesTo === kind)
+/** `kind` null: every reason, fabric's and pieces' (the server checks each item's kind on save). */
+export function ReasonSelect({ reasons, kind, value, onChange, label }: { reasons: LossReason[]; kind: 'FABRIC' | 'PIECES' | null; value: string; onChange: (v: string) => void; label: string }) {
+  const fits = reasons.filter((x) => kind == null || x.appliesTo === 'BOTH' || x.appliesTo === kind)
   return (
     <SmartSelect className={`form-input ${!value ? 'border-amber-500/60' : ''}`} value={value} onChange={(e) => onChange(e.target.value)} aria-label={label}>
       <option value="">{fits.length ? 'Pick the reason…' : 'No loss reasons yet: add them in Masters → Loss Reasons'}</option>
@@ -480,7 +483,7 @@ export function InspectDialog({
                         </QtyBox>
                         <QtyBox label="Rejected" value={r.rejected} onChange={(v) => setRow(l.returnLineId, { rejected: v })} uom={uom} />
                         <QtyBox label="Damaged" value={r.damaged} onChange={(v) => setRow(l.returnLineId, { damaged: v })} uom={uom}>
-                          <span className="text-muted-foreground mt-1 block text-right text-[11px]">beyond repair</span>
+                          <span className="text-muted-foreground mt-1 block text-right text-[11px]">beyond repair: to the scrap store</span>
                         </QtyBox>
                         <QtyBox label="B-grade" value={r.bGrade} onChange={(v) => setRow(l.returnLineId, { bGrade: v })} uom={uom} />
                       </div>

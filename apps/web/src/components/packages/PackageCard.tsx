@@ -230,7 +230,7 @@ export function PackageCard({
             {pkg.grn && (
               <Fact label="Received on">
                 {pkg.grn.grnNumber} · {day(pkg.grn.grnDate)}
-                {pkg.grn.po?.supplier ? ` · ${pkg.grn.po.supplier.name}` : ''}
+                {(pkg.grn.supplier ?? pkg.grn.po?.supplier) ? ` · ${(pkg.grn.supplier ?? pkg.grn.po?.supplier)!.name}` : ''}
               </Fact>
             )}
             {pkg.parent && (

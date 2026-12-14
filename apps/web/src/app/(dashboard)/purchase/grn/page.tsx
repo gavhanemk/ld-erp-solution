@@ -26,9 +26,12 @@ import {
   Layers,
 } from 'lucide-react'
 import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
-import { api, ApiError, currentUser, type Paginated } from '@/lib/api'
+import { api, ApiError, apiErrorMessage, currentUser, type Paginated } from '@/lib/api'
 import { canCloseShort } from '@/lib/access'
 import { ReceiveGoodsDialog } from '@/components/purchase/ReceiveGoodsDialog'
+import { BookGrnDialog } from '@/components/purchase/BookGrnDialog'
+import { GrnDraftsList } from '@/components/purchase/receiving/GrnDraftsList'
+import type { GrnDraftRow } from '@/components/purchase/receiving/grnDrafts'
 import { GrnQcDialog, QC_RESULT } from '@/components/purchase/GrnQcDialog'
 import { QcNowPrompt } from '@/components/purchase/QcNowPrompt'
 import { Pagination } from '@/components/tables/Pagination'
@@ -52,6 +55,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import { StickersReady, printDocStickers } from '@/components/packages/StickersReady'
 import { itemShade, itemShadeCols, type ShadeFields } from '@/lib/items'
+import { ordersOf, poNumbersOf, type PoRef } from '@/lib/grnOrders'
 
 /** An item in a list of names: its name, then its design and colour when it has them. */
 const nameWithShade = (it: ({ name: string } & ShadeFields) | null | undefined) =>
@@ -97,11 +101,18 @@ interface Receipt {
   vehicleNo: string | null
   status: 'DRAFT' | 'QC_PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED'
   notes: string | null
+  /** Its one PO; empty for a Book GRN receipt against several (then `orders`, 11 Dec 2026). */
   po: {
     id: string
     poNumber: string
     supplier: { id: string; name: string } | null
-  }
+  } | null
+  /** Every PO the receipt is against, in PO-number order. */
+  orders?: PoRef[]
+  /** The receipt's own supplier, the same for one PO or several. */
+  supplier?: { id: string; name: string } | null
+  /** One receipt lot per PO on the receipt. */
+  poLots?: Array<{ lotNo: string }>
   lines: ReceiptLine[]
   /** How many files were scanned onto the receipt — the challan, usually. */
   _count?: { attachments: number }
@@ -451,11 +462,16 @@ export default function GoodsReceiptPage() {
    * is the plain "Receive goods" button with nothing chosen yet.
    */
   const [dialog, setDialog] = useState<string | null>(null)
+  /** A Receive goods draft the form above opens filled in (Drafts → Open, 14 Dec 2026). */
+  const [receiveDraftId, setReceiveDraftId] = useState<string | null>(null)
   /** A receipt just saved: its stickers, ready to print. */
   const [inward, setInward] = useState<InwardRef | null>(null)
 
   /** The receipt being corrected, or null when the form above is closed. */
   const [editGrnId, setEditGrnId] = useState<string | null>(null)
+  // Book GRN (owner, 11 Dec 2026): one challan covering several POs — new ({}), a correction ({ grnId })
+  // or a saved draft ({ draftId }, 14 Dec 2026).
+  const [booking, setBooking] = useState<{ grnId?: string; draftId?: string } | null>(null)
   // Roll details (10 Dec 2026): a receipt's rolls' design, shade lot and note, any time.
   const [rollsGrnId, setRollsGrnId] = useState<string | null>(null)
   const [qcGrnId, setQcGrnId] = useState<string | null>(null)
@@ -483,7 +499,10 @@ export default function GoodsReceiptPage() {
    * Opens on what is waiting, because that is the question somebody standing
    * at the gate with a delivery has. The receipts are the record afterwards.
    */
-  const [tab, setTab] = useState<'waiting' | 'receipts'>('waiting')
+  const [tab, setTab] = useState<'waiting' | 'receipts' | 'drafts'>('waiting')
+  /** Receipts saved part-way with "Save draft" (owner, 14 Dec 2026), the latest saved first. */
+  const [drafts, setDrafts] = useState<GrnDraftRow[]>([])
+  const [draftsError, setDraftsError] = useState(false)
 
   /**
    * Which of the Goods receipts table's optional columns this browser
@@ -775,8 +794,8 @@ export default function GoodsReceiptPage() {
     { header: 'GRN No.', value: ({ g }) => g.grnNumber },
     { header: 'Received On', value: ({ g }) => asDate(g.grnDate) },
     { header: 'Status', value: ({ g }) => stage(g.status).label },
-    { header: 'Order No.', value: ({ g }) => g.po?.poNumber ?? '' },
-    { header: 'Supplier', value: ({ g }) => g.po?.supplier?.name ?? '' },
+    { header: 'Order No.', value: ({ g }) => poNumbersOf(g) },
+    { header: 'Supplier', value: ({ g }) => (g.supplier ?? g.po?.supplier)?.name ?? '' },
     { header: 'Challan No.', value: ({ g }) => g.challanNo ?? '' },
     { header: 'Challan Date', value: ({ g }) => asDate(g.challanDate) },
     { header: 'Gate Entry', value: ({ g }) => g.gateEntryNo ?? '' },
@@ -889,9 +908,11 @@ export default function GoodsReceiptPage() {
   const loadWaiting = useCallback(async () => {
     setWaitingError(false)
     try {
+      // Every page of each: an older open order past the first 100 must not drop off and look closed
+      // (capped-lists audit M3).
       const [sent, partly] = await Promise.all([
-        api.get<Paginated<WaitingOrder>>('/purchase/orders?status=SENT&limit=100'),
-        api.get<Paginated<WaitingOrder>>('/purchase/orders?status=PARTIALLY_RECEIVED&limit=100'),
+        fetchEveryPage<WaitingOrder>((page) => `/purchase/orders?status=SENT&limit=100&page=${page}`).then((r) => ({ data: r.rows })),
+        fetchEveryPage<WaitingOrder>((page) => `/purchase/orders?status=PARTIALLY_RECEIVED&limit=100&page=${page}`).then((r) => ({ data: r.rows })),
       ])
       /*
        * One list, the latest created PO on top with the latest PO number
@@ -919,6 +940,33 @@ export default function GoodsReceiptPage() {
   useEffect(() => {
     void loadWaiting()
   }, [loadWaiting])
+
+  const loadDrafts = useCallback(async () => {
+    setDraftsError(false)
+    try {
+      setDrafts((await api.get<{ data: GrnDraftRow[] }>('/purchase/grn-drafts', { fresh: true })).data)
+    } catch {
+      setDrafts([])
+      setDraftsError(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadDrafts()
+  }, [loadDrafts])
+
+  /** Delete, once the row has asked: the draft goes, nothing else changes. */
+  const deleteDraft = async (d: GrnDraftRow) => {
+    setError(null)
+    setMessage(null)
+    try {
+      await api.delete(`/purchase/grn-drafts/${d.id}`)
+      setMessage('Draft deleted.')
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not delete the draft. Try again.'))
+    }
+    void loadDrafts()
+  }
 
   // Narrowing a filter while on page 3 would show an empty page 3 of a shorter
   // list, which reads as "nothing found" rather than "you moved".
@@ -955,7 +1003,8 @@ export default function GoodsReceiptPage() {
     for (const s of receivedEver.suppliers) seen.set(s.id, s.name)
     for (const po of waiting) if (po.supplier) seen.set(po.supplier.id, po.supplier.name)
     for (const grn of rows) {
-      if (grn.po.supplier) seen.set(grn.po.supplier.id, grn.po.supplier.name)
+      const s = grn.supplier ?? grn.po?.supplier
+      if (s) seen.set(s.id, s.name)
     }
     return [...seen]
       .map(([id, name]) => ({ id, name }))
@@ -1258,7 +1307,8 @@ export default function GoodsReceiptPage() {
           key: 'edit',
           label: 'Correct this receipt',
           icon: <Pencil size={14} />,
-          onClick: () => setEditGrnId(grn.id),
+          // A receipt against several POs is corrected where it was booked: Book GRN.
+          onClick: () => (grn.po ? setEditGrnId(grn.id) : setBooking({ grnId: grn.id })),
           ...heldByQc,
         },
         ...(heldByBill
@@ -1316,28 +1366,37 @@ export default function GoodsReceiptPage() {
           </a>
         )
       case 'against':
+        // Every PO the receipt is against — one, or several from Book GRN — each opening its PDF.
         return (
-          <a
-            href={`/print/purchase-order/${grn.po.id}`}
-            target="_blank"
-            rel="noreferrer"
-            className="font-mono text-xs teal-ink hover:underline"
-            title="Open this order's PDF"
-          >
-            {grn.po.poNumber}
-          </a>
+          <span className="flex flex-col gap-0.5">
+            {ordersOf(grn).map((o) => (
+              <a
+                key={o.id}
+                href={`/print/purchase-order/${o.id}`}
+                target="_blank"
+                rel="noreferrer"
+                className="whitespace-nowrap font-mono text-xs teal-ink hover:underline"
+                title="Open this order's PDF"
+              >
+                {o.poNumber}
+              </a>
+            ))}
+          </span>
         )
       case 'lot':
         // The receipt's own lot, one line, so every row stays one row high.
         // Each material's lot under it (…-L004-01-…) is in its own column in
         // "What arrived". Every receipt has one since the 5 Dec 2026 backfill.
-        return grn.lotNo ? (
-          <span className="whitespace-nowrap font-mono text-xs">{grn.lotNo}</span>
+        // A Book GRN receipt has one lot per PO: all of them.
+        return grn.lotNo || grn.poLots?.length ? (
+          <span className="flex flex-col whitespace-nowrap font-mono text-xs">
+            {grn.lotNo ? <span>{grn.lotNo}</span> : grn.poLots!.map((l) => <span key={l.lotNo}>{l.lotNo}</span>)}
+          </span>
         ) : (
           <span className="text-muted-foreground">—</span>
         )
       case 'supplier':
-        return <div className="max-w-[15rem] truncate text-sm">{grn.po.supplier?.name ?? '—'}</div>
+        return <div className="max-w-[15rem] truncate text-sm">{(grn.supplier ?? grn.po?.supplier)?.name ?? '—'}</div>
       case 'challanNo':
         return grn.challanNo ? (
           <span className="text-foreground font-mono">{grn.challanNo}</span>
@@ -1439,6 +1498,7 @@ export default function GoodsReceiptPage() {
             onClick={() => {
               void load()
               void loadWaiting()
+              void loadDrafts()
             }}
             disabled={loading}
           >
@@ -1451,10 +1511,14 @@ export default function GoodsReceiptPage() {
               onToggle={toggleReceiptColumn}
               onReset={resetReceiptColumns}
             />
-          ) : (
+          ) : tab === 'waiting' ? (
             <ColumnsButton columns={WAIT_TOGGLEABLE} visible={waitCols} onToggle={toggleWaitColumn} onReset={resetWaitColumns} />
-          )}
+          ) : null}
           <ExportButton onExport={exportList} onReport={exportReport} disabled={loading} />
+          {/* One supplier challan covering several POs, as one GRN (owner, 11 Dec 2026). */}
+          <button className="btn-secondary" onClick={() => setBooking({})} aria-label="Book GRN" title="One challan covering several POs of one supplier, booked as one GRN">
+            <Layers size={15} /> <span className="hidden sm:inline">Book GRN</span>
+          </button>
           <button className="btn-primary" onClick={() => setDialog('')} aria-label="Receive goods" data-hotkey="new" aria-keyshortcuts="Alt+N">
             <Plus size={15} /> <span className="hidden sm:inline">Receive goods</span>
           </button>
@@ -1504,26 +1568,31 @@ export default function GoodsReceiptPage() {
           {/* A pair of pills, not underlined tabs. They now sit in a row of
             controls, and a rule under one of them reads as a stray line rather
             than as the thing that is selected. */}
+          {/* Three on a phone fit only by their short names, sharing the row (14 Dec 2026);
+            each keeps its full name for a screen reader. */}
           <div className="bg-secondary/60 flex shrink-0 gap-1 rounded-lg p-0.5" role="tablist">
             {(
               [
-                ['waiting', 'Waiting for goods', waiting.length],
-                ['receipts', 'Goods receipts', total],
+                ['waiting', 'Waiting for goods', 'Waiting', waiting.length],
+                ['receipts', 'Goods receipts', 'Receipts', total],
+                ['drafts', 'Drafts', 'Drafts', drafts.length],
               ] as const
-            ).map(([key, label, count]) => (
+            ).map(([key, label, short, count]) => (
               <button
                 key={key}
                 type="button"
                 role="tab"
                 aria-selected={tab === key}
+                aria-label={`${label}, ${count}`}
                 onClick={() => setTab(key)}
-                className={`whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`flex-1 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors sm:flex-none ${
                   tab === key
                     ? 'bg-primary/15 text-primary'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                {label}
+                <span className="sm:hidden">{short}</span>
+                <span className="hidden sm:inline">{label}</span>
                 <span
                   className={`ml-1.5 rounded-full px-1.5 py-0.5 text-[11px] tabular-nums ${
                     tab === key ? 'bg-primary/20' : 'bg-secondary'
@@ -1535,6 +1604,12 @@ export default function GoodsReceiptPage() {
             ))}
           </div>
 
+          {tab === 'drafts' ? (
+            <span className="text-muted-foreground text-xs">
+              Saved part-way with &ldquo;Save draft&rdquo; — nothing is received until a draft is booked.
+            </span>
+          ) : (
+          <>
           <span className="bg-border hidden h-6 w-px shrink-0 lg:block" />
 
           {/* Search on its own line at a phone width, the two dates on the
@@ -1678,9 +1753,26 @@ export default function GoodsReceiptPage() {
                 : `${total} ${total === 1 ? 'receipt' : 'receipts'}`}
             </span>
           </div>
+          </>
+          )}
         </div>
 
-        {tab === 'waiting' ? (
+        {tab === 'drafts' && draftsError ? (
+          <p className="text-muted-foreground px-4 py-8 text-sm">Could not load the drafts. Press refresh above to try again.</p>
+        ) : tab === 'drafts' ? (
+          <GrnDraftsList
+            drafts={drafts}
+            onOpen={(d) => {
+              setMessage(null)
+              if (d.kind === 'BOOK') setBooking({ draftId: d.id })
+              else {
+                setReceiveDraftId(d.id)
+                setDialog('')
+              }
+            }}
+            onDelete={deleteDraft}
+          />
+        ) : tab === 'waiting' ? (
           <>
             {waitingError ? (
               <p className="text-muted-foreground px-4 py-8 text-sm">
@@ -2351,7 +2443,7 @@ export default function GoodsReceiptPage() {
                               ) : null}
                             </div>
                             <p className="text-foreground mt-1 font-medium leading-snug">
-                              {grn.po.supplier?.name ?? '—'}
+                              {(grn.supplier ?? grn.po?.supplier)?.name ?? '—'}
                             </p>
                           </div>
                           <span className="text-muted-foreground shrink-0 text-right text-xs">
@@ -2361,16 +2453,19 @@ export default function GoodsReceiptPage() {
 
                         <dl className="mt-2.5 grid grid-cols-[6rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
                           <dt className="text-muted-foreground">PO no.</dt>
-                          <dd className="min-w-0">
-                            <a
-                              href={`/print/purchase-order/${grn.po.id}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="font-mono teal-ink hover:underline"
-                              title="Open this order's PDF"
-                            >
-                              {grn.po.poNumber}
-                            </a>
+                          <dd className="flex min-w-0 flex-wrap gap-x-2">
+                            {ordersOf(grn).map((o) => (
+                              <a
+                                key={o.id}
+                                href={`/print/purchase-order/${o.id}`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="font-mono teal-ink hover:underline"
+                                title="Open this order's PDF"
+                              >
+                                {o.poNumber}
+                              </a>
+                            ))}
                           </dd>
                           <dt className="text-muted-foreground">Lot No.</dt>
                           <dd className="min-w-0">{receiptCell('lot', grn, s, t)}</dd>
@@ -2756,9 +2851,20 @@ export default function GoodsReceiptPage() {
       {dialog !== null && (
         <ReceiveGoodsDialog
           poId={dialog || undefined}
-          onClose={() => setDialog(null)}
+          draftId={receiveDraftId ?? undefined}
+          onClose={() => {
+            setDialog(null)
+            setReceiveDraftId(null)
+          }}
+          onDraftSaved={(msg) => {
+            setDialog(null)
+            setReceiveDraftId(null)
+            setMessage(msg)
+            void loadDrafts()
+          }}
           onSaved={(msg, stickers, receipt) => {
             setDialog(null)
+            setReceiveDraftId(null)
             setMessage(msg)
             setBillNow(stickers?.type === 'GRN' ? { grnId: stickers.id, message: msg } : null)
             setQcPrompt(receipt ?? null)
@@ -2767,6 +2873,35 @@ export default function GoodsReceiptPage() {
             // The order this came from may now be fully received, or may have
             // dropped to part received. Either way the list above is stale.
             void loadWaiting()
+            // A draft booked is gone from the list.
+            void loadDrafts()
+          }}
+        />
+      )}
+      {booking !== null && (
+        <BookGrnDialog
+          grnId={booking.grnId}
+          draftId={booking.draftId}
+          onClose={() => setBooking(null)}
+          onDraftSaved={(msg) => {
+            setBooking(null)
+            setMessage(msg)
+            void loadDrafts()
+          }}
+          onSaved={(msg, stickers, receipt) => {
+            const corrected = Boolean(booking.grnId)
+            setBooking(null)
+            setMessage(msg)
+            // A new receipt goes on to its stickers and the quality check, as Receive goods does.
+            if (!corrected) {
+              setBillNow(stickers?.type === 'GRN' ? { grnId: stickers.id, message: msg } : null)
+              setQcPrompt(receipt ?? null)
+              if (stickers) setInward(stickers)
+            }
+            void load()
+            void loadWaiting()
+            // A draft booked is gone from the list.
+            void loadDrafts()
           }}
         />
       )}

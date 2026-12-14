@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Plus, Receipt } from 'lucide-react'
 import { masterResource } from '@/lib/api'
+import { fetchEveryPage } from '@/lib/export'
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
 import { ExpenseHeadDialog, type ExpenseHead } from '@/components/purchase/ExpenseHeadDialog'
 
@@ -90,9 +91,10 @@ export default function ExpenseHeadsPage() {
   const [refreshKey, setRefreshKey] = useState(0)
 
   const loadCategories = useCallback(() => {
-    masterResource<Category>('item-categories')
-      .list({ limit: 500 })
-      .then((r) => setCategories(r.data))
+    // Every page: "Expenses" or a group past the first 200 categories must not go missing,
+    // or the page says there are no heads and offers to make "Expenses" again (capped-lists audit M1).
+    fetchEveryPage<Category>((page) => `/masters/item-categories?limit=200&page=${page}`)
+      .then((r) => setCategories(r.rows))
       .catch(() => setCategories([]))
   }, [])
   useEffect(loadCategories, [loadCategories])

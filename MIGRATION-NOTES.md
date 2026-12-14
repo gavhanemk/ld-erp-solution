@@ -7,6 +7,126 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 14 Dec 2026 — Save draft for Receive goods and Book GRN
+
+**Migration:** `20261214140000_grn_drafts` (first written as `20261214120000_grn_drafts`; renamed on the rebase
+onto main because main's `20261214120000_job_work_floor` has the same timestamp — it now sorts after every
+Job Work migration already on live)
+**Branch:** `feat/grn-drafts`, on main after #169. Design: `docs/superpowers/specs/2026-12-12-grn-drafts-design.md`.
+
+**What it changes:** additive only; no existing row changes.
+- New enum `GrnDraftKind` (`RECEIVE`, `BOOK`).
+- New table `grn_drafts`: kind, supplier, PO ids, challan, the window's state as JSON, who saved it and when.
+- Nothing that reads receipts ever reads it.
+
+**On live:** not applied. It goes on live **before** this branch is merged, only after the owner writes
+APPROVED FOR LIVE, with a backup first. `migrate status` on live should show it as the only pending one.
+Merging first stops the Render API build (migration guard) until it is applied — as happened with #162.
+
+**Rollback:** drop the table and the type. No receipt depends on them; open drafts are lost.
+
+**What you have to do:** `migrate deploy`, then `prisma generate`.
+
+---
+
+## 12 Dec 2026 — Book GRN: one goods receipt against several POs
+
+**Migration:** `20261212130000_grn_multi_po`
+**Branch:** `feat/book-grn` (design: `docs/superpowers/specs/2026-12-11-book-grn-multi-po-design.md`)
+**What it changes** (one transaction; no existing receipt changes its PO, lot or quantities):
+- `grn."poId"` becomes optional. Every existing receipt keeps its PO. A Book GRN receipt
+  against several POs leaves it empty, and its POs are read from its lines (`grn_lines."poLineId"`).
+- `grn."supplierId"` is new and required: filled from each receipt's PO, with a foreign key
+  to `suppliers` and an index.
+- Trigger `grn_fill_supplier` (BEFORE INSERT on `grn`): a receipt saved without
+  `supplierId` takes its PO's. This keeps the code from before this branch saving receipts
+  between the migration and the merge. It stays as a safety net.
+- New table `grn_po_lots`: one receipt lot per PO on a receipt (`lotNo` unique,
+  `lotSeq`), filled with every existing receipt's lot.
+
+**On live:** applied 14 Dec 2026, **after** #162 was merged — the merge came first, so the
+Render migration guard stopped the API build until it ran. A backup was taken first; read-only
+checks beforehand found 17 receipts, all with their PO's supplier, and no duplicate lots. The API
+was redeployed afterwards. Checks for any rerun: no receipt without a supplier, none whose
+supplier differs from its PO's, and `grn_po_lots` = receipts with a lot.
+
+**What you have to do:** `migrate deploy`, then `prisma generate`. Nothing else.
+
+**Rolling back (read before going live):**
+- **Before the first Book GRN receipt against several POs is saved:** going back to the
+  older code is safe. Leave the migration in place: the trigger fills `supplierId` for
+  receipts the older code saves.
+- **After one exists:** the older code expects every receipt to have one PO. Screens that
+  list that receipt (GRN list, bills, PO history) will fail on it. Do one of two things:
+  - keep this code; or
+  - first delete every receipt with an empty `poId`, then roll back. A cancelled receipt
+    still shows in the lists, so cancelling is not enough. Delete is refused once a bill
+    is matched to the receipt, or once its stock has left the store.
+- **The migration itself is not undone.** Making `poId` required again fails while such
+  receipts exist. Dropping `supplierId` or `grn_po_lots` gains nothing.
+- **Find those receipts with:** `SELECT "grnNumber" FROM ld_erp.grn WHERE "poId" IS NULL;`
+
+---
+
+## 12 Dec 2026 — Job Work Out, Phase 7: scrap from process loss, ITC-04 Table 5C
+
+**Migration:** `20261214130000_job_work_scrap`, on branch `feat/jwo-7-scrap-5c` (on top of Phase 6, which has no migration, on Phase 5). Applied on demo. **Not on live.** It goes on live after Phase 5's three, before this branch is merged.
+
+Design: `docs/15-job-work-out.md` §18.
+
+**What it changes.** Adds only: the enum `JobWorkScrapDisposal` and the empty table `job_work_scrap` (what became of a receipt line's process loss).
+
+### What you have to do
+
+- Pull, then `pnpm --filter @ld-erp/database exec prisma generate` with your API stopped.
+- On your own database: `migrate deploy` only.
+- On live, before scrap is recorded: a scrap store (Masters → Warehouses) and a scrap item (fabric waste, say).
+
+---
+
+## 12 Dec 2026 — Job Work Out, Phase 5: the floor joins
+
+**Migrations:** `20261214120000_job_work_floor`, `20261214120100_job_work_order_default` and `20261214120200_floor_challan_values` (a floor challan's value when there is no approved BOM, approved before it goes), on branch `feat/jwo-5-floor` (on top of Phase 4). Applied on demo. **Not on live.** They go on live together, after Phase 4's two, right before this branch is merged — with no floor send to an outside unit until the deploy is done.
+
+Design: `docs/15-job-work-out.md` §16.
+
+**What it changes.** Adds only, and one default.
+
+- `JobWorkChargeSource` gains `FLOOR_RETURN`.
+- `process_transfers`: `valuePerPiece`, `valueSource`, `valueTypedById`, `valueApprovedById`, `valueApprovedAt` — a floor challan's value per piece.
+- `job_work_charges.wipEventId`; `job_work_proposals`: `wipEventId`, `itemId`, `sizeId` — a floor return's charges and proposals.
+- New table `floor_challan_values`, empty.
+- `job_work_orders.status` now defaults to `DRAFT` (was `OPEN`). The new code sets the status itself on every order.
+
+### What you have to do
+
+- Pull, then `pnpm --filter @ld-erp/database exec prisma generate` with your API stopped.
+- On your own database: `migrate deploy` only.
+- On live, after the deploy: data step 1 (`tools/job-work-backfill.ts --apply --step-1`, dry run first), then mark the floor's outside units **Job worker** in Masters → Suppliers.
+
+---
+
+## 12 Dec 2026 — Job Work Out, Phase 4: settle, charges, bills, value
+
+**Migrations:** `20261213120000_job_work_settle_bill` and `20261213130000_pending_tds` (one table: TDS still to deduct from a supplier), on branch `feat/jwo-4-settle-bill-value` (on top of the second Phase 3 PR). Applied on demo. **On live since 14 Dec 2026**, applied before this branch was merged (backup first: `LD ERP Backups/live-before-jwo-phase4-migrations-2026-12-14.json`).
+
+Design: `docs/15-job-work-out.md` §15.
+
+**What it changes.** Adds only; nothing is dropped or rewritten.
+
+- New tables, empty: `job_work_charges` (what we owe a job worker), `job_work_charge_billings` (how much of each a bill billed), `job_work_proposals` (what the job worker pays for, the Settle list), `job_work_bill_requests` (bills above the order's rate, waiting for approval).
+- New enums: `JobWorkChargeSource`, `JobWorkProposalKind`, `JobWorkProposalStatus`, `JobWorkBillRequestStatus`.
+- `PurchaseNoteReason` gains `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP`.
+- `job_work_return_lines`: `lostQty` (default 0), `lostReasonId`, `lostPaidBy` — close by hand now writes here, not to wasted.
+
+### What you have to do
+
+- Pull, then `pnpm --filter @ld-erp/database exec prisma generate` with your API stopped.
+- On your own database: `migrate deploy` only.
+- On live, after the migration and before anyone bills a job worker (Settings → Preferences → Job work, Masters): pick the **Job Work Charges head**; set the **GST % on a job work debit note** (ask the CA — until set, no job work debit note is raised); make sure the processes' **SAC** (9988 when blank) is in Masters → HSN/SAC codes with its rate; a **scrap store**; the **loss reasons**.
+
+---
+
 ## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting
 
 **Migrations:**
@@ -151,7 +271,8 @@ the floor joins (Phase 5), after that deploy.
   cancelled together.
 - `20261212140000_job_work_excess_loss` (Phase 3 review, item 2): `job_work_return_lines.excessLossQty`
   (default 0): of a receipt line's process loss, what is above the order's allowed loss %, for
-  the job worker's bill in Phase 4. ITC-04's losses count only the loss within the allowance.
+  the job worker's bill in Phase 4. (Code review, 12 Dec: ITC-04 keeps it in losses, named as excess loss —
+  the migration's own comment says otherwise and is left as applied.)
 - `20261212150000_job_work_inspection_loss_reasons` (Phase 3 review, item 1): inspection lines
   name a reason from Masters → Loss Reasons for rejected and for damaged pieces
   (`rejectReasonId`, `damagedReasonId`, FKs to `loss_reasons` ON DELETE RESTRICT) and record who

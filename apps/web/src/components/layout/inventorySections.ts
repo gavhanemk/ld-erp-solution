@@ -8,6 +8,10 @@
  */
 export interface InventorySection {
   label: string
+  /** A small label above this entry in the menu, starting a group of entries under it. */
+  heading?: string
+  /** The full name where the short label alone would not do — the breadcrumb ("Job Work In"). */
+  title?: string
   /** The tabs, in order; the first is where the sidebar entry goes. */
   tabs: Array<{ label: string; href: string }>
 }
@@ -47,15 +51,12 @@ export const INVENTORY_SECTIONS: InventorySection[] = [
       { label: 'Track & Trace', href: '/inventory/trace' },
     ],
   },
-  {
-    label: 'Job Work & Customer Goods',
-    tabs: [
-      // "Job Work Out": our goods sent to job workers, on a Job Work Challan — never
-      // the Sales delivery challan, which sends goods to a customer (28 Nov 2026).
-      { label: 'Job Work Out', href: '/inventory/job-work' },
-      { label: 'Job Work In', href: '/inventory/customer-material' },
-    ],
-  },
+  // Job Work (owner, 12 Dec 2026): In and Out are two menu entries under one heading, not
+  // two tabs on one screen, which users found confusing. "In": customers' goods that come
+  // to us for work. "Out": our goods sent to job workers, on a Job Work Challan — never the
+  // Sales delivery challan, which sends goods to a customer (28 Nov 2026).
+  { label: 'In', heading: 'Job Work', title: 'Job Work In', tabs: [{ label: 'Job Work In', href: '/inventory/customer-material' }] },
+  { label: 'Out', title: 'Job Work Out', tabs: [{ label: 'Job Work Out', href: '/inventory/job-work' }] },
 ]
 
 /** The page and anything under it: /inventory/stock covers /inventory/stock/abc. */

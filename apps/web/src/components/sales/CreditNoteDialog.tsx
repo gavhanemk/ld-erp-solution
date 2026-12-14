@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, FileText, Info, Loader2, ReceiptText, RotateCcw, Save, Undo2, X } from 'lucide-react'
 import { api, ApiError, type Paginated } from '@/lib/api'
+import { fetchEveryPage } from '@/lib/export'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
 import { Section } from '@/components/purchase/Section'
@@ -112,9 +113,10 @@ export function CreditNoteDialog({
     setNotes('')
     setDraft({})
     setInvoiceId(presetInvoice ?? '')
-    api
-      .get<Paginated<InvoiceOption>>('/sales/invoices?limit=200')
-      .then((res) => setInvoices(res.data.filter((i) => i.status !== 'CANCELLED')))
+    // Every page: an older invoice past the newest 200 must still be chosen, and one the window was
+    // opened for must not read "Choose the invoice" (capped-lists audit M2).
+    fetchEveryPage<InvoiceOption>((page) => `/sales/invoices?limit=200&page=${page}`)
+      .then((res) => setInvoices(res.rows.filter((i) => i.status !== 'CANCELLED')))
       .catch(() => {})
   }, [open, presetInvoice])
 

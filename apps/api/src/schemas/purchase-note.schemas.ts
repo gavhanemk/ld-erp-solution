@@ -40,6 +40,10 @@ const REASONS = [
   'EXCESS_BILLING',
   'POST_PURCHASE_DISCOUNT',
   'OTHER',
+  // Job Work Out Phase 4 (R37): raised from the Settle list.
+  'LOST_AT_JOB_WORKER',
+  'EXCESS_PROCESS_LOSS',
+  'REJECTED_WORKMANSHIP',
 ] as const
 /** The accounts desk's classification. Never accepted on create or update. */
 const GST_TREATMENTS = [

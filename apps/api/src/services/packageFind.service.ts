@@ -2,6 +2,7 @@ import { prisma, type Prisma } from '@ld-erp/database'
 import { z } from 'zod'
 import { normaliseCode, round3 } from './package.service'
 import { ITEM_SHADE } from '../lib/fabric'
+import { GRN_ORDER_SELECT, GRN_ORDERS_SELECT, ordersOfReceipt, poNumbersText, receiptOnOrder } from '../lib/grnOrders'
 
 /*
  * Finding a sticker without knowing its number.
@@ -43,20 +44,25 @@ async function receiptIds(where: { q?: string; supplierId?: string; poId?: strin
       : prisma.gRN.findMany({
           where: {
             ...(grnId ? { id: grnId } : {}),
-            ...(poId ? { poId } : {}),
-            ...(supplierId ? { po: { supplierId } } : {}),
-            ...(q
-              ? {
-                  OR: [
-                    { grnNumber: { contains: q, mode: ci } },
-                    { challanNo: { contains: q, mode: ci } },
-                    { supplierBillNo: { contains: q, mode: ci } },
-                    { supplierInvoiceNo: { contains: q, mode: ci } },
-                    { po: { poNumber: { contains: q, mode: ci } } },
-                    { po: { supplier: { name: { contains: q, mode: ci } } } },
-                  ],
-                }
-              : {}),
+            // A Book GRN receipt is against several POs and has a supplier of its own (11 Dec 2026).
+            ...(supplierId ? { supplierId } : {}),
+            AND: [
+              ...(poId ? [receiptOnOrder(poId)] : []),
+              ...(q
+                ? [
+                    {
+                      OR: [
+                        { grnNumber: { contains: q, mode: ci } },
+                        { challanNo: { contains: q, mode: ci } },
+                        { supplierBillNo: { contains: q, mode: ci } },
+                        { supplierInvoiceNo: { contains: q, mode: ci } },
+                        { lines: { some: { poLine: { po: { poNumber: { contains: q, mode: ci } } } } } },
+                        { supplier: { name: { contains: q, mode: ci } } },
+                      ],
+                    },
+                  ]
+                : []),
+            ],
           },
           select: { id: true },
           take: 500,
@@ -191,7 +197,7 @@ async function describe(rows: Row[]) {
   const sourceIds = [...new Set(rows.map((r) => r.sourceId).filter((x): x is string => !!x))]
   const [grns, customerGrns, moves] = await Promise.all([
     sourceIds.length
-      ? prisma.gRN.findMany({ where: { id: { in: sourceIds } }, select: { id: true, grnNumber: true, grnDate: true, challanNo: true, po: { select: { poNumber: true, supplier: { select: { name: true } } } } } })
+      ? prisma.gRN.findMany({ where: { id: { in: sourceIds } }, select: { id: true, grnNumber: true, grnDate: true, challanNo: true, po: { select: GRN_ORDER_SELECT }, supplier: { select: { name: true } }, ...GRN_ORDERS_SELECT } })
       : Promise.resolve([]),
     sourceIds.length
       ? prisma.customerGRN.findMany({ where: { id: { in: sourceIds } }, select: { id: true, grnNumber: true, receiptDate: true, challanNumber: true, customer: { select: { name: true } }, so: { select: { soNumber: true } } } })
@@ -230,7 +236,7 @@ async function describe(rows: Row[]) {
       lotNo: r.lotNo,
       owner: r.ownerCustomer?.name ?? null,
       came: g
-        ? { ref: g.grnNumber, date: g.grnDate, challan: g.challanNo, po: g.po?.poNumber ?? null, from: g.po?.supplier?.name ?? null }
+        ? { ref: g.grnNumber, date: g.grnDate, challan: g.challanNo, po: poNumbersText(ordersOfReceipt(g)) || null, from: g.supplier?.name ?? null }
         : c
           ? { ref: c.grnNumber, date: c.receiptDate, challan: c.challanNumber, po: c.so?.soNumber ?? null, from: c.customer.name }
           : { ref: r.sourceRef, date: r.createdAt, challan: null, po: null, from: null },
@@ -257,7 +263,7 @@ export async function findOptions() {
     prisma.warehouse.findMany({ where: { id: { in: storeIds } }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     prisma.gRN.findMany({
       where: { id: { in: sourceIds } },
-      select: { id: true, grnNumber: true, grnDate: true, challanNo: true, poId: true, po: { select: { poNumber: true, supplierId: true, supplier: { select: { name: true } } } } },
+      select: { id: true, grnNumber: true, grnDate: true, challanNo: true, poId: true, po: { select: GRN_ORDER_SELECT }, supplierId: true, supplier: { select: { name: true } }, ...GRN_ORDERS_SELECT },
       orderBy: { grnDate: 'desc' },
     }),
     prisma.customerGRN.findMany({
@@ -281,8 +287,8 @@ export async function findOptions() {
   const suppliers = new Map<string, { id: string; name: string }>()
   const pos = new Map<string, { id: string; poNumber: string; supplierId: string }>()
   for (const g of grns) {
-    if (g.po?.supplierId) suppliers.set(g.po.supplierId, { id: g.po.supplierId, name: g.po.supplier?.name ?? '' })
-    if (g.poId && g.po) pos.set(g.poId, { id: g.poId, poNumber: g.po.poNumber, supplierId: g.po.supplierId })
+    suppliers.set(g.supplierId, { id: g.supplierId, name: g.supplier?.name ?? '' })
+    for (const o of ordersOfReceipt(g)) pos.set(o.id, { id: o.id, poNumber: o.poNumber, supplierId: g.supplierId })
   }
   const byText = (a: string, b: string) => a.localeCompare(b, 'en', { numeric: true })
   return {
@@ -291,8 +297,9 @@ export async function findOptions() {
     suppliers: [...suppliers.values()].sort((a, b) => byText(a.name, b.name)),
     pos: [...pos.values()].sort((a, b) => byText(b.poNumber, a.poNumber)),
     receipts: [
-      ...grns.map((g) => ({ id: g.id, number: g.grnNumber, challan: g.challanNo, date: g.grnDate, from: g.po?.supplier?.name ?? '', poId: g.poId, supplierId: g.po?.supplierId ?? null, soId: null as string | null })),
-      ...customerGrns.map((c) => ({ id: c.id, number: c.grnNumber, challan: c.challanNumber, date: c.receiptDate, from: c.customer.name, poId: null as string | null, supplierId: null as string | null, soId: c.soId })),
+      // poIds: every PO of the receipt, so a PO filter finds a Book GRN receipt too.
+      ...grns.map((g) => ({ id: g.id, number: g.grnNumber, challan: g.challanNo, date: g.grnDate, from: g.supplier?.name ?? '', poId: g.poId, poIds: ordersOfReceipt(g).map((o) => o.id), supplierId: g.supplierId as string | null, soId: null as string | null })),
+      ...customerGrns.map((c) => ({ id: c.id, number: c.grnNumber, challan: c.challanNumber, date: c.receiptDate, from: c.customer.name, poId: null as string | null, poIds: [] as string[], supplierId: null as string | null, soId: c.soId })),
     ],
     lots: [...new Set(packages.map((p) => p.lotNo).filter((x): x is string => !!x))].sort(byText),
     racks: [...new Set(packages.map((p) => p.rack).filter((x): x is string => !!x))].sort(byText),

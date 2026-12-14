@@ -276,7 +276,11 @@ export async function packageTrace(id: string) {
   const line = pkg.grnLineId
     ? await prisma.gRNLine.findUnique({
         where: { id: pkg.grnLineId },
-        select: { grn: { select: { id: true, grnNumber: true, createdAt: true, createdBy: { select: { name: true } }, po: { select: { poNumber: true, supplier: { select: { name: true } } } } } } },
+        // The receipt's own supplier, and the PO this line came on (a Book GRN receipt has several, 11 Dec 2026).
+        select: {
+          poLine: { select: { po: { select: { poNumber: true } } } },
+          grn: { select: { id: true, grnNumber: true, createdAt: true, createdBy: { select: { name: true } }, po: { select: { poNumber: true } }, supplier: { select: { name: true } } } },
+        },
       })
     : null
   if (line) {
@@ -285,8 +289,9 @@ export async function packageTrace(id: string) {
       phase: 'purchase',
       title: `Received on ${line.grn.grnNumber}`,
       detail: [
-        line.grn.po?.supplier?.name,
-        line.grn.po ? `PO ${line.grn.po.poNumber}` : null,
+        line.grn.supplier?.name,
+        // single PO only: the line's own PO first; the receipt's only for a line that names none
+        (line.poLine?.po ?? line.grn.po) ? `PO ${(line.poLine?.po ?? line.grn.po)!.poNumber}` : null,
         pkg.lotNo ? `Lot ${pkg.lotNo}` : null,
         roll ? rollWords({ no: roll.rollNo, of: roll.of, inLot: roll.inLot }) : null,
       ]

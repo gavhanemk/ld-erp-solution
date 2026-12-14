@@ -31,10 +31,15 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../packages/database/src/index'
 import { eWayRule } from '../apps/api/src/services/jobWork/eway'
 import { assertStoresOffer, offeredSql, storeOffers } from '../apps/api/src/services/availability.service'
-import { lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
+import { lineFigures, lossAgainstNorm, settleFigures, spreadOverChallans } from '../apps/api/src/services/jobWork/figures'
+import { chargeQty } from '../apps/api/src/services/jobWork/charges.service'
+import { jobWorkBillRates, jobWorkLost } from '../apps/api/src/reports/definitions/job-work-settle'
+import { tdsPendingRegister } from '../apps/api/src/reports/definitions/tds-register'
+import { postDocument } from '../apps/api/src/services/accounts/posting.service'
 import { recordMovement } from '../apps/api/src/services/stock.service'
 import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.service'
 import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
+import { itc04Sent } from '../apps/api/src/reports/definitions/itc04-sent'
 import { jobWorkPending } from '../apps/api/src/reports/definitions/job-work-pending'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
@@ -56,6 +61,7 @@ const iso = (d: Date | string | null | undefined) => (d ? new Date(d).toISOStrin
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 const round2 = (n: number) => Math.round(n * 100) / 100
+const round4 = (n: number) => Math.round(n * 10_000) / 10_000
 
 async function login(email: string, password: string): Promise<string | null> {
   const r = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) })
@@ -91,6 +97,9 @@ async function unit(companyId: string, letter: 'A' | 'B', call: Call) {
   return { supplier, store: await prisma.warehouse.findUniqueOrThrow({ where: { id: store.id } }) }
 }
 
+/** ITC-04's filing frequency as it was before the run: put back at the end, whatever happens. */
+let restoreItc04: (() => Promise<unknown>) | null = null
+
 async function main() {
   const email = process.env.E2E_EMAIL
   const password = process.env.E2E_PASSWORD
@@ -101,6 +110,10 @@ async function main() {
   const senderToken = await login(email, password)
   if (!senderToken) throw new Error('login failed')
   const call = caller(senderToken)
+  // ITC-04's filing frequency has no default (owner, 12 Dec 2026): yearly for this run, put back after.
+  const itc04Before = String((await call('GET', '/settings/preferences')).body?.data?.itc04Frequency ?? '')
+  await call('PATCH', '/settings/preferences', { itc04Frequency: 'YEARLY' })
+  restoreItc04 = () => call('PATCH', '/settings/preferences', { itc04Frequency: itc04Before })
 
   // ── Two more people, made on the demo the first time ──
   // The approver: a second Super Admin, so "never the sender" is satisfied.
@@ -263,15 +276,32 @@ async function main() {
   if (!okay(r1)) return
   const r1Id = await latestReceipt()
 
+  // Close by hand writes the rest off as LOST with a loss reason (D2; owner, 12 Dec 2026): by
+  // someone who approves stock other than the sender — the sender here is `call`, so `approverCall`.
+  const lostInTransit = await prisma.lossReason.upsert({
+    where: { name: 'ZZTEST JW Lost on the road' },
+    create: { name: 'ZZTEST JW Lost on the road', paidBy: 'US', appliesTo: 'BOTH', isActive: true, sortOrder: 900 },
+    update: { paidBy: 'US', appliesTo: 'BOTH', isActive: true },
+  })
+  const bySender = await call('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest', lossReasonId: lostInTransit.id })
+  check('D2: the person who sent the challan cannot close it by hand', bySender.status === 403 && bySender.body?.code === 'SAME_PERSON', [bySender.status, bySender.body?.code])
+  const noReason = await approverCall('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest' })
+  check('D2: closing by hand needs a loss reason', noReason.status === 400 && /loss reason/.test(JSON.stringify(noReason.body ?? {})), [noReason.status, noReason.body?.message])
   const closeByHand = async () => {
-    const r = await call('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest' })
-    const written = await prisma.jobWorkReturn.findFirst({ where: { challanId: c4Id, cancelledAt: null, notes: { startsWith: 'Closed by hand' } }, orderBy: { createdAt: 'desc' } })
+    const r = await approverCall('POST', `/inventory/job-work/${c4Id}/close`, { reason: 'ZZTEST unit will not return the rest', lossReasonId: lostInTransit.id })
+    const written = await prisma.jobWorkReturn.findFirst({ where: { challanId: c4Id, cancelledAt: null, notes: { startsWith: 'Closed by hand' } }, orderBy: { createdAt: 'desc' }, include: { lines: true } })
     return { r, written }
   }
   const first = await closeByHand()
   const closed1 = await challanOf(c4Id)
   check('closed by hand, the rest is written off on a receipt of its own', okay(first.r) && !!first.written && closed1.status === 'CLOSED' && closed1.closedAt != null, [first.r.status, first.r.body?.message])
   if (!first.written) return
+  const lostLine = first.written.lines[0]
+  check(
+    'D2: what was still out (6) is LOST with its reason, not wasted',
+    Number(lostLine?.lostQty) === 6 && Number(lostLine?.wastedQty) === 0 && lostLine?.lostReasonId === lostInTransit.id && lostLine?.lostPaidBy === 'US',
+    lostLine && { lost: lostLine.lostQty, wasted: lostLine.wastedQty, paidBy: lostLine.lostPaidBy },
+  )
 
   // Closed by hand: the clerk may not open it again, by either receipt.
   const refusedLast = await clerkCall('PATCH', `/inventory/job-work/returns/${first.written.id}/cancel`, { reason: 'ZZTEST trying to reopen' })
@@ -325,6 +355,418 @@ async function main() {
   await phaseOne({ call, approverCall, clerkCall, A, B, fabric, firstChallan: c1.body.data.challanNumber as string })
   await phaseTwo({ call, approverCall, clerkCall, A, B, fabric })
   await phaseThree({ call, approverCall, A, B, fabric })
+  await phaseFour({ call, approverCall, A, fabric })
+  await phaseSix({ call, approverCall, A, B, fabric })
+  await phaseSeven({ call, B, fabric })
+}
+
+/**
+ * Phase 4: settle, charges, bills and value (docs/15 §15). S1 end to end (charges
+ * into stock value, rework charged once, proposals at the frozen value, lost,
+ * debit notes, the bill and its GST, MSME due date, the order closed), S6 (bill
+ * matching and approval), E8–E12, E19–E22, D1, D2 (already), D4, D8, D11.
+ */
+async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, approverCall, A, fabric } = ctx
+  const ORD = '/inventory/job-work/orders'
+  const JW = '/inventory/job-work'
+  const RCV = '/inventory/job-work/receipts'
+  const store = fabric.warehouseId
+  const rid = () => `zz-p4-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  const money = (n: number) => Math.round(n * 100) / 100
+  const valueIn = async (itemId: string, warehouseId: string, grade: string) =>
+    (
+      await prisma.$queryRaw<{ qty: number; value: number }[]>`
+        select coalesce(sum("inQty" - "outQty"), 0)::float8 qty, coalesce(sum(("inQty" - "outQty") * coalesce("unitRate", 0)), 0)::float8 value
+        from ld_erp.stock_ledger where "itemId" = ${itemId} and "warehouseId" = ${warehouseId} and ownership = 'OWNED' and grade = ${grade} and "sizeId" is null`
+    )[0]
+  console.log('\nPhase 4 — settle, charges, bills and value (S1, S6, E8–E12, E19–E22)')
+
+  // ── Setup: its own panel at ₹38, a store the passed pieces go to (so the panel's average stays ₹38 for the next run) ──
+  const rawCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', parentId: { not: null }, name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  const pcs = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+  const panel =
+    (await prisma.item.findFirst({ where: { name: 'ZZTEST P4 Panel' }, select: { id: true } }))?.id ??
+    ((await call('POST', '/masters/items', { name: 'ZZTEST P4 Panel', categoryId: rawCat.id, uomId: pcs.id })).body?.data?.id as string)
+  const have = (await valueIn(panel, store, 'A')).qty
+  if (have < 700) {
+    const c = await call('POST', '/inventory/adjustments', { warehouseId: store, reason: 'ZZTEST stock for the Phase 4 checks', lines: [{ itemId: panel, countedQty: have + 700, unitRate: 38 }] })
+    if (c.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${c.body.data.id}/approve`, {})
+  }
+  let passStore = await prisma.warehouse.findFirst({ where: { name: 'ZZTEST JW Passed Store' }, select: { id: true } })
+  if (!passStore) {
+    const made = await call('POST', '/masters/warehouses', { name: 'ZZTEST JW Passed Store', kind: 'GENERAL' })
+    if (!okay(made)) throw new Error(`Could not make the passed store: ${made.status} ${made.body?.message}`)
+    passStore = { id: made.body.data.id }
+  }
+  const reasonNamed = (name: string, paidBy: 'VENDOR' | 'US' | 'SUPPLIER', appliesTo: 'FABRIC' | 'PIECES' | 'BOTH') =>
+    prisma.lossReason.upsert({ where: { name }, create: { name, paidBy, appliesTo, isActive: true, sortOrder: 900 }, update: { paidBy, appliesTo, isActive: true } })
+  const workmanship = await reasonNamed('ZZTEST JW Workmanship', 'VENDOR', 'PIECES')
+  const unitDamage = await reasonNamed('ZZTEST JW Unit damage', 'VENDOR', 'BOTH')
+  const ourMaterial = await reasonNamed('ZZTEST JW Our material', 'US', 'BOTH')
+  const lostThere = await reasonNamed('ZZTEST JW Lost at the unit', 'VENDOR', 'BOTH')
+  const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
+  const wash = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWWSH' } })
+  const checksOk = [{ check: 'Position', ok: true }, { check: 'Colour', ok: true }]
+  // The SAC the embroidery process names, in the HSN/SAC master (the bill's GST comes from there).
+  const sac = emb.jobWorkSac?.trim() || '9988'
+  const sacRow =
+    (await prisma.hsnCode.findFirst({ where: { code: sac }, select: { gstRate: true, isActive: true } })) ??
+    (await prisma.hsnCode.create({ data: { code: sac, description: 'ZZTEST textile job work', kind: 'SERVICES', gstRate: 5 }, select: { gstRate: true, isActive: true } }))
+  if (!sacRow.isActive) await prisma.hsnCode.update({ where: { code: sac }, data: { isActive: true } })
+  // 9988 too: a process with no SAC of its own bills under it (washing here).
+  if (!(await prisma.hsnCode.findFirst({ where: { code: '9988' } }))) await prisma.hsnCode.create({ data: { code: '9988', description: 'ZZTEST job work on goods of others', kind: 'SERVICES', gstRate: 5 } })
+  await prisma.hsnCode.update({ where: { code: '9988' }, data: { isActive: true } })
+  const gstPct = Number(sacRow.gstRate)
+  // Settings this section changes, put back at the end.
+  const prefsBefore = (await call('GET', '/settings/preferences')).body?.data ?? {}
+  const setPref = (body: Record<string, unknown>) => call('PATCH', '/settings/preferences', body)
+  // Registered (an unregistered job worker charges no GST), micro, no written agreement — put back at the end.
+  const supplierBefore = await prisma.supplier.findUniqueOrThrow({ where: { id: A.supplier.id }, select: { isMsme: true, msmeCategory: true, msmeWrittenAgreement: true, creditDays: true, gstin: true } })
+  const company = await prisma.company.findFirstOrThrow({ select: { gstin: true } })
+  const sameState = (company.gstin ?? '27').slice(0, 2)
+  await prisma.supplier.update({ where: { id: A.supplier.id }, data: { isMsme: true, msmeCategory: 'MICRO', msmeWrittenAgreement: false, gstin: supplierBefore.gstin ?? `${sameState}ZZTST1234Z1Z5` } })
+  // The check's own expense head (Masters → Expense Heads: an item under Expenses), made the first time.
+  let head = await prisma.item.findFirst({ where: { name: 'ZZTEST JW Job Work Charges' }, select: { id: true, name: true } })
+  if (!head) {
+    const expCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, OR: [{ parentId: null, itemGroup: 'EXPENSES' }, { parent: { itemGroup: 'EXPENSES', isActive: true } }] }, orderBy: { name: 'asc' }, select: { id: true } })
+    const made = await call('POST', '/masters/items', { name: 'ZZTEST JW Job Work Charges', categoryId: expCat.id, uomId: pcs.id })
+    if (!okay(made)) throw new Error(`Could not make the expense head: ${made.status} ${made.body?.message}`)
+    head = { id: made.body.data.id, name: made.body.data.name }
+  }
+  await prisma.item.update({ where: { id: head.id }, data: { isActive: true } })
+
+  const order = async (body: Record<string, unknown>) => {
+    const r = await call('POST', ORD, { jobWorkerId: A.supplier.id, release: true, ...body })
+    if (!okay(r)) throw new Error(`Could not make the order: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; orderNumber: string; lines: Array<{ id: string }> }
+  }
+  const setRate = (orderId: string, rate: number) => approverCall('POST', `${ORD}/${orderId}/amend`, { rate, rateReason: 'ZZTEST Phase 4 agreed rate' })
+  const send = async (orderId: string, qty: number) => {
+    const r = await call('POST', JW, { jobWorkerId: A.supplier.id, orderId, fromWarehouseId: store, lines: [{ itemId: panel, qty }] })
+    if (!okay(r)) throw new Error(`Could not send: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; challanNumber: string; lines: Array<{ id: string }> }
+  }
+  const receive = (lines: Array<Record<string, unknown>>) => call('POST', RCV, { jobWorkerId: A.supplier.id, theirChallanNo: `ZZ-${Date.now().toString().slice(-6)}`, requestId: rid(), lines })
+  const lineOfReceipt = async (receiptId: string) => prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: receiptId } })
+  const inspect = (returnId: string, line: Record<string, unknown>) => call('POST', `${RCV}/inspections`, { returnId, requestId: rid(), lines: [{ checks: checksOk, ...line }] })
+  const chargesOf = (orderId: string) => prisma.jobWorkCharge.findMany({ where: { orderId }, orderBy: { createdAt: 'asc' } })
+  const proposalsOf = (orderId: string) => prisma.jobWorkProposal.findMany({ where: { orderId }, orderBy: { createdAt: 'asc' } })
+
+  // ── S1: 600 panels at ₹38, embroidery at ₹4.50 a piece, 0.5% loss, inspected ──
+  const o1 = await order({ operationId: emb.id, lossNormPct: 0.5, inspectionRequired: true, lines: [{ inputItemId: panel, plannedQty: 600 }] })
+  const rate1 = await setRate(o1.id, 4.5)
+  check('R3: the rate is set by someone else who approves purchases: ₹4.50 a piece', okay(rate1), [rate1.status, rate1.body?.message])
+  const c1 = await send(o1.id, 600)
+  const ol1 = o1.lines[0].id
+  const r1 = await receive([{ orderLineId: ol1, receivedQty: 590, theirQty: 590, warehouseId: store }])
+  check('S1: 590 come back, 10 still out', okay(r1), [r1.status, r1.body?.message])
+  if (!okay(r1)) return
+  const rec1 = r1.body.data.receipts[0].id as string
+  const line1 = await lineOfReceipt(rec1)
+  // What one panel is worth, frozen on the receipt: ₹38 when the store's panels average ₹38 (other runs may
+  // move that average by paisa); every figure below is worked from it, as the spec's are from ₹38.
+  const v1 = Number(line1.valuePerUnit)
+  check(`S1: each panel is worth what it left at (₹${v1}, about ₹38), frozen on the receipt line`, Math.abs(v1 - 38) < 0.5, line1.valuePerUnit)
+  check('E20: nothing is billed before inspection — no charge on the order yet', (await chargesOf(o1.id)).length === 0, (await chargesOf(o1.id)).length)
+  const early = await call('POST', `${ORD}/bills`, { jobWorkerId: A.supplier.id, supplierInvoiceNo: `ZZ-E20-${Date.now()}`, supplierInvoiceDate: new Date().toISOString(), requestId: rid(), lines: [{ chargeId: 'zz-no-charge', qty: 1, rate: 4.5 }] })
+  check('E20: a bill with nothing inspected is refused: "Nothing to bill"', early.status === 400 && early.body?.code === 'NOTHING_TO_BILL', [early.status, early.body?.code])
+
+  const passedBefore = await valueIn(panel, passStore.id, 'A')
+  const q1 = await inspect(rec1, { returnLineId: line1.id, inspectedQty: 590, passedQty: 570, reworkQty: 12, rejectedQty: 6, rejectReasonId: workmanship.id, damagedQty: 2, damagedReasonId: unitDamage.id, passedWarehouseId: passStore.id })
+  check('S1: inspected — 570 passed, 12 rework, 6 rejected (workmanship), 2 damaged (unit)', okay(q1), [q1.status, q1.body?.message])
+  if (!okay(q1)) return
+  const ch1 = await chargesOf(o1.id)
+  check('S1 / R30: one charge, on the 570 passed only (the 6 rejected and 2 damaged are the job worker\'s fault): 570 × ₹4.50 = ₹2,565.00', ch1.length === 1 && Number(ch1[0].pieces) === 570 && Number(ch1[0].amount) === 2565, ch1.map((c) => ({ pieces: c.pieces, amount: c.amount })))
+  const passedAfter = await valueIn(panel, passStore.id, 'A')
+  check(`D4 / R46: the 570 passed panels come into stock at value + charge (₹${v1} + ₹4.50; ₹42.50 at ₹38): ₹${money(570 * v1 + 2565)}`, round3(passedAfter.qty - passedBefore.qty) === 570 && Math.abs(money(passedAfter.value - passedBefore.value) - money(570 * v1 + 2565)) <= 0.01, { qty: passedAfter.qty - passedBefore.qty, value: money(passedAfter.value - passedBefore.value) })
+  const pr1 = await proposalsOf(o1.id)
+  const rej1 = pr1.find((p) => p.kind === 'REJECTED')
+  const dmg1 = pr1.find((p) => p.kind === 'DAMAGED')
+  check(`S1 / R37: the 6 rejected for workmanship are proposed at 6 × ₹${v1} = ₹${money(6 * v1)} (₹228.00 at ₹38)`, !!rej1 && Number(rej1.qty) === 6 && Number(rej1.amount) === money(6 * v1), rej1 && { qty: rej1.qty, amount: rej1.amount })
+  check(`S1 / D1: the 2 damaged at 2 × ₹${v1} = ₹${money(2 * v1)} (₹76.00 at ₹38), at the frozen value`, !!dmg1 && Number(dmg1.qty) === 2 && Number(dmg1.amount) === money(2 * v1) && Number(dmg1.valuePerUnit) === v1, dmg1 && { qty: dmg1.qty, amount: dmg1.amount })
+
+  // Rework: back, received, passed — charged once (R32).
+  const rw = await call('POST', `${RCV}/${rec1}/rework`, { requestId: rid(), lines: [{ returnLineId: line1.id, qty: 12 }] })
+  check('S1: the 12 go back for rework, with no new charge', okay(rw) && (await chargesOf(o1.id)).length === 1, [rw.status, rw.body?.message])
+  if (!okay(rw)) return
+  const rwChallan = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: rw.body.data.id }, include: { lines: true } })
+  const rwBack = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store }])
+  const rwRec = rwBack.body?.data?.receipts?.[0]?.id as string
+  const rwLine = rwRec ? await lineOfReceipt(rwRec) : null
+  const rwQ = rwLine ? await inspect(rwRec, { returnLineId: rwLine.id, inspectedQty: 12, passedQty: 12, passedWarehouseId: passStore.id }) : null
+  const ch1b = await chargesOf(o1.id)
+  check('S1: the 12 reworked pass and are charged once: 12 × ₹4.50 = ₹54.00 (₹2,619.00 in all)', !!rwQ && okay(rwQ) && ch1b.length === 2 && Number(ch1b[1].amount) === 54 && money(ch1b.reduce((t, c) => t + Number(c.amount), 0)) === 2619, ch1b.map((c) => c.amount))
+
+  // The 10 never come back: written off as lost, the job worker pays (E11, D2).
+  const lost = await approverCall('POST', `${JW}/${c1.id}/close`, { reason: 'ZZTEST unit says the 10 are lost', lossReasonId: lostThere.id })
+  const lost1 = (await proposalsOf(o1.id)).find((p) => p.kind === 'LOST')
+  check(`E11: the 10 still out are written off as lost; the job worker pays — proposed at what they left at, about ₹380.00`, okay(lost) && !!lost1 && Number(lost1.qty) === 10 && Math.abs(Number(lost1.amount) - 10 * v1) <= 0.5, [lost.status, lost.body?.message, lost1?.amount])
+
+  // ── Debit notes (R37, D1, D11) ──
+  await setPref({ jobWorkDebitNoteGstPct: '' })
+  const noGst = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: rid() })
+  check('the first job work debit note is refused until its GST % is set ("ask your CA")', noGst.status === 400 && noGst.body?.code === 'DEBIT_NOTE_GST_NOT_SET', [noGst.status, noGst.body?.code])
+  await setPref({ jobWorkDebitNoteGstPct: '0', jobWorkRecoveryLedgerId: '' })
+  const noLedger = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: rid() })
+  check('…and until the ledger recoveries are credited to is picked in Settings (owner, 12 Dec)', noLedger.status === 400 && noLedger.body?.code === 'RECOVERY_LEDGER_NOT_SET', [noLedger.status, noLedger.body?.code])
+  const recovery = await prisma.ledger.findFirstOrThrow({ where: { partyType: null, isActive: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } })
+  await setPref({ jobWorkRecoveryLedgerId: recovery.id })
+  const mixed = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id, dmg1!.id], requestId: rid() })
+  check('one debit note is one kind: rejected and damaged together are refused', mixed.status === 400 && mixed.body?.code === 'MIXED_KINDS', [mixed.status, mixed.body?.code])
+  const rBefore = await valueIn(panel, store, 'R')
+  const once = rid()
+  const dn1 = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: once })
+  const dn1Again = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: once })
+  const dn1Other = await call('POST', `${ORD}/settle/raise`, { proposalIds: [rej1!.id], requestId: rid() })
+  const rAfter = await valueIn(panel, store, 'R')
+  check(`S1: the rejected 6 raise a debit note of ₹${Number(rej1!.amount)} (GST 0% as set)`, okay(dn1) && Math.abs(Number(dn1.body?.data?.totalAmount) - Number(rej1!.amount)) <= 0.5, [dn1.status, dn1.body?.message, dn1.body?.data?.totalAmount])
+  check('D11: the same request again makes no second note; another request is refused — already on a note', dn1Again.body?.repeat === true && dn1Again.body?.data?.id === dn1.body?.data?.id && dn1Other.status === 409 && dn1Other.body?.code === 'ALREADY_DECIDED', [dn1Again.body?.repeat, dn1Other.status, dn1Other.body?.code])
+  check(`owner, 12 Dec: their value leaves stock as recovered (₹${Number(rej1!.amount)}), the 6 pieces stay where they are at ₹0`, round3(rAfter.qty - rBefore.qty) === 0 && money(rBefore.value - rAfter.value) === Number(rej1!.amount), { qty: rAfter.qty - rBefore.qty, value: money(rBefore.value - rAfter.value) })
+  // Posted (in a transaction rolled back, so the demo keeps its draft): the recovery is credited to the chosen ledger.
+  let credited: string[] = []
+  await prisma
+    .$transaction(async (tx) => {
+      await tx.purchaseNote.update({ where: { id: dn1.body.data.id }, data: { status: 'POSTED', postedAt: new Date() } })
+      await postDocument(tx, 'PURCHASE_NOTE', dn1.body.data.id, null)
+      // The round-off of a note that is not a whole rupee goes to Round Off, as on every document; the recovery itself to the chosen ledger.
+      credited = (await tx.voucherLine.findMany({ where: { voucher: { sourceType: 'PURCHASE_NOTE', sourceId: dn1.body.data.id }, credit: { gt: 0 }, ledger: { name: { not: 'Round Off' } } }, select: { ledgerId: true } })).map((l) => l.ledgerId)
+      throw new Error('ROLL_BACK')
+    })
+    .catch((e) => (e.message === 'ROLL_BACK' ? null : (credited = [`error: ${e.message}`])))
+  check(`owner, 12 Dec: posted, the note credits the ledger picked in Settings (${recovery.name}), not one named in code`, credited.length > 0 && credited.every((l) => l === recovery.id), credited)
+  const dn2 = await call('POST', `${ORD}/settle/raise`, { proposalIds: [dmg1!.id], requestId: rid() })
+  const dn3 = await call('POST', `${ORD}/settle/raise`, { proposalIds: [lost1!.id], requestId: rid() })
+  check('S1: the damaged and the lost are raised too, at their frozen amounts', okay(dn2) && okay(dn3) && Math.abs(Number(dn2.body?.data?.totalAmount) - Number(dmg1!.amount)) <= 0.5 && Math.abs(Number(dn3.body?.data?.totalAmount) - Number(lost1!.amount)) <= 0.5, [dn2.body?.data?.totalAmount, dn3.body?.data?.totalAmount])
+
+  // ── The bill (S1, S6, E19, E21, D8) ──
+  const unbilled = ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).filter((c: any) => c.orderId === o1.id)
+  check("D8: the job worker's unbilled charges on the order: 570 and 12 pieces at ₹4.50", unbilled.length === 2 && unbilled[0].unbilled === 570 && unbilled[1].unbilled === 12, unbilled.map((c: any) => c.unbilled))
+  const billNo = `ZZ-AMB-${Date.now().toString().slice(-7)}`
+  const billBody = (lines: Array<Record<string, unknown>>, no = billNo) => ({ jobWorkerId: A.supplier.id, supplierInvoiceNo: no, supplierInvoiceDate: new Date().toISOString(), requestId: rid(), lines })
+  const over = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 588, rate: 4.5 }]))
+  check('S6 / E19: billing 588 against 570 passed is refused — never more than passed', over.status === 400 && over.body?.code === 'OVER_UNBILLED', [over.status, over.body?.code])
+  const cut = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 570, rate: 4 }]))
+  check('a lower rate is a deduction and needs its reason', cut.status === 400 && cut.body?.code === 'DEDUCTION_REASON', [cut.status, cut.body?.code])
+  await setPref({ jobWorkChargesHeadId: '' })
+  await call('PATCH', `/masters/operations/${emb.id}`, { jobWorkExpenseItemId: null })
+  const noHead = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 570, rate: 4.5 }]))
+  check('no expense head on the process and none in Settings: refused, saying where to pick it', noHead.status === 400 && noHead.body?.code === 'HEAD_NOT_SET', [noHead.status, noHead.body?.code])
+  await setPref({ jobWorkChargesHeadId: head.id })
+  const higher = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 570, rate: 5, reason: 'ZZTEST their bill says ₹5' }, { chargeId: ch1b[1].id, qty: 12, rate: 5 }]))
+  check('S6: billed at ₹5.00 against ₹4.50: it waits for approval, nothing booked', higher.status === 201 && higher.body?.data?.kind === 'REQUEST', [higher.status, higher.body?.message])
+  const reqId = higher.body?.data?.id as string
+  const selfApprove = await call('POST', `${ORD}/bills/requests/${reqId}/approve`, {})
+  check('S6: the person who keyed it cannot approve it', selfApprove.status === 403 && selfApprove.body?.code === 'SAME_PERSON', [selfApprove.status, selfApprove.body?.code])
+  const turnDown = await approverCall('POST', `${ORD}/bills/requests/${reqId}/reject`, { reason: 'ZZTEST the agreed rate is ₹4.50' })
+  check('…turned down by an approver: nothing booked, the charges stay unbilled', okay(turnDown) && ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).filter((c: any) => c.orderId === o1.id).length === 2, [turnDown.status, turnDown.body?.message])
+  const yearBefore = await prisma.purchaseInvoice.aggregate({ where: { supplierId: A.supplier.id, status: { not: 'CANCELLED' } }, _count: { _all: true } })
+  const booked = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 570, rate: 4.5 }, { chargeId: ch1b[1].id, qty: 12, rate: 4.5 }]))
+  const bill = okay(booked) ? await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: booked.body.data.id }, include: { lines: true } }) : null
+  const gst = bill ? money(Number(bill.cgst) + Number(bill.sgst) + Number(bill.igst)) : null
+  check(`S1: the bill: 582 × ₹4.50 = ₹2,619.00 + GST ${gstPct}% (from SAC ${sac} in the master)`, !!bill && Number(bill.taxableAmount) === 2619 && gst != null && Math.abs(gst - money((2619 * gstPct) / 100)) <= 0.015, bill && { taxable: bill.taxableAmount, gst, total: bill.totalAmount, said: booked.body?.message })
+  check(`R40: each line goes to the expense head (${head.name}) with the process's SAC ${sac}`, !!bill && bill.lines.every((l) => l.itemId === head.id && l.hsnCode === sac && l.departmentId === emb.departmentId), bill?.lines.map((l) => ({ item: l.itemId, sac: l.hsnCode })))
+  const firstPass = ch1b[0].chargeDate
+  const dueDays = bill?.dueDate ? Math.round((bill.dueDate.getTime() - firstPass.getTime()) / 86_400_000) : null
+  check('MSME (micro, no written agreement): due 15 days from when the pieces passed, not from the bill', dueDays === 15, { dueDays, said: booked.body?.message })
+  const dupNo = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch1b[0].id, qty: 1, rate: 4.5 }]))
+  check('E21: everything on the order is billed now, and the same bill number is not booked twice', dupNo.status >= 400, [dupNo.status, dupNo.body?.code])
+  const editBill = bill ? await call('PATCH', `/purchase/bills/${bill.id}`, { notes: 'ZZTEST edit' }) : null
+  check("D8: a job worker's bill is not edited line by line — cancel and book again", editBill?.status === 409 && editBill.body?.code === 'JOB_WORK_BILL', [editBill?.status, editBill?.body?.code])
+  void yearBefore
+
+  // ── Close the order (R38, E12) ──
+  const closed = await call('POST', `${ORD}/${o1.id}/close`, {})
+  const o1After = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id: o1.id }, select: { status: true } })
+  check('E12 / R38: everything billed and decided — the order closes, short-closed (10 were lost)', okay(closed) && o1After.status === 'SHORT_CLOSED', [closed.status, closed.body?.message, o1After.status])
+
+  // ── E8, E22, rate missing, waive, cancel a bill (a small order) ──
+  const o2 = await order({ operationId: emb.id, lossNormPct: 0.5, inspectionRequired: true, lines: [{ inputItemId: panel, plannedQty: 20 }] })
+  await setRate(o2.id, 4.5)
+  await send(o2.id, 20)
+  const r2 = await receive([{ orderLineId: o2.lines[0].id, receivedQty: 20, warehouseId: store }])
+  const rec2 = r2.body?.data?.receipts?.[0]?.id as string
+  const line2 = rec2 ? await lineOfReceipt(rec2) : null
+  const q2 = line2 ? await inspect(rec2, { returnLineId: line2.id, inspectedQty: 20, passedQty: 16, rejectedQty: 4, rejectReasonId: ourMaterial.id, passedWarehouseId: passStore.id }) : null
+  const ch2 = await chargesOf(o2.id)
+  check('E8: rejected for our material — the job worker still earns the charge: 16 + 4 pieces charged, no proposal', !!q2 && okay(q2) && ch2.length === 2 && money(ch2.reduce((t, c) => t + Number(c.pieces), 0)) === 20 && (await proposalsOf(o2.id)).length === 0, ch2.map((c) => ({ pieces: c.pieces, grade: c.grade })))
+  const passedCharge = ch2.find((c) => c.grade === 'A')!
+  const rejectCharge = ch2.find((c) => c.grade === 'R')!
+  const part = await call('POST', `${ORD}/bills`, billBody([{ chargeId: passedCharge.id, qty: 10, rate: 4.5 }], `ZZ-P4B-${Date.now().toString().slice(-7)}`))
+  check('a charge can be billed in part: 10 of the 16 passed', okay(part) && part.body?.data?.kind === 'BILL', [part.status, part.body?.message])
+  const amend = await setRate(o2.id, 5)
+  const after2 = await chargesOf(o2.id)
+  check(
+    'E22: the rate changes — the charge not yet billed takes ₹5.00; the one part-billed keeps ₹4.50',
+    okay(amend) && Number(after2.find((c) => c.id === rejectCharge.id)!.rate) === 5 && Number(after2.find((c) => c.id === passedCharge.id)!.rate) === 4.5,
+    [amend.status, amend.body?.message, after2.map((c) => c.rate)],
+  )
+  const unbilledNow = async (id: string) => ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).find((c: any) => c.id === id)
+  check('…6 of the 16 are still unbilled', (await unbilledNow(passedCharge.id))?.unbilled === 6, (await unbilledNow(passedCharge.id))?.unbilled)
+  const cancelPart = await call('PATCH', `/purchase/bills/${part.body?.data?.id}/cancel`, { reason: 'ZZTEST booked against the wrong bill' })
+  check("cancelling a job worker's bill makes its charges billable again: all 16", okay(cancelPart) && (await unbilledNow(passedCharge.id))?.unbilled === 16, [cancelPart.status, cancelPart.body?.message])
+  const waive = await approverCall('POST', `${ORD}/charges/${passedCharge.id}/waive`, { reason: 'ZZTEST not billed this time' })
+  check('waived: what was left unbilled of the passed charge is no longer billable', okay(waive) && !(await unbilledNow(passedCharge.id)), [waive.status, waive.body?.message])
+
+  // S6 to the end: billed above the order's rate, approved by someone else, booked — and the difference shown.
+  const aboveNo = `ZZ-P4A-${Date.now().toString().slice(-7)}`
+  const above = await call('POST', `${ORD}/bills`, billBody([{ chargeId: rejectCharge.id, qty: 4, rate: 5.5, reason: 'ZZTEST extra thread' }], aboveNo))
+  const approved = above.body?.data?.kind === 'REQUEST' ? await approverCall('POST', `${ORD}/bills/requests/${above.body.data.id}/approve`, {}) : null
+  check('S6: above the rate, approved by someone else: booked', !!approved && okay(approved) && /booked as/.test(approved.body?.message ?? ''), [above.status, above.body?.data?.kind, approved?.status, approved?.body?.message])
+  const rates = await prisma.$transaction((tx) => jobWorkBillRates.run({ prisma, tx, params: {}, rowCap: 100_000 }))
+  const aboveRow = rates.rows.find((r: any) => r.theirBill === aboveNo)
+  check('S6: the bill rates report shows it: 4 at ₹5.50 against ₹5.00, ₹2.00 above', !!aboveRow && aboveRow.kind === 'Above' && aboveRow.difference === 2 && aboveRow.billRate === 5.5 && aboveRow.orderRate === 5, aboveRow)
+  const lostRows = await prisma.$transaction((tx) => jobWorkLost.run({ prisma, tx, params: {}, rowCap: 100_000 }))
+  const s1Lost = lostRows.rows.find((r: any) => r.challan === c1.challanNumber)
+  check('R36 / Q8: the 10 lost on the S1 challan are on "Lost at job workers (ITC to review)", with their value and who pays', !!s1Lost && s1Lost.qty === 10 && s1Lost.value > 0 && s1Lost.paidBy === 'Job worker', s1Lost)
+
+  // Rate missing (owner, 12 Dec): an order with no rate — charges wait, billing is blocked, then the rate goes into stock.
+  const o3 = await order({ operationId: wash.id, inspectionRequired: false, lines: [{ inputItemId: panel, plannedQty: 8 }] })
+  const o3Row = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id: o3.id }, select: { rate: true, rateBasis: true } })
+  if (o3Row.rate == null) {
+    await send(o3.id, 8)
+    const before3p = await valueIn(panel, passStore.id, 'A')
+    const r3 = await receive([{ orderLineId: o3.lines[0].id, receivedQty: 8, warehouseId: passStore.id }])
+    const ch3 = await chargesOf(o3.id)
+    check('rate missing: the good pieces make a charge with no rate and no value in stock', okay(r3) && ch3.length === 1 && ch3[0].rate == null && Number(ch3[0].valueAdded) === 0, [r3.status, ch3.map((c) => ({ rate: c.rate, added: c.valueAdded }))])
+    const blocked = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch3[0].id, qty: Number(ch3[0].qty), rate: 1 }], `ZZ-P4R-${Date.now().toString().slice(-7)}`))
+    check('…billing it is blocked until a manager sets the rate', blocked.status === 409 && blocked.body?.code === 'RATE_MISSING', [blocked.status, blocked.body?.code])
+    const set3 = await setRate(o3.id, 2)
+    const ch3b = (await chargesOf(o3.id))[0]
+    const after3 = await valueIn(panel, passStore.id, 'A')
+    const expected = money(Number(ch3b.qty) * 2)
+    const material3 = money(8 * Number((await lineOfReceipt(r3.body.data.receipts[0].id)).valuePerUnit))
+    // TDS catch-up (owner, 12 Dec): a section whose yearly limit this bill crosses — its TDS also covers the year's earlier bills without.
+    const fy = new Date().getMonth() >= 3 ? new Date(new Date().getFullYear(), 3, 1) : new Date(new Date().getFullYear() - 1, 3, 1)
+    const yearBefore = Number((await prisma.purchaseInvoice.aggregate({ where: { supplierId: A.supplier.id, status: { not: 'CANCELLED' }, billDate: { gte: fy } }, _sum: { taxableAmount: true } }))._sum.taxableAmount ?? 0)
+    const untaxed = Number((await prisma.purchaseInvoice.aggregate({ where: { supplierId: A.supplier.id, status: { not: 'CANCELLED' }, billDate: { gte: fy }, tdsAmount: 0 }, _sum: { taxableAmount: true } }))._sum.taxableAmount ?? 0)
+    const companyId = (await prisma.company.findFirstOrThrow({ select: { id: true } })).id
+    const section = await prisma.tdsSection.create({
+      data: { companyId, section: '194C', label: `ZZTEST JW contractor ${Date.now().toString().slice(-6)}`, rate: 1, isActive: true, rates: { create: { effectiveFrom: fy, rate: 1, singleLimit: 10_000_000, yearlyLimit: Math.ceil(yearBefore) } } },
+    })
+    const tdsBefore = await prisma.supplier.findUniqueOrThrow({ where: { id: A.supplier.id }, select: { tdsSectionId: true } })
+    const pendingOf = async () => Number((await prisma.pendingTds.aggregate({ where: { supplierId: A.supplier.id }, _sum: { amount: true } }))._sum.amount ?? 0)
+    const pendingAtStart = await pendingOf()
+    await prisma.supplier.update({ where: { id: A.supplier.id }, data: { tdsSectionId: section.id } })
+    const tdsBill = await call('POST', `${ORD}/bills`, billBody([{ chargeId: ch3b.id, qty: Number(ch3b.qty), rate: 2 }], `ZZ-P4T-${Date.now().toString().slice(-7)}`))
+    const tb = okay(tdsBill) ? await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: tdsBill.body.data.id }, select: { tdsAmount: true, notes: true, taxableAmount: true, cgst: true, sgst: true, igst: true } }) : null
+    const own = Math.round(Number(tb?.taxableAmount ?? 0) * 0.01)
+    const catchUp = Math.round(untaxed * 0.01)
+    // A bill carries no more TDS than it is for (with the pending it may also take): the rest of the catch-up is pending TDS on the job worker.
+    const payableTb = Math.floor(Number(tb?.taxableAmount ?? 0) + Number(tb?.cgst ?? 0) + Number(tb?.sgst ?? 0) + Number(tb?.igst ?? 0))
+    const carried = Math.min(own + catchUp, payableTb)
+    check(
+      `TDS catch-up: the bill takes the year past the limit — TDS ₹${own} on it + catch-up on this year's earlier bills without (₹${untaxed}, ₹${catchUp}), as much as the bill can carry (₹${carried}), the rest named; shown on the bill`,
+      !!tb && Number(tb.tdsAmount) === carried && catchUp > 0 && /catch-up/.test(tb.notes ?? '') && (carried === own + catchUp || /pending TDS/.test(tb.notes ?? '')),
+      tb ? { tds: tb.tdsAmount, notes: tb.notes, said: tdsBill.body?.message } : [tdsBill.status, tdsBill.body?.code, tdsBill.body?.message],
+    )
+    const leftOver = own + catchUp - carried
+    const pendingNow = await pendingOf()
+    const register = await prisma.$transaction((tx) => tdsPendingRegister.run({ prisma, tx, params: {}, rowCap: 100_000 }))
+    const onRegister = register.rows.find((r: any) => r.supplier === 'ZZTEST JW Unit A')
+    check(
+      `…what it could not carry (₹${leftOver}) is pending TDS on the job worker, listed on the TDS register's Pending tab`,
+      leftOver > 0 && Math.abs(pendingNow - pendingAtStart - leftOver) <= 0.01 && !!onRegister && Math.abs(Number(onRegister.pending) - pendingNow) <= 0.01,
+      { pendingAtStart, pendingNow, leftOver, onRegister },
+    )
+    await prisma.supplier.update({ where: { id: A.supplier.id }, data: { tdsSectionId: tdsBefore.tdsSectionId } })
+    await prisma.tdsSection.update({ where: { id: section.id }, data: { isActive: false } })
+    check(`…set at ₹2: the charge takes it (₹${expected}), and its value goes into the 8 still in stock`, okay(set3) && Number(ch3b.amount) === expected && Number(ch3b.valueAdded) === expected && Math.abs(money(after3.value - before3p.value - material3) - expected) <= 0.01, { amount: ch3b.amount, added: ch3b.valueAdded, stockUp: money(after3.value - before3p.value), material3 })
+  } else {
+    check('rate missing: (skipped — the washing process found a rate on this demo)', true, o3Row.rate)
+  }
+
+  // ── Above the write-off limit: "Write off large job work losses", by name (owner, 12 Dec) ──
+  const permRow = async (module: string, action: string) => prisma.permission.upsert({ where: { module_action: { module, action } }, create: { module, action }, update: {} })
+  const role = (await prisma.role.findFirst({ where: { name: 'ZZTEST JW Stock Approver' } })) ?? (await prisma.role.create({ data: { name: 'ZZTEST JW Stock Approver', description: 'ZZTEST: approves stock, no large write-offs' } }))
+  for (const action of ['view', 'create', 'edit', 'approve']) {
+    const perm = await permRow('inventory', action)
+    await prisma.rolePermission.upsert({ where: { roleId_permissionId: { roleId: role.id, permissionId: perm.id } }, create: { roleId: role.id, permissionId: perm.id }, update: {} })
+  }
+  const named = await permRow('inventory.job-work-write-off', 'approve')
+  await prisma.rolePermission.deleteMany({ where: { roleId: role.id, permissionId: named.id } })
+  const stockLogin = { email: 'zztest.jw.stockapprover@example.com', pw: 'ZZtest#Stock1' }
+  let stockToken = await (async () => {
+    const r = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: stockLogin.email, password: stockLogin.pw }) })
+    return ((await r.json().catch(() => null)) as any)?.accessToken ?? null
+  })()
+  if (!stockToken) {
+    const existing = await prisma.user.findFirst({ where: { email: stockLogin.email } })
+    if (existing) await call('POST', `/settings/users/${existing.id}/reset-password`, { password: stockLogin.pw })
+    else await call('POST', '/settings/users', { name: 'ZZTEST JW Stock Approver', email: stockLogin.email, password: stockLogin.pw, roleId: role.id })
+    const r = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: stockLogin.email, password: stockLogin.pw }) })
+    stockToken = ((await r.json().catch(() => null)) as any)?.accessToken ?? null
+  }
+  if (stockToken) {
+    const stockCall = caller(stockToken)
+    await setPref({ jobWorkLostLimit: 1 })
+    const o5 = await order({ operationId: emb.id, lossNormPct: 0.5, inspectionRequired: true, lines: [{ inputItemId: panel, plannedQty: 2 }] })
+    await setRate(o5.id, 4.5)
+    const c5 = await send(o5.id, 2)
+    const refusedBig = await stockCall('POST', `${JW}/${c5.id}/close`, { reason: 'ZZTEST unit lost both', lossReasonId: ourMaterial.id })
+    check('above the write-off limit, someone who approves stock without "Write off large job work losses" is refused', refusedBig.status === 403 && refusedBig.body?.code === 'LOST_LIMIT', [refusedBig.status, refusedBig.body?.code])
+    await prisma.rolePermission.create({ data: { roleId: role.id, permissionId: named.id } })
+    // Who may do what is read again after 30 seconds (lib/access.ts); a role edited on the Roles screen clears it at once.
+    await new Promise((r) => setTimeout(r, 31_000))
+    const allowedBig = await stockCall('POST', `${JW}/${c5.id}/close`, { reason: 'ZZTEST unit lost both', lossReasonId: ourMaterial.id })
+    check('…given it by name, the same person may write it off', okay(allowedBig), [allowedBig.status, allowedBig.body?.message])
+    await prisma.rolePermission.deleteMany({ where: { roleId: role.id, permissionId: named.id } })
+    await setPref({ jobWorkLostLimit: Number(prefsBefore.jobWorkLostLimit ?? 25000) })
+  } else check('above the write-off limit: (the test login could not be made)', false)
+
+  // ── Lump sum (owner, 12 Dec): charged once when nothing is out, spread into what is still in stock ──
+  const o6 = await order({ operationId: wash.id, inspectionRequired: false, lines: [{ inputItemId: panel, plannedQty: 6 }] })
+  await prisma.jobWorkOrder.update({ where: { id: o6.id }, data: { rateBasis: 'LUMP_SUM' } })
+  await setRate(o6.id, 100)
+  await send(o6.id, 6)
+  const lumpBefore = await valueIn(panel, passStore.id, 'A')
+  const r6 = await receive([{ orderLineId: o6.lines[0].id, receivedQty: 6, warehouseId: passStore.id }])
+  const lumpAfter = await valueIn(panel, passStore.id, 'A')
+  const ch6 = await chargesOf(o6.id)
+  const lump = ch6.find((c) => c.source === 'LUMP_SUM')
+  const material6 = okay(r6) ? money(6 * Number((await lineOfReceipt(r6.body.data.receipts[0].id)).valuePerUnit)) : 0
+  check(
+    'lump sum: nothing out, so the ₹100 is charged once — and spread into the 6 pieces still in stock',
+    okay(r6) && !!lump && Number(lump.amount) === 100 && Number(lump.valueAdded) === 100 && Math.abs(money(lumpAfter.value - lumpBefore.value - material6) - 100) <= 0.01,
+    { lump: lump && { amount: lump.amount, added: lump.valueAdded }, stockUp: money(lumpAfter.value - lumpBefore.value), material6 },
+  )
+  const lumpBillable = ((await call('GET', `${ORD}/bills/unbilled?jobWorkerId=${A.supplier.id}`)).body?.data ?? []).filter((c: any) => c.orderId === o6.id)
+  check('…it is billed once, as one lump (the pieces are not billed on their own)', lumpBillable.length === 1 && lumpBillable[0].unbilled === 1 && lumpBillable[0].rate === 100, lumpBillable.map((c: any) => ({ unbilled: c.unbilled, rate: c.rate })))
+
+  // Pending TDS (owner, 12 Dec): the job worker's next bill takes it, without anyone asking; cancelled, it is pending again.
+  const pendingSum = async () => Number((await prisma.pendingTds.aggregate({ where: { supplierId: A.supplier.id }, _sum: { amount: true } }))._sum.amount ?? 0)
+  const pBefore = await pendingSum()
+  if (pBefore > 0 && lumpBillable.length) {
+    const nextBill = await call('POST', `${ORD}/bills`, billBody([{ chargeId: lumpBillable[0].id, qty: 1, rate: 100 }], `ZZ-P4N-${Date.now().toString().slice(-7)}`))
+    const nb = okay(nextBill) ? await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: nextBill.body.data.id }, select: { id: true, tdsAmount: true, notes: true, totalAmount: true } }) : null
+    const pAfter = await pendingSum()
+    const took = Math.round((pBefore - pAfter) * 100) / 100
+    check(
+      `pending TDS: the job worker's next bill takes it by itself — ₹${took} of ₹${pBefore} (as much as the bill can carry), written on the bill`,
+      !!nb && took > 0 && Math.abs(Number(nb.tdsAmount) - took) <= 0.01 && took <= Math.floor(Number(nb.totalAmount)) && /pending from earlier bills/.test(nb.notes ?? ''),
+      nb ? { tds: nb.tdsAmount, took, pBefore, pAfter, notes: nb.notes } : [nextBill.status, nextBill.body?.message],
+    )
+    if (nb) {
+      const undo = await call('PATCH', `/purchase/bills/${nb.id}/cancel`, { reason: 'ZZTEST pending TDS check' })
+      check('…that bill cancelled, the TDS it took is pending again', okay(undo) && Math.abs((await pendingSum()) - pBefore) <= 0.01, [undo.status, undo.body?.message, await pendingSum(), pBefore])
+    }
+  } else check('pending TDS: (nothing pending on the job worker to take)', false, pBefore)
+  // …or a payment that leaves room on its bill: ₹100 paid on the S1 bill takes it from what is still unpaid there.
+  const pPay = await pendingSum()
+  if (pPay > 0 && bill) {
+    const pay = await call('POST', '/purchase/payments', { billId: bill.id, amount: 100, mode: 'CASH', notes: 'ZZTEST pending TDS on a payment' })
+    const pr = okay(pay) ? await prisma.supplierPayment.findFirst({ where: { invoiceId: bill.id }, orderBy: { createdAt: 'desc' }, select: { id: true, tdsAmount: true } }) : null
+    const takenPay = Math.round((pPay - (await pendingSum())) * 100) / 100
+    check(`pending TDS: a part payment takes it too — ₹${takenPay} withheld on it`, !!pr && takenPay > 0 && Math.abs(Number(pr.tdsAmount) - takenPay) <= 0.01, pr ? { tds: pr.tdsAmount, takenPay } : [pay.status, pay.body?.message])
+    if (pr) {
+      const back = await call('POST', `/purchase/payments/${pr.id}/reverse`, { reason: 'ZZTEST pending TDS check' })
+      check('…the payment reversed, it is pending again', okay(back) && Math.abs((await pendingSum()) - pPay) <= 0.01, [back.status, back.body?.message])
+    }
+  }
+
+  // Put back what this section changed.
+  await prisma.supplier.update({ where: { id: A.supplier.id }, data: supplierBefore })
+  await setPref({ jobWorkDebitNoteGstPct: String(prefsBefore.jobWorkDebitNoteGstPct ?? ''), jobWorkChargesHeadId: String(prefsBefore.jobWorkChargesHeadId ?? ''), jobWorkRecoveryLedgerId: String(prefsBefore.jobWorkRecoveryLedgerId ?? '') })
 }
 
 type Call = ReturnType<typeof caller>
@@ -625,9 +1067,11 @@ async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   if (floor) {
     const floorCancel = await call('POST', `${ORD}/${floor.id}/cancel`, { reason: 'ZZTEST should be refused' })
     check('a floor order is not changed from Job Work Out', floorCancel.status === 409 && floorCancel.body?.code === 'NOT_STORE_ORDER', [floorCancel.status, floorCancel.body?.code])
+    // Since Phase 5 (R58) the list shows both by default, the floor's marked as theirs, with a link to the floor.
     const listed = await call('GET', `${ORD}?q=${encodeURIComponent(floor.orderNumber)}`)
-    const listedAll = await call('GET', `${ORD}?source=ALL&q=${encodeURIComponent(floor.orderNumber)}`)
-    check("the orders list is Job Work Out's by default; the floor's show with source=ALL", listed.body?.data?.length === 0 && listedAll.body?.data?.length === 1, [listed.body?.data?.length, listedAll.body?.data?.length])
+    const storeOnly = await call('GET', `${ORD}?source=STORE&q=${encodeURIComponent(floor.orderNumber)}`)
+    const row = listed.body?.data?.[0]
+    check("the orders list shows the floor's beside Job Work Out's by default, marked and linked to the floor; source=STORE leaves them out", listed.body?.data?.length === 1 && row?.source === 'FLOOR' && String(row?.floorLink ?? '').startsWith('/production/floor') && storeOnly.body?.data?.length === 0, [listed.body?.data?.length, row?.source, row?.floorLink, storeOnly.body?.data?.length])
   }
   const floorClose = await call('POST', `/production/job-work-orders/${o4.body?.data?.id}/close`, {})
   check("the floor's own close refuses a Job Work Out order", floorClose.status === 409 && floorClose.body?.code === 'NOT_FLOOR', [floorClose.status, floorClose.body?.code])
@@ -942,6 +1386,21 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   // ── R49: the print ──
   const printed = (await call('GET', `${JW}/${quick.body.data.id}/print`)).body?.data?.challan
   check('the challan print carries its order, process, due back and the e-way bill line', printed?.order?.orderNumber === qRow.order?.orderNumber && printed?.order?.operation?.name === 'ZZTEST Embroidery' && typeof printed?.eWayReason === 'string', printed && { order: printed.order, eWay: printed.eWayReason })
+
+  // ── The Challans list shows each item's GST %, from the item master, and charges none (owner, 12 Dec 2026) ──
+  const listed = ((await call('GET', `${JW}/lines`)).body?.data ?? []) as Array<{ challanNumber: string; itemId: string; gstRate: number | null }>
+  const rateOf = new Map(
+    (await prisma.item.findMany({ where: { id: { in: [...new Set(listed.map((l) => l.itemId))] } }, select: { id: true, taxRate: { select: { rate: true } } } })).map((i) => [
+      i.id,
+      i.taxRate ? Number(i.taxRate.rate) : null,
+    ]),
+  )
+  const wrongRate = listed.filter((l) => l.gstRate !== rateOf.get(l.itemId))
+  check(
+    `the Challans list's GST % is each item's own rate, or none when the item has none (${listed.filter((l) => l.gstRate != null).length} of ${listed.length} lines carry one)`,
+    listed.length > 0 && wrongRate.length === 0,
+    wrongRate.slice(0, 3).map((l) => ({ challan: l.challanNumber, listed: l.gstRate, item: rateOf.get(l.itemId) })),
+  )
 }
 
 /**
@@ -983,6 +1442,8 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const panel = await itemNamed('ZZTEST Front Panel', rawCat.id, pcs.id)
   const cloth = await itemNamed('ZZTEST Cutting Fabric', fabricCat.id, mtr.id)
   const cutSet = await itemNamed('ZZTEST Cut Set', rawCat.id, pcs.id)
+  // The review's example: 40 m at ₹200 (₹8,000) cut into 300 panels. Its own fabric, so ₹200 stays ₹200.
+  const panelFabric = await itemNamed('ZZTEST Panel Fabric', fabricCat.id, mtr.id)
   // The loss check's own item: a loss puts the value of what was lost on what came back (R25),
   // which would move the front panel's average rate that S1 sends at.
   const washPanel = await itemNamed('ZZTEST Wash Panel', rawCat.id, pcs.id)
@@ -994,6 +1455,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   }
   await countUp(panel, 700, 38)
   await countUp(cloth, 1100, 180)
+  await countUp(panelFabric, 40, 200)
   // The check's own loss reasons (Masters → Loss Reasons, shared with sticker tracking): made on the
   // demo by name, switched off again when the run ends. One fabric-only and one switched off, to be refused.
   const reasonNamed = (name: string, paidBy: 'SUPPLIER' | 'CONTRACTOR' | 'VENDOR' | 'US', appliesTo: 'FABRIC' | 'PIECES' | 'BOTH', isActive = true) =>
@@ -1056,6 +1518,19 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check("E5: a receipt from Unit B cannot settle Unit A's order", other.status === 400 && other.body?.code === 'WRONG_JOB_WORKER', [other.status, other.body?.code])
   const wrongItem = await receive([{ orderLineId: ol1, cameBackItemId: cloth, receivedQty: 10, warehouseId: store }])
   check('E4: another item or size back on a same-item line is refused', wrongItem.status === 400 && wrongItem.body?.code === 'ITEM_DIFFERS', [wrongItem.status, wrongItem.body?.code])
+  // Each line's store is checked on the server (code review): in use, ours, not a job worker's, not transit.
+  const intoUnit = await receive([{ orderLineId: ol1, receivedQty: 10, warehouseId: A.store.id }])
+  check("goods back cannot come into a job worker's store", intoUnit.status === 400 && intoUnit.body?.code === 'BAD_WAREHOUSE', [intoUnit.status, intoUnit.body?.code])
+  const transitStore = await prisma.warehouse.findFirst({ where: { kind: 'TRANSIT', isActive: true }, select: { id: true, name: true } })
+  if (transitStore) {
+    const intoTransit = await receive([{ orderLineId: ol1, receivedQty: 10, warehouseId: transitStore.id }])
+    check(`…nor into a transit store (${transitStore.name})`, intoTransit.status === 400 && intoTransit.body?.code === 'BAD_WAREHOUSE', [intoTransit.status, intoTransit.body?.code])
+  } else console.log('SKIP  no transit store on the demo (not counted)')
+  const unusedStore = await prisma.warehouse.findFirst({ where: { isActive: false, kind: { notIn: ['JOB_WORK', 'TRANSIT'] }, jobWorkerId: null }, select: { id: true, name: true } })
+  if (unusedStore) {
+    const intoUnused = await receive([{ orderLineId: ol1, receivedQty: 10, warehouseId: unusedStore.id }])
+    check(`…nor into a store no longer in use (${unusedStore.name})`, intoUnused.status === 400 && intoUnused.body?.code === 'BAD_WAREHOUSE', [intoUnused.status, intoUnused.body?.code])
+  } else console.log('SKIP  no store switched off on the demo (not counted)')
   const tooMuch = await receive([{ orderLineId: ol1, receivedQty: 595, processLossQty: 10, warehouseId: store }])
   check('settling more than is out (605 of 600) is refused', tooMuch.status === 400 && tooMuch.body?.code === 'OVER_RETURN', [tooMuch.status, tooMuch.body?.code])
   const twiceId = rid()
@@ -1067,10 +1542,14 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const ret1 = r1.body.data.receipts[0].id as string
   const line1 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: ret1 } })
   check('it waits for inspection: 590 in the hold as grade Q, not usable', (await bal(panel, store, 'Q')) - qBefore === 590 && line1.inspectionStatus === 'TO_INSPECT', { q: (await bal(panel, store, 'Q')) - qBefore, status: line1.inspectionStatus })
-  // The rate the 590 left the unit's floor at (the running average there): nothing lost, so each piece carries it.
-  const usedAt = async (returnId: string) =>
-    Number((await prisma.stockLedger.findFirstOrThrow({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: returnId, warehouseId: A.store.id, outQty: { gt: 0 } }, select: { unitRate: true } })).unitRate)
-  const sentAt = round2(await usedAt(ret1))
+  // What the input left the unit's floor at (the running average there), from every part of the movement out.
+  const usedAt = async (returnId: string) => {
+    const rows = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: returnId, warehouseId: A.store.id, outQty: { gt: 0 } }, select: { outQty: true, unitRate: true } })
+    const qty = rows.reduce((t, r) => t + Number(r.outQty), 0)
+    return qty > 0 ? rows.reduce((t, r) => t + Number(r.outQty) * Number(r.unitRate), 0) / qty : 0
+  }
+  // Nothing lost: each of the 590 carries what was used for it, to four places.
+  const sentAt = round4(round2(590 * (await usedAt(ret1))) / 590)
   check(`R25: its value per piece is frozen at what was used for it (₹${sentAt})`, sentAt > 0 && Number(line1.valuePerUnit) === sentAt, [line1.valuePerUnit, sentAt])
   check('10 are still out on the order line', (await pendingOf(ol1))?.pending === 10, (await pendingOf(ol1))?.pending)
   check('the message says it waits to be inspected', /inspected/.test(r1.body?.message ?? ''), r1.body?.message)
@@ -1152,14 +1631,43 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check('a reason for fabric only cannot be picked for pieces', wrongKind.status === 400 && wrongKind.body?.code === 'REASON_KIND', [wrongKind.status, wrongKind.body?.code])
   const offReason = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: switchedOff.id, checks: checksOk }])
   check('a reason switched off in the master cannot be picked', offReason.status === 400 && offReason.body?.code === 'REASON_OFF', [offReason.status, offReason.body?.code])
+  const passedIntoUnit = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 590, passedWarehouseId: A.store.id, checks: checksOk }])
+  check("passed goods cannot go into a job worker's store either", passedIntoUnit.status === 400 && passedIntoUnit.body?.code === 'BAD_WAREHOUSE', [passedIntoUnit.status, passedIntoUnit.body?.code])
+  if (transitStore) {
+    const passedIntoTransit = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 590, passedWarehouseId: transitStore.id, checks: checksOk }])
+    check('…nor into a transit store', passedIntoTransit.status === 400 && passedIntoTransit.body?.code === 'BAD_WAREHOUSE', [passedIntoTransit.status, passedIntoTransit.body?.code])
+  }
   const offered = (await call('GET', `${RCV}/loss-reasons?kind=PIECES`)).body?.data ?? []
   check(
     'the picker offers active reasons for pieces (and both), never fabric-only or switched-off ones',
     offered.some((x: any) => x.id === workmanship.id && x.paidBy === 'VENDOR') && offered.some((x: any) => x.id === unitDamage.id) && !offered.some((x: any) => x.id === fabricOnly.id || x.id === switchedOff.id),
     offered.map((x: any) => x.name),
   )
+  // Damaged pieces go to a scrap store (owner, 12 Dec 2026), refused while there is none. Only the
+  // check's own scrap stores are switched off for that, for a moment; a real one there means it is skipped.
+  const activeScraps = await prisma.warehouse.findMany({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, select: { id: true, name: true } })
+  if (activeScraps.every((s) => s.name.startsWith('ZZTEST'))) {
+    await prisma.warehouse.updateMany({ where: { id: { in: activeScraps.map((s) => s.id) } }, data: { isActive: false } })
+    try {
+      const noScrap = await inspect([{ returnLineId: line1.id, inspectedQty: 590, passedQty: 588, damagedQty: 2, damagedReasonId: unitDamage.id, checks: checksOk }])
+      check(
+        'with no scrap store, damaged pieces are refused: "Create a scrap store in Masters → Warehouses first"',
+        noScrap.status === 400 && noScrap.body?.code === 'NO_SCRAP_STORE' && /Create a scrap store in Masters → Warehouses first/.test(noScrap.body?.message ?? ''),
+        [noScrap.status, noScrap.body?.code, noScrap.body?.message],
+      )
+    } finally {
+      await prisma.warehouse.updateMany({ where: { id: { in: activeScraps.map((s) => s.id) } }, data: { isActive: true } })
+    }
+  } else console.log('SKIP  a scrap store of the demo\'s own is in use: the refusal is not tried (not counted)')
+  let scrapStore = await prisma.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
+  if (!scrapStore) {
+    const made = await call('POST', '/masters/warehouses', { name: 'ZZTEST Scrap Store', kind: 'SCRAP' })
+    if (!okay(made)) throw new Error(`Could not make the ZZTEST scrap store: ${made.status} ${made.body?.message}`)
+    scrapStore = { id: made.body.data.id as string, name: made.body.data.name as string }
+  }
   const aBefore = await bal(panel, store, 'A')
   const rBefore = await bal(panel, store, 'R')
+  const scrapBefore = await bal(panel, scrapStore.id, 'R')
   const qMid = await bal(panel, store, 'Q')
   const q1 = await inspect([
     {
@@ -1184,13 +1692,23 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   )
   const delReason = await call('DELETE', `/masters/loss-reasons/${workmanship.id}?permanent=true`)
   check('a loss reason named on an inspection cannot be deleted for good: switch it off instead', delReason.status >= 400 && (await prisma.lossReason.count({ where: { id: workmanship.id } })) === 1, [delReason.status, delReason.body?.message])
-  check('R29: 570 into usable stock (grade A), 6 held as rejected (R), 12 stay in the hold, 2 out as damaged', (await bal(panel, store, 'A')) - aBefore === 570 && (await bal(panel, store, 'R')) - rBefore === 6 && qMid - (await bal(panel, store, 'Q')) === 578, {
-    a: (await bal(panel, store, 'A')) - aBefore,
-    r: (await bal(panel, store, 'R')) - rBefore,
-    q: qMid - (await bal(panel, store, 'Q')),
-  })
-  const damagedRow = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q1.body.data.id, itemId: panel, outQty: { gt: 0 }, transactionType: 'ADJUSTMENT' } })
-  check(`the 2 damaged leave stock at their value, ₹${sentAt} each`, damagedRow != null && Number(damagedRow.outQty) === 2 && Number(damagedRow.unitRate) === sentAt, damagedRow && { qty: damagedRow.outQty, rate: damagedRow.unitRate })
+  check(
+    `R29: 570 into usable stock (grade A), 6 held as rejected (R), 12 stay in the hold, 2 to ${scrapStore.name} as rejected (R)`,
+    (await bal(panel, store, 'A')) - aBefore === 570 && (await bal(panel, store, 'R')) - rBefore === 6 && qMid - (await bal(panel, store, 'Q')) === 578 && (await bal(panel, scrapStore.id, 'R')) - scrapBefore === 2,
+    {
+      a: (await bal(panel, store, 'A')) - aBefore,
+      r: (await bal(panel, store, 'R')) - rBefore,
+      q: qMid - (await bal(panel, store, 'Q')),
+      scrap: (await bal(panel, scrapStore.id, 'R')) - scrapBefore,
+    },
+  )
+  const damagedRow = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q1.body.data.id, itemId: panel, warehouseId: scrapStore.id, inQty: { gt: 0 } } })
+  check(
+    `the 2 damaged go to the scrap store at the value frozen for the debit note, ₹${round2(sentAt)} each, held as rejected`,
+    damagedRow != null && Number(damagedRow.inQty) === 2 && damagedRow.grade === 'R' && Number(damagedRow.unitRate) === round2(Number(line1.valuePerUnit)),
+    damagedRow && { qty: damagedRow.inQty, grade: damagedRow.grade, rate: damagedRow.unitRate, frozen: line1.valuePerUnit },
+  )
+  check('the save message says where the damaged went', new RegExp(`2 damaged, to ${scrapStore.name}`).test(q1.body?.message ?? ''), q1.body?.message)
   check('the receipt line is inspected', (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line1.id } })).inspectionStatus === 'INSPECTED')
   const e23 = await call('PATCH', `${JW}/returns/${ret1}/cancel`, { reason: 'ZZTEST should be refused' })
   check('E23: a receipt that has been inspected cannot be cancelled', e23.status === 409 && e23.body?.code === 'INSPECTED', [e23.status, e23.body?.code])
@@ -1219,8 +1737,21 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check('rework is not counted as sent again: the order still shows 600 sent', o1Now?.lines?.[0]?.sentQty === 600, o1Now?.lines?.[0]?.sentQty)
   const cancelQ1 = await call('PATCH', `${RCV}/inspections/${q1.body.data.id}/cancel`, { reason: 'ZZTEST should be refused' })
   check('R31: the inspection cannot be cancelled once its rework went back', cancelQ1.status === 409 && cancelQ1.body?.code === 'REWORK_SENT', [cancelQ1.status, cancelQ1.body?.code])
+  // The 12 reworked come back before the original's last 10: rework and first-time goods are kept apart (R32).
+  const firstOut = async () => (await pendingOf(ol1))?.challanLines?.find((c: any) => c.id === c1.lines[0].id)?.out ?? 0
+  const outBefore = await firstOut()
+  const unnamed = await receive([{ orderLineId: ol1, receivedQty: 12, warehouseId: store }])
+  check(
+    `with ${outBefore} of ${c1.challanNumber} still out beside the rework challan, a receive that does not say which is refused`,
+    outBefore === 10 && unnamed.status === 400 && unnamed.body?.code === 'NAME_CHALLAN',
+    [outBefore, unnamed.status, unnamed.body?.code, unnamed.body?.message],
+  )
   const back = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store }])
-  check('the 12 come back on the rework challan, into the hold again', back.status === 201 && back.body?.data?.receipts?.[0]?.challanNumber === rwChallan.challanNumber, [back.status, back.body?.message])
+  check(
+    `the 12 come back on the rework challan, into the hold again, and ${c1.challanNumber} still has its 10 out`,
+    back.status === 201 && back.body?.data?.receipts?.[0]?.challanNumber === rwChallan.challanNumber && (await firstOut()) === 10,
+    [back.status, back.body?.message, await firstOut()],
+  )
   const backLine = okay(back) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back.body.data.receipts[0].id } }) : null
   await setPref({ jobWorkReworkRounds: 1 })
   try {
@@ -1244,9 +1775,21 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     if (rw2Challan) {
       const back2 = await receive([{ orderLineId: ol1, challanLineId: rw2Challan.lines[0].id, receivedQty: 1, warehouseId: store }])
       const back2Line = okay(back2) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back2.body.data.receipts[0].id } }) : null
-      if (back2Line) await call('POST', `${RCV}/inspections`, { returnId: back2.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: back2Line.id, inspectedQty: 1, passedQty: 1, checks: checksOk }] })
+      if (back2Line) {
+        // Back from round 2 (rework limit 2): a third rework of the same piece is refused.
+        const third = await call('POST', `${RCV}/inspections`, { returnId: back2.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: back2Line.id, inspectedQty: 1, passedQty: 0, reworkQty: 1, checks: checksOk }] })
+        check('a third rework of the same piece is still refused: reject it or take it as B-grade', third.status === 400 && third.body?.code === 'REWORK_LIMIT', [third.status, third.body?.code])
+        await call('POST', `${RCV}/inspections`, { returnId: back2.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: back2Line.id, inspectedQty: 1, passedQty: 1, checks: checksOk }] })
+      }
     }
   }
+
+  // ── Phase 4: what a charge is counted in (docs/15 §15.2) ──
+  check(
+    'Phase 4: a charge counts pieces; dozens; or, per metre or kg, the input the pieces used (610 sets at 0.625 a metre = 976 m)',
+    chargeQty('PER_PIECE', 570, 1) === 570 && chargeQty('PER_DOZEN', 600, 1) === 50 && chargeQty('PER_METRE', 610, 0.625) === 976 && chargeQty('PER_KG', 40, 1) === 40,
+    [chargeQty('PER_PIECE', 570, 1), chargeQty('PER_DOZEN', 600, 1), chargeQty('PER_METRE', 610, 0.625), chargeQty('PER_KG', 40, 1)],
+  )
 
   // ── S3: cutting, converting ──
   console.log('\nS3 — cutting 1,000 m into sets (converting)')
@@ -1260,19 +1803,77 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check('S3: 610 sets + 18 m unworked + 6 m loss settle all 1,000 m', r3.status === 201 && r3.body?.data?.receipts?.[0]?.challanStatus === 'CLOSED', [r3.status, r3.body?.message])
   if (!okay(r3)) return
   const line3 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r3.body.data.receipts[0].id } })
-  check('S3: each set is worth (976 + 6) × ₹180 ÷ 610 = ₹289.77', Number(line3.valuePerUnit) === 289.77, line3.valuePerUnit)
+  check('S3: each set is worth (976 + 6) × ₹180 ÷ 610 = ₹289.7705 (four places)', Number(line3.valuePerUnit) === 289.7705, line3.valuePerUnit)
+  const in3 = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: r3.body.data.receipts[0].id, itemId: cutSet, inQty: { gt: 0 } }, select: { inQty: true, unitRate: true } })
+  const in3Value = round2(in3.reduce((t, r) => t + Number(r.inQty) * Number(r.unitRate), 0))
+  check('…and the 610 sets come into stock at exactly (976 + 6) × ₹180 = ₹1,76,760.00', in3Value === 176760, { in3Value, rows: in3.map((r) => `${r.inQty} @ ${r.unitRate}`) })
   check('…the 18 m unworked are back in the store as fabric', round3((await bal(cloth, store, 'A')) - clothBefore) === 18, round3((await bal(cloth, store, 'A')) - clothBefore))
   const inspect3 = (requestId = rid()) => call('POST', `${RCV}/inspections`, { returnId: r3.body.data.receipts[0].id, requestId, lines: [{ returnLineId: line3.id, inspectedQty: 610, passedQty: 608, damagedQty: 2, damagedReasonId: unitDamage.id }] })
   const q3 = await inspect3()
   check('S3: inspected — 608 passed, 2 damaged', q3.status === 201, [q3.status, q3.body?.message])
   if (okay(q3)) {
-    const dmg = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, transactionType: 'ADJUSTMENT', outQty: { gt: 0 } } })
-    check('D1: the 2 damaged sets leave at ₹289.77 each (₹579.54), not at the metre rate', dmg != null && Number(dmg.unitRate) === 289.77 && round2(Number(dmg.outQty) * Number(dmg.unitRate)) === 579.54, dmg && { rate: dmg.unitRate })
+    const dmg = await prisma.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, warehouseId: scrapStore.id, inQty: { gt: 0 } } })
+    // Damaged leave the hold first, at the value frozen for the debit note; passed leave last and take the remainder.
+    check(
+      'D1: the 2 damaged sets go to the scrap store at ₹289.77 each (₹579.54, the frozen ₹289.7705), not at the ₹180 metre rate',
+      dmg != null && Number(dmg.inQty) === 2 && Number(dmg.unitRate) === 289.77 && round2(Number(dmg.inQty) * Number(dmg.unitRate)) === 579.54,
+      dmg && { rate: dmg.unitRate },
+    )
+    const [hold3] = await prisma.$queryRaw<{ qty: number; value: number }[]>`
+      select coalesce(sum(s."inQty" - s."outQty"), 0)::float8 qty, coalesce(sum((s."inQty" - s."outQty") * coalesce(s."unitRate", 0)), 0)::float8 value
+      from ld_erp.stock_ledger s where s."itemId" = ${cutSet} and s."warehouseId" = ${store} and s.ownership = 'OWNED' and s.grade = 'Q'`
+    const passed3 = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q3.body.data.id, warehouseId: store, grade: 'A', inQty: { gt: 0 } }, select: { inQty: true, unitRate: true } })
+    const passed3Value = round2(passed3.reduce((t, r) => t + Number(r.inQty) * Number(r.unitRate), 0))
+    // Phase 4 (R30, R46): the 608 passed sets earn the cutting charge — per set, or per metre on the input they
+    // used (608 ÷ 0.625 = 972.8 m) — and carry it into their stock value; the 2 damaged, the job worker's fault, earn none.
+    const o3Terms = await prisma.jobWorkOrder.findUniqueOrThrow({ where: { id: o3.id }, select: { rate: true, rateBasis: true } })
+    const o3Rate = Number(o3Terms.rate ?? 0)
+    const o3Qty = o3Terms.rateBasis === 'PER_METRE' ? 972.8 : 608
+    const charges3 = await prisma.jobWorkCharge.findMany({ where: { inspectionLine: { inspectionId: q3.body.data.id } } })
+    const charge3 = round2(o3Qty * o3Rate)
+    check(
+      `Phase 4: one charge, on the 608 passed only: ${o3Qty} ${o3Terms.rateBasis === 'PER_METRE' ? 'm' : 'sets'} × ₹${o3Rate} = ₹${charge3}, all of it into stock value`,
+      o3Rate > 0 && charges3.length === 1 && Number(charges3[0].pieces) === 608 && Number(charges3[0].qty) === o3Qty && Number(charges3[0].amount) === charge3 && Number(charges3[0].valueAdded) === charge3 && charges3[0].grade === 'A',
+      charges3.map((c) => ({ pieces: c.pieces, qty: c.qty, amount: c.amount, added: c.valueAdded, grade: c.grade })),
+    )
+    check(
+      `…the 608 passed leave last with the paisa remainder, plus the charge: ₹${passed3Value} = ₹1,76,760.00 − ₹579.54 + ₹${charge3}, and nothing is left in the hold`,
+      round2(passed3Value + 579.54 - charge3) === 176760 && Math.abs(hold3.qty) < 0.0005 && Math.abs(hold3.value) < 0.005,
+      { passed3Value, hold3 },
+    )
+    const dmg3 = await prisma.jobWorkProposal.findMany({ where: { inspectionLine: { inspectionId: q3.body.data.id } } })
+    check(
+      'D1: the 2 damaged sets the job worker pays for are proposed for a debit note at 2 × ₹289.7705 = ₹579.54, not 2 × ₹180',
+      dmg3.length === 1 && dmg3[0].kind === 'DAMAGED' && Number(dmg3[0].qty) === 2 && Number(dmg3[0].valuePerUnit) === 289.7705 && Number(dmg3[0].amount) === 579.54 && dmg3[0].warehouseId === scrapStore.id,
+      dmg3.map((p) => ({ kind: p.kind, qty: p.qty, value: p.valuePerUnit, amount: p.amount })),
+    )
     const undo = await call('PATCH', `${RCV}/inspections/${q3.body.data.id}/cancel`, { reason: 'ZZTEST counted wrong' })
     check('R31: an inspection whose goods have not moved on can be cancelled: back in the hold', okay(undo) && (await prisma.jobWorkReturnLine.findUniqueOrThrow({ where: { id: line3.id } })).inspectionStatus === 'TO_INSPECT', [undo.status, undo.body?.message])
+    const left3 = {
+      charges: await prisma.jobWorkCharge.count({ where: { inspectionLine: { inspectionId: q3.body.data.id } } }),
+      proposals: await prisma.jobWorkProposal.count({ where: { inspectionLine: { inspectionId: q3.body.data.id } } }),
+    }
+    check('…and its charge and its debit-note proposal go with it', left3.charges === 0 && left3.proposals === 0, left3)
     const again = await inspect3()
     check('…and inspected again', again.status === 201, [again.status, again.body?.message])
   }
+
+  // ── The review's example: 300 panels from ₹8,000 of fabric add up to ₹8,000 ──
+  const o300 = await order({ operationId: cut.id, lossNormPct: 1, lines: [{ inputItemId: panelFabric, plannedQty: 40, outputItemId: cutSet, yieldPerInput: 7.5 }] })
+  await send(o300.id, panelFabric, 40)
+  const r300 = await receive([{ orderLineId: o300.lines[0].id, receivedQty: 300, warehouseId: store }])
+  if (okay(r300)) {
+    const l300 = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: r300.body.data.receipts[0].id }, select: { id: true, valuePerUnit: true } })
+    const in300 = await prisma.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: r300.body.data.receipts[0].id, itemId: cutSet, inQty: { gt: 0 } }, select: { inQty: true, unitRate: true } })
+    const value300 = round2(in300.reduce((t, r) => t + Number(r.inQty) * Number(r.unitRate), 0))
+    check(
+      `300 panels from 40 m at ₹200: ₹26.6667 each (four places), and in stock at ₹8,000.00 exactly (${in300.map((r) => `${Number(r.inQty)} at ₹${Number(r.unitRate)}`).join(' + ')})`,
+      Number(l300.valuePerUnit) === 26.6667 && value300 === 8000,
+      { each: l300.valuePerUnit, value300 },
+    )
+    // Tidy: they pass.
+    await call('POST', `${RCV}/inspections`, { returnId: r300.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: l300.id, inspectedQty: 300, passedQty: 300 }] })
+  } else check('300 panels back from 40 m', false, [r300.status, r300.body?.message])
 
   // ── E1, E2, E27: several challans, oldest first; their count; two clerks at once ──
   console.log('\nSeveral challans, their count, and two receipts at once (E1, E2, E27)')
@@ -1340,7 +1941,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   check("the customer's 4 come back as the customer's stock", theirsRow?.ownership === 'CUSTOMER_OWNED' && theirsRow?.ownerCustomerId === own.customer.id, [theirsBack.status, theirsBack.body?.message, theirsRow])
 
   // ── Excess loss: above the order's allowed loss % (the process's own), in what went out ──
-  console.log('\nExcess loss: above the allowed process loss, for Phase 4; within it, ITC-04 loss')
+  console.log('\nExcess loss: above the allowed process loss, for Phase 4; ITC-04 keeps it in losses')
   const o8 = await order({ operationId: wash.id, lossNormPct: 1, lines: [{ inputItemId: washPanel, plannedQty: 100 }] })
   const c8 = await send(o8.id, washPanel, 100)
   const r8 = await receive([{ orderLineId: o8.lines[0].id, receivedQty: 95, processLossQty: 5, warehouseId: store }])
@@ -1352,7 +1953,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   )
   if (line8) {
     const rate8 = await usedAt(line8.returnId)
-    const each8 = round2(round2(96 * rate8) / 95)
+    const each8 = round4(round2(96 * rate8) / 95)
     check(`…each of the 95 carries the 1 lost within the allowance, not the 4 excess: 96 × ₹${round2(rate8)} ÷ 95 = ₹${each8}`, Number(line8.valuePerUnit) === each8, [line8.valuePerUnit, each8])
     // Its value, frozen on the receipt for Phase 4's debit note, and per job worker in the pending report.
     const excess8 = round2(4 * rate8)
@@ -1368,8 +1969,15 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     )
   }
   const itc = await prisma.$transaction((tx) => itc04Received.run({ prisma, tx, params: {}, rowCap: 1_000_000 }), { timeout: 120_000 })
-  const itcRow = (itc.rows as any[]).find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)
-  check('ITC-04 Table 5A shows only the 1 within the allowance as loss, and names the 4 excess to check', itcRow?.lossQty === 1 && /Excess loss 4 pcs/.test(itcRow?.check ?? ''), itcRow && { loss: itcRow.lossQty, check: itcRow.check })
+  const itcRows = (itc.rows as any[]).filter((r) => r.originalChallan === c8.challanNumber)
+  const itcRow = itcRows.find((r) => r.ourReceipt === r8.body?.data?.receipts?.[0]?.returnNumber)
+  check('ITC-04 Table 5A keeps all 5 lost in losses, and says 4 of them are excess loss, for the job worker\'s bill', itcRow?.lossQty === 5 && /Of the losses, 4 pcs is excess loss, for the job worker's bill/.test(itcRow?.check ?? ''), itcRow && { loss: itcRow.lossQty, check: itcRow.check })
+  const itcSent = await prisma.$transaction((tx) => itc04Sent.run({ prisma, tx, params: {}, rowCap: 1_000_000 }), { timeout: 120_000 })
+  const sent8 = (itcSent.rows as any[]).filter((r) => r.challanNumber === c8.challanNumber).reduce((s, r) => s + Number(r.qty), 0)
+  const back8 = itcRows.reduce((s, r) => s + Number(r.qty), 0)
+  const lost8 = itcRows.reduce((s, r) => s + Number(r.lossQty), 0)
+  const out8 = (await pendingOf(o8.lines[0].id))?.pending ?? 0
+  check(`ITC-04 adds up: sent ${sent8} (Table 4) = received ${back8} + losses ${lost8} (Table 5A) + still out ${out8}`, sent8 === 100 && round3(back8 + lost8 + out8) === sent8, { sent8, back8, lost8, out8 })
 
   // ── Damaged there and not returned names its loss reason, and who pays (owner, 12 Dec 2026) ──
   console.log('\nDamaged, not returned: a loss reason and who pays, as at inspection')
@@ -1490,8 +2098,263 @@ main()
     console.error('FAIL  the run stopped:', e?.message ?? e)
   })
   .finally(async () => {
+    await restoreItc04?.().catch(() => undefined)
     await prisma.lossReason.updateMany({ where: { name: { startsWith: 'ZZTEST JW ' } }, data: { isActive: false } }).catch(() => undefined)
     console.log(`\n${pass} passed, ${fail} failed`)
     if (fail) process.exitCode = 1
     await prisma.$disconnect()
   })
+
+/**
+ * Phase 6: reports, alerts and ITC-04 (docs/15 §17). R17's figures, pure and
+ * through the route; S2 (goods sent on from Unit A to Unit B come back in
+ * Table 5B, not 5A, and the onward challan is not in Table 4); every report
+ * agreeing with R17 on the same lines; the GST warning and ageing from
+ * Settings (D13); the alerts and their once-a-day notifications.
+ */
+async function phaseSix(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, approverCall, A, B } = ctx
+  const ORD = '/inventory/job-work/orders'
+  const JW = '/inventory/job-work'
+  const RCV = '/inventory/job-work/receipts'
+  const store = ctx.fabric.warehouseId
+  const rid = () => `zz-p6-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  console.log('\nPhase 6 — reports, alerts and ITC-04 (R17, S2, D3, D13)')
+
+  // ── Pure: R17's figures ──
+  const sentOn = new Date(Date.now() - 10 * 86_400_000)
+  const f = lineFigures({
+    challans: [{ qty: 100, challanDate: sentOn, gstReturnBy: null, consumed: 60, sentOnward: 20 }],
+    receipts: [{ received: 55, rejectedAtReceipt: 0, processLoss: 2, unworked: 0, damagedNotReturned: 3, lost: 0, inspection: { passed: 50, rework: 2, rejected: 2, damaged: 1, bGrade: 0 }, waiting: false }],
+    charges: [{ qty: 52, billed: 30, waived: false }, { qty: 5, billed: 0, waived: true }],
+    now: new Date(),
+  })
+  const yearOn = new Date(sentOn)
+  yearOn.setFullYear(yearOn.getFullYear() + 1)
+  check(
+    'R17: sent 100, settled 80 (used, loss, damaged + 20 sent on), pending 20; received 55, passed 50, rework out 2, rejected 2, damaged 4',
+    f.sent === 100 && f.settled === 80 && f.pending === 20 && f.received === 55 && f.passed === 50 && f.reworkOut === 2 && f.rejected === 2 && f.damaged === 4 && f.sentOnward === 20,
+    f,
+  )
+  check('R17: billable 52 (the waived charge left out), billed 30; 10 days out; return-by a year from sending', f.billable === 52 && f.billed === 30 && f.daysOut === 10 && iso(f.returnBy) === iso(yearOn), { billable: f.billable, billed: f.billed, daysOut: f.daysOut, returnBy: f.returnBy })
+  const waiting = lineFigures({ challans: [{ qty: 10, challanDate: sentOn, gstReturnBy: null, consumed: 10, sentOnward: 0 }], receipts: [{ received: 10, rejectedAtReceipt: 0, processLoss: 0, unworked: 0, damagedNotReturned: 0, lost: 0, inspection: null, waiting: true }], charges: [], now: new Date() })
+  check('R17: waiting for inspection counts as received, not passed; nothing out — no days out, no return-by', waiting.received === 10 && waiting.passed === 0 && waiting.daysOut === null && waiting.returnBy === null, waiting)
+
+  // ── Setup: a panel of Phase 6's own, so its goods never move Phase 4's panel average or leave pieces at Unit A ──
+  const rawCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', parentId: { not: null }, name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  const pcsUom = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+  const panel =
+    (await prisma.item.findFirst({ where: { name: 'ZZTEST P6 Panel' }, select: { id: true } }))?.id ??
+    ((await call('POST', '/masters/items', { name: 'ZZTEST P6 Panel', categoryId: rawCat.id, uomId: pcsUom.id })).body?.data?.id as string)
+  const have = (
+    await prisma.$queryRaw<{ qty: number }[]>`select coalesce(sum("inQty" - "outQty"), 0)::float8 qty from ld_erp.stock_ledger where "itemId" = ${panel} and "warehouseId" = ${store} and ownership = 'OWNED' and grade = 'A' and "sizeId" is null`
+  )[0].qty
+  if (have < 500) {
+    const c = await call('POST', '/inventory/adjustments', { warehouseId: store, reason: 'ZZTEST stock for the Phase 6 checks', lines: [{ itemId: panel, countedQty: have + 500, unitRate: 38 }] })
+    if (c.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${c.body.data.id}/approve`, {})
+  }
+  const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
+  const order = async (body: Record<string, unknown>) => {
+    const r = await call('POST', ORD, { release: true, ...body })
+    if (!okay(r)) throw new Error(`Could not make the order: ${r.status} ${r.body?.message}`)
+    return r.body.data as { id: string; orderNumber: string; lines: Array<{ id: string }> }
+  }
+
+  // ── S2: 400 panels to Unit A; all 400 on to Unit B; B returns 398 + 2 process loss ──
+  const oA = await order({ jobWorkerId: A.supplier.id, operationId: emb.id, inspectionRequired: false, lines: [{ inputItemId: panel, plannedQty: 400 }] })
+  const toA = await call('POST', JW, { jobWorkerId: A.supplier.id, orderId: oA.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: 400 }] })
+  check('S2: 400 panels go to Unit A (embroidery)', okay(toA) && toA.body?.data?.status === 'SENT', [toA.status, toA.body?.message])
+  if (!okay(toA)) return
+  const onward = await call('POST', JW, { process: 'ZZTEST Embroidery', jobWorkerId: B.supplier.id, fromJobWorkerId: A.supplier.id, fromWarehouseId: A.store.id, toWarehouseId: B.store.id, lines: [{ itemId: panel, qty: 400 }] })
+  check('S2: all 400 go on from Unit A to Unit B on an onward challan', okay(onward) && ['SENT', 'PENDING_APPROVAL'].includes(onward.body?.data?.status), [onward.status, onward.body?.message])
+  if (!okay(onward)) return
+  if (onward.body.data.status === 'PENDING_APPROVAL') await approverCall('POST', `${JW}/${onward.body.data.id}/approve`, {})
+  const onLine = await prisma.jobWorkChallanLine.findFirstOrThrow({
+    where: { challanId: onward.body.data.id },
+    include: { sources: { include: { parentLine: { include: { challan: { select: { challanNumber: true, challanDate: true, fromJobWorkerId: true } } } } } } },
+  })
+  const parents = [...new Set(onLine.sources.map((x) => x.parentLine.challan.challanNumber))]
+  check('S2: the onward line keeps the base GST date of what it settles', !!onLine.gstReturnBy && onLine.sources.length > 0, { returnBy: onLine.gstReturnBy, parents })
+  const back = await call('POST', RCV, {
+    jobWorkerId: B.supplier.id,
+    theirChallanNo: `ZZ-S2-${Date.now().toString().slice(-6)}`,
+    requestId: rid(),
+    lines: [{ orderLineId: onLine.orderLineId, challanLineId: onLine.id, receivedQty: 398, processLossQty: 2, warehouseId: store }],
+  })
+  check('S2: Unit B returns 398, with 2 process loss', okay(back), [back.status, back.body?.message])
+  if (!okay(back)) return
+  const receipt = await prisma.jobWorkReturn.findUniqueOrThrow({ where: { id: back.body.data.receipts[0].id }, select: { returnNumber: true } })
+  // Unit B's order may ask for inspection: the 398 are passed, so nothing of this run waits in the hold.
+  const s2Line = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back.body.data.receipts[0].id }, select: { id: true, inspectionStatus: true } })
+  if (s2Line.inspectionStatus === 'TO_INSPECT') {
+    const passStore = await prisma.warehouse.findFirstOrThrow({ where: { name: 'ZZTEST JW Passed Store' }, select: { id: true } })
+    const passed = await call('POST', `${RCV}/inspections`, { returnId: back.body.data.receipts[0].id, requestId: rid(), lines: [{ returnLineId: s2Line.id, inspectedQty: 398, passedQty: 398, passedWarehouseId: passStore.id, checks: [{ check: 'Position', ok: true }, { check: 'Colour', ok: true }] }] })
+    check('S2: Unit B’s 398 pass inspection', okay(passed), [passed.status, passed.body?.message])
+  }
+  const run = async (id: string, query = '') => {
+    const r = await call('GET', `/reports/${id}/run?${query}`)
+    return { ok: okay(r), rows: (r.body?.data?.rows ?? []) as Array<Record<string, unknown>>, status: r.status, message: r.body?.message as string | undefined }
+  }
+  const t5b = await run('itc04-received-other')
+  const mine5b = t5b.rows.filter((x) => x.ourReceipt === receipt.returnNumber)
+  check(
+    `S2 / D3: ITC-04 Table 5B shows the receipt from Unit B against the original challan to Unit A (${parents.join(', ')}): 398 back, 2 lost`,
+    t5b.ok && mine5b.length > 0 && Math.abs(mine5b.reduce((t, x) => t + Number(x.qty), 0) - 398) < 0.001 && Math.abs(mine5b.reduce((t, x) => t + Number(x.lossQty), 0) - 2) < 0.001 && mine5b.every((x) => x.jobWorker === B.supplier.name && parents.includes(String(x.originalChallan))),
+    { status: t5b.status, message: t5b.message, rows: mine5b.map((x) => ({ jw: x.jobWorker, orig: x.originalChallan, qty: x.qty, loss: x.lossQty })) },
+  )
+  const t5a = await run('itc04-received')
+  check('S2 / D3: …and not in Table 5A', t5a.ok && !t5a.rows.some((x) => x.ourReceipt === receipt.returnNumber), t5a.rows.filter((x) => x.ourReceipt === receipt.returnNumber).length)
+  const t4 = await run('itc04-sent')
+  check('D3: the onward challan is not in Table 4 (it is not ours being sent); the challan to Unit A is', t4.ok && !t4.rows.some((x) => x.challanNumber === onward.body.data.challanNumber) && t4.rows.some((x) => x.challanNumber === toA.body.data.challanNumber), {
+    onward: onward.body.data.challanNumber,
+    toA: toA.body.data.challanNumber,
+  })
+  const sentOnList = await run('itc04-onward')
+  check('the onward challan is on the working list "Sent on between job workers"', sentOnList.ok && sentOnList.rows.some((x) => x.onwardChallan === onward.body.data.challanNumber), sentOnList.rows.length)
+
+  // ── R17 through the route, and every report agreeing with it ──
+  const figA = await call('GET', `${ORD}/${oA.id}/figures`)
+  const fa = figA.body?.data?.lines?.[0]?.figures
+  check('R17 route: Unit A’s line — 400 sent, all settled by sending on, nothing pending', okay(figA) && fa?.sent === 400 && fa?.settled === 400 && fa?.pending === 0 && fa?.sentOnward === 400, fa)
+  const oB = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: onward.body.data.id }, select: { orderId: true } })
+  const figB = oB.orderId ? await call('GET', `${ORD}/${oB.orderId}/figures`) : null
+  const fb = figB?.body?.data?.lines?.[0]?.figures
+  check('R17 route: Unit B’s line — 400 sent, 398 received, 2 process loss, nothing pending', !!fb && fb.sent === 400 && fb.received === 398 && fb.processLoss === 2 && fb.pending === 0, fb)
+
+  // A second order with something still out: 30 to Unit B, 20 back (Unit B: what it keeps out never meets the next run's S2 at Unit A).
+  const o2 = await order({ jobWorkerId: B.supplier.id, operationId: emb.id, inspectionRequired: false, expectedBy: new Date(Date.now() - 2 * 86_400_000).toISOString(), lines: [{ inputItemId: panel, plannedQty: 30 }] })
+  const c2 = await call('POST', JW, { jobWorkerId: B.supplier.id, orderId: o2.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: 30 }] })
+  const r2 = await call('POST', RCV, { jobWorkerId: B.supplier.id, theirChallanNo: `ZZ-P6-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId: o2.lines[0].id, receivedQty: 20, warehouseId: store }] })
+  check('an order with 10 still out: 30 sent, 20 back', okay(c2) && okay(r2), [c2.status, c2.body?.message, r2.status, r2.body?.message])
+  if (!okay(c2) || !okay(r2)) return
+  const fig2 = (await call('GET', `${ORD}/${o2.id}/figures`)).body?.data?.lines?.[0]?.figures
+  check('R17 route: 30 sent, 20 settled, 10 pending, 20 received and passed (no inspection)', fig2?.sent === 30 && fig2?.settled === 20 && fig2?.pending === 10 && fig2?.received === 20 && fig2?.passed === 20, fig2)
+  const c2No = c2.body.data.challanNumber as string
+  const stock = await run('job-work-pending', `jobWorkerId=${B.supplier.id}&all=true`)
+  const sRow = stock.rows.find((x) => x.challanNumber === c2No)
+  check('Stock at job workers agrees with R17: 30 sent, 20 accounted for, 10 still with them, on its order', !!sRow && sRow.sent === fig2?.sent && sRow.settled === fig2?.settled && sRow.pending === fig2?.pending && sRow.orderNumber === o2.orderNumber, sRow && { sent: sRow.sent, settled: sRow.settled, pending: sRow.pending, order: sRow.orderNumber })
+  const due = await run('job-work-orders-due', `jobWorkerId=${B.supplier.id}`)
+  const dRow = due.rows.find((x) => x.orderNumber === o2.orderNumber)
+  check('Orders pending and overdue agrees with R17, and has it overdue', !!dRow && dRow.pending === fig2?.pending && dRow.sent === fig2?.sent && dRow.status === 'OVERDUE' && Number(dRow.daysLate) >= 2, dRow)
+  const dueA = await run('job-work-orders-due', `jobWorkerId=${A.supplier.id}`)
+  check('…and leaves out Unit A’s S2 order, settled in full', dueA.ok && !dueA.rows.some((x) => x.orderNumber === oA.orderNumber), dueA.rows.filter((x) => x.orderNumber === oA.orderNumber).length)
+  const gst = await run('job-work-gst-register', `jobWorkerId=${B.supplier.id}`)
+  const gRow = gst.rows.find((x) => x.challanNumber === c2No)
+  check('GST return-by register agrees with R17: 10 still out, return-by a year from sending, in time', !!gRow && gRow.pending === fig2?.pending && iso(gRow.returnBy as string) === iso(fig2?.returnBy) && gRow.gst === 'OK', gRow)
+  const r2No = (await prisma.jobWorkReturn.findUniqueOrThrow({ where: { id: r2.body.data.receipts[0].id }, select: { returnNumber: true } })).returnNumber
+  const a5 = t5a.ok ? (await run('itc04-received')).rows.filter((x) => x.ourReceipt === r2No) : []
+  check('ITC-04 Table 5A agrees with R17: the 20 received back from Unit B (sent to it first)', a5.length === 1 && a5[0].qty === fig2?.received && a5[0].jobWorker === B.supplier.name, a5)
+  const loss = await run('job-work-process-loss', `jobWorkerId=${B.supplier.id}`)
+  check('Process loss vs norm shows Unit B’s 2 of 400', loss.ok && loss.rows.some((x) => Number(x.processLoss) >= 2 && Number(x.processed) >= 400), loss.rows.slice(0, 3))
+  const perf = await run('job-work-performance', `jobWorkerId=${B.supplier.id}`)
+  check('Job worker performance lists Unit B', perf.ok && perf.rows.some((x) => x.jobWorker === B.supplier.name && Number(x.receipts) >= 1), perf.rows)
+  const deemed = await run('job-work-deemed-supply', `jobWorkerId=${B.supplier.id}`)
+  check('Deemed supply: nothing of this run is past its GST date', deemed.ok && !deemed.rows.some((x) => x.challanNumber === c2No), deemed.rows.length)
+  for (const id of ['job-work-charges', 'job-work-msme-due']) {
+    const r = await run(id)
+    check(`${id} runs`, r.ok, [r.status, r.message])
+  }
+
+  // ── ITC-04 asks how often it is filed until that is set: no default (owner, 12 Dec 2026) ──
+  await call('PATCH', '/settings/preferences', { itc04Frequency: '' })
+  const asks = await call('GET', '/reports/itc04-sent/run')
+  const asksWorking = await call('GET', '/reports/itc04-onward/run')
+  check('ITC-04 with no filing frequency set asks for it, and runs nothing', asks.status === 400 && asks.body?.code === 'ITC04_FREQUENCY_NOT_SET', [asks.status, asks.body?.code, asks.body?.message])
+  check('…while "Sent on between job workers", a working list, still runs', okay(asksWorking), [asksWorking.status, asksWorking.body?.message])
+  await call('PATCH', '/settings/preferences', { itc04Frequency: 'YEARLY' })
+
+  // ── D13: the GST warning and ageing from Settings ──
+  const before = (await call('GET', '/settings/preferences')).body?.data ?? {}
+  await call('PATCH', '/settings/preferences', { jobWorkGstWarnDays: 365 })
+  await pause(31_000) // preferences are cached for 30 s
+  const near = (await run('job-work-gst-register', `jobWorkerId=${B.supplier.id}`)).rows.find((x) => x.challanNumber === c2No)
+  const nearStock = (await run('job-work-pending', `jobWorkerId=${B.supplier.id}`)).rows.find((x) => x.challanNumber === c2No)
+  check('D13: warned 365 days ahead (a setting, its most), the same line is near its GST date — in the register and in Stock at job workers', near?.gst === 'NEAR' && nearStock?.gst === 'NEAR', { register: near?.gst, stock: nearStock?.gst })
+  const thr = await call('GET', `${ORD}/thresholds`)
+  check('the hub reads the same settings: 365 days, ageing 30 / 60 / 90 by default', okay(thr) && thr.body?.data?.gstWarnDays === 365 && thr.body?.data?.ageing?.length === 3, thr.body?.data)
+  await call('PATCH', '/settings/preferences', { jobWorkGstWarnDays: before.jobWorkGstWarnDays ?? 60 })
+
+  // ── Alerts ──
+  const alerts = await call('GET', `${ORD}/alerts`)
+  const keys: string[] = (alerts.body?.data ?? []).map((a: { key: string }) => a.key)
+  check('alerts: the overdue order is among today’s', okay(alerts) && keys.includes('overdue'), keys)
+  const notify1 = await approverCall('POST', `${ORD}/alerts/notify`, {})
+  const notify2 = await approverCall('POST', `${ORD}/alerts/notify`, {})
+  const managers = await prisma.user.count({ where: { role: { name: { in: ['Store Manager', 'Production Manager'] } }, status: 'ACTIVE' } })
+  const today = new Date(`${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}T00:00:00+05:30`)
+  const bells = await prisma.notification.count({ where: { type: 'JOB_WORK_ALERT', createdAt: { gte: today }, user: { role: { name: { in: ['Store Manager', 'Production Manager'] } } } } })
+  check('alerts reach the store and production managers’ bells, each once a day', okay(notify1) && okay(notify2) && notify2.body?.data?.sent === 0 && (managers === 0 || bells >= managers), { first: notify1.body?.data, second: notify2.body?.data, managers, bells })
+}
+
+/**
+ * Phase 7: what became of process loss (docs/15 §18; R51, section 143(5)) —
+ * back as scrap into a scrap store at nothing, sold at the unit by a registered
+ * job worker, or sold from the unit on our own invoice (ITC-04 Table 5C).
+ */
+async function phaseSeven(ctx: { call: Call; B: Unit; fabric: { itemId: string; warehouseId: string } }) {
+  const { call, B } = ctx
+  const ORD = '/inventory/job-work/orders'
+  const store = ctx.fabric.warehouseId
+  const rid = () => `zz-p7-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  console.log('\nPhase 7 — scrap from process loss, and ITC-04 Table 5C')
+
+  const panel = (await prisma.item.findFirstOrThrow({ where: { name: 'ZZTEST P6 Panel' }, select: { id: true } })).id
+  const emb = await prisma.operation.findUniqueOrThrow({ where: { code: 'ZZJWEMB' } })
+  const rawCat = await prisma.itemCategory.findFirstOrThrow({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', parentId: { not: null }, name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  const pcsUom = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+  const scrapItem =
+    (await prisma.item.findFirst({ where: { name: 'ZZTEST JW Scrap' }, select: { id: true } }))?.id ??
+    ((await call('POST', '/masters/items', { name: 'ZZTEST JW Scrap', categoryId: rawCat.id, uomId: pcsUom.id })).body?.data?.id as string)
+  const scrapStore = await prisma.warehouse.findFirst({ where: { kind: 'SCRAP', isActive: true, jobWorkerId: null }, orderBy: { code: 'asc' }, select: { id: true, name: true } })
+  if (!scrapStore) {
+    check('a scrap store exists on the demo', false)
+    return
+  }
+  const inScrap = async () =>
+    (await prisma.$queryRaw<{ qty: number; value: number }[]>`select coalesce(sum("inQty" - "outQty"), 0)::float8 qty, coalesce(sum(("inQty" - "outQty") * coalesce("unitRate", 0)), 0)::float8 value from ld_erp.stock_ledger where "itemId" = ${scrapItem} and "warehouseId" = ${scrapStore.id}`)[0]
+
+  // 20 panels to Unit B; 17 back, 3 lost in the process.
+  const o = await call('POST', ORD, { jobWorkerId: B.supplier.id, operationId: emb.id, inspectionRequired: false, release: true, lines: [{ inputItemId: panel, plannedQty: 20 }] })
+  const sent = okay(o) ? await call('POST', '/inventory/job-work', { jobWorkerId: B.supplier.id, orderId: o.body.data.id, fromWarehouseId: store, lines: [{ itemId: panel, qty: 20 }] }) : o
+  const back = okay(sent)
+    ? await call('POST', '/inventory/job-work/receipts', { jobWorkerId: B.supplier.id, theirChallanNo: `ZZ-P7-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId: o.body.data.lines[0].id, receivedQty: 17, processLossQty: 3, warehouseId: store }] })
+    : sent
+  check('20 panels to Unit B, 17 back with 3 process loss', okay(back), [back.status, back.body?.message])
+  if (!okay(back)) return
+  const line = await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back.body.data.receipts[0].id }, select: { id: true } })
+  const record = (body: Record<string, unknown>) => call('POST', `${ORD}/scrap`, { returnLineId: line.id, ...body })
+
+  // An unregistered job worker cannot sell it at the unit.
+  const before = await prisma.supplier.findUniqueOrThrow({ where: { id: B.supplier.id }, select: { gstin: true } })
+  await prisma.supplier.update({ where: { id: B.supplier.id }, data: { gstin: null } })
+  const unreg = await record({ disposal: 'SOLD_BY_JOB_WORKER', qty: 1 })
+  check('R51: an unregistered job worker cannot sell it at the unit — it goes on our own invoice', unreg.status === 400 && unreg.body?.code === 'NOT_REGISTERED', [unreg.status, unreg.body?.code])
+  await prisma.supplier.update({ where: { id: B.supplier.id }, data: { gstin: before.gstin ?? '27ZZTSB1234Z1Z5' } })
+
+  const scrapBefore = await inScrap()
+  const back1 = await record({ disposal: 'SCRAP_BACK', qty: 1, scrapItemId: scrapItem, scrapQty: 0.5 })
+  const scrapAfter = await inScrap()
+  check(`1 of the loss comes back as 0.5 of scrap into ${scrapStore.name}, at nothing`, okay(back1) && Math.abs(scrapAfter.qty - scrapBefore.qty - 0.5) < 0.0005 && Math.abs(scrapAfter.value - scrapBefore.value) < 0.005, { r: [back1.status, back1.body?.message], qty: scrapAfter.qty - scrapBefore.qty, value: scrapAfter.value - scrapBefore.value })
+  const invoice = `ZZ-INV-${Date.now().toString().slice(-6)}`
+  const noInvoice = await record({ disposal: 'SOLD_BY_US', qty: 1 })
+  check('sold on our invoice needs its number, date and value', noInvoice.status === 400, [noInvoice.status, noInvoice.body?.message])
+  const sold = await record({ disposal: 'SOLD_BY_US', qty: 1, invoiceNo: invoice, invoiceDate: new Date().toISOString(), value: 50 })
+  check('1 is sold from the unit on our invoice', okay(sold), [sold.status, sold.body?.message])
+  const theirs = await record({ disposal: 'SOLD_BY_JOB_WORKER', qty: 0.5, invoiceNo: 'THEIRS-1' })
+  check('0.5 is sold at the unit by the registered job worker, on their invoice', okay(theirs), [theirs.status, theirs.body?.message])
+  const over = await record({ disposal: 'SCRAP_BACK', qty: 1, scrapItemId: scrapItem, scrapQty: 1 })
+  check('never more than the process loss: 0.5 is left, 1 is refused', over.status === 400 && over.body?.code === 'OVER_LOSS', [over.status, over.body?.code, over.body?.message])
+
+  const t5c = await call('GET', '/reports/itc04-supplied/run')
+  const row = (t5c.body?.data?.rows ?? []).find((x: Record<string, unknown>) => x.invoiceNo === invoice)
+  check('ITC-04 Table 5C shows the sale on our invoice, against the original challan, with its value', okay(t5c) && !!row && row.qty === 1 && row.value === 50 && row.jobWorker === B.supplier.name && row.originalChallan === sent.body.data.challanNumber, row ?? [t5c.status, t5c.body?.message])
+  check('…and not what the job worker sold on their own invoice', okay(t5c) && !(t5c.body?.data?.rows ?? []).some((x: Record<string, unknown>) => x.invoiceNo === 'THEIRS-1'))
+
+  const view = await call('GET', `${ORD}/${o.body.data.id}/scrap`)
+  const vline = (view.body?.data ?? []).find((x: { returnLineId: string }) => x.returnLineId === line.id)
+  check('the order lists the line: 3 process loss, 0.5 left, three entries', okay(view) && vline?.processLoss === 3 && Math.abs(vline?.left - 0.5) < 0.0005 && vline?.entries?.length === 3, vline)
+  const undo = await call('POST', `${ORD}/scrap/${back1.body.data.id}/cancel`, { reason: 'ZZTEST weighed wrong' })
+  const scrapUndone = await inScrap()
+  check('taken back, the scrap leaves the scrap store again and its loss is free again', okay(undo) && Math.abs(scrapUndone.qty - scrapBefore.qty) < 0.0005 && Math.abs(((await call('GET', `${ORD}/${o.body.data.id}/scrap`)).body?.data ?? []).find((x: { returnLineId: string }) => x.returnLineId === line.id)?.left - 1.5) < 0.0005, { qty: scrapUndone.qty - scrapBefore.qty, r: [undo.status, undo.body?.message] })
+  await prisma.supplier.update({ where: { id: B.supplier.id }, data: { gstin: before.gstin } })
+}

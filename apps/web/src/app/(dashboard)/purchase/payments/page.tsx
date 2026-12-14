@@ -60,6 +60,8 @@ interface BillTrail {
         /** The order the receipt was against: a bill made from receipts reaches its PO through them. */
         po?: { id: string; poNumber: string } | null
       }
+      /** The PO this receipt line came on: a Book GRN receipt has several (11 Dec 2026). */
+      poLine?: { po?: { id: string; poNumber: string } | null } | null
     } | null
   }>
 }
@@ -178,7 +180,7 @@ function ordersOn(trail: BillTrail): Array<{ id: string; poNumber: string }> {
   if (trail.po) return [{ id: trail.po.id, poNumber: trail.po.poNumber }]
   const seen = new Map<string, string>()
   for (const l of trail.lines ?? []) {
-    const po = l.grnLine?.grn?.po
+    const po = l.grnLine?.poLine?.po ?? l.grnLine?.grn?.po
     if (po) seen.set(po.id, po.poNumber)
   }
   return [...seen].map(([id, poNumber]) => ({ id, poNumber }))
@@ -564,16 +566,24 @@ export default function SupplierPaymentsPage() {
     setTo('')
   }
 
-  const visibleBills = bills.filter(
-    (b) =>
-      (!term ||
-        b.supplier.name.toLowerCase().includes(term) ||
-        b.billNumber.toLowerCase().includes(term) ||
-        (b.supplierInvoiceNo ?? '').toLowerCase().includes(term)) &&
-      (!supplierId || b.supplier.id === supplierId) &&
-      (!bucket || b.bucket === bucket) &&
-      inRange(b.billDate)
-  )
+  // Latest bills on top (owner, 12 Dec 2026): by due date a bill just booked sat far down the list,
+  // under older ones, and was taken for missing. Book Payment still offers a supplier's oldest due first.
+  const visibleBills = bills
+    .filter(
+      (b) =>
+        (!term ||
+          b.supplier.name.toLowerCase().includes(term) ||
+          b.billNumber.toLowerCase().includes(term) ||
+          (b.supplierInvoiceNo ?? '').toLowerCase().includes(term)) &&
+        (!supplierId || b.supplier.id === supplierId) &&
+        (!bucket || b.bucket === bucket) &&
+        inRange(b.billDate)
+    )
+    .sort(
+      (a, b) =>
+        new Date(b.billDate ?? 0).getTime() - new Date(a.billDate ?? 0).getTime() ||
+        b.billNumber.localeCompare(a.billNumber, 'en', { numeric: true })
+    )
 
   const visiblePayments = payments.filter(
     (p) =>
@@ -596,12 +606,12 @@ export default function SupplierPaymentsPage() {
    * half its cells empty on every row.
    */
   const OWED_COLUMNS: ExportColumn<OutstandingBill>[] = [
-    { header: 'Supplier', value: (b) => b.supplier.name },
-    { header: 'Our Ref', value: (b) => b.billNumber },
+    { header: 'Supplier Name', value: (b) => b.supplier.name },
+    { header: 'Purchase Bill No', value: (b) => b.billNumber },
     { header: 'Their Bill No.', value: (b) => b.supplierInvoiceNo ?? '' },
-    { header: 'Order No.', value: (b) => b.po?.poNumber ?? '' },
+    { header: 'PO No', value: (b) => b.po?.poNumber ?? '' },
     { header: 'Bill Date', value: (b) => asDate(b.billDate) },
-    { header: 'Due', value: (b) => asDate(b.dueDate) },
+    { header: 'Due Date', value: (b) => asDate(b.dueDate) },
     { header: 'Ageing', value: (b) => b.bucket },
     { header: 'Days Overdue', value: (b) => b.daysOverdue },
     { header: 'Bill Total', value: (b) => asNumber(b.totalAmount) },
@@ -994,11 +1004,13 @@ export default function SupplierPaymentsPage() {
                       </div>
 
                       <dl className="mt-2.5 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-                        <dt className="text-muted-foreground">PO</dt>
+                        <dt className="text-muted-foreground">PO No</dt>
                         <dd className="text-foreground min-w-0">
                           <PoLinks trail={b} />
                         </dd>
-                        <dt className="text-muted-foreground">Due</dt>
+                        <dt className="text-muted-foreground">Bill Date</dt>
+                        <dd className="text-foreground min-w-0">{formatDate(b.billDate)}</dd>
+                        <dt className="text-muted-foreground">Due Date</dt>
                         <dd className="text-foreground min-w-0">
                           {b.dueDate ? (
                             formatDate(b.dueDate)
@@ -1054,10 +1066,13 @@ export default function SupplierPaymentsPage() {
                   <thead>
                     <tr className="bg-secondary">
                       <th style={{ width: 30 }} />
-                      <th>Supplier</th>
-                      <th>Bill</th>
-                      <th className="col-full">PO</th>
-                      <th className="col-roomy">Due</th>
+                      <th>Supplier Name</th>
+                      <th>Purchase Bill No</th>
+                      <th className="col-full">PO No</th>
+                      <th className="col-roomy" title="The date the bill was booked — the list runs latest first">
+                        Bill Date
+                      </th>
+                      <th className="col-roomy">Due Date</th>
                       <th className="col-wide" style={{ textAlign: 'right' }}>
                         Bill total
                       </th>
@@ -1119,6 +1134,7 @@ export default function SupplierPaymentsPage() {
                             <td className="col-full whitespace-nowrap text-xs">
                               <PoLinks trail={b} />
                             </td>
+                            <td className="col-roomy whitespace-nowrap text-xs">{formatDate(b.billDate)}</td>
                             <td className="col-roomy text-xs">
                               {b.dueDate ? (
                                 formatDate(b.dueDate)
@@ -1160,7 +1176,7 @@ export default function SupplierPaymentsPage() {
                           </tr>
                           {bOpen && canExpand && (
                             <tr>
-                              <td colSpan={11} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                              <td colSpan={12} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
                                 <BillTrailPanel
                                   billNumber={b.billNumber}
                                   po={b.po}

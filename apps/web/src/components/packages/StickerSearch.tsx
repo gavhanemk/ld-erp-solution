@@ -213,7 +213,8 @@ interface Options {
   stores: Array<{ id: string; name: string }>
   suppliers: Array<{ id: string; name: string }>
   pos: Array<{ id: string; poNumber: string; supplierId: string }>
-  receipts: Array<{ id: string; number: string; challan: string | null; date: string; from: string; poId: string | null; supplierId: string | null; soId: string | null }>
+  /** poIds: every PO of a receipt — a Book GRN receipt has several (11 Dec 2026). */
+  receipts: Array<{ id: string; number: string; challan: string | null; date: string; from: string; poId: string | null; poIds?: string[]; supplierId: string | null; soId: string | null }>
   lots: string[]
   racks: string[]
   sos: Array<{ id: string; soNumber: string; customer: string }>
@@ -267,7 +268,7 @@ export function StickerFinder({ onOpen }: { onOpen: (code: string) => void }) {
   const set = (patch: Partial<Picks>) => setF((x) => ({ ...x, ...patch }))
   const pos = useMemo(() => (o?.pos ?? []).filter((p) => !f.supplierId || p.supplierId === f.supplierId), [o, f.supplierId])
   const receipts = useMemo(
-    () => (o?.receipts ?? []).filter((r) => (!f.supplierId || r.supplierId === f.supplierId) && (!f.poId || r.poId === f.poId)),
+    () => (o?.receipts ?? []).filter((r) => (!f.supplierId || r.supplierId === f.supplierId) && (!f.poId || (r.poIds ?? (r.poId ? [r.poId] : [])).includes(f.poId))),
     [o, f.supplierId, f.poId],
   )
   const mos = useMemo(() => (o?.mos ?? []).filter((m) => !f.soId || m.soId === f.soId), [o, f.soId])

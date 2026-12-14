@@ -6,6 +6,10 @@ import { requirePermission, userCan, type AuthRequest } from '../middleware/auth
 import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
+import { jobWorkThresholds } from '../services/jobWork/thresholds'
+import { cancelScrap, recordScrap, recordScrapSchema, scrapView } from '../services/jobWork/scrap.service'
+import { jobWorkAlerts, notifyJobWorkAlerts } from '../services/jobWork/alerts.service'
+import { floorOrderFigures, orderLineFigures } from '../services/jobWork/lineFigures.service'
 import { getPrintHeader } from '../lib/printData'
 import {
   amendJobWorkOrderSchema,
@@ -25,6 +29,29 @@ import {
   STATUS_WORDS,
   type LoadedOrder,
 } from '../services/jobWork/order.service'
+import {
+  acceptAsBGrade,
+  closeOrder,
+  dismissProposal,
+  dismissSchema,
+  raiseDebitNote,
+  raiseSchema,
+  rerateOrder,
+  scrapRejected,
+  settleView,
+  waiveCharge,
+  waiveSchema,
+} from '../services/jobWork/settle.service'
+import {
+  approveBillRequest,
+  billRequests,
+  bookJobWorkBill,
+  decideRequestSchema,
+  jobWorkBillSchema,
+  receivedNotBilled,
+  rejectBillRequest,
+  unbilledCharges,
+} from '../services/jobWork/bill.service'
 
 /**
  * Job work orders made from a store (docs/15): /api/inventory/job-work/orders.
@@ -41,13 +68,13 @@ const STATUSES: JobWorkOrderStatus[] = ['DRAFT', 'RELEASED', 'IN_PROGRESS', 'COM
 /** An order as the screens get it, with what has gone out on each line. */
 const shaped = async (o: LoadedOrder, req: AuthRequest) => shapeOrder(o, seesMoney(req), await sentByLine(prisma, [o.id]))
 
-/** GET / — the orders, newest first. ?source=STORE (default) | FLOOR | ALL; status, jobWorkerId, operationId, q. */
+/** GET / — the orders, newest first. ?source=ALL (default, since Phase 5: the floor's beside the store's, R58) | STORE | FLOOR; status, jobWorkerId, operationId, q. */
 router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
   const and: Prisma.JobWorkOrderWhereInput[] = []
-  const source = text(req.query.source) ?? 'STORE'
+  const source = text(req.query.source) ?? 'ALL'
   if (source !== 'ALL') {
     if (source !== 'STORE' && source !== 'FLOOR') throw new AppError(`Unknown source '${source}'`, 400, 'BAD_SOURCE')
     and.push({ source })
@@ -55,7 +82,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const status = text(req.query.status)
   if (status) {
     if (!STATUSES.includes(status as JobWorkOrderStatus)) throw new AppError(`Unknown status '${status}'`, 400, 'BAD_STATUS')
-    and.push({ status: status as JobWorkOrderStatus })
+    // In progress takes in the floor's older word for it, OPEN (data step 1 turns those over).
+    and.push(status === 'IN_PROGRESS' ? { status: { in: ['IN_PROGRESS', 'OPEN'] } } : { status: status as JobWorkOrderStatus })
   }
   const jobWorkerId = text(req.query.jobWorkerId)
   if (jobWorkerId) and.push({ vendorId: jobWorkerId })
@@ -93,6 +121,62 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
  * job worker, process, MO and items are picked: rate and where it comes from,
  * loss norm, inspection, mode and due back.
  */
+/**
+ * Scrap from process loss (docs/15 §18, Phase 7; R51): back as scrap into a
+ * scrap store, sold at the unit by a registered job worker, or sold from the
+ * unit on our own invoice (ITC-04 Table 5C).
+ */
+router.post('/scrap', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = recordScrapSchema.parse(req.body)
+  const s = await run((tx) => recordScrap(tx, data, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'JobWorkScrap', entityId: s.id, after: s })
+  res.status(201).json({ success: true, data: s, message: 'Recorded.' })
+})
+
+router.post('/scrap/:scrapId/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { reason } = z.object({ reason: z.string().trim().min(5, 'Say why, in a few words').max(300) }).parse(req.body ?? {})
+  const s = await run((tx) => cancelScrap(tx, req.params.scrapId, reason, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkScrap', entityId: s.id, after: s })
+  res.json({ success: true, data: s, message: 'Taken back.' })
+})
+
+/** GET /:id/scrap — the order's receipt lines with process loss, and what became of it. */
+router.get('/:id/scrap', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await run((tx) => scrapView(tx, req.params.id)) })
+})
+
+/** GET /thresholds — the job work settings the hub dashboard bands and flags by (docs/15 §17, D13). */
+router.get('/thresholds', requirePermission(MODULE, 'view'), async (_req, res) => {
+  res.json({ success: true, data: await jobWorkThresholds() })
+})
+
+/** GET /alerts — today's job work alerts, worked out now (spec §9). */
+router.get('/alerts', requirePermission(MODULE, 'view'), async (_req, res) => {
+  res.json({ success: true, data: await jobWorkAlerts(prisma) })
+})
+
+/** POST /alerts/notify — send today's alerts to the store and production managers now (a host's own scheduler calls this too). */
+router.post('/alerts/notify', requirePermission(MODULE, 'approve'), async (_req, res) => {
+  const r = await notifyJobWorkAlerts(prisma)
+  res.json({ success: true, data: r, message: r.sent ? `${r.sent} notifications sent for ${r.alerts} alerts.` : r.alerts ? 'Everyone already has today’s alerts.' : 'No job work alerts today.' })
+})
+
+/**
+ * GET /:id/figures — R17: each line's figures (a floor order: the order's, in
+ * pieces) — sent, settled, pending, received, passed, rework out, rejected,
+ * damaged, billable, billed, days out, return-by. The reports count from the same.
+ */
+router.get('/:id/figures', requirePermission(MODULE, 'view'), async (req, res) => {
+  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { id: true, source: true, lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItem: { select: { name: true, uom: { select: { symbol: true } } } } } } } })
+  if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  if (o.source === 'FLOOR') {
+    const f = (await floorOrderFigures(prisma, { id: o.id })).get(o.id) ?? null
+    return res.json({ success: true, data: { order: f, lines: [] } })
+  }
+  const byLine = await orderLineFigures(prisma, [o.id])
+  res.json({ success: true, data: { order: null, lines: o.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, item: l.inputItem.name, unit: l.inputItem.uom?.symbol ?? '', figures: byLine.get(l.id) ?? null })) } })
+})
+
 router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const q = z
     .object({
@@ -139,7 +223,9 @@ router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthR
  */
 router.get('/sending', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const jobWorkerId = z.string().min(1, 'Pick the job worker').parse(req.query.jobWorkerId)
-  const [stores, open, held, oldest] = await Promise.all([
+  // The order the window was opened from, or picked: always on the list, even past the newest 100 (§16.5 #4).
+  const wanted = typeof req.query.orderId === 'string' && req.query.orderId ? req.query.orderId : null
+  const [stores, newest, held, oldest] = await Promise.all([
     prisma.warehouse.findMany({ where: { jobWorkerId, kind: 'JOB_WORK', isActive: true }, orderBy: { code: 'asc' }, select: { id: true, name: true, distanceKm: true } }),
     prisma.jobWorkOrder.findMany({ where: { vendorId: jobWorkerId, source: 'STORE', status: { in: ['RELEASED', 'IN_PROGRESS'] } }, include: orderInclude, orderBy: { createdAt: 'desc' }, take: 100 }),
     prisma.$queryRaw<Array<{ unit: string | null; qty: number }>>`
@@ -153,6 +239,11 @@ router.get('/sending', requirePermission(MODULE, 'view'), async (req: AuthReques
       HAVING SUM(s."inQty" - s."outQty") > 0.0005`,
     prisma.jobWorkChallan.findFirst({ where: { jobWorkerId, status: { in: ['SENT', 'PARTLY_BACK'] } }, orderBy: { challanDate: 'asc' }, select: { challanDate: true } }),
   ])
+  const extra =
+    wanted && !newest.some((o) => o.id === wanted)
+      ? await prisma.jobWorkOrder.findFirst({ where: { id: wanted, vendorId: jobWorkerId, source: 'STORE', status: { in: ['RELEASED', 'IN_PROGRESS'] } }, include: orderInclude })
+      : null
+  const open = extra ? [...newest, extra] : newest
   const sent = await sentByLine(prisma, open.map((o) => o.id))
   const money = seesMoney(req)
   res.json({
@@ -169,6 +260,156 @@ router.get('/sending', requirePermission(MODULE, 'view'), async (req: AuthReques
 })
 
 /** GET /:id/print — the order for the job worker, on the letterhead. */
+// ── Settle (docs/15 §15, Phase 4: R34–R38) ──────────────────────────────────
+
+/** GET /settle — the Settle list across orders: ?jobWorkerId=, ?open=1 for what still waits. Money only to those who see purchase money. */
+router.get('/settle', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  if (!seesMoney(req)) throw new AppError('The Settle list shows money: it needs access to see purchases.', 403, 'NO_MONEY')
+  const jobWorkerId = typeof req.query.jobWorkerId === 'string' && req.query.jobWorkerId ? req.query.jobWorkerId : undefined
+  res.json({ success: true, data: await settleView(prisma, { jobWorkerId, openOnly: req.query.open === '1' }) })
+})
+
+/** POST /settle/raise — a debit note from proposals of one job worker, one kind. Once per request (D11). */
+router.post('/settle/raise', requirePermission('purchase', 'create'), async (req: AuthRequest, res) => {
+  const data = raiseSchema.parse(req.body ?? {})
+  const userId = req.user!.id
+  const { doc, repeat } = await createOnce({
+    requestId: data.requestId ?? requestIdOf(req.body),
+    kind: 'JOB_WORK_DEBIT_NOTE',
+    userId,
+    make: (tx) => raiseDebitNote(tx, data, userId),
+    load: (id) => prisma.purchaseNote.findUniqueOrThrow({ where: { id } }),
+    timeout: 60_000,
+    maxWait: 20_000,
+  })
+  if (!repeat) await writeAuditLog(req, { module: 'purchase', action: 'CREATE', entityType: 'PurchaseNote', entityId: doc.id, after: { noteNumber: doc.noteNumber, proposals: data.proposalIds } })
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message: `${doc.noteNumber} drafted for ₹${Number(doc.totalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}. Check it and post it in Purchase → Debit notes.${repeat ? ' (That was the same request again: nothing more was made.)' : ''}`,
+    data: doc,
+    repeat,
+  })
+})
+
+/** POST /settle/:proposalId/dismiss — nothing is charged, with a reason. */
+router.post('/settle/:proposalId/dismiss', requirePermission('purchase', 'approve'), async (req: AuthRequest, res) => {
+  const { reason } = dismissSchema.parse(req.body ?? {})
+  const p = await run((tx) => dismissProposal(tx, req.params.proposalId, reason, req.user!.id))
+  await writeAuditLog(req, { module: 'purchase', action: 'UPDATE', entityType: 'JobWorkProposal', entityId: p.id, after: { status: 'DISMISSED', reason } })
+  res.json({ success: true, message: `Dismissed: ${p.order.orderNumber} will not charge ${p.jobWorker.name} for it.` })
+})
+
+/** POST /settle/:proposalId/b-grade — a rejected batch accepted as B-grade (it earns the charge). */
+router.post('/settle/:proposalId/b-grade', requirePermission(MODULE, 'approve'), async (req: AuthRequest, res) => {
+  const p = await run((tx) => acceptAsBGrade(tx, req.params.proposalId, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkProposal', entityId: p.id, after: { acceptedAs: 'B-grade' } })
+  res.json({ success: true, message: `${Number(p.qty)} rejected ${p.returnLine?.item.name ?? 'pieces'} on ${p.order.orderNumber} taken as B-grade: ${p.jobWorker.name} earns the charge on them.` })
+})
+
+/** POST /settle/:proposalId/scrap — a rejected batch to the scrap store; its proposal stays. */
+router.post('/settle/:proposalId/scrap', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const p = await run((tx) => scrapRejected(tx, req.params.proposalId))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkProposal', entityId: p.id, after: { scrappedTo: p.scrapStore } })
+  res.json({ success: true, message: `${Number(p.qty)} rejected ${p.returnLine?.item.name ?? 'pieces'} moved to ${p.scrapStore}. Raise the debit note when ready.` })
+})
+
+/** POST /charges/:chargeId/waive — what is left unbilled of a charge, with a reason. */
+router.post('/charges/:chargeId/waive', requirePermission('purchase', 'approve'), async (req: AuthRequest, res) => {
+  const { reason } = waiveSchema.parse(req.body ?? {})
+  const c = await run((tx) => waiveCharge(tx, req.params.chargeId, reason, req.user!.id))
+  await writeAuditLog(req, { module: 'purchase', action: 'UPDATE', entityType: 'JobWorkCharge', entityId: c.id, after: { waived: true, reason } })
+  res.json({ success: true, message: 'Waived: what was left unbilled of that charge will not be billed.' })
+})
+
+// ── Job workers' bills (Phase 4: R39–R45, D8) ───────────────────────────────
+
+/** GET /bills/unbilled?jobWorkerId= — what that job worker can be billed for now. */
+router.get('/bills/unbilled', requirePermission('purchase', 'view'), async (req: AuthRequest, res) => {
+  const jobWorkerId = typeof req.query.jobWorkerId === 'string' ? req.query.jobWorkerId : ''
+  if (!jobWorkerId) throw new AppError('Pick the job worker', 400, 'NO_JOB_WORKER')
+  res.json({ success: true, data: await unbilledCharges(prisma, jobWorkerId) })
+})
+
+/** GET /bills/not-billed — received but not billed, per job worker and in total (R45). */
+router.get('/bills/not-billed', requirePermission('purchase', 'view'), async (_req: AuthRequest, res) => {
+  res.json({ success: true, data: await receivedNotBilled(prisma) })
+})
+
+/** POST /bills — book a job worker's bill from their charges; above a charge's rate it waits for approval. Once per request. */
+router.post('/bills', requirePermission('purchase', 'create'), async (req: AuthRequest, res) => {
+  const data = jobWorkBillSchema.parse(req.body ?? {})
+  const userId = req.user!.id
+  let said: Awaited<ReturnType<typeof bookJobWorkBill>> | null = null
+  const { doc, repeat } = await createOnce({
+    requestId: data.requestId ?? requestIdOf(req.body),
+    kind: 'JOB_WORK_BILL',
+    userId,
+    make: async (tx) => {
+      said = await bookJobWorkBill(tx, data, { id: userId })
+      return { id: said.kind === 'BILL' ? said.bill.id : said.request.id }
+    },
+    load: async (id) => ({ id }),
+    timeout: 60_000,
+    maxWait: 20_000,
+  })
+  const done = said as Awaited<ReturnType<typeof bookJobWorkBill>> | null
+  if (repeat || !done) {
+    res.json({ success: true, message: 'That was the same request again: nothing more was booked.', data: doc, repeat: true })
+    return
+  }
+  if (done.kind === 'REQUEST') {
+    await writeAuditLog(req, { module: 'purchase', action: 'CREATE', entityType: 'JobWorkBillRequest', entityId: done.request.id, after: { supplierInvoiceNo: data.supplierInvoiceNo, total: done.total } })
+    res.status(201).json({
+      success: true,
+      message: `Their bill ${data.supplierInvoiceNo} bills above the order's rate, so it waits for approval by someone else who approves purchases. Nothing is booked until then.`,
+      data: { kind: 'REQUEST', id: done.request.id },
+    })
+    return
+  }
+  await writeAuditLog(req, { module: 'purchase', action: 'CREATE', entityType: 'PurchaseInvoice', entityId: done.bill.id, after: { billNumber: done.bill.billNumber, jobWork: true, total: done.total } })
+  res.status(201).json({
+    success: true,
+    message: `${done.bill.billNumber} booked: ₹${Number(done.bill.totalAmount).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} with GST. Due: ${done.dueWhy}.${done.tdsNote ? ` ${done.tdsNote}` : ''}`,
+    data: { kind: 'BILL', id: done.bill.id, billNumber: done.bill.billNumber },
+  })
+})
+
+/** GET /bills/requests?status= — bills waiting for their rate to be approved. */
+router.get('/bills/requests', requirePermission('purchase', 'view'), async (req: AuthRequest, res) => {
+  const status = req.query.status === 'APPROVED' || req.query.status === 'REJECTED' ? req.query.status : 'PENDING'
+  res.json({ success: true, data: await billRequests(prisma, { status }) })
+})
+
+/** POST /bills/requests/:id/approve — books it (someone else who approves purchases). */
+router.post('/bills/requests/:id/approve', requirePermission('purchase', 'approve'), async (req: AuthRequest, res) => {
+  const done = await run((tx) => approveBillRequest(tx, req.params.id, { id: req.user!.id }))
+  if (done.kind !== 'BILL') throw new AppError('Could not book it.', 500, 'NOT_BOOKED')
+  await writeAuditLog(req, { module: 'purchase', action: 'APPROVE', entityType: 'JobWorkBillRequest', entityId: req.params.id, after: { billNumber: done.bill.billNumber } })
+  res.json({ success: true, message: `Approved and booked as ${done.bill.billNumber}. Due: ${done.dueWhy}.${done.tdsNote ? ` ${done.tdsNote}` : ''}`, data: { id: done.bill.id, billNumber: done.bill.billNumber } })
+})
+
+/** POST /bills/requests/:id/reject — with a reason; the charges stay unbilled. */
+router.post('/bills/requests/:id/reject', requirePermission('purchase', 'approve'), async (req: AuthRequest, res) => {
+  const { reason } = decideRequestSchema.parse(req.body ?? {})
+  if (!reason || reason.length < 5) throw new AppError('Say why it is turned down — one line is enough.', 400, 'REASON_REQUIRED')
+  const r = await run((tx) => rejectBillRequest(tx, req.params.id, reason, { id: req.user!.id }))
+  await writeAuditLog(req, { module: 'purchase', action: 'REJECT', entityType: 'JobWorkBillRequest', entityId: r.id, after: { reason } })
+  res.json({ success: true, message: `Turned down: their bill ${r.supplierInvoiceNo} is not booked, and the charges stay unbilled.` })
+})
+
+/** GET /:id/settle — one order's charges and proposals. */
+router.get('/:id/settle', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  if (!seesMoney(req)) throw new AppError('The Settle tab shows money: it needs access to see purchases.', 403, 'NO_MONEY')
+  res.json({ success: true, data: await settleView(prisma, { orderId: req.params.id }) })
+})
+
+/** POST /:id/close — closed (or short-closed) once everything is decided (R38). */
+router.post('/:id/close', requirePermission(MODULE, 'approve'), async (req: AuthRequest, res) => {
+  const done = await run((tx) => closeOrder(tx, req.params.id, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: req.params.id, after: { status: done.status } })
+  res.json({ success: true, message: `${done.orderNumber} ${done.status === 'SHORT_CLOSED' ? 'short-closed: less went out than planned, or some was lost' : 'closed'}.` })
+})
+
 router.get('/:id/print', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
   if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
@@ -365,9 +606,19 @@ router.post('/:id/amend', requirePermission(MODULE, 'edit'), async (req: AuthReq
   const before = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
   if (!before) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
   const me = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: { id: true, name: true } })
-  const after = await run((tx) => amendOrder(tx, req.params.id, data, { ...me, mayApproveRates: userCan(req.user, 'purchase', 'approve') }))
+  let rerated = { filled: 0, moved: 0 }
+  const after = await run(async (tx) => {
+    const a = await amendOrder(tx, req.params.id, data, { ...me, mayApproveRates: userCan(req.user, 'purchase', 'approve') })
+    // Phase 4 (R3, E22): charges not yet billed take the new rate; ones that waited for a rate add their value to stock.
+    if (data.rate !== undefined) rerated = await rerateOrder(tx, req.params.id, me.name)
+    return a
+  })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: after.id, before, after })
-  res.json({ success: true, message: `${after.orderNumber} amended.`, data: await shaped(after, req) })
+  const said = [
+    rerated.filled ? `${rerated.filled} ${rerated.filled === 1 ? 'charge that waited for a rate has' : 'charges that waited for a rate have'} it now, and can be billed` : '',
+    rerated.moved ? `${rerated.moved} unbilled ${rerated.moved === 1 ? 'charge takes' : 'charges take'} the new rate` : '',
+  ].filter(Boolean)
+  res.json({ success: true, message: `${after.orderNumber} amended.${said.length ? ` ${said.join('; ')}.` : ''}`, data: await shaped(after, req) })
 })
 
 /** POST /:id/cancel — with a reason. */

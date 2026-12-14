@@ -1,0 +1,16 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "installCommand": "NODE_ENV=development pnpm install --no-frozen-lockfile",
+  "buildCommand": "pnpm --filter @ld-erp/database generate && pnpm --filter api exec tsx ../../tools/check-migrations-applied.ts && pnpm --filter api build",
+  "outputDirectory": "public",
+  "git": {
+    "deploymentEnabled": { "**": false, "main": true }
+  },
+  "regions": ["sin1"],
+  "functions": {
+    "api/index.js": { "maxDuration": 800 }
+  },
+  "crons": [{ "path": "/api/cron/job-work-alerts", "schedule": "0 3 * * *" }],
+  "rewrites": [{ "source": "/(.*)", "destination": "/api" }]
+}

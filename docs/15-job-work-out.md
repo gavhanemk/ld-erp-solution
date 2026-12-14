@@ -182,7 +182,9 @@ A customer's job-work garment goes in at ₹0. The rate is written on the receip
 | 3 | `20261212170000_job_work_receipt_damage_reasons` | Owner's answers (12 Dec): receipt lines' `damagedReasonId` (FK to `loss_reasons`) and `damagedPaidBy`, for damaged-not-returned. Needs sticker tracking Phase 2's migrations first. **Applied on demo, 12 Dec.** |
 | 4 | `…_job_work_note_reasons` | Adds `LOST_AT_JOB_WORKER`, `EXCESS_PROCESS_LOSS`, `REJECTED_WORKMANSHIP` to `PurchaseNoteReason`. |
 | 4 | `…_job_work_charges` | New tables `job_work_charges`, `job_work_charge_billings`, `job_work_proposals`. `purchase_notes.jobWorkOrderId`. |
-| 5 | `…_job_work_order_default` | Changes the `job_work_orders.status` default from `OPEN` to `DRAFT`. **The one exception to "before the merge":** it goes on live just after the Phase 5 deploy, together with data step 1, because today's floor code relies on new orders starting as `OPEN`. |
+| 5 | `20261214120000_job_work_floor` | `JobWorkChargeSource` gains `FLOOR_RETURN`. `process_transfers`: `valuePerPiece`, `valueSource`, `valueTypedById`, `valueApprovedById`, `valueApprovedAt` (R56). `job_work_charges.wipEventId`; `job_work_proposals`: `wipEventId`, `itemId`, `sizeId` (R57). Adds only. **Applied on demo, 12 Dec.** |
+| 5 | `20261214120100_job_work_order_default` | Changes the `job_work_orders.status` default from `OPEN` to `DRAFT`. Planned to go on live after the Phase 5 deploy; **as built it goes with the other one, before the merge** — the Render guard (#154) refuses to build an API whose repository holds a migration the database lacks. The window between it and the deploy must have no floor send to an outside unit (the old code writes no status and looks for `OPEN`); data step 1 turns any floor order made in it to `IN_PROGRESS` and lists a second one (§16.6). **Applied on demo, 12 Dec.** |
+| 5 | `20261214120200_floor_challan_values` | Owner, 12 Dec 2026: a floor challan's value when the style has no approved BOM, typed and approved before the challan goes. A new table. **Applied on demo, 12 Dec.** |
 
 ### 5.3 Data steps (spec §14)
 
@@ -857,6 +859,15 @@ The demo will use ₹1,00,000 and "textile job work within 50 km exempt" for Mah
 
 - **My default for live:** ₹50,000 with no exemption until your CA confirms the Maharashtra values. That is the stricter choice: it may ask for an e-way bill that wasn't needed, but never lets a challan go without one that was.
 
+**G. Open item: a ledger rate to two places, and trims priced below a paisa (added 12 Dec 2026; open).**
+The stock ledger keeps rates to the paisa (two places), and when a value does not divide evenly the last piece carries the remainder (owner, 12 Dec 2026: keep both). Check whether that loses or adds value on trims priced below a paisa. Worked through: 1,000 buttons for ₹125 are ₹0.125 each; the rate rounds to ₹0.13, and the last piece would need ₹0.13 − ₹5.00 (below nothing), so they come in at ₹0.13 each — ₹130, ₹5 more than was paid. The same rounding meets them on the way out (issues, job work, inspection). To settle before trims go through job work at volume: buy and hold such trims in a larger unit (a gross, a packet), or widen the ledger rate, or carry the remainder another way.
+
+**H. For the CA: confirm the TDS catch-up on job workers' bills (added 12 Dec 2026; open).**
+When a job worker's bill takes the year's total under their TDS section past the yearly limit, the ERP deducts TDS on that bill and also on the year's earlier bills that went without (the catch-up), and writes it on the bill (owner, 12 Dec 2026). A bill carries no more TDS than it comes to; any catch-up left over is carried on the supplier as **pending TDS**, which their next bill (or a payment that leaves room on its bill) takes automatically, and the TDS register's Pending tab lists until it is deducted. Confirm the catch-up and the carrying forward.
+
+**F. For the CA: excess loss recovered from the job worker (added 12 Dec 2026; open).**
+Process loss above the order's allowed % is the job worker's to pay (Phase 4 charges it on a debit note, at the value frozen at receipt). For GST, is that recovery still a **loss or waste** of our inputs (ITC-04 Table 5A, losses and wastes), or a **supply to the job worker** of the inputs they lost — a tax invoice, and ITC-04 Table 5C? **Until the CA answers, ITC-04 shows it with the losses** (so sent = received back + losses + still out holds in the return) and names it in "To check" as excess loss, for the job worker's bill.
+
 **E. For the CA: the GST date of goods sent back for rework (added 11 Dec 2026; open).**
 Goods that came back and go out again for rework (R32): does the one year of section 143 run from when they first left us, or start again on the rework challan? **Until the CA answers, a rework challan keeps the original challan's GST start and return-by dates** (the stricter reading: never later than the first send), and prints "Rework of <original challan no.>".
 
@@ -1065,8 +1076,8 @@ Branch `feat/jwo-3-receive-inspect`, rebased on main after sticker tracking Phas
 - **The figures** (`services/jobWork/figures.ts`, no database): same item — settled = received + loss + damaged-not-returned; converting — input used = received ÷ yield (or typed with a reason), settled = used + unworked + loss + damaged ÷ yield. More than is out is refused (`OVER_RETURN`). More output than the yield allows: within the setting (2%) it is taken and marked "better yield"; beyond, refused with the figures (`OVER_YIELD`). Another item or size on a same-item line is refused (`ITEM_DIFFERS`).
 - **Oldest challan first** (R20): a line is spread over the challans it went out on, oldest first, unless one is picked; pieces stay whole. **One receipt is saved per challan** (each its own JWR number, the same "their challan"), so every receipt still settles one challan as reports, ITC-04 and the debit note read them. This keeps `challanId` required (§5.2 planned it optional).
 - **Their count** (R23, E2): a difference from what was counted is kept on the line (`theirQty`) and said in the save message, never written over.
-- **Value** (R25): what one piece is worth is frozen on the line (`valuePerUnit`) — the input consumed, at the rate it left the unit's floor (unworked and excess loss left out) ÷ (received + damaged-not-returned). S3: (976 + 6) × ₹180 ÷ 610 = ₹289.77. Loss within the allowance is absorbed into the good pieces; excess loss takes its own value out, as damaged pieces do — it is the job worker's to pay (Phase 4).
-- **Excess loss** (review item 2): the order's allowed loss % (the process's own, on the Processes master, or the order's) of the input worked on — used + lost + spoiled there, in the input's own unit, rounded down to whole pieces where it is counted whole. Loss above it is saved on the line as `excessLossQty`, flagged in the save message, shown on the order page and the receive print, and left out of ITC-04's losses (named in its "To check"). Loss within it is ITC-04's loss.
+- **Value** (R25): what one piece is worth is frozen on the line (`valuePerUnit`) — the input consumed, at the rate it left the unit's floor (unworked and excess loss left out) ÷ (received + damaged-not-returned), **to four places** (code review, 12 Dec 2026). S3: (976 + 6) × ₹180 ÷ 610 = ₹289.7705. The stock comes in at exactly its share of that value — the ledger keeps rates to the paisa, so all but one piece at the rounded rate and the last carrying the remainder: 300 panels from ₹8,000 of fabric are ₹26.6667 each and come in as 299 at ₹26.67 + 1 at ₹25.67 = ₹8,000.00. Pieces taken out of the hold last carry that paisa remainder. Loss within the allowance is absorbed into the good pieces; excess loss takes its own value out, as damaged pieces do — it is the job worker's to pay (Phase 4).
+- **Excess loss** (review item 2): the order's allowed loss % (the process's own, on the Processes master, or the order's) of the input worked on — used + lost + spoiled there, in the input's own unit, rounded down to whole pieces where it is counted whole. Loss above it is saved on the line as `excessLossQty`, flagged in the save message and shown on the order page and the receive print. **In ITC-04 it stays in the losses column** (code review, 12 Dec 2026: sent = received + losses + still out must hold), named in "To check" as excess loss, for the job worker's bill — until the CA answers §9 F.
 - **Excess loss value** (owner, 12 Dec 2026): the excess quantity at the rate the input left the job worker's floor, frozen on the line (`excessLossValue`) so Phase 4's debit note charges that figure. On the receipt (save message, order page, receive print) and in the job work pending report: per challan line, a panel by job worker, and one line saying who owes how much.
 - **Damaged, not returned** (owner, 12 Dec 2026): names a reason from Masters → Loss Reasons and records who pays (`damagedReasonId`, `damagedPaidBy`), exactly as inspection does — refused without one, switched off, or for the other kind (fabric / pieces, as what comes back is).
 - **One receive number** (review item 5): the receipts one Receive back makes share a `JWB` number — one print (`/print/job-work-receive/<number>`, "JOB WORK GOODS RECEIVED"), one look-up (`GET /receipts/receive/<number>`, by the receive number or any of its receipts'), and cancelled together (below). Receipts made before stand alone.
@@ -1078,7 +1089,9 @@ Branch `feat/jwo-3-receive-inspect`, rebased on main after sticker tracking Phas
 
 ### 14.2 Inspection (R27–R29, R31)
 
-- `POST /inventory/job-work/receipts/inspections` (JWQ series): some or all of a receipt line. Every piece ends **passed** (Q → A, in its store or the one picked), **rework** (stays Q), **rejected** (Q → R), **B-grade** (Q → B) or **damaged** (out of stock at its value). They must add up (`INSPECTION_NOT_ACCOUNTED`).
+- `POST /inventory/job-work/receipts/inspections` (JWQ series): some or all of a receipt line. Every piece ends **passed** (Q → A, in its store or the one picked), **rework** (stays Q), **rejected** (Q → R), **B-grade** (Q → B) or **damaged**. They must add up (`INSPECTION_NOT_ACCOUNTED`).
+- **Damaged → the scrap store** (owner, 12 Dec 2026): damaged pieces are not written off; they move to the scrap store (a store of kind Scrap — the first in use, by code) as **grade R, at the value frozen on the receipt line** for the debit note, with their loss reason and who pays. No scrap store: refused, "Create a scrap store in Masters → Warehouses first" (`NO_SCRAP_STORE`). Disposing of them, or handing them to the job worker who pays, is Phase 4's. Cancelling the inspection brings them, and their stickers, back to the hold.
+- **The order they leave the hold** (owner, 12 Dec 2026): damaged, rejected, B-grade, then passed — each moving in exactly as it moved out — so the paisa remainder of the receipt's value stays with the good stock. S3: 2 damaged at ₹289.77 (₹579.54), 608 passed at ₹1,76,180.46, ₹1,76,760.00 in all, nothing left in the hold. (Damaged pieces leaving at their frozen value is the one rate `recordMovement` takes outside a transit store, besides a share put back.)
 - **Why, and who pays** (review item 1): every rejected and every damaged line names a reason from **Masters → Loss Reasons** — the list sticker tracking keeps (docs/16 R33), not a second one — and records who pays (supplier, contractor, the job worker = `VENDOR`, or us), copied from the reason when saved. Only active reasons for fabric or pieces (as the item is) are offered, through a read-only picker (`GET /receipts/loss-reasons`); a reason named on an inspection can be switched off but not deleted. Recorded only: Phase 4 bills from it. The demo has the owner's list (12 Dec 2026: stitching or workmanship fault, embroidery or print wrong, damaged in washing, burn/hole/stain, lost or short at the job worker — the job worker pays; fabric fault — the supplier; wrong instructions from us, damaged in transit — us), from `packages/database/prisma/jobWorkLossReasons.ts`; live gets its reasons by hand.
 - **Send back for rework, straight away** (review item 8): an inspection saved with pieces for rework asks "Send rework back now?" — Send back for rework opens the rework window for each receipt in turn; Later leaves them under Held for rework on the To inspect tab. (The rework e-way preview waits.)
 - **The checklist** (R28): every check of the process answered; a failure says on how many and why.
@@ -1134,7 +1147,166 @@ Owner's answers, 12 Dec 2026:
 |---|---|---|
 | 1 | Dropping the reject-reason column is fine; note the exception | §5.1 |
 | 2 | Excess loss valuation agreed; show its value per job worker on the receipt and in the pending report | §14.1; migration `…160000` |
+| — | Code review: excess loss stays in ITC-04's losses, with its note; sent = received + losses + still out | §14.1, §9 F |
 | 3 | Damaged, not returned takes a loss reason and who pays | §14.1; migration `…170000` |
 | 4 | Seed the demo with the owner's eight loss reasons | §14.2; `tools/seed-job-work-loss-reasons.ts` run on demo |
 | 5 | One lock order on every challan path, with a receive-and-cancel check | §14.1 |
+| — | Damaged at inspection to the scrap store as grade R at the frozen value; leave the hold damaged → rejected → B-grade → passed; ledger stays at two places (open item §9 G) | §14.2 |
 
+
+---
+
+## 15. Phase 4 design: settle, charges, bills, value (owner, 12 Dec 2026)
+
+Branch `feat/jwo-4-settle-bill-value`, on top of the second Phase 3 PR. Accept when S1, S3 and S6 pass end to end, with E8–E12 and E19–E22, and D1, D2, D4, D8 and D11 (notes) fixed, each with a check.
+
+### 15.1 The owner's decisions
+
+1. **Who earns the charge.** The job worker earns it on every piece they worked on — passed, B-grade, rejected and damaged — unless the piece's loss reason says the job worker (`VENDOR`) pays. A deduction can be made on the bill, with a reason.
+2. **When.** On an inspected order, at pass (inspection save); on an order with no inspection, at receipt, for the good pieces. The charge goes into the stock value of those pieces at the order's rate. A bill at a different rate changes the expense, not stock value. An order with no rate: the charge waits as **rate missing** and billing is blocked until a manager sets the rate; then the charge goes into the value of the pieces still in stock, and for pieces already used, to the expense.
+3. **Pieces the job worker pays for** (damaged or rejected, `VENDOR`): when the debit note is raised they leave at their frozen value as recovered from the job worker, and stay in their store at ₹0, so the count still matches the floor. Selling them later is scrap income.
+4. **Debit notes** use the receipt line's `valuePerUnit` (D1), with `createOnce` and a row lock (D11). The GST % on a job work debit note is a setting with no default: the first note is refused until it is set ("ask your CA").
+5. **Close by hand** puts what is still out into a new **lost** quantity with a loss reason, never into wasted (D2). It needs `inventory:approve`, and not by the person who made the challan.
+6. **Bills** come only from unbilled charges, never for more pieces than passed (D8). A higher rate needs `purchase:approve`, not by the person booking the bill. Expense head and SAC come from the process; when the process has none, a default Job Work Charges head chosen in Settings (never hard-coded, never seeded by name). The GST rate comes from the SAC in the HSN/SAC master. TDS comes from the supplier's section, with the single-bill and yearly limits.
+7. **MSME due date**, worked out on the server: micro and small only; 15 days, or up to 45 with a written agreement; counted from the date the pieces passed, not the bill date.
+8. **Floor vendor returns** stay as they are until Phase 5.
+
+### 15.2 Calls made in building (open to correction)
+
+- **Charge quantity by basis.** Per piece: the pieces. Per dozen: pieces ÷ 12. Per metre or kg: the input the pieces used (pieces ÷ the line's yield), so cutting at ₹/m charges the 976 m behind 610 sets and dyeing at ₹/m charges the metres. Lump sum: once, when the order completes, spread into the value of what is still in stock, the rest to the expense — the same as a rate set late.
+- **Rate:** the order line's own rate when set, else the order's.
+- **Value of a piece** that earned a charge = its frozen material value + its share of the charge, so a rejected or damaged piece we pay for also carries the charge into the scrap or reject store.
+- **Rate changed after charges** (E22): only unbilled charges take the new rate; stock value already booked stays (as a bill's rate difference does). Only a rate set on a "rate missing" order adds value to stock.
+- **Lower rate on a bill** is the deduction: allowed, with a reason on the line. **Higher rate:** the bill waits as a request until someone else with `purchase:approve` approves it, then it is booked (bills have no waiting state of their own, so the request is its own record, as a challan waits for approval).
+- **TDS limits:** TDS is taken on this bill when it is above the section's single-bill limit, or when the year's bills with this job worker under the section, this one included, go above the yearly limit. Earlier bills of the year that went under the limit are named in the save message, for the accountant (open item for the CA: catching up TDS on them).
+- **MSME:** a bill for pieces that passed on several days counts from the earliest. Micro or small without a written agreement: 15 days. With one: the supplier's credit days, at most 45 (45 when none are set). Others: bill date + the supplier's credit days.
+- **Proposals** (the Settle list) are made when the thing happens: receipt (damaged and not returned, job worker pays; excess loss), inspection (rejected or damaged, job worker pays), close by hand (lost, job worker pays). The others are recorded only. One debit note can take several proposals of one job worker. Cancelling the receipt or inspection removes its open proposals, and is refused once a note is raised from one, as it is once a charge is billed.
+- **Rejected pieces later:** on the Settle tab a rejected batch can be accepted as B-grade (it then earns the charge, and its proposal is dismissed) or scrapped (to the scrap store; its proposal stays). Rework stays at inspection.
+- **Lost write-off value limit:** §8 Q4's default — up to ₹25,000 by anyone with `inventory:approve`; above that, Admin or Super Admin (a setting).
+- **Waive a charge:** `purchase:approve`, with a reason, audit-logged.
+- **Close the order:** COMPLETED + every charge billed or waived + every proposal decided → CLOSED. With pieces still out: close by hand first (lost) → SHORT_CLOSED → CLOSED.
+- **Old challans with no order** have no charges: their bills are ordinary expense bills. The challan row's hand-typed "Book the job worker's bill" goes; bills are booked from charges.
+- **Reports:** "Job work bill rate variance" (S6) and "Goods lost at job workers — ITC to review" (R36, Q8). Received-not-billed per job worker on the hub.
+
+### 15.3 As built (12 Dec 2026)
+
+**Migration** `20261213120000_job_work_settle_bill` (adds only; demo applied): `job_work_charges`, `job_work_charge_billings`, `job_work_proposals`, `job_work_bill_requests`; `job_work_return_lines.lostQty/lostReasonId/lostPaidBy`; three `PurchaseNoteReason` values. Live: before the Phase 4 merge.
+
+**Charges** (`services/jobWork/charges.service.ts`): made in `inspect()` for every outcome the job worker earns on, and in `createJobWorkReturn` for good pieces on an order with no inspection; the IN movement carries material value + charge (`partsForValue`), so the passed panels of S1 come in at ₹42.50. A charge records where its pieces went (store, grade) and how much went into stock (`valueAdded`). Rate missing: `rate`/`amount` empty; `rerateOrder` (on the order's rate change, `POST …/orders/:id/amend`) fills it and `addLateValue` adds the value to what is still there (OUT at carried value, IN at that + share, share by share). A changed rate moves only charges no bill has touched (E22). Lump sum: one charge when nothing is out and nothing waits for inspection, spread over the order's pieces as a late rate is — the share of pieces still in stock into their value, the rest to the expense (§15.4).
+
+**Proposals and debit notes** (`services/jobWork/settle.service.ts`): made at receipt (damaged not returned, job worker pays; excess loss), inspection (rejected or damaged, job worker pays) and close by hand (lost, job worker pays). `POST …/orders/settle/raise`: one job worker, one kind, `createOnce` + proposals locked in id order (D11), lines at the frozen amount (D1), GST from `jobWorkDebitNoteGstPct` (refused while blank). Damaged and rejected pieces still with us: OUT at the frozen value (`JOB_WORK_RECOVERY`, grade R — a new `atRate` exception in `recordMovement`), IN at ₹0, same store. Dismiss (`purchase:approve`, reason); a rejected batch to B-grade (earns the charge, proposal dismissed; `inventory:approve`) or to the scrap store (proposal stays). Waive (`purchase:approve`, reason). Close order (`inventory:approve`): nothing out, nothing to inspect, every charge billed or waived, every proposal decided → CLOSED, or SHORT_CLOSED when less went out than planned or anything was lost. The old receipt debit note (challan-line rate) and its window are gone.
+
+**Close by hand** (D2): `lostQty` with a loss reason (one per challan, kind-checked per item), not by the challan's sender; above `jobWorkLostLimit` (a setting, ₹25,000 to start) only someone given **Write off large job work losses** by name (§15.4).
+
+**Bills** (`services/jobWork/bill.service.ts`, `POST …/orders/bills`): lines are charges; quantity ≤ unbilled (bills not cancelled); below the charge's rate needs a reason; above it → `JobWorkBillRequest`, approved by someone else with `purchase:approve` (`…/bills/requests/:id/approve`), booked then with the keyer as creator. Expense head: the process's, else `jobWorkChargesHeadId` (a new "expense head" setting type); must be an Expenses item. SAC: the process's, else 9988; GST from that code in the HSN/SAC master (refused when missing). TDS: the supplier's section when this bill is over the single limit or the year's bills under it (this one included) go over the yearly one; the save message names earlier untaxed bills. Due: micro/small — 15 days, or the supplier's credit days up to 45 with a written agreement — from the earliest pass date; others from their bill + credit days. Booked through `bookBill`; the lines' SAC is set to the process's. A job worker's bill can't be edited (cancel and book again); a cancelled bill bills nothing.
+
+**Screens:** Job Work Out → **Settle & bills** tab; each order's **Settle and bill** section and **Close order**; **Book job worker's bill** window; **Close by hand** window; Settings → Preferences → Job work: Job Work Charges head, GST % on a job work debit note, write-off limit. The challan row's "Book the job worker's bill" and "Charge damage" are replaced by "Settle and bill <job worker>".
+
+**Reports** (Job Work In & Out Reconciliation): **Job work bill rates** (S6) and **Lost at job workers (ITC to review)** (R36, Q8).
+
+**Checks** (`tools/check-job-work-out.ts`, phaseFour): S1 end to end (charges ₹2,565 + ₹54 once, passed at value + ₹4.50, proposals at the frozen value, lost, three debit notes, bill 582 × ₹4.50 + GST from the SAC, MSME 15 days from the pass, the order short-closed), S6 (refused beyond unbilled, deduction needs a reason, above waits, not by the keyer, turned down, approved, shown on the report), E8, E11, E12, E19–E22, D1, D2, D4, D8, D11, rate missing, waive, bill cancel. Its own panel and passed-goods store, so other runs do not move the panel's average.
+
+**Open:** the CA on debit-note GST, ITC on lost goods, and catching up TDS on earlier bills under the yearly limit; §9 F and G stand.
+
+### 15.4 Review of 12 Dec 2026 (owner)
+
+| # | Asked | As built |
+|---|---|---|
+| 1 | Per-metre charge on metres used; one debit note per job worker and kind; short-closed rule | Agreed, unchanged. |
+| 2 | Lump sum: spread like a late rate, not all to expense | Each receipt or inspection of a lump-sum order records its pieces and where they went (a row with nothing to bill); when nothing is out the lump is charged once and spread over them by pieces — the share of those still in stock into their value, the rest expense (`spreadLumpSum`). A lump that waits for its rate is spread when the rate is set. |
+| 3 | Write-off limit a setting; above it a named permission, not "admin" | `jobWorkLostLimit` (Settings → Preferences → Job work); above it `inventory.job-work-write-off:approve`, **Write off large job work losses**, an explicit permission (an Inventory-wide grant does not include it). Checked with a role that approves stock without it (refused), then with it (allowed). |
+| 4 | The ledger a recovery is credited to, chosen in Settings | `jobWorkRecoveryLedgerId` (a new "ledger" setting type). Raising a job work debit note is refused until it is set; posting a job worker's debit note credits it instead of Purchase Returns (`planPurchaseNote`). Checked by posting in a rolled-back transaction. |
+| 5 | TDS catch-up | When a bill takes the year past the section's yearly limit, its TDS = this bill's + the catch-up on the year's earlier bills with none, written in the bill's notes. A bill carries no more TDS than it comes to: the rest is **pending TDS** on the supplier (owner, 12 Dec: not a note) — table `pending_tds` (+ carried, − taken; migration `20261213130000_pending_tds`). Every purchase bill booked for that supplier takes what it has room for (`bookBill`), a payment takes it from what it leaves unpaid on its bill (`recordPayment`; a payment of the whole bill leaves it for the next), each written on the document; cancelling the bill or reversing the payment puts it back (refused when what a bill carried was deducted since). TDS Register → Pending tab. CA list: §9 H. |
+
+## 16. Phase 5: the floor joins (12 Dec 2026)
+
+The owner's instruction (12 Dec): build Phases 5, 6 and 7 in one go, committed locally, no pull request. Phase 5 is on `feat/jwo-5-floor`, on top of Phase 4.
+
+### 16.1 Two calls made without asking (open to correction)
+
+1. **Built now, not after the sticker session's Phase 3.** That session's unmerged work also changes `floor.service.ts`. Phase 5 is built on today's floor code, and the clash is sorted out when either merges, whichever is second.
+2. **No approved BOM (R56): a typed value, approved before Send** (owner, 12 Dec 2026, replacing my first call of approving it after the challan went). The value decides the e-way bill (₹1 lakh) and the challan's GST value, so the sender types the value of one piece as it leaves and asks for approval; someone with inventory approval who did not ask approves (or rejects) it; only then can the pieces go. Once approved it stands for every send of that MO line from that step. With neither a BOM nor an approved value the send is refused, saying which is missing.
+
+### 16.2 Floor orders through the shared service (R55)
+
+- `floorOrderFor` (`services/jobWork/floorOrder.service.ts`) replaces the floor's silent `jobWorkOrderFor`. The order still taking pieces for that MO step and unit is reused; otherwise a new one is made: `source FLOOR`, `IN_PROGRESS` and released as it is made (the pieces leave now), the step's process, the MO's sales order, numbered on its MO as before (`MO-2627-0001-JW1`), no inspection (the floor's own count of what comes back is its inspection).
+- The unit must be marked **Job worker** (Masters → Suppliers), as for a store order. The floor's unit picker lists job workers only, every page of them.
+- **The rate** (`floorTerms`): the rate card first (a line for the unit, the style, or any order of the process); else the MO step's own rate, from its routing; else the process's job-work rate. A card line by the metre or kilo is passed over (the floor counts pieces) and the order's rate source says so. Nothing found: no rate, the charges wait, and the rate is set by **Amend** under Job Work Out (purchase approval, not the order's maker) — which prices the waiting charges.
+- The send window no longer takes a rate: it shows the order it joins (or the rate a new one takes, and where from), read from `GET /production/orders/:id/transfer-terms`.
+- `OPEN` and `IN_PROGRESS` are read alike everywhere (`FLOOR_LIVE`, `isFloorLive`); the floor's screens still say "Open".
+
+### 16.3 Floor challans carry a value (R56)
+
+- Per piece, frozen on the challan (`process_transfers.valuePerPiece`, with `valueSource` in words): the BOM's material that is in the piece by the step it leaves. A BOM line counts when it names no department (fabric), a department at or before that step on the route, or a department not on the route at all (when it goes on is not known). A line of a later step's department is not in yet. At the base size, one value for the challan. Customer-supplied lines count (it is the goods' value on the challan).
+- The BOM is the MO line's own once approved (it stays its BOM if made obsolete later), else the approved one of its style and colour.
+- No approved BOM: the value asked for in the send window (`floor_challan_values`, one per MO line and step leaving), approved or rejected there by someone with inventory approval who did not ask (`POST /production/orders/:id/challan-values`, `POST /production/challan-values/:id/approve` and `/reject`). The challan carries the approved value with who typed it and who approved it (`valueTypedById`, `valueApprovedById`); until it is approved the send is refused.
+- A rework send-back carries the value the pieces first went out at.
+
+### 16.4 Floor returns make charges and proposals (R57)
+
+- **Passed pieces** (the pieces charged — the accepted ones from fresh work, as before): a `JobWorkCharge`, source `FLOOR_RETURN`, tied to the return (`wipEventId`), at the order's rate (none yet: waits for it). None of it goes into stock value — the floor's pieces are not stock — so it is the MO cost sheet that carries it.
+- **Damaged pieces**: a `DAMAGED` proposal on the Settle list, at the value per piece the bundle went out at, for the shirt's item (its sales order line's, else its style's finished good in that colour). Pieces that went out before challans carried a value get no proposal, and the return says so.
+- **Failed pieces**: the floor's decide flow, as before.
+- A return at another rate is refused: the rate is the order's, and their bill at another rate is booked under Job Work Out → Settle & bills, where a higher one needs approval. "Note their bill" on the floor notes the number; fewer pieces charged there re-make the charge while no bill has it.
+- Undoing a return takes its charge and open proposals with it; refused once the charge is billed or a debit note raised.
+
+### 16.5 The hub, and the MO cost sheet
+
+- **Hub (R58):** the Orders tab lists store and floor orders (`?source=ALL` is the default; a filter picks one), a floor order marked **Floor**, its menu leading to the floor ("On the Production Floor"). Its order page shows no lines, challans or receipts (those are the floor's), Amend for the rate and due date, and the Settle section. Settle & bills, debit notes and bills are the shared ones; the floor's job work panel links to the order's Settle list (`?view=settle&order=…`) and shows what is billed.
+- **MO cost sheet** (`GET /production/orders/:id/cost-sheet`, MO list → "Cost sheet — BOM against actual", for those who may see purchase costs), §8.1 decision 1: BOM against actual by heading — fabric, trims and other material, each process done outside, in-house work and overheads — with the difference in ₹ and %. Actual = material issued on the MO's requisitions at stock value (less returns) + the floor's job work charges; a store job work charge is never added again (R46). In-house work has no actual in the ERP and shows the BOM only. Customer-supplied BOM lines are on neither side. Flagged: a floor charge for a process the BOM has no labour line for (matched by the process's department or name), a line with no approved BOM, and charges waiting for a rate. Finished goods stay at the BOM cost.
+
+### 16.6 Going live
+
+1. Back up live (read-only), `migrate status`, then `migrate deploy` all three Phase 5 migrations in one window right before the merge (after Phase 4's two). **No floor send to an outside unit from the migration to the deploy.**
+2. Merge; the deploy runs.
+3. Data step 1, dry run, then `--apply --step-1` (`tools/job-work-backfill.ts`): floor orders `OPEN` (and any `DRAFT` made in the window) → `IN_PROGRESS`, a process for each from its MO step; two live orders for one step and unit are listed for a person. On demo (12 Dec): one floor order, `OPEN`.
+4. Mark the floor's outside units **Job worker**; put the floor's rates on the rate card (or leave them on the routings).
+
+### 16.7 Checks
+
+- `tools/check-production-floor.ts`: 114 (was 91). New: S9 — the washer's order made by the shared rules with the rate from the card; a send refused with no BOM and no value, and while the value asked for waits; the asker refused as approver; approved by another, the challan goes carrying it; the 190 passed a ₹1,140 charge with nothing into stock; the 4 damaged a ₹600 proposal at the challan value for the shirt; a return at another rate refused; rework carries the first value and is not charged; fewer pieces on their bill re-make the charge, another rate refused; their bill booked from the charge (₹1,140); a billed return cannot be undone; once that bill is cancelled the charge is re-made (a cancelled bill's hold on a charge is dropped first — this also fixes Phase 4's undo of a receipt or inspection whose bill was cancelled); embroidery's challan valued from the BOM at ₹128 (fabric, stitching's and washing's trims, the off-route one, not embroidery's); an unbilled return undone takes its charge; the cost sheet's fabric and trims, washing's ₹1,140 flagged with no BOM line, then ₹1,000 against ₹1,140 (+14%) once it has one; a customer's fabric cut on their direct job-work MO and refused on their direct MO that is not job work.
+- `tools/check-job-work-out.ts`: 342 — the orders list now shows the floor's by default (R58), marked and linked; `source=STORE` leaves them out.
+- The check's two stage-sheet reads now ask for its own MO only: the shared demo holds other sessions' orders with event types this branch does not know (sticker tracking's unmerged `REGROUP`).
+
+## 17. Phase 6: reports, alerts, ITC-04 and statements (12 Dec 2026)
+
+On `feat/jwo-6-reports`, on top of Phase 5. No migration: the settings live in the preferences, the alerts in the existing `notifications` table.
+
+### 17.1 Calls made without asking (open to correction)
+
+1. **The ITC-04 re-map is built before the CA confirms it** (D3, Q9). Table 5B reads as the form does — received back from a job worker other than the one first sent to — and says on its face that the CA confirms the mapping before the first filing. Until then nothing is filed from it.
+2. **5B's original challan** is found by walking the onward challans back to ours (three job workers deep; deeper is named, marked "check the original challan"). A receipt drawn from two original challans is split between them by what each sent on.
+3. **ITC-04's filing frequency has no default** (owner, 12 Dec 2026): a setting, "ITC-04 is filed" — half-yearly (turnover above ₹5 crore last year) or yearly, starting at "Not set" (Q10). Until it is set, the ITC-04 report asks for it (`ITC04_FREQUENCY_NOT_SET`) and runs nothing; then its period follows it, and any period can still be picked. The working list "Sent on between job workers" still runs, by the half-year when it is not set.
+4. **Alerts are worked out when asked and sent once a day by a Vercel Cron** (owner, 12 Dec 2026: the API runs on Vercel, #159–#161; no timer in the API). `apps/api/vercel.json` calls `GET /api/cron/job-work-alerts` daily at 03:00 UTC (08:30 IST); the route answers only to `Authorization: Bearer <CRON_SECRET>` (set `CRON_SECRET` on the API's Vercel project; without it the route refuses) and sends each alert once a day per person to the **Store Manager** and **Production Manager** roles. `POST /api/inventory/job-work/orders/alerts/notify` stays for sending them by hand (inventory approval). The hub shows the same alerts above its tabs, each a link to its report.
+5. **Floor figures**: a Production Floor order has no lines, so its R17 figures are the order's, in pieces: sent = fresh and rework out, pending = what the unit holds on the floor's ledger, received = passed and failed back.
+
+### 17.2 As built
+
+- **R17** (`figures.ts` → `lineFigures`, pure): sent, settled (used + unworked + process loss + damaged-not-returned + lost + sent onward), pending, received, passed (received when there is no inspection), rework out, rejected, damaged, process loss, unworked, lost, sent onward, billable (charges not waived), billed, days out (oldest open challan), return-by (earliest open GST date). `lineFigures.service.ts` gathers the facts once: `challanLineFigures`, `orderLineFigures`, `floorOrderFigures`. `GET /api/inventory/job-work/orders/:id/figures` serves them.
+- **Settings (D13)**, Settings → Preferences → Job work: ageing bands (30 / 60 / 90), GST warning days (60), ITC-04 is filed (not set until the CA says), inspection wait for an alert (3 days), unbilled days for an alert (30). `services/jobWork/thresholds.ts` reads them; `GET …/orders/thresholds` hands them to the hub. The Job Work Material report and the hub dashboard no longer hard-code 60 days or 15/30/60.
+- **ITC-04 (D3, R50)**: Table 4 leaves out onward challans and gives the floor's challans their value per piece (R56; a challan from before Phase 5 is marked "value to fill"). Every table asks for the filing frequency until it is set. Table 5A is back from the job worker first sent to (store receipts on our own challans, and the floor's returns). **Table 5B is new**: receipts on onward challans, against the original challan. Losses and wastes are process loss + damaged + lost. The old 5B list is the working report **Sent on between job workers** (old links land there).
+- **Reports**, as tabs of **Job Work In & Out Reconciliation** (Reports → Inventory, so Inventory keeps its nine reports): At job workers (the Job Work Material report, now with the order, lost, and the floor's value), Orders pending and overdue, GST return-by register, Deemed supply (R52, for the accountant — no tax raised), Process loss vs norm (by job worker, process, month, unit), Job worker performance (turnaround, first-pass yield, rejection, damage, loss, on time), Charges (accrued, billed, received-not-billed, paid, outstanding, waiting for a rate), MSME payments due, Sent on between job workers, Bill rates, Lost (ITC to review), beside the Job Work In tabs.
+- **Alerts** (`alerts.service.ts`): due tomorrow, overdue, out past each ageing band, near (or past) the GST return-by date, inspection waiting, received and not billed, MSME payment due within 3 days.
+- **Job worker statement**: lost per line and per item; the Production Floor's orders at the job worker (sent, passed, failed, damaged, still with them, value); Excel gains a Production Floor sheet.
+
+### 17.3 Checks
+
+`tools/check-job-work-out.ts` gains Phase 6: R17 pure cases; S2 end to end (400 to Unit A, 400 on to Unit B, 398 + 2 back — in Table 5B against Unit A's challan, not in 5A; the onward challan not in Table 4; on the Sent-on list); the figures route for both orders; Stock at job workers, Orders pending and overdue, GST register and Table 5A agreeing with R17 on the same line; Process loss, Performance, Deemed supply, Charges and MSME due running; the GST warning moved to 365 days in Settings turning the line "near" in both reports; the overdue alert, and the notifications reaching each manager once a day.
+
+## 18. Phase 7 (optional): scrap from process loss, and ITC-04 Table 5C (12 Dec 2026)
+
+On `feat/jwo-7-scrap-5c`, on top of Phase 6. Migration `20261214130000_job_work_scrap` (a new table and enum; nothing existing changed). Applied on demo.
+
+### 18.1 As built
+
+- **What became of a receipt line's process loss** (R51, section 143(5)), recorded after the receipt, on the order page → **Scrap from process loss** (`job_work_scrap`, `services/jobWork/scrap.service.ts`):
+  - **Came back as scrap**: into a scrap store, as a scrap item picked by the clerk (fabric waste, say) and how much of it, **at nothing** — the loss is already counted, so it carries no value. My call: not as the goods themselves, since stock is kept at average cost and scrap at ₹0 would pull down the value of rejected stock already in the scrap store.
+  - **Sold at the unit by the job worker**: only a registered one, who pays the tax on their own invoice (refused for an unregistered job worker: it goes on our invoice).
+  - **Sold from the unit on our own invoice**: its number, date and taxable value — **ITC-04 Table 5C**, "supplied from the premises of the job worker".
+  - Never more than the line's process loss; a customer's material is theirs, settled with them, not here. Taking an entry back moves scrap out of the scrap store again (refused once it has been used).
+- **ITC-04 Table 5C** (`itc04-supplied`, the fourth tab of GST ITC-04): our sales from a job worker's premises in the period, against the original challan, with the job worker's GSTIN or state. The job worker's own sales are theirs to declare and are not in it. The CA confirms 5C before the first filing.
+- Routes: `POST /api/inventory/job-work/orders/scrap`, `POST …/orders/scrap/:id/cancel`, `GET …/orders/:id/scrap`.
+
+### 18.2 Checks
+
+`tools/check-job-work-out.ts` gains Phase 7: 20 panels to Unit B, 17 back with 3 process loss; selling at the unit refused while Unit B is unregistered; 1 back as 0.5 of scrap into the scrap store at nothing; our sale refused without an invoice, then 1 sold on our invoice; 0.5 sold by the (registered) job worker; 1 more refused (only 0.5 left); Table 5C shows our sale with its value against the original challan, and not the job worker's; the order lists the line with three entries; taking back the scrap moves it out of the scrap store and frees the loss.

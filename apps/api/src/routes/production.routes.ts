@@ -6,6 +6,7 @@ import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { assertOneBrand } from '../lib/brandRules'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { moCostSheet } from '../services/moCostSheet.service'
 import { createOnce, requestIdOf } from '../lib/onceFor'
 import { approveExtra, listExtras, raiseExtra, rejectExtra, withdrawExtra } from '../services/materialExtra.service'
 import { writeAuditLog } from '../lib/audit'
@@ -369,6 +370,9 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
     and.push({ status: status as MOStatus })
   }
   if (req.query.open === '1') and.push({ status: { in: ['DRAFT', ...LIVE] } })
+  // One order by its id, in the list's own shape: a screen's saved pick that is not on its first page.
+  const oneId = text(req.query.id)
+  if (oneId) and.push({ id: oneId })
   const brandId = text(req.query.brandId)
   if (brandId) and.push({ brandId })
   const soId = text(req.query.soId)
@@ -530,6 +534,15 @@ router.get('/plannable', requirePermission(MODULE, 'view'), async (_req, res) =>
 })
 
 // GET /api/production/orders/:id
+/**
+ * GET /orders/:id/cost-sheet — the MO's BOM against what it actually cost, by
+ * heading (docs/15 §8.1 decision 1). Money: for those who may see purchase costs.
+ */
+router.get('/orders/:id/cost-sheet', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  if (!userCan(req.user, 'purchase', 'view')) throw new AppError('The cost sheet shows what material and job work cost: it needs access to purchase.', 403, 'NO_MONEY')
+  res.json({ success: true, data: await moCostSheet(prisma, req.params.id) })
+})
+
 router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   // A BOM approved after the order was made is picked up now.
   await attachLateBoms(prisma, req.params.id)

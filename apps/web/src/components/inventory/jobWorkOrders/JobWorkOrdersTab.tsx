@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { AlertCircle, CheckCircle2, ExternalLink, Loader2, Pencil, Printer, Search, Send, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ExternalLink, Factory, Loader2, Pencil, Printer, Search, Send, X } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -14,11 +14,18 @@ import { SendJobWorkDialog } from '../JobWorkDialogs'
 import { ORDER_STATUS, itemLabel, qty, rateText, type JobWorkOrder, type OrderStatus } from './orderTypes'
 
 /*
- * The Orders tab of Job Work Out (docs/15 §8.2): every job work order made
- * from a store, newest first. A row opens the order; a draft can be changed
- * or released from its menu. How much has gone out and come back on each
- * order joins this list as the challans and receipts are tied to orders.
+ * The Orders tab of Job Work Out (docs/15 §8.2): every job work order, newest
+ * first — made from a store, and since Phase 5 the Production Floor's too,
+ * marked Floor (R58). A row opens the order; a draft can be changed or
+ * released from its menu. A floor order's bundles go out and come back on the
+ * floor, so its menu leads there.
  */
+
+const SOURCE_FILTERS: Array<{ value: '' | 'STORE' | 'FLOOR'; label: string }> = [
+  { value: '', label: 'Store and floor' },
+  { value: 'STORE', label: 'From a store' },
+  { value: 'FLOOR', label: 'Production Floor' },
+]
 
 const STATUS_FILTERS: Array<{ value: '' | OrderStatus; label: string }> = [
   { value: '', label: 'Every status' },
@@ -38,6 +45,7 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
   const [message, setMessage] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const [status, setStatus] = useState<'' | OrderStatus>('')
+  const [source, setSource] = useState<'' | 'STORE' | 'FLOOR'>('')
   const [page, setPage] = useState(1)
   const [pages, setPages] = useState(1)
   const [editing, setEditing] = useState<JobWorkOrder | null>(null)
@@ -53,6 +61,7 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
     const params = new URLSearchParams({ page: String(page), limit: '25' })
     if (q.trim()) params.set('q', q.trim())
     if (status) params.set('status', status)
+    if (source) params.set('source', source)
     try {
       const res = await api.get<{ data: JobWorkOrder[]; pagination: { totalPages: number } }>(`/inventory/job-work/orders?${params.toString()}`, { fresh: true })
       setRows(res.data)
@@ -62,7 +71,7 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
     } finally {
       setLoading(false)
     }
-  }, [page, q, status])
+  }, [page, q, status, source])
 
   useEffect(() => {
     const t = setTimeout(() => void load(), q ? 250 : 0)
@@ -83,7 +92,13 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
     }
   }
 
-  const actions = (o: JobWorkOrder): RowAction[] => [
+  const actions = (o: JobWorkOrder): RowAction[] =>
+    o.source === 'FLOOR'
+      ? [
+          { key: 'open', label: 'Open', icon: <ExternalLink size={14} />, href: `/inventory/job-work/orders/${o.id}` },
+          ...(o.floorLink ? [{ key: 'floor', label: 'On the Production Floor', icon: <Factory size={14} />, href: o.floorLink }] : []),
+        ]
+      : [
     { key: 'open', label: 'Open', icon: <ExternalLink size={14} />, href: `/inventory/job-work/orders/${o.id}` },
     ...(o.status === 'DRAFT' && mayEdit
       ? [
@@ -95,14 +110,16 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
       ? [{ key: 'send', label: 'Send out', icon: <Send size={14} />, onClick: () => setSending(o) }]
       : []),
     { key: 'print', label: 'Print order', icon: <Printer size={14} />, href: `/print/job-work-order/${o.id}`, newTab: true },
-  ]
+        ]
 
   const goesOut = (o: JobWorkOrder) => {
+    if (o.source === 'FLOOR') return `Bundles${o.step ? ` for ${o.step.name}` : ''}`
     const names = o.lines.map((l) => itemLabel(l.inputItem))
     return names.length > 1 ? `${names[0]} +${names.length - 1}` : (names[0] ?? '—')
   }
   // One unit across the lines: sent of planned, in it; several: line by line on the order.
   const planned = (o: JobWorkOrder) => {
+    if (o.source === 'FLOOR') return 'On the floor'
     const units = [...new Set(o.lines.map((l) => l.inputItem.uom?.symbol ?? ''))]
     if (units.length !== 1) return `${o.lines.length} lines`
     return `${qty(o.lines.reduce((s, l) => s + l.sentQty, 0))} / ${qty(o.lines.reduce((s, l) => s + l.plannedQty, 0))} ${units[0]}`
@@ -132,6 +149,20 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
           }}
         >
           {STATUS_FILTERS.map((s) => (
+            <option key={s.value} value={s.value}>
+              {s.label}
+            </option>
+          ))}
+        </SmartSelect>
+        <SmartSelect
+          className="form-input w-44"
+          value={source}
+          onChange={(e) => {
+            setSource(e.target.value as '' | 'STORE' | 'FLOOR')
+            setPage(1)
+          }}
+        >
+          {SOURCE_FILTERS.map((s) => (
             <option key={s.value} value={s.value}>
               {s.label}
             </option>
@@ -183,7 +214,7 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
             {!loading && rows.length === 0 && (
               <tr>
                 <td colSpan={seesMoney ? 10 : 9} className="text-muted-foreground py-8 text-center text-sm">
-                  {q || status ? 'No order matches. Clear the search or pick another status.' : 'No job work orders yet. Create one when goods need to go to an outside unit.'}
+                  {q || status || source ? 'No order matches. Clear the search or pick another status.' : 'No job work orders yet. Create one when goods need to go to an outside unit.'}
                 </td>
               </tr>
             )}
@@ -195,6 +226,11 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
                     <Link href={`/inventory/job-work/orders/${o.id}`} onClick={(e) => e.stopPropagation()}>
                       {o.orderNumber}
                     </Link>
+                    {o.source === 'FLOOR' && (
+                      <span className="badge-info ml-1.5 font-sans text-[10px] font-medium" title="The Production Floor's: its bundles go out and come back on the floor">
+                        Floor
+                      </span>
+                    )}
                     <span className="text-muted-foreground block font-sans text-[11px] font-normal">{formatDate(o.createdAt)}</span>
                   </td>
                   <td className="whitespace-nowrap">
@@ -216,7 +252,7 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
                     </td>
                   )}
                   <td className="whitespace-nowrap text-xs">{o.expectedBy ? formatDate(o.expectedBy) : <span className="text-muted-foreground">—</span>}</td>
-                  <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right" onClick={(e) => e.stopPropagation()}>
+                  <td className="border-border bg-card sticky right-0 z-[4] whitespace-nowrap border-l text-right" onClick={(e) => e.stopPropagation()}>
                     <ActionMenu label={`Actions for ${o.orderNumber}`} items={actions(o)} />
                   </td>
                 </tr>

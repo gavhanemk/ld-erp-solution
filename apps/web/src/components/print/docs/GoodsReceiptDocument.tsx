@@ -65,6 +65,8 @@ import {
 
 export interface GoodsReceiptLine {
   id: string
+  /** The PO this line came on — printed under it on a receipt against several (Book GRN, 11 Dec 2026). */
+  poNumber?: string | null
   orderedQty: string
   receivedQty: string
   rejectedQty: string
@@ -149,11 +151,18 @@ export interface GoodsReceiptPayload {
     orderedBy: string | null
     referenceNo: string | null
     createdBy: { name: string } | null
+    /** Its one PO; empty for a Book GRN receipt against several (then `orders`). */
     po: {
       poNumber: string
       poDate: string
       supplier: GoodsReceiptSupplier | null
-    }
+    } | null
+    /** Every PO the receipt is against, in PO-number order. */
+    orders?: Array<{ id: string; poNumber: string; poDate?: string | null }>
+    /** The receipt's own supplier, the same for one PO or several. */
+    supplier?: GoodsReceiptSupplier | null
+    /** One receipt lot per PO on the receipt. */
+    poLots?: Array<{ lotNo: string }>
     lines: GoodsReceiptLine[]
   }
   totals: {
@@ -213,7 +222,10 @@ const COLUMNS: DocColumn[] = [
 
 export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
   const { company, template, grn, totals, taxMode } = data
-  const supplier = grn.po.supplier
+  const supplier = grn.supplier ?? grn.po?.supplier ?? null
+  // Every PO the receipt is against: one from Receive goods, several from Book GRN.
+  const orders = grn.orders?.length ? grn.orders : grn.po ? [grn.po] : []
+  const severalOrders = orders.length > 1
 
   const supplierAddress = [supplier?.address, supplier?.city, supplier?.state, supplier?.pincode].filter(Boolean).join(', ')
 
@@ -239,6 +251,11 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
         desc: (
           <>
             <div style={{ fontWeight: 700 }}>{line.item.name}</div>
+            {severalOrders && line.poNumber && (
+              <SubLine>
+                PO <span style={CODE}>{line.poNumber}</span>
+              </SubLine>
+            )}
             {shade && <SubLine>{shade}</SubLine>}
             {line.poLine?.description && <SubLine>{line.poLine.description}</SubLine>}
             {line.lot && (
@@ -246,11 +263,11 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
                 Lot <span style={CODE}>{line.lot}</span>
               </SubLine>
             )}
-            {/* How many rolls (or bales, boxes) it came in, and each one's size. */}
+            {/* How many rolls (or bales, boxes) it came in — the count only (owner, 12 Dec 2026):
+              each one's size belongs to the rolls' own records, not the line's description. */}
             {line.packs && (
               <SubLine>
                 <strong>{packsText(line.packs.count, line.packs.packType, line.packs.packUnit)}</strong>
-                {line.packs.count > 1 ? `: ${line.packs.sizes.map((q) => qty(q)).join(', ')} ${line.item.uom?.symbol ?? ''}` : ''}
               </SubLine>
             )}
           </>
@@ -315,8 +332,8 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
         meta={[
           ['GRN No', grn.grnNumber, true],
           ['Received', dateTime(grn.grnDate), true],
-          ['PO No', grn.po.poNumber, true],
-          ['PO Date', shortDate(grn.po.poDate), true],
+          [severalOrders ? 'PO Nos' : 'PO No', orders.map((o) => o.poNumber).join(', '), true],
+          ['PO Date', orders.map((o) => (o.poDate ? shortDate(o.poDate) : '')).filter(Boolean).join(', '), true],
         ]}
       >
         <PartyLine label="Address-" value={supplierAddress || null} />
@@ -334,7 +351,7 @@ export function GoodsReceiptDocument({ data }: { data: GoodsReceiptPayload }) {
           <Fact label="Challan No" value={grn.challanNo} mono />
           <Fact label="Challan date" value={shortDate(grn.challanDate)} mono />
           <Fact label="Packages" value={packages} mono />
-          <Fact label="Receipt lot" value={grn.lotNo ?? null} mono />
+          <Fact label={grn.lotNo || (grn.poLots?.length ?? 0) < 2 ? 'Receipt lot' : 'Receipt lots'} value={grn.lotNo ?? (grn.poLots?.map((l) => l.lotNo).join(', ') || null)} mono />
           <Fact label="Vehicle No" value={grn.vehicleNo} mono />
           <Fact label="Driver" value={grn.driverName} />
         </Box>

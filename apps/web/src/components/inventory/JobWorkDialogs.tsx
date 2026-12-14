@@ -3,6 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { newRequestId } from '@/lib/utils'
 import { Loader2, Plus, Trash2, Copy, Send, Undo2, Factory, Truck, Boxes, FileText, ScanLine, ChevronDown, ChevronUp, ClipboardCheck, Printer } from 'lucide-react'
+import { fetchEveryPage } from '@/lib/export'
 import { api, ApiError, apiErrorMessage, can, currentUser, masterResource } from '@/lib/api'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -116,6 +117,12 @@ interface EWayCheck {
 }
 
 /** The order picker's "make one now": a Quick order, made with the challan (R1). */
+/**
+ * Every store in use, all pages: a screen that looks a saved or default store up in the list
+ * must not miss one past the first page (docs/16 §16.5 #8). Stores are few; this reads them all.
+ */
+const everyStore = <T,>() => fetchEveryPage<T>((page) => `/masters/warehouses?limit=200&active=true&page=${page}`).then((r) => ({ data: r.rows }))
+
 const QUICK = 'QUICK'
 
 const num = (v: string) => Number(v) || 0
@@ -207,6 +214,7 @@ function RollPicker({
   onChange,
   uom,
   wanted = '',
+  lookUp,
 }: {
   info: RollsInfo
   picked: PickedRoll[]
@@ -214,6 +222,8 @@ function RollPicker({
   uom: string
   /** The line's quantity: what "Pick oldest" covers until it is changed here. */
   wanted?: string
+  /** A scanned roll not among those listed (the oldest 500): read on its own, and added to the list. */
+  lookUp?: (code: string) => Promise<RollOption | null>
 }) {
   const [scan, setScan] = useState('')
   const [want, setWant] = useState(wanted)
@@ -224,10 +234,12 @@ function RollPicker({
   const toggle = (r: RollOption) => onChange(pickedOf.has(r.id) ? picked.filter((p) => p.packageId !== r.id) : add(r))
   const total = picked.reduce((t, p) => t + num(p.qty), 0)
 
-  const onScan = () => {
+  const onScan = async () => {
     const code = scan.trim()
     if (!code) return
-    const r = info.rolls.find((x) => x.barcode === code || x.code === code)
+    setScan('')
+    // Listed, or past the list's first 500: read on its own before saying no.
+    const r = info.rolls.find((x) => x.barcode === code || x.code === code) ?? (lookUp ? await lookUp(code).catch(() => null) : null)
     if (!r) setNote(`${code} is not one of these rolls in this store.`)
     else if (pickedOf.has(r.id)) setNote(`${r.barcode} is already picked.`)
     else {
@@ -424,7 +436,7 @@ export function SendJobWorkDialog({
           api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
           // Every item, not the first 200: one fabric item a design and colour reaches that soon.
           everyItem<ItemOption>({ active: true, sort: 'name', order: 'asc' }),
-          masterResource<Option>('warehouses').list({ limit: 100, active: true }),
+          everyStore<Option>(),
           // For a Quick order: its process, and the MO or sales order it is for. Without the rights, none.
           api.get<{ data: ProcessOption[] }>('/masters/operations?limit=500&active=true').catch(() => ({ data: [] as ProcessOption[] })),
           api.get<{ data: MoOption[] }>('/production/orders?open=1&limit=200').catch(() => ({ data: [] as MoOption[] })),
@@ -462,7 +474,8 @@ export function SendJobWorkDialog({
     if (!jobWorkerId) return
     let cancelled = false
     api
-      .get<{ data: Sending }>(`/inventory/job-work/orders/sending?jobWorkerId=${jobWorkerId}`, { fresh: true })
+      // The order it was opened from (or picked) comes along even when it is not among the newest.
+      .get<{ data: Sending }>(`/inventory/job-work/orders/sending?jobWorkerId=${jobWorkerId}${opened?.id || (orderPick && orderPick !== QUICK) ? `&orderId=${opened?.id ?? orderPick}` : ''}`, { fresh: true })
       .then((res) => {
         if (cancelled) return
         const open = res.data.orders
@@ -947,7 +960,22 @@ export function SendJobWorkDialog({
       <tr>
         <td />
         <td colSpan={span} className="pb-3 pt-0">
-          <RollPicker info={info} picked={line.rolls} wanted={line.qty} onChange={(next) => setLine(i, { rolls: next })} uom={uom} />
+          <RollPicker
+            info={info}
+            picked={line.rolls}
+            wanted={line.qty}
+            onChange={(next) => setLine(i, { rolls: next })}
+            uom={uom}
+            lookUp={async (code) => {
+              const k = infoKey(line)
+              const [warehouseId, itemId, ownership, ownerCustomerId, sizeId, forSo] = k.split('|')
+              const qs = new URLSearchParams({ warehouseId, itemId, ownership: ownership || 'OWNED', code, ...(ownerCustomerId ? { ownerCustomerId } : {}), ...(sizeId ? { sizeId } : {}), ...(forSo ? { soId: forSo } : {}) })
+              const res = await api.get<{ data: RollsInfo }>(`/inventory/job-work/rolls?${qs}`)
+              const r = res.data.rolls.find((x) => x.barcode === code || x.code === code) ?? null
+              if (r) setRollInfo((prev) => (prev[k] && !prev[k].rolls.some((x) => x.id === r.id) ? { ...prev, [k]: { ...prev[k], rolls: [...prev[k].rolls, r] } } : prev))
+              return r
+            }}
+          />
         </td>
       </tr>
     )
@@ -1553,6 +1581,9 @@ interface BackRow {
   challanLineId: string
 }
 
+/** Out on more than one round (first time, rework 1, rework 2…): each line names its challan (R32). */
+const mixedRounds = (p: PendingLine) => new Set(p.challanLines.map((c) => c.reworkRound)).size > 1
+
 const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '' })
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
@@ -1650,13 +1681,13 @@ export function ReceiveJobWorkDialog({
       try {
         const [s, w, prefs] = await Promise.all([
           api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
-          masterResource<StoreOption>('warehouses').list({ limit: 100, active: true }),
+          everyStore<StoreOption>(),
           can('settings', 'view') ? api.get<{ data: Record<string, unknown> }>('/settings/preferences').catch(() => null) : null,
         ])
         if (cancelled) return
         // The job worker it was opened for stays on the list even if no longer marked one.
         setWorkers(own && !s.data.some((x) => x.id === own.id) ? [...s.data, own] : s.data)
-        setStores(w.data.filter((x) => x.kind !== 'JOB_WORK'))
+        setStores(w.data.filter((x) => x.kind !== 'JOB_WORK' && x.kind !== 'TRANSIT'))
         const pct = Number(prefs?.data?.jobWorkOverReceiptPct)
         if (prefs && Number.isFinite(pct)) setOverPct({ pct, known: true })
       } catch {
@@ -1769,6 +1800,7 @@ export function ReceiveJobWorkDialog({
       if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return setError(`${name}: ${f.problem.message}`)
       if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return setError(`${name}: say why the input used differs from the yield — one line is enough.`)
       if (num(r.damaged) > 0 && !r.damagedReason) return setError(`${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`)
+      if (mixedRounds(p) && !r.challanLineId) return setError(`${name}: it is out on a rework challan and another one. Pick which challan these came back on, under Against challan.`)
     }
 
     setSaving(true)
@@ -2040,7 +2072,29 @@ export function ReceiveJobWorkDialog({
                     const conv = converts(p)
                     const f = filledRow(r) ? figuresOf(p, r) : null
                     const bad = Boolean(f?.problem)
-                    const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.actualUse) > 0 || Boolean(r.challanLineId))
+                    const mixed = mixedRounds(p)
+                    const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.actualUse) > 0 || (!mixed && Boolean(r.challanLineId)))
+                    const challanPick = (
+                      <label className="block min-w-0">
+                        {mixed ? <Req>Against challan</Req> : <span className="form-label">Against challan</span>}
+                        <SmartSelect
+                          className={`form-input ${mixed && !r.challanLineId ? 'border-amber-500/60' : ''}`}
+                          value={r.challanLineId}
+                          onChange={(e) => setRow(p.orderLineId, { challanLineId: e.target.value })}
+                          aria-label={`Against challan: ${backName(p)}`}
+                        >
+                          <option value="" data-sub={mixed ? 'Rework and first-time goods are kept apart' : 'The oldest challan is settled first'}>
+                            {mixed ? 'Pick the challan…' : 'Oldest first'}
+                          </option>
+                          {p.challanLines.map((c) => (
+                            <option key={c.id} value={c.id} data-sub={`${dmy(c.challanDate)} · ${fmt(c.out)} ${inUom(p)} out`}>
+                              {c.purpose === 'REWORK' ? `${c.challanNumber} — rework round ${c.reworkRound}` : c.challanNumber}
+                            </option>
+                          ))}
+                        </SmartSelect>
+                        {mixed && <span className="mt-1 block text-[11px] leading-snug text-amber-600">Out on a rework challan too: say which these are</span>}
+                      </label>
+                    )
                     const damagedBox = (
                       <div className="block min-w-0">
                         <label className="block min-w-0">
@@ -2141,6 +2195,7 @@ export function ReceiveJobWorkDialog({
                               {damagedBox}
                             </>
                           )}
+                          {mixed && challanPick}
                         </div>
 
                         {r.more && (
@@ -2165,24 +2220,7 @@ export function ReceiveJobWorkDialog({
                                 </label>
                               </>
                             )}
-                            <label className="block min-w-0">
-                              <span className="form-label">Against challan</span>
-                              <SmartSelect
-                                className="form-input"
-                                value={r.challanLineId}
-                                onChange={(e) => setRow(p.orderLineId, { challanLineId: e.target.value })}
-                                aria-label={`Against challan: ${backName(p)}`}
-                              >
-                                <option value="" data-sub="The oldest challan is settled first">
-                                  Oldest first
-                                </option>
-                                {p.challanLines.map((c) => (
-                                  <option key={c.id} value={c.id} data-sub={`${dmy(c.challanDate)} · ${fmt(c.out)} ${inUom(p)} out`}>
-                                    {c.purpose === 'REWORK' ? `${c.challanNumber} — rework round ${c.reworkRound}` : c.challanNumber}
-                                  </option>
-                                ))}
-                              </SmartSelect>
-                            </label>
+                            {!mixed && challanPick}
                           </div>
                         )}
 
@@ -2273,7 +2311,7 @@ function ReceiveChallanDialog({
       try {
         const [i, w] = await Promise.all([
           everyItem<ItemOption>({ active: true, sort: 'name', order: 'asc' }),
-          masterResource<Option>('warehouses').list({ limit: 100, active: true }),
+          everyStore<Option>(),
         ])
         if (cancelled) return
         // The items sent are always offered, even if one has since been switched off.

@@ -181,7 +181,8 @@ export interface PreferenceDefinition {
   label: string
   help: string
   group: string
-  type: 'boolean' | 'select' | 'number'
+  /** 'expenseHead': one of Masters → Expense Heads, by id ('' for none); the screen lists them. */
+  type: 'boolean' | 'select' | 'number' | 'expenseHead' | 'ledger'
   default: boolean | string | number
   options?: { value: string; label: string }[]
   min?: number
@@ -407,6 +408,51 @@ export const PREFERENCES: PreferenceDefinition[] = [
     affects: 'Receive back',
   },
   {
+    key: 'jobWorkChargesHeadId',
+    label: "Job Work Charges head for job workers' bills",
+    help: "The expense head a job worker's bill goes to when its process names none (Masters → Processes). Pick it once; until it is set, a bill for a process with no head of its own is refused.",
+    group: 'Job work',
+    type: 'expenseHead',
+    default: '',
+    affects: "Book job worker's bill",
+  },
+  {
+    key: 'jobWorkRecoveryLedgerId',
+    label: 'Ledger job work recoveries are credited to',
+    help: "A debit note to a job worker — for pieces they damaged, rejected, lost or spoiled beyond the allowance — debits them and credits this ledger. Pick it once; until it is set, no job work debit note is raised.",
+    group: 'Job work',
+    type: 'ledger',
+    default: '',
+    affects: 'Settle → Raise debit note, and its posting',
+  },
+  {
+    key: 'jobWorkDebitNoteGstPct',
+    label: 'GST % on a job work debit note',
+    help: 'The GST charged on a debit note to a job worker — for pieces they damaged, lost or spoiled beyond the allowance. Ask your CA which rate applies: until it is set, no job work debit note can be raised.',
+    group: 'Job work',
+    type: 'select',
+    default: '',
+    options: [
+      { value: '', label: 'Not set — ask your CA' },
+      { value: '0', label: '0% (no GST)' },
+      { value: '5', label: '5%' },
+      { value: '12', label: '12%' },
+      { value: '18', label: '18%' },
+    ],
+    affects: 'Settle → Raise debit note',
+  },
+  {
+    key: 'jobWorkLostLimit',
+    label: 'Write off as lost: value limit (₹)',
+    help: 'Closing a challan by hand writes what is still out off as lost. Up to this value anyone who approves stock may do it (not the person who sent the challan); above it, only someone given "Write off large job work losses" in Settings → People → Roles.',
+    group: 'Job work',
+    type: 'number',
+    default: 25000,
+    min: 0,
+    max: 100000000,
+    affects: 'Close by hand',
+  },
+  {
     key: 'jobWorkReworkRounds',
     label: 'Rework rounds before reject or B-grade',
     help: 'How many times the same pieces may go back to a job worker for rework. After that they are rejected or accepted as B-grade at inspection.',
@@ -416,6 +462,87 @@ export const PREFERENCES: PreferenceDefinition[] = [
     min: 0,
     max: 10,
     affects: 'Inspection and Send back for rework',
+  },
+  // ── Job Work Out Phase 6 (docs/15 §17): reports, alerts and ITC-04 ──
+  {
+    key: 'jobWorkAgeingDays1',
+    label: 'Days out: first band',
+    help: 'Goods out at a job worker longer than this are flagged in the reports and alerts. With the second and third bands below: 30, 60, 90 days by default.',
+    group: 'Job work',
+    type: 'number',
+    default: 30,
+    min: 1,
+    max: 365,
+    affects: 'Job worker stock report, the hub dashboard and job work alerts',
+  },
+  {
+    key: 'jobWorkAgeingDays2',
+    label: 'Days out: second band',
+    help: 'The second ageing band, above the first.',
+    group: 'Job work',
+    type: 'number',
+    default: 60,
+    min: 1,
+    max: 365,
+    affects: 'Job worker stock report, the hub dashboard and job work alerts',
+  },
+  {
+    key: 'jobWorkAgeingDays3',
+    label: 'Days out: third band',
+    help: 'The third ageing band, above the second.',
+    group: 'Job work',
+    type: 'number',
+    default: 90,
+    min: 1,
+    max: 730,
+    affects: 'Job worker stock report, the hub dashboard and job work alerts',
+  },
+  {
+    key: 'jobWorkGstWarnDays',
+    label: 'Warn before the GST return-by date (days)',
+    help: 'Goods still out this many days before their one-year (inputs) or three-year (capital goods) GST date are flagged. Past the date they go on the deemed-supply list for the accountant.',
+    group: 'Job work',
+    type: 'number',
+    default: 60,
+    min: 1,
+    max: 365,
+    affects: 'GST return-by register, the hub dashboard and job work alerts',
+  },
+  {
+    key: 'itc04Frequency',
+    label: 'ITC-04 is filed',
+    help: 'Half-yearly when the aggregate turnover of the last financial year was above ₹5 crore, yearly otherwise. Ask your CA: until it is set, the ITC-04 report asks for it.',
+    group: 'Job work',
+    type: 'select',
+    default: '',
+    options: [
+      { value: '', label: 'Not set — ask your CA' },
+      { value: 'HALF_YEARLY', label: 'Half-yearly (turnover above ₹5 crore last year)' },
+      { value: 'YEARLY', label: 'Yearly (₹5 crore or less)' },
+    ],
+    affects: 'The ITC-04 report',
+  },
+  {
+    key: 'jobWorkInspectWaitDays',
+    label: 'Alert when inspection waits more than (days)',
+    help: 'Goods received back and still waiting for inspection after this many days raise an alert.',
+    group: 'Job work',
+    type: 'number',
+    default: 3,
+    min: 1,
+    max: 90,
+    affects: 'Job work alerts',
+  },
+  {
+    key: 'jobWorkUnbilledDays',
+    label: 'Alert when passed work is unbilled for more than (days)',
+    help: 'Job work charges with no bill after this many days raise an alert.',
+    group: 'Job work',
+    type: 'number',
+    default: 30,
+    min: 1,
+    max: 365,
+    affects: 'Job work alerts and the Charges report',
   },
 ]
 
@@ -445,6 +572,14 @@ export const preferencesPatchSchema = z
         } else if (def.max !== undefined && n > def.max) {
           ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: `Cannot be above ${def.max}` })
         }
+      }
+
+      if (def.type === 'ledger' && typeof value !== 'string') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'Pick a ledger' })
+      }
+
+      if (def.type === 'expenseHead' && typeof value !== 'string') {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, path: [key], message: 'Pick an expense head' })
       }
 
       if (def.type === 'select') {

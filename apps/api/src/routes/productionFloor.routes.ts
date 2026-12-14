@@ -47,7 +47,8 @@ import { balancesOf } from '../services/wip.service'
 import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema } from '../services/cutting.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
-import { FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
+import { FLOOR_LIVE, FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
+import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, challanValueFor, floorTerms, rejectChallanValue } from '../services/jobWork/floorOrder.service'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -440,6 +441,8 @@ router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req
   })
   const itemOf = (l: (typeof lines)[number]) =>
     l.soLine?.item ?? own.find((i) => i.styleId === l.styleId && (i.color ?? '').trim().toLowerCase() === (l.color ?? '').trim().toLowerCase()) ?? null
+  // Since Phase 5 (R56) a challan to a unit carries its own value per piece, frozen when it went.
+  const frozen = t.valuePerPiece != null ? Number(t.valuePerPiece) : null
   const goods = lines.map((l) => {
     const item = itemOf(l)
     return {
@@ -447,10 +450,11 @@ router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req
       color: l.color,
       item: item?.name ?? null,
       hsnCode: item?.hsnCode ?? null,
-      rate: Number(l.bom?.totalCost ?? item?.standardRate ?? 0),
+      rate: frozen ?? Number(l.bom?.totalCost ?? item?.standardRate ?? 0),
     }
   })
-  res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: t.moId }), transfer: t, goods } })
+  const value = { perPiece: frozen, source: t.valueSource, awaitingApproval: !!t.valueTypedById && !t.valueApprovedById }
+  res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: t.moId }), transfer: t, goods, value } })
 })
 
 /**
@@ -470,6 +474,71 @@ router.get('/orders/:id/destinations', requirePermission(MODULE, 'view'), async 
   res.json({
     success: true,
     data: list.map((c) => ({ stepId: c.step.id, name: c.step.name, last: c.last, next: c.next, caps: c.caps, missing: c.missing })),
+  })
+})
+
+/**
+ * GET /orders/:id/transfer-terms?fromStepId&toStepId&vendorId&bundleId — what a
+ * send to an outside unit goes at, before it is saved: the order it joins (or
+ * the rate a new one would take, from the rate card, R55) and the value per
+ * piece the challan carries (the BOM's material up to the step, R56; none when
+ * the style has no approved BOM, and the sender types one).
+ */
+router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), async (req, res) => {
+  const fromStepId = text(req.query.fromStepId)
+  const toStepId = text(req.query.toStepId)
+  const vendorId = text(req.query.vendorId)
+  const bundleId = text(req.query.bundleId)
+  if (!fromStepId || !toStepId) throw new AppError('Say which step the pieces leave and where they go.', 400, 'NO_STEP')
+  const mo = await prisma.manufacturingOrder.findUnique({
+    where: { id: req.params.id },
+    select: {
+      id: true,
+      steps: { orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, name: true, departmentId: true, skippedAt: true, operationId: true, ratePerPiece: true, workstationId: true } },
+      lines: { select: { id: true }, take: 1 },
+    },
+  })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  const to = mo.steps.find((s) => s.id === toStepId)
+  if (!to) throw new AppError('That step is not on this order’s route.', 404, 'NOT_FOUND')
+  let order: { id: string; orderNumber: string } | null = null
+  let rate: { rate: number | null; basis: string; source: string | null } | null = null
+  if (vendorId) {
+    const live = await prisma.jobWorkOrder.findFirst({
+      where: { moId: mo.id, stepId: to.id, vendorId, source: 'FLOOR', status: { in: [...FLOOR_LIVE] } },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, orderNumber: true, rate: true, rateBasis: true, rateSource: true },
+    })
+    if (live) {
+      order = { id: live.id, orderNumber: live.orderNumber }
+      rate = { rate: live.rate == null ? null : Number(live.rate), basis: live.rateBasis, source: live.rateSource }
+    } else {
+      const t = await floorTerms(prisma, { moId: mo.id, step: to, vendorId, on: new Date() })
+      rate = { rate: t.rate, basis: t.basis, source: t.rateSource }
+    }
+  }
+  const moLineId = bundleId ? (await prisma.productionBundle.findUnique({ where: { id: bundleId }, select: { moLineId: true } }))?.moLineId : mo.lines[0]?.id
+  const value = moLineId ? await bomValueUpTo(prisma, { moLineId, route: mo.steps.filter((s) => !s.skippedAt), fromStepId }) : null
+  // No approved BOM: the value asked for, and whether it is approved yet (before the pieces go).
+  const asked = !value && moLineId ? await challanValueFor(prisma, moLineId, fromStepId) : null
+  res.json({
+    success: true,
+    data: {
+      order,
+      rate,
+      value: value ? { perPiece: value.value, source: value.source } : null,
+      asked: asked
+        ? {
+            id: asked.id,
+            perPiece: Number(asked.valuePerPiece),
+            note: asked.note,
+            askedBy: asked.askedBy.name,
+            mine: asked.askedById === (req as AuthRequest).user?.id,
+            approved: !!asked.approvedAt,
+            approvedBy: asked.approvedBy?.name ?? null,
+          }
+        : null,
+    },
   })
 })
 
@@ -521,6 +590,31 @@ router.post('/transfers/:id/settle', requirePermission(MODULE, 'edit'), async (r
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: t.id, after: t })
   const open = t.lines.reduce((s, l) => s + l.shortQty - l.settledQty, 0)
   res.json({ success: true, message: open ? `${t.transferNumber}: ${pcs(open)} still short.` : `${t.transferNumber} is settled.`, data: t })
+})
+
+/**
+ * A floor challan's value per piece when the style has no approved BOM (R56):
+ * asked for by the sender, approved by someone with inventory approval who did
+ * not ask — before the challan goes (owner, 12 Dec 2026).
+ */
+router.post('/orders/:id/challan-values', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = askValueSchema.parse(req.body)
+  const v = await prisma.$transaction((tx) => askChallanValue(tx, req.params.id, data, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FloorChallanValue', entityId: v.id, after: { valuePerPiece: Number(v.valuePerPiece) } })
+  res.status(201).json({ success: true, data: v, message: `₹${Number(v.valuePerPiece)} a piece asked for: someone with inventory approval, other than you, approves it before the pieces go.` })
+})
+
+router.post('/challan-values/:id/approve', requirePermission('inventory', 'approve'), async (req: AuthRequest, res) => {
+  const v = await prisma.$transaction((tx) => approveChallanValue(tx, req.params.id, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'FloorChallanValue', entityId: v.id, after: { valuePerPiece: Number(v.valuePerPiece) } })
+  res.json({ success: true, data: v, message: `₹${Number(v.valuePerPiece)} a piece approved: the pieces can go.` })
+})
+
+router.post('/challan-values/:id/reject', requirePermission('inventory', 'approve'), async (req: AuthRequest, res) => {
+  const { reason } = reasonSchema.parse(req.body)
+  const v = await prisma.$transaction((tx) => rejectChallanValue(tx, req.params.id, reason, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'REJECT', entityType: 'FloorChallanValue', entityId: v.id, after: { reason } })
+  res.json({ success: true, data: v, message: 'Rejected: a new value can be asked for.' })
 })
 
 router.post('/transfers/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
@@ -659,7 +753,8 @@ router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, re
   // The floor's own orders; Job Work Out's are listed under Inventory.
   const and: Prisma.JobWorkOrderWhereInput[] = [FLOOR_ORDERS]
   const status = text(req.query.status)
-  if (status) and.push({ status: status as Prisma.EnumJobWorkOrderStatusFilter['equals'] })
+  // "OPEN" is the floor's word for an order still taking pieces (FLOOR_LIVE).
+  if (status) and.push(status === 'OPEN' ? { status: { in: [...FLOOR_LIVE] } } : { status: status as Prisma.EnumJobWorkOrderStatusFilter['equals'] })
   const vendorId = text(req.query.vendorId)
   if (vendorId) and.push({ vendorId })
   const moId = text(req.query.moId)
@@ -698,7 +793,7 @@ router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, re
         id: j.id,
         orderNumber: j.orderNumber,
         status: j.status,
-        rate: Number(j.rate),
+        rate: j.rate == null ? null : Number(j.rate),
         expectedBy: j.expectedBy,
         createdAt: j.createdAt,
         mo: j.mo,
@@ -720,13 +815,13 @@ router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, re
 router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = vendorReturnSchema.parse(req.body)
   const out = await prisma.$transaction((tx) => vendorReturn(tx, req.params.id, data, req.user!.id), T)
-  if (out.duplicate) return res.json({ success: true, message: 'That return was already saved.' })
-  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: out.event!.id, after: data })
+  if (!('event' in out)) return res.json({ success: true, message: 'That return was already saved.' })
+  const ev = out.event
+  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: ev.id, after: data })
   const t = (k: 'accepted' | 'rejected' | 'damaged') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
-  const ev = out.event!
   res.status(201).json({
     success: true,
-    message: `Back from the unit: ${pcs(t('accepted'))} accepted${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged (chargeable to them)` : ''}. Charged: ${pcs(ev.chargeQty ?? 0)} × ₹${Number(ev.chargeRate ?? 0)}.`,
+    message: `Back from the unit: ${pcs(t('accepted'))} accepted${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged (a debit note to them is proposed under Job Work Out → Settle & bills)` : ''}. Charged: ${pcs(ev.chargeQty ?? 0)}${ev.chargeRate != null ? ` × ₹${Number(ev.chargeRate)}` : ' — the order has no rate yet, so the charge waits for one'}.${out.warning ? ` ${out.warning}` : ''}`,
   })
 })
 

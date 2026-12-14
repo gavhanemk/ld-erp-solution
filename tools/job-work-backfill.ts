@@ -1,6 +1,14 @@
 /**
  * Job Work Out backfill (docs/15 §5.3):
  *
+ *   1. Floor orders (Phase 5). Every Production Floor order still taking
+ *      pieces — OPEN, the floor's old word, or DRAFT, made by the old floor
+ *      code after the Phase 5 default migration — becomes IN_PROGRESS,
+ *      released when it was made. Any floor order with no process takes its
+ *      MO step's. Two still taking pieces for one MO step and one unit are
+ *      only LISTED, for a person to close one on the floor. Written only with
+ *      --apply --step-1, and only AFTER the Phase 5 deploy: the old floor code
+ *      looks for OPEN, and would quietly make a second order (…-JW2).
  *   2. Open store challans with no order (Phase 2). Each challan still SENT,
  *      PARTLY_BACK or waiting for approval gets one order of its own, marked
  *      Legacy: in progress (released while it waits for approval), one order
@@ -20,13 +28,14 @@
  *      get "Job worker" switched on. It only adds them to the job worker
  *      pickers.
  *
- * Read-only unless --apply. With --apply it writes steps 2 and 7, and only to
+ * Read-only unless --apply. With --apply it writes steps 2 and 7 (and 1 with --step-1), and only to
  * the demo database, or to another one named again with --confirm-db=<name>
  * (live: with the owner's OK, after a backup, as for any live change).
  * From apps/api:
  *
  *   DATABASE_URL=… npx tsx ../../tools/job-work-backfill.ts
  *   DATABASE_URL=… npx tsx ../../tools/job-work-backfill.ts --apply [--confirm-db=<name>] [--map="Dyeing navy=OP-DYE"]
+ *   DATABASE_URL=… npx tsx ../../tools/job-work-backfill.ts --apply --step-1 [--confirm-db=<name>]   (after the Phase 5 deploy)
  */
 import { prisma } from '../packages/database/src/index'
 import { nextDocumentNumber } from '../apps/api/src/lib/docNumber'
@@ -62,6 +71,35 @@ async function main() {
   console.log(`  challans:  ${challans.map((c) => `${c.status} ${c._count}`).join(', ') || 'none'}`)
   console.log(`  receipts:  ${receipts} (closed by hand: ${handClosed})`)
   console.log(`  job work stores: ${jobStores}\n`)
+
+  // ── Step 1: floor orders onto Phase 5's statuses ──
+  const stepOne = apply && process.argv.includes('--step-1')
+  const floor = await prisma.jobWorkOrder.findMany({
+    where: { source: 'FLOOR' },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, orderNumber: true, status: true, moId: true, stepId: true, vendorId: true, operationId: true, createdAt: true, createdById: true, releasedAt: true, step: { select: { operationId: true } } },
+  })
+  const toTurn = floor.filter((o) => o.status === 'OPEN' || o.status === 'DRAFT')
+  const noProcess = floor.filter((o) => !o.operationId && o.step?.operationId)
+  const liveKey = (o: (typeof floor)[number]) => `${o.moId}|${o.stepId}|${o.vendorId}`
+  const live = floor.filter((o) => o.status === 'OPEN' || o.status === 'DRAFT' || o.status === 'IN_PROGRESS')
+  const twice = [...new Set(live.map(liveKey))].filter((k) => live.filter((o) => liveKey(o) === k).length > 1)
+  console.log(`Step 1 — floor orders: ${floor.length}; to turn IN_PROGRESS: ${toTurn.length}; to take their step's process: ${noProcess.length}`)
+  for (const o of toTurn) console.log(`  ${o.orderNumber}: ${o.status} → IN_PROGRESS`)
+  if (twice.length) {
+    console.log('  Two or more still taking pieces for one MO step and unit (close the extra one on the floor; not changed here):')
+    for (const k of twice) console.log(`    ${live.filter((o) => liveKey(o) === k).map((o) => o.orderNumber).join(', ')}`)
+  }
+  if (stepOne) {
+    for (const o of toTurn) {
+      await prisma.jobWorkOrder.update({ where: { id: o.id }, data: { status: 'IN_PROGRESS', releasedAt: o.releasedAt ?? o.createdAt, releasedById: o.createdById } })
+    }
+    for (const o of noProcess) await prisma.jobWorkOrder.update({ where: { id: o.id }, data: { operationId: o.step!.operationId } })
+    console.log(`  written: ${toTurn.length} turned, ${noProcess.length} given their process`)
+  } else if (apply) {
+    console.log('  not written: add --step-1, after the Phase 5 deploy')
+  }
+  console.log('')
 
   // ── Step 2: open store challans with no order ──
   const open = await prisma.jobWorkChallan.findMany({

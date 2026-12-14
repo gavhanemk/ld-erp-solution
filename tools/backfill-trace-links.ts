@@ -19,6 +19,7 @@
  *
  * The address is never printed.
  */
+import type { Prisma } from '@prisma/client'
 import { prisma } from '../packages/database/src/index'
 import { DOCUMENT_SOURCE_EVENT, writeLinks, type LinkInput } from '../apps/api/src/services/sticker/traceLinks.service'
 
@@ -26,12 +27,17 @@ type Row = Record<string, unknown>
 const num = (v: unknown) => Number(v ?? 0)
 const str = (v: unknown) => String(v ?? '')
 
-export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: Date | null }>> {
+/**
+ * The links the records on file call for. `db` is the database to read: the
+ * whole of it by default, or a transaction, which also sees what it has made
+ * itself (the check tool's own chain, rolled back).
+ */
+export async function plannedLinks(db: Pick<Prisma.TransactionClient, '$queryRawUnsafe'> = prisma): Promise<Array<LinkInput & { reversedAt?: Date | null }>> {
   const out: Array<LinkInput & { reversedAt?: Date | null }> = []
   const docTypes = Object.keys(DOCUMENT_SOURCE_EVENT)
 
   // Inward document → package: stickers born on a document, not cut from or merged out of another.
-  const born = await prisma.$queryRawUnsafe<Row[]>(
+  const born = await db.$queryRawUnsafe<Row[]>(
     `SELECT p.id, p.code, p."sourceType", p."sourceRef", p."initialQty", u.symbol
        FROM ld_erp.stock_packages p
        JOIN ld_erp.items i ON i.id = p."itemId" JOIN ld_erp.uom u ON u.id = i."uomId"
@@ -45,7 +51,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Package → package: a piece cut from a sticker.
-  const pieces = await prisma.$queryRawUnsafe<Row[]>(
+  const pieces = await db.$queryRawUnsafe<Row[]>(
     `SELECT c.id, c.code, c."initialQty", p.code AS "parentCode", u.symbol
        FROM ld_erp.stock_packages c JOIN ld_erp.stock_packages p ON p.id = c."parentId"
        JOIN ld_erp.items i ON i.id = c."itemId" JOIN ld_erp.uom u ON u.id = i."uomId"`,
@@ -55,7 +61,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Package → package: stickers put together, each with what it held when it went in.
-  const merged = await prisma.$queryRawUnsafe<Row[]>(
+  const merged = await db.$queryRawUnsafe<Row[]>(
     `SELECT p.id, p.code, m.code AS "intoCode", u.symbol,
             COALESCE((SELECT ABS(mv.qty) FROM ld_erp.stock_package_moves mv WHERE mv."packageId" = p.id AND mv.type = 'MERGED_INTO' ORDER BY mv."createdAt" DESC LIMIT 1), p."initialQty") AS qty
        FROM ld_erp.stock_packages p JOIN ld_erp.stock_packages m ON m.id = p."mergedIntoId"
@@ -66,7 +72,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Package → document: stock issued out of a sticker on a numbered document.
-  const issued = await prisma.$queryRawUnsafe<Row[]>(
+  const issued = await db.$queryRawUnsafe<Row[]>(
     `SELECT mv.id, ABS(mv.qty) AS qty, mv."referenceNumber", p.code, u.symbol
        FROM ld_erp.stock_package_moves mv JOIN ld_erp.stock_packages p ON p.id = mv."packageId"
        JOIN ld_erp.items i ON i.id = p."itemId" JOIN ld_erp.uom u ON u.id = i."uomId"
@@ -80,7 +86,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Package → requisition: a roll issued to the floor and kept tracked (docs/16 R2), by its hand-over.
-  const toFloor = await prisma.$queryRawUnsafe<Row[]>(
+  const toFloor = await db.$queryRawUnsafe<Row[]>(
     `SELECT h.id, h."sentQty" AS qty, h."referenceNumber", p.code, u.symbol
        FROM ld_erp.package_handovers h JOIN ld_erp.stock_packages p ON p.id = h."packageId"
        JOIN ld_erp.items i ON i.id = p."itemId" JOIN ld_erp.uom u ON u.id = i."uomId"
@@ -91,7 +97,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Roll → lay (metres used) and roll → bundle (plies), on lays recorded roll by roll (docs/16 R14). Undone with the lay.
-  const layRolls = await prisma.$queryRawUnsafe<Row[]>(
+  const layRolls = await db.$queryRawUnsafe<Row[]>(
     `SELECT r.id, r."usedQty" AS qty, p.code, c."cutOrderNumber", c.status, c."updatedAt", u.symbol
        FROM ld_erp.cutting_lay_rolls r JOIN ld_erp.stock_packages p ON p.id = r."packageId" JOIN ld_erp.cutting_orders c ON c.id = r."cuttingOrderId"
        JOIN ld_erp.items i ON i.id = p."itemId" JOIN ld_erp.uom u ON u.id = i."uomId"`,
@@ -102,7 +108,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
       reversedAt: str(r.status) === 'CANCELLED' ? (r.updatedAt as Date) : null,
     })
   }
-  const plies = await prisma.$queryRawUnsafe<Row[]>(
+  const plies = await db.$queryRawUnsafe<Row[]>(
     `SELECT b.id, b.code, p.code AS "rollCode", LEAST(b."plyTo", r."plyTo") - GREATEST(b."plyFrom", r."plyFrom") + 1 AS plies, c.status, c."updatedAt"
        FROM ld_erp.production_bundles b JOIN ld_erp.cutting_orders c ON c.id = b."cuttingOrderId"
        JOIN ld_erp.cutting_lay_rolls r ON r."cuttingOrderId" = c.id JOIN ld_erp.stock_packages p ON p.id = r."packageId"
@@ -116,7 +122,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Lay → bundle. A cancelled lay's bundles hold nothing: their links are written already undone.
-  const bundles = await prisma.$queryRawUnsafe<Row[]>(
+  const bundles = await db.$queryRawUnsafe<Row[]>(
     `SELECT b.id, b.code, b.qty, c."cutOrderNumber", c.status, c."updatedAt"
        FROM ld_erp.production_bundles b JOIN ld_erp.cutting_orders c ON c.id = b."cuttingOrderId"
       WHERE b."parentId" IS NULL`,
@@ -129,7 +135,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Bundle → bundle: splits made before 12 Nov 2026 (size jumps).
-  const splits = await prisma.$queryRawUnsafe<Row[]>(
+  const splits = await db.$queryRawUnsafe<Row[]>(
     `SELECT c.id, c.code, c.qty, p.code AS "parentCode"
        FROM ld_erp.production_bundles c JOIN ld_erp.production_bundles p ON p.id = c."parentId"`,
   )
@@ -138,7 +144,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Bundle → garment.
-  const tags = await prisma.$queryRawUnsafe<Row[]>(
+  const tags = await db.$queryRawUnsafe<Row[]>(
     `SELECT g.id, g.code, b.code AS "bundleCode" FROM ld_erp.garments g JOIN ld_erp.production_bundles b ON b.id = g."bundleId"`,
   )
   for (const r of tags) {
@@ -146,7 +152,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   }
 
   // Garment and carton → the challan they left on: dispatched challans only, as the code writes them.
-  const gone = await prisma.$queryRawUnsafe<Row[]>(
+  const gone = await db.$queryRawUnsafe<Row[]>(
     `SELECT g.code, d.id AS "dcId", d."dcNumber"
        FROM ld_erp.garments g JOIN ld_erp.delivery_challans d ON d.id = g."dcId"
       WHERE g.status = 'DISPATCHED' AND d."dispatchedAt" IS NOT NULL AND d."cancelledAt" IS NULL`,
@@ -154,7 +160,7 @@ export async function plannedLinks(): Promise<Array<LinkInput & { reversedAt?: D
   for (const r of gone) {
     out.push({ parentKind: 'GARMENT', parentCode: str(r.code), childKind: 'DOCUMENT', childCode: str(r.dcNumber), qty: 1, uom: 'pcs', eventType: 'DISPATCH', eventId: str(r.dcId) })
   }
-  const cartons = await prisma.$queryRawUnsafe<Row[]>(
+  const cartons = await db.$queryRawUnsafe<Row[]>(
     `SELECT c.code, d.id AS "dcId", d."dcNumber", COALESCE((SELECT SUM(l.qty) FROM ld_erp.fg_carton_lines l WHERE l."cartonId" = c.id), 0) AS qty
        FROM ld_erp.fg_cartons c JOIN ld_erp.delivery_challans d ON d.id = c."dcId"
       WHERE c.status = 'DISPATCHED' AND d."dispatchedAt" IS NOT NULL`,

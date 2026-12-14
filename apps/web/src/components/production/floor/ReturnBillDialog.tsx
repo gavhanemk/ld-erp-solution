@@ -13,7 +13,6 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
   const [billNo, setBillNo] = useState(ret.billNo ?? '')
   const [billDate, setBillDate] = useState(ret.billDate?.slice(0, 10) ?? '')
   const [chargeQty, setChargeQty] = useState(String(ret.chargeQty))
-  const [rate, setRate] = useState(String(ret.chargeRate))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const blocker = !billNo.trim() ? 'Enter their bill number.' : null
@@ -27,7 +26,6 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
         billNo: billNo.trim(),
         billDate: billDate || null,
         chargeQty: Number(chargeQty) || 0,
-        rate: Number(rate) || 0,
       })
       onSaved(res.message ?? 'Bill noted.')
     } catch (err) {
@@ -37,7 +35,8 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
     }
   }
 
-  const amount = (Number(chargeQty) || 0) * (Number(rate) || 0)
+  const rate = ret.chargeRate
+  const amount = (Number(chargeQty) || 0) * rate
   return (
     <FormFrame
       icon={Receipt}
@@ -74,12 +73,12 @@ export function ReturnBillDialog({ vendor, ret, onClose, onSaved }: { vendor: st
           <span className="form-label">Pieces charged</span>
           <StepInput className="form-input text-right tabular-nums" value={chargeQty} onValueChange={setChargeQty} aria-label="Pieces charged" />
         </label>
-        <label className="block">
-          <span className="form-label">Rate per piece (₹)</span>
-          <StepInput decimals className="form-input text-right tabular-nums" value={rate} onValueChange={setRate} aria-label="Rate per piece" />
-        </label>
+        <div className="block">
+          <span className="form-label">Rate (the order&apos;s)</span>
+          <div className="form-input text-muted-foreground tabular-nums">₹{rate} a piece</div>
+        </div>
       </div>
-      <p className="form-help">The bill itself is booked in Purchase → Purchase Bills; this ties it to the work it pays for.</p>
+      <p className="form-help">This notes their bill number on the return. The bill itself is booked from the charge under Inventory → Job Work Out → Settle &amp; bills, where a rate above the order&apos;s needs approval.</p>
       </Section>
     </FormFrame>
   )

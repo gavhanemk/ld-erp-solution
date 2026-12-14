@@ -84,9 +84,14 @@ async function main() {
 
   // ── Items: a finished good is a style; its variants are colours ──
   console.log('\nItems — "Style" shows for a finished good, "Colour" for a finished-good variant')
-  const fgCategory = await prisma.itemCategory.findFirst({ where: { isActive: true, itemGroup: 'FINISHED_GOODS', parentId: { not: null } }, select: { id: true } })
-    ?? await prisma.itemCategory.findFirst({ where: { isActive: true, itemGroup: 'FINISHED_GOODS' }, select: { id: true } })
-  const rawCategory = await prisma.itemCategory.findFirst({ where: { isActive: true, itemGroup: 'RAW_MATERIALS', name: { not: { contains: 'Fabric' } } }, select: { id: true } })
+  // Its own categories, made the first time (12 Dec 2026): picking the first one on a shared demo found
+  // another session's fabric category one day, where an item's style is dropped rather than refused.
+  const ownCategory = async (name: string, itemGroup: 'FINISHED_GOODS' | 'RAW_MATERIALS') => {
+    const root = await prisma.itemCategory.findFirst({ where: { parentId: null, itemGroup }, orderBy: { name: 'asc' }, select: { id: true } })
+    return prisma.itemCategory.upsert({ where: { name }, create: { name, itemGroup, parentId: root?.id ?? null }, update: { isActive: true, itemGroup }, select: { id: true } })
+  }
+  const fgCategory = await ownCategory('ZZTEST Hidden Check Garments', 'FINISHED_GOODS')
+  const rawCategory = await ownCategory('ZZTEST Hidden Check Trims', 'RAW_MATERIALS')
   const pcs = await prisma.uOM.findFirst({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
   // LD's demo shirt, as the other checks use; never VHAGAR's.
   const style = await prisma.style.findFirst({ where: { code: 'LD-SH-2601' }, select: { id: true } })

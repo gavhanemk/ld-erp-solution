@@ -8,7 +8,8 @@ import { noteRegister } from './definitions/note-register'
 import { indentAgainstPo } from './definitions/indent-against-po'
 import { purchasesByItem } from './definitions/purchases-by-item'
 import { grnQcRegister } from './definitions/grn-qc'
-import { tdsRegister } from './definitions/tds-register'
+import { tdsPendingRegister, tdsRegister } from './definitions/tds-register'
+import { withSections } from './sections'
 import { SALES_REPORTS } from './definitions/sales'
 import { INVENTORY_REPORTS } from './definitions/inventory-reports'
 import { wipReconciliation } from './definitions/wip-reconciliation'
@@ -36,7 +37,14 @@ export const REPORTS: ReportDefinition[] = [
   indentAgainstPo,
   supplierOutstanding,
   noteRegister,
-  tdsRegister,
+  // Deducted, and what is still to deduct (owner, 12 Dec 2026): one report, two tabs.
+  withSections(
+    { id: tdsRegister.id, module: tdsRegister.module, title: tdsRegister.title, description: tdsRegister.description },
+    [
+      { key: 'deducted', label: 'Deducted', report: tdsRegister },
+      { key: 'pending', label: 'Pending', report: tdsPendingRegister },
+    ],
+  ),
   // Inventory — nine (30 Nov 2026), from eighteen: a subject answered from
   // two sides is one report with a tab for each (definitions/inventory-reports.ts).
   ...INVENTORY_REPORTS,
@@ -73,7 +81,17 @@ const FOLDED_INTO: Record<string, { id: string; section?: string; params?: Repor
   'stock-reconciliation': { id: 'stock-audit', section: 'checks' },
   'itc04-sent': { id: 'itc04', section: 'table-4' },
   'itc04-received': { id: 'itc04', section: 'table-5a' },
-  'itc04-onward': { id: 'itc04', section: 'table-5b' },
+  // Not a table of ITC-04 since Job Work Out Phase 6 (D3): a working list in the job work report.
+  'itc04-onward': { id: 'job-work-reconciliation', section: 'sent-on' },
+  'itc04-received-other': { id: 'itc04', section: 'table-5b' },
+  'itc04-supplied': { id: 'itc04', section: 'table-5c' },
+  'job-work-orders-due': { id: 'job-work-reconciliation', section: 'orders' },
+  'job-work-gst-register': { id: 'job-work-reconciliation', section: 'gst' },
+  'job-work-deemed-supply': { id: 'job-work-reconciliation', section: 'deemed' },
+  'job-work-process-loss': { id: 'job-work-reconciliation', section: 'loss' },
+  'job-work-performance': { id: 'job-work-reconciliation', section: 'performance' },
+  'job-work-charges': { id: 'job-work-reconciliation', section: 'charges' },
+  'job-work-msme-due': { id: 'job-work-reconciliation', section: 'msme' },
 }
 
 /** Where an old report's link now lands, for the screen to move its address there. */

@@ -105,8 +105,8 @@ export function settleFigures(i: SettleInput): SettleFigures {
  * spoiled there; input back unworked had no work done to it. Counted in the
  * input's own unit, metres or pieces, and rounded down to the places that unit
  * is counted in (whole pieces for pieces). What is above it is "excess loss",
- * marked for the job worker's bill (Phase 4); only the loss within it is
- * ITC-04's loss.
+ * marked for the job worker's bill (Phase 4); ITC-04 still counts all of it
+ * as loss, naming the excess (docs/15 §9 F).
  */
 export function lossAgainstNorm(i: { processLoss: number; processed: number; normPct: number; places: number }) {
   const scale = 10 ** Math.min(3, Math.max(0, i.places))
@@ -188,4 +188,97 @@ export function spreadOverChallans(
     p.damagedNotReturned = dmg[k]
   })
   return parts
+}
+
+// ─── R17: the figures of an order line or a challan line (Phase 6) ───
+
+/** One challan line on the line: what went, and what has since been settled of it. */
+export interface FigureChallan {
+  qty: number
+  challanDate: Date
+  /** Its GST return-by date (section 143); a year from sending when empty. */
+  gstReturnBy: Date | null
+  /** Settled by receipts (used, unworked, process loss, damaged, lost) — in input units. */
+  consumed: number
+  /** Sent on to another job worker from it. */
+  sentOnward: number
+}
+
+/** One receipt line on the line, and its inspection when it had one. */
+export interface FigureReceipt {
+  received: number
+  rejectedAtReceipt: number
+  processLoss: number
+  unworked: number
+  damagedNotReturned: number
+  lost: number
+  /** Null: no inspection on the order, so what was received counts as passed. */
+  inspection: { passed: number; rework: number; rejected: number; damaged: number; bGrade: number } | null
+  /** Waiting for inspection: received, not yet passed. */
+  waiting: boolean
+}
+
+export interface LineFigures {
+  /** Σ challan lines, fresh and rework, in input units. */
+  sent: number
+  /** Used + unworked returned + process loss + damaged-not-returned + lost + sent onward. */
+  settled: number
+  pending: number
+  received: number
+  passed: number
+  reworkOut: number
+  rejected: number
+  damaged: number
+  processLoss: number
+  unworked: number
+  lost: number
+  sentOnward: number
+  /** What the job worker may bill: the charges (passed, rejected for our fault, B-grade), not waived. */
+  billable: number
+  billed: number
+  /** From the oldest challan still open; null when nothing is out. */
+  daysOut: number | null
+  /** The earliest GST return-by date of a challan still open. */
+  returnBy: Date | null
+}
+
+const yearAfter = (d: Date) => {
+  const x = new Date(d)
+  x.setFullYear(x.getFullYear() + 1)
+  return x
+}
+
+/**
+ * R17: an order line's (or a challan line's) figures, from its challan lines,
+ * receipts and charges. Every report and screen counts from here, so they agree.
+ */
+export function lineFigures(i: { challans: FigureChallan[]; receipts: FigureReceipt[]; charges: Array<{ qty: number; billed: number; waived: boolean }>; now: Date }): LineFigures {
+  const sum = <T>(xs: T[], f: (x: T) => number) => round3(xs.reduce((t, x) => t + f(x), 0))
+  const sent = sum(i.challans, (c) => c.qty)
+  const settled = sum(i.challans, (c) => c.consumed + c.sentOnward)
+  const open = i.challans.filter((c) => c.qty - c.consumed - c.sentOnward > 0.0005)
+  const oldest = open.reduce<Date | null>((m, c) => (!m || c.challanDate < m ? c.challanDate : m), null)
+  const returnBy = open.reduce<Date | null>((m, c) => {
+    const by = c.gstReturnBy ?? yearAfter(c.challanDate)
+    return !m || by < m ? by : m
+  }, null)
+  const charges = i.charges.filter((c) => !c.waived)
+  return {
+    sent,
+    settled,
+    pending: round3(Math.max(0, sent - settled)),
+    received: sum(i.receipts, (r) => r.received),
+    passed: sum(i.receipts, (r) => (r.inspection ? r.inspection.passed : r.waiting ? 0 : r.received)),
+    reworkOut: sum(i.receipts, (r) => r.inspection?.rework ?? 0),
+    rejected: sum(i.receipts, (r) => r.rejectedAtReceipt + (r.inspection?.rejected ?? 0)),
+    damaged: sum(i.receipts, (r) => r.damagedNotReturned + (r.inspection?.damaged ?? 0)),
+    processLoss: sum(i.receipts, (r) => r.processLoss),
+    unworked: sum(i.receipts, (r) => r.unworked),
+    lost: sum(i.receipts, (r) => r.lost),
+    sentOnward: sum(i.challans, (c) => c.sentOnward),
+    billable: sum(charges, (c) => c.qty),
+    billed: sum(charges, (c) => Math.min(c.qty, c.billed)),
+    daysOut: oldest ? Math.max(0, Math.floor((i.now.getTime() - oldest.getTime()) / 86_400_000)) : null,
+    returnBy,
+  }
 }

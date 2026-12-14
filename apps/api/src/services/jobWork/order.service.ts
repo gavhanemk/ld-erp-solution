@@ -118,6 +118,9 @@ export const orderInclude = {
   releasedBy: { select: { name: true } },
   cancelledBy: { select: { name: true } },
   closedBy: { select: { name: true } },
+  // A Production Floor order (Phase 5, R58): its step, and a job card it went out on, for the link to the floor.
+  step: { select: { id: true, name: true } },
+  transfers: { where: { status: { not: 'CANCELLED' } }, orderBy: { createdAt: 'asc' }, take: 1, select: { jobCardId: true } },
   lines: {
     orderBy: { lineNo: 'asc' },
     include: { inputItem: item, inputSize: size, outputItem: item, outputSize: size, ownerCustomer: { select: { id: true, name: true } } },
@@ -140,6 +143,12 @@ export function shapeOrder(o: LoadedOrder, seesMoney: boolean, sent: Map<string,
     process: o.operation,
     mode: o.mode,
     mo: o.mo,
+    step: o.step,
+    /** The floor's own (R58): its actions are on the MO stage's sheet, on the Production Floor. */
+    floorLink:
+      o.source === 'FLOOR' && o.step
+        ? `/production/floor?view=stages${o.operation ? `&op=${o.operation.id}` : ''}${o.transfers[0]?.jobCardId ? `&card=${o.transfers[0].jobCardId}&step=${o.step.id}` : ''}`
+        : null,
     so: o.so ? { id: o.so.id, soNumber: o.so.soNumber, customer: o.so.customer.name } : null,
     rate: seesMoney && o.rate != null ? Number(o.rate) : null,
     rateBasis: o.rateBasis,
@@ -203,7 +212,7 @@ export async function sentByLine(db: Tx, orderIds: string[]): Promise<Map<string
 
 // ── Checks shared by create, edit and release ───────────────────────────────
 
-async function jobWorkerOf(tx: Tx, jobWorkerId: string) {
+export async function jobWorkerOf(tx: Tx, jobWorkerId: string) {
   const s = await tx.supplier.findUnique({ where: { id: jobWorkerId }, select: { id: true, name: true, isActive: true, isJobWorker: true } })
   if (!s) throw new AppError('That job worker does not exist', 404, 'NOT_FOUND')
   if (!s.isJobWorker) {
@@ -420,12 +429,12 @@ async function prepare(tx: Tx, data: OrderInput) {
   }
 }
 
-/** A store order, locked, for an action that changes it. */
-async function storeOrder(tx: Tx, orderId: string) {
+/** A store order, locked, for an action that changes it. `floorToo`: a Production Floor order is let through (its rate and due date, Phase 5). */
+async function storeOrder(tx: Tx, orderId: string, opts: { floorToo?: boolean } = {}) {
   await lockRow(tx, 'jobWorkOrder', orderId)
   const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, orderNumber: true, source: true, status: true, createdById: true, rate: true, rateBasis: true } })
   if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
-  if (o.source !== 'STORE') {
+  if (o.source !== 'STORE' && !(opts.floorToo && o.source === 'FLOOR')) {
     throw new AppError(`${o.orderNumber} is the Production Floor's. Change it from the MO's stage on the Production Floor.`, 409, 'NOT_STORE_ORDER')
   }
   return o
@@ -525,8 +534,10 @@ export async function amendOrder(
   // What has gone out on it is counted against the new plan: its challans and their lines are
   // locked first, then the order (one lock order for every challan path).
   await lockChallans(tx, (await tx.jobWorkChallan.findMany({ where: { orderId }, select: { id: true } })).map((c) => c.id))
-  const o = await storeOrder(tx, orderId)
-  if (!['DRAFT', 'RELEASED', 'IN_PROGRESS'].includes(o.status)) {
+  // A floor order's rate, due date and note are amended here too (R58); what goes out on it is the floor's.
+  const floorOnly = !data.lines?.length && data.lossNormPct === undefined && data.inspectionRequired === undefined
+  const o = await storeOrder(tx, orderId, { floorToo: floorOnly })
+  if (!['DRAFT', 'RELEASED', 'IN_PROGRESS', 'OPEN'].includes(o.status)) {
     throw new AppError(`${o.orderNumber} is ${STATUS_WORDS[o.status]}, so it can no longer be changed.`, 409, 'NOT_AMENDABLE')
   }
   if ((data.lossNormPct !== undefined || data.inspectionRequired !== undefined) && o.status !== 'DRAFT') {

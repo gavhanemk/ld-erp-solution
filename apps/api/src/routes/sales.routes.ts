@@ -293,9 +293,11 @@ router.get('/orders/options', async (req: AuthRequest, res) => {
     throw new AppError('You do not have permission to view sales orders', 403, 'FORBIDDEN')
   }
   const openOnly = req.query.open === '1' || req.query.open === 'true'
+  // One order by its id, in the same shape: a screen's saved pick that is not on its first page.
+  const oneId = typeof req.query.id === 'string' && req.query.id ? req.query.id : null
 
   const orders = await prisma.salesOrder.findMany({
-    where: openOnly ? { status: { notIn: ['COMPLETED', 'CANCELLED'] } } : {},
+    where: { ...(openOnly ? { status: { notIn: ['COMPLETED', 'CANCELLED'] } } : {}), ...(oneId ? { id: oneId } : {}) },
     select: {
       id: true,
       soNumber: true,

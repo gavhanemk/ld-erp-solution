@@ -59,6 +59,8 @@ export interface PurchaseReturnLine {
     hsnCode: string | null
     description: string | null
     grnLine: {
+      /** The PO this receipt line came on: a Book GRN receipt has several (11 Dec 2026). */
+      poLine?: { po?: { poNumber: string } | null } | null
       grn: {
         grnNumber: string
         challanNo?: string | null
@@ -169,7 +171,7 @@ export function PurchaseReturnDocument({ data }: { data: PurchaseReturnPrintData
   // The order and their delivery challan, off the receipts the lines came in
   // on — the two numbers a supplier's store looks the goods up by.
   const grns = c.lines.map((l) => l.billLine.grnLine?.grn).filter((g): g is NonNullable<typeof g> => Boolean(g))
-  const pos = [...new Set(grns.map((g) => g.po?.poNumber).filter(Boolean))]
+  const pos = [...new Set(c.lines.map((l) => l.billLine.grnLine?.poLine?.po?.poNumber ?? l.billLine.grnLine?.grn?.po?.poNumber).filter(Boolean))]
   const theirChallans = [
     ...new Set(grns.filter((g) => g.challanNo).map((g) => g.challanNo + (g.challanDate ? ' · ' + shortDate(g.challanDate) : ''))),
   ]

@@ -37,6 +37,8 @@ function initialsOf(name: string): string {
 interface NavChild {
   label: string
   href: string
+  /** The full name where the short label alone would not do — the breadcrumb ("Job Work In"). */
+  title?: string
   /** Other screens that belong to this entry — its tabs — so it stays lit on them. */
   also?: string[]
   /**
@@ -146,7 +148,7 @@ export const navItems: NavItem[] = [
     children: [
       /* One entry a section; the screens of a section are tabs across its
          top (inventorySections.ts), so twelve menu lines became six. */
-      ...INVENTORY_SECTIONS.map((s) => ({ label: s.label, href: s.tabs[0].href, also: s.tabs.slice(1).map((t) => t.href) })),
+      ...INVENTORY_SECTIONS.map((s) => ({ label: s.label, heading: s.heading, title: s.title, href: s.tabs[0].href, also: s.tabs.slice(1).map((t) => t.href) })),
     ],
   },
   {

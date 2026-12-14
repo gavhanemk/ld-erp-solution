@@ -8,6 +8,7 @@ import { lockChallans } from './locks'
 import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 import { kindOf, namedReasons } from './lossReasons'
+import { assertOurStore } from './ourStore'
 
 /**
  * Receive back, by job worker (docs/15 Phase 3, R20–R26).
@@ -147,6 +148,9 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   if (!worker) throw new AppError('That job worker does not exist', 404, 'NOT_FOUND')
   const overPct = await getNumericPreference('jobWorkOverReceiptPct', 2)
 
+  // Each line's store: in use, ours, not a job worker's, not transit — as inspection's passed store.
+  for (const id of [...new Set(data.lines.map((l) => l.warehouseId))]) await assertOurStore(tx, id, 'Goods back from job work')
+
   // Each line's order line, and the challan lines it is out on.
   const read = []
   for (const l of data.lines) {
@@ -172,7 +176,7 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     const challanLines = await tx.jobWorkChallanLine.findMany({
       where: { orderLineId: ol.id, challan: { status: { in: ['SENT', 'PARTLY_BACK'] } }, ...(l.challanLineId ? { id: l.challanLineId } : {}) },
       orderBy: [{ challan: { challanDate: 'asc' } }, { challan: { challanNumber: 'asc' } }],
-      select: { id: true, challanId: true },
+      select: { id: true, challanId: true, reworkRound: true, challan: { select: { challanNumber: true } } },
     })
     if (l.challanLineId && !challanLines.length) throw new AppError(`That challan line is not out on ${ol.order.orderNumber}.`, 400, 'NOT_ON_ORDER')
     read.push({ l, ol, challanLines })
@@ -198,6 +202,18 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     const rooms = challanLines.map((c) => ({ id: c.id, out: round3((out.get(c.id) ?? 0) - (taken.get(c.id) ?? 0)) })).filter((r) => r.out > 0.0005)
     const pending = round3(rooms.reduce((t, r) => t + r.out, 0))
     if (pending <= 0) throw new AppError(`Nothing of ${ol.inputItem.name} is still out on ${ol.order.orderNumber}${l.challanLineId ? ' on that challan' : ''}.`, 400, 'NOTHING_OUT')
+    // Rework and first-time goods (or two rework rounds) out on one order line are never settled
+    // oldest first between them (R32, review): the round decides the rework limit, so the line names its challan.
+    if (!l.challanLineId) {
+      const outOn = challanLines.filter((c) => rooms.some((r) => r.id === c.id))
+      if (new Set(outOn.map((c) => c.reworkRound)).size > 1) {
+        throw new AppError(
+          `${name} on ${ol.order.orderNumber} is out on ${outOn.map((c) => `${c.challan.challanNumber} (${c.reworkRound ? `rework round ${c.reworkRound}` : 'first time'})`).join(', ')}. Say which challan these came back on: rework and first-time goods are not settled oldest first between them.`,
+          400,
+          'NAME_CHALLAN',
+        )
+      }
+    }
     // What came back: the same item, or what the order makes from it (E4).
     const cameBack = ol.order.mode === 'CONVERTS' ? ol.outputItemId : ol.inputItemId
     if (l.cameBackItemId && l.cameBackItemId !== cameBack) {
@@ -291,6 +307,10 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   // What the excess loss was worth, all of it this job worker's to pay (Phase 4).
   const excessValue = Number((await tx.jobWorkReturnLine.aggregate({ where: { returnId: { in: receipts.map((r) => r.id) } }, _sum: { excessLossValue: true } }))._sum.excessLossValue ?? 0)
   if (excessValue > 0) flags.push(`Excess loss worth ₹${excessValue.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}, for ${worker.name}'s bill`)
+  // A lump-sum order charges once, when nothing is out and nothing waits for inspection (Phase 4).
+  const { chargeLumpSumIfDone } = await import('./settle.service')
+  const orderIds = await tx.jobWorkChallan.findMany({ where: { id: { in: [...byChallan.keys()] }, orderId: { not: null } }, select: { orderId: true } })
+  for (const id of new Set(orderIds.map((o) => o.orderId!))) await chargeLumpSumIfDone(tx, id)
   return { jobWorker: worker.name, receiveNumber, receipts, flags, toInspect, excessValue }
 }
 

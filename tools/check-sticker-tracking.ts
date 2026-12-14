@@ -1,15 +1,18 @@
 /**
  * Sticker tracking checks against a database (docs/16; prompt §16).
  *
- * 1. What is on file (reads only): the trace links agree with the links the
- *    records already carry, every code in them exists, and old stickers still
- *    open from one scan (S9).
+ * 1. What is on file (reads only): a job-work roll key and a goods receipt
+ *    number open from one scan (S9); each is skipped when there is none.
  * 2. A chain made for the check (rolled back, nothing kept): a roll sticker
  *    on a receipt and a piece cut from it, a lay of bundles, finished goods
- *    tagged from them and a carton. Each opens from one scan (S9); history
- *    walks up from a garment to the roll and its receipt, and down from the
- *    roll to the garment (S6). This chain's lay is typed, as lays were before
- *    Phase 2, so the check writes its one link (roll → lay) itself.
+ *    tagged from them and a carton. Its trace links agree with the links its
+ *    records call for, every code in them exists, its stickers open from one
+ *    scan however typed (S9), and history walks up from a garment to the
+ *    roll and its receipt, and down from the roll to the garment (S6). This
+ *    chain's lay is typed, as lays were before Phase 2, so the check writes
+ *    its one link (roll → lay) itself. The links are checked on the chain's
+ *    own records only (12 Dec 2026): another session's data on a shared demo
+ *    — event types this branch does not know — cannot break this check.
  * 3. Phase 2, rolls through cutting (tools/sticker-floor-scenarios.ts): S1,
  *    S2, S3 and the edge cases, rolled back the same way.
  *
@@ -85,37 +88,28 @@ function isLocal() {
   })
 }
 
-async function onFile() {
-  // ── The links agree with what is on file ───────────────────────────────
-  const planned = await plannedLinks()
-  const links = await prisma.traceLink.findMany()
+/**
+ * The links agree with what the records call for: every one written, undone
+ * exactly when its record was, and none standing alone. `extra`: links the
+ * check wrote by hand (a typed lay's roll), which no record calls for.
+ */
+function linksAgree(planned: Array<{ eventType: string; eventId: string; parentCode: string; childCode: string; reversedAt?: Date | null }>, links: Array<{ eventType: string; eventId: string; parentCode: string; childCode: string; reversedAt: Date | null }>, label: string, extra: string[] = []) {
   const have = new Map(links.map((l) => [key(l), l]))
   const missing = planned.filter((p) => !have.has(key(p)))
-  check(`every link the records call for is written (${planned.length})`, missing.length === 0, missing.slice(0, 5))
+  check(`${label}: every link the records call for is written (${planned.length})`, planned.length > 0 && missing.length === 0, missing.slice(0, 5))
   const wrongUndo = planned.filter((p) => {
     const l = have.get(key(p))
     return l && !!l.reversedAt !== !!p.reversedAt
   })
-  check('a link is undone exactly when its record was undone (cancelled lay)', wrongUndo.length === 0, wrongUndo.slice(0, 5))
-  const wanted = new Set(planned.map(key))
+  check(`${label}: a link is undone exactly when its record was undone`, wrongUndo.length === 0, wrongUndo.slice(0, 5))
+  const wanted = new Set([...planned.map(key), ...extra])
   // A piece sent out and later taken back on a credit note keeps its challan link; nothing else may stand alone.
   const stray = links.filter((l) => !l.reversedAt && !wanted.has(key(l)) && l.eventType !== 'DISPATCH')
-  check('no link disagrees with a typed link on file', stray.length === 0, stray.slice(0, 5).map(key))
-  await codesExist(prisma, links, 'on file')
+  check(`${label}: no link disagrees with a typed link`, stray.length === 0, stray.slice(0, 5).map(key))
+}
 
-  // ── Old stickers open from one scan (S9, E26) ─────────────────────────
-  const pkg = await prisma.stockPackage.findFirst({ where: { code: { startsWith: 'PK-' } }, orderBy: { createdAt: 'asc' }, select: { id: true, code: true } })
-  if (pkg) {
-    const no = String(Number(pkg.code.slice(3)))
-    await opens(prisma, 'package', pkg.code, 'PACKAGE', pkg.id)
-    await opens(prisma, 'package, bare number', no, 'PACKAGE', pkg.id)
-    await opens(prisma, 'package, typed by hand', `pk ${no}`, 'PACKAGE', pkg.id)
-    await opens(prisma, 'package, old six digits', `PK-${no.padStart(6, '0')}`, 'PACKAGE', pkg.id)
-    await opens(prisma, 'package, phone link', stickerLink(ADDRESS, pkg.code), 'PACKAGE', pkg.id)
-  } else skipped('package scans', 'no package on file')
-  const barcoded = await prisma.stockPackage.findFirst({ where: { barcode: { not: null } }, select: { id: true, barcode: true } })
-  if (barcoded?.barcode) await opens(prisma, "package, the supplier's own barcode", barcoded.barcode, 'PACKAGE', barcoded.id)
-  else skipped("supplier's barcode", 'no package carries one')
+async function onFile() {
+  // ── Old records open from one scan (S9, E26): read, skipped when there is none ──
   const roll = await prisma.customerGRNRoll.findFirst({ where: { rollKey: { not: '' } }, select: { rollKey: true, barcode: true } })
   if (roll?.rollKey) {
     const p = await prisma.stockPackage.findFirst({ where: { barcode: { in: [roll.barcode ?? roll.rollKey, roll.rollKey] } }, select: { id: true } })
@@ -168,6 +162,17 @@ async function chain() {
         })
         check('a sticker labelled on a receipt is linked to it (code)', (await tx.traceLink.count({ where: { parentKind: 'DOCUMENT', parentCode: grnRef, childCode: rollPkg.code, eventType: 'GRN' } })) === 1)
         check('a piece cut from a sticker is linked to it (code)', (await tx.traceLink.count({ where: { parentCode: rollPkg.code, childCode: piece.code, eventType: 'SPLIT' } })) === 1)
+
+        // ── Its stickers open from one scan, however typed (S9, E26) ──
+        const no = String(Number(rollPkg.code.slice(3)))
+        await opens(tx, 'package', rollPkg.code, 'PACKAGE', rollPkg.id)
+        await opens(tx, 'package, bare number', no, 'PACKAGE', rollPkg.id)
+        await opens(tx, 'package, typed by hand', `pk ${no}`, 'PACKAGE', rollPkg.id)
+        await opens(tx, 'package, old six digits', `PK-${no.padStart(6, '0')}`, 'PACKAGE', rollPkg.id)
+        await opens(tx, 'package, phone link', stickerLink(ADDRESS, rollPkg.code), 'PACKAGE', rollPkg.id)
+        const barcode = `ZZBC${stamp}`
+        await tx.stockPackage.update({ where: { id: piece.id }, data: { barcode } })
+        await opens(tx, "package, the supplier's own barcode", barcode, 'PACKAGE', piece.id)
 
         // ── An order on a one-step route, cut into bundles ──
         const brandId =
@@ -233,7 +238,12 @@ async function chain() {
         const capped = await lineage(tx, { kind: 'GARMENT', code: g.code }, 'up', 2)
         check('the depth limit holds (2 steps: bundle, lay; not the roll)', capped.every((s) => s.depth <= 2) && !reaches(capped, 'PACKAGE', rollPkg.code, 'parent'))
 
-        await codesExist(tx, await tx.traceLink.findMany({ where: { createdAt: { gte: new Date(Date.now() - 10 * 60_000) } } }), 'chain')
+        // ── Its trace links agree with what its records call for, and every code in them exists ──
+        const ours = new Set([grnRef, rollPkg.code, piece.code, lay.cutOrderNumber, ...bundles.map((x) => x.code), ...garments.map((x) => x.code), carton.code])
+        const mine = (l: { parentCode: string; childCode: string }) => ours.has(l.parentCode) || ours.has(l.childCode)
+        const chainLinks = await tx.traceLink.findMany({ where: { OR: [{ parentCode: { in: [...ours] } }, { childCode: { in: [...ours] } }] } })
+        linksAgree((await plannedLinks(tx)).filter(mine), chainLinks, 'the chain', [key({ eventType: 'LAY', eventId: lay.id, parentCode: rollPkg.code, childCode: lay.cutOrderNumber })])
+        await codesExist(tx, chainLinks, 'the chain')
         throw ROLLBACK
       },
       { timeout: 120_000, maxWait: 20_000 },
