@@ -5,6 +5,7 @@ import { supplierOutstanding } from './definitions/supplier-outstanding'
 import { goodsReceiptRegister } from './definitions/goods-receipt-register'
 import { purchaseOrderStatus } from './definitions/purchase-order-status'
 import { noteRegister } from './definitions/note-register'
+import { purchaseReturnRegister } from './definitions/purchase-return-register'
 import { indentAgainstPo } from './definitions/indent-against-po'
 import { purchasesByItem } from './definitions/purchases-by-item'
 import { grnQcRegister } from './definitions/grn-qc'
@@ -44,6 +45,8 @@ export const REPORTS: ReportDefinition[] = [
   indentAgainstPo,
   supplierOutstanding,
   noteRegister,
+  // Goods sent back, line by line, with the debit note each wrote (audit 14 Dec 2026: the challans had no register).
+  purchaseReturnRegister,
   // Deducted, and what is still to deduct (owner, 12 Dec 2026): one report, two tabs.
   withSections(
     { id: tdsRegister.id, module: tdsRegister.module, title: tdsRegister.title, description: tdsRegister.description },

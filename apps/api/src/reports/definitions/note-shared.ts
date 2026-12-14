@@ -186,7 +186,7 @@ export const gstTreatmentFilter: ReportFilter = {
  * One value or several, comma-separated, each checked against what it may be (audit 14 Dec 2026: the notes
  * screens send "DRAFT,SUBMITTED,…" and a kind list, which went to the database as one value and failed).
  */
-function oneOrMany<T extends string>(raw: string | undefined, allowed: readonly string[], what: string): T[] | undefined {
+export function oneOrMany<T extends string>(raw: string | undefined, allowed: readonly string[], what: string): T[] | undefined {
   const values = (raw ?? '').split(',').map((v) => v.trim()).filter(Boolean)
   if (!values.length) return undefined
   const unknown = values.filter((v) => !allowed.includes(v))

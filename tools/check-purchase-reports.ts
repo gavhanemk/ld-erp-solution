@@ -442,6 +442,55 @@ async function main() {
     check(`GRN QC dashboard: reject rate = rejected value ÷ received value (${(want * 100).toFixed(1)}%) across ${[...units].join(' + ')}`, units.size > 1 && !!kpi && near(kpi.value, want, 0.0005), { units: [...units], kpi, want })
   }
 
+  // Purchase Return Register: each challan line at the bill's rate, its debit note beside it, a cancelled challan void.
+  {
+    const po = await order([{ itemId: I1, qty: 20, unitRate: 100, gstRate: 5 }, { itemId: I2, qty: 10, unitRate: 20, gstRate: 12 }])
+    const g = must(await call('POST', '/purchase/grn', { poId: po.id, challanNo: `ZZRP-RET-${stamp}`, challanDate: today, lines: po.lines.map((l) => ({ poLineId: l.id, warehouseId: store.id, receivedQty: l.itemId === I1 ? 20 : 10 })) }), 'G ret') as { id: string }
+    const gr = await gl(g.id)
+    const billR = must(await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-R`, supplierInvoiceDate: today, lines: [{ itemId: I1, grnLineId: at(gr, I1), qty: 20, unitPrice: 100, gstRate: 5 }, { itemId: I2, grnLineId: at(gr, I2), qty: 10, unitPrice: 20, gstRate: 12 }] }), 'bill R') as { id: string; billNumber: string }
+    const bl = await prisma.purchaseInvoiceLine.findMany({ where: { billId: billR.id }, select: { id: true, itemId: true } })
+    const lineOf = (itemId: string) => bl.find((l) => l.itemId === itemId)!.id
+    // 5 mtr damaged (₹500 + 5% = ₹525) and 3 of I2 the wrong material (₹60 + 12% = ₹67.20): ₹592.20 declared.
+    const ret = await call('POST', '/purchase/returns', { billId: billR.id, reason: 'DAMAGED_MATERIAL', vehicleNo: 'MH12ZZ0001', ewayBillNo: '991234567890', lines: [{ billLineId: lineOf(I1), warehouseId: store.id, qty: 5 }, { billLineId: lineOf(I2), warehouseId: store.id, qty: 3, reason: 'WRONG_MATERIAL' }] })
+    // A second challan, cancelled: listed so the numbering has no gap, counted nowhere.
+    const ret2 = await call('POST', '/purchase/returns', { billId: billR.id, reason: 'DAMAGED_MATERIAL', lines: [{ billLineId: lineOf(I1), warehouseId: store.id, qty: 2 }] })
+    if (okay(ret2)) await call('POST', `/purchase/returns/${ret2.body.data.id}/cancel`, { reason: 'ZZTEST cancelled for the check' })
+    const rr = await call('GET', `/reports/purchase-return-register/run?${new URLSearchParams({ from: today, to: today, q: billR.billNumber })}`)
+    const rows = (rr.body?.data?.rows ?? []) as Array<Record<string, unknown>>
+    const num = okay(ret) ? String(ret.body.data.returnNumber) : '?'
+    const r1 = rows.find((r) => r.returnNumber === num && r.itemCode && String(r.item).endsWith('-1'))
+    const r2 = rows.find((r) => r.returnNumber === num && String(r.item).endsWith('-2'))
+    const sums = rr.body?.data?.register?.totals?.grand?.sums ?? {}
+    check('Return Register: each line at the bill\'s rate — 5 mtr ₹500 + ₹25 GST = ₹525; 3 at ₹20 = ₹60 + ₹7.20 = ₹67.20; ₹592.20 in all', okay(ret) && okay(rr) && !!r1 && !!r2 && near(r1.taxable, 500) && near(r1.gst, 25) && near(r1.total, 525) && near(r2.taxable, 60) && near(r2.gst, 7.2) && near(r2.total, 67.2) && near(sums.total, 592.2), { ret: ret.status, rr: rr.status, msg: String(rr.body?.message ?? ret.body?.message ?? '').slice(0, 160), r1: r1 && { taxable: r1.taxable, gst: r1.gst, total: r1.total }, r2: r2 && { taxable: r2.taxable, gst: r2.gst, total: r2.total }, sums })
+    check('Return Register: each row says why — the challan\'s reason, or the row\'s own (Wrong material sent)', !!r1 && !!r2 && r1.reason === 'Material damaged' && r2.reason === 'Wrong material sent', { r1: r1?.reason, r2: r2?.reason })
+    const dn = okay(ret) ? await prisma.purchaseNote.findFirst({ where: { returnId: ret.body.data.id }, select: { noteNumber: true, totalAmount: true } }) : null
+    const firstRow = rows.find((r) => r.returnNumber === num)
+    check('Return Register: the debit note it wrote is beside it (number, Draft, its own total once per challan)', !!dn && !!firstRow && firstRow.debitNote === dn.noteNumber && firstRow.noteStatus === 'DRAFT' && near(firstRow.noteTotal, Number(dn.totalAmount)) && rows.filter((r) => r.returnNumber === num && r.noteTotal != null).length === 1, { dn, first: firstRow && { debitNote: firstRow.debitNote, noteStatus: firstRow.noteStatus, noteTotal: firstRow.noteTotal } })
+    const kpi = (rr.body?.data?.analysis?.kpis ?? []).find((k: { label: string }) => k.label === 'Not yet off the bill')
+    check('Return Register: goods sent back on a debit note not yet posted count as "Not yet off the bill" (₹592.20)', !!kpi && near(kpi.value, 592.2), kpi)
+    const num2 = okay(ret2) ? String(ret2.body.data.returnNumber) : '?'
+    const c = rows.filter((r) => r.returnNumber === num2)
+    check('Return Register: a cancelled challan is listed, its figures blank, counted nowhere', c.length === 1 && c[0].status === 'CANCELLED' && c[0].total == null && c[0].qty == null, c.map((r) => ({ status: r.status, qty: r.qty, total: r.total })))
+    const byItem = await call('GET', `/reports/purchase-return-register/run?${new URLSearchParams({ from: today, to: today, q: billR.billNumber, itemId: I2, status: 'DISPATCHED' })}`)
+    const iRows = (byItem.body?.data?.rows ?? []) as Array<Record<string, unknown>>
+    check('Return Register: Item and Status filters — I2 alone, dispatched: one row, ₹67.20', okay(byItem) && iRows.length === 1 && near(iRows[0].total, 67.2), { status: byItem.status, rows: iRows.map((r) => ({ item: r.item, total: r.total })) })
+    // The Excel file builds (the register sheet and the dashboard).
+    const xl = await fetch(`${API}/reports/purchase-return-register/export?${new URLSearchParams({ from: today, to: today, q: billR.billNumber })}`, { headers: { authorization: `Bearer ${token}` } })
+    const xlBytes = (await xl.arrayBuffer()).byteLength
+    check('Return Register: the Excel file builds', xl.ok && xlBytes > 5000, { status: xl.status, xlBytes })
+    // The screens never let a standing challan lose its note (cancel and delete are refused): an older record might.
+    const dnId = okay(ret) ? (await prisma.purchaseNote.findFirst({ where: { returnId: ret.body.data.id }, select: { id: true } }))?.id : undefined
+    const refused = dnId ? await call('DELETE', `/purchase/notes/${dnId}`) : { status: 0, body: null }
+    check('Purchase notes: a return challan\'s debit note cannot be deleted while the challan stands (409)', refused.status === 409, { status: refused.status })
+    if (dnId) await prisma.purchaseNote.update({ where: { id: dnId }, data: { status: 'CANCELLED' } })
+    const after = await call('GET', `/reports/purchase-return-register/run?${new URLSearchParams({ from: today, to: today, q: billR.billNumber, noteState: 'NONE' })}`)
+    const none = (after.body?.data?.rows ?? []) as Array<Record<string, unknown>>
+    const nothing = (after.body?.data?.analysis?.exceptions ?? []).find((k: { label: string }) => k.label === 'Sent back, nothing claimed')
+    check('Return Register: a challan with no debit note standing shows "No debit note" and is flagged "Sent back, nothing claimed" (₹592.20)', !!dnId && none.length === 2 && none.every((r) => r.noteStatus === 'NONE' && r.debitNote === '') && !!nothing && near(nothing.value, 592.2), { rows: none.map((r) => r.noteStatus), nothing })
+    const bad = await call('GET', `/reports/purchase-return-register/run?status=SENT`)
+    check('Return Register: an unknown status is refused in words (400)', bad.status === 400, { status: bad.status, msg: bad.body?.message })
+  }
+
   // CSV dates are India's: a receipt saved at 01:00 on 1 Dec (India) is 30 Nov on the UTC server.
   {
     const po = await order([{ itemId: I3, qty: 2, unitRate: 50, gstRate: 5 }])
