@@ -32,8 +32,14 @@ export async function costingStyles(q: string) {
   return styles.map((s) => ({ id: s.id, code: s.code, name: s.name, colours: s.colors, brand: s.brand?.name ?? null, boms: s._count.boms }))
 }
 
-/** One style's costing: each colour's approved BOM, and every version's figures. */
+/** One style's costing: each colour's approved BOM and every version's figures, then its MOs. */
 export async function styleCosting(styleId: string, colour?: string | null) {
+  const boms = await styleBomCosting(styleId, colour)
+  return { ...(await styleOrders(styleId, boms.style.code, colour?.trim() || null)), ...boms }
+}
+
+/** A style's BOMs: each colour's approved one now, and every version's figures. */
+export async function styleBomCosting(styleId: string, colour?: string | null) {
   const style = await prisma.style.findUnique({
     where: { id: styleId },
     select: {
@@ -132,7 +138,6 @@ export async function styleCosting(styleId: string, colour?: string | null) {
   })
 
   return {
-    ...(await styleOrders(styleId, style.code, wanted)),
     style: {
       id: style.id,
       code: style.code,
@@ -154,7 +159,12 @@ export async function styleCosting(styleId: string, colour?: string | null) {
  * by customer. Made is what came into finished goods against the MO, less
  * cancelled receipts. Read as it is; nothing stored.
  */
-async function styleOrders(styleId: string, styleCode: string, colour: string | null) {
+async function styleOrders(
+  styleId: string,
+  styleCode: string,
+  colour: string | null,
+  opts: { keep?: (o: { customerId: string | null; customer: string; date: Date; moNumber: string; soNumber: string | null }) => boolean; materials?: boolean } = {},
+) {
   const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
   const lines = await prisma.mOLine.findMany({
     where: { styleId },
@@ -269,6 +279,7 @@ async function styleOrders(styleId: string, styleCode: string, colour: string | 
   }
   const orders = [...byMo.values()]
     .map((r) => ({ ...r, estimate: round2(r.estimate) }))
+    .filter((r) => !opts.keep || opts.keep(r))
     .sort((a, b) => b.date.getTime() - a.date.getTime())
 
   // The same, summed by customer (stock and samples as their own rows).
@@ -285,8 +296,61 @@ async function styleOrders(styleId: string, styleCode: string, colour: string | 
   return {
     orders,
     customers: [...byCustomer.values()].sort((a, b) => b.planned - a.planned),
-    materials: await styleMaterials(styleCode, [...byMo.values()]),
+    materials: opts.materials === false ? [] : await styleMaterials(styleCode, orders),
   }
+}
+
+/** What the Style Costing report asks for: one style or every style made, and the MO filters. */
+export interface CostingFilter {
+  styleId?: string
+  colour?: string
+  /** A customer's id; their MOs only. */
+  customerId?: string
+  /** The day an MO was made between, yyyy-mm-dd, as the day reads in India. */
+  from?: string
+  to?: string
+  /** Part of an MO or SO number. */
+  mo?: string
+  /** Material use too: each MO's material plan is read, so only when the tab shows it. */
+  materials?: boolean
+}
+
+/** The day a moment falls on in India (IST, no daylight saving), yyyy-mm-dd. */
+const istDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
+
+/**
+ * The Style Costing report (Reports → Production): the same figures as the
+ * screen, for one style or for every style with an MO, filtered as the
+ * screen filters its MOs. A style none of whose MOs pass is left out.
+ */
+export async function costingAcrossStyles(f: CostingFilter) {
+  const colour = f.colour?.trim() || null
+  const ids = f.styleId
+    ? [f.styleId]
+    : (
+        await prisma.mOLine.findMany({
+          where: colour ? { color: { equals: colour, mode: 'insensitive' } } : {},
+          select: { styleId: true },
+          distinct: ['styleId'],
+        })
+      ).map((l) => l.styleId)
+  const styles = await prisma.style.findMany({
+    where: { id: { in: ids } },
+    select: { id: true, code: true, name: true, brand: { select: { name: true } } },
+    orderBy: { code: 'asc' },
+  })
+  const words = f.mo?.trim().toLowerCase() || ''
+  const keep = (o: { customerId: string | null; date: Date; moNumber: string; soNumber: string | null }) =>
+    (!f.customerId || o.customerId === f.customerId) &&
+    (!f.from || istDay(o.date) >= f.from) &&
+    (!f.to || istDay(o.date) <= f.to) &&
+    (!words || o.moNumber.toLowerCase().includes(words) || (o.soNumber ?? '').toLowerCase().includes(words))
+  const out = []
+  for (const st of styles) {
+    const r = await styleOrders(st.id, st.code, colour, { keep, materials: f.materials })
+    if (r.orders.length) out.push({ style: { id: st.id, code: st.code, name: st.name, brand: st.brand?.name ?? null }, ...r })
+  }
+  return out
 }
 
 /**

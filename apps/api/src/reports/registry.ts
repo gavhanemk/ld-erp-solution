@@ -14,6 +14,7 @@ import { SALES_REPORTS } from './definitions/sales'
 import { INVENTORY_REPORTS } from './definitions/inventory-reports'
 import { wipReconciliation } from './definitions/wip-reconciliation'
 import { bomRegister } from './definitions/bom-register'
+import { styleCostingReport } from './definitions/style-costing'
 import { rollReconciliation } from './definitions/roll-reconciliation'
 import { costCentreExpenses, expenseAllocationRegister, unallocatedEntries } from './definitions/accounts-dimensions'
 
@@ -52,6 +53,8 @@ export const REPORTS: ReportDefinition[] = [
   wipReconciliation,
   // Every BOM with its lines and costing, in Excel and PDF (12 Dec 2026).
   bomRegister,
+  // Production → Style Costing as a report: MOs, material use, BOM by colour (14 Dec 2026).
+  styleCostingReport,
   // Every roll issued to the floor, metre by metre (docs/16 Phase 2).
   rollReconciliation,
   unallocatedEntries,

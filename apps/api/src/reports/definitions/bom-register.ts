@@ -199,7 +199,11 @@ export const bomRegister: ReportDefinition = {
         overheadPc: round2(overhead),
         costPc: round2(cost),
         sellingPrice: price,
-        marginPct: num(b.marginPercent) ?? (price && price > 0 ? round2(((price - cost) / price) * 100) : null),
+        // A fraction, as report percentages are: 0.3 prints 30.0%.
+        marginPct: (() => {
+          const m = num(b.marginPercent) ?? (price && price > 0 ? ((price - cost) / price) * 100 : null)
+          return m == null ? null : Math.round(m * 100) / 10000
+        })(),
         approvedBy: b.approvedBy?.name ?? '',
         approvedOn: b.approvedAt,
         note: b.notes?.trim() || '',

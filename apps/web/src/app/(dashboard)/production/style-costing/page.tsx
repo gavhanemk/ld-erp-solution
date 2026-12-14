@@ -1,101 +1,28 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, ArrowDownRight, ArrowUpRight, Boxes, Calculator, FileSpreadsheet, Factory, History, Layers, RefreshCw, Scale, Search, Shirt, Tag, Users } from 'lucide-react'
+import { AlertCircle, ArrowDownRight, ArrowUpRight, Boxes, Calculator, Factory, History, Layers, RefreshCw, Scale, Search, Shirt, Tag, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-
-/** A style to pick, as GET /production/style-costing/styles gives it. */
-interface StyleChoice {
-  id: string
-  code: string
-  name: string
-  colours: string[]
-  brand: string | null
-  boms: number
-}
-
-interface Figures {
-  material: number
-  labour: number
-  overhead: number
-  cost: number
-  price: number | null
-  margin: number | null
-}
-
-interface ColourCosting {
-  colour: string | null
-  bom: (Figures & { id: string; version: string; forAllColours: boolean; components: number; baseSize: string | null; approvedAt: string | null; approvedBy: string | null }) | null
-  draft: { id: string; version: string } | null
-}
-
-interface VersionRow extends Figures {
-  id: string
-  version: string
-  colours: string[]
-  status: 'DRAFT' | 'APPROVED' | 'OBSOLETE'
-  createdAt: string
-  approvedAt: string | null
-  approvedBy: string | null
-  copiedFrom: string | null
-  previousVersion: string | null
-  costChange: number | null
-}
-
-/** One MO of the style: who it is for, its pieces and its estimated cost. */
-interface OrderRow {
-  id: string
-  moNumber: string
-  status: string
-  date: string
-  soNumber: string | null
-  customerId: string | null
-  customer: string
-  jobWork: boolean
-  colours: string[]
-  versions: string[]
-  planned: number
-  made: number
-  madeB: number
-  /** Pieces planned × the cost per piece of each line's BOM version. */
-  estimate: number
-  /** False when a line has no BOM with a cost: the estimate leaves it out. */
-  costed: boolean
-  /** The BOM's labour and overhead for the pieces planned (no actual labour is recorded yet). */
-  labourOverhead: number
-  /** This style's share of the MO's pieces: below 1 when the MO makes other styles too. */
-  share: number
-  /** Material issued less floor returns, at stock cost (this style's share). */
-  actualMaterial: number
-  /** Job workers' processing bills before GST (this style's share). */
-  jobWorkBilled: number
-  /** Material + job work + the BOM's labour and overhead. */
-  actual: number
-}
-
-/** One material on one MO: planned from its material plan, and issued less returns (this style's share). */
-interface MaterialRow {
-  moId: string
-  item: { id: string; code: string; name: string; designNo: string | null; color: string | null; uom: string | null; places: number; category: string }
-  /** OWNED, or CUSTOMER_OWNED: a job-work customer's material, at no value to us. */
-  ownership: string
-  planned: number
-  /** Extra approved for the MO on top of the BOM: it is in what was issued, not in what was planned. */
-  extra: number
-  issued: number
-  /** What was issued less returns, at the cost it left the store at (₹). */
-  value: number
-}
-
-interface Costing {
-  style: { id: string; code: string; name: string; garment: string | null; brand: string | null; sizeRun: string | null; colours: string[] }
-  colours: ColourCosting[]
-  versions: VersionRow[]
-  orders: OrderRow[]
-  materials: MaterialRow[]
-}
+import { ExportButton } from '@/components/tables/ExportButton'
+import { downloadRows, type ExportFormat } from '@/lib/export'
+import { describeReport, downloadReport } from '@/lib/reportDownload'
+import {
+  MO_STATUS,
+  OPEN_MO,
+  byCustomerOf,
+  customerKeyOf,
+  filterOrders,
+  materialsByItem,
+  notIssuedByMo,
+  orderTotals,
+  type ColourCosting,
+  type Costing,
+  type OrderRow,
+  type StyleChoice,
+  type VersionRow,
+} from '@/lib/styleCosting'
 
 const STATUS: Record<VersionRow['status'], { label: string; cls: string }> = {
   APPROVED: { label: 'Approved', cls: 'badge-success' },
@@ -103,17 +30,6 @@ const STATUS: Record<VersionRow['status'], { label: string; cls: string }> = {
   OBSOLETE: { label: 'Obsolete', cls: 'badge-neutral' },
 }
 
-const MO_STATUS: Record<string, string> = {
-  DRAFT: 'Draft',
-  RELEASED: 'Released',
-  CUTTING: 'Cutting',
-  STITCHING: 'Stitching',
-  FINISHING: 'Finishing',
-  QC: 'QC',
-  PACKING: 'Packing',
-  COMPLETED: 'Completed',
-  CLOSED: 'Closed',
-}
 const pcs = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 2 })
 const money = (n: number | null | undefined) => (n == null ? '—' : n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
 const pct = (n: number | null | undefined) => (n == null ? '—' : `${n.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`)
@@ -141,7 +57,6 @@ export default function StyleCostingPage() {
   // Material use: 'done' (completed MOs), 'all' (so far), or one MO's id; empty: completed when there are any.
   const [matScope, setMatScope] = useState('')
   const [loading, setLoading] = useState(false)
-  const [exporting, setExporting] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -176,48 +91,16 @@ export default function StyleCostingPage() {
   }, [load])
 
   const picked = styles.find((s) => s.id === styleId)
-  const keyOf = (o: OrderRow) => o.customerId ?? o.customer
-  const orders = useMemo(
-    () =>
-      (data?.orders ?? []).filter(
-        (o) =>
-          (!moQuery.trim() || o.moNumber.toLowerCase().includes(moQuery.trim().toLowerCase()) || (o.soNumber ?? '').toLowerCase().includes(moQuery.trim().toLowerCase())) &&
-          (!customerKey || keyOf(o) === customerKey) &&
-          (!from || o.date.slice(0, 10) >= from) &&
-          (!to || o.date.slice(0, 10) <= to),
-      ),
-    [data, moQuery, customerKey, from, to],
-  )
+  const keyOf = (o: OrderRow) => customerKeyOf(o)
+  const orders = useMemo(() => filterOrders(data?.orders ?? [], { moQuery, customerKey, from, to }), [data, moQuery, customerKey, from, to])
   const customerChoices = useMemo(() => {
     const m = new Map<string, string>()
     for (const o of data?.orders ?? []) m.set(keyOf(o), o.customer)
     return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]))
   }, [data])
   // By customer: summed from the MOs the filters leave.
-  const byCustomer = useMemo(() => {
-    const m = new Map<string, { key: string; customer: string; orders: number; planned: number; made: number; estimate: number }>()
-    for (const o of orders) {
-      const c = m.get(keyOf(o)) ?? { key: keyOf(o), customer: o.customer, orders: 0, planned: 0, made: 0, estimate: 0 }
-      c.orders += 1
-      c.planned += o.planned
-      c.made += o.made + o.madeB
-      c.estimate += o.estimate
-      m.set(c.key, c)
-    }
-    return [...m.values()].sort((a, b) => b.planned - a.planned)
-  }, [orders])
-  const totals = orders.reduce(
-    (t, o) => ({
-      planned: t.planned + o.planned,
-      made: t.made + o.made + o.madeB,
-      estimate: t.estimate + o.estimate,
-      material: t.material + o.actualMaterial,
-      jobWork: t.jobWork + o.jobWorkBilled,
-      labourOverhead: t.labourOverhead + o.labourOverhead,
-      actual: t.actual + o.actual,
-    }),
-    { planned: 0, made: 0, estimate: 0, material: 0, jobWork: 0, labourOverhead: 0, actual: 0 },
-  )
+  const byCustomer = useMemo(() => byCustomerOf(orders), [orders])
+  const totals = orderTotals(orders)
   /** Actual less estimated, in ₹ and as a share of the estimate: positive is over. */
   const gap = (actual: number, estimate: number) => {
     const d = actual - estimate
@@ -236,13 +119,12 @@ export default function StyleCostingPage() {
       </span>
     )
   }
-  const OPEN = new Set(['DRAFT', 'RELEASED', 'CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING'])
+  const OPEN = OPEN_MO
   // The difference means something only once an MO is done: an open one has not used all it will yet.
   const done = orders.filter((o) => !OPEN.has(o.status))
   const doneTotals = done.reduce((t, o) => ({ estimate: t.estimate + o.estimate, actual: t.actual + o.actual }), { estimate: 0, actual: 0 })
   // A material planned for an MO that the store never issued: its actual cost leaves that material out.
-  const notIssued = new Map<string, number>()
-  for (const m of data?.materials ?? []) if (m.planned > 0 && Math.abs(m.issued) < 0.0005) notIssued.set(m.moId, (notIssued.get(m.moId) ?? 0) + 1)
+  const notIssued = notIssuedByMo(data?.materials ?? [])
   const filtered = Boolean(moQuery.trim() || customerKey || from || to)
 
   // Material use and wastage: the MOs above (as filtered), completed ones by default, summed item by item.
@@ -250,30 +132,7 @@ export default function StyleCostingPage() {
   const scopeMos = scope === 'all' ? orders : scope === 'done' ? done : orders.filter((o) => o.id === scope)
   // An MO still in production has not drawn all its material: short of plan is not a saving yet.
   const soFar = scopeMos.some((o) => OPEN.has(o.status))
-  const inScope = new Set(scopeMos.map((o) => o.id))
-  const matSum = new Map<string, Omit<MaterialRow, 'moId'> & { key: string }>()
-  for (const m of data?.materials ?? []) {
-    if (!inScope.has(m.moId)) continue
-    const key = `${m.item.id}|${m.ownership}`
-    const a = matSum.get(key) ?? { key, item: m.item, ownership: m.ownership, planned: 0, extra: 0, issued: 0, value: 0 }
-    a.planned += m.planned
-    a.extra += m.extra
-    a.issued += m.issued
-    a.value += m.value
-    matSum.set(key, a)
-  }
-  const matRows = [...matSum.values()]
-    .map((a) => {
-      const diff = Math.abs(a.issued - a.planned) < 0.0005 ? 0 : a.issued - a.planned
-      // The difference valued at the rate it was issued at; nothing issued, no rate.
-      const rate = a.issued > 0.0005 ? a.value / a.issued : null
-      return { ...a, diff, diffPct: a.planned > 0 ? (diff / a.planned) * 100 : null, diffValue: rate == null ? null : diff * rate }
-    })
-    .sort((x, y) => (y.diffValue ?? 0) - (x.diffValue ?? 0) || x.item.code.localeCompare(y.item.code))
-  const matTotals = matRows.reduce(
-    (t, r) => ({ value: t.value + r.value, over: t.over + Math.max(0, r.diffValue ?? 0), net: t.net + (r.diffValue ?? 0) }),
-    { value: 0, over: 0, net: 0 },
-  )
+  const { rows: matRows, totals: matTotals } = materialsByItem(data?.materials ?? [], scopeMos)
   const costed = useMemo(() => (data?.colours ?? []).filter((c) => c.bom), [data])
 
   /**
@@ -282,7 +141,6 @@ export default function StyleCostingPage() {
    */
   const exportExcel = async () => {
     if (!data) return
-    setExporting(true)
     setError(null)
     try {
       const XLSX = await import('xlsx')
@@ -437,9 +295,69 @@ export default function StyleCostingPage() {
       XLSX.writeFile(book, `style-costing-${stem}-${day}.xlsx`)
     } catch {
       setError('The Excel file could not be made.')
-    } finally {
-      setExporting(false)
     }
+  }
+
+  /** Excel: the screen as filtered, sheet by sheet. CSV: its MOs, for another system. */
+  const exportList = async (format: ExportFormat) => {
+    if (format === 'xlsx') return exportExcel()
+    if (!data) return
+    const stem = ['style-costing', data.style.code, colour].filter(Boolean).join('-').replace(/[^A-Za-z0-9-]+/g, '-')
+    await downloadRows({
+      rows: orders,
+      name: stem,
+      format,
+      columns: [
+        { header: 'MO', value: (o) => o.moNumber },
+        { header: 'Date', value: (o) => new Date(o.date) },
+        { header: 'For', value: (o) => o.customer },
+        { header: 'SO No.', value: (o) => o.soNumber ?? '' },
+        { header: 'Status', value: (o) => MO_STATUS[o.status] ?? o.status },
+        { header: 'Colours', value: (o) => o.colours.join(', ') },
+        { header: 'BOM', value: (o) => o.versions.map((v) => `v${v}`).join(', ') },
+        { header: 'Pieces Planned', value: (o) => o.planned },
+        { header: 'Pieces Made', value: (o) => o.made + o.madeB },
+        { header: 'Estimated (BOM)', value: (o) => o.estimate },
+        { header: 'Material Issued', value: (o) => o.actualMaterial },
+        { header: 'Job Work Bills', value: (o) => o.jobWorkBilled },
+        { header: 'Labour & Overhead', value: (o) => o.labourOverhead },
+        { header: 'Actual', value: (o) => o.actual },
+        { header: 'Actual less Estimated', value: (o) => (OPEN.has(o.status) || o.estimate <= 0 ? null : Math.round((o.actual - o.estimate) * 100) / 100) },
+      ],
+    })
+  }
+
+  /** The filters as the Style Costing report reads them; a customer only by id (Stock and Samples have none). */
+  const reportParams = (): Record<string, string> => {
+    const p: Record<string, string> = { style: styleId, section: 'mos' }
+    if (colour) p.colour = colour
+    if (customerKey && (data?.orders ?? []).some((o) => o.customerId === customerKey)) p.customer = customerKey
+    if (from) p.from = from
+    if (to) p.to = to
+    if (moQuery.trim()) p.mo = moQuery.trim()
+    return p
+  }
+
+  /** Reports → Production → Style Costing for this style: Summary, and every MO estimated against actual. */
+  const exportReport = async () => {
+    setError(null)
+    try {
+      await downloadReport('style-costing', 'xlsx', reportParams()).then(describeReport)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The report could not be built.')
+    }
+  }
+
+  /** The whole screen as filtered, on paper: a new tab whose print box prints it or saves the PDF. */
+  const openPrint = () => {
+    const q = new URLSearchParams()
+    if (colour) q.set('colour', colour)
+    if (moQuery.trim()) q.set('mo', moQuery.trim())
+    if (customerKey) q.set('ck', customerKey)
+    if (from) q.set('from', from)
+    if (to) q.set('to', to)
+    if (matScope) q.set('scope', matScope)
+    window.open(`/print/style-costing/${styleId}?${q}`, '_blank', 'noopener')
   }
   const range = (pick: (c: ColourCosting) => number | null | undefined) => {
     const vals = costed.map(pick).filter((v): v is number => v != null)
@@ -475,10 +393,14 @@ export default function StyleCostingPage() {
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {mayExport && data && styleId && (
-            <button className="btn-secondary" onClick={() => void exportExcel()} disabled={exporting} title="The screen as filtered, as an Excel file">
-              <FileSpreadsheet size={15} />
-              {exporting ? 'Making…' : 'Excel'}
-            </button>
+            <ExportButton
+              onExport={exportList}
+              onReport={exportReport}
+              reportLabel="Style Costing report (.xlsx)"
+              reportHint="Summary, and every MO estimated against actual"
+              onPdf={openPrint}
+              disabled={loading}
+            />
           )}
           <button className="btn-ghost" onClick={() => void load()} disabled={loading || !styleId} aria-label="Refresh" title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
