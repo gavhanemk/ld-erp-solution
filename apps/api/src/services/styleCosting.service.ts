@@ -1,7 +1,8 @@
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
-import { jobWorkBilledByMo, materialIssuedByMo, materialIssuedByMoItem } from '../lib/moCost'
+import { jobWorkByMo, materialIssuedByMo, materialIssuedByMoItem, materialIssuedByMoKind } from '../lib/moCost'
+import { stepFigures } from './floor.service'
 import { qtyPlaces } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { materialPlan } from './manufacturing.service'
@@ -13,6 +14,18 @@ import { materialPlan } from './manufacturing.service'
  */
 
 const num = (v: unknown) => (v == null ? null : Number(v))
+
+/**
+ * Fabric, trims or packing, as lib/moCost's materialIssuedByMoKind sorts what
+ * was issued: a Fabric category; a Packing category or an item kept as packing
+ * material; else trims (thread, buttons, labels, interlining).
+ */
+function materialKind(i: { type: string; category: { name: string; parent: { name: string } | null } | null }) {
+  const names = [i.category?.name ?? '', i.category?.parent?.name ?? '']
+  if (names.some((n) => /fabric/i.test(n))) return 'FABRIC'
+  if (names.some((n) => /pack/i.test(n)) || i.type === 'PACKING_MATERIAL') return 'PACKING'
+  return 'TRIMS'
+}
 const round2 = (n: number) => Math.round(n * 100) / 100
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -169,9 +182,22 @@ async function styleOrders(
   const lines = await prisma.mOLine.findMany({
     where: { styleId },
     select: {
+      id: true,
       color: true,
       totalQty: true,
-      bom: { select: { version: true, costPerPiece: true, totalCost: true, labourCost: true, overheadCost: true } },
+      bom: {
+        select: {
+          version: true,
+          costPerPiece: true,
+          totalCost: true,
+          labourCost: true,
+          overheadCost: true,
+          // The BOM's labour, process by process: the rate for an in-house step with none of its own.
+          costLines: { where: { kind: 'LABOUR' }, select: { departmentId: true, amount: true } },
+          // Its materials' cost a piece, to estimate fabric, trims and packing apart.
+          lines: { select: { totalCost: true, componentItem: { select: { type: true, category: { select: { name: true, parent: { select: { name: true } } } } } } } },
+        },
+      },
       mo: {
         select: {
           id: true,
@@ -181,18 +207,34 @@ async function styleOrders(
           purpose: true,
           isJobWork: true,
           customer: { select: { id: true, name: true } },
-          so: { select: { soNumber: true, customer: { select: { id: true, name: true } } } },
+          so: { select: { id: true, soNumber: true, customer: { select: { id: true, name: true } } } },
+          steps: {
+            select: {
+              id: true,
+              sequence: true,
+              kind: true,
+              isQcStep: true,
+              skippedAt: true,
+              name: true,
+              execution: true,
+              ratePerPiece: true,
+              departmentId: true,
+              contractor: { select: { ratePerPiece: true } },
+            },
+          },
         },
       },
     },
   })
   const kept = colour ? lines.filter((l) => ck(l.color) === ck(colour)) : lines
   const moIds = [...new Set(kept.map((l) => l.mo.id))]
-  // Step 3: what each MO actually cost so far (lib/moCost, as the WIP report
-  // counts it), and its pieces in all, to share an MO making other styles too.
-  const [issued, billed, allLines] = await Promise.all([
+  // What each MO actually cost so far (lib/moCost, as the WIP report counts
+  // it), material by kind, job work, and its pieces in all, to share an MO
+  // making other styles too.
+  const [issued, byKind, jobWork, allLines] = await Promise.all([
     materialIssuedByMo(prisma as never, moIds),
-    jobWorkBilledByMo(prisma as never, moIds),
+    materialIssuedByMoKind(prisma as never, moIds),
+    jobWorkByMo(prisma as never, moIds),
     moIds.length ? prisma.mOLine.groupBy({ by: ['moId'], where: { moId: { in: moIds } }, _sum: { totalQty: true } }) : Promise.resolve([]),
   ])
   const receipts = moIds.length
@@ -202,11 +244,23 @@ async function styleOrders(
       })
     : []
 
+  // The production floor, line by line (this style's own pieces): what each
+  // step has done, and what was damaged, rejected, set aside as B-grade or
+  // scrapped there. A few lines at a time: each reads the order's entries.
+  const floorOf = new Map<string, Awaited<ReturnType<typeof stepFigures>>>()
+  const withSteps = kept.filter((l) => l.mo.steps.length)
+  for (let i = 0; i < withSteps.length; i += 5) {
+    const part = withSteps.slice(i, i + 5)
+    const figs = await Promise.all(part.map((l) => stepFigures(prisma, l.mo.id, l.mo.steps, Number(l.totalQty), l.id)))
+    part.forEach((l, j) => floorOf.set(l.id, figs[j]))
+  }
+
   type Row = {
     id: string
     moNumber: string
     status: string
     date: Date
+    soId: string | null
     soNumber: string | null
     customerId: string | null
     customer: string
@@ -214,19 +268,50 @@ async function styleOrders(
     colours: string[]
     versions: string[]
     planned: number
+    /** Pieces cut on the production floor (none on an MO not run step by step there). */
+    cut: number
     made: number
     madeB: number
     estimate: number
+    /** The estimate's parts: the BOM's material (and its fabric, trims and packing), labour and overhead for the pieces planned. */
+    estMaterial: number
+    estFabric: number
+    estTrims: number
+    estPacking: number
+    estLabour: number
+    estOverhead: number
     costed: boolean
-    /** The BOM's labour and overhead for the pieces planned: no actual labour is recorded yet. */
-    labourOverhead: number
     /** This style's share of the MO's pieces (1 when the MO makes only it). */
     share: number
     actualMaterial: number
+    /** The material issued, by kind: they add up to actualMaterial. */
+    fabric: number
+    trims: number
+    packing: number
+    /** Pieces done at each in-house step × its rate; the BOM's labour × pieces made where the floor recorded nothing. */
+    labour: number
+    labourBasis: 'FLOOR' | 'BOM' | 'NONE'
+    /** In-house steps that did pieces but have no rate anywhere: their work is not in the labour. */
+    unrated: string[]
+    /** The BOM's overhead × pieces made: no overhead is recorded against an MO. */
+    overhead: number
     jobWorkBilled: number
+    /** Labour and overhead together, as Estimated vs actual has shown them. */
+    labourOverhead: number
     actual: number
+    /** Pieces found damaged or rejected at a step (some later reworked), set aside as B-grade, and scrapped. */
+    damaged: number
+    rejected: number
+    bGradeFloor: number
+    scrapped: number
+    /** Those pieces at the BOM cost per piece of the line's version. */
+    damagedValue: number
+    rejectedValue: number
+    scrappedValue: number
   }
   const byMo = new Map<string, Row>()
+  // Per MO, the BOM's labour and overhead per piece planned: for labour and overhead on the pieces made.
+  const perPiece = new Map<string, { labour: number; overhead: number; qty: number }>()
   for (const l of kept) {
     const mo = l.mo
     const who = mo.so?.customer ?? mo.customer ?? null
@@ -237,6 +322,7 @@ async function styleOrders(
         moNumber: mo.moNumber,
         status: mo.status,
         date: mo.createdAt,
+        soId: mo.so?.id ?? null,
         soNumber: mo.so?.soNumber ?? null,
         customerId: who?.id ?? null,
         customer: who?.name ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'Stock'),
@@ -244,15 +330,36 @@ async function styleOrders(
         colours: [],
         versions: [],
         planned: 0,
+        cut: 0,
         made: 0,
         madeB: 0,
         estimate: 0,
+        estMaterial: 0,
+        estFabric: 0,
+        estTrims: 0,
+        estPacking: 0,
+        estLabour: 0,
+        estOverhead: 0,
         costed: true,
-        labourOverhead: 0,
         share: 1,
         actualMaterial: 0,
+        fabric: 0,
+        trims: 0,
+        packing: 0,
+        labour: 0,
+        labourBasis: 'NONE',
+        unrated: [],
+        overhead: 0,
         jobWorkBilled: 0,
+        labourOverhead: 0,
         actual: 0,
+        damaged: 0,
+        rejected: 0,
+        bGradeFloor: 0,
+        scrapped: 0,
+        damagedValue: 0,
+        rejectedValue: 0,
+        scrappedValue: 0,
       } satisfies Row)
     if (l.color && !row.colours.includes(l.color)) row.colours.push(l.color)
     if (l.bom && !row.versions.includes(l.bom.version)) row.versions.push(l.bom.version)
@@ -260,7 +367,47 @@ async function styleOrders(
     row.planned += qty
     if (l.bom?.costPerPiece != null) row.estimate += qty * Number(l.bom.costPerPiece)
     else row.costed = false
-    if (l.bom) row.labourOverhead += qty * (Number(l.bom.labourCost ?? 0) + Number(l.bom.overheadCost ?? 0))
+    const labourPc = Number(l.bom?.labourCost ?? 0)
+    const overheadPc = Number(l.bom?.overheadCost ?? 0)
+    row.estMaterial += qty * Number(l.bom?.totalCost ?? 0)
+    for (const bl of l.bom?.lines ?? []) {
+      const k = materialKind(bl.componentItem)
+      const v = qty * Number(bl.totalCost ?? 0)
+      if (k === 'FABRIC') row.estFabric += v
+      else if (k === 'PACKING') row.estPacking += v
+      else row.estTrims += v
+    }
+    row.estLabour += qty * labourPc
+    row.estOverhead += qty * overheadPc
+    const pp = perPiece.get(mo.id) ?? { labour: 0, overhead: 0, qty: 0 }
+    pp.labour += qty * labourPc
+    pp.overhead += qty * overheadPc
+    pp.qty += qty
+    perPiece.set(mo.id, pp)
+
+    // The floor: pieces done step by step, and the losses on the way.
+    const figs = floorOf.get(l.id) ?? []
+    const bomRate = new Map((l.bom?.costLines ?? []).filter((c) => c.departmentId).map((c) => [c.departmentId as string, Number(c.amount)]))
+    const costPc = Number(l.bom?.costPerPiece ?? 0)
+    for (const f of figs) {
+      const step = mo.steps.find((x) => x.id === f.stepId)
+      if (!step) continue
+      if (step.kind === 'CUTTING') row.cut += f.received
+      row.damaged += f.damaged
+      row.rejected += f.rejected
+      row.bGradeFloor += f.bGrade
+      row.scrapped += f.scrapped
+      row.damagedValue += f.damaged * costPc
+      row.rejectedValue += f.rejected * costPc
+      row.scrappedValue += f.scrapped * costPc
+      // An outsourced step's work is the job worker's charge, not our labour.
+      if (step.execution !== 'IN_HOUSE' || f.completed <= 0) continue
+      const rate = Number(step.ratePerPiece ?? 0) || Number(step.contractor?.ratePerPiece ?? 0) || bomRate.get(step.departmentId) || 0
+      if (rate > 0) {
+        row.labour += f.completed * rate
+        row.labourBasis = 'FLOOR'
+      } else if (!row.unrated.includes(step.name)) row.unrated.push(step.name)
+    }
     byMo.set(mo.id, row)
   }
   for (const r of receipts) {
@@ -273,9 +420,22 @@ async function styleOrders(
     const all = Number(allLines.find((a) => a.moId === row.id)?._sum.totalQty ?? 0)
     row.share = all > 0 ? Math.min(1, row.planned / all) : 1
     row.actualMaterial = round2(Number(issued.find((x) => x.moId === row.id)?.value ?? 0) * row.share)
-    row.jobWorkBilled = round2(Number(billed.find((x) => x.moId === row.id)?.value ?? 0) * row.share)
-    row.labourOverhead = round2(row.labourOverhead)
-    row.actual = round2(row.actualMaterial + row.jobWorkBilled + row.labourOverhead)
+    const kind = (k: string) => round2(Number(byKind.find((x) => x.moId === row.id && x.kind === k)?.value ?? 0) * row.share)
+    row.fabric = kind('FABRIC')
+    row.trims = kind('TRIMS')
+    row.packing = kind('PACKING')
+    row.jobWorkBilled = round2(Number(jobWork.find((x) => x.moId === row.id)?.value ?? 0) * row.share)
+    const pp = perPiece.get(row.id) ?? { labour: 0, overhead: 0, qty: 0 }
+    const madeAll = row.made + row.madeB
+    // Nothing recorded on the floor for this MO: the BOM's labour for the pieces made.
+    if (row.labourBasis === 'NONE' && madeAll > 0 && pp.qty > 0 && pp.labour > 0) {
+      row.labour = (pp.labour / pp.qty) * madeAll
+      row.labourBasis = 'BOM'
+    }
+    row.overhead = pp.qty > 0 ? (pp.overhead / pp.qty) * madeAll : 0
+    for (const k of ['labour', 'overhead', 'estMaterial', 'estFabric', 'estTrims', 'estPacking', 'estLabour', 'estOverhead', 'damagedValue', 'rejectedValue', 'scrappedValue'] as const) row[k] = round2(row[k])
+    row.labourOverhead = round2(row.labour + row.overhead)
+    row.actual = round2(row.actualMaterial + row.jobWorkBilled + row.labour + row.overhead)
   }
   const orders = [...byMo.values()]
     .map((r) => ({ ...r, estimate: round2(r.estimate) }))
@@ -297,7 +457,117 @@ async function styleOrders(
     orders,
     customers: [...byCustomer.values()].sort((a, b) => b.planned - a.planned),
     materials: opts.materials === false ? [] : await styleMaterials(styleCode, orders),
+    sales: await styleSales(styleId, colour, opts.keep),
   }
+}
+
+/**
+ * The style's sales, sales order by sales order: pieces and value ordered
+ * (rate less the line's discount, before GST, as an invoice's taxable value
+ * is), and what has been invoiced against it, less credit notes. Invoices
+ * raised without a sales order are one row of their own. Cancelled orders,
+ * invoices and notes are left out.
+ */
+async function styleSales(
+  styleId: string,
+  colour: string | null,
+  keep?: (o: { customerId: string | null; customer: string; date: Date; moNumber: string; soNumber: string | null }) => boolean,
+) {
+  const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
+  const colourOk = (itemColour: string | null | undefined, lineColour?: string | null) => !colour || ck(itemColour ?? lineColour) === ck(colour)
+  const [soLines, invLines, noteLines] = await Promise.all([
+    prisma.salesOrderLine.findMany({
+      where: { item: { styleId }, so: { status: { not: 'CANCELLED' } } },
+      select: {
+        soId: true,
+        color: true,
+        totalQty: true,
+        unitPrice: true,
+        discount: true,
+        item: { select: { color: true } },
+        so: { select: { soNumber: true, orderDate: true, status: true, isJobWork: true, customer: { select: { id: true, name: true } } } },
+      },
+    }),
+    prisma.salesInvoiceLine.findMany({
+      where: { item: { styleId }, invoice: { status: { not: 'CANCELLED' }, cancelledAt: null } },
+      select: {
+        id: true,
+        qty: true,
+        taxableValue: true,
+        item: { select: { color: true } },
+        soLine: { select: { soId: true } },
+        invoice: { select: { soId: true, invoiceDate: true, customer: { select: { id: true, name: true } } } },
+      },
+    }),
+    prisma.creditNoteLine.findMany({
+      where: { item: { styleId }, note: { status: { not: 'CANCELLED' }, cancelledAt: null } },
+      select: { qty: true, taxableValue: true, item: { select: { color: true } }, invoiceLine: { select: { id: true } } },
+    }),
+  ])
+  type SaleRow = {
+    soId: string | null
+    soNumber: string | null
+    date: Date
+    status: string | null
+    customerId: string | null
+    customer: string
+    jobWork: boolean
+    ordered: number
+    orderValue: number
+    invoicedQty: number
+    invoiced: number
+  }
+  const rows = new Map<string, SaleRow>()
+  const blank = (key: string, init: Omit<SaleRow, 'ordered' | 'orderValue' | 'invoicedQty' | 'invoiced'>) =>
+    rows.get(key) ?? (rows.set(key, { ...init, ordered: 0, orderValue: 0, invoicedQty: 0, invoiced: 0 }), rows.get(key)!)
+  for (const l of soLines) {
+    if (!colourOk(l.item.color, l.color)) continue
+    const r = blank(l.soId, {
+      soId: l.soId,
+      soNumber: l.so.soNumber,
+      date: l.so.orderDate,
+      status: l.so.status,
+      customerId: l.so.customer.id,
+      customer: l.so.customer.name,
+      jobWork: l.so.isJobWork,
+    })
+    const qty = Number(l.totalQty)
+    r.ordered += qty
+    r.orderValue += qty * Number(l.unitPrice) * (1 - Number(l.discount) / 100)
+  }
+  // Each invoice line's sales order: its own line's, else the invoice's.
+  const soOfLine = new Map<string, string | null>()
+  for (const l of invLines) {
+    if (!colourOk(l.item.color)) continue
+    const soId = l.soLine?.soId ?? l.invoice.soId ?? null
+    soOfLine.set(l.id, soId)
+    const r = blank(soId ?? 'none', {
+      soId,
+      soNumber: null,
+      date: l.invoice.invoiceDate,
+      status: null,
+      customerId: soId ? null : l.invoice.customer.id,
+      customer: soId ? '' : l.invoice.customer.name,
+      jobWork: false,
+    })
+    r.invoicedQty += Number(l.qty)
+    r.invoiced += Number(l.taxableValue)
+  }
+  for (const n of noteLines) {
+    if (!colourOk(n.item.color) || !n.invoiceLine) continue
+    const soId = soOfLine.get(n.invoiceLine.id)
+    if (soId === undefined) continue
+    const r = rows.get(soId ?? 'none')
+    if (!r) continue
+    r.invoicedQty -= Number(n.qty)
+    r.invoiced -= Number(n.taxableValue)
+  }
+  return [...rows.values()]
+    // An order invoiced but with none of this style's lines left (its line taken off) still names its customer.
+    .filter((r) => r.soNumber || !r.soId)
+    .map((r) => ({ ...r, orderValue: round2(r.orderValue), invoiced: round2(r.invoiced) }))
+    .filter((r) => !keep || keep({ customerId: r.customerId, customer: r.customer, date: r.date, moNumber: '', soNumber: r.soNumber }))
+    .sort((a, b) => b.date.getTime() - a.date.getTime())
 }
 
 /** What the Style Costing report asks for: one style or every style made, and the MO filters. */

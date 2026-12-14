@@ -49,7 +49,7 @@ function PrintStyleCosting() {
   const { styleId } = useParams<{ styleId: string }>()
   const search = useSearchParams()
   const colour = search.get('colour') ?? ''
-  const f = { moQuery: search.get('mo') ?? '', customerKey: search.get('ck') ?? '', from: search.get('from') ?? '', to: search.get('to') ?? '' }
+  const f = { soQuery: search.get('so') ?? '', moQuery: search.get('mo') ?? '', customerKey: search.get('ck') ?? '', from: search.get('from') ?? '', to: search.get('to') ?? '' }
   const scopeAsked = search.get('scope') ?? ''
   const [data, setData] = useState<Costing | null>(null)
   const [company, setCompany] = useState<Record<string, string | null> | null>(null)

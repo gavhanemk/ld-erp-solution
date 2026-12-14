@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, ArrowDownRight, ArrowUpRight, Boxes, Calculator, Factory, History, Layers, RefreshCw, Scale, Search, Shirt, Tag, Users } from 'lucide-react'
+import { AlertCircle, ArrowDownRight, ArrowUpRight, Boxes, Calculator, ClipboardList, Factory, History, PackageX, Receipt, RefreshCw, Scale, Search, Shirt, TrendingUp, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -12,8 +12,12 @@ import {
   MO_STATUS,
   OPEN_MO,
   byCustomerOf,
+  costHeads,
   customerKeyOf,
   filterOrders,
+  filterSales,
+  lossesOf,
+  marginOf,
   materialsByItem,
   notIssuedByMo,
   orderTotals,
@@ -51,6 +55,9 @@ export default function StyleCostingPage() {
   const [data, setData] = useState<Costing | null>(null)
   // The MO filters: number, customer, and the date it was made between.
   const [moQuery, setMoQuery] = useState('')
+  const [soQuery, setSoQuery] = useState('')
+  // Cost breakdown and losses: 'done' (completed MOs) or 'all' (so far); empty: completed when there are any.
+  const [costScope, setCostScope] = useState('')
   const [customerKey, setCustomerKey] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -92,10 +99,12 @@ export default function StyleCostingPage() {
 
   const picked = styles.find((s) => s.id === styleId)
   const keyOf = (o: OrderRow) => customerKeyOf(o)
-  const orders = useMemo(() => filterOrders(data?.orders ?? [], { moQuery, customerKey, from, to }), [data, moQuery, customerKey, from, to])
+  const orders = useMemo(() => filterOrders(data?.orders ?? [], { soQuery, moQuery, customerKey, from, to }), [data, soQuery, moQuery, customerKey, from, to])
+  const sales = useMemo(() => filterSales(data?.sales ?? [], { soQuery, moQuery, customerKey, from, to }, orders), [data, soQuery, moQuery, customerKey, from, to, orders])
   const customerChoices = useMemo(() => {
     const m = new Map<string, string>()
     for (const o of data?.orders ?? []) m.set(keyOf(o), o.customer)
+    for (const r of data?.sales ?? []) if (r.customer) m.set(r.customerId ?? r.customer, r.customer)
     return [...m.entries()].sort((a, b) => a[1].localeCompare(b[1]))
   }, [data])
   // By customer: summed from the MOs the filters leave.
@@ -125,7 +134,24 @@ export default function StyleCostingPage() {
   const doneTotals = done.reduce((t, o) => ({ estimate: t.estimate + o.estimate, actual: t.actual + o.actual }), { estimate: 0, actual: 0 })
   // A material planned for an MO that the store never issued: its actual cost leaves that material out.
   const notIssued = notIssuedByMo(data?.materials ?? [])
-  const filtered = Boolean(moQuery.trim() || customerKey || from || to)
+  const filtered = Boolean(soQuery.trim() || moQuery.trim() || customerKey || from || to)
+
+  // The style summary, cost heads and losses: completed MOs by default (their figures are final), or every MO so far.
+  // Every MO by default, as the summary above counts them; completed MOs to compare against the estimate.
+  const costView = costScope === 'done' && done.length ? 'done' : 'all'
+  const costMos = costView === 'done' ? done : orders
+  const costSoFar = costMos.some((o) => OPEN.has(o.status))
+  const heads = costHeads(costMos)
+  const losses = lossesOf(costMos)
+  const overPlan = materialsByItem(data?.materials ?? [], costMos).totals.over
+  const money2 = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const sale = marginOf(sales, orders)
+  const madeAllTotal = orders.reduce((t, o) => t + o.made + o.madeB, 0)
+  const cutTotal = orders.reduce((t, o) => t + o.cut, 0)
+  const madeBTotal = orders.reduce((t, o) => t + o.madeB, 0)
+  const lossesAll = lossesOf(orders)
+  const bomLabour = costMos.filter((o) => o.labourBasis === 'BOM').map((o) => o.moNumber)
+  const unrated = [...new Set(costMos.flatMap((o) => o.unrated))]
 
   // Material use and wastage: the MOs above (as filtered), completed ones by default, summed item by item.
   const scope = matScope === 'all' || (matScope === 'done' && done.length) || orders.some((o) => o.id === matScope) ? matScope : done.length ? 'done' : 'all'
@@ -163,7 +189,8 @@ export default function StyleCostingPage() {
         ['Brand', data.style.brand ?? ''],
         ['Garment', data.style.garment ?? ''],
         ['Colour', colour || 'All colours'],
-        ['MO or SO no.', moQuery.trim() || 'Any'],
+        ['SO no.', soQuery.trim() || 'Any'],
+        ['MO no.', moQuery.trim() || 'Any'],
         ['Customer', customerName ?? 'Every customer'],
         ['MOs made from', from || 'Any date'],
         ['MOs made to', to || 'Any date'],
@@ -335,6 +362,7 @@ export default function StyleCostingPage() {
     if (from) p.from = from
     if (to) p.to = to
     if (moQuery.trim()) p.mo = moQuery.trim()
+    if (soQuery.trim()) p.so = soQuery.trim()
     return p
   }
 
@@ -353,6 +381,7 @@ export default function StyleCostingPage() {
     const q = new URLSearchParams()
     if (colour) q.set('colour', colour)
     if (moQuery.trim()) q.set('mo', moQuery.trim())
+    if (soQuery.trim()) q.set('so', soQuery.trim())
     if (customerKey) q.set('ck', customerKey)
     if (from) q.set('from', from)
     if (to) q.set('to', to)
@@ -447,12 +476,16 @@ export default function StyleCostingPage() {
             ))}
           </div>
         )}
-        {styleId && data && data.orders.length > 0 && (
+        {styleId && data && (data.orders.length > 0 || data.sales.length > 0) && (
           <div className="border-border flex w-full flex-wrap items-center gap-2 border-t pt-3">
-            <span className="text-muted-foreground mr-1 text-xs font-medium">MOs</span>
-            <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-48">
+            <span className="text-muted-foreground mr-1 text-xs font-medium">Filter</span>
+            <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-36">
               <Search size={14} className="text-muted-foreground shrink-0" />
-              <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="MO or SO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO or SO number" />
+              <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="SO no." value={soQuery} onChange={(e) => setSoQuery(e.target.value)} aria-label="SO number" />
+            </div>
+            <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-36">
+              <Search size={14} className="text-muted-foreground shrink-0" />
+              <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="MO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO number" />
             </div>
             <SmartSelect className="form-input h-9 w-full sm:w-52" value={customerKey} onChange={(e) => setCustomerKey(e.target.value)} aria-label="Customer">
               <option value="">Every customer</option>
@@ -476,6 +509,7 @@ export default function StyleCostingPage() {
                 className="text-primary text-xs hover:underline"
                 onClick={() => {
                   setMoQuery('')
+                  setSoQuery('')
                   setCustomerKey('')
                   setFrom('')
                   setTo('')
@@ -485,7 +519,7 @@ export default function StyleCostingPage() {
               </button>
             )}
             <span className="text-muted-foreground ml-auto text-xs">
-              {filtered ? `${orders.length} of ${data.orders.length} MOs` : `${data.orders.length} MO${data.orders.length === 1 ? '' : 's'}`}
+              {filtered ? `${orders.length} of ${data.orders.length} MOs · ${sales.filter((r) => r.soId).length} of ${data.sales.filter((r) => r.soId).length} SOs` : `${data.orders.length} MO${data.orders.length === 1 ? '' : 's'} · ${data.sales.filter((r) => r.soId).length} SO${data.sales.filter((r) => r.soId).length === 1 ? '' : 's'}`}
             </span>
           </div>
         )}
@@ -523,23 +557,169 @@ export default function StyleCostingPage() {
             <span className="text-muted-foreground">Colours: <span className="text-foreground">{data.style.colours.join(', ') || 'none'}</span></span>
           </div>
 
-          {/* The figures, across the colours shown. */}
+          {/* The style across all its orders and production, as filtered: the summary first. */}
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             {[
-              { icon: Calculator, label: 'Cost per piece', value: range((c) => c.bom?.cost), sub: costed.length > 1 ? 'lowest – highest colour' : 'approved BOM, now' },
-              { icon: Tag, label: 'Selling price', value: range((c) => c.bom?.price), sub: 'per piece, before GST' },
-              { icon: Layers, label: 'Margin', value: (() => { const vals = costed.map((c) => c.bom?.margin).filter((v): v is number => v != null); return vals.length ? (Math.min(...vals) === Math.max(...vals) ? pct(vals[0]) : `${pct(Math.min(...vals))} – ${pct(Math.max(...vals))}`) : null })(), sub: 'of the selling price' },
-              { icon: History, label: 'BOM versions', value: String(data.versions.length), sub: `${data.versions.filter((v) => v.status === 'APPROVED').length} approved · ${data.versions.filter((v) => v.status === 'DRAFT').length} draft` },
+              {
+                icon: ClipboardList,
+                label: 'Sales orders',
+                value: String(sales.filter((r) => r.soId).length),
+                sub: `${pcs(sale.ordered)} pcs ordered · ₹${money2(sale.orderValue)}`,
+              },
+              { icon: Factory, label: 'Manufacturing orders', value: String(orders.length), sub: `${done.length} completed · ${orders.length - done.length} in production` },
+              { icon: Shirt, label: 'Pieces made', value: pcs(madeAllTotal), sub: `of ${pcs(totals.planned)} planned · ${pcs(cutTotal)} cut · ${pcs(madeBTotal)} B-grade` },
+              { icon: Calculator, label: 'Estimated cost (BOM)', value: `₹${money2(totals.estimate)}`, sub: `for ${pcs(totals.planned)} pieces planned` },
+              {
+                icon: Scale,
+                label: 'Actual cost so far',
+                value: `₹${money2(totals.actual)}`,
+                sub: sale.perPiece == null ? 'nothing made yet' : `₹${money2(sale.perPiece)} a piece made, on average`,
+              },
+              { icon: Receipt, label: 'Invoiced', value: `₹${money2(sale.invoiced)}`, sub: `${pcs(sale.invoicedQty)} pcs, before GST, less credit notes` },
+              {
+                icon: TrendingUp,
+                label: 'Gross margin',
+                value: sale.margin == null ? '—' : `₹${money2(sale.margin)}`,
+                sub: sale.margin == null ? 'nothing invoiced and made yet' : `${sale.marginPct == null ? '—' : `${sale.marginPct.toFixed(1)}%`} of invoiced · each order at its own MOs' cost`,
+                tone: sale.margin == null ? '' : sale.margin < 0 ? 'text-destructive' : 'text-emerald-500',
+              },
+              {
+                icon: PackageX,
+                label: 'Scrapped & B-grade',
+                value: `₹${money2(lossesAll.scrapped.value + lossesAll.bGrade.value)}`,
+                sub: `${pcs(lossesAll.scrapped.pieces)} scrapped · ${pcs(lossesAll.bGrade.pieces)} B-grade · ${pcs(lossesAll.damaged.pieces + lossesAll.rejected.pieces)} damaged or rejected`,
+              },
             ].map((f) => (
               <div key={f.label} className="glass-card p-4">
                 <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
                   <f.icon size={13} /> {f.label}
                 </p>
-                <p className="text-foreground mt-1 text-lg font-bold tabular-nums sm:text-2xl">{f.value == null ? '—' : f.label === 'BOM versions' || f.label === 'Margin' ? f.value : `₹${f.value}`}</p>
+                <p className={`mt-1 text-lg font-bold tabular-nums sm:text-2xl ${'tone' in f && f.tone ? f.tone : 'text-foreground'}`}>{f.value}</p>
                 <p className="text-muted-foreground mt-0.5 text-[11px]">{f.sub}</p>
               </div>
             ))}
           </div>
+
+          {/* Cost heads: what the BOM estimated against what was spent, head by head. */}
+          {orders.length > 0 && (
+            <div className="glass-card overflow-hidden p-0">
+              <div className="border-border flex flex-wrap items-center gap-2 border-b px-4 py-3">
+                <Calculator size={15} className="text-primary" />
+                <h2 className="mr-auto text-sm font-semibold">Cost breakdown</h2>
+                <SmartSelect className="form-input h-9 w-full sm:w-64" value={costView} onChange={(e) => setCostScope(e.target.value)} aria-label="Which MOs the cost breakdown covers">
+                  <option value="all">All MOs, so far ({orders.length})</option>
+                  {done.length > 0 && <option value="done">Completed MOs only ({done.length})</option>}
+                </SmartSelect>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="data-table table-compact w-full min-w-[760px]">
+                  <thead>
+                    <tr className="bg-secondary">
+                      <th>Cost head</th>
+                      <th className="text-right">Estimated (BOM) ₹</th>
+                      <th className="text-right">Actual ₹</th>
+                      <th className="text-right">Difference</th>
+                      <th className="text-right">Share of actual</th>
+                      <th className="text-right">Actual / pc made ₹</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {heads.rows.map((h) => {
+                      const totalActual = heads.rows.find((x) => x.key === 'total')?.actual ?? 0
+                      return (
+                        <tr key={h.key} className={h.total ? 'bg-secondary/60 font-semibold' : h.subtotal ? 'font-semibold' : undefined}>
+                          <td className={h.subtotal || h.total ? undefined : 'pl-6'}>{h.label}</td>
+                          <td className="text-right tabular-nums">{h.est == null ? <span className="text-muted-foreground">—</span> : money2(h.est)}</td>
+                          <td className="text-right tabular-nums">{money2(h.actual)}</td>
+                          <td className="whitespace-nowrap text-right text-xs tabular-nums">
+                            {h.est == null ? (
+                              <span className="text-muted-foreground">—</span>
+                            ) : costSoFar ? (
+                              <span className="text-muted-foreground" title="Compared once the MOs are completed">in progress</span>
+                            ) : (
+                              gapCell(h.actual, h.est)
+                            )}
+                          </td>
+                          <td className="text-right tabular-nums">{totalActual > 0 ? `${((h.actual / totalActual) * 100).toFixed(1)}%` : '—'}</td>
+                          <td className="text-right tabular-nums">{heads.made > 0 ? money2(h.actual / heads.made) : '—'}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <p className="border-border text-muted-foreground border-t px-4 py-2.5 text-[11px]">
+                Estimated = the BOM&rsquo;s figures for the pieces planned. Actual = material issued less returns at stock cost (fabric, trims and packing by item
+                category); labour = pieces done at each step of our own floor × its rate; job work = the job worker&rsquo;s bills, or the charges booked on its returns;
+                overhead = the BOM&rsquo;s, on pieces made (no overhead is recorded against an MO). A BOM prices an outside step as labour, so job work has no estimate of its own.
+                {bomLabour.length > 0 && ` Labour on ${bomLabour.join(', ')} is the BOM's, on pieces made: nothing was recorded on the floor.`}
+                {unrated.length > 0 && ` ${unrated.join(', ')}: pieces done with no rate anywhere, so not in the labour.`}
+              </p>
+            </div>
+          )}
+
+          {/* What was lost on the way: material beyond the plan, pieces spoiled, scrapped or sold as B-grade. */}
+          {orders.length > 0 && (
+            <div className="glass-card overflow-hidden p-0">
+              <div className="border-border flex items-center gap-2 border-b px-4 py-3">
+                <PackageX size={15} className="text-primary" />
+                <h2 className="text-sm font-semibold">Losses &amp; wastage</h2>
+                <span className="text-muted-foreground ml-auto hidden text-xs sm:inline">{costView === 'done' ? 'Completed MOs' : 'All MOs, so far'}</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="data-table table-compact table-totals w-full min-w-[640px]">
+                  <thead>
+                    <tr className="bg-secondary">
+                      <th>What</th>
+                      <th className="text-right">Pieces</th>
+                      <th className="text-right">Value ₹</th>
+                      <th>How it is valued</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr>
+                      <td>Material issued beyond the plan</td>
+                      <td className="text-right text-muted-foreground">—</td>
+                      <td className="text-right tabular-nums">{money2(overPlan)}</td>
+                      <td className="text-muted-foreground text-xs">at the rate it was issued at</td>
+                    </tr>
+                    <tr>
+                      <td>Damaged at a step</td>
+                      <td className="text-right tabular-nums">{pcs(losses.damaged.pieces)}</td>
+                      <td className="text-right tabular-nums">{money2(losses.damaged.value)}</td>
+                      <td className="text-muted-foreground text-xs">BOM cost a piece; some may have been reworked</td>
+                    </tr>
+                    <tr>
+                      <td>Rejected at a check</td>
+                      <td className="text-right tabular-nums">{pcs(losses.rejected.pieces)}</td>
+                      <td className="text-right tabular-nums">{money2(losses.rejected.value)}</td>
+                      <td className="text-muted-foreground text-xs">BOM cost a piece; some may have been reworked</td>
+                    </tr>
+                    <tr>
+                      <td>Scrapped</td>
+                      <td className="text-right tabular-nums">{pcs(losses.scrapped.pieces)}</td>
+                      <td className="text-right tabular-nums">{money2(losses.scrapped.value)}</td>
+                      <td className="text-muted-foreground text-xs">BOM cost a piece: lost for good</td>
+                    </tr>
+                    <tr>
+                      <td>B-grade</td>
+                      <td className="text-right tabular-nums">{pcs(losses.bGrade.pieces)}</td>
+                      <td className="text-right tabular-nums">{money2(losses.bGrade.value)}</td>
+                      <td className="text-muted-foreground text-xs">BOM cost a piece: made in full, sold for less</td>
+                    </tr>
+                  </tbody>
+                  <tfoot>
+                    <tr className="font-semibold">
+                      <td>Lost for good</td>
+                      <td className="text-right tabular-nums">{pcs(losses.scrapped.pieces)}</td>
+                      <td className="text-right tabular-nums">{money2(overPlan + losses.scrapped.value)}</td>
+                      <td className="text-muted-foreground text-xs font-normal">material beyond the plan + pieces scrapped</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+          )}
 
           {/* BOM costing by colour: what each colour costs to make now. */}
           <div className="glass-card overflow-hidden p-0">

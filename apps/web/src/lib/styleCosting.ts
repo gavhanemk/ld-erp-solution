@@ -70,8 +70,53 @@ export interface OrderRow {
   actualMaterial: number
   /** Job workers' processing bills before GST (this style's share). */
   jobWorkBilled: number
-  /** Material + job work + the BOM's labour and overhead. */
+  /** Material + job work + labour + overhead, so far. */
   actual: number
+  soId: string | null
+  /** Pieces cut on the production floor (none on an MO not run step by step there). */
+  cut: number
+  /** The estimate's parts: the BOM's material — fabric, trims, packing — labour and overhead, for the pieces planned. */
+  estMaterial: number
+  estFabric: number
+  estTrims: number
+  estPacking: number
+  estLabour: number
+  estOverhead: number
+  /** Material issued less returns, by kind (this style's share): they add up to actualMaterial. */
+  fabric: number
+  trims: number
+  packing: number
+  /** Pieces done at each in-house step × its rate (FLOOR); the BOM's labour × pieces made where the floor recorded nothing (BOM). */
+  labour: number
+  labourBasis: 'FLOOR' | 'BOM' | 'NONE'
+  /** In-house steps that did pieces but have no rate: their work is not in the labour. */
+  unrated: string[]
+  /** The BOM's overhead × pieces made: no overhead is recorded against an MO. */
+  overhead: number
+  /** Pieces found damaged or rejected at a step (some later reworked), set aside as B-grade on the floor, and scrapped. */
+  damaged: number
+  rejected: number
+  bGradeFloor: number
+  scrapped: number
+  /** Those pieces at the BOM cost per piece of the line's version. */
+  damagedValue: number
+  rejectedValue: number
+  scrappedValue: number
+}
+
+/** The style's sales on one sales order (or invoiced without one): ordered, and invoiced less credit notes, before GST. */
+export interface SaleRow {
+  soId: string | null
+  soNumber: string | null
+  date: string
+  status: string | null
+  customerId: string | null
+  customer: string
+  jobWork: boolean
+  ordered: number
+  orderValue: number
+  invoicedQty: number
+  invoiced: number
 }
 
 /** One material on one MO: planned from its material plan, and issued less returns (this style's share). */
@@ -94,6 +139,7 @@ export interface Costing {
   versions: VersionRow[]
   orders: OrderRow[]
   materials: MaterialRow[]
+  sales: SaleRow[]
 }
 
 export const MO_STATUS: Record<string, string> = {
@@ -118,22 +164,112 @@ export const customerKeyOf = (o: OrderRow) => o.customerId ?? o.customer
 export const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA')
 
 export interface OrderFilters {
+  /** Part of an SO number. */
+  soQuery?: string
+  /** Part of an MO number. */
   moQuery: string
   customerKey: string
   from: string
   to: string
 }
 
-/** The MOs the filters leave: MO or SO number, customer, and the day made between. */
+/** The MOs the filters leave: SO number, MO number, customer, and the day made between. */
 export function filterOrders(orders: OrderRow[], f: OrderFilters) {
-  const words = f.moQuery.trim().toLowerCase()
+  const mo = f.moQuery.trim().toLowerCase()
+  const so = (f.soQuery ?? '').trim().toLowerCase()
   return orders.filter(
     (o) =>
-      (!words || o.moNumber.toLowerCase().includes(words) || (o.soNumber ?? '').toLowerCase().includes(words)) &&
+      (!mo || o.moNumber.toLowerCase().includes(mo)) &&
+      (!so || (o.soNumber ?? '').toLowerCase().includes(so)) &&
       (!f.customerKey || customerKeyOf(o) === f.customerKey) &&
       (!f.from || localDay(o.date) >= f.from) &&
       (!f.to || localDay(o.date) <= f.to),
   )
+}
+
+/**
+ * The sales the same filters leave: SO number, customer, the day ordered
+ * between — and, with an MO asked for, only the orders those MOs were made
+ * for.
+ */
+export function filterSales(sales: SaleRow[], f: OrderFilters, mos: OrderRow[]) {
+  const so = (f.soQuery ?? '').trim().toLowerCase()
+  const forMos = f.moQuery.trim() ? new Set(mos.map((o) => o.soId).filter(Boolean)) : null
+  return sales.filter(
+    (r) =>
+      (!so || (r.soNumber ?? '').toLowerCase().includes(so)) &&
+      (!f.customerKey || (r.customerId ?? r.customer) === f.customerKey) &&
+      (!f.from || localDay(r.date) >= f.from) &&
+      (!f.to || localDay(r.date) <= f.to) &&
+      (!forMos || (r.soId != null && forMos.has(r.soId))),
+  )
+}
+
+/** The cost heads of the MOs given, estimated (BOM, pieces planned) against actual (so far). */
+export function costHeads(orders: OrderRow[]) {
+  const sum = (k: keyof OrderRow) => orders.reduce((t, o) => t + Number(o[k] ?? 0), 0)
+  const made = orders.reduce((t, o) => t + o.made + o.madeB, 0)
+  const rows = [
+    { key: 'fabric', label: 'Fabric', est: sum('estFabric'), actual: sum('fabric') },
+    { key: 'trims', label: 'Trims & accessories', est: sum('estTrims'), actual: sum('trims') },
+    { key: 'packing', label: 'Packing material', est: sum('estPacking'), actual: sum('packing') },
+    { key: 'material', label: 'Material', est: sum('estMaterial'), actual: sum('actualMaterial'), subtotal: true },
+    { key: 'labour', label: 'Labour', est: sum('estLabour'), actual: sum('labour') },
+    // A BOM prices an outside step as labour: there is no estimate of job work of its own.
+    { key: 'jobWork', label: 'Job work', est: null as number | null, actual: sum('jobWorkBilled') },
+    { key: 'overhead', label: 'Overhead', est: sum('estOverhead'), actual: sum('overhead') },
+    { key: 'total', label: 'Total cost', est: sum('estimate'), actual: sum('actual'), total: true },
+  ]
+  return { rows, made }
+}
+
+/** What was lost on the MOs given: pieces, and their value at the BOM's cost a piece. */
+export function lossesOf(orders: OrderRow[]) {
+  const sum = (k: keyof OrderRow) => orders.reduce((t, o) => t + Number(o[k] ?? 0), 0)
+  const bGrade = orders.reduce((t, o) => t + Math.max(o.bGradeFloor, o.madeB), 0)
+  // B-grade at the BOM cost a piece too: made in full, sold for less.
+  const bGradeValue = orders.reduce((t, o) => {
+    const pc = o.planned > 0 ? o.estimate / o.planned : 0
+    return t + Math.max(o.bGradeFloor, o.madeB) * pc
+  }, 0)
+  return {
+    damaged: { pieces: sum('damaged'), value: sum('damagedValue') },
+    rejected: { pieces: sum('rejected'), value: sum('rejectedValue') },
+    scrapped: { pieces: sum('scrapped'), value: sum('scrappedValue') },
+    bGrade: { pieces: bGrade, value: bGradeValue },
+  }
+}
+
+/** The actual cost a piece made, of the MOs given that have made any. */
+export function costPerPieceOf(orders: OrderRow[]) {
+  const making = orders.filter((o) => o.made + o.madeB > 0)
+  const made = making.reduce((t, o) => t + o.made + o.madeB, 0)
+  return made > 0 ? making.reduce((t, o) => t + o.actual, 0) / made : null
+}
+
+/**
+ * One sales order's margin: invoiced less the pieces invoiced × the actual
+ * cost a piece made of its own MOs — or, where none of its MOs has made
+ * anything (or it was invoiced without an order), of all the style's.
+ */
+export function saleMargin(r: SaleRow, orders: OrderRow[], stylePerPiece: number | null) {
+  const own = r.soId ? costPerPieceOf(orders.filter((o) => o.soId === r.soId)) : null
+  const perPiece = own ?? stylePerPiece
+  const cost = perPiece == null ? null : r.invoicedQty * perPiece
+  return { perPiece, own: own != null, cost, margin: cost == null ? null : r.invoiced - cost }
+}
+
+/** Sales against cost, for the sales orders given: invoiced, the cost of the pieces invoiced, and the margin. */
+export function marginOf(sales: SaleRow[], orders: OrderRow[]) {
+  const perPiece = costPerPieceOf(orders)
+  const ordered = sales.reduce((t, r) => t + r.ordered, 0)
+  const orderValue = sales.reduce((t, r) => t + r.orderValue, 0)
+  const invoicedQty = sales.reduce((t, r) => t + r.invoicedQty, 0)
+  const invoiced = sales.reduce((t, r) => t + r.invoiced, 0)
+  const each = sales.map((r) => saleMargin(r, orders, perPiece))
+  const costOfSold = invoicedQty > 0 && each.every((m) => m.cost != null) ? each.reduce((t, m) => t + (m.cost ?? 0), 0) : invoicedQty > 0 ? null : 0
+  const margin = costOfSold == null ? null : invoiced - costOfSold
+  return { ordered, orderValue, invoicedQty, invoiced, perPiece, costOfSold, margin, marginPct: margin != null && invoiced > 0 ? (margin / invoiced) * 100 : null }
 }
 
 /** The MOs' pieces and costs, added up. */
