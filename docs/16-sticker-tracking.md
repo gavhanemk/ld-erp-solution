@@ -1635,7 +1635,7 @@ For the owner, who ships them one at a time, in order. Each branch is stacked on
 | 6 — reports | `feat/sticker-tracking-phase-6` | `20261214150700_process_normal_turnaround` | Optional: Masters → Processes → Normal turnaround (days) for each in-house process. Where blank, the days-held setting (Settings → Preferences, 7 days) decides. Job work orders need their due dates for work at a unit to be judged. |
 | 7 — saves kept on the phone | `feat/sticker-tracking-phase-7` | none | Nothing. Contractors' phones need an ordinary browser window (not private browsing) for saves to be kept with no signal. |
 | 8 — paper cards and office entry | `feat/sticker-tracking-phase-8` | `20261214150800_paper_card_enums`; `20261214150900_paper_cards`; `20261214151000_card_contractor_time_zone` | Settings → Company: set the time zone; the floor's days are counted in it, and cards cannot be entered until it is set. Settings → Preferences → Paper cards: check the five settings (§22.6); the defaults are the owner's. For the photo of a card, file storage must be set up, as for other attachments. Print the work cards from a transfer's window and the lay sheets from a cutting issue. |
-| 9 — a lay of several colours | `feat/sticker-tracking-phase-9` | `20261213101000_multi_colour_lay` | Nothing. The cutting sheet's "With other colours" is there for any colour issued to a cutter. |
+| 9 — a lay of several colours | `feat/sticker-tracking-phase-9` | `20261214151100_multi_colour_lay` | Nothing. The cutting sheet's "With other colours" is there for any colour issued to a cutter. |
 
 **Checks, 14 Dec 2026, after the rebase** (one full run on `feat/sticker-tracking-phase-9`, `main` at `41e88a3b`): everything passes on the demo, the Job Work Out check (385) included. On a copy of live every check that can run there passes, the paper-card (80) and lay-group (28) checks included. The floor checks of Phases 3–5 give their test item a GST rate when the database's finished goods have none, so they run there too. The production-floor, packet FIFO, carton and garment-tag checks run on the demo only, by design. The Job Work Out check needs its API, which runs on the demo. Backfill dry runs: nothing left to write (demo 6,698 links, copy of live 532). Type checks for the API, the web and the database package are clean. Every API and browser test passes on the demo. Each branch's checks are run again after it is rebased, before it goes up.
 
@@ -1674,7 +1674,7 @@ Three changes on `main` needed changes here:
 - Bundles go to a unit only once it is marked a job worker: the checks mark their test unit, inside their own transaction.
 - A floor job work order now opens as in progress, and in progress and open both count as live (`FLOOR_LIVE`). A wash lot at a unit looked for an open one only, so its return was refused. Phase 5 now looks for either (a code fix, not only a check).
 
-The sticker migrations (`20261214150000` to `20261213101000`) now sort before `main`'s `20261213120000` and later, which are on live. `migrate deploy` applies whatever is pending, whatever its place in the list; `migrate status` on live will show the sticker ones as the pending ones.
+The sticker migrations (`20261214150000` to `20261214151100`) now sort before `main`'s `20261213120000` and later, which are on live. `migrate deploy` applies whatever is pending, whatever its place in the list; `migrate status` on live will show the sticker ones as the pending ones.
 
 Open branches after the rebase (14 Dec 2026): `feat/auto-job-work-stores`, `fix/purchase-reports-audit`, `fix/style-costing-filter-row` and `fix/jw-in-stickers-scroll`. None overlaps any phase.
 
@@ -1855,7 +1855,7 @@ Branch `feat/sticker-tracking-phase-9`, stacked on Phase 8. The owner asked to k
 
 ### 23.2 Migration (local only)
 
-- `20261213101000_multi_colour_lay`: `cutting_orders.layGroup` (nullable) and its index. Additive; no existing row changes. Applied with `migrate deploy` to the demo, the clean copy and both copies of live, never to live.
+- `20261214151100_multi_colour_lay`: `cutting_orders.layGroup` (nullable) and its index. Additive; no existing row changes. Applied with `migrate deploy` to the demo, the clean copy and both copies of live, never to live.
 
 ### 23.3 Checks
 

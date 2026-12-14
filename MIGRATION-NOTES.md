@@ -149,7 +149,7 @@ Design: `docs/15-job-work-out.md` §15.
 
 **Migration**, on branch `feat/sticker-tracking-phase-9` (stacked on Phases 3–8). Local only; not on live. It goes on live after Phase 8's two, and only after "APPROVED FOR LIVE".
 
-- `20261213101000_multi_colour_lay`: `cutting_orders.layGroup` (text, nullable) and its index. Every colour's cut of a lay where several colours of one order were laid together carries the lay's number (its first colour's cut number).
+- `20261214151100_multi_colour_lay`: `cutting_orders.layGroup` (text, nullable) and its index. Every colour's cut of a lay where several colours of one order were laid together carries the lay's number (its first colour's cut number).
 
 Design: `docs/16-sticker-tracking.md` §23.
 
