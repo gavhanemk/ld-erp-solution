@@ -345,7 +345,7 @@ export default function BomPage() {
             onExport={exportList}
             onReport={canCost ? exportReport : undefined}
             reportLabel="BOM Register (.xlsx)"
-            reportHint="Summary, and every BOM with each line and its costing"
+            reportHint="Summary, costing per BOM, and every BOM's materials"
             onPdf={canCost ? () => openRegisterPrint('bom-register', reportParams()) : undefined}
             disabled={loading}
           />

@@ -3,7 +3,7 @@ import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { userCan, type AuthRequest } from '../middleware/auth'
 import { FOLDED_LINKS, REPORTS, openReport } from '../reports/registry'
-import { fileStem, type ResolvedReport } from '../reports/sections'
+import { fileStem, resolveSection, type ResolvedReport } from '../reports/sections'
 import { ROW_CAP, type ReportDefinition, type ReportParams, type ReportResult } from '../reports/types'
 import { periodLabel } from '../reports/definitions/shared'
 import { buildCsv } from '../reports/workbook'
@@ -193,6 +193,14 @@ router.get('/:id/export', async (req: AuthRequest, res) => {
   const columns = resolveColumns(def)
   const spec = resolveRegister(def, columns)
   const totals = registerTotals(def, result.rows, columns, spec)
+  // A report whose tabs are one subject (the BOM Register): every tab's rows in the one workbook.
+  const others = opened.top.workbookAllTabs ? (opened.top.sections ?? []).filter((s) => s.key !== opened.section?.key) : []
+  const more = []
+  for (const s of others) {
+    const tab = resolveSection(opened.top, { ...params, section: s.key })
+    const run = await runReport(tab.def, tab.params)
+    more.push({ name: s.label, columns: resolveColumns(tab.def), rows: run.result.rows })
+  }
   const buffer = await buildRegisterWorkbook({
     def,
     columns,
@@ -206,6 +214,8 @@ router.get('/:id/export', async (req: AuthRequest, res) => {
     appliedFilters: applied,
     runBy: req.user?.name ?? 'Unknown',
     truncatedFrom: partial ? result.totalRows : undefined,
+    dataName: more.length ? opened.section?.label : undefined,
+    more,
   })
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`)

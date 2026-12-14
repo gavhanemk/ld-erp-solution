@@ -7,7 +7,7 @@ import type { ReportDefinition, ReportModule, ReportParams, ReportSection } from
  * without asking for a tab gets that one.
  */
 export function withSections(
-  head: { id: string; module: ReportModule; title: string; description: string; rights?: Array<[string, string]> },
+  head: { id: string; module: ReportModule; title: string; description: string; rights?: Array<[string, string]>; workbookAllTabs?: boolean },
   sections: ReportSection[],
 ): ReportDefinition {
   if (!sections.length) throw new Error(`${head.id} has no tabs`)

@@ -302,6 +302,10 @@ export async function buildRegisterWorkbook(opts: {
   runBy: string
   /** Rows the query found, when more than were returned. */
   truncatedFrom?: number
+  /** The Data sheet's name, where it is one tab of several (the BOM Register's "Costing summary"). */
+  dataName?: string
+  /** The report's other tabs, a sheet each after the Data sheet: headings and rows, as plainly as Data. */
+  more?: Array<{ name: string; columns: ReportColumn[]; rows: Array<Record<string, unknown>> }>
 }): Promise<Buffer> {
   const { def, columns: cols, spec, rows, totals, analysis, grids, company, periodLabel, appliedFilters, runBy, truncatedFrom } =
     opts
@@ -344,7 +348,7 @@ export async function buildRegisterWorkbook(opts: {
   // this sheet, and lines of letterhead over it only got in the way. What the
   // sheet is and which period it covers stay on the Summary sheet, and in the
   // printed page's header.
-  const ws = wb.addWorksheet('Data')
+  const ws = wb.addWorksheet((opts.dataName ?? 'Data').slice(0, 31))
   ws.columns = cols.map((c) => ({ key: c.key, width: c.width ?? Math.max(10, c.label.length + 2) }))
 
   // ── The header row ──────────────────────────────────────────────────────
@@ -484,6 +488,32 @@ export async function buildRegisterWorkbook(opts: {
   ws.headerFooter = {
     oddHeader: `&L&9&B${amp(head.name)}&C&9&B${amp(def.title)}&R&9${amp(periodLabel)}`,
     oddFooter: `&L&8${amp(def.title)} · ${amp(periodLabel)}&C&8Generated ${RUN_AT.format(runAt)}&R&8Page &P of &N`,
+  }
+
+  // ── The other tabs, a sheet each: headings in row 1, a row per line ──────
+  for (const tab of opts.more ?? []) {
+    const sheet = wb.addWorksheet(tab.name.slice(0, 31))
+    sheet.columns = tab.columns.map((c) => ({ key: c.key, width: c.width ?? Math.max(10, c.label.length + 2) }))
+    const h = sheet.addRow(tab.columns.map((c) => c.label))
+    h.height = 30
+    h.eachCell((c, i) => {
+      c.font = { name: FONT, size: 10, bold: true, color: { argb: INK.onBrand } }
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: PAPER.header } }
+      c.alignment = { vertical: 'middle', wrapText: true, horizontal: NUMERIC.has(tab.columns[i - 1].type) ? 'right' : 'left' }
+    })
+    for (const r of tab.rows) {
+      const added = sheet.addRow(tab.columns.map((c) => cell(c, r[c.key])))
+      tab.columns.forEach((c, i) => {
+        const x = added.getCell(i + 1)
+        x.font = { name: FONT, size: 10, color: { argb: INK.body } }
+        const fmt = formatOf(c)
+        if (fmt) x.numFmt = fmt
+        if (NUMERIC.has(c.type)) x.alignment = { horizontal: 'right' }
+      })
+    }
+    sheet.views = [{ state: 'frozen', ySplit: 1 }]
+    if (tab.rows.length) sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: tab.rows.length + 1, column: tab.columns.length } }
+    sheet.pageSetup = { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:1' }
   }
 
   return Buffer.from(await wb.xlsx.writeBuffer())

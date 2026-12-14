@@ -485,6 +485,12 @@ export interface ReportDefinition {
    * "See costs & margins", whatever reports menu it is listed under.
    */
   rights?: Array<[string, string]>
+  /**
+   * A report whose tabs are one subject read two ways — the BOM Register's
+   * costing summary and its materials: its workbook holds every tab's rows,
+   * a sheet to each, named by tab, whichever tab it was exported from.
+   */
+  workbookAllTabs?: boolean
   title: string
   description: string
   columns: ReportColumn[]

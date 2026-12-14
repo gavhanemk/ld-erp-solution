@@ -61,6 +61,9 @@ export async function downloadReport(
   }
 }
 
+/** Reports printed on a sheet of their own (every tab on one paper) rather than as the plain register. */
+const OWN_PRINT: Record<string, string> = { 'bom-register': '/print/bom-register' }
+
 /**
  * Opens a register's printed page in a new tab, with the same filters, and
  * has it bring up the print box — where the browser prints it or saves it as
@@ -70,6 +73,14 @@ export async function downloadReport(
  * click, so no pop-up blocker takes it for an advert.
  */
 export function openRegisterPrint(reportId: string, params: Record<string, string>) {
+  // A report with a printed sheet of its own: the BOM Register's costing summary, then each BOM's materials.
+  const own = OWN_PRINT[reportId]
+  if (own) {
+    const mine = new URLSearchParams(params)
+    mine.delete('section')
+    window.open(`${own}?${mine}`, '_blank', 'noopener')
+    return
+  }
   const qs = new URLSearchParams({ ...params, print: '1' })
   window.open(`/print/report/${reportId}?${qs}`, '_blank', 'noopener')
 }
