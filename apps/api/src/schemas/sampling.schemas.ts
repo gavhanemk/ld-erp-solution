@@ -16,7 +16,8 @@ import {
   SAMPLE_CHARGE_KINDS,
 } from '@ld-erp/shared'
 import { MAX_FILE_BYTES } from '../lib/storage'
-const text = (max = 500) => z.string().trim().min(1, 'Fill in this field').max(max)
+import { createStyleSchema, newStyleRoutingSchema } from './master.schemas'
+const text =(max = 500) => z.string().trim().min(1, 'Fill in this field').max(max)
 // Optional words from the tech pack. Left out on an edit means unchanged; an
 // empty box is saved as nothing.
 const optionalText = (max: number) =>
@@ -586,25 +587,27 @@ const styleColors = z
     (list) => new Set(list.map((c) => c.toLowerCase())).size === list.length,
     'A colour is listed twice. Each colour once, however it is capitalised.'
   )
-export const sampleCreateStyleSchema = z
-  .object({
+/**
+ * A sample's style is made on the Masters style form (14 Dec 2026): every
+ * field that form saves, but never its code (the server's), its brand (the
+ * request's) or its stage (in development until handover).
+ */
+const sampleStyleFields = createStyleSchema
+  .omit({ code: true, brandId: true, brandType: true, techPackUrl: true, imageUrl: true })
+  .extend({
     name: text(200),
     category: optionalText(100),
     sizeGroupId: id,
     colors: styleColors,
     season: optionalText(50),
   })
+export const sampleCreateStyleSchema = sampleStyleFields
+  .extend({ newRouting: newStyleRoutingSchema.optional() })
   .strict()
 /** Null takes the style off the request, so a draft can move to another brand. */
 export const sampleLinkStyleSchema = z.object({ styleId: id.nullable() }).strict()
-export const sampleUpdateStyleSchema = z
-  .object({
-    name: text(200).optional(),
-    category: optionalText(100),
-    colors: styleColors.optional(),
-    sizeGroupId: id.optional(),
-    season: optionalText(50),
-  })
+export const sampleUpdateStyleSchema = sampleStyleFields
+  .partial()
   .strict()
   .refine(
     (d) => Object.values(d).some((v) => v !== undefined),

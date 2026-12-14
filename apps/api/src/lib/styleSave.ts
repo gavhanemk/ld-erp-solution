@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
-import { createRoutingSchema } from '../schemas/master.schemas'
+import { newStyleRoutingSchema } from '../schemas/master.schemas'
 import { createRouting } from '../services/routing.service'
 import { assertAssignable } from '../services/garmentType.service'
 import { takeStyleCode } from './masterCode'
@@ -24,13 +24,7 @@ export const styleInclude = {
   fabricItem: { select: { id: true, code: true, name: true } },
 }
 
-/**
- * A routing made on the New Style form (8 Dec 2026), sent with the style. It
- * is saved with the style or not at all: nothing reaches Routing Masters until
- * the style is saved. `forThisStyle`: for the style being made, whose id it
- * takes once the style has one.
- */
-export const newStyleRoutingSchema = createRoutingSchema.innerType().extend({ forThisStyle: z.boolean().optional() })
+export { newStyleRoutingSchema }
 export type NewStyleRouting = z.infer<typeof newStyleRoutingSchema>
 
 /**

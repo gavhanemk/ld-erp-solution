@@ -1375,6 +1375,47 @@ async function main() {
     assert.equal(doc.rounds[0].specification.styleId, devStyle.id)
     assert.equal(doc.rounds[0].specification.construction, 'Kept through the style change')
   })
+  // The Masters style form's fields, on a request of its own (14 Dec 2026).
+  const keptDoc = doc
+  doc = (await call('POST', '', { ...payload, clientKey: crypto.randomUUID(), title: title + ' masters form' })).body.data
+  const formStyle = {
+    name: 'Form shirt ' + stamp,
+    category: 'Shirt',
+    season: 'SS-27',
+    sizeGroupId: 'sample-sizes',
+    colors: ['White', 'Navy'],
+    gsm: 120,
+    composition: '100% Cotton',
+    mrp: 1499,
+    washCare: [],
+    isActive: true,
+  }
+  const unknownColour = await action('CREATE_STYLE', { ...formStyle, colors: ['ZZ Not A Colour'] }, 400, samplerOnly)
+  const ownRouting = await action('CREATE_STYLE', { ...formStyle, assignedRoutingId: 'sample-route' }, 400, samplerOnly)
+  await action('CREATE_STYLE', formStyle, 200, samplerOnly)
+  const formMade = await db.style.findUnique({ where: { id: doc.styleId } })
+  check('a sample style takes the Masters form’s fields and stays in development', () => {
+    assert.deepEqual(
+      [formMade.stage, formMade.brandId, formMade.gsm, formMade.composition, Number(formMade.mrp)],
+      ['DEVELOPMENT', doc.brandId, 120, '100% Cotton', 1499]
+    )
+    assert.deepEqual(formMade.colors, ['White', 'Navy'])
+  })
+  check('a sampler without Masters rights makes the style', () => assert.equal(doc.style.code, formMade.code))
+  check('a colour not in the Colours master is refused, in Masters’ words', () =>
+    assert.match(unknownColour.body.message, /"ZZ Not A Colour" is not in the Colours master/)
+  )
+  check('a routing chosen on the form follows the Masters rule', () =>
+    assert.equal(ownRouting.body.code, 'ROUTING_NOT_SHARED')
+  )
+  // A style made before the Colours master keeps the colour typed then.
+  await db.style.update({ where: { id: formMade.id }, data: { colors: ['White', 'ZZ Typed Before'] } })
+  await action('UPDATE_STYLE', { colors: ['White', 'ZZ Typed Before', 'Navy'] }, 200, samplerOnly)
+  const keptTyped = await db.style.findUnique({ where: { id: formMade.id } })
+  check('an older sample style keeps a colour typed before the Colours master', () =>
+    assert.deepEqual(keptTyped.colors, ['White', 'ZZ Typed Before', 'Navy'])
+  )
+  doc = keptDoc
   const styleAudit = () =>
     db.auditLog.findMany({
       where: { entityType: 'Style', entityId: devStyle.id },

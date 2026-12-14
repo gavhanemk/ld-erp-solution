@@ -1300,6 +1300,14 @@ export const createRoutingSchema = routingFields.extend({
   copiedFromUpdatedAt: z.string().datetime().optional(),
 }).refine(oneTarget, oneTargetIssue)
 
+/**
+ * A routing made on the New Style form (8 Dec 2026), sent with the style. It
+ * is saved with the style or not at all: nothing reaches Routing Masters until
+ * the style is saved. `forThisStyle`: for the style being made, whose id it
+ * takes once the style has one. A sample's style form sends it too (14 Dec 2026).
+ */
+export const newStyleRoutingSchema = createRoutingSchema.innerType().extend({ forThisStyle: z.boolean().optional() })
+
 export const routingSimilaritySchema = routingFields.pick({ styleId: true, category: true, fabricItemId: true })
   .extend({ steps: z.array(routingStepSchema).max(200).default([]), excludeId: z.string().optional() })
   .refine(oneTarget, oneTargetIssue)
