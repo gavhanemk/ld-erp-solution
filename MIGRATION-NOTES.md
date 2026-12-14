@@ -7,6 +7,25 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 14 Dec 2026 — Sample job work laid out like Job Work Out
+
+**Migrations:** `20261212180000_sample_job_work_dispatch` and `20261212180100_sample_job_return_paperwork`
+**Branch:** `feat/sampling-cleanup`. Design: `docs/superpowers/specs/2026-12-12-sample-job-work-link-design.md`.
+
+**What they change:** additive only; existing rows keep the new columns empty.
+- `sample_job_works` gets 7 nullable columns for the dispatch details a Job Work Out challan carries:
+  `transporter`, `lrNumber`, `lrDate`, `eWayBillNo`, `eWayBillDate`, and the e-way answer frozen when it
+  went out, `eWayRequired` and `eWayReason`.
+- `sample_job_returns` gets 5 nullable columns for the receipt's paperwork: `theirChallanDate`,
+  `noDocumentReason` (an unregistered unit with no challan says why), `vehicleNo`, `lrNumber`, `eWayBillNo`.
+- A challan's lines may now carry a value per piece inside the existing `cells` JSON; no column for it.
+
+**On live:** applied before the branch is merged (migration guard), with a backup first
+(`LD ERP Backups/live-before-sampling-cleanup-2026-12-14.json`). Nothing to do after pulling but
+`pnpm --filter @ld-erp/database exec prisma generate`.
+
+---
+
 ## 14 Dec 2026 — Save draft for Receive goods and Book GRN
 
 **Migration:** `20261214140000_grn_drafts` (first written as `20261214120000_grn_drafts`; renamed on the rebase

@@ -521,8 +521,12 @@ export async function actOnMaking(tx: Tx, action: MakingAction, ctx: MakingConte
       const sentOn = dayOf(d.sentOn, round.releasedAt, 'dispatch')
       if (d.expectedBack && d.expectedBack < dayText(sentOn))
         fail('The day it is due back is before it goes out.', 'BAD_DATE')
+      // Lines that carry a value per piece decide the declared value (a line without one adds nothing).
+      const declaredValue = cells.some((c) => c.value !== undefined)
+        ? Math.round(cells.reduce((t, c) => t + c.qty * (c.value ?? 0), 0) * 100) / 100
+        : d.declaredValue
       // The e-way bill check (Job Work Out's R12), on the declared value, frozen on the challan.
-      const eWay = await sampleEWay(tx, vendor!.id, d.declaredValue ?? 0)
+      const eWay = await sampleEWay(tx, vendor!.id, declaredValue ?? 0)
       const eWayNo = cleanEWayNo(d.eWayBillNo)
       if (eWayNo && !/^\d{12}$/.test(eWayNo))
         throw new AppError(`${eWayNo} is not an e-way bill number: it is 12 digits.`, 400, 'EWAY_NO_BAD')
@@ -560,7 +564,7 @@ export async function actOnMaking(tx: Tx, action: MakingAction, ctx: MakingConte
           eWayBillDate: d.eWayBillDate ? new Date(`${d.eWayBillDate}T00:00:00.000Z`) : null,
           eWayRequired: eWay.required,
           eWayReason: eWay.reason,
-          declaredValue: d.declaredValue,
+          declaredValue,
           notes: d.notes || null,
           createdById: actor.id,
         },

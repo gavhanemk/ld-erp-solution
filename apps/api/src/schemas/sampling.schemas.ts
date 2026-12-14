@@ -346,12 +346,14 @@ export const sampleReceiveSchema = z
     shortReason: note(500),
   })
   .strict()
+/** A line going out: its pieces and, when it has one, its value per piece. */
+const sendCell = z.object({ ...cell, qty: pieces, value: money.optional() }).strict()
 /** Pieces given to a step's outside unit on a job-work challan. */
 export const sampleJobSendSchema = z
   .object({
     stageId: id,
     vendorId: id,
-    cells: qtyCells,
+    cells: z.array(sendCell).min(1, 'Say how many pieces').max(MAX_CELLS),
     sentBy: person,
     sentOn: day,
     expectedBack: z.string().date('Give the date as a date').nullable().default(null),

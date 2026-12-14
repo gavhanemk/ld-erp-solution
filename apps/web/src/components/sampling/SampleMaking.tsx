@@ -686,7 +686,7 @@ function StepRecords({
             <Printer size={13} /> Challan
           </a>
           {/* The same challan among Job Work Out's, for whoever sees that page. */}
-          {can('inventory', 'view') && (
+          {can('inventory.job-work', 'view') && (
             <Link className="btn-ghost text-xs" href={`/inventory/job-work?view=challans&jw=${encodeURIComponent(j.number)}#sample-challans`}>
               In Job Work Out
             </Link>
@@ -1224,6 +1224,7 @@ function JobSendWindow({
   // As Job Work Out sends: to a job worker; the unit the route names stays offered.
   const units = lookups.jobWorkers.filter((v) => v.isJobWorker || v.id === stage.vendorId)
   const [vendorId, setVendorId] = useState(units.some((v) => v.id === stage.vendorId) ? (stage.vendorId ?? '') : '')
+  const [on, setOn] = useState(today())
   const [due, setDue] = useState('')
   const [vehicle, setVehicle] = useState('')
   const [transporter, setTransporter] = useState('')
@@ -1275,7 +1276,7 @@ function JobSendWindow({
               ? 'Say how many pieces go out.'
               : rows.some((r) => r.value !== '' && !(Number(r.value) >= 0))
                 ? 'The value per piece is a sum in rupees.'
-                : due && due < today()
+                : due && due < (on || today())
                   ? 'The day it is due back is before it goes out.'
                   : cleanNo && !/^\d{12}$/.test(cleanNo)
                     ? `${cleanNo} is not an e-way bill number: it is 12 digits.`
@@ -1286,8 +1287,17 @@ function JobSendWindow({
         save({
           stageId: stage.id,
           vendorId,
-          cells: rows.filter((r) => r.qty > 0).map((r) => ({ colour: r.c.colour, sizeId: r.c.sizeId, qty: r.qty })),
+          // Each line keeps its own value per piece, so the challan prints it as given.
+          cells: rows
+            .filter((r) => r.qty > 0)
+            .map((r) => ({
+              colour: r.c.colour,
+              sizeId: r.c.sizeId,
+              qty: r.qty,
+              ...(r.value === '' ? {} : { value: Math.round(Number(r.value) * 100) / 100 }),
+            })),
           sentBy: me() || 'Sampling',
+          sentOn: on || undefined,
           expectedBack: due || null,
           vehicleNo: vehicle.trim(),
           transporter: transporter.trim(),
@@ -1339,8 +1349,17 @@ function JobSendWindow({
             <span className={shown}>{forText}</span>
           </Field>
           <Field label="Due back" hint="As agreed with the job worker.">
-            <input className="form-input" type="date" min={today()} value={due} onChange={(e) => setDue(e.target.value)} />
+            <input className="form-input" type="date" min={on || today()} value={due} onChange={(e) => setDue(e.target.value)} />
           </Field>
+          <DateField label="Date sent" value={on} onChange={setOn} />
+          <Field label="Sent by">
+            <span className={shown}>{me() || '—'}</span>
+          </Field>
+          <div className="md:col-span-2">
+            <Field label="Note">
+              <input className="form-input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />
+            </Field>
+          </div>
         </div>
       </Section>
       <Section icon={Layers} title="Pieces">
@@ -1418,11 +1437,6 @@ function JobSendWindow({
           <Field label="E-way bill date">
             <input className="form-input" type="date" max={today()} value={eWayDate} onChange={(e) => setEWayDate(e.target.value)} />
           </Field>
-          <div className="md:col-span-2">
-            <Field label="Note">
-              <input className="form-input" maxLength={500} value={notes} onChange={(e) => setNotes(e.target.value)} />
-            </Field>
-          </div>
         </div>
       </Section>
     </MakingWindow>

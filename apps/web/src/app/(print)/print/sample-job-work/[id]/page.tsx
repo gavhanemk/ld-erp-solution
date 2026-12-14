@@ -27,6 +27,8 @@ interface Cell {
   colour: string
   sizeId: string
   qty: number
+  /** Value per piece in rupees, as given on the line when it went out. */
+  value?: number
 }
 interface Payload {
   company: Record<string, string | null>
@@ -149,8 +151,9 @@ export default function PrintSampleJobWork() {
   const interState = Boolean(company.stateCode && v.stateCode && company.stateCode !== v.stateCode)
   const total = job.cells.reduce((s, c) => s + c.qty, 0)
   const declared = job.declaredValue === null ? null : Number(job.declaredValue)
-  // The value is declared for the challan; each piece is worth its share.
-  const perPiece = declared === null || !total ? null : Math.round((declared / total) * 100) / 100
+  // Lines keep their own value per piece; a challan from before kept one value, each piece worth its share.
+  const lined = job.cells.some((c) => c.value !== undefined)
+  const perPiece = lined || declared === null || !total ? null : Math.round((declared / total) * 100) / 100
 
   // One row per colour: its sizes and pieces, sizes in the run's order.
   const colours = [...new Set(job.cells.map((c) => c.colour))]
@@ -159,6 +162,12 @@ export default function PrintSampleJobWork() {
       .filter((c) => c.colour === colour && c.qty > 0)
       .sort((a, b) => (sizeOf(a.sizeId)?.sequence ?? 0) - (sizeOf(b.sizeId)?.sequence ?? 0))
     const pieces = cells.reduce((s, c) => s + c.qty, 0)
+    // One value per piece across the colour's sizes, or "By size" with each size's value in its line.
+    const rates = [...new Set(cells.map((c) => c.value ?? 0))]
+    const oneRate = rates.length === 1 ? rates[0] : null
+    const colourValue = Math.round(cells.reduce((s, c) => s + c.qty * (c.value ?? 0), 0) * 100) / 100
+    const sizeText = (c: Cell) =>
+      `${sizeOf(c.sizeId)?.code ?? '?'}:${c.qty}${lined && oneRate === null ? ` @ ${money(c.value ?? 0)}` : ''}`
     return {
       key: colour,
       cells: {
@@ -170,7 +179,7 @@ export default function PrintSampleJobWork() {
               Sample garments{req.style ? ` · ${req.style.name}` : ''} · {colour}
             </div>
             <SubLine>
-              <span style={NUM}>{cells.map((c) => `${sizeOf(c.sizeId)?.code ?? '?'}:${c.qty}`).join('  ')}</span>
+              <span style={NUM}>{cells.map(sizeText).join('  ')}</span>
             </SubLine>
             <SubLine>
               For {job.stage.name.toLowerCase()} · {req.number} round {job.round.revision}
@@ -180,8 +189,18 @@ export default function PrintSampleJobWork() {
         hsn: <Dash />,
         uom: <span style={{ fontSize: '9px' }}>pcs</span>,
         qty: <strong>{qty(pieces)}</strong>,
-        rate: perPiece === null ? <span style={{ fontSize: '9px' }}>No commercial value</span> : money(perPiece),
-        value: perPiece === null ? <Dash /> : money(Math.round(perPiece * pieces * 100) / 100),
+        rate: lined ? (
+          oneRate === null ? (
+            <span style={{ fontSize: '9px' }}>By size</span>
+          ) : (
+            money(oneRate)
+          )
+        ) : perPiece === null ? (
+          <span style={{ fontSize: '9px' }}>No commercial value</span>
+        ) : (
+          money(perPiece)
+        ),
+        value: lined ? money(colourValue) : perPiece === null ? <Dash /> : money(Math.round(perPiece * pieces * 100) / 100),
       },
     }
   })

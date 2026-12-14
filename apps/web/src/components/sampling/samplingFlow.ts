@@ -909,9 +909,12 @@ export function fileScope(
  */
 export function filesFullText(files: Array<Pick<SampleAttachment, 'removable'>>) {
   if (files.length < SAMPLE_MAX_FILES) return ''
+  // A request from before the limit may hold more than it allows.
+  const has = `This request already has ${files.length} files${files.length > SAMPLE_MAX_FILES ? ` (${SAMPLE_MAX_FILES} at most)` : ''}`
+  const remove = files.length - SAMPLE_MAX_FILES + 1
   return files.every((f) => f.removable === false)
-    ? `This request already has ${SAMPLE_MAX_FILES} files, kept as the record of what was made.`
-    : `This request already has ${SAMPLE_MAX_FILES} files. Remove one before adding another.`
+    ? `${has}, kept as the record of what was made.`
+    : `${has}. Remove ${remove === 1 ? 'one' : remove} before adding another.`
 }
 
 /**

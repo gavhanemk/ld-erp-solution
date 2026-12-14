@@ -244,7 +244,8 @@ export async function peekStyleCode(data: Record<string, unknown>, db: Db = pris
         select: { lastNumber: true },
       })
     : null
-  return (await freeStyleCode(db, stem, Math.max(series?.lastNumber ?? 0, await highestInRun(db, stem)) + 1)).code
+  // From where takeStyleCode counts: the run's counter once it is open, else the codes already there.
+  return (await freeStyleCode(db, stem, (series ? series.lastNumber : await highestInRun(db, stem)) + 1)).code
 }
 
 /**

@@ -112,6 +112,19 @@ async function main() {
     assert.equal(number(next.code), number(after.code) + 1)
   })
 
+  // ── A code imported ahead of the counter ──────────────────────────────────
+  const ahead = await create({ code: `LDCM-SH-27${String(number(next.code) + 5).padStart(2, '0')}` })
+  const peek = await call('GET', '/masters/styles/next-code?brandId=sample-brand&category=Shirt&season=SS-27')
+  const taken = await create()
+  // Removed again, so the next run's counter does not step past it.
+  const aheadGone = await call('DELETE', `/masters/styles/${ahead.id}?permanent=true`)
+  assert.equal(aheadGone.status, 200, JSON.stringify(aheadGone.body))
+  check('with a code imported ahead of the counter, the code shown is still the code given', () => {
+    assert.equal(peek.status, 200, JSON.stringify(peek.body))
+    assert.equal(number(taken.code), number(next.code) + 1)
+    assert.equal(peek.body.data.code, taken.code)
+  })
+
   // ── Settings and old styles ────────────────────────────────────────────────
   const series = await call('GET', '/settings/number-series')
   check('the style counters are not offered in Settings → Documents & numbering', () => {

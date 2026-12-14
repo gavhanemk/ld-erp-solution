@@ -13,6 +13,7 @@ import {
   normaliseSpec,
   qtyCells,
   returnCells,
+  sendCells,
 } from '@ld-erp/shared'
 import { getPrintHeader } from '../lib/printData'
 import {
@@ -387,7 +388,7 @@ router.get('/job-work/:jobId/print', async (req, res) => {
     },
   })
   if (!job) throw new AppError('That challan does not exist.', 404, 'NOT_FOUND')
-  const cells = qtyCells(job.cells)
+  const cells = sendCells(job.cells)
   const sizes = await prisma.size.findMany({
     where: { id: { in: [...new Set(cells.map((c) => c.sizeId))] } },
     select: { id: true, code: true, sequence: true },
@@ -412,11 +413,6 @@ const seesCosts = (req: AuthRequest) =>
   userCan(req.user, 'sampling', 'approve') || userCan(req.user, 'accounts', 'view')
 const COSTS_HIDDEN = 'You need sampling approve or accounts view permission to see what a sample cost.'
 
-/**
- * How much of an item each main store has free for a sample line "From our
- * store": central stock (never a brand's share) less what is kept aside for
- * requisitions, as the stock writer will count it at the issue.
- */
 // Send out's e-way box: Job Work Out's rule on the job worker and the declared value.
 router.get('/:id/e-way-check', async (req: AuthRequest, res) => {
   const q = z
@@ -425,6 +421,12 @@ router.get('/:id/e-way-check', async (req: AuthRequest, res) => {
   const data = await prisma.$transaction((tx) => sampleEWay(tx, q.jobWorkerId, q.value))
   res.json({ success: true, data })
 })
+
+/**
+ * How much of an item each main store has free for a sample line "From our
+ * store": central stock (never a brand's share) less what is kept aside for
+ * requisitions, as the stock writer will count it at the issue.
+ */
 router.get('/:id/store-stock', async (req: AuthRequest, res) => {
   const { itemId } = z.object({ itemId: z.string().trim().min(1).max(100) }).parse(req.query)
   const data = await prisma.$transaction(async (tx) => {

@@ -16,6 +16,7 @@ import {
   fromSpec,
   gapsByTab,
   mergeItems,
+  openAdd,
   openParts,
   releaseGaps,
   SPEC_PARTS,
@@ -177,9 +178,7 @@ export function SampleSpecEditor({
     // The part the cursor is in adds its own line.
     const panel = (e.target as HTMLElement).closest<HTMLElement>('[data-spec-part]') ?? panelRef.current
     if (!panel || (e.target as HTMLElement).closest('[data-grid]')) return
-    const add = [...panel.querySelectorAll<HTMLButtonElement>('[data-grid-add]')].find(
-      (b) => !b.disabled
-    )
+    const add = openAdd([...panel.querySelectorAll<HTMLButtonElement>('[data-grid-add]')])
     if (!add) return
     e.preventDefault()
     const rows = () => [...panel.querySelectorAll<HTMLElement>('[data-grid] [data-grid-row]')]

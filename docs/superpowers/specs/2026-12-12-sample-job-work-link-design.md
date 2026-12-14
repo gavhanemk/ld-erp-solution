@@ -37,6 +37,7 @@ A sample's outside step (embroidery, printing, washing) sends pieces to a job wo
 
 - Job Work Out is being built in another session (Phase 4 on its own branch). Changes to its files stay small: the hub page gets the sample rows; nothing in its services changes. The e-way rule is called, not copied.
 - Transporter, LR number, LR date and the e-way bill number were not on a sample challan. The owner said yes to carrying them (12 Dec 2026): **one migration that only adds columns**, `20261212180000_sample_job_work_dispatch`, which must run on live **before** its PR merges.
+- Receive back (step 2) needed the receipt's paperwork too: a **second add-columns-only migration**, `20261212180100_sample_job_return_paperwork` (their challan date, why there is no document, vehicle, LR, e-way bill), also on live before the merge.
 
 ## Built in steps, each shown on localhost before the next
 

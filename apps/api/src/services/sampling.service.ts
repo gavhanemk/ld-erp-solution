@@ -912,10 +912,12 @@ export function fileLimitProblem(
   files: Array<{ roundId: string | null; kind: string; createdAt: Date }>
 ): string | null {
   if (files.length < SAMPLE_MAX_FILES) return null
+  // A request from before the limit may hold more than it allows.
+  const has = `${request.number} already has ${files.length} files${files.length > SAMPLE_MAX_FILES ? ` (${SAMPLE_MAX_FILES} at most)` : ''}`
+  const remove = files.length - SAMPLE_MAX_FILES + 1
   // "Remove one" only when one can be removed.
-  if (files.every((f) => attachmentLock(request, f)))
-    return `${request.number} already has ${SAMPLE_MAX_FILES} files, kept as the record of what was made.`
-  return `${request.number} already has ${SAMPLE_MAX_FILES} files. Remove one before adding another.`
+  if (files.every((f) => attachmentLock(request, f))) return `${has}, kept as the record of what was made.`
+  return `${has}. Remove ${remove === 1 ? 'one' : remove} before adding another.`
 }
 
 /**

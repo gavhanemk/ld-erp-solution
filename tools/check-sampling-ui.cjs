@@ -566,6 +566,13 @@ check('twenty files fit a request, any kind or round, said plainly when full (12
     filesFullText([...twenty(false).slice(1), { kind: 'OTHER', roundId: null, removable: true }]),
     'This request already has 20 files. Remove one before adding another.'
   )
+  // A request from before the limit may hold more: it is told how many, and how many to remove.
+  const over = [...twenty(false), ...twenty(true).slice(0, 3)]
+  assert.equal(filesFullText(over), 'This request already has 23 files (20 at most). Remove 4 before adding another.')
+  assert.equal(
+    filesFullText([...twenty(false), ...twenty(false).slice(0, 3)]),
+    'This request already has 23 files (20 at most), kept as the record of what was made.'
+  )
 })
 
 // ── Specification editor (phase 2): specRules ─────────────────────────────
@@ -969,6 +976,11 @@ check('each gap opens the part that fixes it, on one page of four parts', () => 
   // A draft opens with the parts still to finish unfolded, the finished ones folded.
   assert.deepEqual(spec2.openParts(byTab), ['style', 'materials', 'route'])
   assert.deepEqual(spec2.openParts(spec2.gapsByTab([])), [])
+  // Alt+A from outside every part adds in the first part that is open, never in a folded one.
+  const button = (name, disabled, folded) => ({ name, disabled, closest: (s) => (s === '[hidden]' && folded ? {} : null) })
+  const adds = [button('colour', false, true), button('measurement', true, false), button('material', false, false)]
+  assert.equal(spec2.openAdd(adds)?.name, 'material')
+  assert.equal(spec2.openAdd(adds.slice(0, 2)), undefined)
 })
 check('a complete round has nothing left; release gaps add the cutting rule', () => {
   assert.deepEqual(spec2.releaseGaps(sample(), ctxOf()), [])
@@ -2952,6 +2964,25 @@ check('Step done: its caption says what the click records', () => {
   assert.equal(flow.stepDoneMessage({ stage: 'Cutting', countedIn: 0, worked: 4, handedOnTo: 'Stitching', handedOn: 4 }), 'Cutting: 4 pieces done and handed on to Stitching.')
   assert.equal(flow.stepDoneMessage({ stage: 'Press', countedIn: 4, worked: 4, handedOnTo: null, handedOn: 0 }), 'Press: 4 pieces done.')
   assert.equal(flow.stepDoneMessage({ stage: 'Cutting', countedIn: 0, worked: 0, handedOnTo: 'Stitching', handedOn: 2 }), 'Cutting: 2 pieces handed on to Stitching.')
+})
+check('the link to a challan in Job Work Out is offered to whoever may open Job Work Out', () => {
+  const making = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../apps/web/src/components/sampling/SampleMaking.tsx'),
+    'utf8'
+  )
+  assert.match(making, /can\('inventory\.job-work', 'view'\) && \(\s*<Link[^>]*\/inventory\/job-work\?view=challans/)
+})
+check('Send out has its date, who sends it and the note at the top, as every process window does', () => {
+  const making = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../apps/web/src/components/sampling/SampleMaking.tsx'),
+    'utf8'
+  )
+  const send = making.slice(making.indexOf('function JobSendWindow'), making.indexOf('function JobReturnWindow'))
+  const top = send.slice(send.indexOf('title="Job worker"'), send.indexOf('title="Pieces"'))
+  assert.match(top, /<DateField label="Date sent"/)
+  assert.match(top, /label="Sent by"/)
+  assert.match(top, /label="Note"/)
+  assert.match(send, /sentOn: on \|\| undefined/)
 })
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {

@@ -724,7 +724,12 @@ async function main() {
       lrDate: today,
     })
   )
-  await act('JOB_SEND', send3(far.id, rest, { declaredValue: 500, eWayBillNo: '1234 5678 9012', eWayBillDate: today }))
+  const valued = [
+    { ...rest[0], value: 200 },
+    { ...rest[1], value: 300 },
+  ]
+  // The total sent is wrong on purpose: the lines' own values decide it.
+  await act('JOB_SEND', send3(far.id, valued, { declaredValue: 1, eWayBillNo: '1234 5678 9012', eWayBillDate: today }))
   const [nearJob, farJob] = doc.rounds[0].jobWorks.slice(-2)
   check('a sample challan keeps its dispatch details and the e-way answer, frozen', () => {
     assert.equal(nearJob.transporter, 'Example Transport')
@@ -733,6 +738,11 @@ async function main() {
     assert.equal(nearJob.eWayRequired, false)
     assert.match(nearJob.eWayReason, /^Not needed: within the state/)
     assert.equal(farJob.eWayBillNo, '123456789012')
+    assert.deepEqual(farJob.cells.map((c) => [c.colour, c.qty, c.value]), [
+      ['White', 1, 200],
+      ['Blue', 1, 300],
+    ])
+    assert.equal(Number(farJob.declaredValue), 500)
     assert.equal(farJob.eWayRequired, true)
     assert.match(farJob.eWayReason, /another state/)
   })
@@ -781,6 +791,11 @@ async function main() {
     assert.match(j.eWayReason, /^Not needed/)
     assert.equal(j.returns[0].noDocumentReason, 'Unregistered unit, no paper')
     assert.equal(nearPrint.body.data.template.title, 'DELIVERY CHALLAN')
+  })
+  const farPrint = await call('GET', `/sampling/job-work/${farJob.id}/print`)
+  check('the print has each line’s own value, not an average', () => {
+    expect(farPrint, 200)
+    assert.deepEqual(farPrint.body.data.job.cells.map((c) => c.value), [200, 300])
   })
   await act('MATERIAL', { materialId: doc.rounds[0].materials[0].id, kind: 'USE', qty: 10, reason: 'Made into the sample' })
   await act('CANCEL', 'Send out check complete')

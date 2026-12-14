@@ -42,6 +42,9 @@ export const SPEC_PARTS: ReadonlyArray<{ key: SpecTab; title: string }> = [
 /** The parts a draft opens unfolded: those still to finish. */
 export const openParts = (byTab: Record<SpecTab, SampleSpecGap[]>) =>
   SPEC_PARTS.filter((p) => byTab[p.key].length > 0).map((p) => p.key)
+/** Alt+A's add button: the first that can be pressed and is not in a folded part. */
+export const openAdd = <B extends { disabled: boolean; closest: (selector: string) => unknown }>(buttons: B[]) =>
+  buttons.find((b) => !b.disabled && !b.closest('[hidden]'))
 /** The part that fixes each part of the specification the gaps name. */
 export const GAP_TAB: Record<SampleSpecSection, SpecTab> = {
   style: 'style',

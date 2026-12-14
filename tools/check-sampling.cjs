@@ -1693,7 +1693,14 @@ async function main() {
   check('a twenty-first file is refused before it is sent, whatever its kind or round', () => {
     assert.equal(r.status, 409)
     assert.equal(r.body.code, 'TOO_MANY_FILES')
+    assert.match(r.body.message, / already has 20 files\. Remove one before adding another\.$/)
     assert.equal(roundLink.status, 409)
+  })
+  check('a request from before the limit, holding more, is told how many it has and how many to remove', () => {
+    const { fileLimitProblem } = require('../apps/api/src/services/sampling.service.ts')
+    const old = { number: 'SMP-OLD', cancelledAt: null, rounds: [] }
+    const files = Array.from({ length: 23 }, () => ({ roundId: null, kind: 'OTHER', createdAt: new Date() }))
+    assert.equal(fileLimitProblem(old, files), 'SMP-OLD already has 23 files (20 at most). Remove 4 before adding another.')
   })
   // Room again: the notes past the first two go before release.
   for (const n of others.splice(2)) await action('DETACH', { attachmentId: n.id, reason: 'Too many notes' })
