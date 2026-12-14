@@ -245,6 +245,11 @@ async function main() {
     must(await call('POST', `/purchase/qc/${qc2.id}/cancel`, { reason: 'ZZTEST checked the wrong roll' }), 'cancel QC 2')
     const { all } = await run('grn-qc-register', { q: A7.g.grnNumber })
     check('GRN QC Register: a cancelled check adds nothing to Rejected', near(grandQty(all, 'rejected'), 0), { rejected: grandQty(all, 'rejected'), rows: all.rows.length })
+    // Goods Receipt Register: Rejected and the QC state come from the live checks.
+    const grnRow = async (n: string) => ((await run('goods-receipt-register', { q: n })).all.rows as Array<Record<string, unknown>>).find((r) => r.grnNumber === n)
+    const r6 = await grnRow(A6.g.grnNumber), r7 = await grnRow(A7.g.grnNumber)
+    check('Goods Receipt Register: 10 of 30 mtr rejected on QC shows Rejected 10, QC "Part rejected"', !!r6 && near(r6.rejected, 10) && r6.qcState === 'Part rejected', r6 && { rejected: r6.rejected, qc: r6.qcState })
+    check('Goods Receipt Register: a receipt whose check was cancelled reads "Not checked", nothing rejected', !!r7 && near(r7.rejected, 0) && r7.qcState === 'Not checked', r7 && { rejected: r7.rejected, qc: r7.qcState })
   }
 
   // ── What the final audit found on the money side (14 Dec 2026) ──

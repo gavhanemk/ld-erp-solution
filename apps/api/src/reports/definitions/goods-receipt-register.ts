@@ -18,6 +18,7 @@ import {
   sumByItem,
   topWithRest,
 } from './shared'
+import { qcByGrnLine } from '../../services/grnQc.service'
 
 /** Refused is the one state on a receipt that needs somebody to act. */
 const STATUS_TONE: Record<string, Tone> = {
@@ -81,7 +82,8 @@ export const goodsReceiptRegister: ReportDefinition = {
       key: 'status',
       label: 'Status',
       type: 'select',
-      options: Object.entries(STATUS_WORDS).map(([value, label]) => ({ value, label })),
+      // A receipt is saved Received and can be cancelled; nothing else is ever written to it.
+      options: (['ACCEPTED', 'CANCELLED'] as const).map((value) => ({ value, label: STATUS_WORDS[value] })),
     },
     {
       key: 'billing',
@@ -105,6 +107,8 @@ export const goodsReceiptRegister: ReportDefinition = {
     { key: 'ordered', label: 'Ordered', type: 'qty', total: 'none' },
     { key: 'received', label: 'Received', type: 'qty', total: 'sum' },
     { key: 'rejected', label: 'Rejected', type: 'qty', total: 'sum' },
+    // From the quality check (optional), not the receipt: a receipt line's own rejected figure is always 0.
+    { key: 'qcState', label: 'QC', type: 'text', width: 13 },
     { key: 'accepted', label: 'Into Stock', type: 'qty', total: 'sum' },
     { key: 'billedQty', label: 'Billed', type: 'qty', total: 'sum' },
     { key: 'unbilledQty', label: 'Not Billed', type: 'qty', total: 'sum' },
@@ -205,10 +209,10 @@ export const goodsReceiptRegister: ReportDefinition = {
         supplier: { select: { name: true } },
         lines: {
           select: {
+            id: true,
             itemId: true,
             orderedQty: true,
             receivedQty: true,
-            rejectedQty: true,
             acceptedQty: true,
             unitRate: true,
             uomFactor: true,
@@ -227,6 +231,10 @@ export const goodsReceiptRegister: ReportDefinition = {
         },
       },
     })
+
+    // What the checks not cancelled rejected on each line (audit 14 Dec 2026: Rejected read the receipt line's
+    // own figure, pinned at 0 since QC moved to its own checks, so it was always nothing).
+    const qc = await qcByGrnLine(tx, receipts.flatMap((g) => g.lines.map((l) => l.id)))
 
     const all = receipts.flatMap((g) =>
       // With an item picked, its lines only (audit 14 Dec 2026: the other lines of its receipts came too).
@@ -255,7 +263,16 @@ export const goodsReceiptRegister: ReportDefinition = {
           uom: l.item.uom?.symbol ?? '',
           ordered: Number(l.orderedQty),
           received,
-          rejected: Number(l.rejectedQty),
+          rejected: round2(qc.get(l.id)?.rejected ?? 0),
+          qcState: cancelledReceipt
+            ? ''
+            : !qc.has(l.id)
+              ? 'Not checked'
+              : (qc.get(l.id)!.rejected ?? 0) <= 0
+                ? 'Passed'
+                : qc.get(l.id)!.rejected >= received - 0.0005
+                  ? 'Rejected'
+                  : 'Part rejected',
           accepted: Number(l.acceptedQty),
           billedQty,
           unbilledQty,
@@ -385,10 +402,10 @@ export const goodsReceiptRegister: ReportDefinition = {
             tone: 'warn',
           },
           {
-            label: 'Waiting for checking',
-            value: live.filter((r) => r.status === 'QC_PENDING').length || null,
+            label: 'Not yet checked',
+            value: live.filter((r) => r.qcState === 'Not checked').length || null,
             format: 'integer',
-            basis: 'receipt lines booked in but not yet passed or refused',
+            basis: 'receipt lines with no quality check (checking is optional)',
             tone: 'warn',
           },
         ],
