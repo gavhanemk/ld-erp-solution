@@ -61,6 +61,7 @@ export function ReceiptWindow({
   onSave,
   onClose,
   children,
+  draftAction,
 }: {
   dialogRef: RefObject<HTMLDivElement | null>
   titleId: string
@@ -73,6 +74,8 @@ export function ReceiptWindow({
   onSave: () => void
   onClose: () => void
   children: ReactNode
+  /** "Save draft" (14 Dec 2026), drawn before the main button in the header and the footer. */
+  draftAction?: ReactNode
 }) {
   useEffect(() => {
     const previous = document.body.style.overflow
@@ -102,6 +105,7 @@ export function ReceiptWindow({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
+            {draftAction && <div className="hidden md:block">{draftAction}</div>}
             <div className="hidden md:block">
               <button className="btn-primary" onClick={onSave} disabled={saveDisabled}>
                 {icon}
@@ -124,6 +128,7 @@ export function ReceiptWindow({
           <button className="btn-secondary" onClick={onClose} disabled={saving}>
             Cancel
           </button>
+          {draftAction}
           <button className="btn-primary" onClick={onSave} disabled={saveDisabled} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
             {icon}
             {saveLabel}
@@ -282,7 +287,7 @@ export function ReceiptFacts({
  * address changed tomorrow does not rewrite a receipt saved today), else the
  * default on file.
  */
-export function useSupplierAddresses(supplierId: string | null | undefined, snapshot: string | null | undefined) {
+export function useSupplierAddresses(supplierId: string | null | undefined, snapshot: string | null | undefined, preferId?: string | null) {
   const [addresses, setAddresses] = useState<SupplierAddressRow[]>([])
   const [addressId, setAddressId] = useState('')
   useEffect(() => {
@@ -299,7 +304,8 @@ export function useSupplierAddresses(supplierId: string | null | undefined, snap
         setAddresses(res.data)
         const shot = snapshot?.trim()
         const same = shot ? res.data.find((a) => addressLine(a) === shot) : undefined
-        setAddressId(same?.id ?? (res.data.find((a) => a.isDefault) ?? res.data[0])?.id ?? '')
+        const preferred = preferId ? res.data.find((a) => a.id === preferId) : undefined
+        setAddressId(preferred?.id ?? same?.id ?? (res.data.find((a) => a.isDefault) ?? res.data[0])?.id ?? '')
       })
       .catch(() => {
         if (!cancelled) setAddresses([])
@@ -307,7 +313,7 @@ export function useSupplierAddresses(supplierId: string | null | undefined, snap
     return () => {
       cancelled = true
     }
-  }, [supplierId, snapshot])
+  }, [supplierId, snapshot, preferId])
   return { addresses, addressId, setAddressId }
 }
 
@@ -896,6 +902,7 @@ export function NoteAndAttachments({
   onError,
   onCountChange,
   notesId,
+  fileNote,
 }: {
   notes: string
   onNotes: (v: string) => void
@@ -906,6 +913,8 @@ export function NoteAndAttachments({
   onError: (message: string) => void
   onCountChange: (n: number) => void
   notesId?: string
+  /** Said under Attachments, e.g. that a draft keeps no files (14 Dec 2026). */
+  fileNote?: string
 }) {
   return (
     <div className="border-border mt-2 grid gap-3 border-t pt-2 sm:grid-cols-2">
@@ -924,6 +933,7 @@ export function NoteAndAttachments({
             </span>
           </span>
         </div>
+        {fileNote && <p className="warn-text mb-1.5 text-xs font-medium">{fileNote}</p>}
         <AttachmentsBox ref={attachmentsRef} basePath="/purchase/grn" linkBasePath="/purchase/grn-attachments" recordId={recordId} onError={onError} onCountChange={onCountChange} />
       </div>
     </div>

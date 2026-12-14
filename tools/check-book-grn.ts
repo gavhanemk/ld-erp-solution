@@ -784,7 +784,7 @@ async function draftsSection() {
   check('a draft moves nothing: PO figures, receipts, packages unchanged', JSON.stringify(after) === JSON.stringify(before), { before, after })
 
   await new Promise((r) => setTimeout(r, 20))
-  const again = await call('PUT', `/purchase/grn-drafts/${id}`, draftBody([A.id, B.id], { challanNo: `ZZDR-${stamp}-2` }))
+  const again = await call('PATCH', `/purchase/grn-drafts/${id}`, draftBody([A.id, B.id], { challanNo: `ZZDR-${stamp}-2` }))
   const reread = (await call('GET', `/purchase/grn-drafts/${id}`)).body?.data
   check(
     'saving again updates the same draft',

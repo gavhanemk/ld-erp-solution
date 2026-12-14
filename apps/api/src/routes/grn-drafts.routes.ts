@@ -126,7 +126,7 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
 })
 
 /** Saving the same draft again: what was typed replaces what was there. */
-router.put('/:id', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+router.patch('/:id', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const before = await prisma.grnDraft.findUnique({ where: { id: req.params.id }, select: { id: true, kind: true, supplierId: true, poIds: true, challanNo: true } })
   if (!before) throw new AppError('This draft was booked or deleted — save it again as a new draft.', 404, 'DRAFT_NOT_FOUND')
   const data = draftSchema.parse(req.body)
