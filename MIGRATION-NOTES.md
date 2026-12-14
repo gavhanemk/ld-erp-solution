@@ -149,9 +149,9 @@ Design: `docs/15-job-work-out.md` §15.
 
 **Migrations**, on branch `feat/sticker-tracking-phase-8` (stacked on Phases 3–7). Local only; not on live. They go on live after Phase 6's one, and only after "APPROVED FOR LIVE".
 
-- `20261213100800_paper_card_enums`: `ContractorSource` gains `PAPER`; `WipEventType` gains `RECUT`; the new enums `FloorCardKind` and `CardEntryStatus`. In a migration of their own, as Postgres needs.
-- `20261213100900_paper_cards`: the `floor_cards` table (each print of a work card, a version), the `card_entries` table (each paper card entered by the office), and `wip_events.cardEntryId`.
-- `20261213100950_card_contractor_time_zone` (the owner's answers of 14 Dec 2026): `company.timeZone`, the time zone the floor's days are counted in, empty until set in Settings → Company; and `process_transfers.contractorId`, who the bundles were given to when sent, with its index and foreign key, empty on every transfer sent before.
+- `20261214150800_paper_card_enums`: `ContractorSource` gains `PAPER`; `WipEventType` gains `RECUT`; the new enums `FloorCardKind` and `CardEntryStatus`. In a migration of their own, as Postgres needs.
+- `20261214150900_paper_cards`: the `floor_cards` table (each print of a work card, a version), the `card_entries` table (each paper card entered by the office), and `wip_events.cardEntryId`.
+- `20261214151000_card_contractor_time_zone` (the owner's answers of 14 Dec 2026): `company.timeZone`, the time zone the floor's days are counted in, empty until set in Settings → Company; and `process_transfers.contractorId`, who the bundles were given to when sent, with its index and foreign key, empty on every transfer sent before.
 
 Design: `docs/16-sticker-tracking.md` §22.
 
