@@ -32,7 +32,7 @@ import { BOM_STATUSES, bomListWhere, type BomFacet } from '../lib/bomList'
 import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
-import { isAdmin, maySeeCosts, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
 import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
@@ -52,6 +52,7 @@ import {
 import { onStyles, saveWashCareOption, someCodes, stylesWithWashCare } from '../lib/washCare'
 import { ensureJobWorkerStore } from '../services/jobWork/stores'
 import { createStyleRecord, newStyleRoutingSchema, prepareStyleInput, styleInclude, type NewStyleRouting } from '../lib/styleSave'
+import { parameterValueClash } from '../lib/parameterValues'
 import {
   assertVersionFree,
   bomName,
@@ -191,6 +192,15 @@ const UOM_USES: Record<string, DeleteUse> = {
 
 const router = Router()
 const MODULE = 'masters'
+/**
+ * A sample's style is made on the Masters style form (14 Dec 2026) by people
+ * with Sampling rights alone: the lists that form reads are theirs to read.
+ */
+const SAMPLE_STYLE_MAKERS: Array<[string, string]> = [
+  ['sampling', 'create'],
+  ['sampling', 'edit'],
+]
+const readStyleForm = requireAnyPermission([[MODULE, 'view'], ...SAMPLE_STYLE_MAKERS])
 
 /**
  * A filter on a typed-in column (a style's season, a customer's state): the
@@ -981,16 +991,8 @@ router.post('/parameters/:id/values', requirePermission(MODULE, 'create'), async
  * papers that are already printed. A value never used can be deleted; one
  * that variants carry stays, switched off, so their history keeps it.
  */
-const valueClash = async (parameterId: string, field: 'name' | 'code', value: string, exceptId?: string) => {
-  const clash = await prisma.parameterValue.findFirst({
-    where: { parameterId, [field]: { equals: value, mode: 'insensitive' }, ...(exceptId ? { NOT: { id: exceptId } } : {}) },
-    include: { parameter: { select: { name: true } } },
-  })
-  if (clash) {
-    const off = clash.isActive ? '' : ' (switched off: edit it and tick Active to use it again)'
-    throw new ZodError([{ code: 'custom', path: [field], message: `${clash.parameter.name} has ${clash.name} (${clash.code}) already${off}.` }])
-  }
-}
+const valueClash = (parameterId: string, field: 'name' | 'code', value: string, exceptId?: string) =>
+  parameterValueClash(prisma, parameterId, field, value, exceptId)
 
 router.use(
   '/parameter-values',
@@ -1402,7 +1404,7 @@ router.delete('/styles/:id', requirePermission(MODULE, 'delete'), async (req: Au
  * (2 Dec 2026), switched-on values in the master's order. Under Styles, so
  * the style form reads it with Styles access alone.
  */
-router.get('/styles/colours', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/styles/colours', readStyleForm, async (req, res) => {
   const { parameterId, values } = await colourMaster()
   // With a style: the colours its finished-goods items are in, which stay on it.
   const styleId = typeof req.query.styleId === 'string' ? req.query.styleId : ''
@@ -1458,7 +1460,7 @@ router.post('/styles/colour-check/use', requirePermission(MODULE, 'edit'), async
  * fabrics and parents, never a colour variant), and where "+ New fabric"
  * files a new one. `keep`: the style's own fabric, even if switched off since.
  */
-router.get('/styles/fabric-items', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/styles/fabric-items', readStyleForm, async (req, res) => {
   const keep = typeof req.query.keep === 'string' && req.query.keep ? req.query.keep : undefined
   res.json({ success: true, data: await styleFabricItems(keep) })
 })
@@ -1519,7 +1521,7 @@ const choiceOf = (r: Prisma.RoutingGetPayload<{ select: typeof routingChoice }>)
  * is worked out on the form as the garment type is typed — own, then the one
  * chosen, then its garment type's, then any style's (trackedRoutings).
  */
-router.get('/styles/routing-choices', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/styles/routing-choices', readStyleForm, async (req, res) => {
   const styleId = typeof req.query.styleId === 'string' ? req.query.styleId : ''
   const [own, shared] = await Promise.all([
     styleId ? prisma.routing.findMany({ where: { styleId, isActive: true }, select: routingChoice, orderBy: { updatedAt: 'desc' } }) : Promise.resolve([]),
@@ -2435,6 +2437,7 @@ router.use(
   '/dropdown-values',
   crudRouter({
     model: 'dropdownValue',
+    readableAlsoBy: SAMPLE_STYLE_MAKERS,
     module: MODULE,
     entityType: 'DropdownValue',
     createSchema: createDropdownValueSchema,
@@ -2958,6 +2961,7 @@ router.use(
   '/size-groups',
   crudRouter({
     model: 'sizeGroup',
+    readableAlsoBy: SAMPLE_STYLE_MAKERS,
     module: MODULE,
     entityType: 'SizeGroup',
     createSchema: createSizeGroupSchema,

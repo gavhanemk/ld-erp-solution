@@ -1,13 +1,15 @@
 import { Router } from 'express'
 import { prisma } from '@ld-erp/database'
 import { z } from 'zod'
-import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { samplingEnabled } from '../lib/pilot'
 import { removeObject, signedDownloadUrl, signedUploadUrl, storagePathFor } from '../lib/storage'
 import { peekStyleCode } from '../lib/masterCode'
 import { createItemRecord } from '../lib/itemMaster'
+import { colourMaster } from '../lib/styleColours'
+import { addParameterValue } from '../lib/parameterValues'
 import {
   SAMPLE_MATERIAL_TYPES,
   normaliseSpec,
@@ -180,6 +182,37 @@ router.get('/items/search', async (req, res) => {
   const q = sampleItemSearchSchema.parse(req.query)
   res.json({ success: true, data: await searchSampleItems(prisma, q.q, q.limit) })
 })
+
+/**
+ * A buyer's colour added from a sample's style form (14 Dec 2026): into
+ * Masters → Parameters → Colour, as Masters adds one, by whoever may make the
+ * sample's style. One spelling everywhere still holds.
+ */
+router.post(
+  '/colours',
+  requireAnyPermission([
+    ['sampling', 'create'],
+    ['sampling', 'edit'],
+  ]),
+  async (req: AuthRequest, res) => {
+    const { name } = z
+      .object({ name: z.string().trim().min(1, 'Type the colour').max(50, 'Keep the colour to 50 characters') })
+      .strict()
+      .parse(req.body)
+    const colour = await prisma.$transaction(async (tx) => {
+      const { parameterId } = await colourMaster(tx)
+      return addParameterValue(tx, parameterId, name)
+    })
+    await writeAuditLog(req, {
+      module: 'masters',
+      action: 'CREATE',
+      entityType: 'ParameterValue',
+      entityId: colour.id,
+      after: { ...colour, parameter: 'Colour', from: 'sample style form' },
+    })
+    res.status(201).json({ success: true, data: colour })
+  }
+)
 router.post('/items', requirePermission('sampling', 'edit'), async (req: AuthRequest, res) => {
   // A material added from a sample is always coded from its category and in
   // use: typing a code of one's own, or adding one switched off, is for

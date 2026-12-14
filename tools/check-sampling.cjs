@@ -1324,6 +1324,39 @@ async function main() {
     assert.equal(preview.body.data.code, devStyle.code)
     assert.equal(previewViewOnly.status, 403)
   })
+  // The Masters style form on a sample (14 Dec 2026): its lists, read with Sampling rights alone.
+  const samplerOnly = 'sampling:view,sampling:create,sampling:edit'
+  const mastersGet = async (path, perms) => {
+    const res = await fetch(origin + '/masters' + path, { headers: perms !== undefined ? { 'x-permissions': perms } : {} })
+    return { status: res.status, body: await res.json() }
+  }
+  const formReads = [
+    '/styles/colours',
+    '/size-groups?limit=500&sort=name&order=asc',
+    '/dropdown-values?list=GARMENT_TYPE&sort=label&order=asc',
+    '/dropdown-values?list=WASH_CARE&limit=200',
+    '/styles/fabric-items',
+    '/styles/routing-choices',
+  ]
+  const readsBySampler = await Promise.all(formReads.map((p) => mastersGet(p, samplerOnly)))
+  const coloursViewOnly = await mastersGet('/styles/colours', viewOnly)
+  check('a sampler can read the style form’s lists without Masters rights', () => {
+    readsBySampler.forEach((r, i) => assert.equal(r.status, 200, `${formReads[i]}: ${JSON.stringify(r.body)}`))
+    assert.equal(coloursViewOnly.status, 403)
+  })
+  const seaGreen = `ZZ Sea Green ${stamp}`
+  const sampleColourAdded = await call('POST', '/colours', { name: seaGreen }, samplerOnly)
+  const newColourTwice = await call('POST', '/colours', { name: seaGreen.toLowerCase() }, samplerOnly)
+  const sampleColourViewOnly = await call('POST', '/colours', { name: `ZZ Plum ${stamp}` }, viewOnly)
+  const sampleColoursAfter = await mastersGet('/styles/colours', samplerOnly)
+  check('a colour added from a sample joins Parameters → Colour, spelt once', () => {
+    assert.equal(sampleColourAdded.status, 201, JSON.stringify(sampleColourAdded.body))
+    assert.equal(sampleColourAdded.body.data.name, seaGreen)
+    assert.ok(sampleColoursAfter.body.data.values.some((v) => v.name === seaGreen))
+    assert.equal(newColourTwice.status, 400)
+    assert.match(newColourTwice.body.message, new RegExp(`has ${seaGreen} \\(`))
+    assert.equal(sampleColourViewOnly.status, 403)
+  })
   check('the merchandiser makes a development style for the request', () => {
     assert.equal(devStyle.stage, 'DEVELOPMENT')
     // Our own code (12 Dec 2026): LDCM, the garment, the season's year, a running number.

@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { ZodError, type ZodTypeAny } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { isAdmin, requirePermission, type AuthRequest } from '../middleware/auth'
+import { isAdmin, requireAnyPermission, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from './audit'
 import { isGeneratedCode, withGeneratedCode } from './masterCode'
 import { tableOf, usesOfRecord } from './recordUses'
@@ -12,6 +12,12 @@ export interface CrudOptions {
   model: string
   /** Permission module these routes are guarded by, e.g. 'masters'. */
   module: string
+  /**
+   * Other rights that may also read the list and a record (never change
+   * them): a Masters list the style form reads, opened to a sample's style
+   * with Sampling rights (14 Dec 2026).
+   */
+  readableAlsoBy?: Array<[module: string, action: string]>
   /** Name recorded in the audit trail, e.g. 'Customer'. */
   entityType: string
   createSchema: ZodTypeAny
@@ -256,6 +262,7 @@ export function crudRouter(options: CrudOptions): Router {
   const {
     model,
     module,
+    readableAlsoBy = [],
     entityType,
     createSchema,
     updateSchema,
@@ -284,6 +291,10 @@ export function crudRouter(options: CrudOptions): Router {
   } = options
 
   const router = Router({ mergeParams: true })
+  // The list and a record: the module's view right, or another named for this list.
+  const canRead = readableAlsoBy.length
+    ? requireAnyPermission([[module, 'view'], ...readableAlsoBy])
+    : requirePermission(module, 'view')
 
   // The factory is generic over 56 models, so the delegate is reached
   // dynamically. Prisma's per-model types cannot be expressed here.
@@ -395,7 +406,7 @@ export function crudRouter(options: CrudOptions): Router {
     })
   }
 
-  router.get('/', requirePermission(module, 'view'), async (req: AuthRequest, res) => {
+  router.get('/', canRead, async (req: AuthRequest, res) => {
     const page = Math.max(1, Number(req.query.page) || 1)
     const limit = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(req.query.limit) || 25))
     const { sortField, sortOrder } = sortOf(req)
@@ -420,7 +431,7 @@ export function crudRouter(options: CrudOptions): Router {
     })
   })
 
-  router.get('/:id', requirePermission(module, 'view'), async (req: AuthRequest, res) => {
+  router.get('/:id', canRead, async (req: AuthRequest, res) => {
     const row = await delegate().findUnique({ where: { id: req.params.id }, include })
     if (!row) throw new AppError(`${entityType} not found`, 404, 'NOT_FOUND')
     res.json({ success: true, data: afterRead ? (await afterRead([row]))[0] : row })
