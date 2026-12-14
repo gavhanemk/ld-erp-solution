@@ -7,6 +7,24 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 14 Dec 2026 — Save draft for Receive goods and Book GRN
+
+**Migration:** `20261214120000_grn_drafts`
+**Branch:** `feat/grn-drafts`, stacked on `feat/book-grn`. Design: `docs/superpowers/specs/2026-12-12-grn-drafts-design.md`.
+
+**What it changes:** additive only; no existing row changes.
+- New enum `GrnDraftKind` (`RECEIVE`, `BOOK`).
+- New table `grn_drafts`: kind, supplier, PO ids, challan, the window's state as JSON, who saved it and when.
+- Nothing that reads receipts ever reads it.
+
+**On live:** not applied. It goes on live **before** this branch is merged (and after `20261212130000_grn_multi_po`), only after the owner writes APPROVED FOR LIVE, with a backup first.
+
+**Rollback:** drop the table and the type. No receipt depends on them; open drafts are lost.
+
+**What you have to do:** `migrate deploy`, then `prisma generate`.
+
+---
+
 ## 12 Dec 2026 — Book GRN: one goods receipt against several POs
 
 **Migration:** `20261212130000_grn_multi_po`
