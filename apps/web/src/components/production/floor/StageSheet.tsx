@@ -185,6 +185,7 @@ const EVENT_LABEL: Record<string, string> = {
   SIZE_CHANGE: 'Size change',
   SPLIT: 'Split',
   REGROUP: 'Re-bundled after the wash',
+  RECUT: 'Recut from an end-bit',
 }
 
 export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void }) {

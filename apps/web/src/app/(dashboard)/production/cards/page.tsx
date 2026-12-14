@@ -340,9 +340,10 @@ function EnterFromCard() {
     setBusyId(e.id)
     try {
       const r = await api.post<{ message: string }>(`/production/cards/entries/${e.id}/approve`, {})
-      setSaid({ tone: 'good', text: `${e.code}: ${r.message}` })
       loadLists()
-      if (card) void open(card.transfer.number)
+      // Opening the card again clears what was said: say it after.
+      if (card) await open(card.transfer.number)
+      setSaid({ tone: 'good', text: `${e.code}: ${r.message}` })
     } catch (err) {
       setSaid({ tone: 'bad', text: err instanceof ApiError ? err.message : 'Could not approve it.' })
     } finally {
@@ -354,10 +355,10 @@ function EnterFromCard() {
     setBusyId(e.id)
     try {
       await api.post(`/production/cards/entries/${e.id}/undo`, { reason })
-      setSaid({ tone: 'good', text: `${e.code}: the entry of ${day(e.createdAt)} is taken back.` })
       setUndoing(null)
       loadLists()
-      if (card) void open(card.transfer.number)
+      if (card) await open(card.transfer.number)
+      setSaid({ tone: 'good', text: `${e.code}: the entry of ${day(e.createdAt)} is taken back.` })
     } catch (err) {
       setSaid({ tone: 'bad', text: err instanceof ApiError ? err.message : 'Could not take it back.' })
     } finally {
