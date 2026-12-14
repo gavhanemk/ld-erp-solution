@@ -1634,7 +1634,7 @@ For the owner, who ships them one at a time, in order. Each branch is stacked on
 | 5 — wash lots and bundle split | `feat/sticker-tracking-phase-5` | `20261214150500_sticker_regroup_enums`; `20261214150600_sticker_wash_lots` (it also adds the `WL` number series) | Masters → Processes: tick "Bundles go through it in lots" on the washing process(es). Settings → Number series: check the WL series reads as wanted. The print settings' notes: bundle and wash-lot tags on synthetic label stock for the wash. |
 | 6 — reports | `feat/sticker-tracking-phase-6` | `20261214150700_process_normal_turnaround` | Optional: Masters → Processes → Normal turnaround (days) for each in-house process. Where blank, the days-held setting (Settings → Preferences, 7 days) decides. Job work orders need their due dates for work at a unit to be judged. |
 | 7 — saves kept on the phone | `feat/sticker-tracking-phase-7` | none | Nothing. Contractors' phones need an ordinary browser window (not private browsing) for saves to be kept with no signal. |
-| 8 — paper cards and office entry | `feat/sticker-tracking-phase-8` | `20261213100800_paper_card_enums`; `20261213100900_paper_cards` | Settings → Preferences → Paper cards: check the five settings (§22.6); the defaults are the owner's. For the photo of a card, file storage must be set up, as for other attachments. Print the work cards from a transfer's window and the lay sheets from a cutting issue. |
+| 8 — paper cards and office entry | `feat/sticker-tracking-phase-8` | `20261213100800_paper_card_enums`; `20261213100900_paper_cards`; `20261213100950_card_contractor_time_zone` | Settings → Company: set the time zone; the floor's days are counted in it, and cards cannot be entered until it is set. Settings → Preferences → Paper cards: check the five settings (§22.6); the defaults are the owner's. For the photo of a card, file storage must be set up, as for other attachments. Print the work cards from a transfer's window and the lay sheets from a cutting issue. |
 
 **Checks, 14 Dec 2026** (one full run on `feat/sticker-tracking-phase-8`, `main` still at `16869a0d`): everything passes on the demo except one line of the Job Work Out check, a stock value that drifts on the shared demo (₹67.63 against ₹68.68; not sticker code). On a copy of live every check that can run there passes, the paper-card check included (63). The floor checks of Phases 3–5 give their test item a GST rate when the database's finished goods have none, so they run there too. The production-floor, packet FIFO, carton and garment-tag checks run on the demo only, by design. The Job Work Out check needs its API, which runs on the demo. Type checks for the API, the web and the database package are clean. Each branch's checks are run again after it is rebased, before it goes up.
 
@@ -1699,15 +1699,18 @@ Every floor step can now be recorded three ways, and all three write the same fl
 - **The lay sheet** (`/print/lay-sheet/<cutting issue>`) for a cutting issue still with the cutter. It lists the rolls the cutter may lay — this order's fabric on the floor, held by that cutter or by cutting — with blank plies, end-bit, damage and reason no. for each, spare rows, and the order's sizes with boxes for the pieces cut. The office enters the lay from it on the lay entry screen, as before.
 - **Enter from card** (`/production/cards`, Production Floor → Enter from card). It is keyboard-first and follows the paper's order:
   - the card (scan its QR or type its number), the work date and a note at the top;
-  - the contractor printed on the card, changeable only with a reason (P9);
+  - the contractor printed on the card — the one the bundles were given to — changeable only with a reason (P9);
   - "Signed or thumbed by the contractor";
   - then the rows, each checking itself as it is typed: received = done + alter + damaged + short + still in hand;
   - or totals by size, with the split shown before it is saved (P3), on this card or across every open card at the step (P4);
   - the process's own fields and an optional photo of the card;
   - **Save card** (Ctrl+S) is never greyed out: what is missing is said under it.
 
-  A card is entered in parts. What a phone, a floor scan or an earlier card entered shows locked, with how, by whom and when (P1). Below the form are cards waiting for approval (Approve, for a production manager), cards entered lately (Take back), and a recut panel (P12).
-- **Recut** (P12): a damaged panel cut again from a scanned end-bit and put back in hand in its bundle. The fabric comes off the end-bit, and the trace records the end-bit → bundle link. The backfill works the link out too.
+  A card is entered in parts, and one row takes several entries over time, each one new pieces (P2). What a phone, a floor scan or an earlier card entered shows under the row, with how, by whom and when; the same pieces typed again are more than is there, and the floor ledger refuses them (P1). Below the form are cards waiting for approval (Approve, for a production manager), cards entered lately (Take back), and a recut panel (P12) with Take back for a recut.
+- **Recut** (P12): a damaged panel cut again from a scanned end-bit and put back in hand in its bundle. The fabric comes off the end-bit, and the trace records the end-bit → bundle link. The backfill works the link out too. A recut is taken back while nothing has moved on: the piece goes back among the damaged, the fabric back on the end-bit, and the link is undone.
+- **Who the bundles are given to.** Send on asks for it at the next stage, the step's planned contractor to start with (the owner, 14 Dec 2026). The transfer keeps it (`process_transfers.contractorId`), its window shows "Given to", and the work card prints it. A transfer sent before this was asked prints the step's planned contractor, as before.
+- **The floor's days** are counted in the company's time zone, set in Settings → Company (`company.timeZone`), never one from code: a card's work date, late entries, the contractor day list. Until it is set, a card is not entered, and the screen says where to set it.
+- **The card's second-language words** are in one file, `apps/web/src/lib/card-words.json`, each beside what it means, to be corrected there without a change of code.
 - **Reports**:
   - Floor Performance's "Scan rate" is replaced by **How entries were made**: phone, floor scan, paper, typed, week by week, stage by stage and person by person.
   - New: **Open Work Cards** (P17, P13) and the **Contractor Day List** (P23).
@@ -1722,44 +1725,48 @@ Every floor step can now be recorded three ways, and all three write the same fl
 
 | # | Case | What the ERP does | Tested |
 |---|---|---|---|
-| P1 | Same work entered twice: phone then paper, two copies of a card, an offline phone save arriving later | Each part of a row — its count-in, its work — is entered once. The second is refused, naming the first entry, how it was made, who and when; the screen shows it locked. A phone save kept with no signal that was made before the card was entered is refused, naming the card; one made after it is new work | check P1 ×6, browser |
-| P2 | Partial return | The card is entered in parts and stays open; a reprint shows only what is still out | check |
+| P1 | Same work entered twice: phone then paper, two copies of a card, an offline phone save arriving later | A row takes several entries, each new pieces, and what was entered shows under it: how, who and when. The same pieces typed again are more than is in hand, and the floor ledger refuses them, naming the entries before ("entered before: 7 done — paper card …, by … on …"); a count-in when all that was sent is counted in is refused the same way. An entry waiting for approval holds back what it counts in, so it still goes in when approved. A phone save kept with no signal that was made before the card was entered is refused, naming the card; one made after it is new work | check P1 ×8, browser |
+| P2 | Partial return | One row takes several entries over time (the owner: 60 back today, 40 tomorrow). Tested as 6 back five days ago and 5 four days later, on the same row of the same card; the 5 typed a second time are refused, and the row then has nothing left to take. A reprint still shows only what is still out | check ×5, browser ×2 |
 | P3 | Tickets lost; pieces back loose by size | Totals by size, shared over the card's bundles of that size, oldest first; the split shown before saving; the entry marked "by size" | check ×3, browser |
 | P4 | Loose pieces across two cards of the same contractor and step | Totals by size across every open card at the step | check |
 | P5 | Contractor writes 100, office counts 98 | Both kept on the entry; the office count goes in the ledger; the 2 are short against the contractor until a supervisor settles them (Decide, as any short at a step) | check ×2 |
 | P6 | More back than sent | Held as excess on the entry, not added to the ledger; the save says so | check |
-| P7 | Card back days late | The work date is required; never after today, never before the bundles' last entry. Older than the set days, an operator's entry waits for a production manager; nothing counts until it is approved. A manager's own entry goes straight in | check ×6 |
+| P7 | Card back days late | The work date is required; never after today, never before the bundles' last entry, counted in the company's time zone (Settings → Company). Older than the set days, an operator's entry waits for a production manager; nothing counts until it is approved. A manager's own entry goes straight in | check ×6, the time zone ×2 |
 | P8 | Card lost | Reprinted as a duplicate; the one before is refused if it turns up | check ×3, browser |
-| P9 | A different contractor did the work | Changed on the screen, with a reason kept on the entry | check ×2 |
+| P9 | A different contractor did the work | The card names the contractor the bundles were given to, picked when they were sent (the step's planned one unless changed); the entry starts with them. Changed on the screen only with a reason, kept on the entry | check ×6, browser ×2 |
 | P10 | Contractor's helper | Recorded under the card's contractor; the helper's name goes in the note | check |
 | P11 | Alteration | The Alter column; the alteration card prints, refers to the work card and pays nothing new; entered, the pieces are put right | check ×2 |
-| P12 | A panel damaged at stitching can be recut | The end-bit is scanned: the bundle's own roll, or another of the same fabric and lot. The piece goes back in hand in its bundle, the fabric comes off the end-bit, the trace records the recut. Another shade is refused, pointing to rejecting the piece for shade | check ×4 |
+| P12 | A panel damaged at stitching can be recut | The end-bit is scanned: the bundle's own roll, or another of the same fabric and lot. The piece goes back in hand in its bundle, the fabric comes off the end-bit, the trace records the recut. Another shade is refused, pointing to rejecting the piece for shade. Take back, while nothing has moved on: the piece back among the damaged, the fabric back on the end-bit, the link undone; refused once the piece was worked on, or the end-bit used since (a later recut taken back first frees it) | check ×10 |
 | P13 | A piece missing a part | It stays in hand, keeping the card open on the open-cards report | check |
 | P14 | Wrong size found | Size change, as before | existing checks |
 | P15 | One contractor, two steps | One card per step: a card is for the step its transfer went to | check |
 | P16 | Bundles taken to the contractor's own shop | Goods leaving our premises go on a job-work challan (GST): a work card for a transfer to an outside unit is refused, and so is a card entry marked as taken off the premises, both pointing to the challan | check ×2 |
 | P17 | Card open for days | Open Work Cards: by days, contractor and stage, flagged after the set days | check ×2, browser |
-| P18 | Piece-rate pay | Not built: the ERP works out no contractor pay today (§22.4) | — |
+| P18 | Piece-rate pay | Not built: the ERP works out no contractor pay today. When it is built, the pay-period lock is built with it (§22.4) | — |
 | P19 | Typed into the wrong card or bundle | Take back, while nothing it recorded has moved on: its work undone, then its count-in; audited. Once its pieces were worked on, it stands | check ×4, browser |
 | P20 | Network down at the office | Paper carries on; entered later under the late-entry rule (P7) | through P7 |
 | P21 | Cutter lays a roll not on the lay sheet | Added on the lay entry by scanning its sticker; it must be held by that cutter or by cutting (the lay entry's own rule) | check ×3 |
 | P22 | End-bit's sticker torn off | Found again by its PK number, the same code, and reprinted | check |
 | P23 | End of day | Contractor Day List: sent, done, damaged or short, still out, open cards, cards not entered | check, browser |
 
-### 22.3 Decisions taken here, for the owner to confirm
+### 22.3 Decisions, as the owner answered them (14 Dec 2026)
 
-1. **A part of a row is entered once.** The count-in is one part and the work is the other. Work done on a bundle after part of it was entered goes on a reprint, which shows only what is still out, or on the phone.
-2. **An offline phone save against a card**: refused when it was made before the card was entered (the same work), taken when made after (new work).
-3. **The contractor's figure (P5)**: a difference needs the row's reason number once Masters → Loss Reasons has reasons for pieces, as any short does.
-4. **Late entries (P7)** are counted in days in India from the work date. They are approved by a production manager (production "approve"); one entered by a manager goes straight in.
-5. **The contractor printed on a card** is the step's planned contractor.
-6. **Same shade for a recut (P12)**: the bundle's own roll, else a roll of the same fabric and lot number. A recut has no Take back yet.
-7. **The open-card alert (P17)** is a flag on the report, not a message to anybody.
-8. **The second language** covers the card's own words: column heads, signature boxes, totals. Reason names print as they are in Masters → Loss Reasons. The Hindi, Marathi and Gujarati words want a native reader's check before use.
+Put to the owner on 13 Dec 2026; answered on 14 Dec 2026, and built as answered.
+
+1. **A row takes several entries over time** (answer: agreed, if partial returns still work). One row can take an entry today and another tomorrow (P2: 60 back today, 40 tomorrow), each one new pieces. What is entered once is not entered again: those pieces have left "in hand", so the same figures typed again are more than is there and are refused, naming the entries before. The screen shows a row's earlier entries under it instead of locking it. P2 passes under this rule (§22.2; `tools/check-paper-cards.ts`, "P2 …").
+2. **An offline phone save against a card** (agreed): refused when it was made before the card was entered (the same work), taken when made after (new work). The floor ledger's balance stays the final guard against double counting.
+3. **The contractor's figure (P5)** (agreed): a difference needs the row's reason number once Masters → Loss Reasons has reasons for pieces, as any short does.
+4. **Late entries (P7)** (agreed, with a change): counted in days from the work date, in the time zone set in Settings → Company, not one from code. They are approved by a production manager (production "approve"); one entered by a manager goes straight in.
+5. **The contractor printed on a card** (changed): the contractor the bundles were given to, picked by the office when sending them, with the step's planned contractor to start with. Entering the work for another contractor (P9) stays the exception, with a reason.
+6. **Same shade for a recut (P12)** (agreed): the bundle's own roll, else a roll of the same fabric and lot number. A recut can be taken back while nothing has moved on, tested.
+7. **The open-card alert (P17)** (agreed for now): a flag on the report, not a message to anybody.
+8. **The second language** (agreed): it covers the card's own words — column heads, signature boxes, totals; reason names print as they are in Masters → Loss Reasons. The setting stays at None until a native speaker has checked each language. The words are in one file, `apps/web/src/lib/card-words.json`, to be corrected there without a change of code; each language there has a `checkedBy` for the name of whoever checked it.
 
 ### 22.4 Piece-rate pay (P18)
 
 No contractor pay is worked out anywhere in the ERP today. Rates are kept on the Contractor master, on a routing step and on the process. Only an outside unit's job work order uses a rate, for its bill. HR & Payroll answers "not built". So nothing locks entries in a closed pay period; P18 waits until pay is worked out in the ERP.
+
+**When contractor pay is built, the pay-period lock must be built with it** (the owner, 14 Dec 2026): once a pay period is closed and paid, no floor entry, card entry, Take back or recut dated in it may be made, changed or undone, as the books' lock does for vouchers.
 
 ### 22.5 Migrations (local only)
 
@@ -1767,14 +1774,15 @@ Applied with `migrate deploy` to the demo, the clean copy and both copies of liv
 
 - `20261213100800_paper_card_enums`: `ContractorSource` gains `PAPER`, `WipEventType` gains `RECUT`, and the new enums `FloorCardKind` and `CardEntryStatus`. In a migration of their own, as Postgres needs.
 - `20261213100900_paper_cards`: the `floor_cards` table (one row a print), the `card_entries` table (one row a card entered), and `wip_events.cardEntryId`.
+- `20261213100950_card_contractor_time_zone` (the owner's answers, 14 Dec 2026): `company.timeZone` (empty until set in Settings → Company), and `process_transfers.contractorId` with its index and key (empty on every transfer sent before).
 
-Additive only: two new tables and one nullable column; no existing row changes.
+Additive only: two new tables and three nullable columns; no existing row changes.
 
 ### 22.6 Settings (Settings → Preferences → Paper cards)
 
-| Setting | Default (the owner's, until he answers) |
+| Setting | Default (the owner's) |
 |---|---|
-| Second language on work cards | None (Hindi, Marathi or Gujarati) |
+| Second language on work cards | None (Hindi, Marathi or Gujarati). Stays None until a native speaker has checked the language's words in `card-words.json` |
 | Show the piece rate on work cards | No |
 | Days before a card entry needs approval | 3 |
 | Photo required when a card shows a difference | Off |
@@ -1784,6 +1792,7 @@ Additive only: two new tables and one nullable column; no existing row changes.
 
 | Check | Result |
 |---|---|
-| `tools/check-paper-cards.ts` (new), in one transaction rolled back: P1–P23 as §22.2 | demo 63 / 0, copy of live 63 / 0 |
-| `e2e/browser/paper-cards.mjs` (new), data from `tools/e2e-paper-cards-setup.ts` (ZZTEST, demo only): the work card and its duplicate from a transfer's window; Enter from card (old version refused, what is missing said, a row from paper then locked and confirmed in the ledger, totals by size with the split, taken back); the lay sheet; the three reports; the settings; the screen on a phone | 22 / 0 |
+| `tools/check-paper-cards.ts` (new), in one transaction rolled back: P1–P23 as §22.2; with the owner's answers (14 Dec 2026), the time zone from Settings → Company, the contractor given to when sent, a row taking several entries (P2), and a recut taken back | demo 80 / 0, copy of live 80 / 0 |
+| `e2e/browser/paper-cards.mjs` (new), data from `tools/e2e-paper-cards-setup.ts` (ZZTEST, demo only): the work card and its duplicate from a transfer's window, which says who the bundles were given to; Enter from card (old version refused, what is missing said, a row from paper shown under it and confirmed in the ledger, the rest of the row entered later (P2), totals by size with the split, taken back); the lay sheet; the three reports; the settings, and the time zone in Settings → Company; the screen on a phone | 26 / 0 |
+| `e2e/browser/process-fields.mjs`: Send on also asks who the bundles are given to at the next stage | 34 / 0 |
 | Type checks, API and web | clean |

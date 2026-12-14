@@ -151,12 +151,13 @@ Design: `docs/15-job-work-out.md` §15.
 
 - `20261213100800_paper_card_enums`: `ContractorSource` gains `PAPER`; `WipEventType` gains `RECUT`; the new enums `FloorCardKind` and `CardEntryStatus`. In a migration of their own, as Postgres needs.
 - `20261213100900_paper_cards`: the `floor_cards` table (each print of a work card, a version), the `card_entries` table (each paper card entered by the office), and `wip_events.cardEntryId`.
+- `20261213100950_card_contractor_time_zone` (the owner's answers of 14 Dec 2026): `company.timeZone`, the time zone the floor's days are counted in, empty until set in Settings → Company; and `process_transfers.contractorId`, who the bundles were given to when sent, with its index and foreign key, empty on every transfer sent before.
 
 Design: `docs/16-sticker-tracking.md` §22.
 
-**What it changes.** Additive: two new tables and one nullable column, no existing row changed. A floor event's `contractorSource` can now read `PAPER`: code that lists the confirmed sources should take `PAPER` as confirmed (`CONFIRMED_SOURCES` in `services/sticker/floorCapture.ts`). A phone save made before a card was entered, for the same bundles at the same step, is refused (`ALREADY_ON_CARD`).
+**What it changes.** Additive: two new tables and three nullable columns, no existing row changed. Until Settings → Company has a time zone, paper cards are not entered (`NO_TIME_ZONE`). A floor event's `contractorSource` can now read `PAPER`: code that lists the confirmed sources should take `PAPER` as confirmed (`CONFIRMED_SOURCES` in `services/sticker/floorCapture.ts`). A phone save made before a card was entered, for the same bundles at the same step, is refused (`ALREADY_ON_CARD`).
 
-**What you have to do:** on your own database, `pnpm db:migrate`. On live, only with "APPROVED FOR LIVE", in the §13.5 order. Then check Settings → Preferences → Paper cards.
+**What you have to do:** on your own database, `pnpm db:migrate`. On live, only with "APPROVED FOR LIVE", in the §13.5 order. Then set the time zone in Settings → Company and check Settings → Preferences → Paper cards.
 
 ---
 
