@@ -232,11 +232,11 @@ function PurchaseBillsTable() {
     { header: 'Booked On', value: (b) => asDate(b.billDate) },
     { header: 'Due', value: (b) => asDate(b.dueDate) },
     { header: 'Status', value: (b) => STATUS[b.status]?.label ?? b.status },
-    { header: 'Supplier', value: (b) => b.supplier?.name ?? '' },
+    { header: 'Supplier Name', value: (b) => b.supplier?.name ?? '' },
     { header: 'Supplier Code', value: (b) => b.supplier?.code ?? '' },
     { header: 'GSTIN', value: (b) => b.supplier?.gstin ?? '' },
     { header: 'PO No', value: (b) => posOnBill(b).join(', ') },
-    { header: 'Against Receipts', value: (b) => receiptsOn(b).join(', ') },
+    { header: 'GRN No', value: (b) => receiptsOn(b).join(', ') },
     { header: 'Subtotal', value: (b) => asNumber(b.subtotal) },
     { header: 'Discount', value: (b) => asNumber(b.discountAmount) },
     { header: 'Taxable', value: (b) => asNumber(b.taxableAmount) },
@@ -733,7 +733,7 @@ function PurchaseBillsTable() {
                           <span className="text-muted-foreground">—</span>
                         )}
                       </dd>
-                      <dt className="text-muted-foreground">Against</dt>
+                      <dt className="text-muted-foreground">GRN No</dt>
                       <dd className="text-foreground min-w-0">
                         {receiptsOn(bill).length ? (
                           <span className="font-mono">{receiptsOn(bill).join(', ')}</span>
@@ -856,10 +856,10 @@ function PurchaseBillsTable() {
                       Reference# and put a GRN number in it, because that is
                       what the accounts team reconciles against — the bill's
                       own number means nothing to the store. */}
-                    <th className="col-wide">Against receipt</th>
+                    <th className="col-wide">GRN No</th>
                     {/* Every PO the bill covers — a Book GRN receipt holds several (owner, 14 Dec 2026). */}
                     <th className="col-wide">PO No</th>
-                    <th>Supplier</th>
+                    <th>Supplier Name</th>
                     <th className="col-full">Booked</th>
                     <th className="col-full">Due</th>
                     <th style={{ textAlign: 'right' }}>Total</th>

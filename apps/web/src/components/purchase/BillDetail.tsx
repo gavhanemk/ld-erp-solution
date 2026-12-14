@@ -89,7 +89,7 @@ export function BillItems({ bill }: { bill: PurchaseBill }) {
           <th className="col-roomy">Item code</th>
           <th>Item</th>
           <th className="col-full">HSN</th>
-          <th className="col-wide">From receipt</th>
+          <th className="col-wide">From GRN</th>
           <th className="col-wide">PO No</th>
           <th className="text-right">Qty</th>
           <th className="text-right">Rate</th>
@@ -511,7 +511,7 @@ export function BillDetailDialog({ bill, onClose }: { bill: PurchaseBill; onClos
                 }
               />
               <Field
-                label="Against receipts"
+                label="GRN No"
                 value={
                   receipts.length ? (
                     <span className="font-mono">{receipts.join(', ')}</span>
