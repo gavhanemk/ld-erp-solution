@@ -95,7 +95,7 @@ export const purchaseOrderStatus: ReportDefinition = {
     { key: 'poNumber', label: 'PO No.', type: 'text', width: 14 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'reference', label: 'Reference', type: 'text', width: 16 },
-    { key: 'deliveryDate', label: 'Wanted By', type: 'date', width: 13 },
+    { key: 'deliveryDate', label: 'Delivery Date', type: 'date', width: 13 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     ...shadeColumns,

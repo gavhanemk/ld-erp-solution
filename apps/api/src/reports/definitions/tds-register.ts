@@ -18,6 +18,26 @@ const SOURCE_WORDS: Record<string, string> = { BILL: 'On the bill', PAYMENT: 'At
 
 const MONTH = new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
 
+/** Who holds a PAN, from its fourth letter — the deductee type the TDS return asks for (audit 14 Dec 2026). */
+const PAN_HOLDER: Record<string, string> = {
+  C: 'Company',
+  P: 'Individual',
+  H: 'HUF',
+  F: 'Firm / LLP',
+  A: 'Association of Persons',
+  B: 'Body of Individuals',
+  T: 'Trust',
+  L: 'Local Authority',
+  J: 'Artificial Juridical Person',
+  G: 'Government',
+}
+export function deducteeTypeOf(pan?: string | null): string {
+  const p = (pan ?? '').trim().toUpperCase()
+  if (!p) return 'No PAN'
+  if (!/^[A-Z]{5}\d{4}[A-Z]$/.test(p)) return 'PAN not valid'
+  return PAN_HOLDER[p[3]] ?? 'Other'
+}
+
 export const tdsRegister: ReportDefinition = {
   id: 'tds-register',
   module: 'purchase',
@@ -46,6 +66,7 @@ export const tdsRegister: ReportDefinition = {
     { key: 'source', label: 'Deducted', type: 'text', width: 12 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'pan', label: 'PAN', type: 'text', width: 13 },
+    { key: 'deducteeType', label: 'Deductee Type', type: 'text', width: 14 },
     { key: 'section', label: 'Section', type: 'text', width: 9 },
     { key: 'sectionLabel', label: 'Nature of Payment', type: 'text', width: 26 },
     { key: 'amount', label: 'Amount Deducted On', type: 'money', total: 'sum' },
@@ -163,7 +184,7 @@ export const tdsRegister: ReportDefinition = {
     })
     const takenOn = (key: 'billId' | 'paymentId', id: string) => taken.filter((t) => t[key] === id)
 
-    type Row = { date: Date; month: string; document: string; billNumber: string; theirBillNo: string; source: string; supplier: string; pan: string; section: string; sectionLabel: string; amount: number | null; rate: number | null; tds: number }
+    type Row = { date: Date; month: string; document: string; billNumber: string; theirBillNo: string; source: string; supplier: string; pan: string; deducteeType: string; section: string; sectionLabel: string; amount: number | null; rate: number | null; tds: number }
     const rows: Row[] = []
     const pendingRows = (base: Omit<Row, 'source' | 'section' | 'sectionLabel' | 'amount' | 'rate' | 'tds'>, source: string, list: typeof taken) => {
       for (const t of list) {
@@ -174,7 +195,7 @@ export const tdsRegister: ReportDefinition = {
     }
 
     for (const b of bills) {
-      const head = { date: b.billDate, month: MONTH.format(b.billDate), document: b.billNumber, billNumber: b.billNumber, theirBillNo: b.supplierInvoiceNo ?? '', supplier: b.supplier.name, pan: b.supplier.pan ?? '' }
+      const head = { date: b.billDate, month: MONTH.format(b.billDate), document: b.billNumber, billNumber: b.billNumber, theirBillNo: b.supplierInvoiceNo ?? '', supplier: b.supplier.name, pan: b.supplier.pan ?? '', deducteeType: deducteeTypeOf(b.supplier.pan) }
       const mine = takenOn('billId', b.id)
       const own = round2(Number(b.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
       const rate = b.tdsRate == null ? null : Number(b.tdsRate) / 100
@@ -194,7 +215,7 @@ export const tdsRegister: ReportDefinition = {
     }
 
     for (const p of payments) {
-      const head = { date: p.paymentDate, month: MONTH.format(p.paymentDate), document: p.paymentNumber, billNumber: p.invoice?.billNumber ?? '', theirBillNo: p.invoice?.supplierInvoiceNo ?? '', supplier: p.supplier.name, pan: p.supplier.pan ?? '' }
+      const head = { date: p.paymentDate, month: MONTH.format(p.paymentDate), document: p.paymentNumber, billNumber: p.invoice?.billNumber ?? '', theirBillNo: p.invoice?.supplierInvoiceNo ?? '', supplier: p.supplier.name, pan: p.supplier.pan ?? '', deducteeType: deducteeTypeOf(p.supplier.pan) }
       const mine = takenOn('paymentId', p.id)
       const own = round2(Number(p.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
       if (own > 0.005) {
@@ -338,6 +359,7 @@ export const tdsPendingRegister: ReportDefinition = {
   columns: [
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'pan', label: 'PAN', type: 'text', width: 13 },
+    { key: 'deducteeType', label: 'Deductee Type', type: 'text', width: 14 },
     // The section the next bill or payment takes it under: the latest it was carried in (tdsPending.service).
     { key: 'section', label: 'Section', type: 'text', width: 9 },
     { key: 'carried', label: 'Carried (₹)', type: 'money', total: 'sum' },
@@ -393,6 +415,7 @@ export const tdsPendingRegister: ReportDefinition = {
         return {
           supplier: x.supplier,
           pan: x.pan,
+          deducteeType: deducteeTypeOf(x.pan),
           section: x.section,
           carried: round2(x.carried),
           taken: round2(x.taken),

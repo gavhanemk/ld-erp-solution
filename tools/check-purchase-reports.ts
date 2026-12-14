@@ -563,12 +563,12 @@ async function main() {
       'purchases-by-item': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No.', 'GRN No.'],
       'goods-receipt-register': ['GRN No.', 'PO No.', 'Purchase Bill No(s).', 'Supplier Bill No(s).'],
       'grn-qc-register': ['GRN No.', 'PO No.', 'Purchase Bill No(s).'],
-      'purchase-order-status': ['PO No.', 'GRN No(s).', 'Purchase Bill No(s).'],
+      'purchase-order-status': ['PO No.', 'PO Date', 'Delivery Date', 'GRN No(s).', 'Purchase Bill No(s).'],
       'indent-against-po': ['PO No(s).', 'GRN No(s).'],
       'supplier-outstanding': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No(s).', 'GRN No(s).'],
       'note-register': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No(s).', 'GRN No(s).'],
-      'tds-register': ['Purchase Bill No.', 'Supplier Bill No.'],
-      'tds-register?section=pending': [],
+      'tds-register': ['Purchase Bill No.', 'Supplier Bill No.', 'Deductee Type'],
+      'tds-register?section=pending': ['Deductee Type'],
       'purchase-return-register': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No.', 'GRN No.'],
     }
     const stacked: Record<string, unknown> = {}
@@ -608,6 +608,18 @@ async function main() {
     const tdsRun = await call('GET', `/reports/tds-register/run?${new URLSearchParams({ from: today, to: today, supplierId })}`)
     const tdsRows = (tdsRun.body?.data?.rows ?? []) as Array<Record<string, unknown>>
     const billOfPayment = new Map((await prisma.supplierPayment.findMany({ where: { paymentNumber: { in: tdsRows.map((r) => String(r.document)) } }, select: { paymentNumber: true, invoice: { select: { billNumber: true } } } })).map((x) => [x.paymentNumber, x.invoice?.billNumber ?? '']))
+    // Deductee type from the PAN's fourth letter (C company, P individual, F firm/LLP, H HUF …); none without a PAN.
+    const panBefore = (await prisma.supplier.findUnique({ where: { id: supplierId }, select: { pan: true } }))?.pan ?? null
+    const typeAs = async (pan: string | null) => {
+      await prisma.supplier.update({ where: { id: supplierId }, data: { pan } })
+      const r = await call('GET', `/reports/tds-register/run?${new URLSearchParams({ from: today, to: today, supplierId })}`)
+      return [...new Set(((r.body?.data?.rows ?? []) as Array<Record<string, unknown>>).map((x) => x.deducteeType))]
+    }
+    const asCompany = await typeAs('AAACZ1234Z')
+    const asPerson = await typeAs('ABCPZ1234Z')
+    const asNone = await typeAs(null)
+    await prisma.supplier.update({ where: { id: supplierId }, data: { pan: panBefore } })
+    check('TDS Register: Deductee Type from the PAN — AAAC… Company, ABCP… Individual, no PAN says so', asCompany.join() === 'Company' && asPerson.join() === 'Individual' && asNone.join() === 'No PAN', { asCompany, asPerson, asNone })
     check('TDS Register: every row names its purchase bill — the bill itself, or the bill a payment settled', tdsRows.length > 0 && tdsRows.every((r) => r.billNumber && (r.billNumber === r.document || r.billNumber === billOfPayment.get(String(r.document)))), tdsRows.map((r) => ({ document: r.document, bill: r.billNumber })))
   }
 
