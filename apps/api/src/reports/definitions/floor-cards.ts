@@ -156,7 +156,10 @@ export const floorContractorDay: ReportDefinition = {
   module: 'production',
   title: 'Contractor Day List',
   description: 'For one day, contractor by contractor: pieces sent to them, pieces back (done, damaged, short), what they still have, and their cards not yet entered.',
-  filters: [{ key: 'day', label: 'Day', type: 'date', help: 'Today when left blank.' }],
+  filters: [
+    { key: 'day', label: 'Day', type: 'date', help: 'Today when left blank.' },
+    { key: 'contractor', label: 'Contractor', type: 'text', help: 'Part of a contractor’s name or code.' },
+  ],
   columns: [
     { key: 'contractor', label: 'Contractor', type: 'text', width: 26 },
     { key: 'sent', label: 'Sent', type: 'integer', total: 'sum' },
@@ -206,7 +209,10 @@ export const floorContractorDay: ReportDefinition = {
       r.cards++
       if (!c.entered) r.notEntered++
     }
-    const list = [...rows.values()].filter((r) => r.sent + r.done + r.lost + r.out > 0).sort((a, b) => b.out - a.out || a.contractor.localeCompare(b.contractor))
+    const conQ = (params.contractor ?? '').trim().toLowerCase()
+    const list = [...rows.values()]
+      .filter((r) => r.sent + r.done + r.lost + r.out > 0 && (!conQ || r.contractor.toLowerCase().includes(conQ)))
+      .sort((a, b) => b.out - a.out || a.contractor.localeCompare(b.contractor))
     const notEntered = list.reduce((s, r) => s + r.notEntered, 0)
     return {
       rows: list.slice(0, rowCap),
