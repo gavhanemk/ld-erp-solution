@@ -1062,3 +1062,19 @@ export async function laySheetData(db: Db, cuttingOrderId: string) {
     secondLanguage: settings.secondLanguage === 'none' ? null : settings.secondLanguage,
   }
 }
+
+/** For the recut screen (P12): a bundle by its code, and the steps where it has damaged pieces. */
+export async function recutOptions(db: Db, code: string) {
+  const bundle = await db.productionBundle.findFirst({ where: { code: code.trim() }, select: { id: true, code: true, moId: true, mo: { select: { moNumber: true } } } })
+  if (!bundle) throw new AppError(`No bundle ${code.trim()}.`, 404, 'NOT_FOUND')
+  const held = await balancesOf(db, bundle.moId)
+  const steps = await db.mOStep.findMany({ where: { moId: bundle.moId }, orderBy: { sequence: 'asc' }, select: { id: true, name: true } })
+  return {
+    bundleId: bundle.id,
+    code: bundle.code,
+    moNumber: bundle.mo.moNumber,
+    steps: steps
+      .map((s) => ({ stepId: s.id, name: s.name, damaged: held.filter((r) => r.stepId === s.id && r.bundleId === bundle.id && r.bucket === 'DAMAGED' && !r.vendorId).reduce((a, r) => a + r.qty, 0) }))
+      .filter((s) => s.damaged > 0),
+  }
+}

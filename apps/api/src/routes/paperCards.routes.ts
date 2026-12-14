@@ -20,6 +20,7 @@ import {
   printCard,
   printCardSchema,
   recut,
+  recutOptions,
   recutSchema,
   undoEntry,
 } from '../services/sticker/paperCards.service'
@@ -143,6 +144,12 @@ router.get('/cards/entries/:id/photo', requirePermission(MODULE, 'view'), async 
   if (!e?.photoPath) throw new AppError('No photo was attached to that card entry.', 404, 'NOT_FOUND')
   await statObject(e.photoPath)
   res.json({ success: true, data: { url: await signedDownloadUrl(e.photoPath) } })
+})
+
+/** GET /cards/recut-options?code= — a bundle and the steps where it has damaged pieces, for a recut. */
+router.get('/cards/recut-options', requirePermission(MODULE, 'view'), async (req, res) => {
+  const code = z.string().trim().min(1, 'Scan the bundle').parse(req.query.code)
+  res.json({ success: true, data: await recutOptions(prisma, code) })
 })
 
 /** POST /cards/recut — a damaged panel cut again from a same-shade end-bit (P12). */

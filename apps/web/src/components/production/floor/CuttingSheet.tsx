@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { AlertTriangle, Ban, Boxes, CalendarDays, Layers, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
+import { AlertTriangle, Ban, Boxes, CalendarDays, FileSpreadsheet, Layers, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
@@ -272,6 +272,12 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
                           onClick={() => setOpen({ kind: 'fabric', issue: c })}
                         >
                           <Ruler size={13} /> Fabric
+                        </button>
+                      )}
+                      {/* The lay sheet, for the cutter to fill in by hand (docs/16 §22): while the lay is still to come. */}
+                      {(c.status === 'PENDING' || c.status === 'IN_PROGRESS') && (
+                        <button type="button" className="btn-ghost h-7 px-2 text-xs" title="The lay sheet, for the cutter to fill in" onClick={() => openWindow(`/print/lay-sheet/${c.id}`)}>
+                          <FileSpreadsheet size={13} /> Lay sheet
                         </button>
                       )}
                       {c._count.bundles > 0 && (

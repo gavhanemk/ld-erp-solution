@@ -37,6 +37,7 @@ import { ReturnBillDialog } from './ReturnBillDialog'
 import { SizeChangeDialog } from './SizeChangeDialog'
 import { WashLotsPanel } from './WashLotsPanel'
 import { SplitBundleDialog } from './SplitBundleDialog'
+import { WorkCardButton } from './WorkCardButton'
 import { sendsFromHand } from './useFlow'
 import { transferStatus } from './transferStatus'
 import { bundleShort, isCheck, pcs, revisedQty, sizeMovesText, type FlowStep, type FlowTransfer, type JobCardDetail, type JobWorkReturn, type LogEntry } from './types'
@@ -743,6 +744,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                     <button type="button" className="btn-ghost p-1" title="Print" aria-label={`Print ${t.transferNumber}`} onClick={() => openWindow(`/print/transfer/${t.id}`)}>
                       <Printer size={13} />
                     </button>
+                    {!t.vendor && t.status !== 'CANCELLED' && mayCreate && <WorkCardButton transferId={t.id} transferNumber={t.transferNumber} compact />}
                     {mayEdit && t.status === 'DISPATCHED' && !t.lines.some((l) => l.receivedQty > 0) && (
                       <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1" aria-label={`Take back ${t.transferNumber}`} title="Take back" onClick={() => setOpen({ kind: 'cancelTransfer', transfer: t })}>
                         <Ban size={13} />
