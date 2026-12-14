@@ -1,7 +1,7 @@
 import type { ReportColumn, ReportDefinition, ReportFilter, ReportParams } from '../types'
 import { round2 } from './shared'
 import { rupees } from './inventory-shared'
-import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { STYLE_COSTING_NOTES, whyText } from '@ld-erp/shared'
 import { costingRegister } from '../../services/styleCosting.service'
 import { buildStyleCostingWorkbook, dmy } from '../workbook/styleCosting'
 
@@ -92,6 +92,7 @@ export const styleCostingReport: ReportDefinition = {
     money('costPerPc', 'Cost per Pc ₹', 'none'),
     money('variance', 'Cost Variance ₹'),
     { key: 'variancePct', label: 'Variance %', type: 'percent', total: 'none' },
+    { key: 'whyText', label: 'Why Different', type: 'text', width: 60 },
   ],
   grids: false,
   register: {
@@ -126,6 +127,7 @@ export const styleCostingReport: ReportDefinition = {
       day: istDay(r.date),
       soText: r.soNumber ?? '—',
       activeBom: bomOf.get(r.styleId) ?? '',
+      whyText: whyText(r.why),
     }))
     const sum = (k: 'actual' | 'estimate') => round2(rows.reduce((t, r) => t + r[k], 0))
     const closed = rows.filter((r) => r.closed)
