@@ -307,6 +307,8 @@ async function main() {
     const G9 = must(await call('POST', '/purchase/grn', { poId: PO9.id, challanNo: `ZZRP-${stamp}-9`, challanDate: today, lines: [{ poLineId: PO9.lines[0].id, warehouseId: store.id, receivedQty: 12 }] }), 'G9') as { id: string }
     const g9 = await gl(G9.id)
     must(await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-9`, supplierInvoiceDate: today, lines: [{ itemId: I5, grnLineId: at(g9, I5), qty: 12, unitPrice: 10, gstRate: 12 }] }), 'B9')
+    // QC on the pieces too, so the QC dashboard has metres and pieces to (not) add together.
+    must(await call('POST', '/purchase/qc', { grnId: G9.id, lines: [{ grnLineId: at(g9, I5), rejectedQty: 6, reasonCode: 'QUALITY_REJECTION', reason: 'ZZTEST broken' }] }), 'QC 9')
     const r = await fetch(`${API}/reports/purchase-register/export?format=xlsx&from=${today}&to=${today}&supplierId=${supplierId}&q=ZZRP-INV-${stamp}`, { headers: { authorization: `Bearer ${token}` } })
     const ExcelJS = (await import('exceljs')).default
     const wb = new ExcelJS.Workbook()
@@ -407,6 +409,27 @@ async function main() {
     const posted = await call('POST', `/purchase/notes/${claim.id}/post`, {})
     const r14 = (await asOnRows(today)).find((r) => r.billNumber === bill14.billNumber)
     check('Supplier Outstanding: a bill paid in full, then a ₹525 claim posted — the supplier owes us ₹525', okay(posted) && !!r14 && near(r14.balance, -525) && r14.bucket === 'Owed to us', { post: posted.status, msg: String(posted.body?.message ?? '').slice(0, 160), row: r14 && { balance: r14.balance, bucket: r14.bucket, adjusted: r14.adjusted } })
+  }
+
+  // GRN dashboard: values, never metres + pieces (this run has both).
+  {
+    const { all, mine } = await run('goods-receipt-register')
+    const live = (all.rows as Array<Record<string, unknown>>).filter((r) => r.status !== 'CANCELLED')
+    const units = new Set(mine.map((r) => r.uom))
+    const sumVal = live.reduce((t, r) => t + Number(r.receivedValue ?? 0), 0)
+    const kpi = (all.analysis?.kpis ?? []).find((k: { label: string }) => k.label === 'Received')
+    const each = mine.filter((r) => r.status !== 'CANCELLED').every((r) => near(r.receivedValue, Number(r.received) * Number(r.rate), 0.02))
+    check(`GRN dashboard: "Received" is money (₹ = Σ Received Value), each row value = qty × rate — across ${[...units].join(' + ')}`, units.size > 1 && !!kpi && kpi.format === 'money' && near(kpi.value, sumVal, 0.02) && each, { units: [...units], kpi, sumVal, each })
+  }
+
+  // GRN QC dashboard: the reject rate is on value — metres and pieces are never divided together.
+  {
+    const { all } = await run('grn-qc-register')
+    const live = (all.rows as Array<Record<string, unknown>>).filter((r) => r.status !== 'CANCELLED')
+    const units = new Set(live.map((r) => r.uom))
+    const want = live.reduce((t, r) => t + Number(r.rejectedValue ?? 0), 0) / live.reduce((t, r) => t + Number(r.receivedValue ?? 0), 0)
+    const kpi = (all.analysis?.kpis ?? []).find((k: { label: string }) => k.label === 'Reject rate')
+    check(`GRN QC dashboard: reject rate = rejected value ÷ received value (${(want * 100).toFixed(1)}%) across ${[...units].join(' + ')}`, units.size > 1 && !!kpi && near(kpi.value, want, 0.0005), { units: [...units], kpi, want })
   }
 
   // Drafts never show: a draft (on a PO still open) is not a receipt.

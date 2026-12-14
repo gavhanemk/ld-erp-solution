@@ -166,6 +166,8 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           rejected: l.rejectedQty,
           rejectRate: l.receivedQty > 0 ? l.rejectedQty / l.receivedQty : 0,
           rejectedValue: round2(l.rejectedQty * rate),
+          // What the check looked at, in ₹: the reject rate is read on value, never metres + pieces.
+          receivedValue: round2(l.receivedQty * rate),
           // The reason picked; for a check recorded before there was a list,
           // the checker's words stand in for it.
           reasonType:
@@ -304,7 +306,8 @@ export const grnQcRegister: ReportDefinition = {
       rows.filter((r) => r.status === 'CANCELLED').map((r) => r.grnNumber + r.qcDate.toISOString())
     ).size
     const checks = new Set(live.map((r) => r.grnNumber)).size
-    const received = round2(live.reduce((s, r) => s + r.received, 0))
+    // In ₹: the lines are in different units (audit 14 Dec 2026: the rate was worked across metres and pieces).
+    const received = round2(live.reduce((s, r) => s + r.receivedValue, 0))
     const rejected = round2(live.reduce((s, r) => s + r.rejected, 0))
     const rejectedValue = round2(live.reduce((s, r) => s + r.rejectedValue, 0))
     const failedLines = live.filter((r) => r.rejected > 0).length
@@ -326,7 +329,7 @@ export const grnQcRegister: ReportDefinition = {
       (r) => r.qcDate,
       (r) => r.rejectedValue
     )
-    const rate = ratio(rejected, received)
+    const rate = ratio(rejectedValue, received)
 
     const insights: string[] = []
     if (live.length) {
@@ -347,7 +350,7 @@ export const grnQcRegister: ReportDefinition = {
     }
 
     // A cancelled check prints its lines with no figures, so nothing can add it (audit 14 Dec 2026).
-    const BLANK_WHEN_CANCELLED = ['received', 'approved', 'rejected', 'rejectRate', 'rejectedValue', 'sentBack', 'toReturn', 'toReturnValue', 'daysWaiting'] as const
+    const BLANK_WHEN_CANCELLED = ['received', 'approved', 'rejected', 'rejectRate', 'rejectedValue', 'receivedValue', 'sentBack', 'toReturn', 'toReturnValue', 'daysWaiting'] as const
     const printed = rows.map((r) => (r.status === 'CANCELLED' ? { ...r, ...Object.fromEntries(BLANK_WHEN_CANCELLED.map((k) => [k, null])) } : r))
 
     return {
@@ -363,7 +366,7 @@ export const grnQcRegister: ReportDefinition = {
             label: 'Reject rate above 2%',
             value: rate != null && rate > 0.02 ? rate : null,
             format: 'percent',
-            basis: `${rejected.toLocaleString('en-IN')} of ${received.toLocaleString('en-IN')} received`,
+            basis: `₹${rejectedValue.toLocaleString('en-IN')} of ₹${received.toLocaleString('en-IN')} checked, by value`,
             tone: 'bad',
           },
           {
