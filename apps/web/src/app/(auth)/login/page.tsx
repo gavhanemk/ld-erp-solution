@@ -1,19 +1,22 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useRouter } from 'next/navigation'
-import { Eye, EyeOff, Loader2, Cpu, Zap } from 'lucide-react'
+import { Eye, EyeOff, Loader2, Cpu, Smartphone, Mail, Zap } from 'lucide-react'
 
 /**
  * Where to go once signed in: the page that sent the person here (?next=), so
  * a sticker's link opened on a phone lands on that sticker — but only a page
  * of this app, never another site. Otherwise the dashboard.
  */
-function afterSignIn(): string {
+function afterSignIn(home = '/dashboard'): string {
   const next = typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('next')
-  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\') || next.startsWith('/login')) return '/dashboard'
+  if (!next || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\') || next.startsWith('/login')) return home
   return next
 }
+
+/** The way this phone or PC signs in, remembered: a contractor's phone opens on phone and PIN. */
+const MODE_KEY = 'login-mode'
 
 export default function LoginPage() {
   const router = useRouter()
@@ -22,6 +25,26 @@ export default function LoginPage() {
   const [showPassword, setShowPassword] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState('')
+  // A contractor signs in with the phone number and a PIN (docs/16 §5.2).
+  const [mode, setMode] = useState<'email' | 'phone'>('email')
+  const [phone, setPhone] = useState('')
+  const [pin, setPin] = useState('')
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(MODE_KEY) === 'phone') setMode('phone')
+    } catch {
+      // No storage: email it is.
+    }
+  }, [])
+  const switchMode = (m: 'email' | 'phone') => {
+    setMode(m)
+    setError('')
+    try {
+      localStorage.setItem(MODE_KEY, m)
+    } catch {
+      // Not remembered; it still works.
+    }
+  }
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -29,16 +52,16 @@ export default function LoginPage() {
     setIsLoading(true)
 
     try {
-      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/auth/login`, {
+      const res = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/auth/${mode === 'phone' ? 'pin-login' : 'login'}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify(mode === 'phone' ? { phone, pin } : { email, password }),
       })
 
       const data = await res.json()
 
       if (!res.ok) {
-        setError(data.message || 'Invalid email or password')
+        setError(data.message || (mode === 'phone' ? 'Wrong phone number or PIN.' : 'Invalid email or password'))
         return
       }
 
@@ -47,7 +70,8 @@ export default function LoginPage() {
       localStorage.setItem('refresh_token', data.refreshToken)
       localStorage.setItem('user', JSON.stringify(data.user))
 
-      router.push(afterSignIn())
+      // A contractor's login opens on My Work; everybody else on the dashboard.
+      router.push(afterSignIn(data.user?.contractorId ? '/my-work' : '/dashboard'))
     } catch {
       setError('Network error. Please try again.')
     } finally {
@@ -80,6 +104,45 @@ export default function LoginPage() {
         )}
 
         <form onSubmit={handleLogin} className="space-y-4">
+          {mode === 'phone' ? (
+            <>
+              <div>
+                <label htmlFor="phone" className="form-label">
+                  Phone number
+                </label>
+                <input
+                  id="phone"
+                  type="tel"
+                  inputMode="tel"
+                  value={phone}
+                  onChange={(e) => setPhone(e.target.value)}
+                  className="form-input text-lg"
+                  placeholder="98765 43210"
+                  required
+                  autoComplete="tel"
+                />
+              </div>
+              <div>
+                <label htmlFor="pin" className="form-label">
+                  PIN
+                </label>
+                <input
+                  id="pin"
+                  type="password"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={8}
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))}
+                  className="form-input text-center text-2xl tracking-[0.5em]"
+                  placeholder="••••••"
+                  required
+                  autoComplete="one-time-code"
+                />
+              </div>
+            </>
+          ) : (
+          <>
           <div>
             <label htmlFor="email" className="form-label">
               Email address
@@ -133,6 +196,8 @@ export default function LoginPage() {
               Forgot password?
             </button>
           </div>
+          </>
+          )}
 
           <button
             id="login-btn"
@@ -148,6 +213,14 @@ export default function LoginPage() {
             ) : (
               'Sign in'
             )}
+          </button>
+          <button
+            type="button"
+            onClick={() => switchMode(mode === 'phone' ? 'email' : 'phone')}
+            className="flex w-full items-center justify-center gap-2 text-sm text-teal-400 transition-colors hover:text-teal-300"
+          >
+            {mode === 'phone' ? <Mail size={15} /> : <Smartphone size={15} />}
+            {mode === 'phone' ? 'Sign in with email instead' : 'Contractor? Sign in with your phone and PIN'}
           </button>
         </form>
 

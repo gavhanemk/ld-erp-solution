@@ -1,6 +1,7 @@
 /** The production picture of one order, as GET /production/orders/:id/flow returns it. */
 
 import { itemShade, type ShadeFields } from '@/lib/items'
+import type { CaptureField } from '@/lib/processFields'
 
 export type Bucket = 'TRANSIT' | 'WIP' | 'DONE' | 'REWORK' | 'DAMAGED' | 'REJECTED' | 'SHORT' | 'B_GRADE' | 'SCRAPPED' | 'PACKED' | 'PACKED_B'
 
@@ -52,6 +53,10 @@ export interface FlowStep {
   workstation: { id: string; name: string; type: string; supplier: { id: string; name: string } | null } | null
   /** Who normally does it, from the routing. */
   contractor?: { id: string; name: string } | null
+  /** What its process records: when work is recorded, when goods come back, when sent on (docs/16 R31). */
+  captureFields?: CaptureField[]
+  /** Bundles go through it in lots, a wash lot each (docs/16 R25). */
+  worksInLots?: boolean
   next: { id: string; name: string; execution: 'IN_HOUSE' | 'OUTSOURCED' } | null
   last: boolean
   lastActivity: string | null
@@ -87,6 +92,42 @@ export interface FlowBundle {
   /** Pieces of it made as another size, in it (since 12 Nov 2026); the rest are the size it was cut in. */
   madeAs?: Array<{ sizeId: string; size: string; qty: number }>
   places: Place[]
+  /** At each step it has reached: what came in and what became of it there (docs/16 R32). */
+  stages?: StageSum[]
+}
+
+/** Bundles of one order washed together (docs/16 R25, R26). */
+export interface FlowWashLot {
+  id: string
+  code: string
+  stepId: string
+  status: 'OPEN' | 'WASHED' | 'CLOSED' | 'CANCELLED'
+  recipe: string | null
+  startedAt: string
+  washedAt: string | null
+  closedAt: string | null
+  /** Why the washer's mixed bundles were re-bundled, when they were. */
+  regroupReason: string | null
+  notes: string | null
+  printCount: number
+  vendor: { id: string; name: string } | null
+  contractor: { id: string; code: string; name: string } | null
+  /** The bundles that went in, with the pieces each took in. */
+  bundles: Array<{ id: string | null; code: string; in: number }>
+  pieces: number
+  /** Bundles made out of it, when the washer mixed them. */
+  made: Array<{ id: string | null; code: string; qty: number }>
+}
+
+export interface StageSum {
+  stepId: string
+  received: number
+  done: number
+  damaged: number
+  rejected: number
+  rework: number
+  bGrade: number
+  short: number
 }
 
 
@@ -115,6 +156,8 @@ export interface FlowTransfer {
   fromStep: { id: string; name: string }
   toStep: { id: string; name: string }
   vendor: { id: string; name: string } | null
+  /** On our floor: who the bundles were given to when sent (docs/16 §22.3). */
+  contractor?: { id: string; code: string; name: string } | null
   jobWorkOrder: { id: string; orderNumber: string } | null
   lines: TransferLine[]
 }
@@ -171,6 +214,8 @@ export interface FlowEvent {
   document: string | null
   reason: string | null
   notes: string | null
+  /** The process's fields as they read when saved: "Recipe: Stone · Load no.: L-17". */
+  fields?: string | null
   undone: boolean
   isUndo: boolean
   pieces: number
@@ -202,6 +247,8 @@ export interface Flow {
   }>
   steps: FlowStep[]
   bundles: FlowBundle[]
+  /** The order's wash lots (docs/16 R25). */
+  washLots?: FlowWashLot[]
   transfers: FlowTransfer[]
   jobWorkOrders: FlowJobWorkOrder[]
   events: FlowEvent[]
@@ -211,6 +258,9 @@ export interface Flow {
 export interface JobCardCutting {
   id: string
   cutOrderNumber: string
+  /** Laid with other colours of the order (docs/16 §23): the lay's number. */
+  layGroup?: string | null
+  rollsRecorded?: boolean
   cutDate: string
   updatedAt: string
   status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
@@ -239,8 +289,12 @@ export interface LogEntry {
   type: string
   date: string
   person: string | null
+  /** The contractor who did it; "(planned, not confirmed)" when nobody named them (docs/16 R23). */
+  contractor?: string | null
   by: string
   reason: string | null
+  /** The process's fields as they read when saved (docs/16 R31). */
+  fields?: string | null
   document: string | null
   stepId: string
   bundleId: string

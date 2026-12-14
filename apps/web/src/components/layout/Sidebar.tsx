@@ -9,13 +9,14 @@ import {
   LayoutDashboard, ShoppingCart, Package, Warehouse, Factory,
   BookOpen, Users, Wrench, Bot, Settings, ChevronLeft, ChevronRight,
   LogOut, Bell, Zap, ChevronDown, ChevronRight as ChevronRightIcon,
-  Tag, Layers
+  Tag, Layers, HardHat
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { currentUser } from '@/lib/api'
 import { signOut as endSession } from '@/lib/session'
 import { useAppSettings } from '@/lib/appSettings'
 import { canDo, canOpen, useAccess } from '@/lib/access'
+import { isContractorLogin } from '@/lib/contractorLogin'
 import { INVENTORY_SECTIONS } from './inventorySections'
 import { SAMPLING_SECTIONS } from './samplingSections'
 
@@ -164,6 +165,8 @@ export const navItems: NavItem[] = [
       { label: 'Production Floor', href: '/production/floor', also: ['/production/job-cards', '/production/transfers', '/production/stages'] },
       // A style's costing across its BOMs and MOs (12 Dec 2026).
       { label: 'Style Costing', href: '/production/style-costing' },
+      // A contractor's own home (docs/16 §8.3); the floor opens any contractor's here.
+      { label: 'My Work', href: '/my-work' },
     ],
   },
   {
@@ -278,6 +281,8 @@ export function Sidebar({ collapsed, onCollapse, mobileOpen, onMobileClose }: Si
 
     // Only what this role may open (Settings → People). A group goes when
     // every screen in it has; a heading goes with the screens under it.
+    // A contractor's own login has one screen: its work (docs/16 R36).
+    if (isContractorLogin()) return [{ label: 'My Work', href: '/my-work', icon: HardHat } as NavItem]
     if (!access.loaded || access.superAdmin) return shown
     const may = (href?: string) =>
       !href ||

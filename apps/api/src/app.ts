@@ -42,6 +42,7 @@ import garmentRoutes from './routes/garments.routes'
 import fgCartonRoutes from './routes/fgCartons.routes'
 import traceRoutes from './routes/trace.routes'
 import scanRoutes from './routes/scan.routes'
+import myWorkRoutes from './routes/myWork.routes'
 import searchRoutes from './routes/search.routes'
 import stockCountRoutes from './routes/stockCount.routes'
 import finishedGoodsRoutes from './routes/finishedGoods.routes'
@@ -293,6 +294,14 @@ app.get('/health', async (_, res) => {
 
 // Public Routes
 app.post('/api/auth/login', addressLimit, accountLimit)
+// A contractor's phone and PIN (docs/16 §5.2): wrong PINs count per phone too, on top of the login's own lockout.
+const pinLimit = rateLimit({
+  ...failedSignIn,
+  max: 10,
+  keyGenerator: (req) => `${req.ip}|${String((req.body as { phone?: unknown } | undefined)?.phone ?? '').replace(/\D/g, '')}`,
+  message: { success: false, message: 'Too many wrong PINs for this phone. Wait a quarter of an hour and try again, or ask the office to reset it.', code: 'RATE_LIMITED' },
+})
+app.post('/api/auth/pin-login', addressLimit, pinLimit)
 app.use('/api/auth', authRoutes)
 app.use('/api/webhooks', webhookRoutes)
 // Vercel Cron (apps/api/vercel.json): no user session, its own secret (CRON_SECRET).
@@ -340,6 +349,8 @@ app.use('/api/fg-cartons', authMiddleware, fgCartonRoutes)
 app.use('/api/trace', authMiddleware, traceRoutes)
 // Any sticker or document number, one scan (docs/16, Phase 1). Each answer checks the module of what it found.
 app.use('/api/scan', authMiddleware, scanRoutes)
+// A contractor's home (docs/16 §8.3).
+app.use('/api/my-work', authMiddleware, myWorkRoutes)
 // The Ctrl+K palette's record search, across every module the user may see.
 app.use('/api/search', authMiddleware, searchRoutes)
 // Stock counts by scanning stickers: Inventory → Stock → Stock Count.

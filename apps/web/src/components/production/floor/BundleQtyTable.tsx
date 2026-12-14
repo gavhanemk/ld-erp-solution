@@ -1,6 +1,7 @@
 'use client'
 
 import { StepInput } from '@/components/ui/StepInput'
+import { BundleScanBox, type ScannedBundle } from './BundleScanBox'
 import { pcs } from './types'
 
 /**
@@ -52,6 +53,30 @@ export interface RowSelect {
   onAll: () => void
 }
 
+/**
+ * A scan box over the rows (docs/16 R20–R22): a scanned bundle that is here
+ * gets all it has in `column` (unless something is typed for it already) and
+ * the cursor; scanned twice, it is added once; one not here is refused with
+ * where it is.
+ */
+export interface RowScan {
+  /** The window's order, when it knows it: another order's bundle is refused as such. */
+  moId?: string
+  scanned: Set<string>
+  onScanned: (rowId: string) => void
+  /** The column a scan fills: the fill button's, else the first. */
+  column?: string
+  /** "this card", "this count": in the scan box's messages. */
+  what?: string
+  onUnknown?: (b: ScannedBundle) => { tone: 'ok' | 'info' | 'warn'; text: string } | null | Promise<{ tone: 'ok' | 'info' | 'warn'; text: string } | null>
+}
+
+/** Whether every bundle saved was scanned: the save's `scanned` (R23). */
+export const allScanned = (lines: Array<{ bundleId: string }>, scanned: Set<string>) => lines.length > 0 && lines.every((l) => scanned.has(l.bundleId))
+
+/** The phone's clock when a window is saved (R23): the server keeps its own beside it. */
+export const capturedNow = () => new Date().toISOString()
+
 const n = (v: string | undefined) => Number(v) || 0
 
 export function rowTotal(values: QtyValues, rowId: string, columns: QtyColumn[]) {
@@ -76,6 +101,7 @@ export function BundleQtyTable({
   onFill,
   onClear,
   select,
+  scan,
 }: {
   rows: BundleRow[]
   columns: QtyColumn[]
@@ -98,10 +124,41 @@ export function BundleQtyTable({
   onFill?: () => void
   onClear?: () => void
   select?: RowSelect
+  scan?: RowScan
 }) {
-  if (!rows.length) return <p className="text-muted-foreground text-sm">{empty}</p>
-  const colTotal = (key: string) => rows.reduce((s, r) => s + n(values[r.id]?.[key]), 0)
   const heldOf = (rowId: string) => held?.(rowId) ?? 0
+  // A scanned bundle that is here: all it has in the scan's column, and the cursor on that box.
+  const scanBox = scan ? (
+    <BundleScanBox
+      rows={rows}
+      moId={scan.moId}
+      scanned={scan.scanned}
+      what={scan.what}
+      onUnknown={scan.onUnknown}
+      onAdd={(rowId) => {
+        const row = rows.find((r) => r.id === rowId)
+        const col = scan.column ?? fill?.column ?? columns[0]?.key
+        if (row && col && !rowTotal(values, rowId, columns)) onChange(rowId, col, String(Math.max(0, row.available - heldOf(rowId))))
+        scan.onScanned(rowId)
+        window.setTimeout(() => {
+          const boxes = [...document.querySelectorAll<HTMLInputElement>(`[data-bundle-row="${rowId}"] input:not([type="checkbox"])`)]
+          const box = boxes.find((b) => b.offsetParent !== null)
+          box?.focus()
+          box?.select()
+        }, 0)
+      }}
+    />
+  ) : null
+  if (!rows.length) {
+    return (
+      <div className="space-y-2">
+        {scanBox}
+        <p className="text-muted-foreground text-sm">{empty}</p>
+      </div>
+    )
+  }
+  const colTotal = (key: string) => rows.reduce((s, r) => s + n(values[r.id]?.[key]), 0)
+  const wasScanned = (rowId: string) => !!scan?.scanned.has(rowId)
   const fillAll = () => {
     if (!fill) return
     if (onFill) return onFill()
@@ -131,6 +188,7 @@ export function BundleQtyTable({
 
   return (
     <div className="space-y-2">
+      {scanBox}
       {fill && (
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={fillAll}>
@@ -150,11 +208,12 @@ export function BundleQtyTable({
         {rows.map((r) => {
           const over = rowTotal(values, r.id, columns) + heldOf(r.id) > r.available
           return (
-            <div key={r.id} className={`rounded-lg border p-2.5 ${over ? 'border-destructive/60' : 'border-border'}`} data-grid-row>
+            <div key={r.id} className={`rounded-lg border p-2.5 ${over ? 'border-destructive/60' : wasScanned(r.id) ? 'border-primary/60' : 'border-border'}`} data-grid-row data-bundle-row={r.id}>
               <div className="flex items-baseline justify-between gap-2">
                 <span className="flex items-center gap-2 font-mono text-xs">
                   {tickBox(r)}
                   {r.code}
+                  {wasScanned(r.id) && <span className="badge-info font-sans text-[10px]">Scanned</span>}
                 </span>
                 <span className="text-muted-foreground text-xs tabular-nums">
                   {availableLabel} {pcs(r.available)}
@@ -228,13 +287,14 @@ export function BundleQtyTable({
             {rows.map((r) => {
               const over = rowTotal(values, r.id, columns) + heldOf(r.id) > r.available
               return (
-                <tr key={r.id} className={select?.on(r.id) ? 'bg-primary/5' : undefined} data-grid-row>
+                <tr key={r.id} className={select?.on(r.id) || wasScanned(r.id) ? 'bg-primary/5' : undefined} data-grid-row data-bundle-row={r.id}>
                   {select && <td className="w-8">{tickBox(r)}</td>}
                   <td
                     className={`font-mono text-xs ${select?.can(r) ? 'cursor-pointer select-none' : ''}`}
                     onClick={select?.can(r) ? (e) => select.onTick(r.id, e.shiftKey) : undefined}
                   >
                     {r.code}
+                    {wasScanned(r.id) && <span className="badge-info ml-1.5 font-sans text-[10px]">Scanned</span>}
                   </td>
                   <td className="text-muted-foreground text-xs">
                     {[r.line, r.size ? `size ${r.size}` : null].filter(Boolean).join(' · ')}

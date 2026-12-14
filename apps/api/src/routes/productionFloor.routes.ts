@@ -49,6 +49,11 @@ import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSc
 import { orderBrand } from '../lib/orderBrand'
 import { FLOOR_LIVE, FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
 import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, challanValueFor, floorTerms, rejectChallanValue } from '../services/jobWork/floorOrder.service'
+import { lossReasonsFor } from '../services/jobWork/lossReasons'
+import { reasonsRequired } from '../services/sticker/floorReasons'
+import { bundleWhere } from '../services/sticker/bundleScan'
+import { NOT_YOUR_STEP } from '../services/sticker/scope'
+import type { NextFunction, Response } from 'express'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -72,6 +77,24 @@ const reasonSchema = z.object({ reason: z.string().trim().min(5, 'Say why, in a 
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
 const mayApprove = (req: AuthRequest) => userCan(req.user, MODULE, 'approve')
 const pcs = (n: number) => n.toLocaleString('en-IN')
+
+/**
+ * The floor desks (production:create), or a contractor on their own login for
+ * work at a step the order names them on (docs/16 R36, S5, E28): counting in a
+ * transfer to that step, recording work there. Anybody else's step is refused.
+ */
+const floorOrOwnStep = (stepOf: (req: AuthRequest) => Promise<string | null>) => (req: AuthRequest, res: Response, next: NextFunction) => {
+  const mine = req.user?.contractorId
+  if (!mine) return requirePermission(MODULE, 'create')(req, res, next)
+  stepOf(req)
+    .then((stepId) => (stepId ? prisma.mOStep.findUnique({ where: { id: stepId }, select: { contractorId: true } }) : null))
+    .then((s) => (s?.contractorId === mine ? next() : res.status(403).json({ success: false, message: NOT_YOUR_STEP, code: 'NOT_YOURS' })))
+    .catch(next)
+}
+const transferStep = async (req: AuthRequest) =>
+  (await prisma.processTransfer.findUnique({ where: { id: req.params.id }, select: { toStepId: true, vendorId: true } }).then((t) => (t && !t.vendorId ? t.toStepId : null))) ?? null
+const workStep = async (req: AuthRequest) =>
+  (await prisma.mOStep.findFirst({ where: { id: req.params.stepId, moId: req.params.id }, select: { id: true } }))?.id ?? null
 
 // ─── Route ────────────────────────────────────────────────────
 
@@ -230,6 +253,8 @@ const transferInclude = {
   fromStep: { select: { id: true, name: true, departmentId: true, department: { select: { name: true } } } },
   toStep: { select: { id: true, name: true, kind: true, isQcStep: true, departmentId: true, department: { select: { name: true } } } },
   vendor: { select: { id: true, name: true, gstin: true, address: true, city: true, state: true, stateCode: true } },
+  /** On our floor: who the bundles were given to (docs/16 §22.3). */
+  contractor: { select: { id: true, code: true, name: true } },
   jobWorkOrder: { select: { id: true, orderNumber: true, rate: true } },
   jobCard: {
     select: {
@@ -561,7 +586,7 @@ router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async 
   })
 })
 
-router.post('/transfers/:id/receive', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: AuthRequest, res) => {
   const data = receiveSchema.parse(req.body)
   // Counted in, and any pieces made as another size there, in one transaction.
   const out = await prisma.$transaction((tx) => receiveWithSizes(tx, req.params.id, data, req.user!.id), T)
@@ -579,7 +604,8 @@ router.post('/transfers/:id/receive', requirePermission(MODULE, 'create'), async
         }${
           out.sizes?.moves?.length ? ` Sizes changed: ${sizeMoves(out.sizes.moves)}, in their own bundles.${wholeNote(out.sizes.whole)}` : ''
         }`,
-    data: t,
+    // A contractor's login gets the words only: never another step's record (R36).
+    data: req.user?.contractorId ? undefined : t,
   })
 })
 
@@ -626,18 +652,19 @@ router.post('/transfers/:id/cancel', requirePermission(MODULE, 'edit'), async (r
 
 // ─── Work at a step ───────────────────────────────────────────
 
-router.post('/orders/:id/steps/:stepId/work', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+router.post('/orders/:id/steps/:stepId/work', floorOrOwnStep(workStep), async (req: AuthRequest, res) => {
   const data = workSchema.parse(req.body)
   const out = await prisma.$transaction((tx) => recordWork(tx, req.params.id, req.params.stepId, data, req.user!.id), T)
   if (out.duplicate) return res.json({ success: true, message: 'That was already saved.' })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: out.event!.id, after: data })
-  const t = (k: 'done' | 'damaged' | 'rejected' | 'rework' | 'bGrade') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
+  const t = (k: 'done' | 'damaged' | 'rejected' | 'rework' | 'bGrade' | 'short') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
   const parts = [
     t('done') && `${pcs(t('done'))} done`,
     t('rework') && `${pcs(t('rework'))} to rework`,
     t('rejected') && `${pcs(t('rejected'))} rejected`,
     t('damaged') && `${pcs(t('damaged'))} damaged`,
     t('bGrade') && `${pcs(t('bGrade'))} B-grade`,
+    t('short') && `${pcs(t('short'))} short`,
   ].filter(Boolean)
   res.status(201).json({ success: true, message: `Recorded: ${parts.join(', ')}.` })
 })
@@ -648,7 +675,10 @@ router.post('/orders/:id/steps/:stepId/decide', requirePermission(MODULE, 'edit'
   if (out.duplicate) return res.json({ success: true, message: 'That was already saved.' })
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: out.event!.id, after: data })
   const n = data.lines.reduce((s, l) => s + l.qty, 0)
-  const to = { REWORK: 'sent for rework', B_GRADE: 'set aside as B-grade', SCRAPPED: 'written off', DONE: 'passed as they are', WIP: 'back to be checked again', DAMAGED: 'marked damaged', REJECTED: 'marked rejected' }[data.to]
+  const to =
+    data.from === 'SHORT' && data.to === 'WIP'
+      ? 'found and back in hand'
+      : { REWORK: 'sent for rework', B_GRADE: 'set aside as B-grade', SCRAPPED: 'written off', DONE: 'passed as they are', WIP: 'back to be checked again', DAMAGED: 'marked damaged', REJECTED: 'marked rejected' }[data.to]
   res.status(201).json({ success: true, message: `${pcs(n)} ${n === 1 ? 'piece' : 'pieces'} ${to}.` })
 })
 
@@ -940,11 +970,43 @@ router.get('/cutting-contractors', requirePermission(MODULE, 'view'), async (_re
   res.json({ success: true, data: await cuttingContractors(prisma) })
 })
 
-/** GET /contractors?operationId= — the Contractors master's people for one process, for "Done by". */
+/**
+ * GET /bundles/scan?code= — a scanned bundle and where its pieces are (docs/16 R20–R22), for a
+ * floor window to add it when it is where the window works, or refuse it with where it is (R21).
+ */
+router.get('/bundles/scan', requirePermission(MODULE, 'view'), async (req, res) => {
+  const code = text(req.query.code)
+  if (!code) throw new AppError('Scan or type a bundle number.', 400, 'NO_CODE')
+  const b = await bundleWhere(prisma, code)
+  if (!b) throw new AppError(`${code.trim().toUpperCase()} is not a bundle sticker. Scan the bundle's own sticker.`, 404, 'NOT_A_BUNDLE')
+  res.json({ success: true, data: b })
+})
+
+/**
+ * GET /loss-reasons — why pieces can be damaged, rejected, short or written off (docs/16 §4.4),
+ * from Masters → Loss Reasons, and whether a floor save must name one (once the master has any).
+ * Read-only, names only: a contractor's own login reads it too, to record its own work.
+ */
+router.get(
+  '/loss-reasons',
+  (req: AuthRequest, res: Response, next: NextFunction) => (req.user?.contractorId ? next() : requirePermission(MODULE, 'view')(req, res, next)),
+  async (_req, res) => {
+    const [reasons, required] = await Promise.all([lossReasonsFor(prisma as unknown as Prisma.TransactionClient, 'PIECES'), reasonsRequired(prisma as unknown as Prisma.TransactionClient)])
+    res.json({ success: true, data: reasons.map((r) => ({ id: r.id, name: r.name })), required })
+  },
+)
+
+/**
+ * GET /contractors?operationId= (or ?stepId=) — the Contractors master's people for one process, for
+ * "Done by" and the floor windows' contractor pick (docs/16 R37). By step, also the routing's own
+ * contractor for it (`planned`).
+ */
 router.get('/contractors', requirePermission(MODULE, 'view'), async (req, res) => {
-  const operationId = text(req.query.operationId)
+  const stepId = text(req.query.stepId)
+  const step = stepId ? await prisma.mOStep.findUnique({ where: { id: stepId }, select: { operationId: true, contractor: { select: { id: true, name: true } } } }) : null
+  const operationId = text(req.query.operationId) ?? step?.operationId
   if (!operationId) throw new AppError('Say which process', 400, 'NO_PROCESS')
-  res.json({ success: true, data: await contractorsFor(prisma, operationId) })
+  res.json({ success: true, data: await contractorsFor(prisma, operationId), planned: step?.contractor ?? null })
 })
 
 /** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet. */
@@ -1011,7 +1073,8 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
   const bundles = await prisma.productionBundle.findMany({
     where: {
       moId: req.params.id,
-      ...(cuttingId ? { cuttingOrderId: cuttingId, parentId: null } : {}),
+      // Several cuts at once, comma-separated: the colours of a lay laid together (docs/16 §23).
+      ...(cuttingId ? { cuttingOrderId: { in: cuttingId.split(',').filter(Boolean) }, parentId: null } : {}),
       ...(moLineId ? { moLineId } : {}),
       ...(ids.length ? { id: { in: ids } } : {}),
     },
@@ -1027,8 +1090,18 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
       sizeChangeIn: { select: { undoneAt: true } },
       moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
       cuttingOrder: { select: { cutOrderNumber: true, cutDate: true, lotNo: true, status: true } },
+      // Its plies across the lay, and how often its sticker has been printed (docs/16 R13, R19).
+      plyFrom: true,
+      plyTo: true,
+      printCount: true,
     },
   })
+  // The rolls its plies came from, on a lay recorded roll by roll (docs/16 R13).
+  const plyLinks = bundles.length
+    ? await prisma.traceLink.findMany({ where: { eventType: 'PLY', reversedAt: null, childCode: { in: bundles.map((b) => b.code) } }, select: { parentCode: true, childCode: true, qty: true }, orderBy: { parentCode: 'asc' } })
+    : []
+  const rollsOf = new Map<string, Array<{ code: string; plies: number }>>()
+  for (const l of plyLinks) rollsOf.set(l.childCode, [...(rollsOf.get(l.childCode) ?? []), { code: l.parentCode, plies: Number(l.qty) }])
   // What each bundle holds now: the sum of its entries anywhere on the floor (a balance is never
   // stored), leaving out pieces packed into finished goods or written off — those have left it.
   // Pieces short, damaged or set aside still count: they wait for a decision against the bundle.
@@ -1058,11 +1131,13 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
     if (others.length === 1 && !cutLeft) return { size: { code: others[0].size }, cutAs: b.size?.code ?? null, madeAs: [] }
     return { size: b.size, cutAs: null, madeAs: others }
   }
-  const company = await prisma.company.findFirst({ select: { name: true } })
+  const company = await prisma.company.findFirst({ select: { name: true, stickerLinkAddress: true } })
   res.json({
     success: true,
     data: {
       company: company?.name ?? '',
+      // Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code.
+      linkAddress: company?.stickerLinkAddress ?? null,
       mo,
       bundles: bundles
         .map((b) => ({
@@ -1076,11 +1151,30 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
           undone: !!b.sizeChangeIn?.undoneAt,
           moLine: b.moLine,
           cuttingOrder: b.cuttingOrder,
+          plyFrom: b.plyFrom,
+          plyTo: b.plyTo,
+          rolls: rollsOf.get(b.code) ?? [],
+          printCount: b.printCount,
         }))
         // Not a cancelled lay's, and not a bundle of a size change since undone that holds nothing.
         .filter((b) => b.cuttingOrder.status !== 'CANCELLED' && !(b.undone && b.now === 0)),
     },
   })
+})
+
+/**
+ * POST /bundles/printed — bundle stickers sent to the printer (docs/16 R19).
+ * The count goes up; a sticker printed before is a reprint under the same
+ * code, and each reprint is in the audit log.
+ */
+router.post('/bundles/printed', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const { ids } = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) }).parse(req.body)
+  const before = await prisma.productionBundle.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, printCount: true } })
+  await prisma.productionBundle.updateMany({ where: { id: { in: ids } }, data: { printCount: { increment: 1 }, lastPrintedAt: new Date() } })
+  for (const b of before.filter((x) => x.printCount > 0)) {
+    await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: b.id, before: { printCount: b.printCount }, after: { reprinted: b.code, printCount: b.printCount + 1 } })
+  }
+  res.json({ success: true, reprinted: before.filter((x) => x.printCount > 0).map((x) => x.code) })
 })
 
 /** GET /cutting/:id/print — the cutting document: the lay, sizes planned and cut, the bundles, and any made from them later as another size. */

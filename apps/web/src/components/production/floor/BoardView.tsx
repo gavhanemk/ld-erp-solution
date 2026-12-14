@@ -677,7 +677,7 @@ export function BoardView({
         />
       )}
       {open?.kind === 'count' && (
-        <CountInDialog transfer={open.transfer as unknown as FlowTransfer} moNumber={open.transfer.mo.moNumber} sizes={open.sizes ?? null} onClose={() => setOpen(null)} onSaved={saved} />
+        <CountInDialog transfer={open.transfer as unknown as FlowTransfer} moNumber={open.transfer.mo.moNumber} moId={open.transfer.mo.id} sizes={open.sizes ?? null} onClose={() => setOpen(null)} onSaved={saved} />
       )}
       {open?.kind === 'settle' && <SettleDialog transfer={open.transfer as unknown as FlowTransfer} onClose={() => setOpen(null)} onSaved={saved} />}
       {open?.kind === 'takeBack' && (

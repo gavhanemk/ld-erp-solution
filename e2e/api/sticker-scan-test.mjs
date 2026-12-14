@@ -38,7 +38,7 @@ const K = as(KEEPER), F = as(floorToken)
 // ── What to scan: one of each, from the demo ──
 const one = async (sql) => (await q(sql))[0]
 const grnPkg = await one(`SELECT l."childCode" code, l."parentCode" grn FROM trace_links l WHERE l."eventType" = 'GRN' AND l."reversedAt" IS NULL LIMIT 1`)
-const bundle = await one(`SELECT b.code, c."cutOrderNumber" lay FROM production_bundles b JOIN cutting_orders c ON c.id = b."cuttingOrderId" WHERE c.status <> 'CANCELLED' ORDER BY b."createdAt" DESC LIMIT 1`)
+const bundle = await one(`SELECT b.code, c."cutOrderNumber" lay FROM production_bundles b JOIN cutting_orders c ON c.id = b."cuttingOrderId" WHERE c.status <> 'CANCELLED' AND b."parentId" IS NULL AND b."washLotId" IS NULL ORDER BY b."createdAt" DESC LIMIT 1`) // a bundle from the lay, not a split or regrouped one
 const garment = await one(`SELECT code FROM garments LIMIT 1`)
 const dc = await one(`SELECT "dcNumber" n FROM delivery_challans WHERE "cancelledAt" IS NULL LIMIT 1`)
 if (!grnPkg || !bundle || !garment || !dc) { console.log('setup failed: the demo needs a labelled GRN sticker, a bundle, a garment and a challan'); await exit(1) }

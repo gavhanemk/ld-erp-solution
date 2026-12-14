@@ -1,7 +1,10 @@
 import { z } from 'zod'
+import { countryCode } from '../lib/phone'
 import { isWashSymbol } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
+import { templateSchema } from '../services/sticker/captureFields'
+import { isTimeZone } from '../services/sticker/floorDays'
 
 // ─────────────────────────────────────────────────────────────
 // Shared field helpers
@@ -693,6 +696,14 @@ export const createOperationSchema = z.object({
   jobWorkSac: z.string().trim().regex(/^\d{4,8}$/, 'A SAC code is 4 to 8 digits').optional().nullable(),
   /** The expense head this process's job worker bills go to; blank means "Job Work Charges". */
   jobWorkExpenseItemId: z.string().min(1).optional().nullable(),
+  /** The fields recorded at this process (docs/16 R31): washing's recipe, load no., shrinkage. Never the counts. */
+  captureFields: templateSchema
+    .nullish()
+    .transform((v) => (v === null ? [] : v)),
+  /** Bundles go through it in lots, a wash lot each (docs/16 R25). */
+  worksInLots: z.boolean().optional(),
+  /** Days a bundle normally spends here on our floor: the Turnaround report's norm. Blank: the days-held setting. */
+  normalTurnaroundDays: z.number().int('Whole days').min(0, 'A turnaround cannot be less than nothing').max(365, 'At most a year').optional().nullable(),
 })
 export const updateOperationSchema = createOperationSchema.partial()
 
@@ -990,6 +1001,24 @@ export const updateCompanySchema = z.object({
     .nullable(),
   /** Sent with a changed sticker link address once the person has seen the warning. Not stored. */
   confirmStickerLinkChange: z.boolean().optional(),
+  // The country a phone typed without its code belongs to (+91), for contractors' sign-in phones (docs/16 §5.2).
+  phoneCountryCode: z
+    .string()
+    .trim()
+    .max(8)
+    .refine((v) => v === '' || countryCode(v) !== null, 'Enter the country code as + and up to 4 numbers, for example +91')
+    .transform((v) => countryCode(v))
+    .optional()
+    .nullable(),
+  // The time zone the floor's days are counted in: a paper card's work date, late entries (docs/16 §22.3).
+  timeZone: z
+    .string()
+    .trim()
+    .max(64)
+    .refine((v) => v === '' || isTimeZone(v), 'Pick the time zone from the list')
+    .transform((v) => v || null)
+    .optional()
+    .nullable(),
   currentFY: z
     .string()
     .regex(/^\d{4}$/, 'Financial year token looks like 2425')

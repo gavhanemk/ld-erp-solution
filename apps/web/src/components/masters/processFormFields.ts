@@ -1,4 +1,6 @@
+import { createElement } from 'react'
 import type { FormField } from '@/components/masters/MasterFormDialog'
+import { ProcessFieldsEditor } from '@/components/masters/ProcessFieldsEditor'
 
 /*
  * The process form, shared by Routing Masters → Processes and by "Add new
@@ -140,6 +142,36 @@ export const processFormFields: FormField[] = [
     showIf: (v) => Boolean(v.inspectionRequired),
     sendWhenHidden: () => true,
     help: 'Separate each with a comma; up to 20',
+  },
+  {
+    name: 'normalTurnaroundDays',
+    label: 'Normal turnaround (days)',
+    type: 'number',
+    section: 'How it is recorded',
+    placeholder: '3',
+    min: 0,
+    max: 365,
+    nullWhenEmpty: true,
+    help: 'Days a bundle normally spends here on our floor; the Turnaround report calls it late after that. Blank: the days-held setting (Settings → Preferences). At an outside unit, the job work order’s due date',
+  },
+  {
+    name: 'worksInLots',
+    label: 'Lots',
+    type: 'checkbox',
+    placeholder: 'Bundles go through it in lots (wash lots)',
+    section: 'How it is recorded',
+    help: 'Its stage then offers Start wash lot: the bundles washed together, each counted out under its own sticker',
+  },
+  /*
+   * What the floor records at this process besides the counts (docs/16 R31):
+   * asked on the stage forms and phones, kept with each entry as it read then.
+   */
+  {
+    name: 'captureFields',
+    label: 'Fields recorded at this process',
+    type: 'custom',
+    section: 'Fields recorded at this process',
+    render: ({ value, onChange, record }) => createElement(ProcessFieldsEditor, { value, onChange, saved: record?.captureFields ?? null }),
   },
   { name: 'instructions', label: 'Standing instructions', type: 'textarea', section: 'Instructions', rows: 2, placeholder: 'Check shade against the approved swatch before washing' },
   { name: 'isActive', label: 'Active', type: 'checkbox', placeholder: 'Offered on routings', section: 'Instructions' },

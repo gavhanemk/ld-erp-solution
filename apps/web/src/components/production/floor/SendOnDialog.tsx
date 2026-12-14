@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowRight, Boxes, Factory, Info, Loader2, MapPin, Send, Truck } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
@@ -8,9 +8,12 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
-import { BundleQtyTable, overRows, type QtyValues } from './BundleQtyTable'
+import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
+import { ContractorField } from './FloorPicks'
+import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
+import { fieldData, fieldProblem, fieldsAt, type FieldValues } from '@/lib/processFields'
 
 /**
  * The process transfer: bundles from one step sent on to the next step of the
@@ -56,14 +59,33 @@ interface Terms {
   asked: { id: string; perPiece: number; note: string | null; askedBy: string; mine: boolean; approved: boolean; approvedBy: string | null } | null
 }
 
-export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flow; fromStepId: string; onClose: () => void; onSaved: (message: string, transferId: string) => void }) {
+export function SendOnDialog({
+  flow,
+  fromStepId,
+  scannedBundleId = null,
+  onClose,
+  onSaved,
+}: {
+  flow: Flow
+  fromStepId: string
+  /** Opened from a scanned bundle (New transfer's scan box): it starts on the card, all it has. */
+  scannedBundleId?: string | null
+  onClose: () => void
+  onSaved: (message: string, transferId: string) => void
+}) {
   const from = flow.steps.find((s) => s.id === fromStepId)!
+  // Who sends (R37) and the bundles scanned onto the card (R20–R23).
+  const [contractorId, setContractorId] = useState('')
+  const [scanned, setScanned] = useState<Set<string>>(new Set())
   const [dests, setDests] = useState<Destination[] | null>(null)
   // The next stage of the route: the only place they can go.
   const dest = dests?.[0] ?? null
   const toId = dest?.stepId ?? ''
   const to = toId ? (flow.steps.find((s) => s.id === toId) ?? null) : null
   const [outside, setOutside] = useState(false)
+  // On our floor, the contractor the bundles are given to: the step's planned one unless changed (docs/16 §22.3).
+  const [givenTo, setGivenTo] = useState('')
+  useEffect(() => setGivenTo(to?.contractor?.id ?? ''), [to?.id, to?.contractor?.id])
   const [vendorId, setVendorId] = useState('')
   const [terms, setTerms] = useState<Terms | null>(null)
   const [typedValue, setTypedValue] = useState('')
@@ -81,6 +103,9 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
+  // What the sending process asks when its pieces go on (docs/16 R31).
+  const closeFields = fieldsAt(from.captureFields, 'close')
+  const [fieldValues, setFieldValues] = useState<FieldValues>({})
   // Within one department nothing changes hands: no count-in, no card.
   const sameDept = !!to && !outside && to.departmentId === from.departmentId
 
@@ -114,6 +139,17 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [toId])
 
+  // The bundle scanned in New transfer: on the card with all it has, once the card's rows are known.
+  const presetDone = useRef(false)
+  useEffect(() => {
+    if (!scannedBundleId || presetDone.current || !rows.length) return
+    const row = rows.find((r) => r.id === scannedBundleId)
+    presetDone.current = true
+    if (!row) return
+    setValues((x) => ({ ...x, [row.id]: { qty: String(row.available) } }))
+    setScanned((s) => new Set(s).add(row.id))
+  }, [rows, scannedBundleId])
+
   useEffect(() => {
     if (!outside) return
     let alive = true
@@ -135,7 +171,10 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
 
   // The units that do this department's work outside come first in the list.
   const theirs = new Set(units.filter((u) => u.type === 'JOB_WORK' && u.departmentId === to?.departmentId && u.supplierId).map((u) => u.supplierId!))
-  const vendorOptions = [...suppliers].sort((a, b) => Number(theirs.has(b.id)) - Number(theirs.has(a.id)) || a.name.localeCompare(b.name))
+  // The route's own unit is offered even when the supplier list (its first 200) does not reach it.
+  const preset = to?.workstation?.supplier
+  const listed = preset && !suppliers.some((s) => s.id === preset.id) ? [...suppliers, preset] : suppliers
+  const vendorOptions = [...listed].sort((a, b) => Number(theirs.has(b.id)) - Number(theirs.has(a.id)) || a.name.localeCompare(b.name))
 
   // The rate and the challan's value, read fresh for this unit and these bundles.
   const firstBundle = rows[0]?.id ?? ''
@@ -190,7 +229,7 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
               ? terms?.asked
                 ? `The value of ₹${terms.asked.perPiece} a piece waits for approval by someone other than ${terms.asked.mine ? 'you' : terms.asked.askedBy}.`
                 : 'The style has no approved BOM: type the value of one piece and ask for it to be approved.'
-              : null
+              : fieldProblem(closeFields, fieldValues, true)
 
   const save = async () => {
     if (blocker || !to) return
@@ -201,13 +240,18 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
         fromStepId: from.id,
         toStepId: to.id,
         vendorId: outside ? vendorId : null,
+        toContractorId: outside ? null : givenTo || null,
         expectedBy: outside && expectedBy ? expectedBy : null,
         lines: chosen,
         issuedBy: issuedBy.trim() || null,
         vehicleNo: outside ? vehicleNo.trim() || null : null,
         notes: notes.trim() || null,
         dispatchDate: date,
+        data: fieldData(closeFields, fieldValues),
         clientKey,
+        contractorId: contractorId || undefined,
+        scanned: allScanned(chosen, scanned),
+        capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Sent.', sameDept ? '' : res.data.id)
     } catch (err) {
@@ -344,7 +388,11 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
               <span className="form-label">Issued by</span>
               <input className="form-input" value={issuedBy} maxLength={120} placeholder="Who hands them over" onChange={(e) => setIssuedBy(e.target.value)} />
             </label>
-            <label className="block sm:col-span-2">
+            <ContractorField operationId={from.operationId} planned={from.contractor} value={contractorId} onChange={setContractorId} label={`Contractor at ${from.name}`} />
+            {!outside && (
+              <ContractorField operationId={to.operationId} planned={to.contractor} value={givenTo} onChange={setGivenTo} label={`Given to (at ${to.name})`} ariaLabel="Given to" />
+            )}
+            <label className="block">
               <span className="form-label">Note</span>
               <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
             </label>
@@ -409,6 +457,11 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
           {to.instructions && <p className="text-muted-foreground mt-2 text-xs">For {to.name}: {to.instructions}</p>}
         </Section>
       )}
+      {closeFields.length > 0 && (
+        <Section icon={Boxes} title={`${from.name} records`}>
+          <ProcessFieldsForm fields={closeFields} values={fieldValues} onChange={(k, x) => setFieldValues((f) => ({ ...f, [k]: x }))} idPrefix="close" />
+        </Section>
+      )}
       <Section icon={Boxes} title={to ? `Bundles ready at ${from.name} that can go to ${to.name}` : `Bundles ready at ${from.name}`}>
         {heldBack > 0 && to && (
           <p className="warn-text mb-2 text-xs">
@@ -425,6 +478,7 @@ export function SendOnDialog({ flow, fromStepId, onClose, onSaved }: { flow: Flo
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
           availableLabel="Ready"
           fill={{ label: 'Send all', column: 'qty' }}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card' }}
           empty={fromHand ? `Nothing is at ${from.name} to send. Count in what was sent here first.` : `Nothing is ${from.kind === 'CUTTING' ? 'cut' : 'passed'} at ${from.name} yet.`}
         />
       </Section>

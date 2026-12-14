@@ -11,6 +11,10 @@ export interface Company {
   stickerLinkAddress?: string | null
   /** Sent with a changed sticker link address once the warning has been read. Not stored. */
   confirmStickerLinkChange?: boolean
+  /** The country a phone typed without its code belongs to (+91): contractors' sign-in phones (docs/16 §5.2). */
+  phoneCountryCode?: string | null
+  /** The time zone the floor's days are counted in: a paper card's work date, late entries (docs/16 §22.3). */
+  timeZone?: string | null
   id: string
   name: string
   legalName: string | null
@@ -34,8 +38,14 @@ export interface Company {
 export interface SettingsUser {
   id: string
   name: string
-  email: string
+  /** Empty for a contractor's own login, which signs in by phone and PIN (docs/16 §5.2). */
+  email: string | null
   phone: string | null
+  /** A contractor's own login: the contractor, the sign-in phone (E.164), and until when wrong PINs have locked it. */
+  contractorId?: string | null
+  contractor?: { id: string; code: string; name: string } | null
+  pinPhone?: string | null
+  pinLockedUntil?: string | null
   employeeCode: string | null
   status: 'ACTIVE' | 'INACTIVE' | 'SUSPENDED'
   roleId: string
@@ -141,7 +151,8 @@ export interface ActivityEntry {
   action: string
   entityType: string
   entityId: string
-  user: { id: string; name: string; email: string } | null
+  /** email is empty for a contractor's own login (docs/16 §5.2). */
+  user: { id: string; name: string; email: string | null } | null
   ipAddress: string | null
   createdAt: string
   changed: string[]

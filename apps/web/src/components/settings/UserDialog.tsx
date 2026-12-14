@@ -300,7 +300,7 @@ export function ResetPasswordDialog({
     <FormFrame
       icon={KeyRound}
       title="Reset password"
-      subtitle={`${user.name} · ${user.email}`}
+      subtitle={user.email ? `${user.name} · ${user.email}` : user.name}
       primary={
         <button type="button" className="btn-primary" onClick={() => void submit()} disabled={saving || password.length < 8}>
           {saving && <Loader2 size={15} className="animate-spin" />}

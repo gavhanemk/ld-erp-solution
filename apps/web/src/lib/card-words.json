@@ -1,0 +1,139 @@
+{
+  "about": "The words a work card and a lay sheet print under the English, in the second language set in Settings → Preferences → Paper cards (docs/16 §22). Correct a word here: nothing else needs changing. \"means\" says what each word stands for. Keep that setting at None until a native speaker has checked the language, then put their name in its \"checkedBy\".",
+  "languages": {
+    "hi": {
+      "name": "Hindi",
+      "checkedBy": null
+    },
+    "mr": {
+      "name": "Marathi",
+      "checkedBy": null
+    },
+    "gu": {
+      "name": "Gujarati",
+      "checkedBy": null
+    }
+  },
+  "words": {
+    "bundle": {
+      "means": "Bundle (column head)",
+      "hi": "बंडल",
+      "mr": "बंडल",
+      "gu": "બંડલ"
+    },
+    "size": {
+      "means": "Size (column head)",
+      "hi": "साइज़",
+      "mr": "साइज",
+      "gu": "સાઇઝ"
+    },
+    "sent": {
+      "means": "Sent: pieces given to the contractor (column head)",
+      "hi": "भेजे",
+      "mr": "पाठवले",
+      "gu": "મોકલ્યા"
+    },
+    "received": {
+      "means": "Received: pieces counted in (column head)",
+      "hi": "प्राप्त",
+      "mr": "मिळाले",
+      "gu": "મળ્યા"
+    },
+    "done": {
+      "means": "Done: pieces finished (column head)",
+      "hi": "पूर्ण",
+      "mr": "पूर्ण",
+      "gu": "પૂર્ણ"
+    },
+    "alter": {
+      "means": "Alter: pieces to be put right by the same contractor (column head)",
+      "hi": "सुधार",
+      "mr": "दुरुस्ती",
+      "gu": "સુધારો"
+    },
+    "damaged": {
+      "means": "Damaged pieces, or damage on a roll (column head)",
+      "hi": "खराब",
+      "mr": "खराब",
+      "gu": "ખરાબ"
+    },
+    "short": {
+      "means": "Short: pieces missing (column head)",
+      "hi": "कम",
+      "mr": "कमी",
+      "gu": "ઓછા"
+    },
+    "reasonNo": {
+      "means": "Reason number, from the numbered key (column head)",
+      "hi": "कारण क्र.",
+      "mr": "कारण क्र.",
+      "gu": "કારણ નં."
+    },
+    "dateBack": {
+      "means": "Date the pieces came back (column head)",
+      "hi": "वापसी तिथि",
+      "mr": "परत तारीख",
+      "gu": "પરત તારીખ"
+    },
+    "total": {
+      "means": "Total (the totals row)",
+      "hi": "कुल",
+      "mr": "एकूण",
+      "gu": "કુલ"
+    },
+    "reasons": {
+      "means": "Reasons (heading of the numbered key)",
+      "hi": "कारण",
+      "mr": "कारणे",
+      "gu": "કારણો"
+    },
+    "contractorSign": {
+      "means": "Contractor’s signature or thumb (box)",
+      "hi": "ठेकेदार के हस्ताक्षर या अंगूठा",
+      "mr": "ठेकेदाराची सही किंवा अंगठा",
+      "gu": "કોન્ટ્રાક્ટરની સહી અથવા અંગૂઠો"
+    },
+    "supervisorSign": {
+      "means": "Supervisor’s signature (box)",
+      "hi": "सुपरवाइज़र के हस्ताक्षर",
+      "mr": "सुपरवायझरची सही",
+      "gu": "સુપરવાઇઝરની સહી"
+    },
+    "workDate": {
+      "means": "Work date (box at the top)",
+      "hi": "काम की तिथि",
+      "mr": "कामाची तारीख",
+      "gu": "કામની તારીખ"
+    },
+    "roll": {
+      "means": "Roll of fabric (lay sheet column head)",
+      "hi": "रोल",
+      "mr": "रोल",
+      "gu": "રોલ"
+    },
+    "plies": {
+      "means": "Plies laid (lay sheet column head)",
+      "hi": "परतें",
+      "mr": "थर",
+      "gu": "પડ"
+    },
+    "endBit": {
+      "means": "End-bit: fabric left on the roll (lay sheet column head)",
+      "hi": "बचा कपड़ा",
+      "mr": "उरलेले कापड",
+      "gu": "બચેલું કાપડ"
+    },
+    "pieces": {
+      "means": "Pieces cut (lay sheet heading)",
+      "hi": "पीस",
+      "mr": "नग",
+      "gu": "પીસ"
+    },
+    "cutterSign": {
+      "means": "Cutter’s signature or thumb (lay sheet box)",
+      "hi": "कटर के हस्ताक्षर या अंगूठा",
+      "mr": "कटरची सही किंवा अंगठा",
+      "gu": "કટરની સહી અથવા અંગૂઠો"
+    }
+  }
+}

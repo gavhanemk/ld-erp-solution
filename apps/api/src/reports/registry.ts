@@ -16,6 +16,11 @@ import { wipReconciliation } from './definitions/wip-reconciliation'
 import { bomRegister } from './definitions/bom-register'
 import { styleCostingReport } from './definitions/style-costing'
 import { rollReconciliation } from './definitions/roll-reconciliation'
+import { floorDifferences } from './definitions/floor-differences'
+import { floorPerformance } from './definitions/floor-performance'
+import { contractorScorecard } from './definitions/contractor-scorecard'
+import { liveWipMap } from './definitions/live-wip-map'
+import { floorContractorDay, floorOpenCards } from './definitions/floor-cards'
 import { costCentreExpenses, expenseAllocationRegister, unallocatedEntries } from './definitions/accounts-dimensions'
 
 /**
@@ -55,8 +60,15 @@ export const REPORTS: ReportDefinition[] = [
   bomRegister,
   // Production → Style Costing as a report: one row per MO, laid out as the owner's sample (14 Dec 2026).
   styleCostingReport,
-  // Every roll issued to the floor, metre by metre (docs/16 Phase 2).
+  // Every roll issued to the floor, metre by metre (docs/16 Phase 2); each lay's fabric against its BOM (Phase 6).
   rollReconciliation,
+  // The floor (docs/16 §9, Phase 6): every difference, how each stage did, each contractor's month, what is open now.
+  floorDifferences,
+  floorPerformance,
+  contractorScorecard,
+  liveWipMap,
+  floorOpenCards,
+  floorContractorDay,
   unallocatedEntries,
   costCentreExpenses,
   expenseAllocationRegister,

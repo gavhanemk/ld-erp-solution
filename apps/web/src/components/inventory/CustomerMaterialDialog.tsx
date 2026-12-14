@@ -220,6 +220,9 @@ interface Saved {
   status: string
   statusLabel?: string
   customerId: string
+  /** The customer and the order, as the receipt itself names them (read with it, by their ids). */
+  customer?: { id: string; name: string; code?: string | null } | null
+  so?: { id: string; soNumber: string } | null
   soId: string | null
   warehouseId: string
   receiptDate: string
@@ -486,6 +489,13 @@ export function CustomerMaterialDialog({
         if (cancelled) return
         const r = res.data
         setSaved(r)
+        // The receipt's own customer and order (12 Dec 2026): the lists hold the first 200 customers
+        // and the open job-work orders, so one past them, or an order since completed, showed blank
+        // and the QC hand-over printed no customer. They join the lists from the receipt itself.
+        const cust = r.customer
+        if (cust) setCustomers((cs) => (cs.some((c) => c.id === cust.id) ? cs : [...cs, { id: cust.id, name: cust.name, code: cust.code ?? undefined }]))
+        const so = r.so
+        if (so) setOrders((os) => (os.some((o) => o.id === so.id) ? os : [...os, { id: so.id, soNumber: so.soNumber, customerId: r.customerId }]))
         setCustomerId(r.customerId)
         setSoId(r.soId ?? '')
         setWarehouseId(r.warehouseId)

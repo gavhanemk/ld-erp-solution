@@ -8,6 +8,7 @@ import { lockMo, postEvent, reverseEvent } from './wip.service'
 import { nextChallanNo } from './challanNo'
 import { syncProgress } from './floor.service'
 import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
+import { captureFields, captureOf } from './sticker/floorCapture'
 
 /**
  * Cutting, recorded against a manufacturing order — the cutting document.
@@ -50,6 +51,8 @@ export const DEFAULT_BUNDLE_SIZE = 20
 const sizeQty = z.array(z.object({ sizeId: z.string().min(1), qty: z.number().int().min(0).max(1_000_000) }))
 
 export const cuttingSchema = z.object({
+  // Who cut it, scanned or not, the phone's clock (docs/16 R23).
+  ...captureFields,
   cutDate: z.coerce.date().optional(),
   /** The order line cut: one style in one colour. */
   moLineId: z.string().optional().nullable(),
@@ -836,6 +839,7 @@ export async function createCutting(
       cuttingOrderId: created.id,
       eventDate: created.cutDate,
       personName: data.cutterName ?? null,
+      ...captureOf(data),
       clientKey: data.clientKey ?? null,
       createdById: userId,
       moves: bundles.map((b) => ({ stepId: cuttingStep.id, bundleId: b.id, bucket: 'DONE' as const, qty: b.qty })),

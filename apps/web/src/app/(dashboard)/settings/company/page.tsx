@@ -18,6 +18,13 @@ import { StepInput } from '@/components/ui/StepInput'
 import { TdsSections } from '@/components/settings/TdsSections'
 import { SectionHeader } from '@/components/settings/sections'
 
+/**
+ * Every time zone the browser knows, by name. Some browsers list India's under its old name
+ * (Asia/Calcutta): Asia/Kolkata is offered too, and the saved one always is.
+ */
+const KNOWN_ZONES: string[] = typeof Intl !== 'undefined' && 'supportedValuesOf' in Intl ? (Intl as unknown as { supportedValuesOf: (k: string) => string[] }).supportedValuesOf('timeZone') : []
+const zonesWith = (saved: string | undefined) => [...new Set([...KNOWN_ZONES, 'Asia/Kolkata', ...(saved ? [saved] : [])])].sort()
+
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
@@ -237,7 +244,7 @@ function CompanyProfile() {
       'name', 'legalName', 'manufacturerOf', 'gstin', 'stateCode', 'pan', 'tan', 'msmeNumber',
       'phone', 'email', 'website',
       'address', 'address2', 'city', 'state', 'pincode', 'currentFY',
-      'gs1Prefix', 'countryOfOrigin', 'customerCare', 'stickerLinkAddress',
+      'gs1Prefix', 'countryOfOrigin', 'customerCare', 'stickerLinkAddress', 'phoneCountryCode', 'timeZone',
     ]
     for (const key of editable) {
       const raw = (values[key] ?? '').trim()
@@ -480,6 +487,31 @@ function CompanyProfile() {
             help="An https web address with nothing after it. Set it once: stickers keep the address they were printed with"
           >
             {text('stickerLinkAddress', { mono: true, placeholder: 'https://stickers.yourcompany.com', type: 'url' })}
+          </Field>
+          {/* Contractors sign in on a phone (docs/16 §5.2): a number typed without its country code is read as this one. */}
+          <Field
+            label="Default country code"
+            htmlFor="phoneCountryCode"
+            error={errors.phoneCountryCode}
+            help="For contractors' sign-in phones typed without one, for example +91. A contractor cannot be given a PIN until it is set"
+          >
+            {text('phoneCountryCode', { mono: true, placeholder: '+91', maxLength: 6 })}
+          </Field>
+          {/* The floor's days (docs/16 §22.3): a paper card's work date, late card entries, the contractor day list. */}
+          <Field
+            label="Time zone"
+            htmlFor="timeZone"
+            error={errors.timeZone}
+            help="The floor's days are counted in it: a paper card's work date, late card entries, the contractor day list. Cards cannot be entered until it is set"
+          >
+            <SmartSelect id="timeZone" className="form-input" value={values.timeZone ?? ''} onChange={(e) => set('timeZone', e.target.value)}>
+              <option value="">Not set</option>
+              {zonesWith(values.timeZone).map((z) => (
+                <option key={z} value={z}>
+                  {z.replace(/_/g, ' ')}
+                </option>
+              ))}
+            </SmartSelect>
           </Field>
         </FieldGrid>
       </SettingsCard>

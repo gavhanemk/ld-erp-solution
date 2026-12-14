@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { AlertTriangle, Ban, Boxes, CalendarDays, Layers, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
+import { AlertTriangle, Ban, Boxes, CalendarDays, FileSpreadsheet, Layers, PackageOpen, Palette, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
@@ -11,6 +11,7 @@ import { NextSteps, type NextStep } from './NextSteps'
 import { CutterIssueDialog } from './CutterIssueDialog'
 import { CutterReceiveDialog } from './CutterReceiveDialog'
 import { RollLayDialog } from './RollLayDialog'
+import { MultiColourLayDialog } from './MultiColourLayDialog'
 import { LayFabricDialog } from './LayFabricDialog'
 import { SendOnDialog } from './SendOnDialog'
 import { MoDetailsDialog } from '../MoDetailsDialog'
@@ -27,6 +28,8 @@ type Open =
   | { kind: 'issue' }
   | { kind: 'receive'; issue: JobCardCutting }
   | { kind: 'rolls'; issue: JobCardCutting }
+  /** Laid together with other colours of the order on one table (docs/16 §23). */
+  | { kind: 'colours'; issue: JobCardCutting }
   | { kind: 'send' }
   | { kind: 'cancel'; issue: JobCardCutting }
   /** A lay still with its contractor, its details put right: lot no., fabric given, layers… */
@@ -55,13 +58,16 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
   const outOf = entries.filter((e) => (e.type === 'DISPATCH' || e.type === 'EXCESS') && e.bucket === 'DONE' && e.qty < 0)
   const days = [...new Set([...inOf, ...outOf].map((e) => day(e.date)))].sort()
   const sumOf = (list: typeof entries, date: string, sizeId: string) => list.filter((e) => day(e.date) === date && e.sizeId === sizeId).reduce((s, e) => s + Math.abs(e.qty), 0)
-  const signOf = (date: string) => [...new Set([...inOf, ...outOf].filter((e) => day(e.date) === date).map((e) => e.person ?? e.by))].join(', ')
+  const signOf = (date: string) => [...new Set([...inOf, ...outOf].filter((e) => day(e.date) === date).map((e) => e.contractor ?? e.person ?? e.by))].join(', ')
 
   const cancel = async (issue: JobCardCutting, reason: string) => {
     setBusy(true)
     setError(null)
     try {
-      const res = await api.post<{ message?: string }>(`/production/cutting/${issue.id}/cancel`, { reason })
+      // A colour laid with others is undone with the whole lay, every colour together (docs/16 §23).
+      const res = issue.layGroup
+        ? await api.post<{ message?: string }>('/production/cutting/lay-groups/undo', { code: issue.layGroup, reason })
+        : await api.post<{ message?: string }>(`/production/cutting/${issue.id}/cancel`, { reason })
       setOpen(null)
       onChanged(res.message ?? 'Cancelled.')
     } catch (err) {
@@ -127,6 +133,8 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
         ...(mayCreate ? [{ label: 'Receive cut', icon: PackageOpen, primary: true, onClick: () => setOpen({ kind: 'receive', issue: c }) }] : []),
         // Roll by roll (docs/16 Phase 2): rolls scanned in the order laid, bundles by ply range.
         ...(mayCreate ? [{ label: 'Receive with rolls', icon: Layers, onClick: () => setOpen({ kind: 'rolls', issue: c }) }] : []),
+        // Several colours of the order laid together on one table (docs/16 §23).
+        ...(mayCreate ? [{ label: 'With other colours', icon: Palette, onClick: () => setOpen({ kind: 'colours', issue: c }) }] : []),
         // Until it comes back cut: a lot no. or fabric given left off at issue is added here.
         ...(can('production', 'edit') ? [{ label: 'Edit', icon: Pencil, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
       ],
@@ -239,6 +247,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
                         {c.status === 'COMPLETED' ? `Cut ${pcs(c.actualPieces)} of ${pcs(c.plannedPieces)} issued` : `${pcs(c.plannedPieces)} pcs issued`}
                         {sizeText ? <span className="text-muted-foreground"> — {sizeText}</span> : null}
                         {c._count.bundles ? <span className="text-muted-foreground"> · {c._count.bundles} bundles</span> : null}
+                        {c.layGroup ? <span className="text-muted-foreground"> · laid with other colours, lay {c.layGroup}</span> : null}
                       </p>
                     </div>
                     <span className="flex items-center gap-1">
@@ -250,6 +259,11 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
                       {mayCreate && c.status === 'IN_PROGRESS' && (
                         <button type="button" className="btn-ghost h-7 px-2.5 text-xs" title="Scan the rolls laid, with their plies: bundles are tied by ply range" onClick={() => setOpen({ kind: 'rolls', issue: c })}>
                           <Layers size={13} /> With rolls
+                        </button>
+                      )}
+                      {mayCreate && c.status === 'IN_PROGRESS' && (
+                        <button type="button" className="btn-ghost h-7 px-2.5 text-xs" title="Lay this colour together with other colours of the order on one table" onClick={() => setOpen({ kind: 'colours', issue: c })}>
+                          <Palette size={13} /> With other colours
                         </button>
                       )}
                       {can('production', 'edit') && c.status === 'IN_PROGRESS' && (
@@ -272,6 +286,12 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
                           onClick={() => setOpen({ kind: 'fabric', issue: c })}
                         >
                           <Ruler size={13} /> Fabric
+                        </button>
+                      )}
+                      {/* The lay sheet, for the cutter to fill in by hand (docs/16 §22): while the lay is still to come. */}
+                      {(c.status === 'PENDING' || c.status === 'IN_PROGRESS') && (
+                        <button type="button" className="btn-ghost h-7 px-2 text-xs" title="The lay sheet, for the cutter to fill in" onClick={() => openWindow(`/print/lay-sheet/${c.id}`)}>
+                          <FileSpreadsheet size={13} /> Lay sheet
                         </button>
                       )}
                       {c._count.bundles > 0 && (
@@ -381,6 +401,17 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
           }}
         />
       )}
+      {open?.kind === 'colours' && (
+        <MultiColourLayDialog
+          moId={d.mo.id}
+          startIssueId={open.issue.id}
+          onClose={() => setOpen(null)}
+          onSaved={(message, cuttingIds) => {
+            done(message)
+            openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${cuttingIds.join(',')}`)
+          }}
+        />
+      )}
       {open?.kind === 'send' && (
         <SendOnDialog
           flow={d}
@@ -394,11 +425,13 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       )}
       {open?.kind === 'cancel' && (
         <ReasonDialog
-          title={`Cancel ${open.issue.cutOrderNumber}?`}
+          title={open.issue.layGroup ? `Undo lay ${open.issue.layGroup}, every colour?` : `Cancel ${open.issue.cutOrderNumber}?`}
           description={
-            open.issue.status === 'IN_PROGRESS'
-              ? 'The pieces issued to the contractor are no longer to be cut by them.'
-              : 'Its pieces come off the cut count and its bundles go with them — refused once any has been sent on.'
+            open.issue.layGroup
+              ? 'It was laid with other colours of the order: every colour of it is undone together, its bundles cancelled and every roll given back what it held — refused once any has moved on.'
+              : open.issue.status === 'IN_PROGRESS'
+                ? 'The pieces issued to the contractor are no longer to be cut by them.'
+                : 'Its pieces come off the cut count and its bundles go with them — refused once any has been sent on.'
           }
           confirmLabel="Cancel it"
           danger

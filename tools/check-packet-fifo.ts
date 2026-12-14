@@ -167,6 +167,18 @@ async function main() {
     const newerRow = await prisma.stockPackage.findUniqueOrThrow({ where: { id: newer.id } })
     const olderOfNewer = await olderPackage(prisma, newerRow)
     check('12. a customer’s older packet is a different owner: ours are compared only with ours', olderOfOlder === null && olderOfNewer?.id === older.id && olderOfNewer?.id !== custPkg.id)
+    // An older sticker with no source (opening stock, labelled on the rack) is older stock like any
+    // other (12 Dec 2026): it holds up a newer one that has a source.
+    const olderSource = (await prisma.stockPackage.findUniqueOrThrow({ where: { id: older.id }, select: { sourceId: true } })).sourceId
+    await prisma.stockPackage.update({ where: { id: older.id }, data: { sourceId: null } })
+    const olderNoSource = await olderPackage(prisma, newerRow)
+    r = await scanIssue(newer.id, 1)
+    await prisma.stockPackage.update({ where: { id: older.id }, data: { sourceId: olderSource } })
+    check(
+      '12b. an older sticker with no source still comes first: it holds up the newer one, by scan too',
+      olderNoSource?.id === older.id && r.status === 409 && r.body.code === 'FIFO_OLDER' && String(r.body.message).includes(older.code),
+      `${olderNoSource?.code ?? 'none'} · ${r.status} ${r.body.code ?? ''}`,
+    )
 
     // ── Moving part of a packet ─────────────────────────────────────────
     r = await call('POST', `/packages/${older.id}/transfer`, { toWarehouseId: storeB.id, qty: 10 })

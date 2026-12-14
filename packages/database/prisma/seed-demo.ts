@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client'
 import { seedCore } from './seed-core'
 import { loadEnv } from './load-env'
 import { JOB_WORK_LOSS_REASONS } from './jobWorkLossReasons'
+import { FLOOR_LOSS_REASONS, RETIRED_DEMO_LOSS_REASONS } from './lossReasons'
 
 // Before anything reaches Prisma. A script run through tsx does not read .env
 // by itself, and which folder the command was typed in should not decide
@@ -1227,21 +1228,13 @@ async function main() {
   })
   stockRows += 1
 
-  // Loss reasons (docs/16 Phase 2): why fabric or pieces are lost, and who
-  // bears it. Kept across a wipe: rows that name one keep it.
-  const lossReasons = [
-    ['Weaving flaw', 'SUPPLIER', 'FABRIC'],
-    ['Shade variation', 'SUPPLIER', 'BOTH'],
-    ['Cutting error', 'CONTRACTOR', 'BOTH'],
-    ['Stitching damage', 'CONTRACTOR', 'PIECES'],
-    ['Unit damage', 'VENDOR', 'BOTH'],
-    // Job Work Out's inspection (11 Dec 2026): poor work at the outside unit.
-    ['Workmanship', 'VENDOR', 'PIECES'],
-    ['Handling', 'US', 'BOTH'],
-  ] as const
-  for (const [i, [name, paidBy, appliesTo]] of lossReasons.entries()) {
-    await prisma.lossReason.upsert({ where: { name }, update: {}, create: { name, paidBy, appliesTo, sortOrder: (i + 1) * 10 } })
+  // Loss reasons (docs/16 §16.2a, the list decided 12 Dec 2026): why fabric or
+  // pieces are lost on our floor or on a roll, and who bears it. Kept across a
+  // wipe: rows that name one keep it. An older one off the list is switched off.
+  for (const [i, [name, paidBy, appliesTo]] of FLOOR_LOSS_REASONS.entries()) {
+    await prisma.lossReason.upsert({ where: { name }, update: { paidBy, appliesTo, isActive: true }, create: { name, paidBy, appliesTo, sortOrder: (i + 1) * 10 } })
   }
+  await prisma.lossReason.updateMany({ where: { name: { in: [...RETIRED_DEMO_LOSS_REASONS] } }, data: { isActive: false } })
   // Job Work Out's (owner, 12 Dec 2026): inspection rejects and damage, and damaged-not-returned.
   for (const [i, [name, paidBy, appliesTo]] of JOB_WORK_LOSS_REASONS.entries()) {
     await prisma.lossReason.upsert({ where: { name }, update: {}, create: { name, paidBy, appliesTo, sortOrder: 200 + i * 10 } })

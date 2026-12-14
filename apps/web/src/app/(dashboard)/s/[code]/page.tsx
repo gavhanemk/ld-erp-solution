@@ -8,6 +8,7 @@ import { api, ApiError } from '@/lib/api'
 import { Lineage } from '@/components/sticker/Lineage'
 import { StickerHistory } from '@/components/sticker/StickerHistory'
 import { KIND_WORD, PRINT_PAGE, TONE_BADGE, type Sticker } from '@/components/sticker/stickerTypes'
+import { isContractorLogin } from '@/lib/contractorLogin'
 
 const when = (d: string | null) =>
   d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : null
@@ -141,6 +142,14 @@ export default function StickerPage() {
           )}
         </div>
 
+        {/* A contractor's own login works from My Work: count in there; the office's screens are not theirs (docs/16 R36). */}
+        {isContractorLogin() ? (
+          <div className="flex flex-wrap gap-2">
+            <Link href="/my-work" className="btn-primary min-h-[44px]">
+              <PackageCheck size={15} /> {s.status === 'In transit' ? 'Count it in on My Work' : 'Back to My Work'}
+            </Link>
+          </div>
+        ) : (
         <div className="flex flex-wrap gap-2">
           {/* A roll or package is worked on its card in Stickers & Scan: count in, return, issue (docs/16 Phase 2). */}
           {s.kind === 'PACKAGE' && (
@@ -165,6 +174,7 @@ export default function StickerPage() {
             </a>
           )}
         </div>
+        )}
       </section>
 
       {s.traceKind && (

@@ -5,6 +5,10 @@ import { isLastStep, nextStepAfter } from './route.service'
 import { isFloorLive } from './jobWork/floorOrders'
 import { stepFigures } from './floor.service'
 import { netSizeChanges } from './sizeChanges.service'
+import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
+import { dataWords, readTemplate } from './sticker/captureFields'
+import { bundleStageSums } from './sticker/stageSum'
+import { washLotsOf } from './sticker/washLotView'
 
 /**
  * What the floor screens show, read off the production ledger: an order's
@@ -70,6 +74,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
           workstation: { select: { id: true, name: true, type: true, supplier: { select: { id: true, name: true } } } },
           // Who normally does it, from the routing: the cutting sheet and "Done by" start with them.
           contractor: { select: { id: true, name: true } },
+          // The fields recorded at this process (docs/16 R31), and whether bundles go through it in lots (R25).
+          operation: { select: { captureFields: true, worksInLots: true } },
         },
       },
     },
@@ -79,7 +85,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
   const planned = moLineId ? mo.lines.find((l) => l.id === moLineId)?.totalQty ?? 0 : mo.totalPlannedQty
   const ofLine = moLineId ? { moLineId } : {}
 
-  const [figures, held, bundles, transfers, jobWorkOrders, events, lastAt, changed] = await Promise.all([
+  const [figures, held, bundles, transfers, jobWorkOrders, events, lastAt, changed, stageSums, lots] = await Promise.all([
     mo.steps.length ? stepFigures(db, mo.id, mo.steps, planned, moLineId) : Promise.resolve([]),
     balancesOf(db as Prisma.TransactionClient, mo.id, moLineId),
     db.productionBundle.findMany({
@@ -179,6 +185,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         eventDate: true,
         createdAt: true,
         personName: true,
+        ...CONTRACTOR_SELECT,
         reason: true,
         notes: true,
         reversedAt: true,
@@ -190,23 +197,31 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         jobWorkOrder: { select: { orderNumber: true } },
         cuttingOrder: { select: { cutOrderNumber: true } },
         fgReceipt: { select: { fgrNumber: true } },
+        washLot: { select: { code: true } },
         createdBy: { select: { name: true } },
         entries: { where: ofLine, select: { qty: true, bucket: true } },
+        data: true,
       },
     }),
     db.wipEntry.groupBy({ by: ['stepId'], where: { moId: mo.id, ...ofLine }, _max: { createdAt: true } }),
     netSizeChanges(db, { moId: mo.id }),
+    // Each bundle's stage sum (docs/16 R32), for the stage forms.
+    bundleStageSums(db, mo.id, moLineId),
+    // The order's wash lots (docs/16 R25, R26), with the bundles in each.
+    washLotsOf(db, mo.id),
   ])
 
   const lastActivity = new Map(lastAt.map((r) => [r.stepId, r._max.createdAt]))
   const figureOf = new Map(figures.map((f) => [f.stepId, f]))
   const lineOf = new Map(mo.lines.map((l) => [l.id, l]))
 
-  const steps = mo.steps.map((s) => {
+  const steps = mo.steps.map(({ operation, ...s }) => {
     const next = nextStepAfter(mo.steps, s.id)
     const rework = held.filter((r) => r.bucket === 'REWORK' && r.reworkStepId === s.id && r.stepId !== s.id && !r.vendorId).reduce((t, r) => t + r.qty, 0)
     return {
       ...s,
+      captureFields: readTemplate(operation?.captureFields),
+      worksInLots: operation?.worksInLots ?? false,
       ratePerPiece: s.ratePerPiece == null ? null : Number(s.ratePerPiece),
       next: next ? { id: next.id, name: next.name, execution: next.execution } : null,
       last: isLastStep(mo.steps, s.id),
@@ -262,6 +277,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         /** Pieces of it made as another size, in it (since 12 Nov 2026): the rest are the size it was cut in. */
         madeAs: madeAsOf.get(b.id) ?? [],
         places: placesOf.get(b.id) ?? [],
+        stages: stageSums.get(b.id) ?? [],
       }
     })
     .filter((b) => (!b.cancelled && !b.undone) || b.places.length)
@@ -358,6 +374,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
       })),
     steps,
     bundles: bundleList,
+    washLots: lots,
     transfers,
     jobWorkOrders: jwos,
     events: events.map((e) => ({
@@ -368,11 +385,15 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
       step: e.step?.name ?? null,
       stepId: e.stepId,
       person: e.personName,
+      // Who did it, and "planned, not confirmed" when nobody named them (docs/16 R23).
+      contractor: contractorLabel(e),
       by: e.createdBy.name,
       vendor: e.vendor?.name ?? null,
-      document: e.transfer?.transferNumber ?? e.jobWorkOrder?.orderNumber ?? e.cuttingOrder?.cutOrderNumber ?? e.fgReceipt?.fgrNumber ?? null,
+      document: e.transfer?.transferNumber ?? e.washLot?.code ?? e.jobWorkOrder?.orderNumber ?? e.cuttingOrder?.cutOrderNumber ?? e.fgReceipt?.fgrNumber ?? null,
       reason: e.reason,
       notes: e.notes,
+      // The process's fields as they read when saved (docs/16 R31).
+      fields: dataWords(e.data),
       undone: !!e.reversedAt,
       isUndo: !!e.reversalOfId,
       pieces: e.entries.filter((x) => x.qty > 0).reduce((t, x) => t + x.qty, 0),
