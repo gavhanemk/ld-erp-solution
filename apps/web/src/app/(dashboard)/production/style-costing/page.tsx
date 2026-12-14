@@ -174,7 +174,7 @@ export default function StyleCostingPage() {
       }
       await downloadRows({
         rows,
-        name: 'style-costing',
+        name: picked ? `style-costing-${picked.code}` : 'style-costing',
         format,
         columns: cols.map((c) => ({
           header: c.head,
@@ -221,7 +221,7 @@ export default function StyleCostingPage() {
           <p className="page-subtitle">Master style-wise production costing: one row per MO — material, labour, job work, overhead, losses and the total against its BOM.</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          {mayExport && data && <ExportButton onExport={exportList} onPdf={openPrint} disabled={loading} label="Export" />}
+          {mayExport && data && <ExportButton onExport={exportList} onPdf={openPrint} disabled={loading} label={picked ? `Export ${picked.code}` : 'Export'} />}
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh" title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
@@ -310,6 +310,18 @@ export default function StyleCostingPage() {
           <div className="border-border flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-4 py-3">
             <h2 className="text-sm font-semibold">Master Style-wise Production Costing Report</h2>
             <span className="text-muted-foreground text-xs">{covers}</span>
+            <span className="text-muted-foreground ml-auto hidden text-xs sm:inline">
+              {picked ? (
+                <>
+                  Export gives {picked.code} only ·{' '}
+                  <button type="button" className="text-primary hover:underline" onClick={() => setStyleId('')}>
+                    all styles
+                  </button>
+                </>
+              ) : (
+                'Pick a style (or click its code) to export that style only'
+              )}
+            </span>
           </div>
           {rows.length === 0 ? (
             <p className="text-muted-foreground px-4 py-8 text-center text-sm">No MO matches these filters.</p>
@@ -347,7 +359,13 @@ export default function StyleCostingPage() {
                           case 'styleCode':
                             return (
                               <td key={c.key} className="whitespace-nowrap font-mono">
-                                {r.styleCode}
+                                {styleId ? (
+                                  r.styleCode
+                                ) : (
+                                  <button type="button" className="text-primary hover:underline" onClick={() => setStyleId(r.styleId)} title="Show and export this style only">
+                                    {r.styleCode}
+                                  </button>
+                                )}
                               </td>
                             )
                           case 'styleName':

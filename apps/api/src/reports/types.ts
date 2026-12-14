@@ -496,9 +496,15 @@ export interface ReportDefinition {
   /**
    * A workbook of the report's own design, in place of the register workbook
    * (Style Costing, laid out as the owner's sample): built from the rows as
-   * run, with the filters asked for and who exported it.
+   * run, with the filters asked for and who exported it. `stem` names the
+   * file in place of the report's id (Style Costing, one style: its code).
    */
-  workbook?: (ctx: { rows: Array<Record<string, unknown>>; params: ReportParams; company: { name: string } | null; runBy: string }) => Promise<Buffer>
+  workbook?: (ctx: {
+    rows: Array<Record<string, unknown>>
+    params: ReportParams
+    company: { name: string } | null
+    runBy: string
+  }) => Promise<{ buffer: Buffer; stem?: string }>
   title: string
   description: string
   columns: ReportColumn[]

@@ -192,9 +192,10 @@ router.get('/:id/export', async (req: AuthRequest, res) => {
 
   // A report with a workbook of its own design.
   if (def.workbook) {
-    const buffer = await def.workbook({ rows: result.rows, params, company, runBy: req.user?.name ?? 'Unknown' })
+    const { buffer, stem } = await def.workbook({ rows: result.rows, params, company, runBy: req.user?.name ?? 'Unknown' })
+    const own = stem ? `${stem}${partial ? '_PARTIAL' : ''}-${stamp}.xlsx` : name
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    res.setHeader('Content-Disposition', `attachment; filename="${name}"`)
+    res.setHeader('Content-Disposition', `attachment; filename="${own}"`)
     res.setHeader('Content-Length', String(buffer.length))
     res.setHeader('X-Report-Rows', String(result.rows.length))
     res.send(buffer)

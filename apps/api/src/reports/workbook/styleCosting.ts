@@ -146,7 +146,7 @@ export interface CostingWorkbookInput {
   runBy: string
 }
 
-export async function buildStyleCostingWorkbook({ rows, params, company, runBy }: CostingWorkbookInput): Promise<Buffer> {
+export async function buildStyleCostingWorkbook({ rows, params, company, runBy }: CostingWorkbookInput): Promise<{ buffer: Buffer; stem?: string }> {
   const wb = new ExcelJS.Workbook()
   wb.creator = 'LD ERP'
   wb.created = new Date()
@@ -347,5 +347,7 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     ws.getCell(`A${at}`).font = font({ color: '3E4856' })
   }
   ws.pageSetup.printArea = `A1:${lastShown}${at}`
-  return Buffer.from(await wb.xlsx.writeBuffer())
+  // One style: the file is named after it.
+  const stem = styles.length === 1 ? `style-costing-${String(styles[0].styleCode).replace(/[^A-Za-z0-9_-]+/g, '-')}` : undefined
+  return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), stem }
 }

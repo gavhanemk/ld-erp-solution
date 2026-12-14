@@ -144,7 +144,7 @@ function StyleCostingPrint() {
       landscape
       paper="A3"
       title="Master Style-wise Production Costing Report"
-      number={`${rows.length} MO${rows.length === 1 ? '' : 's'}`}
+      number={`${data.styles.length === 1 ? `${data.styles[0].styleCode} · ` : ''}${rows.length} MO${rows.length === 1 ? '' : 's'}`}
       dateLabel="As on"
       date={longDate(new Date().toISOString()) ?? ''}
       backHref="/production/style-costing"
