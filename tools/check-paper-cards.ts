@@ -59,6 +59,7 @@ import {
   undoEntry,
   undoRecut,
 } from '../apps/api/src/services/sticker/paperCards.service'
+import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -145,6 +146,7 @@ async function main() {
         const brandId = brand?.id ?? (await tx.brand.create({ data: { companyId: company.id, name: `ZZ Cards ${stamp}`, code: `ZZ${stamp.slice(-4)}`, docPrefix: `ZZ${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })).id
         const color = `ZZ Cards ${stamp}`
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style.id, color)
         const fg = await tx.item.create({
           data: { code: `ZZ-FGP-${stamp}`, name: 'Paper card test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
         })
@@ -388,6 +390,8 @@ async function main() {
         check('… once the recut piece has been worked on, the recut stands', workedOn.code === 'MOVED_ON' && (await held(A1.id, 'DONE')) === 11, workedOn)
 
         // ── P16: goods leaving the premises ──
+        // A unit is marked a job worker (Masters → Suppliers) before bundles go to it (Job Work Out, on main).
+        await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
         const T4 = await send([{ ...A1, qty: 3 }], { vendorId: unit.id }, away.id, sew.id)
         const off = await refused(() => printCard(tx, T4.id, printCardSchema.parse({}), user.id))
         check('P16 a card to an outside unit is refused: it goes on a job-work challan', off.code === 'OFF_PREMISES' && off.message.includes('job-work challan'), off)
