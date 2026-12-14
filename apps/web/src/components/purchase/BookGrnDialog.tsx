@@ -751,6 +751,7 @@ export function BookGrnDialog({
           <>
             <Section icon={FileText} title="Purchase &amp; Supplier Details">
               <ReceiptFacts
+                supplierFirst
                 idPrefix="bookgrn"
                 grnNumber={editing ? (editingGrn?.grnNumber ?? '') : (nextNumbers?.grnNumber ?? '')}
                 confirmNote={!editing && Boolean(nextNumbers)}

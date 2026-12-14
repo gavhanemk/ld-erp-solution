@@ -177,11 +177,14 @@ export function EditReasonBox({ value, onChange, id }: { value: string; onChange
 // ── Purchase & Supplier Details ────────────────────────────────────────────────
 
 /**
- * GRN No, PO No, Supplier Name, then Vehicle number, Received on, At. Two
- * groups sized by `auto-fit` with a floor, so a phone drops a column instead of
- * clipping a date to "dd-m"; `sm:contents` dissolves both groups into one row
- * from the tablet width up. The PO and supplier boxes differ per window (one PO
- * picked, or several ticked), so each window hands in its own.
+ * GRN No, PO No, Supplier Name, then Vehicle number, Received on, At — or, with
+ * `supplierFirst` (Book GRN, owner 14 Dec 2026, where the supplier drives
+ * everything): Supplier Name, GRN No, PO No, then Received on, At, Vehicle
+ * number. Two groups sized by `auto-fit` with a floor, so a phone drops a
+ * column instead of clipping a date to "dd-m"; `sm:contents` dissolves both
+ * groups into one row from the tablet width up. The PO and supplier boxes
+ * differ per window (one PO picked, or several ticked), so each window hands in
+ * its own.
  */
 export function ReceiptFacts({
   grnNumber,
@@ -197,6 +200,7 @@ export function ReceiptFacts({
   grnTime,
   onGrnTime,
   idPrefix,
+  supplierFirst = false,
 }: {
   grnNumber: string
   confirmNote: boolean
@@ -211,39 +215,62 @@ export function ReceiptFacts({
   grnTime: string
   onGrnTime: (v: string) => void
   idPrefix?: string
+  /** Book GRN: the supplier box first, and the vehicle box last (owner, 14 Dec 2026). */
+  supplierFirst?: boolean
 }) {
+  const grn = (
+    <label key="grn" className="block">
+      {/* The receipt's own number, before saving too (owner, 9 Dec 2026). */}
+      <span className="form-label">GRN No</span>
+      <input className="form-input text-muted-foreground h-9 font-mono text-xs" value={grnNumber} placeholder="—" readOnly tabIndex={-1} aria-label="GRN No" />
+      {confirmNote && <span className="text-muted-foreground mt-1 block text-[11px]">Confirmed when you save</span>}
+    </label>
+  )
+  const po = (
+    <label key="po" className="block">
+      <span className="form-label">PO No</span>
+      {poField}
+    </label>
+  )
+  const supplier = (
+    <label key="supplier" className="block">
+      <span className="form-label">Supplier Name</span>
+      {supplierField}
+    </label>
+  )
+  const vehicle = (
+    <label key="vehicle" className="block">
+      <span className="form-label">Vehicle number</span>
+      {/* This supplier's vehicles from before, or a new one typed (owner, 10 Dec 2026). */}
+      <SupplierVehicleInput
+        className="form-input h-9"
+        supplierId={supplierId}
+        supplierName={supplierName}
+        value={vehicleNo}
+        onChange={onVehicleNo}
+        emptyHint={supplierFirst ? 'Pick the supplier first' : undefined}
+      />
+    </label>
+  )
+  const date = (
+    <label key="date" className="block">
+      <span className="form-label">Received on</span>
+      <input id={idPrefix ? `${idPrefix}-date` : undefined} type="date" className="form-input h-9" value={grnDate} onChange={(e) => onGrnDate(e.target.value)} />
+    </label>
+  )
+  const time = (
+    <label key="time" className="block">
+      <span className="form-label">At</span>
+      <input id={idPrefix ? `${idPrefix}-time` : undefined} type="time" className="form-input h-9" value={grnTime} onChange={(e) => onGrnTime(e.target.value)} aria-label="Time the goods were received" />
+    </label>
+  )
   return (
     <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
       <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:contents">
-        {/* The receipt's own number, before saving too (owner, 9 Dec 2026). */}
-        <label className="block">
-          <span className="form-label">GRN No</span>
-          <input className="form-input text-muted-foreground h-9 font-mono text-xs" value={grnNumber} placeholder="—" readOnly tabIndex={-1} aria-label="GRN No" />
-          {confirmNote && <span className="text-muted-foreground mt-1 block text-[11px]">Confirmed when you save</span>}
-        </label>
-        <label className="block">
-          <span className="form-label">PO No</span>
-          {poField}
-        </label>
-        <label className="block">
-          <span className="form-label">Supplier Name</span>
-          {supplierField}
-        </label>
+        {supplierFirst ? [supplier, grn, po] : [grn, po, supplier]}
       </div>
       <div className="mt-2.5 grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:mt-0 sm:contents">
-        <label className="block">
-          <span className="form-label">Vehicle number</span>
-          {/* This supplier's vehicles from before, or a new one typed (owner, 10 Dec 2026). */}
-          <SupplierVehicleInput className="form-input h-9" supplierId={supplierId} supplierName={supplierName} value={vehicleNo} onChange={onVehicleNo} />
-        </label>
-        <label className="block">
-          <span className="form-label">Received on</span>
-          <input id={idPrefix ? `${idPrefix}-date` : undefined} type="date" className="form-input h-9" value={grnDate} onChange={(e) => onGrnDate(e.target.value)} />
-        </label>
-        <label className="block">
-          <span className="form-label">At</span>
-          <input id={idPrefix ? `${idPrefix}-time` : undefined} type="time" className="form-input h-9" value={grnTime} onChange={(e) => onGrnTime(e.target.value)} aria-label="Time the goods were received" />
-        </label>
+        {supplierFirst ? [date, time, vehicle] : [vehicle, date, time]}
       </div>
     </div>
   )
