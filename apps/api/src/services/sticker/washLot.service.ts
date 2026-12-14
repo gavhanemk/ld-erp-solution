@@ -10,6 +10,7 @@ import { captureFields, captureOf } from './floorCapture'
 import { lossReasonField } from './floorReasons'
 import { processDataField } from './processData'
 import { reverseLinks, writeLinks } from './traceLinks.service'
+import { FLOOR_LIVE } from '../jobWork/floorOrders'
 
 type Tx = Prisma.TransactionClient
 
@@ -311,9 +312,9 @@ function byBundleLines(live: Array<{ id: string; code: string; now: number }>, l
   return live.map((b) => sum.get(b.id)!).filter(Boolean)
 }
 
-/** The unit's open floor job work order at the washing step: its return is recorded on it. */
+/** The unit's live floor job work order at the washing step (in progress or open, as main counts it): its return is recorded on it. */
 async function unitOrder(tx: Tx, lot: { moId: string; stepId: string; vendorId: string | null; code: string }) {
-  const j = await tx.jobWorkOrder.findFirst({ where: { moId: lot.moId, stepId: lot.stepId, vendorId: lot.vendorId!, status: 'OPEN' }, select: { id: true } })
+  const j = await tx.jobWorkOrder.findFirst({ where: { moId: lot.moId, stepId: lot.stepId, vendorId: lot.vendorId!, status: { in: [...FLOOR_LIVE] } }, select: { id: true } })
   if (!j) throw new AppError(`${lot.code}: the unit's job work order for this step is not open, so what came back cannot be recorded on it.`, 409, 'NO_OPEN_ORDER')
   return j.id
 }
