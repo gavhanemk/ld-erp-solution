@@ -21,6 +21,7 @@ import {
   Archive,
   Trash2,
   RotateCcw,
+  Printer,
 } from 'lucide-react'
 import { api, ApiError, can, currentUser, type Paginated } from '@/lib/api'
 import { isAdminRole } from '@/lib/access'
@@ -668,6 +669,8 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
 
   const actions: RowAction[] = [
     { key: 'edit', label: bom.status === 'APPROVED' ? 'Edit (a change makes a new version)' : 'Edit', icon: <Pencil size={14} />, onClick: onEdit },
+    // The BOM on paper, in a new tab: print it or save it as a PDF.
+    { key: 'print', label: 'Print BOM sheet', icon: <Printer size={14} />, onClick: () => window.open(`/print/bom/${bom.id}`, '_blank', 'noopener') },
     ...(mayApprove ? [{ key: 'approve', label: 'Approve', icon: <CheckCircle2 size={14} />, onClick: onApprove }] : []),
     { key: 'copy', label: 'Copy to a new version or colour', icon: <Copy size={14} />, onClick: onCopy },
     ...(bom.status === 'OBSOLETE' && onRestore ? [{ key: 'restore', label: 'Restore as new version', icon: <RotateCcw size={14} />, onClick: onRestore }] : []),
