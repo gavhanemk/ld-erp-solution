@@ -369,6 +369,16 @@ async function main() {
     await prisma.pendingTds.deleteMany({ where: { id: { in: [carried13.id, taken13.id] } } })
   }
 
+  // Indent against PO: no closed requisition; every row's Still to Order = Indent − (Ordered − Closed Short).
+  {
+    const r = await call('GET', '/reports/indent-against-po/run')
+    const rows = (r.body?.data?.rows ?? []) as Array<Record<string, unknown>>
+    const closed = new Set((await prisma.materialRequisition.findMany({ where: { closedAt: { not: null } }, select: { mrNumber: true } })).map((m) => m.mrNumber))
+    const listedClosed = rows.filter((x) => closed.has(String(x.mrNumber))).length
+    const wrong = rows.filter((x) => !near(x.toOrder, Math.max(0, Number(x.indentQty) - (Number(x.orderedQty) - Number(x.closedShort ?? 0)))))
+    check(`Indent against PO: no closed requisition listed; Still to Order = Indent − (Ordered − Closed Short) on all ${rows.length} rows`, okay(r) && listedClosed === 0 && wrong.length === 0, { status: r.status, listedClosed, wrong: wrong.slice(0, 2) })
+  }
+
   // Drafts never show: a draft (on a PO still open) is not a receipt.
   {
     const open = await order([{ itemId: I3, qty: 5, unitRate: 50, gstRate: 5 }])

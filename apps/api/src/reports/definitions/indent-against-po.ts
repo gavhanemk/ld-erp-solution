@@ -4,6 +4,8 @@ import { ITEM_SHADE } from '../../lib/fabric'
 import {
   dateRangeFilters,
   dayRange,
+  istDaysBetween,
+  istYmd,
   itemAndVariants,
   itemFilter,
   ratio,
@@ -38,7 +40,6 @@ const STAGE_TONE: Record<string, Tone> = {
   RECEIVED: 'good',
 }
 
-const DAY = 86_400_000
 
 /**
  * Every approved purchase indent line, and the orders raised against it.
@@ -78,6 +79,8 @@ export const indentAgainstPo: ReportDefinition = {
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
     { key: 'indentQty', label: 'Indent Qty', type: 'qty', total: 'sum' },
     { key: 'orderedQty', label: 'Ordered', type: 'qty', total: 'sum' },
+    // Ordered but closed short on the PO: not coming, so it is to be ordered again (audit 14 Dec 2026).
+    { key: 'closedShort', label: 'Closed Short', type: 'qty', total: 'sum' },
     { key: 'toOrder', label: 'Still to Order', type: 'qty', total: 'sum' },
     { key: 'receivedQty', label: 'Received', type: 'qty', total: 'sum' },
     { key: 'poNumbers', label: 'Order No(s).', type: 'text', width: 22 },
@@ -131,7 +134,8 @@ export const indentAgainstPo: ReportDefinition = {
 
     const where: Prisma.MaterialRequisitionLineWhereInput = {
       fulfilment: 'PURCHASE',
-      mr: { status: 'APPROVED', ...(range ? { requestDate: range } : {}) },
+      // A cancelled or closed requisition is no longer asking for anything — the indent picker's own rule.
+      mr: { status: 'APPROVED', closedAt: null, ...(range ? { requestDate: range } : {}) },
       ...(itemIds ? { itemId: { in: itemIds } } : {}),
       ...(params.supplierId
         ? { poLines: { some: { po: { ...liveOrder, supplierId: params.supplierId } } } }
@@ -179,6 +183,7 @@ export const indentAgainstPo: ReportDefinition = {
           where: { po: liveOrder },
           select: {
             qty: true,
+            shortClosed: true,
             po: { select: { poNumber: true, supplier: { select: { name: true } } } },
             grnLines: { select: { receivedQty: true, grn: { select: { status: true } } } },
           },
@@ -186,8 +191,7 @@ export const indentAgainstPo: ReportDefinition = {
       },
     })
 
-    const today = new Date()
-    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+    const todayYmd = istYmd(new Date())
 
     const all = lines.map((l) => {
       // What the store decided to buy; where it was only marked "buy", what is still owed.
@@ -205,17 +209,20 @@ export const indentAgainstPo: ReportDefinition = {
           0
         )
       )
-      const toOrder = round2(Math.max(0, indentQty - orderedQty))
+      // A PO line closed short brings only what it received: the rest is not coming, so it is still to order.
+      const received = (p: (typeof l.poLines)[number]) =>
+        p.grnLines.filter((g) => g.grn.status !== 'CANCELLED').reduce((n, g) => n + Number(g.receivedQty), 0)
+      const closedShort = round2(l.poLines.filter((p) => p.shortClosed).reduce((s, p) => s + Math.max(0, Number(p.qty) - received(p)), 0))
+      const stillComing = round2(orderedQty - closedShort)
+      const toOrder = round2(Math.max(0, indentQty - stillComing))
       const stage =
-        orderedQty <= 0
+        stillComing <= 0
           ? 'NOT_ORDERED'
-          : orderedQty < indentQty
+          : stillComing < indentQty
             ? 'PART_ORDERED'
             : receivedQty >= indentQty
               ? 'RECEIVED'
               : 'ORDERED'
-      const asked = l.mr.requestDate
-      const askedDay = new Date(asked.getFullYear(), asked.getMonth(), asked.getDate())
 
       return {
         requestDate: l.mr.requestDate,
@@ -228,6 +235,7 @@ export const indentAgainstPo: ReportDefinition = {
         ...shadeOf(l.item),
         uom: l.item.uom?.symbol ?? '',
         indentQty,
+        closedShort,
         orderedQty,
         toOrder,
         receivedQty,
@@ -239,10 +247,8 @@ export const indentAgainstPo: ReportDefinition = {
         stage,
         // Only for what is still the buyer's job. An indent fully ordered is
         // waiting on the supplier, and that is the Pending PO report's count.
-        daysWaiting:
-          toOrder > 0
-            ? Math.max(0, Math.floor((startOfToday.getTime() - askedDay.getTime()) / DAY))
-            : 0,
+        // In India's days (the live API runs on UTC).
+        daysWaiting: toOrder > 0 ? Math.max(0, istDaysBetween(l.mr.requestDate)) : 0,
       }
     })
 
@@ -252,7 +258,7 @@ export const indentAgainstPo: ReportDefinition = {
 
     const count = (s: string) => rows.filter((r) => r.stage === s).length
     const waiting = rows.filter((r) => r.toOrder > 0)
-    const late = waiting.filter((r) => r.requiredDate != null && r.requiredDate < startOfToday)
+    const late = waiting.filter((r) => r.requiredDate != null && istYmd(r.requiredDate) < todayYmd)
     const oldWaiting = waiting.filter((r) => r.stage === 'NOT_ORDERED' && r.daysWaiting > 7)
     const fullyOrdered = rows.filter((r) => r.stage === 'ORDERED' || r.stage === 'RECEIVED').length
     const indents = new Set(rows.map((r) => r.mrNumber)).size
@@ -372,7 +378,8 @@ export const indentAgainstPo: ReportDefinition = {
         caveats: [
           'Only approved indents marked for purchase. Indents still pending approval, rejected, or to be issued from stock are not listed.',
           'Cancelled orders and orders in the recycle bin count as nothing ordered. Cancelled receipts count as nothing received.',
-          'Quantities are in each item’s own unit. The column totals add unlike units and are there for a filtered column, not the whole sheet.',
+          'Quantities are in each item’s own unit; the totals are given unit by unit.',
+          'A PO line closed short counts only what it received: the balance is back in Still to Order, and shows under Closed Short.',
         ],
       },
     }
