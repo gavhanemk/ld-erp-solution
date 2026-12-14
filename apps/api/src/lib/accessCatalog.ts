@@ -167,7 +167,7 @@ export const ACCESS_CATALOG: AccessModule[] = [
         ['/api/purchase/orders', '/api/purchase/attachments', '/api/purchase/order-defaults', '/api/purchase/indent-items'],
         'Goods and service purchase orders',
       ),
-      s('purchase.grn', 'Goods Receipt (GRN)', DOC, ['/purchase/grn'], ['/api/purchase/grn', '/api/purchase/grn-attachments', '/api/purchase/qc']),
+      s('purchase.grn', 'Goods Receipt (GRN)', DOC, ['/purchase/grn'], ['/api/purchase/grn', '/api/purchase/grn-attachments', '/api/purchase/grn-drafts', '/api/purchase/qc']),
       s('purchase.rejected', 'Rejected Goods', DOC, ['/purchase/rejected'], ['/api/purchase/returnable']),
       s('purchase.bills', 'Purchase Bills', DOC, ['/purchase/bills'], ['/api/purchase/bills', '/api/purchase/from-grn']),
       s('purchase.returns', 'Purchase Returns', DOC, ['/purchase/returns'], ['/api/purchase/returns']),

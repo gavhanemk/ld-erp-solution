@@ -26,6 +26,7 @@ import purchaseNoteRoutes from './routes/purchase-notes.routes'
 import purchaseEnquiryRoutes from './routes/purchase-enquiries.routes'
 import purchaseReturnRoutes from './routes/purchase-returns.routes'
 import grnQcRoutes from './routes/grn-qc.routes'
+import grnDraftRoutes from './routes/grn-drafts.routes'
 import purchaseDashboardRoutes from './routes/purchase-dashboard.routes'
 import purchaseTdsRoutes from './routes/purchase-tds.routes'
 import cronRoutes from './routes/cron.routes'
@@ -314,6 +315,8 @@ app.use('/api/purchase/notes', authMiddleware, purchaseNoteRoutes)
 // Ahead of the catch-all purchase router, for the same reason notes are.
 app.use('/api/purchase/returns', authMiddleware, purchaseReturnRoutes)
 app.use('/api/purchase/qc', authMiddleware, grnQcRoutes)
+// Goods receipt drafts (Save draft, 14 Dec 2026), ahead of the catch-all purchase router.
+app.use('/api/purchase/grn-drafts', authMiddleware, grnDraftRoutes)
 app.use('/api/purchase/orders-dashboard', authMiddleware, purchaseDashboardRoutes)
 app.use('/api/purchase/tds', authMiddleware, purchaseTdsRoutes)
 app.use('/api/purchase/supplier-vehicles', authMiddleware, supplierVehicleRoutes)
