@@ -20,6 +20,7 @@ interface BomCosting {
   materials: number
   materialPc: number
   labourPc: number
+  jobWorkPc: number
   overheadPc: number
   costPc: number
   sellingPrice: number | null
@@ -131,6 +132,7 @@ function BomRegisterPrint() {
     const costing: Array<[string, React.ReactNode, boolean]> = [
       ['Material total', money(b.materialPc), false],
       ['Labour', money(b.labourPc), false],
+      ['Job Work', money(b.jobWorkPc ?? 0), false],
       ['Overhead', money(b.overheadPc), false],
       ['COST PER PIECE', `₹ ${money(b.costPc)}`, true],
       ['Selling price (before GST)', b.sellingPrice == null ? 'Not priced' : money(b.sellingPrice), false],
@@ -202,7 +204,7 @@ function BomRegisterPrint() {
         <div style={{ marginTop: '10px' }}>
           <Note title="About these figures">
             Every figure is per piece of the style&rsquo;s own garment; nothing is added up across styles. Rates are the BOM&rsquo;s own, set when it was
-            costed. Labour and overhead are each one figure for the piece, as costed on the BOM. A customer&rsquo;s material on job work is at no cost to us.
+            costed. Labour, job work and overhead are each one figure for the piece, as costed on the BOM. A customer&rsquo;s material on job work is at no cost to us.
             {summary.truncated ? ' This register holds the first 10,000 lines only: narrow the filters for the rest.' : ''}
           </Note>
         </div>

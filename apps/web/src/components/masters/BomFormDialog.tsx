@@ -28,6 +28,7 @@ import {
   Check,
   Users,
   Factory,
+  Truck,
   IndianRupee,
   Equal,
   Ruler,
@@ -77,10 +78,10 @@ export interface BomLine {
   }
 }
 
-/** One labour or overhead row of a BOM's costing. */
+/** One labour, job work or overhead row of a BOM's costing. */
 export interface BomCostLine {
   id?: string
-  kind: 'LABOUR' | 'OVERHEAD'
+  kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'
   name: string
   departmentId?: string | null
   department?: { id: string; code: string; name: string } | null
@@ -120,6 +121,8 @@ export interface Bom {
    * everyone else these fields are simply absent.
    */
   labourCost?: string | number | null
+  /** Outside processes, rupees for one piece (owner, 14 Dec 2026). */
+  jobWorkCost?: string | number | null
   overheadCost?: string | number | null
   costPerPiece?: string | number | null
   /** A share of the selling price: 20 means cost ÷ 0.80. */
@@ -227,6 +230,8 @@ interface RoutingOption {
   steps?: Array<{
     sequence: number
     ratePerPiece: number | string | null
+    /** Done on our floor, or sent to an outside unit: a labour row, or a job work row. */
+    execution?: 'IN_HOUSE' | 'OUTSOURCED'
     departmentId?: string
     department?: { id: string; name: string } | null
     operation?: { name: string } | null
@@ -296,10 +301,10 @@ interface EditLine {
   carried: CarriedOver
 }
 
-/** A labour or overhead row while it is being typed. */
+/** A labour, job work or overhead row while it is being typed. */
 interface EditCostRow {
   rowKey: number
-  kind: 'LABOUR' | 'OVERHEAD'
+  kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'
   name: string
   departmentId: string
   basis: 'PER_PIECE' | 'PERCENT'
@@ -349,12 +354,12 @@ const materialsKey = (ls: EditLine[], baseSizeId = '', routingId = '') =>
       ]),
   ])
 
-/** The labour and overheads as they would be saved. */
+/** The labour, job work and overheads as they would be saved. */
 const costingKey = (rows: EditCostRow[]) =>
   JSON.stringify(
     rows
       .filter((r) => r.name.trim() !== '' || r.value.trim() !== '')
-      .map((r) => [r.kind, r.name.trim(), r.departmentId || '', r.kind === 'LABOUR' ? 'PER_PIECE' : r.basis, Number(r.value)]),
+      .map((r) => [r.kind, r.name.trim(), r.departmentId || '', r.kind !== 'OVERHEAD' ? 'PER_PIECE' : r.basis, Number(r.value)]),
   )
 
 /**
@@ -396,7 +401,7 @@ type Step = 1 | 2 | 3
 
 const STEPS: Array<{ id: Step; label: string; hint: string }> = [
   { id: 1, label: 'Materials', hint: 'What goes into one piece' },
-  { id: 2, label: 'Costing', hint: 'Labour and overheads' },
+  { id: 2, label: 'Costing', hint: 'Labour, job work and overheads' },
   { id: 3, label: 'Pricing', hint: 'Selling price' },
 ]
 
@@ -934,12 +939,13 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   // costing is worked out against, not whatever is half-typed on step 1.
   const material = current?.totalCost != null ? Number(current.totalCost) : grandTotal
   const labourRows = costRows.filter((r) => r.kind === 'LABOUR')
+  const jobWorkRows = costRows.filter((r) => r.kind === 'JOB_WORK')
   const overheadRows = costRows.filter((r) => r.kind === 'OVERHEAD')
-  const labourCost = round(
-    labourRows.reduce((sum, r) => sum + round(Number(r.value) || 0, 2), 0),
-    2,
-  )
-  const overheadBase = round(material + labourCost, 2)
+  const perPieceSum = (rows: EditCostRow[]) => round(rows.reduce((sum, r) => sum + round(Number(r.value) || 0, 2), 0), 2)
+  const labourCost = perPieceSum(labourRows)
+  const jobWorkCost = perPieceSum(jobWorkRows)
+  // Overhead as a percentage is of material, labour and job work: everything it takes to make the piece.
+  const overheadBase = round(material + labourCost + jobWorkCost, 2)
   const overheadOf = (r: EditCostRow) =>
     r.basis === 'PERCENT'
       ? round((overheadBase * (Number(r.value) || 0)) / 100, 2)
@@ -948,7 +954,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     overheadRows.reduce((sum, r) => sum + overheadOf(r), 0),
     2,
   )
-  const liveCost = round(material + labourCost + overheadCost, 2)
+  const liveCost = round(material + labourCost + jobWorkCost + overheadCost, 2)
 
   const setCostRow = (rowKey: number, patch: Partial<EditCostRow>) =>
     setCostRows((rows) => rows.map((r) => (r.rowKey === rowKey ? { ...r, ...patch } : r)))
@@ -960,11 +966,16 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     setCostRows((rows) => {
       const at = after !== undefined ? rows.findIndex((r) => r.rowKey === after) : -1
       if (at >= 0) return [...rows.slice(0, at + 1), row, ...rows.slice(at + 1)]
-      // Labour rows come first in the list, so a new labour row goes after the
-      // last of them rather than after the overheads.
+      // The list runs labour, then job work, then overheads, so a new row goes
+      // after the last of its own kind, else where its kind begins.
       const lastOfKind = rows.map((r) => r.kind).lastIndexOf(kind)
       if (lastOfKind >= 0) return [...rows.slice(0, lastOfKind + 1), row, ...rows.slice(lastOfKind + 1)]
-      return kind === 'LABOUR' ? [row, ...rows] : [...rows, row]
+      if (kind === 'LABOUR') return [row, ...rows]
+      if (kind === 'JOB_WORK') {
+        const firstOverhead = rows.findIndex((r) => r.kind === 'OVERHEAD')
+        return firstOverhead >= 0 ? [...rows.slice(0, firstOverhead), row, ...rows.slice(firstOverhead)] : [...rows, row]
+      }
+      return [...rows, row]
     })
   }
 
@@ -972,9 +983,10 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     setCostRows((rows) => rows.filter((r) => r.rowKey !== rowKey))
 
   /**
-   * A routing's rated steps, as labour rows — a starting point, not a link.
-   * The routings in the system so far carry demo rates, so they are copied in
-   * to be checked and changed, never read live.
+   * A routing's rated steps, as costing rows — a starting point, not a link:
+   * a step done on our floor as labour, one sent to an outside unit as job
+   * work. The routings in the system so far carry demo rates, so they are
+   * copied in to be checked and changed, never read live.
    */
   const fillFromRouting = () => {
     const routing = routings.find((r) => r.id === routingPick)
@@ -984,23 +996,24 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
       setError(`${routing.code} has no rates on its steps, so there is nothing to copy.`)
       return
     }
+    const replacing = labourRows.length + jobWorkRows.length
     if (
-      labourRows.length > 0 &&
+      replacing > 0 &&
       !confirm(
-        `Replace the ${labourRows.length} labour row${labourRows.length === 1 ? '' : 's'} here with the ${rated.length} rated step${rated.length === 1 ? '' : 's'} from ${routing.code}?`,
+        `Replace the ${replacing} labour and job work row${replacing === 1 ? '' : 's'} here with the ${rated.length} rated step${rated.length === 1 ? '' : 's'} from ${routing.code}?`,
       )
     )
       return
     const filled: EditCostRow[] = rated.map((s) => ({
       rowKey: nextRowKey++,
-      kind: 'LABOUR',
+      kind: s.execution === 'OUTSOURCED' ? 'JOB_WORK' : 'LABOUR',
       name: s.operation?.name ?? 'Step',
       departmentId: s.department?.id ?? s.departmentId ?? '',
       basis: 'PER_PIECE',
       value: plain(s.ratePerPiece),
     }))
     setError(null)
-    setCostRows((rows) => [...filled, ...rows.filter((r) => r.kind === 'OVERHEAD')])
+    setCostRows((rows) => [...filled.filter((r) => r.kind === 'LABOUR'), ...filled.filter((r) => r.kind === 'JOB_WORK'), ...rows.filter((r) => r.kind === 'OVERHEAD')])
   }
 
   // ── Pricing ────────────────────────────────────────────────
@@ -1202,7 +1215,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     const nameless = filled.find((r) => r.name.trim() === '')
     if (nameless) {
       setError(
-        `A ${nameless.kind === 'LABOUR' ? 'labour' : 'overhead'} row has an amount but no name. Name it, such as Stitching or Transport, or remove it.`,
+        `A ${nameless.kind === 'LABOUR' ? 'labour' : nameless.kind === 'JOB_WORK' ? 'job work' : 'overhead'} row has an amount but no name. Name it, such as Stitching, Kaj button or Transport, or remove it.`,
       )
       return
     }
@@ -1221,7 +1234,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
       kind: r.kind,
       name: r.name.trim(),
       departmentId: r.departmentId || null,
-      basis: r.kind === 'LABOUR' ? 'PER_PIECE' : r.basis,
+      basis: r.kind !== 'OVERHEAD' ? 'PER_PIECE' : r.basis,
       value: Number(r.value),
     }))
 
@@ -1343,11 +1356,13 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   )
 
   /** Material + labour + overhead = cost, as the sum it is. */
-  const buildUp = (m: number, l: number, o: number, total: number) => (
+  const buildUp = (m: number, l: number, j: number, o: number, total: number) => (
     <div className="flex flex-col gap-2 md:flex-row md:items-stretch">
       <Term label="Material" amount={m} />
       <Operator icon={Plus} />
       <Term label="Labour" amount={l} />
+      <Operator icon={Plus} />
+      <Term label="Job Work" amount={j} />
       <Operator icon={Plus} />
       <Term label="Overhead" amount={o} />
       <Operator icon={Equal} />
@@ -1941,25 +1956,27 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   // ── Step 2: costing ────────────────────────────────────────
 
   const costTable = (kind: EditCostRow['kind']) => {
-    const rows = kind === 'LABOUR' ? labourRows : overheadRows
-    const label = kind === 'LABOUR' ? 'labour row' : 'overhead'
-    const columns = kind === 'LABOUR' ? 4 : 5
+    const rows = kind === 'LABOUR' ? labourRows : kind === 'JOB_WORK' ? jobWorkRows : overheadRows
+    const label = kind === 'LABOUR' ? 'labour row' : kind === 'JOB_WORK' ? 'job work row' : 'overhead'
+    // Labour and job work: a process, its department and rupees for one piece. An overhead: a name, how it is charged, and its cost.
+    const perPiece = kind !== 'OVERHEAD'
+    const columns = perPiece ? 4 : 5
 
     return (
       <div className="overflow-x-auto rounded-lg border border-border bg-card">
         <table className="w-full min-w-[720px] table-fixed text-sm">
           <colgroup>
             <col />
-            {kind === 'LABOUR' ? <col className="w-56" /> : <col className="w-60" />}
+            {perPiece ? <col className="w-56" /> : <col className="w-72" />}
             <col className="w-36" />
             {kind === 'OVERHEAD' && <col className="w-32" />}
             <col className="w-28" />
           </colgroup>
           <thead className="bg-secondary/60">
             <tr className="border-b border-border">
-              <th className={cn(th, 'pl-3 text-left')}>{kind === 'LABOUR' ? 'Work' : 'Overhead'}</th>
-              <th className={cn(th, 'text-left')}>{kind === 'LABOUR' ? 'Department' : 'Charged as'}</th>
-              <th className={cn(th, 'text-right')}>{kind === 'LABOUR' ? 'Paid / pc' : 'Amount'}</th>
+              <th className={cn(th, 'pl-3 text-left')}>{kind === 'LABOUR' ? 'Work' : kind === 'JOB_WORK' ? 'Outside process' : 'Overhead'}</th>
+              <th className={cn(th, 'text-left')}>{perPiece ? 'Department' : 'Charged as'}</th>
+              <th className={cn(th, 'text-right')}>{kind === 'LABOUR' ? 'Paid / pc' : kind === 'JOB_WORK' ? 'Rate / pc' : 'Amount'}</th>
               {kind === 'OVERHEAD' && (
                 <th className={cn(th, 'text-right')}>
                   Cost <span className="font-medium normal-case tracking-normal">(₹ / pc)</span>
@@ -1977,7 +1994,11 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                       {kind === 'LABOUR'
                         ? frozen
                           ? 'No labour was entered before this BOM was approved.'
-                          : 'No labour yet. Add what one piece pays for cutting, stitching, kaj button, finishing and packing.'
+                          : 'No labour yet. Add what one piece pays for cutting, stitching, finishing and packing on our floor.'
+                        : kind === 'JOB_WORK'
+                          ? frozen
+                            ? 'No job work was entered before this BOM was approved.'
+                            : 'No job work yet. Add each process sent to an outside unit, at its rate for one piece.'
                         : frozen
                           ? 'No overheads were entered before this BOM was approved.'
                           : 'No overheads yet. Add power, rent or transport, in rupees or as a percentage.'}
@@ -1985,7 +2006,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                     {!frozen && (
                       <button type="button" className="btn-secondary" onClick={() => addCostRow(kind)}>
                         <Plus size={15} />
-                        {kind === 'LABOUR' ? 'Add labour' : 'Add overhead'}
+                        {kind === 'LABOUR' ? 'Add labour' : kind === 'JOB_WORK' ? 'Add job work' : 'Add overhead'}
                       </button>
                     )}
                   </div>
@@ -1995,7 +2016,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
             {rows.map((row) => (
               <tr key={row.rowKey} className="border-b border-border/50">
                 <td className="py-2 pl-3 pr-2 align-middle">
-                  {kind === 'LABOUR' ? (
+                  {perPiece ? (
                     (() => {
                       // A name typed before Work was a process still shows, so the row reads as it was saved.
                       const known = processes.some((o) => o.name.toLowerCase() === row.name.trim().toLowerCase())
@@ -2005,7 +2026,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                           value={known ? (processes.find((o) => o.name.toLowerCase() === row.name.trim().toLowerCase())?.name ?? row.name) : row.name}
                           disabled={frozen}
                           autoFocus={row.rowKey === addedKey}
-                          aria-label="Labour work"
+                          aria-label={kind === 'JOB_WORK' ? 'Job work process' : 'Labour work'}
                           createNoun="process"
                           onCreate={!frozen && can('masters', 'create') ? (typed) => setAddingProcess({ rowKey: row.rowKey, typed }) : undefined}
                           onChange={(e) => {
@@ -2036,12 +2057,12 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                   )}
                 </td>
                 <td className="px-2 py-2 align-middle">
-                  {kind === 'LABOUR' ? (
+                  {perPiece ? (
                     <SmartSelect
                       className={field}
                       value={row.departmentId}
                       disabled={frozen}
-                      aria-label={`Department for ${row.name || 'this labour row'}`}
+                      aria-label={`Department for ${row.name || `this ${label}`}`}
                       onChange={(e) => setCostRow(row.rowKey, { departmentId: e.target.value })}
                     >
                       <option value="">Not set</option>
@@ -2062,7 +2083,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                       }
                     >
                       <option value="PER_PIECE">Rupees per piece</option>
-                      <option value="PERCENT">% of material + labour</option>
+                      <option value="PERCENT">% of material + labour + job work</option>
                     </SmartSelect>
                   )}
                 </td>
@@ -2119,10 +2140,10 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
             <tfoot>
               <tr className="bg-primary/5">
                 <td colSpan={columns - 2} className="py-3 pl-3 pr-2 text-right text-sm font-medium text-primary">
-                  {kind === 'LABOUR' ? 'Labour per piece' : 'Overhead per piece'}
+                  {kind === 'LABOUR' ? 'Labour per piece' : kind === 'JOB_WORK' ? 'Job work per piece' : 'Overhead per piece'}
                 </td>
                 <td className="whitespace-nowrap py-3 pl-2 pr-5 text-right font-mono text-base font-bold text-primary">
-                  {formatRupees(kind === 'LABOUR' ? labourCost : overheadCost)}
+                  {formatRupees(kind === 'LABOUR' ? labourCost : kind === 'JOB_WORK' ? jobWorkCost : overheadCost)}
                 </td>
                 <td />
               </tr>
@@ -2160,18 +2181,23 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   const costingStep = (
     <>
       <Section icon={Users} title="Labour" actions={fillAction}>
-        {hint('What one piece pays the people who make it, in rupees — in-house lines and outside job workers alike.')}
+        {hint('What one piece pays the people who make it on our floor, in rupees.')}
         {costTable('LABOUR')}
       </Section>
 
+      <Section icon={Truck} title="Job Work">
+        {hint('Processes sent to an outside unit — kaj button, embroidery, washing — at the job worker’s rate for one piece.')}
+        {costTable('JOB_WORK')}
+      </Section>
+
       <Section icon={Factory} title="Overheads">
-        {hint('Everything else one piece has to carry — power, rent, transport. Type rupees, or a percentage of material and labour together.')}
+        {hint('Everything else one piece has to carry — power, rent, transport. Type rupees, or a percentage of material, labour and job work together.')}
         {costTable('OVERHEAD')}
       </Section>
 
       <Section icon={IndianRupee} title="Cost of one piece">
-        {hint('Material from the first step, with the labour and overheads above.')}
-        {buildUp(material, labourCost, overheadCost, liveCost)}
+        {hint('Material from the first step, with the labour, job work and overheads above.')}
+        {buildUp(material, labourCost, jobWorkCost, overheadCost, liveCost)}
       </Section>
     </>
   )
@@ -2194,6 +2220,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           {buildUp(
             Number(current?.totalCost ?? 0),
             Number(current?.labourCost ?? 0),
+            Number(current?.jobWorkCost ?? 0),
             Number(current?.overheadCost ?? 0),
             cost,
           )}

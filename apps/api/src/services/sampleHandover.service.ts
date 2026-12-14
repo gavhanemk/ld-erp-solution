@@ -366,6 +366,7 @@ export async function actOnHandover(
             notes: `Made from sample ${request.number}, round ${f.round.revision}${by ? `, approved by ${by}` : ''}. Rates are what the sample paid; labour and charges are the sample's, a piece. Check them before approving.`,
             totalCost,
             labourCost: costing.labourCost,
+            jobWorkCost: costing.jobWorkCost,
             overheadCost: costing.overheadCost,
             costPerPiece: costing.costPerPiece,
             // The buyer supplying a sample's trim says nothing of bulk: the line

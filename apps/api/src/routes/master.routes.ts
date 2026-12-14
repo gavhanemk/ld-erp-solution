@@ -3852,7 +3852,7 @@ const marginFromPrice = (cost: number, price: number) => round(((price - cost) /
 /** The rows as they are stored, turned back into what a save would send. */
 const storedCostRows = (
   rows: Array<{
-    kind: 'LABOUR' | 'OVERHEAD'
+    kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'
     name: string
     departmentId: string | null
     basis: 'PER_PIECE' | 'PERCENT'
@@ -3888,6 +3888,7 @@ function forViewer<T extends object>(req: AuthRequest, bom: T): T {
   if (maySeeCosts(req.user)) return bom
   const {
     labourCost: _labour,
+    jobWorkCost: _jobWork,
     overheadCost: _overhead,
     costPerPiece: _cost,
     marginPercent: _margin,
@@ -4296,6 +4297,7 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
         isActive: isActive ?? true,
         totalCost,
         labourCost: costing.labourCost,
+        jobWorkCost: costing.jobWorkCost,
         overheadCost: costing.overheadCost,
         costPerPiece: costing.costPerPiece,
         lines: { create: priced.map(toLineCreate) },
@@ -4383,6 +4385,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     const costs: {
       totalCost?: number
       labourCost?: number
+      jobWorkCost?: number
       overheadCost?: number
       costPerPiece?: number
       sellingPrice?: number
@@ -4416,6 +4419,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         })
       }
       costs.labourCost = costing.labourCost
+      costs.jobWorkCost = costing.jobWorkCost
       costs.overheadCost = costing.overheadCost
       costs.costPerPiece = costing.costPerPiece
       // A draft's price follows its margin, because the margin is what was
@@ -4759,6 +4763,7 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
         copiedFromId: source.id,
         totalCost: source.totalCost,
         labourCost: source.labourCost,
+        jobWorkCost: source.jobWorkCost,
         // The costing and the margin come across too, so a new colour starts
         // priced; changing its fabric then moves the price with its margin.
         // Who set the price does not: nobody has priced the copy yet.

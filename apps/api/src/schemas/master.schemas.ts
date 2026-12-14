@@ -487,24 +487,25 @@ export const bomLineSchema = z.object({
 })
 
 /**
- * One labour or overhead row on a BOM's costing. Labour is always rupees for
- * one piece — that is how a stitching rate is quoted. An overhead can be either
- * rupees or a percentage of material and labour together.
+ * One labour, job work or overhead row on a BOM's costing. Labour and job work
+ * are always rupees for one piece — that is how a stitching or kaj rate is
+ * quoted. An overhead can be either rupees or a percentage of material, labour
+ * and job work together.
  */
 export const bomCostLineSchema = z
   .object({
-    kind: z.enum(['LABOUR', 'OVERHEAD']),
+    kind: z.enum(['LABOUR', 'JOB_WORK', 'OVERHEAD']),
     name: z.string().trim().min(1, 'Name the cost, such as Stitching or Transport').max(60),
     departmentId: z.string().optional().nullable(),
     basis: z.enum(['PER_PIECE', 'PERCENT']).default('PER_PIECE'),
     value: z.number().min(0, 'A cost cannot be negative'),
   })
   .superRefine((row, ctx) => {
-    if (row.kind === 'LABOUR' && row.basis !== 'PER_PIECE') {
+    if (row.kind !== 'OVERHEAD' && row.basis !== 'PER_PIECE') {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['basis'],
-        message: 'Labour is typed in rupees for one piece',
+        message: row.kind === 'JOB_WORK' ? 'Job work is typed in rupees for one piece' : 'Labour is typed in rupees for one piece',
       })
     }
     if (row.basis === 'PERCENT' && row.value > 100) {

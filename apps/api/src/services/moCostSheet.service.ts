@@ -121,12 +121,15 @@ export async function moCostSheet(db: Db, moId: string) {
     }
     for (const c of b.bom.costLines) {
       const amount = Number(c.amount) * b.qty
-      // A labour line of an outside process's department, or named as it is: that process's heading.
+      // A job work line, or a labour line of an outside process's department or
+      // named as it is (BOMs before job work had its own lines): that process's heading.
       const jw =
-        c.kind === 'LABOUR'
+        c.kind === 'LABOUR' || c.kind === 'JOB_WORK'
           ? [...heads.values()].find((h) => h.kind === 'JOB_WORK' && ((c.departmentId && h.departmentIds.has(c.departmentId)) || h.names.has(norm(c.name))))
           : undefined
       if (jw) jw.bom += amount
+      // Job work for a process this MO's route does not name: a heading of its own.
+      else if (c.kind === 'JOB_WORK') processHead(null, c.departmentId, c.name).bom += amount
       else head(c.kind === 'OVERHEAD' ? 'OVERHEAD' : 'IN_HOUSE', c.kind === 'OVERHEAD' ? 'Overheads' : 'In-house work', 'IN_HOUSE').bom += amount
     }
   }

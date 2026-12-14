@@ -212,7 +212,7 @@ export default function BomPage() {
         setNotice('Nothing to export — no BOM matches these filters.')
         return
       }
-      const costOf = (b: Bom) => (b.costPerPiece != null ? num(b.costPerPiece) : num(b.totalCost) + num(b.labourCost) + num(b.overheadCost))
+      const costOf = (b: Bom) => (b.costPerPiece != null ? num(b.costPerPiece) : num(b.totalCost) + num(b.labourCost) + num(b.jobWorkCost) + num(b.overheadCost))
       const columns: ExportColumn<Bom>[] = [
         { header: 'Style Code', value: (b) => b.style?.code ?? '' },
         { header: 'Style Name', value: (b) => b.style?.name ?? '' },
@@ -226,6 +226,7 @@ export default function BomPage() {
         ...(canCost
           ? ([
               { header: 'Labour / Pc', value: (b) => asNumber(b.labourCost ?? null) },
+              { header: 'Job Work / Pc', value: (b) => asNumber(b.jobWorkCost ?? null) },
               { header: 'Overhead / Pc', value: (b) => asNumber(b.overheadCost ?? null) },
               { header: 'Cost / Pc', value: (b) => costOf(b) },
               { header: 'Selling Price', value: (b) => asNumber(b.sellingPrice ?? null) },
@@ -661,7 +662,7 @@ interface LineProps {
 function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, onRestore, onDelete, first }: LineProps) {
   const status = STATUS[bom.status] ?? STATUS.DRAFT
   const material = num(bom.totalCost)
-  const cost = bom.costPerPiece != null ? num(bom.costPerPiece) : material + num(bom.labourCost) + num(bom.overheadCost)
+  const cost = bom.costPerPiece != null ? num(bom.costPerPiece) : material + num(bom.labourCost) + num(bom.jobWorkCost) + num(bom.overheadCost)
   const price = bom.sellingPrice != null ? num(bom.sellingPrice) : null
   const n = bom.lines?.length ?? 0
   const mayApprove = bom.status === 'DRAFT' && can('masters', 'approve')

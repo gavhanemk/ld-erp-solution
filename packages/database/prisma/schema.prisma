@@ -721,6 +721,8 @@ enum BOMStatus {
 enum BOMCostKind {
   LABOUR
   OVERHEAD
+  /// An outside process at its rate per piece (owner, 14 Dec 2026), apart from labour.
+  JOB_WORK
 }
 
 /// How a costing row is typed: rupees for one piece, or a percentage of the
@@ -1634,9 +1636,11 @@ model BOM {
   /// The sum of the LABOUR rows in costLines. It used to be read off the linked
   /// routing, whose rates were demo figures nobody at the mill had entered.
   labourCost    Decimal?  @db.Decimal(10, 2)
+  /// The sum of the JOB_WORK rows: outside processes, rupees for one piece.
+  jobWorkCost   Decimal?  @db.Decimal(10, 2)
   /// The sum of the OVERHEAD rows, each worked out to rupees for one piece.
   overheadCost  Decimal?  @db.Decimal(10, 2)
-  /// Material + labour + overhead: what one garment costs to make.
+  /// Material + labour + job work + overhead: what one garment costs to make.
   costPerPiece  Decimal?  @db.Decimal(10, 2)
   /// Profit as a share of the selling price, not a mark-up on cost: 20% here
   /// means cost ÷ 0.80. Kept with the price it produced, so either can be read.

@@ -74,6 +74,7 @@ async function bomsFor(tx: Prisma.TransactionClient, params: ReportParams) {
       status: true,
       totalCost: true,
       labourCost: true,
+      jobWorkCost: true,
       overheadCost: true,
       costPerPiece: true,
       sellingPrice: true,
@@ -113,8 +114,9 @@ function costingOf(b: BomRow, sr: number) {
   const cols = bomColoursOf(b)
   const material = num(b.totalCost) ?? 0
   const labour = num(b.labourCost) ?? 0
+  const jobWork = num(b.jobWorkCost) ?? 0
   const overhead = num(b.overheadCost) ?? 0
-  const cost = num(b.costPerPiece) ?? round2(material + labour + overhead)
+  const cost = num(b.costPerPiece) ?? round2(material + labour + jobWork + overhead)
   const price = num(b.sellingPrice)
   const margin = num(b.marginPercent) ?? (price && price > 0 ? ((price - cost) / price) * 100 : null)
   return {
@@ -131,6 +133,7 @@ function costingOf(b: BomRow, sr: number) {
     materials: b.lines.length,
     materialPc: round2(material),
     labourPc: round2(labour),
+    jobWorkPc: round2(jobWork),
     overheadPc: round2(overhead),
     costPc: round2(cost),
     sellingPrice: price,
@@ -153,7 +156,7 @@ const STATUS_COLUMN = {
 const CAVEATS = [
   'Every figure is per piece of the BOM’s own garment; nothing is added up across BOMs.',
   'Rates are the BOM’s own, set when it was costed — not today’s stock rate.',
-  'Labour and overhead are each one figure for the piece, as costed on the BOM.',
+  'Labour, job work and overhead are each one figure for the piece, as costed on the BOM.',
   'A customer’s material on job work is listed at no cost to us.',
 ]
 
@@ -176,6 +179,7 @@ const costingSummary: ReportDefinition = {
     { key: 'materials', label: 'Materials', type: 'integer', total: 'none' },
     { key: 'materialPc', label: 'Material / Pc', type: 'money', total: 'none' },
     { key: 'labourPc', label: 'Labour / Pc', type: 'money', total: 'none' },
+    { key: 'jobWorkPc', label: 'Job Work / Pc', type: 'money', total: 'none' },
     { key: 'overheadPc', label: 'Overhead / Pc', type: 'money', total: 'none' },
     { key: 'costPc', label: 'Cost / Pc', type: 'money', total: 'none' },
     { key: 'sellingPrice', label: 'Selling Price', type: 'money', total: 'none' },
@@ -194,6 +198,7 @@ const costingSummary: ReportDefinition = {
       { key: 'status' },
       { key: 'materialPc', label: 'Material' },
       { key: 'labourPc', label: 'Labour' },
+      { key: 'jobWorkPc', label: 'Job Work' },
       { key: 'overheadPc', label: 'Overhead' },
       { key: 'costPc', label: 'Cost / Pc' },
       { key: 'sellingPrice', label: 'Price' },
@@ -211,7 +216,7 @@ const costingSummary: ReportDefinition = {
     const drafts = boms.filter((b) => b.status === 'DRAFT')
     const obsolete = boms.filter((b) => b.status === 'OBSOLETE')
     const unpriced = approved.filter((b) => b.sellingPrice == null)
-    const costOf = (b: BomRow) => num(b.costPerPiece) ?? (num(b.totalCost) ?? 0) + (num(b.labourCost) ?? 0) + (num(b.overheadCost) ?? 0)
+    const costOf = (b: BomRow) => num(b.costPerPiece) ?? (num(b.totalCost) ?? 0) + (num(b.labourCost) ?? 0) + (num(b.jobWorkCost) ?? 0) + (num(b.overheadCost) ?? 0)
     const label = (b: BomRow) => `${b.style.code} ${bomColoursOf(b).join(', ') || 'all colours'}`
     const dearest = [...approved].sort((x, y) => costOf(y) - costOf(x))
     // A style in production with a colour no approved BOM covers: its MOs cannot be released.
@@ -311,6 +316,7 @@ const materialLines: ReportDefinition = {
     { key: 'amount', label: 'Amount / Pc', type: 'money', total: 'none' },
     { key: 'materialPc', label: 'Material / Pc', type: 'money', total: 'none' },
     { key: 'labourPc', label: 'Labour / Pc', type: 'money', total: 'none' },
+    { key: 'jobWorkPc', label: 'Job Work / Pc', type: 'money', total: 'none' },
     { key: 'overheadPc', label: 'Overhead / Pc', type: 'money', total: 'none' },
     { key: 'costPc', label: 'Cost / Pc', type: 'money', total: 'none' },
   ],
@@ -331,6 +337,7 @@ const materialLines: ReportDefinition = {
       { key: 'amount' },
       { key: 'materialPc', label: 'Material' },
       { key: 'labourPc', label: 'Labour' },
+      { key: 'jobWorkPc', label: 'Job Work' },
       { key: 'costPc', label: 'Cost / Pc' },
     ],
     monthKey: false,

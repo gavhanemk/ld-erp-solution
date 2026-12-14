@@ -96,7 +96,8 @@ export function BomReviewDialog({
       )
     }
     if (bom.sellingPrice === null) warnings.push('No selling price yet, so sales orders and quotations will not fill a rate from it. Set it on the Pricing step.')
-    if (bom.labourCost !== undefined && Number(bom.labourCost ?? 0) === 0) warnings.push('No labour entered, so its cost is materials only.')
+    if (bom.labourCost !== undefined && Number(bom.labourCost ?? 0) === 0)
+      warnings.push(Number(bom.jobWorkCost ?? 0) === 0 ? 'No labour or job work entered, so its cost is materials only.' : 'No labour entered: only job work besides materials.')
   }
 
   const bomColours = bom ? [...new Set([bom.color ?? '', ...(bom.colors ?? [])].map((c) => c.trim()).filter(Boolean))] : []
