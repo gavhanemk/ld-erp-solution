@@ -93,6 +93,7 @@ export const noteRegister: ReportDefinition = {
     { key: 'noteNumber', label: 'Note No.', type: 'text', width: 16 },
     { key: 'noteDate', label: 'Date', type: 'date', width: 13 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
+    { key: 'gstin', label: 'Supplier GSTIN', type: 'text', width: 17 },
     { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 16 },
     { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 17 },
     { key: 'poNumbers', label: 'PO No(s).', type: 'text', width: 18 },
@@ -104,7 +105,11 @@ export const noteRegister: ReportDefinition = {
     { key: 'effect', label: 'Effect', type: 'text', width: 20 },
     // Each note's own amounts; not added down — a supplier's debit note adds to what we owe, a claim takes off it.
     { key: 'taxable', label: 'Taxable', type: 'money', total: 'none' },
-    { key: 'tax', label: 'Tax', type: 'money', total: 'none' },
+    // The note's GST as it was split: CGST + SGST within the state, IGST across (14 Dec 2026).
+    { key: 'cgst', label: 'CGST', type: 'money', total: 'none' },
+    { key: 'sgst', label: 'SGST', type: 'money', total: 'none' },
+    { key: 'igst', label: 'IGST', type: 'money', total: 'none' },
+    { key: 'tax', label: 'Total GST', type: 'money', total: 'none' },
     { key: 'total', label: 'Note Total', type: 'money', total: 'none' },
     // What the notes do to what we owe, added the right way: reductions plus, increases minus.
     // With an item picked: that item's own lines on the note (Note Total is the whole note's).
@@ -175,6 +180,7 @@ export const noteRegister: ReportDefinition = {
       noteNumber: n.noteNumber,
       noteDate: n.noteDate,
       supplier: n.supplier.name,
+      gstin: n.supplier.gstin ?? '',
       billNumber: n.bill?.billNumber ?? '',
       supplierInvoiceNo: n.bill?.supplierInvoiceNo ?? '',
       ...docsOf(n),
@@ -184,6 +190,9 @@ export const noteRegister: ReportDefinition = {
       lines: n._count.lines,
       effect: n.effect === 'REDUCES_PAYABLE' ? 'Reduces what we owe' : n.effect === 'INCREASES_PAYABLE' ? 'Adds to what we owe' : '',
       taxable: round2(Number(n.taxableAmount)),
+      cgst: round2(Number(n.cgst)),
+      sgst: round2(Number(n.sgst)),
+      igst: round2(Number(n.igst)),
       tax: taxOf(n),
       total: round2(Number(n.totalAmount)),
       itemValue: items ? itemValueOf(n) : null,

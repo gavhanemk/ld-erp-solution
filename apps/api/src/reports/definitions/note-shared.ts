@@ -280,7 +280,7 @@ export const noteSelect = {
   totalAmount: true,
   postedAt: true,
   createdAt: true,
-  supplier: { select: { id: true, code: true, name: true } },
+  supplier: { select: { id: true, code: true, name: true, gstin: true } },
   bill: {
     select: {
       id: true,

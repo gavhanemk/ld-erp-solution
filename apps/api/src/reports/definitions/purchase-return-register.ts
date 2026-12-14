@@ -109,7 +109,11 @@ export const purchaseReturnRegister: ReportDefinition = {
     { key: 'rate', label: 'Rate', type: 'money', total: 'none' },
     { key: 'taxable', label: 'Taxable', type: 'money', total: 'sum' },
     { key: 'gstRate', label: 'GST %', type: 'percent', width: 7 },
-    { key: 'gst', label: 'GST', type: 'money', total: 'sum' },
+    // Split as the bill line was taxed: CGST + SGST within the state, IGST across (14 Dec 2026).
+    { key: 'cgst', label: 'CGST', type: 'money', total: 'sum' },
+    { key: 'sgst', label: 'SGST', type: 'money', total: 'sum' },
+    { key: 'igst', label: 'IGST', type: 'money', total: 'sum' },
+    { key: 'gst', label: 'Total GST', type: 'money', total: 'sum' },
     { key: 'total', label: 'Value', type: 'money', total: 'sum' },
     { key: 'reason', label: 'Why', type: 'text', width: 22 },
     { key: 'godown', label: 'From Godown', type: 'text', width: 20 },
@@ -269,7 +273,7 @@ export const purchaseReturnRegister: ReportDefinition = {
             reasonLabel: true,
             item: { select: { code: true, name: true, hsnCode: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
             warehouse: { select: { name: true } },
-            billLine: { select: { hsnCode: true, grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } } } },
+            billLine: { select: { hsnCode: true, igst: true, grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } } } },
           },
         },
       },
@@ -292,6 +296,10 @@ export const purchaseReturnRegister: ReportDefinition = {
           const qty = Number(l.qty)
           const taxable = round2(qty * rate)
           const gst = round2((taxable * Number(l.gstRate)) / 100)
+          // Across states when the bill line was charged IGST; within the state the GST halves into CGST and SGST.
+          const interState = Number(l.billLine.igst) > 0
+          const cgst = interState ? 0 : round2(gst / 2)
+          const sgst = interState ? 0 : round2(gst - cgst)
           return {
             returnDate: c.returnDate,
             returnNumber: c.returnNumber,
@@ -311,6 +319,9 @@ export const purchaseReturnRegister: ReportDefinition = {
             rate: round2(rate),
             taxable: cancelled ? null : taxable,
             gstRate: Number(l.gstRate) / 100,
+            cgst: cancelled ? null : cgst,
+            sgst: cancelled ? null : sgst,
+            igst: cancelled ? null : interState ? gst : 0,
             gst: cancelled ? null : gst,
             total: cancelled ? null : round2(taxable + gst),
             reason: l.reasonLabel ?? REASON_RULES[l.reason ?? c.reason].label,

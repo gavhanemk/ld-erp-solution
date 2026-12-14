@@ -290,6 +290,8 @@ async function main() {
     check('Notes report: a ₹525 claim and a ₹210 supplier debit note net to ₹315 off; Note Total is not added across directions', okay(claim) && okay(theirs) && near(got, 315) && gross === undefined, { claim: claim.status, theirs: theirs.status, msg: JSON.stringify(claim.body?.errors ?? claim.body?.fieldErrors ?? claim.body).slice(0, 300), got, gross, rows: mineNotes.body?.data?.rows?.length })
     const claimRow = (mineNotes.body?.data?.rows ?? []).find((r: Record<string, unknown>) => okay(claim) && r.noteNumber === claim.body.data.noteNumber)
     check('Notes report: a note names the PO and GRN of the bill lines it is on (B2: PO1, G2)', !!claimRow && claimRow.poNumbers === PO1.poNumber && claimRow.grnNumbers === G2.grnNumber, claimRow && { pos: claimRow.poNumbers, grns: claimRow.grnNumbers })
+    const supGstin = (await prisma.supplier.findUnique({ where: { id: supplierId }, select: { gstin: true } }))?.gstin ?? ''
+    check('Notes report: GSTIN and the GST split — ₹500 claim at 5% within the state is ₹12.50 CGST + ₹12.50 SGST, no IGST', !!claimRow && claimRow.gstin === supGstin && near(claimRow.cgst, 12.5) && near(claimRow.sgst, 12.5) && near(claimRow.igst, 0), claimRow && { gstin: claimRow.gstin, want: supGstin, cgst: claimRow.cgst, sgst: claimRow.sgst, igst: claimRow.igst })
     // The Item filter: a claim on two items counts only the picked item's part (₹224 of ₹749).
     const b1Lines = await prisma.purchaseInvoiceLine.findMany({ where: { billId: bill1.id }, select: { id: true, itemId: true } })
     const lineFor = (itemId: string) => b1Lines.find((l) => l.itemId === itemId)!.id
@@ -527,6 +529,7 @@ async function main() {
     check('Return Register: each line at the bill\'s rate — 5 mtr ₹500 + ₹25 GST = ₹525; 3 at ₹20 = ₹60 + ₹7.20 = ₹67.20; ₹592.20 in all', okay(ret) && okay(rr) && !!r1 && !!r2 && near(r1.taxable, 500) && near(r1.gst, 25) && near(r1.total, 525) && near(r2.taxable, 60) && near(r2.gst, 7.2) && near(r2.total, 67.2) && near(sums.total, 592.2), { ret: ret.status, rr: rr.status, msg: String(rr.body?.message ?? ret.body?.message ?? '').slice(0, 160), r1: r1 && { taxable: r1.taxable, gst: r1.gst, total: r1.total }, r2: r2 && { taxable: r2.taxable, gst: r2.gst, total: r2.total }, sums })
     const gNum = (await prisma.gRN.findUnique({ where: { id: g.id }, select: { grnNumber: true } }))?.grnNumber
     check('Return Register: each line names the GRN it came in on', !!r1 && !!r2 && r1.grnNumber === gNum && r2.grnNumber === gNum, { want: gNum, r1: r1?.grnNumber, r2: r2?.grnNumber })
+    check('Return Register: GSTIN and the GST split by line — ₹25 = ₹12.50 CGST + ₹12.50 SGST; ₹7.20 = ₹3.60 + ₹3.60', !!r1 && !!r2 && !!r1.gstin && near(r1.cgst, 12.5) && near(r1.sgst, 12.5) && near(r1.igst, 0) && near(r2.cgst, 3.6) && near(r2.sgst, 3.6) && near(r2.igst, 0) && near(sums.cgst, 16.1) && near(sums.sgst, 16.1), { r1: r1 && { gstin: r1.gstin, cgst: r1.cgst, sgst: r1.sgst, igst: r1.igst }, r2: r2 && { cgst: r2.cgst, sgst: r2.sgst, igst: r2.igst }, sums })
     check('Return Register: each row says why — the challan\'s reason, or the row\'s own (Wrong material sent)', !!r1 && !!r2 && r1.reason === 'Material damaged' && r2.reason === 'Wrong material sent', { r1: r1?.reason, r2: r2?.reason })
     const dn = okay(ret) ? await prisma.purchaseNote.findFirst({ where: { returnId: ret.body.data.id }, select: { noteNumber: true, totalAmount: true } }) : null
     const firstRow = rows.find((r) => r.returnNumber === num)
@@ -539,6 +542,11 @@ async function main() {
     const byItem = await call('GET', `/reports/purchase-return-register/run?${new URLSearchParams({ from: today, to: today, q: billR.billNumber, itemId: I2, status: 'DISPATCHED' })}`)
     const iRows = (byItem.body?.data?.rows ?? []) as Array<Record<string, unknown>>
     check('Return Register: Item and Status filters — I2 alone, dispatched: one row, ₹67.20', okay(byItem) && iRows.length === 1 && near(iRows[0].total, 67.2), { status: byItem.status, rows: iRows.map((r) => ({ item: r.item, total: r.total })) })
+    // A bill line taxed across states: its return line's GST is all IGST.
+    await prisma.purchaseInvoiceLine.update({ where: { id: lineOf(I2) }, data: { igst: 7.2 * 10 / 3, cgst: 0, sgst: 0 } })
+    const inter = await call('GET', `/reports/purchase-return-register/run?${new URLSearchParams({ from: today, to: today, q: billR.billNumber, itemId: I2, status: 'DISPATCHED' })}`)
+    const ir = ((inter.body?.data?.rows ?? []) as Array<Record<string, unknown>>)[0]
+    check('Return Register: a line from an inter-state bill line is all IGST (₹7.20), no CGST or SGST', !!ir && near(ir.igst, 7.2) && near(ir.cgst, 0) && near(ir.sgst, 0), ir && { cgst: ir.cgst, sgst: ir.sgst, igst: ir.igst })
     // The Excel file builds (the register sheet and the dashboard).
     const xl = await fetch(`${API}/reports/purchase-return-register/export?${new URLSearchParams({ from: today, to: today, q: billR.billNumber })}`, { headers: { authorization: `Bearer ${token}` } })
     const xlBytes = (await xl.arrayBuffer()).byteLength
@@ -566,10 +574,10 @@ async function main() {
       'purchase-order-status': ['PO No.', 'PO Date', 'Delivery Date', 'GRN No(s).', 'Purchase Bill No(s).'],
       'indent-against-po': ['PO No(s).', 'GRN No(s).'],
       'supplier-outstanding': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No(s).', 'GRN No(s).'],
-      'note-register': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No(s).', 'GRN No(s).'],
+      'note-register': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No(s).', 'GRN No(s).', 'Supplier GSTIN', 'CGST', 'SGST', 'IGST'],
       'tds-register': ['Purchase Bill No.', 'Supplier Bill No.', 'Deductee Type'],
       'tds-register?section=pending': ['Deductee Type'],
-      'purchase-return-register': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No.', 'GRN No.'],
+      'purchase-return-register': ['Purchase Bill No.', 'Supplier Bill No.', 'PO No.', 'GRN No.', 'Supplier GSTIN', 'CGST', 'SGST', 'IGST'],
     }
     const stacked: Record<string, unknown> = {}
     const missing: Record<string, string[]> = {}
