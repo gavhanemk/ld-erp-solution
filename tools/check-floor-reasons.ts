@@ -41,6 +41,7 @@ import {
 import { postEvent, reverseEvent } from '../apps/api/src/services/wip.service'
 import { FLOOR_LOSS_REASONS, RETIRED_DEMO_LOSS_REASONS } from '../packages/database/prisma/lossReasons'
 import { JOB_WORK_LOSS_REASONS } from '../packages/database/prisma/jobWorkLossReasons'
+import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -127,6 +128,7 @@ async function main() {
         const brandId = brand?.id ?? (await tx.brand.create({ data: { companyId: company.id, name: `ZZ Reasons ${stamp}`, code: `ZZ${stamp.slice(-4)}`, docPrefix: `ZZ${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })).id
         const color = `ZZ Reasons ${stamp}`
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style.id, color)
         const fg = await tx.item.create({
           data: { code: `ZZ-FGR-${stamp}`, name: 'Reasons test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
         })
@@ -230,6 +232,8 @@ async function main() {
         check('a decision on damaged pieces needs no new reason (they keep the one that put them there)', d2rows.length > 0 && d2rows.every((r) => r.lossReasonId === null), d2rows)
 
         // ── An outside unit: its return carries reasons and who counted; the send-back who sent ──
+        // A unit is marked a job worker (Masters → Suppliers) before bundles go to it (Job Work Out, on main).
+        await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
         await send([{ id: B2.id, qty: 8 }], sew.id, wash.id, { vendorId: unit.id, rate: 5 })
         const jwo = await tx.jobWorkOrder.findFirstOrThrow({ where: { moId: mo.id, stepId: wash.id } })
         const bareReturn = await refusal(() => vendorReturn(tx, jwo.id, vendorReturnSchema.parse({ lines: [{ bundleId: B2.id, accepted: 5, rejected: 2, damaged: 1 }], reason: 'Uneven wash' }), user.id))

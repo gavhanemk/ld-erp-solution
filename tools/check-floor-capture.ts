@@ -19,6 +19,7 @@ import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.s
 import { dispatch, dispatchSchema, receive, receiveSchema } from '../apps/api/src/services/floor.service'
 import { contractorLabel } from '../apps/api/src/services/sticker/floorCapture'
 import { runAs } from '../apps/api/src/lib/requestContext'
+import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0
 const check = (name: string, ok: boolean, extra?: unknown) => {
@@ -65,6 +66,7 @@ async function main() {
         const brandId = brand?.id ?? (await tx.brand.create({ data: { companyId: company.id, name: `ZZ Capture ${stamp}`, code: `ZZ${stamp.slice(-4)}`, docPrefix: `ZZ${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })).id
         const color = `ZZ Capture ${stamp}`
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style.id, color)
         const fg = await tx.item.create({
           data: { code: `ZZ-FGC-${stamp}`, name: 'Capture test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
         })

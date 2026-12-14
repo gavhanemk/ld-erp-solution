@@ -35,6 +35,7 @@ import {
 } from '../apps/api/src/services/sticker/custody.service'
 import { laySchema, previewLay, saveLay, undoLay, type LayInput } from '../apps/api/src/services/sticker/lay.service'
 import { rollReconciliation } from '../apps/api/src/reports/definitions/roll-reconciliation'
+import { approvedBom } from './testBom'
 
 type Tx = Prisma.TransactionClient
 type Check = (name: string, ok: boolean, extra?: unknown) => void
@@ -101,6 +102,7 @@ export async function floorScenarios(check: Check, skipped: Skip) {
         // ── An order: one style in one colour, S30 M60 L60 XL30, one cutting step ──
         const color = `ZZ Floor ${stamp}`
         await tx.style.update({ where: { id: style!.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style!.id, color)
         const taxRateId = fgTemplate!.taxRateId ?? (await tx.taxRate.findFirstOrThrow({ where: { rate: 5 } })).id
         const fg = await tx.item.create({
           data: { code: `ZZ-FGF-${stamp}`, name: 'Floor test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate!.categoryId, uomId: fgTemplate!.uomId, styleId: style!.id, color, standardRate: 250, hsnCode: fgTemplate!.hsnCode ?? '6205', taxRateId },

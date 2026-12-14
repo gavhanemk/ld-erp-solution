@@ -18,6 +18,7 @@ import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/prod
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
 import { dispatch, dispatchSchema, receive, receiveSchema } from '../apps/api/src/services/floor.service'
+import { approvedBom } from './testBom'
 
 async function main() {
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
@@ -49,6 +50,7 @@ async function main() {
       const order = async (n: string, qty: number, contractorId: string) => {
         const color = `ZZTEST Bundles ${n} ${stamp}`
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style.id, color)
         const fg = await tx.item.create({
           data: { code: `ZZTEST-FGB${n}-${stamp}`, name: `ZZTEST bundle shirt ${n}`, type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId },
         })

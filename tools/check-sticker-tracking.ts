@@ -36,6 +36,7 @@ import { applyRouting } from '../apps/api/src/services/route.service'
 import { generateGarments } from '../apps/api/src/services/garment.service'
 import { packCarton } from '../apps/api/src/services/fgCarton.service'
 import { floorScenarios } from './sticker-floor-scenarios'
+import { approvedBom } from './testBom'
 
 type Db = Prisma.TransactionClient | typeof prisma
 let pass = 0, fail = 0, skip = 0
@@ -179,6 +180,7 @@ async function chain() {
           brand.id || (await tx.brand.create({ data: { companyId: company!.id, name: `ZZ Trace test ${stamp}`, code: `ZZ${stamp.slice(-4)}`, docPrefix: `ZZ${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })).id
         const color = `ZZ Trace ${stamp}`
         await tx.style.update({ where: { id: style!.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style!.id, color)
         const taxRateId = fgTemplate!.taxRateId ?? (await tx.taxRate.findFirstOrThrow({ where: { rate: 5 } })).id
         const fg = await tx.item.create({
           data: { code: `ZZ-FG-${stamp}`, name: 'Trace test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate!.categoryId, uomId: fgTemplate!.uomId, styleId: style!.id, color, standardRate: 250, hsnCode: fgTemplate!.hsnCode ?? '6205', taxRateId },
