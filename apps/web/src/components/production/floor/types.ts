@@ -258,6 +258,9 @@ export interface Flow {
 export interface JobCardCutting {
   id: string
   cutOrderNumber: string
+  /** Laid with other colours of the order (docs/16 §23): the lay's number. */
+  layGroup?: string | null
+  rollsRecorded?: boolean
   cutDate: string
   updatedAt: string
   status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'

@@ -23,6 +23,7 @@ import { applyRouting, routingProblem, stylesOfMo } from '../services/route.serv
 import floorRoutes from './productionFloor.routes'
 import washLotRoutes from './washLots.routes'
 import paperCardRoutes from './paperCards.routes'
+import layGroupRoutes from './layGroups.routes'
 import { assertNotCancelling } from '../services/orderCancel.service'
 import { moChanges, moHistory } from '../services/moHistory.service'
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
@@ -1800,5 +1801,7 @@ router.use(floorRoutes)
 router.use(washLotRoutes)
 // Paper cards and office entry (docs/16 Phase 8).
 router.use(paperCardRoutes)
+// A lay of several colours (docs/16 Phase 9).
+router.use(layGroupRoutes)
 
 export default router

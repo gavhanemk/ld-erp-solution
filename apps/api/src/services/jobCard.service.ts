@@ -701,6 +701,9 @@ export async function jobCardDetail(db: Db, id: string) {
       select: {
         id: true,
         cutOrderNumber: true,
+        // Laid with other colours of the order (docs/16 §23): the lay's number.
+        layGroup: true,
+        rollsRecorded: true,
         cutDate: true,
         updatedAt: true,
         status: true,

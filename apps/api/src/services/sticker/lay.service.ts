@@ -373,13 +373,17 @@ export async function saveLay(tx: Db, moId: string, data: LayInput, userId: stri
  * began, with whoever held it; the lay's links are marked reversed; the
  * cutting is cancelled as before.
  */
-export async function undoLay(tx: Db, cuttingOrderId: string, reason: string, userId: string) {
+export async function undoLay(tx: Db, cuttingOrderId: string, reason: string, userId: string, opts: { inGroup?: boolean } = {}) {
   const head = await tx.cuttingOrder.findUnique({ where: { id: cuttingOrderId }, select: { moId: true } })
   if (!head) throw new AppError('Cutting not found', 404, 'NOT_FOUND')
   await lockMo(tx, head.moId)
   const cut = await tx.cuttingOrder.findUniqueOrThrow({ where: { id: cuttingOrderId }, include: { layRolls: { orderBy: { seq: 'asc' } } } })
   if (!cut.rollsRecorded) throw new AppError(`${cut.cutOrderNumber} was not recorded roll by roll: cancel it as before.`, 400, 'NOT_ROLLS_RECORDED')
   if (cut.status === 'CANCELLED') throw new AppError(`${cut.cutOrderNumber} is already cancelled`, 409, 'ALREADY_CANCELLED')
+  // One colour of a lay of several colours is undone only with the rest of the lay (docs/16 §23).
+  if (cut.layGroup && !opts.inGroup) {
+    throw new AppError(`${cut.cutOrderNumber} was laid with other colours, as lay ${cut.layGroup}: undo the whole lay, every colour together.`, 409, 'IN_LAY_GROUP')
+  }
   const pkgs = new Map<string, Held>()
   for (const id of [...new Set(cut.layRolls.map((r) => r.packageId))].sort()) pkgs.set(id, await lockPackage(tx, id))
   for (const r of cut.layRolls) {
