@@ -593,7 +593,7 @@ const styleColors = z
  * request's) or its stage (in development until handover).
  */
 const sampleStyleFields = createStyleSchema
-  .omit({ code: true, brandId: true, brandType: true, techPackUrl: true, imageUrl: true })
+  .omit({ code: true, brandId: true, brandType: true, techPackUrl: true, imageUrl: true, isActive: true })
   .extend({
     name: text(200),
     category: optionalText(100),

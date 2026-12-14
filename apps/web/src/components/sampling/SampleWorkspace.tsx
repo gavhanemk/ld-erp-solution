@@ -222,7 +222,12 @@ export function SampleWorkspace({
       const stale =
         (e instanceof ApiError && e.code === 'STALE_SAMPLE') ||
         (e instanceof Error && e.message.includes('another window'))
-      throw new Error(stale ? STALE_TEXT : apiErrorMessage(e))
+      if (stale) throw new ApiError(STALE_TEXT, 409, 'STALE_SAMPLE')
+      // The sentence a clerk can act on, still the server's refusal: a form that
+      // marks its boxes (the Masters style form, 14 Dec 2026) finds which ones.
+      throw e instanceof ApiError
+        ? new ApiError(apiErrorMessage(e), e.status, e.code, e.fieldErrors)
+        : new Error(apiErrorMessage(e))
     }
   }
   const post = async (action: string, data: unknown, roundId = round.id) =>

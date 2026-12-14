@@ -1,5 +1,5 @@
 'use client'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link2, LockKeyhole, Pencil, Plus, Shirt } from 'lucide-react'
 import { STYLE_STAGE_LABEL, type StyleStage } from '@ld-erp/shared'
 import { api, apiErrorMessage } from '@/lib/api'
@@ -106,7 +106,25 @@ export function SampleStyleCard({
     setError('')
     setOpened(null)
   }
-  const notes = [...new Set([style ? rules.editBlocked : '', rules.fixed, held].filter(Boolean))]
+  // Made once for the request: a new list on every redraw of the sample page
+  // (its "saved" note fading) would reset whatever had been typed in the form.
+  const styleFields = useMemo(
+    () => sampleStyleFields({ brandName: request.brand.name, requestId: request.id }),
+    [request.brand.name, request.id]
+  )
+  // The draft is refitted to the style as saved: what that would clear is said first, and waits for a yes.
+  const [clearing, setClearing] = useState<{ loss: string; answer: (yes: boolean) => void } | null>(null)
+  const askToClear = (loss: string) =>
+    new Promise<boolean>((answer) =>
+      setClearing({
+        loss,
+        answer: (yes) => {
+          setClearing(null)
+          answer(yes)
+        },
+      })
+    )
+  const notes =[...new Set([style ? rules.editBlocked : '', rules.fixed, held].filter(Boolean))]
   return (
     <Section
       icon={Shirt}
@@ -260,7 +278,7 @@ export function SampleStyleCard({
             onClose={close}
             onSaved={() => {}}
             resource="styles"
-            fields={sampleStyleFields({ brandName: request.brand.name, requestId: request.id })}
+            fields={styleFields}
             record={opened === 'create' ? null : (whole as { id: string })}
             title="Style"
             columns={4}
@@ -278,6 +296,15 @@ export function SampleStyleCard({
             save={async (payload) => {
               // The code is the server's and the brand the request's: neither is sent.
               const { code: _code, codePreview: _preview, brandId: _brand, ...data } = payload
+              const loss = draftLoss(
+                request,
+                {
+                  colors: Array.isArray(data.colors) ? (data.colors as string[]) : [],
+                  sizeGroupId: typeof data.sizeGroupId === 'string' ? data.sizeGroupId : null,
+                },
+                lookups.sizes
+              )
+              if (loss && !(await askToClear(loss))) return { keepOpen: true }
               const action = opened === 'create' ? 'CREATE_STYLE' : 'UPDATE_STYLE'
               const updated = await post(action, data)
               const cleared = refitText(updated.events.find((e) => e.action === action)?.detail.data?.refit)
@@ -287,6 +314,18 @@ export function SampleStyleCard({
                   : `${updated.style?.code ?? 'The style'} was updated. The draft specification keeps what still fits.`
               notify(cleared ? `${said} ${cleared}` : said)
             }}
+          />
+        )}
+        {clearing && (
+          <ReasonDialog
+            title="Clear part of the draft specification?"
+            description={`${clearing.loss} The style as saved does not have those colours or sizes.`}
+            confirmLabel={opened === 'create' ? 'Create and clear them' : 'Save and clear them'}
+            cancelLabel="Go back"
+            danger
+            requireReason={false}
+            onCancel={() => clearing.answer(false)}
+            onConfirm={() => clearing.answer(true)}
           />
         )}
         {opened === 'link' && (

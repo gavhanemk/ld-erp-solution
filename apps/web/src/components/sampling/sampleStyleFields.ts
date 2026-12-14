@@ -14,11 +14,14 @@ import { api, can } from '@/lib/api'
  *   - the code shown before saving is asked of the sample, on Sampling rights;
  *   - "+ New colour" adds the buyer's colour through the sample, for whoever
  *     may make the sample's style.
+ * A size run is needed, as the sample's grid is cut in it; and there is no
+ * Active tick: a style in sampling is never switched off from its sample.
  */
 export function sampleStyleFields(opts: { brandName: string; requestId: string }): FormField[] {
   const mayAdd = can('sampling', 'create') || can('sampling', 'edit')
   const addColour = async (name: string) => (await api.post<{ data: Value }>('/sampling/colours', { name })).data
-  return styleFormFields.map((f): FormField => {
+  return styleFormFields.filter((f) => f.name !== 'isActive').map((f): FormField => {
+    if (f.name === 'sizeGroupId') return { ...f, required: true, mustFill: true }
     if (f.name === 'brandId')
       return {
         name: f.name,

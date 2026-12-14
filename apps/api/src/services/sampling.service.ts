@@ -1847,7 +1847,15 @@ export async function actOnSample(
     }
     case 'CREATE_STYLE': {
       // The buyer's style is usually new to us: it is made here, kept in
-      // sampling (DEVELOPMENT), and needs no masters rights to make.
+      // sampling (DEVELOPMENT), and needs no masters rights to make. A routing
+      // made on its form does: it changes what production follows.
+      const sentRouting = (cmd.data as { newRouting?: unknown } | null)?.newRouting
+      if (sentRouting != null && !userCan(actor, 'masters', 'create'))
+        throw new AppError(
+          'Making a routing needs Masters rights. Save the style without one, and ask someone with Masters rights to make its routing.',
+          403,
+          'ROUTING_NEEDS_MASTERS'
+        )
       const d = sampleCreateStyleSchema.parse(cmd.data)
       if (request.styleId)
         fail(

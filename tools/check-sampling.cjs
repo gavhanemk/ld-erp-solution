@@ -1388,10 +1388,18 @@ async function main() {
     composition: '100% Cotton',
     mrp: 1499,
     washCare: [],
-    isActive: true,
   }
   const unknownColour = await action('CREATE_STYLE', { ...formStyle, colors: ['ZZ Not A Colour'] }, 400, samplerOnly)
   const ownRouting = await action('CREATE_STYLE', { ...formStyle, assignedRoutingId: 'sample-route' }, 400, samplerOnly)
+  // A routing made on the form keeps its Masters right; a sample's style is never switched off from it.
+  const routingBySampler = await action('CREATE_STYLE', { ...formStyle, newRouting: { name: 'ZZ' } }, 403, samplerOnly)
+  const switchedOff = await action('CREATE_STYLE', { ...formStyle, isActive: false }, 400, samplerOnly)
+  check('a routing made on the sample’s style form needs Masters rights', () =>
+    assert.equal(routingBySampler.body.code, 'ROUTING_NEEDS_MASTERS')
+  )
+  check('a sample’s style is not switched off from its form', () =>
+    assert.match(switchedOff.body.message, /isActive/)
+  )
   await action('CREATE_STYLE', formStyle, 200, samplerOnly)
   const formMade = await db.style.findUnique({ where: { id: doc.styleId } })
   check('a sample style takes the Masters form’s fields and stays in development', () => {

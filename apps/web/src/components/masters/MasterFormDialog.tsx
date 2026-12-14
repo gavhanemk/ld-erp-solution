@@ -404,7 +404,7 @@ interface MasterFormDialogProps<T> {
    * style, 14 Dec 2026) whose save does more than the master's. In place of
    * the resource's own create and update.
    */
-  save?: (payload: Record<string, unknown>) => Promise<{ notice?: string } | void>
+  save?: (payload: Record<string, unknown>) => Promise<{ notice?: string; keepOpen?: boolean } | void>
   /** That screen's words for the window and its button ("Create development style"). */
   heading?: string
   subheading?: string
@@ -910,7 +910,10 @@ export function MasterFormDialog<T extends { id: string }>({
       const payload = buildPayload()
       let notice: string | undefined
       if (save) {
-        notice = (await save(payload))?.notice
+        const done = await save(payload)
+        // Not saved, on purpose ("Go back" at a question the screen asked): the form stays as it is.
+        if (done?.keepOpen) return
+        notice = done?.notice
       } else if (isEdit && record) {
         notice = (await client.update(record.id, payload as Partial<T>))?.notice
       } else {
