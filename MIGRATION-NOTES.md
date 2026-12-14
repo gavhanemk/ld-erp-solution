@@ -145,6 +145,33 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 14 Dec 2026 — Sticker tracking: migrations renamed (Phases 3–9)
+
+The twelve sticker tracking migrations were renamed to sort after `main`'s newest, `20261214140000_grn_drafts`, in the same order. The SQL is unchanged. None of the old names reached `main` or live. Design: `docs/16-sticker-tracking.md` §21.
+
+| Phase | Old name | New name |
+|---|---|---|
+| 3 | `20261213100000_users_email_optional` | `20261214150000_users_email_optional` |
+| 3 | `20261213100100_sticker_contractor_login` | `20261214150100_sticker_contractor_login` |
+| 3 | `20261213100200_floor_contractor_source` | `20261214150200_floor_contractor_source` |
+| 3 | `20261213100300_wip_entry_loss_reason` | `20261214150300_wip_entry_loss_reason` |
+| 4 | `20261213100400_sticker_process_fields` | `20261214150400_sticker_process_fields` |
+| 5 | `20261213100500_sticker_regroup_enums` | `20261214150500_sticker_regroup_enums` |
+| 5 | `20261213100600_sticker_wash_lots` | `20261214150600_sticker_wash_lots` |
+| 6 | `20261213100700_process_normal_turnaround` | `20261214150700_process_normal_turnaround` |
+| 8 | `20261213100800_paper_card_enums` | `20261214150800_paper_card_enums` |
+| 8 | `20261213100900_paper_cards` | `20261214150900_paper_cards` |
+| 8 | `20261213100950_card_contractor_time_zone` | `20261214151000_card_contractor_time_zone` |
+| 9 | `20261213101000_multi_colour_lay` | `20261214151100_multi_colour_lay` |
+
+**What you have to do:** nothing, unless a database of yours applied the old names (only the four local databases of the sticker build did, and they are renamed). For such a database, rename each row before `migrate deploy`, so nothing is applied twice:
+
+```sql
+UPDATE ld_erp."_prisma_migrations" SET migration_name = '<new name>' WHERE migration_name = '<old name>';
+```
+
+---
+
 ## 14 Dec 2026 — Sticker tracking, Phase 9: a lay of several colours
 
 **Migration**, on branch `feat/sticker-tracking-phase-9` (stacked on Phases 3–8). Local only; not on live. It goes on live after Phase 8's two, and only after "APPROVED FOR LIVE".

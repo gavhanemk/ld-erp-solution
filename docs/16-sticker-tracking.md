@@ -1625,7 +1625,7 @@ Branch `feat/sticker-tracking-phase-7`, stacked on Phase 6. Optional in the prom
 
 ## 21. Shipping, phase by phase (12 Dec 2026)
 
-For the owner, who ships them one at a time, in order. Each branch is stacked on the one before; the stack sits on `main` at `16869a0d` (#161) and is rebased onto `main` at the start of each working day. Pull requests here are squash-merged, so after each merge I rebase the next branch onto `main`, which drops the commits already merged, and run its checks again before it goes up. Each phase's migrations run on live **before** its pull request is merged (docs/05; `MIGRATION-NOTES.md`): back up, `migrate status`, `migrate deploy`, as §13.5. Nothing below is on live yet.
+For the owner, who ships them one at a time, in order. Each branch is stacked on the one before; the stack sits on `main` at `6b07dada` (#173, 14 Dec 2026) and is rebased onto `main` at the start of each working day. Pull requests here are squash-merged, so after each merge I rebase the next branch onto `main`, which drops the commits already merged, and run its checks again before it goes up. Each phase's migrations run on live **before** its pull request is merged (docs/05; `MIGRATION-NOTES.md`): back up, `migrate status`, `migrate deploy`, as §13.5. Nothing below is on live yet.
 
 | Phase | Branch | Migrations, in order | After it is live, a person sets up |
 |---|---|---|---|
@@ -1637,7 +1637,9 @@ For the owner, who ships them one at a time, in order. Each branch is stacked on
 | 8 — paper cards and office entry | `feat/sticker-tracking-phase-8` | `20261214150800_paper_card_enums`; `20261214150900_paper_cards`; `20261214151000_card_contractor_time_zone` | Settings → Company: set the time zone; the floor's days are counted in it, and cards cannot be entered until it is set. Settings → Preferences → Paper cards: check the five settings (§22.6); the defaults are the owner's. For the photo of a card, file storage must be set up, as for other attachments. Print the work cards from a transfer's window and the lay sheets from a cutting issue. |
 | 9 — a lay of several colours | `feat/sticker-tracking-phase-9` | `20261214151100_multi_colour_lay` | Nothing. The cutting sheet's "With other colours" is there for any colour issued to a cutter. |
 
-**Checks, 14 Dec 2026, after the rebase** (one full run on `feat/sticker-tracking-phase-9`, `main` at `41e88a3b`): everything passes on the demo, the Job Work Out check (385) included. On a copy of live every check that can run there passes, the paper-card (80) and lay-group (28) checks included. The floor checks of Phases 3–5 give their test item a GST rate when the database's finished goods have none, so they run there too. The production-floor, packet FIFO, carton and garment-tag checks run on the demo only, by design. The Job Work Out check needs its API, which runs on the demo. Backfill dry runs: nothing left to write (demo 6,698 links, copy of live 532). Type checks for the API, the web and the database package are clean. Every API and browser test passes on the demo. Each branch's checks are run again after it is rebased, before it goes up.
+**On live, after Phase 8 goes live and before any card is entered** (the owner, 14 Dec 2026): set Settings → Company → Time zone (for us, Asia/Kolkata). Nothing fills it in by itself. Until it is set, Enter from card refuses every card and the Contractor Day List does not open, both saying where to set it.
+
+**Checks, 14 Dec 2026, after the rebase and the renames** (one full run on `feat/sticker-tracking-phase-9`, `main` at `6b07dada`): everything passes on the demo, the Job Work Out check (391) included. On a copy of live every check that can run there passes, the paper-card (80) and lay-group (28) checks included. The floor checks of Phases 3–5 give their test item a GST rate when the database's finished goods have none, so they run there too. The production-floor, packet FIFO, carton and garment-tag checks run on the demo only, by design. The Job Work Out check needs its API, which runs on the demo. Backfill dry runs: nothing left to write (demo 6,804 links, copy of live 532). Type checks for the API, the web and the database package are clean. Every API and browser test passes on the demo. The floor-scan browser test first lost its connection to the test API: it reused a connection the API had closed while the test's setup ran. It now tries such a request once more, and passes. Each branch's checks are run again after it is rebased, before it goes up.
 
 **Order with Job Work Out Phase 5** (the owner, 12 Dec 2026). Job Work Out Phase 5 also changes `floor.service.ts`: send to a unit, floor challans and a unit's return. Sticker Phase 3 goes first, and Job Work Out Phase 5 is rebased onto it afterwards. Phase 4 changes the same file in the same places: `dispatch` (fields asked when sent on), `vendorReturn` (fields asked on a unit's return), `recordWork` and `decide`. Whichever of sticker Phase 4 and Job Work Out Phase 5 goes up second is rebased onto the other and its checks run again; if Job Work Out goes first, I rebase Phases 4–7 onto it. Phase 5 changes one line there (`floorOrderHead`); Phases 6 and 7 do not touch it.
 
@@ -1659,7 +1661,7 @@ Overlaps found on 12 Dec 2026 (`main` at `16869a0d`). Each is one or two places 
 | `feat/bom-fixes-costing` (BOM; found 14 Dec 2026) | Phase 6 | `reports/registry.ts` (1): BOM Register and Style Costing added just above the roll report whose comment Phase 6 changed |
 | `feat/book-grn` (purchase; out of date with `main`, so it rebases first anyway) | Phase 3 | `lockRow.ts` (1), `MIGRATION-NOTES.md` (1) |
 
-**Rebased 14 Dec 2026 onto `main` at `41e88a3b`**, after #162 (Book GRN), #163, #165 and #169 (Job Work Out), #170 (GRN drafts), #171 (BOM fixes and Style Costing) and #172 (Sampling). Every branch in the table above is now on `main`, and each overlap was resolved on this side:
+**Rebased 14 Dec 2026 onto `main` at `41e88a3b`**, and again onto `6b07dada` (#173, job worker stores; no conflict), after #162 (Book GRN), #163, #165 and #169 (Job Work Out), #170 (GRN drafts), #171 (BOM fixes and Style Costing) and #172 (Sampling). Every branch in the table above is now on `main`, and each overlap was resolved on this side:
 
 - Both kept: `accessCatalog.ts`, `Sidebar.tsx`, `reports/registry.ts`, `inspect.service.ts`, a user's relations in `schema.prisma`, and `MIGRATION-NOTES.md` (`main`'s entries first).
 - `productionFloor.routes.ts`: Job Work Out's imports and the sticker ones together.
@@ -1674,7 +1676,28 @@ Three changes on `main` needed changes here:
 - Bundles go to a unit only once it is marked a job worker: the checks mark their test unit, inside their own transaction.
 - A floor job work order now opens as in progress, and in progress and open both count as live (`FLOOR_LIVE`). A wash lot at a unit looked for an open one only, so its return was refused. Phase 5 now looks for either (a code fix, not only a check).
 
-The sticker migrations (`20261214150000` to `20261214151100`) now sort before `main`'s `20261213120000` and later, which are on live. `migrate deploy` applies whatever is pending, whatever its place in the list; `migrate status` on live will show the sticker ones as the pending ones.
+**Migrations renamed, 14 Dec 2026** (the owner). After the rebase the sticker migrations sorted before `main`'s newer ones, already on live. They are renamed to sort after `main`'s newest, `20261214140000_grn_drafts`, in the same order; the SQL is unchanged. Each phase renames its own, so every branch carries only the new names:
+
+| Phase | Old name | New name |
+|---|---|---|
+| 3 | `20261213100000_users_email_optional` | `20261214150000_users_email_optional` |
+| 3 | `20261213100100_sticker_contractor_login` | `20261214150100_sticker_contractor_login` |
+| 3 | `20261213100200_floor_contractor_source` | `20261214150200_floor_contractor_source` |
+| 3 | `20261213100300_wip_entry_loss_reason` | `20261214150300_wip_entry_loss_reason` |
+| 4 | `20261213100400_sticker_process_fields` | `20261214150400_sticker_process_fields` |
+| 5 | `20261213100500_sticker_regroup_enums` | `20261214150500_sticker_regroup_enums` |
+| 5 | `20261213100600_sticker_wash_lots` | `20261214150600_sticker_wash_lots` |
+| 6 | `20261213100700_process_normal_turnaround` | `20261214150700_process_normal_turnaround` |
+| 8 | `20261213100800_paper_card_enums` | `20261214150800_paper_card_enums` |
+| 8 | `20261213100900_paper_cards` | `20261214150900_paper_cards` |
+| 8 | `20261213100950_card_contractor_time_zone` | `20261214151000_card_contractor_time_zone` |
+| 9 | `20261213101000_multi_colour_lay` | `20261214151100_multi_colour_lay` |
+
+The four local databases' `_prisma_migrations` rows were renamed to match, so none is applied twice: `migrate status` says each is up to date. None of the old names ever reached `main` or live.
+
+**A fresh database builds** (14 Dec 2026): an empty scratch database on this machine, `migrate deploy` from zero with `main` (`6b07dada`) and the whole stack: all 213 migrations applied, no error, the sticker ones last and in order; `migrate status` up to date; no difference from `schema.prisma` in any table the stack touches. Seeded with the demo seed, the sticker checks pass on it: phone 17, floor capture 9, floor reasons 27, process fields 56, wash lots 48, floor reports 16, lay figures 28, sticker resolve 43, paper cards 80, lay groups 28, and sticker tracking 101 with 2 skipped (no roll or goods receipt on file). The roll-challan check skips by design (it needs stickered rolls). Sticker tracking needs a "floor return" (`FR`) number series, which the demo seed does not make; with one added it passes. The scratch database was dropped after.
+
+Found on the way, not sticker code: a database built from `main`'s migrations alone differs from `schema.prisma` in three places in purchase tables (the delete rule of `purchase_order_lines.shortClosedById` and `supplier_payments.reversedById`, and the default of `grn_lines.packQtys`), and the demo seed makes no `FR` number series. Both are for the sessions that own them.
 
 Open branches after the rebase (14 Dec 2026): `feat/auto-job-work-stores`, `fix/purchase-reports-audit`, `fix/style-costing-filter-row` and `fix/jw-in-stickers-scroll`. None overlaps any phase.
 
