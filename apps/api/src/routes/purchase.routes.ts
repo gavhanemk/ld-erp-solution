@@ -6731,6 +6731,8 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
       tdsRate: tds.tdsRate,
       tdsAmount: tds.typed,
     })
+    // Pending TDS this bill took when it was booked: still taken, so still part of its TDS.
+    const pendingTaken = round2(-Number((await tx.pendingTds.aggregate({ where: { billId: before.id, amount: { lt: 0 } }, _sum: { amount: true } }))._sum.amount ?? 0))
 
     const items = await tx.item.findMany({
       where: { id: { in: lines.map((l) => l.itemId) } },
@@ -6770,9 +6772,9 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
         igst: priced.igst,
         tdsSection: tds.tdsSection,
         tdsRate: tds.tdsRate || null,
-        tdsAmount: priced.tdsAmount,
+        tdsAmount: round2(priced.tdsAmount + pendingTaken),
         tdsSectionId: tds.tdsSectionId,
-        tdsAuto: tds.tdsAuto,
+        tdsAuto: tds.tdsAuto && pendingTaken === 0,
         warehouseId,
         isReverseCharge,
         roundOff: priced.roundOff,
@@ -7062,6 +7064,9 @@ router.delete('/bills/:id', requirePermission(MODULE, 'delete'), async (req: Aut
     const noteIds = impact.bill.adjustments.filter((n) => n.status !== LIVE_NOTE).map((n) => n.id)
     const returnIds = impact.bill.returns.map((r) => r.id)
 
+    // Pending TDS its payments took, then what the bill carried or took: undone first, as on cancel.
+    for (const p of impact.bill.payments) await undoPendingTds(tx, { paymentId: p.id }, 'A payment on this bill')
+    await undoPendingTds(tx, { billId: impact.bill.id }, impact.bill.billNumber)
     await tx.supplierPayment.deleteMany({ where: { id: { in: paymentIds } } })
     // Notes raised off a cancelled return go with it, then the returns.
     await tx.purchaseNote.deleteMany({ where: { OR: [{ id: { in: noteIds } }, { returnId: { in: returnIds } }] } })
@@ -7104,6 +7109,8 @@ router.delete('/payments/:id', requirePermission(MODULE, 'delete'), async (req: 
   const deleted = await prisma.$transaction(async (tx) => {
     const before = await tx.supplierPayment.findUnique({ where: { id: req.params.id }, include: paymentInclude })
     if (!before) throw new AppError('That payment no longer exists', 404, 'NOT_FOUND')
+    // Pending TDS it took is pending again, as on a reversal.
+    await undoPendingTds(tx, { paymentId: before.id }, before.paymentNumber)
     await tx.supplierPayment.delete({ where: { id: before.id } })
     // The bill is owed again by what this paid, as on a reversal.
     if (before.invoiceId) await syncBillFromPayments(tx, before.invoiceId)

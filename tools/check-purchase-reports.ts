@@ -329,6 +329,44 @@ async function main() {
     check(`Purchase Register: Taxable is the GST base (₹${gstBase}); ₹${noGst} freight without GST shows on its own; the row adds to the bill total`, !!row && noGst > 0 && near(row.taxable, gstBase) && near(row.nonGst, noGst) && near(adds, Number(saved.totalAmount)), row && { taxable: row.taxable, nonGst: row.nonGst, gst: row.gst, total: row.total, adds, saved: { taxable: Number(saved.taxableAmount), noGst } })
   }
 
+  // Pending TDS on a bill or payment (#165): a delete undoes it rather than failing, an edit keeps what was taken.
+  {
+    const billOn = async (n: number) => {
+      const po = await order([{ itemId: I1, qty: 10, unitRate: 100, gstRate: 5 }])
+      const g = must(await call('POST', '/purchase/grn', { poId: po.id, challanNo: `ZZRP-${stamp}-${n}`, challanDate: today, lines: [{ poLineId: po.lines[0].id, warehouseId: store.id, receivedQty: 10 }] }), `G${n}`) as { id: string }
+      const b = must(await call('POST', '/purchase/bills', { supplierId, supplierInvoiceNo: `ZZRP-INV-${stamp}-${n}`, supplierInvoiceDate: today, lines: [{ itemId: I1, grnLineId: at(await gl(g.id), I1), qty: 10, unitPrice: 100, gstRate: 5 }] }), `B${n}`)
+      return (b.bill ?? b) as { id: string; billNumber: string }
+    }
+    // A bill that carried TDS forward (as a job-work bill does when it has no room): delete it.
+    const b11 = await billOn(11)
+    await prisma.pendingTds.create({ data: { supplierId, amount: 10, billId: b11.id, note: 'ZZTEST carried' } })
+    const del = await call('DELETE', `/purchase/bills/${b11.id}`, { reason: 'ZZTEST wrong supplier bill' })
+    const left11 = await prisma.pendingTds.count({ where: { billId: b11.id } })
+    check('Deleting a bill that carried pending TDS undoes it (no database error)', okay(del) && left11 === 0, { status: del.status, msg: String(del.body?.message ?? '').slice(0, 160), left: left11 })
+    if (left11) await prisma.pendingTds.deleteMany({ where: { billId: b11.id } })
+
+    // A payment that took pending TDS carried by another bill: delete the payment.
+    const b12 = await billOn(12)
+    const p12 = must(await call('POST', '/purchase/payments', { billId: b12.id, amount: 500, mode: 'CASH', paymentDate: today }), 'P12') as { id: string }
+    const carried = await prisma.pendingTds.create({ data: { supplierId, amount: 10, billId: b12.id, note: 'ZZTEST carried' } })
+    await prisma.pendingTds.create({ data: { supplierId, amount: -10, paymentId: p12.id, note: 'ZZTEST taken' } })
+    const delP = await call('DELETE', `/purchase/payments/${p12.id}`, { reason: 'ZZTEST entered twice' })
+    const left12 = await prisma.pendingTds.count({ where: { paymentId: p12.id } })
+    check('Deleting a payment that took pending TDS puts it back to pending (no database error)', okay(delP) && left12 === 0, { status: delP.status, msg: String(delP.body?.message ?? '').slice(0, 160), left: left12 })
+    await prisma.pendingTds.deleteMany({ where: { OR: [{ id: carried.id }, { paymentId: p12.id }] } })
+
+    // A bill that took ₹10 of pending TDS when booked: an edit keeps it in the bill's TDS.
+    const b13 = await billOn(13)
+    const before13 = await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: b13.id }, select: { tdsAmount: true } })
+    const carried13 = await prisma.pendingTds.create({ data: { supplierId, amount: 10, billId: b12.id, note: 'ZZTEST carried' } })
+    const taken13 = await prisma.pendingTds.create({ data: { supplierId, amount: -10, billId: b13.id, note: 'ZZTEST taken' } })
+    await prisma.purchaseInvoice.update({ where: { id: b13.id }, data: { tdsAmount: Number(before13.tdsAmount) + 10, balanceAmount: { decrement: 10 } } })
+    const edit = await call('PATCH', `/purchase/bills/${b13.id}`, { notes: 'ZZTEST edited' })
+    const after13 = await prisma.purchaseInvoice.findUniqueOrThrow({ where: { id: b13.id }, select: { tdsAmount: true } })
+    check('Editing a bill keeps the pending TDS it took (TDS stays own + ₹10)', okay(edit) && near(after13.tdsAmount, Number(before13.tdsAmount) + 10), { status: edit.status, msg: String(edit.body?.message ?? '').slice(0, 160), before: Number(before13.tdsAmount), after: Number(after13.tdsAmount) })
+    await prisma.pendingTds.deleteMany({ where: { id: { in: [carried13.id, taken13.id] } } })
+  }
+
   // Drafts never show: a draft (on a PO still open) is not a receipt.
   {
     const open = await order([{ itemId: I3, qty: 5, unitRate: 50, gstRate: 5 }])
