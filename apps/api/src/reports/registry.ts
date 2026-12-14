@@ -53,7 +53,7 @@ export const REPORTS: ReportDefinition[] = [
   wipReconciliation,
   // Every BOM with its lines and costing, in Excel and PDF (12 Dec 2026).
   bomRegister,
-  // Production → Style Costing as a report: MOs, material use, BOM by colour (14 Dec 2026).
+  // Production → Style Costing as a report: one row per MO, laid out as the owner's sample (14 Dec 2026).
   styleCostingReport,
   // Every roll issued to the floor, metre by metre (docs/16 Phase 2).
   rollReconciliation,
