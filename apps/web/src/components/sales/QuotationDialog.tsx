@@ -154,15 +154,17 @@ const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2,
 const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase()
 
 /**
- * The BOM a line prices from, chosen as the server chooses it: the BOM for
- * that colour, else the one for all colours, approved ahead of draft.
+ * The BOM a line prices from, chosen as the server chooses it: the approved
+ * BOM for that colour, else the approved one for all colours. A draft is never
+ * priced from (12 Dec 2026); draftBom only names it, so the rate is typed.
  */
-function pickBom(boms: StyleBom[], color: string): StyleBom | null {
-  const sorted = [...boms].sort((a, b) => (a.status === 'APPROVED' ? 0 : 1) - (b.status === 'APPROVED' ? 0 : 1))
+function pickBom(boms: StyleBom[], color: string, status: 'APPROVED' | 'DRAFT' = 'APPROVED'): StyleBom | null {
+  const pool = boms.filter((b) => b.status === status)
   // A BOM may cover several colours (8 Dec 2026): any of them is that colour's.
   const covers = (b: StyleBom) => same(b.color, color) || (b.colors ?? []).some((c) => same(c, color))
-  return (color.trim() ? sorted.find(covers) : undefined) ?? sorted.find((b) => !b.color?.trim() && !(b.colors ?? []).length) ?? null
+  return (color.trim() ? pool.find(covers) : undefined) ?? pool.find((b) => !b.color?.trim() && !(b.colors ?? []).length) ?? null
 }
+const draftBom = (boms: StyleBom[], color: string) => pickBom(boms, color, 'DRAFT')
 
 /**
  * The colour a newly picked style starts in: its only colour; else, when its
@@ -852,7 +854,7 @@ export function QuotationDialog({
     }
   }
 
-  const canPrice = can('masters', 'approve')
+  const canPrice = can('masters', 'approve') && can('masters.costing', 'view')
 
   if (!open || !mounted) return null
   const cell = 'form-input h-8 px-2 text-xs'
@@ -1167,8 +1169,15 @@ export function QuotationDialog({
                                 )}
                                 <div className="mt-0.5 space-y-0.5 text-right text-[10px] leading-snug">
                                   {!st ? null : !p.bom ? (
-                                    <span className="text-muted-foreground">
-                                      {st.boms.length ? `BOM is for ${[...new Set(st.boms.map((b) => b.color).filter(Boolean))].join(', ')} — pick the colour` : 'No BOM for this style yet — type the rate'}
+                                    <span className={draftBom(st.boms, p.l.color) ? 'warn-text' : 'text-muted-foreground'}>
+                                      {(() => {
+                                        const d = draftBom(st.boms, p.l.color)
+                                        if (d) return `BOM v${d.version} is a draft — approve it to use its price, or type the rate`
+                                        const approved = st.boms.filter((b) => b.status === 'APPROVED')
+                                        return approved.length
+                                          ? `BOM is for ${[...new Set(approved.flatMap((b) => [b.color, ...(b.colors ?? [])]).filter(Boolean))].join(', ')} — pick the colour`
+                                          : 'No approved BOM for this style yet — type the rate'
+                                      })()}
                                     </span>
                                   ) : (
                                     <>
@@ -1181,7 +1190,7 @@ export function QuotationDialog({
                                       ) : (
                                         p.margin != null && (
                                           <div className={p.margin < 0 ? 'text-destructive font-medium' : p.margin < 10 ? 'warn-text' : 'text-muted-foreground'}>
-                                            cost ₹{inr(p.bom.cost ?? 0)} · {p.margin}% margin{p.bom.status === 'DRAFT' ? ' · draft BOM' : ''}
+                                            cost ₹{inr(p.bom.cost ?? 0)} · {p.margin}% margin
                                           </div>
                                         )
                                       )}

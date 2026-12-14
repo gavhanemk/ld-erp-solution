@@ -133,7 +133,11 @@ interface ChargeTypeOption {
   followsGoodsRate?: boolean
 }
 
-/** A line's BOM price, as GET /sales/quotations/bom-price gives it (null: no BOM with a price or cost). */
+/**
+ * A line's BOM price, as GET /sales/quotations/bom-price gives it: the approved
+ * BOM's (null: none with a price or cost). A draft comes back with its version
+ * and no figures, only so the line can say it waits for approval.
+ */
 interface BomPrice {
   version: string
   status: string
@@ -1373,6 +1377,13 @@ export function SalesOrderDialog({
   const bomHint = (line: LineDraft) => {
     if (!line.itemId) return null
     const b = bomPrices[bomKey(line)]
+    if (b?.status === 'DRAFT') {
+      return (
+        <span className="warn-text mt-0.5 block text-right text-[10px] leading-tight" title="A draft BOM's price is not used until it is approved">
+          BOM v{b.version} is a draft — not used
+        </span>
+      )
+    }
     if (!b || b.price == null) return null
     if (Math.abs(Number(line.unitPrice || 0) - b.price) < 0.005) {
       return (

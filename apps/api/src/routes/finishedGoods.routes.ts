@@ -73,14 +73,25 @@ const round2 = (n: number) => Math.round(n * 100) / 100
 type Rate = { rate: number; source: 'BOM' | 'STANDARD'; bomVersion: string | null }
 
 /**
- * What one piece of each item goes into stock at: the approved BOM costing for
- * its style in its colour, else the style's costing for any colour, else the
- * item's standard rate. Null when there is none of the three.
+ * What one piece of each item goes into stock at. Made on an MO: the costing
+ * of the BOM version that MO's line for its style and colour was released with
+ * (12 Dec 2026, the owner), even if a newer version is approved since. Else
+ * the approved BOM costing for its style in its colour, else the style's
+ * costing for any colour, else the item's standard rate. Null when there is
+ * none of these.
  */
 export async function fgRates(
   db: Prisma.TransactionClient | typeof prisma,
   items: Array<{ id: string; styleId: string | null; color: string | null; standardRate: Prisma.Decimal | null }>,
+  moId?: string | null,
 ): Promise<Map<string, Rate | null>> {
+  const moLines = moId
+    ? await db.mOLine.findMany({
+        where: { moId, bomId: { not: null } },
+        select: { styleId: true, color: true, bom: { select: { costPerPiece: true, version: true } } },
+      })
+    : []
+  const colourKey = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
   const styleIds = [...new Set(items.map((i) => i.styleId).filter((x): x is string => !!x))]
   const boms = styleIds.length
     ? await db.bOM.findMany({
@@ -92,6 +103,14 @@ export async function fgRates(
 
   const out = new Map<string, Rate | null>()
   for (const item of items) {
+    // The MO's own version for this style and colour, when it has one with a cost.
+    const fromMo = item.styleId
+      ? moLines.find((l) => l.styleId === item.styleId && colourKey(l.color) === colourKey(item.color) && l.bom?.costPerPiece != null)
+      : undefined
+    if (fromMo?.bom?.costPerPiece != null) {
+      out.set(item.id, { rate: Number(fromMo.bom.costPerPiece), source: 'BOM', bomVersion: fromMo.bom.version })
+      continue
+    }
     const forStyle = boms.filter((b) => b.styleId === item.styleId)
     // A BOM may cover several colours (8 Dec 2026): any of them is that colour's.
     const bom =
@@ -121,7 +140,7 @@ const itemSelect = {
 } satisfies Prisma.ItemSelect
 
 /**
- * GET /api/finished-goods/rates?itemIds=a,b
+ * GET /api/finished-goods/rates?itemIds=a,b&moId=
  *
  * The value per piece each item would go in at, and where it comes from, for
  * the form to show before anything is saved.
@@ -133,7 +152,9 @@ router.get('/rates', requirePermission(MODULE, 'view'), async (req, res) => {
     .filter(Boolean)
     .slice(0, 200)
   const items = ids.length ? await prisma.item.findMany({ where: { id: { in: ids } }, select: itemSelect }) : []
-  const rates = await fgRates(prisma, items)
+  // With the MO the pieces come from, its own BOM versions, as the receipt will value them.
+  const moId = typeof req.query.moId === 'string' && req.query.moId ? req.query.moId : null
+  const rates = await fgRates(prisma, items, moId)
   res.json({ success: true, data: Object.fromEntries(rates) })
 })
 
@@ -353,7 +374,7 @@ export async function createFgReceipt(tx: Prisma.TransactionClient, data: z.infe
   // A style still in sampling has no saleable stock; its pieces are samples.
   await assertStylesInProduction(tx, items.map((i) => i.styleId))
 
-  const rates = await fgRates(tx, items)
+  const rates = await fgRates(tx, items, data.moId ?? null)
   for (const item of items) {
     if (!jobWorkFor && !rates.get(item.id)) {
       throw new AppError(

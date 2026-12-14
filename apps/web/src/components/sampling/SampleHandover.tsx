@@ -379,7 +379,7 @@ function HandoverRecord({
                         : now?.approved
                           ? `Approved v${now.approved.version}${now.approved.color ? '' : ' (all colours)'}`
                           : now?.status === 'DELETED' || now?.status === 'OBSOLETE'
-                            ? 'Retired or removed in Masters: approve another BOM for this colour'
+                            ? 'Obsolete or removed in Masters: approve another BOM for this colour'
                             : 'Waiting for approval in Masters'}
                     </td>
                     {seesCosts && (

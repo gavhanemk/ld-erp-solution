@@ -1,7 +1,11 @@
 'use client'
 import { BomReusePanel, type BomReuseHandle } from './BomReusePanel'
+// Loaded when first opened: a new routing for this style, made over this form.
+const RoutingFormDialog = dynamic(() => import('./RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
+import { nextBomVersion } from './bomVersion'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import dynamic from 'next/dynamic'
 import {
   ClipboardCheck,
   CheckCircle2,
@@ -26,6 +30,7 @@ import {
   Factory,
   IndianRupee,
   Equal,
+  Ruler,
   type LucideIcon,
 } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
@@ -186,8 +191,17 @@ interface StyleOption {
   code: string
   name: string
   colors: string[]
+  /** The style's size run: what base size and size-wise quantities offer. */
+  sizeGroupId?: string | null
   /** The style's brand, which is the BOM's too: a BOM has no brand of its own. */
   brand?: { id: string; name: string } | null
+}
+
+/** A size of the style's run, in its order. */
+interface SizeOption {
+  id: string
+  code: string
+  label: string
 }
 
 /** A process from Routing Masters: what a labour row is paid for, and the department that does it. */
@@ -317,9 +331,11 @@ const emptyCostRow = (kind: EditCostRow['kind']): EditCostRow => ({
 const round = (n: number, dp: number) => Number(n.toFixed(dp))
 
 /** The materials as they would be saved: what tells a change from none. */
-const materialsKey = (ls: EditLine[]) =>
-  JSON.stringify(
-    ls
+const materialsKey = (ls: EditLine[], baseSizeId = '', routingId = '') =>
+  JSON.stringify([
+    baseSizeId,
+    routingId,
+    ...ls
       .filter((l) => l.componentItemId && l.qtyPerUnit.trim() !== '')
       .map((l) => [
         l.componentItemId,
@@ -331,7 +347,7 @@ const materialsKey = (ls: EditLine[]) =>
         l.carried.notes ?? '',
         l.carried.sizes,
       ]),
-  )
+  ])
 
 /** The labour and overheads as they would be saved. */
 const costingKey = (rows: EditCostRow[]) =>
@@ -398,7 +414,8 @@ const STEPS: Array<{ id: Step; label: string; hint: string }> = [
  * with each buyer.
  */
 export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }: Props) {
-  const canCost = can('masters', 'approve')
+  // Costing and pricing: for those who may approve BOMs and see costs & margins (Role access).
+  const canCost = can('masters', 'approve') && can('masters.costing', 'view')
 
   const [styles, setStyles] = useState<StyleOption[]>([])
   const [items, setItems] = useState<ItemOption[]>([])
@@ -422,6 +439,20 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   /** A new process being added from a labour row, in the Routing Masters form over this one. */
   const [addingProcess, setAddingProcess] = useState<{ rowKey: number; typed: string } | null>(null)
   const [routings, setRoutings] = useState<RoutingOption[]>([])
+  /**
+   * Base size and routing (12 Dec 2026). Both optional. The base size is the
+   * size the line quantities are for; with it, a line can have its own
+   * quantity for other sizes. The routing is the style's order of work, picked
+   * here or made here.
+   */
+  const [baseSizeId, setBaseSizeId] = useState('')
+  const [routingId, setRoutingId] = useState('')
+  const [styleSizes, setStyleSizes] = useState<SizeOption[]>([])
+  const [styleRoutings, setStyleRoutings] = useState<RoutingOption[]>([])
+  const [routingReload, setRoutingReload] = useState(0)
+  const [makingRouting, setMakingRouting] = useState(false)
+  /** The lines whose size-wise quantities are open, by row key. */
+  const [sizesOpen, setSizesOpen] = useState<Set<number>>(new Set())
   const [gstRate, setGstRate] = useState<number | null>(null)
 
   // The BOM as the server last returned it. It starts as the record being
@@ -526,7 +557,15 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     }))
     setLines(startLines)
     setCostRows(startRows)
-    setBaseline({ materials: materialsKey(startLines), costing: costingKey(startRows), notes: record?.notes ?? '' })
+    setBaseSizeId(record?.baseSizeId ?? '')
+    setRoutingId(record?.routingId ?? '')
+    setSizesOpen(new Set())
+    setMakingRouting(false)
+    setBaseline({
+      materials: materialsKey(startLines, record?.baseSizeId ?? '', record?.routingId ?? ''),
+      costing: costingKey(startRows),
+      notes: record?.notes ?? '',
+    })
     setRevisedFrom(null)
     setSavedDraft(null)
     setReviewing(null)
@@ -574,6 +613,30 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
         .catch(() => setGstRate(null))
     }
   }, [open, record, canCost, startStep])
+
+  // The style's size run and routings, for Base size and Routing on the first step.
+  const styleSizeGroup = (styles.find((x) => x.id === styleId) ?? record?.style)?.sizeGroupId ?? null
+  useEffect(() => {
+    if (!open || !styleId) {
+      setStyleSizes([])
+      setStyleRoutings([])
+      return
+    }
+    let cancelled = false
+    if (styleSizeGroup) {
+      void api
+        .get<Paginated<SizeOption>>(`/masters/sizes?sizeGroupId=${styleSizeGroup}&limit=100&sort=sequence&order=asc`)
+        .then((r) => !cancelled && setStyleSizes(r.data))
+        .catch(() => !cancelled && setStyleSizes([]))
+    } else setStyleSizes([])
+    void api
+      .get<Paginated<RoutingOption>>(`/masters/routings?styleId=${styleId}&active=true&limit=50`)
+      .then((r) => !cancelled && setStyleRoutings(r.data))
+      .catch(() => !cancelled && setStyleRoutings([]))
+    return () => {
+      cancelled = true
+    }
+  }, [open, styleId, styleSizeGroup, routingReload])
 
   // The style's routings, fetched when costing is reached, for "Fill from routing".
   useEffect(() => {
@@ -983,32 +1046,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     }
   }
 
-  /** The next free version for this style and colour: 1.0 becomes 1.1, past any already taken. */
-  const nextVersion = async (b: Bom) => {
-    const q = new URLSearchParams({ styleId: b.styleId, limit: '200' })
-    if (b.color) q.set('color', b.color)
-    const all = await api.get<Paginated<Bom>>(`/masters/bom?${q.toString()}`)
-    const taken = new Set(all.data.filter((x) => (x.color ?? null) === (b.color ?? null) || (x.colors ?? []).some((c) => b.colors?.includes(c))).map((x) => x.version))
-    let major = 1
-    let minor = 0
-    for (const v of [b.version, ...taken]) {
-      const m = /^(\d+)\.(\d+)$/.exec(v)
-      if (m && (Number(m[1]) > major || (Number(m[1]) === major && Number(m[2]) > minor))) {
-        major = Number(m[1])
-        minor = Number(m[2])
-      }
-    }
-    let next = `${major}.${minor + 1}`
-    while (taken.has(next)) {
-      minor += 1
-      next = `${major}.${minor + 1}`
-    }
-    return next
-  }
-
   /** A copy of the approved BOM as the next version, a draft: what the change is saved into. */
   const reviseFrom = async (b: Bom) => {
-    const res = await api.post<SaveResponse>(`/masters/bom/${b.id}/copy`, { version: await nextVersion(b) })
+    const res = await api.post<SaveResponse>(`/masters/bom/${b.id}/copy`, { version: await nextBomVersion(b) })
     setCurrent(res.data)
     setRevisedFrom(b.version)
     return { draft: res.data, from: b.version }
@@ -1037,15 +1077,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
   }
 
   const saveMaterials = (then: 'close' | 'next', similarityReviewed = false) => {
-    // An approved BOM's components are locked, and the server refuses a save
-    // that sends them at all — so only the note goes, which it does allow.
+    // An obsolete BOM is kept as it was: nothing on it is saved.
     if (frozen) {
-      void run(async () => {
-        const res = await api.patch<SaveResponse>(`/masters/bom/${current!.id}`, { notes })
-        setCurrent(res.data)
-        onSaved(res.message)
-        onClose()
-      })
+      onClose()
       return
     }
 
@@ -1094,16 +1128,11 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
       return
     }
 
-    // An approved BOM: materials as they were are not saved again (a changed
-    // note goes on this version); changed ones go into a new version.
+    // An approved BOM is frozen whole (12 Dec 2026): nothing changed, nothing
+    // is saved; any change, the notes too, goes into a new version.
     if (revising) {
-      if (materialsKey(lines) === baseline?.materials) {
+      if (materialsKey(lines, baseSizeId, routingId) === baseline?.materials && notes.trim() === (baseline?.notes ?? '').trim()) {
         void run(async () => {
-          if (notes !== (baseline?.notes ?? '')) {
-            const res = await api.patch<SaveResponse>(`/masters/bom/${current!.id}`, { notes })
-            setCurrent(res.data)
-            onSaved(res.message)
-          }
           if (then === 'close') {
             onClose()
             return
@@ -1115,7 +1144,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
       }
       void run(async () => {
         const { draft, from } = await reviseFrom(current!)
-        const res = await api.patch<SaveResponse>(`/masters/bom/${draft.id}`, { notes, lines: payloadLines })
+        const res = await api.patch<SaveResponse>(`/masters/bom/${draft.id}`, { notes, lines: payloadLines, baseSizeId: baseSizeId || null, routingId: routingId || null })
         setCurrent(res.data)
         onSaved(res.message)
         if (then === 'close') {
@@ -1135,14 +1164,16 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
       return
     }
 
-    // Version, routing, base size and whether it is offered are not sent. A new
-    // BOM starts at version 1.0 with none of the others; an edit keeps whatever
-    // it had. Later versions come from editing an approved one, or Copy.
+    // Version and whether it is offered are not sent: a new BOM starts at
+    // version 1.0, and later versions come from editing an approved one, or
+    // Copy. Base size and routing are sent as picked (both optional).
     void run(async () => {
       const res = isEdit
-        ? await api.patch<SaveResponse>(`/masters/bom/${current!.id}`, { notes, lines: payloadLines })
+        ? await api.patch<SaveResponse>(`/masters/bom/${current!.id}`, { notes, lines: payloadLines, baseSizeId: baseSizeId || null, routingId: routingId || null })
         : await api.post<SaveResponse>('/masters/bom', {
             styleId,
+            ...(baseSizeId ? { baseSizeId } : {}),
+            ...(routingId ? { routingId } : {}),
             color: color || null,
             colors: colours,
             notes,
@@ -1340,8 +1371,10 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
               value={styleId}
               onChange={(e) => {
                 setStyleId(e.target.value)
-                // Another style has its own colours, so the pick no longer applies.
+                // Another style has its own colours, sizes and routings, so the picks no longer apply.
                 setColor('')
+                setBaseSizeId('')
+                setRoutingId('')
               }}
               // A BOM belongs to the style it was created against; moving it
               // would silently rewrite another style's costing.
@@ -1427,6 +1460,67 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           </div>
         </div>
 
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div>
+            <label className="form-label" htmlFor="bom-base-size">
+              Base size <span className="font-normal text-muted-foreground">(optional)</span>
+            </label>
+            <SmartSelect
+              id="bom-base-size"
+              className={field}
+              value={baseSizeId}
+              disabled={frozen || !styleId || styleSizes.length === 0}
+              onChange={(e) => {
+                const next = e.target.value
+                const withSizes = lines.filter((l) => l.carried.sizes.length > 0).length
+                // Cleared: the size-wise quantities go with it, after asking.
+                if (!next && withSizes > 0) {
+                  if (!confirm(`Clear the size-wise quantities on ${withSizes} ${withSizes === 1 ? 'line' : 'lines'}? Every size will then use the same quantity.`)) return
+                  setLines((ls) => ls.map((l) => ({ ...l, carried: { ...l.carried, sizes: [] } })))
+                  setSizesOpen(new Set())
+                }
+                setBaseSizeId(next)
+              }}
+            >
+              <option value="">{!styleId ? 'Pick a style first' : styleSizes.length === 0 ? 'This style has no size run' : 'Same quantity for every size'}</option>
+              {styleSizes.map((z) => (
+                <option key={z.id} value={z.id}>
+                  {z.code}
+                  {z.label && z.label !== z.code ? ` — ${z.label}` : ''}
+                </option>
+              ))}
+            </SmartSelect>
+            <p className="form-help">
+              The size the quantities below are for. Pick one to give a line its own quantity for other sizes (By size, under the line's buttons).
+            </p>
+          </div>
+          <div>
+            <div className="flex items-center justify-between gap-2">
+              <label className="form-label" htmlFor="bom-routing">
+                Routing <span className="font-normal text-muted-foreground">(optional)</span>
+              </label>
+              {!frozen && styleId && can('masters', 'create') && (
+                <button type="button" className="text-primary mb-1 inline-flex items-center gap-1 text-xs font-medium hover:underline" onClick={() => setMakingRouting(true)}>
+                  <Plus size={12} /> New routing
+                </button>
+              )}
+            </div>
+            <SmartSelect id="bom-routing" className={field} value={routingId} disabled={frozen || !styleId} onChange={(e) => setRoutingId(e.target.value)}>
+              <option value="">{!styleId ? 'Pick a style first' : styleRoutings.length === 0 ? 'No routing for this style yet' : 'No routing'}</option>
+              {[
+                ...styleRoutings,
+                // The one it has, even if it is no longer active, so an older BOM still shows it.
+                ...(record?.routing && !styleRoutings.some((r) => r.id === record.routing!.id) ? [record.routing] : []),
+              ].map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.code} — {r.name}
+                </option>
+              ))}
+            </SmartSelect>
+            <p className="form-help">The order of work this style goes through. If it has none, make one here with New routing.</p>
+          </div>
+        </div>
+
         {isEdit && (
           <p className="mt-3 text-xs text-muted-foreground">
             Style and colour are fixed once a BOM is made. To cost another colour, copy this BOM.
@@ -1501,8 +1595,23 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                 const item = itemsById.get(line.componentItemId)
                 const Icon = itemIcon(item)
 
+                const sized = Boolean(baseSizeId) && styleSizes.length > 1
+                const sizesShown = sized && sizesOpen.has(line.rowKey)
+                const differ = line.carried.sizes.filter((z) => z.sizeId !== baseSizeId).length
+                const setSizeQty = (sizeId: string, typed: string) =>
+                  setLine(index, {
+                    carried: {
+                      ...line.carried,
+                      sizes:
+                        typed.trim() === '' || Number(typed) <= 0
+                          ? line.carried.sizes.filter((z) => z.sizeId !== sizeId)
+                          : [...line.carried.sizes.filter((z) => z.sizeId !== sizeId), { sizeId, qtyPerUnit: Number(typed) }],
+                    },
+                  })
+
                 return (
-                  <tr key={line.rowKey} data-grid-row className="border-b border-border/50">
+                  <Fragment key={line.rowKey}>
+                  <tr data-grid-row className={cn('border-b border-border/50', sizesShown && 'border-b-0')}>
                     <td className="py-2 pl-3 pr-2 align-middle">
                       <SmartSelect
                         className={cn(field, 'min-w-0')}
@@ -1705,8 +1814,68 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
                         () => removeLine(index),
                         'component',
                       )}
+                      {sized && line.componentItemId && (
+                        <button
+                          type="button"
+                          className="text-primary mx-auto mt-1 flex items-center gap-1 text-[11px] font-medium hover:underline"
+                          aria-expanded={sizesShown}
+                          title="A quantity for each size, where a size uses more or less than the base size"
+                          onClick={() =>
+                            setSizesOpen((cur) => {
+                              const next = new Set(cur)
+                              if (next.has(line.rowKey)) next.delete(line.rowKey)
+                              else next.add(line.rowKey)
+                              return next
+                            })
+                          }
+                        >
+                          <Ruler size={11} /> {differ > 0 ? `${differ} by size` : 'By size'}
+                        </button>
+                      )}
                     </td>
                   </tr>
+                  {sizesShown && (
+                    <tr className="border-b border-border/50 bg-secondary/30">
+                      <td colSpan={8} className="px-3 pb-3 pt-1">
+                        <p className="mb-2 text-xs text-muted-foreground">
+                          Quantity per piece by size. A size left blank uses the base size&apos;s {line.qtyPerUnit || '—'} {p.unit}.
+                        </p>
+                        <div className="flex flex-wrap gap-2">
+                          {styleSizes.map((z) => {
+                            const base = z.id === baseSizeId
+                            const own = line.carried.sizes.find((x) => x.sizeId === z.id)
+                            return (
+                              <label key={z.id} className="flex w-24 flex-col gap-0.5">
+                                <span className={cn('text-[11px] font-medium', base ? 'text-primary' : 'text-muted-foreground')}>
+                                  {z.code}
+                                  {base ? ' · base' : ''}
+                                </span>
+                                {base ? (
+                                  <span className="form-input flex h-8 items-center justify-end bg-secondary/60 text-right text-sm tabular-nums text-muted-foreground">
+                                    {line.qtyPerUnit || '—'}
+                                  </span>
+                                ) : (
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    min="0"
+                                    inputMode="decimal"
+                                    className={cn(field, 'h-8 text-right tabular-nums')}
+                                    value={own ? String(own.qtyPerUnit) : ''}
+                                    placeholder={line.qtyPerUnit || ''}
+                                    disabled={frozen}
+                                    aria-label={`Line ${index + 1} quantity for size ${z.code}`}
+                                    onChange={(e) => setSizeQty(z.id, e.target.value)}
+                                  />
+                                )}
+                              </label>
+                            )
+                          })}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 )
               })}
             </tbody>
@@ -1740,11 +1909,34 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           className={field}
           placeholder="Anything the cutting floor or the store should know about this BOM"
           value={notes}
+          disabled={frozen}
           onChange={(e) => setNotes(e.target.value)}
         />
       </Section>
     </>
   )
+
+  // A new routing for this style, made over the BOM; saved, it is picked here.
+  const routingWindow = makingRouting ? (
+    <RoutingFormDialog
+      open
+      layer="z-[60]"
+      preset={{ styleId }}
+      onClose={() => setMakingRouting(false)}
+      onSaved={() => {
+        setMakingRouting(false)
+        const before = new Set(styleRoutings.map((r) => r.id))
+        void api
+          .get<Paginated<RoutingOption>>(`/masters/routings?styleId=${styleId}&active=true&limit=50`)
+          .then((r) => {
+            setStyleRoutings(r.data)
+            const made = r.data.find((x) => !before.has(x.id))
+            if (made) setRoutingId(made.id)
+          })
+          .catch(() => setRoutingReload((n) => n + 1))
+      }}
+    />
+  ) : null
 
   // ── Step 2: costing ────────────────────────────────────────
 
@@ -2237,7 +2429,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
         <div className="flex items-start gap-3 rounded-lg border border-accent/40 bg-accent/5 p-3">
           <AlertCircle size={16} className="mt-0.5 shrink-0 text-accent" />
           <p className="text-sm text-foreground">
-            This BOM is retired, so it is kept as it was. Copy it to a new version, or to another colour, from the BOM list to use it again.
+            This BOM is obsolete, so it is kept as it was. To use it again, choose Restore as new version on the BOM list.
           </p>
         </div>
       )}
@@ -2246,9 +2438,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
         <div className="flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
           <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
           <p className="text-sm text-foreground">
-            <b>This BOM is approved and in use.</b> Change its materials or costing and the change is saved as a new version, a draft:
+            <b>This BOM is approved and in use.</b> Change its materials, costing or notes and the change is saved as a new version, a draft:
             v{current?.version} stays in use until the new version is approved, and orders and MOs already made keep v{current?.version}.
-            {canCost ? ' Its price and notes change on this version.' : ' Its notes change on this version.'}
+            {canCost ? ' Notes are part of it too. Only the price changes on this version.' : ' Notes are part of it too.'}
           </p>
         </div>
       )}
@@ -2324,6 +2516,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
           }}
         />
       )}
+      {routingWindow}
       {addingProcess && (
         <MasterFormDialog<ProcessOption & Record<string, unknown>>
           open

@@ -83,7 +83,7 @@ export interface ReportFilter {
    * `departments` is a cost centre: choosing one takes in the departments
    * that roll up into it.
    */
-  optionsFrom?: 'suppliers' | 'customers' | 'items' | 'warehouses' | 'itemCategories' | 'brands' | 'departments'
+  optionsFrom?: 'suppliers' | 'customers' | 'items' | 'warehouses' | 'itemCategories' | 'brands' | 'departments' | 'styles'
   /** For `select` with a fixed list; listed above any `optionsFrom` choices. */
   options?: Array<{ value: string; label: string }>
   /** For `select`: what choosing nothing means, when it is not "All …". */
@@ -479,6 +479,32 @@ export interface RegisterSpec {
 export interface ReportDefinition {
   id: string
   module: ReportModule
+  /**
+   * The rights a report needs, each [module, action], all of them — in place
+   * of its module's view. A report of BOM costs needs the BOM screen and
+   * "See costs & margins", whatever reports menu it is listed under.
+   */
+  rights?: Array<[string, string]>
+  /**
+   * A report whose tabs are one subject read two ways — the BOM Register's
+   * costing summary and its materials: its workbook holds every tab's rows,
+   * a sheet to each, named by tab, whichever tab it was exported from.
+   */
+  workbookAllTabs?: boolean
+  /** False: the workbook holds the tabs' rows only, no Summary sheet. */
+  workbookSummary?: false
+  /**
+   * A workbook of the report's own design, in place of the register workbook
+   * (Style Costing, laid out as the owner's sample): built from the rows as
+   * run, with the filters asked for and who exported it. `stem` names the
+   * file in place of the report's id (Style Costing, one style: its code).
+   */
+  workbook?: (ctx: {
+    rows: Array<Record<string, unknown>>
+    params: ReportParams
+    company: { name: string } | null
+    runBy: string
+  }) => Promise<{ buffer: Buffer; stem?: string }>
   title: string
   description: string
   columns: ReportColumn[]

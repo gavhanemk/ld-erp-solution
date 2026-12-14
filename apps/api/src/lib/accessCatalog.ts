@@ -106,6 +106,18 @@ export const ACCESS_CATALOG: AccessModule[] = [
       // One set of brand records: the mill's own (In House Brands) and customers' (Brands).
       s('masters.brands', 'Brands', MASTER, ['/masters/brands', '/masters/in-house-brands'], ['/api/masters/brands'], "Customers' brands, and In House Brands"),
       s('masters.bom', 'Bill of Materials', DOC, ['/masters/bom'], ['/api/masters/bom']),
+      // Who sees what a garment costs to make (12 Dec 2026, the owner): a tick of its own.
+      {
+        ...s(
+          'masters.costing',
+          'See costs & margins',
+          ['view'],
+          [],
+          [],
+          'See BOM cost, labour, overhead and margin: in Bill of Materials, on quotations and sales orders, and in style costing. Without it the price shows, not what it is made of. Given only by ticking it here: a Masters-wide grant does not include it.',
+        ),
+        explicit: true,
+      },
       s('masters.size-runs', 'Size Runs', MASTER, ['/masters/size-runs'], ['/api/masters/size-groups', '/api/masters/sizes']),
       s('masters.customers', 'Customers', MASTER, ['/masters/customers'], ['/api/masters/customers']),
       s('masters.suppliers', 'Suppliers', MASTER, ['/masters/suppliers'], ['/api/masters/suppliers']),
@@ -260,6 +272,14 @@ export const ACCESS_CATALOG: AccessModule[] = [
         'Job cards, process transfers, cutting and the stages',
       ),
       s('production.job-work', 'Job Work Orders', DOC, [], ['/api/production/job-work-orders', '/api/production/job-work-returns']),
+      s(
+        'production.style-costing',
+        'Style Costing',
+        READ,
+        ['/production/style-costing'],
+        ['/api/production/style-costing'],
+        'A style’s BOM costing, its MOs and what they cost. Also needs See costs & margins (Master data).',
+      ),
     ],
   },
   {

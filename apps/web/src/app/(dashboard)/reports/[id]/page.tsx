@@ -155,6 +155,12 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
                   .sort((a, b) => a.name.localeCompare(b.name) || a.sub.localeCompare(b.sub))
                 return
               }
+              // A style by its code and name, as the BOM and costing screens show it.
+              if (resource === 'styles') {
+                const list = await masterResource<{ id: string; code: string; name: string }>('styles').list({ limit: 500 })
+                loaded.styles = list.data.map((s) => ({ id: s.id, name: `${s.code} — ${s.name}` })).sort((a, b) => a.name.localeCompare(b.name))
+                return
+              }
               // Brands are our own (a customer's brand holds no share of our stock).
               const list = await masterResource<{ id: string; name: string }>(
                 resource as string

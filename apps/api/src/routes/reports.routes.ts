@@ -3,7 +3,7 @@ import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { userCan, type AuthRequest } from '../middleware/auth'
 import { FOLDED_LINKS, REPORTS, openReport } from '../reports/registry'
-import { fileStem, type ResolvedReport } from '../reports/sections'
+import { fileStem, resolveSection, type ResolvedReport } from '../reports/sections'
 import { ROW_CAP, type ReportDefinition, type ReportParams, type ReportResult } from '../reports/types'
 import { periodLabel } from '../reports/definitions/shared'
 import { buildCsv } from '../reports/workbook'
@@ -30,8 +30,12 @@ const router = Router()
  * who can see purchase orders can see a report about them, and nobody has to
  * remember to grant a second thing.
  */
+/** Whether this user may open a report: its own rights where it names them, else its module's view. */
+const mayOpen = (user: AuthRequest['user'], r: ReportDefinition) =>
+  r.rights ? r.rights.every(([m, a]) => userCan(user, m, a)) : userCan(user, r.module, 'view')
+
 router.get('/', async (req: AuthRequest, res) => {
-  const allowed = REPORTS.filter((r) => userCan(req.user, r.module, 'view'))
+  const allowed = REPORTS.filter((r) => mayOpen(req.user, r))
   const shape = (r: ReportDefinition) => ({
     filters: r.filters,
     columns: r.columns.map((c) => ({ key: c.key, label: c.label, type: c.type, unit: c.unit })),
@@ -93,8 +97,14 @@ async function runReport(
 function guard(id: string, req: AuthRequest): ResolvedReport {
   const opened = openReport(id, req.query as ReportParams)
   if (!opened) throw new AppError('No such report', 404, 'NOT_FOUND')
-  if (!userCan(req.user, opened.top.module, 'view')) {
-    throw new AppError(`Your role does not allow viewing ${opened.top.module} reports.`, 403, 'FORBIDDEN')
+  if (!mayOpen(req.user, opened.top)) {
+    throw new AppError(
+      opened.top.rights
+        ? `Your role does not allow the ${opened.top.title}. It needs ${opened.top.rights.some(([m]) => m === 'masters.costing') ? '"See costs & margins" in Role access' : 'more access'}.`
+        : `Your role does not allow viewing ${opened.top.module} reports.`,
+      403,
+      'FORBIDDEN',
+    )
   }
   return opened
 }
@@ -180,9 +190,29 @@ router.get('/:id/export', async (req: AuthRequest, res) => {
     return
   }
 
+  // A report with a workbook of its own design.
+  if (def.workbook) {
+    const { buffer, stem } = await def.workbook({ rows: result.rows, params, company, runBy: req.user?.name ?? 'Unknown' })
+    const own = stem ? `${stem}${partial ? '_PARTIAL' : ''}-${stamp}.xlsx` : name
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    res.setHeader('Content-Disposition', `attachment; filename="${own}"`)
+    res.setHeader('Content-Length', String(buffer.length))
+    res.setHeader('X-Report-Rows', String(result.rows.length))
+    res.send(buffer)
+    return
+  }
+
   const columns = resolveColumns(def)
   const spec = resolveRegister(def, columns)
   const totals = registerTotals(def, result.rows, columns, spec)
+  // A report whose tabs are one subject (the BOM Register): every tab's rows in the one workbook.
+  const others = opened.top.workbookAllTabs ? (opened.top.sections ?? []).filter((s) => s.key !== opened.section?.key) : []
+  const more = []
+  for (const s of others) {
+    const tab = resolveSection(opened.top, { ...params, section: s.key })
+    const run = await runReport(tab.def, tab.params)
+    more.push({ name: s.label, columns: resolveColumns(tab.def), rows: run.result.rows })
+  }
   const buffer = await buildRegisterWorkbook({
     def,
     columns,
@@ -196,6 +226,9 @@ router.get('/:id/export', async (req: AuthRequest, res) => {
     appliedFilters: applied,
     runBy: req.user?.name ?? 'Unknown',
     truncatedFrom: partial ? result.totalRows : undefined,
+    dataName: more.length ? opened.section?.label : undefined,
+    more,
+    noSummary: opened.top.workbookSummary === false,
   })
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
   res.setHeader('Content-Disposition', `attachment; filename="${name}"`)

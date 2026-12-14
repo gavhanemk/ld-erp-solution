@@ -366,6 +366,8 @@ export interface DocRow {
   spans?: Record<string, number>
   /** Cells covered by a span from a row above, so not drawn here. */
   covered?: string[]
+  /** Cells that run across the columns to their right: { item: 5 } spans this and the next four (a group's heading row). */
+  colSpans?: Record<string, number>
 }
 
 /**
@@ -387,9 +389,15 @@ export function DocTable({
   fill = 0,
   pageFills,
   tableRef,
+  groups,
+  headStyle,
 }: {
   columns: DocColumn[]
   rows: DocRow[]
+  /** A row of headings over the column headings, each over the next `span` columns (the Style Costing register's six groups). */
+  groups?: Array<{ label: React.ReactNode; span: number }>
+  /** The headings' own look, over the sheet's (the register's: as typed, smaller, broken only between words). */
+  headStyle?: React.CSSProperties
   /** Ruled empty rows, for a sheet to be written on. */
   minRows?: number
   fontSize?: number
@@ -425,6 +433,7 @@ export function DocTable({
     borderBottom: LINE,
     borderRight: i === last ? undefined : HAIR,
     overflowWrap: 'anywhere',
+    ...headStyle,
   })
   const td = (c: DocColumn, i: number, r?: DocRow): React.CSSProperties => ({
     padding: dense ? '3px 4px' : '4px 4px',
@@ -452,6 +461,15 @@ export function DocTable({
         ))}
       </colgroup>
       <thead>
+        {groups && (
+          <tr>
+            {groups.map((g, gi) => (
+              <th key={gi} colSpan={g.span} style={{ ...th({ key: '', head: '', align: 'center' }, gi === groups.length - 1 ? last : 0), borderBottom: HAIR }}>
+                {g.label}
+              </th>
+            ))}
+          </tr>
+        )}
         <tr>
           {columns.map((c, i) => (
             <th key={c.key} style={th(c, i)}>
@@ -464,13 +482,18 @@ export function DocTable({
         {rows.map((r, n) => (
           <Fragment key={r.key}>
             <tr>
-              {columns.map((c, i) =>
-                r.covered?.includes(c.key) ? null : (
-                  <td key={c.key} rowSpan={r.spans?.[c.key]} className={r.shade ? 'doc-shade' : undefined} style={td(c, i, r)}>
+              {columns.map((c, i) => {
+                if (r.covered?.includes(c.key)) return null
+                // Covered by a cell to its left running across.
+                const across = columns.findIndex((x, j) => j < i && (r.colSpans?.[x.key] ?? 1) > i - j && !r.covered?.includes(x.key))
+                if (across >= 0) return null
+                const wide = r.colSpans?.[c.key] ?? 1
+                return (
+                  <td key={c.key} rowSpan={r.spans?.[c.key]} colSpan={wide > 1 ? wide : undefined} className={r.shade ? 'doc-shade' : undefined} style={td(c, i + wide - 1, r)}>
                     {r.cells[c.key] ?? ''}
                   </td>
-                ),
-              )}
+                )
+              })}
             </tr>
             {pageFills
               ?.filter(([after]) => after === n)
@@ -811,9 +834,9 @@ export function Signatures({
 const cssString = (s: string) => JSON.stringify(s.replace(/[\r\n]+/g, ' '))
 
 /** The paper's own rules: A4, its margins, and the footer printed in them. */
-const pageRules = (footerLeft: string, pageMargin: string) => `
+const pageRules = (footerLeft: string, pageMargin: string, landscape = false, paper: Paper = 'A4') => `
 @page {
-  size: A4;
+  size: ${paper}${landscape ? ' landscape' : ''};
   margin: ${pageMargin};
   @bottom-left {
     content: ${cssString(footerLeft.toUpperCase())};
@@ -848,11 +871,19 @@ const pageRules = (footerLeft: string, pageMargin: string) => `
  * is drawn over the app, and @page set from there would change how the app's
  * own screens print.
  */
-const sheetCss = (footerLeft: string, pageMargin = '10mm 11mm 14mm 11mm', withPage = true) => `
-${withPage ? pageRules(footerLeft, pageMargin) : ''}
+/** The paper a sheet prints on. */
+type Paper = 'A4' | 'A3'
+/** A sheet's width and height in mm: A4 or A3, standing or on its side. */
+const paperSize = (paper: Paper, landscape: boolean) => {
+  const [w, h] = paper === 'A3' ? [297, 420] : [210, 297]
+  return landscape ? { w: h, h: w } : { w, h }
+}
+
+const sheetCss = (footerLeft: string, pageMargin = '10mm 11mm 14mm 11mm', withPage = true, landscape = false, paper: Paper = 'A4') => `
+${withPage ? pageRules(footerLeft, pageMargin, landscape, paper) : ''}
 .print-toolbar {
   display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
-  width: 210mm; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
+  width: ${paperSize(paper, landscape).w}mm; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
   background: #fff; border-radius: 6px; font: 13px "Helvetica Neue", Arial, sans-serif; color: #000;
 }
 .print-toolbar .tb-hint { color: #000; font-size: 12px; margin-right: auto; flex: 1; text-align: left; }
@@ -864,13 +895,13 @@ ${withPage ? pageRules(footerLeft, pageMargin) : ''}
 .print-toolbar .tb-primary { background: #000; border-color: #000; color: #fff; }
 .doc-options {
   display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
-  width: 210mm; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
+  width: ${paperSize(paper, landscape).w}mm; max-width: calc(100vw - 24px); box-sizing: border-box; margin: 0 auto 12px; padding: 8px 12px;
   background: #fff; border-radius: 6px; font: 13px "Helvetica Neue", Arial, sans-serif; color: #000;
 }
 .doc-options select { padding: 5px 8px; border: 1px solid #000; border-radius: 6px; font: inherit; background: #fff; color: #000; }
 .doc-options label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .doc-sheet {
-  width: 210mm; min-height: 297mm; margin: 0 auto 12px; box-sizing: border-box;
+  width: ${paperSize(paper, landscape).w}mm; min-height: ${paperSize(paper, landscape).h}mm; margin: 0 auto 12px; box-sizing: border-box;
   padding: 10mm 11mm 8mm; background: #fff; color: #000;
   font-family: ${SANS}; font-size: 10px; line-height: 1.45;
   box-shadow: 0 2px 18px rgba(0,0,0,.35);
@@ -907,7 +938,7 @@ ${withPage ? pageRules(footerLeft, pageMargin) : ''}
     width: auto; margin: 0 !important; padding: 0 !important; box-shadow: none !important;
     /* The page less its margins, less a hair, so a short document puts its
        signatures at the foot of the page without spilling a blank one. */
-    min-height: 272mm;
+    min-height: ${paperSize(paper, landscape).h - 25}mm;
   }
   .doc-screen-foot { display: none !important; }
   .doc-sheet table.doc-lines tr.doc-page-fill { display: table-row; }
@@ -940,6 +971,8 @@ export function DocumentSheet({
   subtitle,
   pageMargin,
   bare = false,
+  landscape = false,
+  paper = 'A4',
   children,
 }: {
   company: CompanyInfo
@@ -970,6 +1003,10 @@ export function DocumentSheet({
   pageMargin?: string
   /** No letterhead or title row: the document draws its own header (the compact tax invoice). */
   bare?: boolean
+  /** The page on its side, for a report too wide to stand (the Style Costing register). */
+  landscape?: boolean
+  /** A3 for a report wider still (the Style Costing register's 36 columns); A4 by default. */
+  paper?: Paper
   /** Under the company's name: "Manufacturer of: Fancy Fabrics" (the tax invoice). */
   tagline?: string | null
   /** More rows under the letterhead's contact column: [label, value] — "State", "Maharashtra, code 27". */
@@ -998,7 +1035,7 @@ export function DocumentSheet({
 
   return (
     <>
-      <style dangerouslySetInnerHTML={{ __html: sheetCss(footerLeft, pageMargin, !preview) }} />
+      <style dangerouslySetInnerHTML={{ __html: sheetCss(footerLeft, pageMargin, !preview, landscape, paper) }} />
       {!preview && <PrintToolbar backHref={backHref} backLabel={backLabel} copies={copies} fileName={fileName ?? number} />}
       {!preview && options && <div className="no-print doc-options">{options}</div>}
 
