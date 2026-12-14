@@ -1073,7 +1073,8 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
   const bundles = await prisma.productionBundle.findMany({
     where: {
       moId: req.params.id,
-      ...(cuttingId ? { cuttingOrderId: cuttingId, parentId: null } : {}),
+      // Several cuts at once, comma-separated: the colours of a lay laid together (docs/16 §23).
+      ...(cuttingId ? { cuttingOrderId: { in: cuttingId.split(',').filter(Boolean) }, parentId: null } : {}),
       ...(moLineId ? { moLineId } : {}),
       ...(ids.length ? { id: { in: ids } } : {}),
     },

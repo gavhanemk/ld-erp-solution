@@ -1,14 +1,13 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { useParams } from 'next/navigation'
+import { Suspense, useEffect, useState } from 'react'
+import { useParams, useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { QrCode } from '@/components/packages/QrCode'
 import { second, type CardWord } from '@/lib/cardWords'
 
-interface Payload {
-  company: Record<string, string | null>
+interface Sheet {
   code: string
   cut: {
     number: string
@@ -25,6 +24,13 @@ interface Payload {
   }
   rolls: Array<{ code: string; qty: number; unit: string; lotNo: string | null; with: string }>
   sizes: Array<{ sizeId: string | null; size: string; ordered: number; planned: number | null }>
+  reasons: Array<{ no: number; name: string }>
+  secondLanguage: string | null
+}
+interface Payload {
+  company: Record<string, string | null>
+  code: string
+  parts: Sheet[]
   reasons: Array<{ no: number; name: string }>
   secondLanguage: string | null
 }
@@ -45,26 +51,30 @@ function Head({ word, en, lang }: { word: CardWord; en: string; lang: string | n
  * The lay sheet for cutting (docs/16 §22): the rolls the cutter may lay, with blank boxes for plies,
  * end-bit and damage on each, and the order's sizes with boxes for the pieces cut. The office enters
  * the lay from it; a roll laid that is not on the sheet is added by scanning its sticker, and must be
- * held by that cutter or by cutting (P21). Black and white, A4.
+ * held by that cutter or by cutting (P21). With `?with=` it is the sheet of a lay of several colours
+ * (docs/16 §23): each colour its own rolls and sizes, under the lay's number. Black and white, A4.
  */
-export default function PrintLaySheet() {
+function LaySheet() {
   const { id } = useParams<{ id: string }>()
+  const params = useSearchParams()
+  const others = params.get('with') ?? ''
   const [data, setData] = useState<Payload | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
-    api
-      .get<{ data: Payload }>(`/production/cards/lay-sheet/${id}`)
-      .then((res) => setData(res.data))
-      .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not open that lay sheet.'))
-  }, [id])
+    const load = others
+      ? api.get<{ data: Payload }>(`/production/cutting/lay-sheet?ids=${encodeURIComponent([id, ...others.split(',')].join(','))}`).then((res) => res.data)
+      : api.get<{ data: Sheet & { company: Record<string, string | null> } }>(`/production/cards/lay-sheet/${id}`).then((res) => ({ company: res.data.company, code: res.data.code, parts: [res.data], reasons: res.data.reasons, secondLanguage: res.data.secondLanguage }))
+    load.then(setData).catch((err) => setError(err instanceof ApiError ? err.message : 'Could not open that lay sheet.'))
+  }, [id, others])
 
   if (error) return <p style={{ padding: 48, color: '#fff' }}>{error}</p>
   if (!data) return <p style={{ padding: 48, color: '#ddd' }}>Opening the lay sheet…</p>
 
   const lang = data.secondLanguage
   const name = String(data.company.name ?? data.company.companyName ?? '')
-  const blanks = Math.max(0, 3 - data.rolls.length) + 2
+  const first = data.parts[0].cut
+  const many = data.parts.length > 1
   return (
     <>
       <style>{`
@@ -81,6 +91,8 @@ export default function PrintLaySheet() {
         .sheet .facts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1.5mm 5mm; margin: 3mm 0; }
         .sheet .facts b { display: block; font-size: 7pt; text-transform: uppercase; color: #333; }
         .sheet h3 { font-size: 9pt; text-transform: uppercase; margin: 4mm 0 1.5mm; }
+        .sheet .colour { border: 0.4mm solid #000; padding: 2mm 3mm; margin-top: 4mm; break-inside: avoid; }
+        .sheet .colour h2 { margin: 0 0 1mm; font-size: 11pt; }
         .sheet table { width: 100%; border-collapse: collapse; }
         .sheet th, .sheet td { border: 0.3mm solid #000; padding: 1mm 1.5mm; text-align: center; }
         .sheet th { font-size: 8pt; background: #eee; }
@@ -103,8 +115,8 @@ export default function PrintLaySheet() {
         <div className="top">
           <div>
             <div style={{ fontSize: '8pt', color: '#333' }}>{name}</div>
-            <div className="title">LAY SHEET</div>
-            <div className="num">{data.cut.number}</div>
+            <div className="title">{many ? `LAY SHEET · ${data.parts.length} COLOURS` : 'LAY SHEET'}</div>
+            <div className="num">{data.code}</div>
           </div>
           <div style={{ textAlign: 'center' }}>
             <QrCode text={data.code} size="24mm" />
@@ -113,122 +125,158 @@ export default function PrintLaySheet() {
         <div className="facts">
           <div>
             <b>Order</b>
-            {data.cut.moNumber}
+            {first.moNumber}
           </div>
           <div>
-            <b>Style · colour</b>
-            {data.cut.style ?? '—'}
+            <b>Style</b>
+            {many ? (first.styleName ?? first.style?.split(' · ')[0] ?? '—') : (first.style ?? '—')}
           </div>
           <div>
             <b>Cutter</b>
-            {data.cut.cutter ?? '—'}
+            {first.cutter ?? '—'}
           </div>
-          <div>
-            <b>Fabric</b>
-            {data.cut.fabric ?? '—'}
-          </div>
-          <div>
-            <b>Ratio · marker</b>
-            {data.cut.ratio ?? '—'}
-            {data.cut.markerLength ? ` · ${data.cut.markerLength} m` : ''}
-          </div>
+          {!many && (
+            <>
+              <div>
+                <b>Fabric</b>
+                {first.fabric ?? '—'}
+              </div>
+              <div>
+                <b>Ratio · marker</b>
+                {first.ratio ?? '—'}
+                {first.markerLength ? ` · ${first.markerLength} m` : ''}
+              </div>
+            </>
+          )}
           <div>
             <b>Issued</b>
-            {day(data.cut.date)} · {data.cut.plannedPieces} pcs planned
+            {day(first.date)} · {data.parts.reduce((s, p) => s + p.cut.plannedPieces, 0)} pcs planned
           </div>
         </div>
+        {many && <div style={{ fontSize: '8pt' }}>Several colours laid together on one table: each colour from its own rolls, with its own ratio. Write each roll’s plies under its own colour.</div>}
 
-        <h3>Rolls laid — in the order laid</h3>
-        <table>
-          <thead>
-            <tr>
-              <th style={{ width: '5%' }}>#</th>
-              <th style={{ width: '24%' }}>
-                <Head word="roll" en="Roll" lang={lang} />
-              </th>
-              <th style={{ width: '14%' }}>Length</th>
-              <th style={{ width: '12%' }}>
-                <Head word="plies" en="Plies" lang={lang} />
-              </th>
-              <th style={{ width: '14%' }}>
-                <Head word="endBit" en="End-bit" lang={lang} />
-              </th>
-              <th style={{ width: '13%' }}>
-                <Head word="damaged" en="Damage" lang={lang} />
-              </th>
-              <th style={{ width: '10%' }}>
-                <Head word="reasonNo" en="Reason no." lang={lang} />
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.rolls.map((r, i) => (
-              <tr key={r.code} data-lay-roll={r.code}>
-                <td>{i + 1}</td>
-                <td className="c">
-                  {r.code}
-                  {r.lotNo ? <span style={{ fontWeight: 400, fontSize: '7.5pt' }}> · lot {r.lotNo}</span> : null}
-                </td>
-                <td>
-                  {r.qty} {r.unit}
-                </td>
-                <td />
-                <td />
-                <td />
-                <td />
-              </tr>
-            ))}
-            {Array.from({ length: blanks }, (_, i) => (
-              <tr key={`blank-${i}`}>
-                <td>{data.rolls.length + i + 1}</td>
-                <td />
-                <td />
-                <td />
-                <td />
-                <td />
-                <td />
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        <div style={{ fontSize: '7.5pt', marginTop: '1mm' }}>A roll not printed here: write its PK number on a blank row. The office scans its sticker; it must be with this cutter or with cutting.</div>
-
-        <h3>
-          Pieces cut{second('pieces', lang) ? ` · ${second('pieces', lang)}` : ''}
-        </h3>
-        <table>
-          <thead>
-            <tr>
-              <th>
-                <Head word="size" en="Size" lang={lang} />
-              </th>
-              {data.sizes.map((s) => (
-                <th key={s.size}>{s.size}</th>
-              ))}
-              <th>
-                <Head word="total" en="Total" lang={lang} />
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td style={{ fontSize: '8pt' }}>Planned</td>
-              {data.sizes.map((s) => (
-                <td key={s.size} style={{ fontSize: '9pt' }}>
-                  {s.planned ?? s.ordered}
-                </td>
-              ))}
-              <td style={{ fontSize: '9pt' }}>{data.cut.plannedPieces}</td>
-            </tr>
-            <tr>
-              <td style={{ fontSize: '8pt' }}>Cut</td>
-              {data.sizes.map((s) => (
-                <td key={s.size} />
-              ))}
-              <td />
-            </tr>
-          </tbody>
-        </table>
+        {data.parts.map((p) => {
+          const blanks = Math.max(0, (many ? 2 : 3) - p.rolls.length) + (many ? 1 : 2)
+          const body = (
+            <>
+              <h3>Rolls laid — in the order laid</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th style={{ width: '5%' }}>#</th>
+                    <th style={{ width: '24%' }}>
+                      <Head word="roll" en="Roll" lang={lang} />
+                    </th>
+                    <th style={{ width: '14%' }}>Length</th>
+                    <th style={{ width: '12%' }}>
+                      <Head word="plies" en="Plies" lang={lang} />
+                    </th>
+                    <th style={{ width: '14%' }}>
+                      <Head word="endBit" en="End-bit" lang={lang} />
+                    </th>
+                    <th style={{ width: '13%' }}>
+                      <Head word="damaged" en="Damage" lang={lang} />
+                    </th>
+                    <th style={{ width: '10%' }}>
+                      <Head word="reasonNo" en="Reason no." lang={lang} />
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {p.rolls.map((r, i) => (
+                    <tr key={r.code} data-lay-roll={r.code}>
+                      <td>{i + 1}</td>
+                      <td className="c">
+                        {r.code}
+                        {r.lotNo ? <span style={{ fontWeight: 400, fontSize: '7.5pt' }}> · lot {r.lotNo}</span> : null}
+                      </td>
+                      <td>
+                        {r.qty} {r.unit}
+                      </td>
+                      <td />
+                      <td />
+                      <td />
+                      <td />
+                    </tr>
+                  ))}
+                  {Array.from({ length: blanks }, (_, i) => (
+                    <tr key={`blank-${i}`}>
+                      <td>{p.rolls.length + i + 1}</td>
+                      <td />
+                      <td />
+                      <td />
+                      <td />
+                      <td />
+                      <td />
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <h3>
+                Pieces cut{second('pieces', lang) ? ` · ${second('pieces', lang)}` : ''}
+              </h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th>
+                      <Head word="size" en="Size" lang={lang} />
+                    </th>
+                    {p.sizes.map((s) => (
+                      <th key={s.size}>{s.size}</th>
+                    ))}
+                    <th>
+                      <Head word="total" en="Total" lang={lang} />
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {many && (
+                    <tr>
+                      <td style={{ fontSize: '8pt' }}>A ply gives</td>
+                      {p.sizes.map((s) => (
+                        <td key={s.size} />
+                      ))}
+                      <td />
+                    </tr>
+                  )}
+                  <tr>
+                    <td style={{ fontSize: '8pt' }}>Planned</td>
+                    {p.sizes.map((s) => (
+                      <td key={s.size} style={{ fontSize: '9pt' }}>
+                        {s.planned ?? s.ordered}
+                      </td>
+                    ))}
+                    <td style={{ fontSize: '9pt' }}>{p.cut.plannedPieces}</td>
+                  </tr>
+                  <tr>
+                    <td style={{ fontSize: '8pt' }}>Cut</td>
+                    {p.sizes.map((s) => (
+                      <td key={s.size} />
+                    ))}
+                    <td />
+                  </tr>
+                </tbody>
+              </table>
+            </>
+          )
+          return many ? (
+            <div key={p.cut.number} className="colour" data-lay-colour={p.cut.style ?? p.cut.number}>
+              <h2>
+                {p.cut.style?.split(' · ').pop() ?? p.cut.number} · {p.cut.number}
+              </h2>
+              <div style={{ fontSize: '8pt' }}>
+                {p.cut.fabric ?? 'Fabric not named'}
+                {p.cut.ratio ? ` · ratio ${p.cut.ratio}` : ''} · its own marker, if not the lay’s: ________ m
+              </div>
+              {body}
+            </div>
+          ) : (
+            <div key={p.cut.number}>
+              {body}
+              <div style={{ fontSize: '7.5pt', marginTop: '1mm' }}>A roll not printed here: write its PK number on a blank row. The office scans its sticker; it must be with this cutter or with cutting.</div>
+            </div>
+          )
+        })}
 
         <h3>Reasons{second('reasons', lang) ? ` · ${second('reasons', lang)}` : ''} for damage</h3>
         {data.reasons.length ? (
@@ -253,5 +301,13 @@ export default function PrintLaySheet() {
         </div>
       </div>
     </>
+  )
+}
+
+export default function PrintLaySheet() {
+  return (
+    <Suspense fallback={<p style={{ padding: 48, color: '#ddd' }}>Opening the lay sheet…</p>}>
+      <LaySheet />
+    </Suspense>
   )
 }
