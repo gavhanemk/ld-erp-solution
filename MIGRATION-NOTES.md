@@ -145,6 +145,21 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 13 Dec 2026 — Sticker tracking, Phase 8: paper cards and office entry
+
+**Migrations**, on branch `feat/sticker-tracking-phase-8` (stacked on Phases 3–7). Local only; not on live. They go on live after Phase 6's one, and only after "APPROVED FOR LIVE".
+
+- `20261213100800_paper_card_enums`: `ContractorSource` gains `PAPER`; `WipEventType` gains `RECUT`; the new enums `FloorCardKind` and `CardEntryStatus`. In a migration of their own, as Postgres needs.
+- `20261213100900_paper_cards`: the `floor_cards` table (each print of a work card, a version), the `card_entries` table (each paper card entered by the office), and `wip_events.cardEntryId`.
+
+Design: `docs/16-sticker-tracking.md` §22.
+
+**What it changes.** Additive: two new tables and one nullable column, no existing row changed. A floor event's `contractorSource` can now read `PAPER`: code that lists the confirmed sources should take `PAPER` as confirmed (`CONFIRMED_SOURCES` in `services/sticker/floorCapture.ts`). A phone save made before a card was entered, for the same bundles at the same step, is refused (`ALREADY_ON_CARD`).
+
+**What you have to do:** on your own database, `pnpm db:migrate`. On live, only with "APPROVED FOR LIVE", in the §13.5 order. Then check Settings → Preferences → Paper cards.
+
+---
+
 ## 12 Dec 2026 — Sticker tracking, Phase 6: a process's normal turnaround
 
 **Migration**, on branch `feat/sticker-tracking-phase-6` (stacked on Phases 3–5). Local only; not on live. It goes on live after Phase 5's two, and only after "APPROVED FOR LIVE".

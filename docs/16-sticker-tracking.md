@@ -1634,6 +1634,7 @@ For the owner, who ships them one at a time, in order. Each branch is stacked on
 | 5 — wash lots and bundle split | `feat/sticker-tracking-phase-5` | `20261214150500_sticker_regroup_enums`; `20261214150600_sticker_wash_lots` (it also adds the `WL` number series) | Masters → Processes: tick "Bundles go through it in lots" on the washing process(es). Settings → Number series: check the WL series reads as wanted. The print settings' notes: bundle and wash-lot tags on synthetic label stock for the wash. |
 | 6 — reports | `feat/sticker-tracking-phase-6` | `20261214150700_process_normal_turnaround` | Optional: Masters → Processes → Normal turnaround (days) for each in-house process. Where blank, the days-held setting (Settings → Preferences, 7 days) decides. Job work orders need their due dates for work at a unit to be judged. |
 | 7 — saves kept on the phone | `feat/sticker-tracking-phase-7` | none | Nothing. Contractors' phones need an ordinary browser window (not private browsing) for saves to be kept with no signal. |
+| 8 — paper cards and office entry | `feat/sticker-tracking-phase-8` | `20261213100800_paper_card_enums`; `20261213100900_paper_cards` | Settings → Preferences → Paper cards: check the five settings (§22.6); the defaults are the owner's. For the photo of a card, file storage must be set up, as for other attachments. Print the work cards from a transfer's window and the lay sheets from a cutting issue. |
 
 **Checks, 12 Dec 2026** (one full run on `feat/sticker-tracking-phase-7`): everything passes on the demo except one line of the Job Work Out check, a stock value that drifts on the shared demo (₹59.87 against ₹60.33; not sticker code). On a copy of live every check that can run there passes. The floor checks of Phases 3–5 now give their test item a GST rate when the database's finished goods have none, so they run there too. The production-floor, packet FIFO, carton and garment-tag checks run on the demo only, by design. The Job Work Out check needs its API, which runs on the demo. Type checks for the API, the web and the database package are clean. Each branch's checks are run again after it is rebased, before it goes up.
 
@@ -1661,3 +1662,128 @@ No overlap with `feat/sampling-cleanup`, `feat/sampling-materials-tabs`, `feat/l
 Other branches waiting for "create PR", not part of this chain: `fix/first-page-lookups`. It is rebased onto `main` at `16869a0d` (12 Dec 2026), has no migration and nothing to set up, and its tests pass again: FIFO 31, first-page lookups 16, bill terms 18 and 6. It can go at any point; it touches no sticker code.
 
 **A local safety copy** of every sticker branch and `fix/first-page-lookups` is in `Desktop/LD ERP Backups/ld-erp-sticker-branches-2026-12-12.bundle` (a git bundle: `git clone <file>` or `git fetch <file> <branch>` brings any branch back). It is never pushed anywhere.
+
+---
+
+## 22. Phase 8 as built: paper cards and office entry (13–14 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-8`, stacked on Phase 7. Built from the owner's note of 13 Dec 2026 and the design doc's section "Paper cards and office entry: every step works without a phone". Many contractors have no phone and cannot read, so paper is a full path, not a fallback. Local only: not pushed, no pull request, nothing on live.
+
+Every floor step can now be recorded three ways, and all three write the same floor-ledger entry:
+
+| Way | Who types | Recorded as |
+|---|---|---|
+| Contractor's phone | The contractor | Signed in |
+| Floor scan | A supervisor or the office, on the floor, picking the contractor | Picked |
+| Paper card | The office, from the card the contractor filled | Paper (new) |
+
+### 22.1 What is built
+
+- **Entry source `PAPER`**, beside signed in, picked and planned. A floor event made from a card names its card entry (`wip_events.cardEntryId`). The entry holds:
+  - the card and its version;
+  - the work date written on the card (the event's date; the day it was typed is kept apart);
+  - who typed it.
+
+  A card the contractor signed or thumbed is `PAPER` and counts as confirmed in reports. An unsigned card stays "planned, not confirmed", as an entry with nobody named does today.
+- **How it is done.** The card's saves go through the floor's own functions: count-in (`receive`), Record work (`recordWork`) and rework done (`reworkDone`). They run as the card's entry through the request context (`asPaperEntry`), so `floor.service.ts` is not changed.
+- **The work card print** (`/print/work-card/<transfer>`). It is the transfer card laid out for filling in by hand, A4 across, black and white:
+  - a QR with the card's number and version (`CUT/2627-0630/02#V2`);
+  - a row per bundle with the pieces sent and blank boxes: received, done, alter, damaged, short, reason no., date back;
+  - a totals row;
+  - the numbered reason key (reasons for pieces, in Masters → Loss Reasons order);
+  - the process's own fields as blank boxes (Process Master, §17);
+  - boxes for the contractor's signature or thumb and the supervisor's.
+
+  Each print is a new version (`floor_cards`). A reprint asks why, reads "Duplicate n", and shows only what is still out (P2). From then on the version before it is refused, on screen and in print (P8).
+- **The alteration card**: the same card for pieces back to the same contractor to be put right. It refers to the work card (`#A1`) and carries no new pay (P11).
+- **The lay sheet** (`/print/lay-sheet/<cutting issue>`) for a cutting issue still with the cutter. It lists the rolls the cutter may lay — this order's fabric on the floor, held by that cutter or by cutting — with blank plies, end-bit, damage and reason no. for each, spare rows, and the order's sizes with boxes for the pieces cut. The office enters the lay from it on the lay entry screen, as before.
+- **Enter from card** (`/production/cards`, Production Floor → Enter from card). It is keyboard-first and follows the paper's order:
+  - the card (scan its QR or type its number), the work date and a note at the top;
+  - the contractor printed on the card, changeable only with a reason (P9);
+  - "Signed or thumbed by the contractor";
+  - then the rows, each checking itself as it is typed: received = done + alter + damaged + short + still in hand;
+  - or totals by size, with the split shown before it is saved (P3), on this card or across every open card at the step (P4);
+  - the process's own fields and an optional photo of the card;
+  - **Save card** (Ctrl+S) is never greyed out: what is missing is said under it.
+
+  A card is entered in parts. What a phone, a floor scan or an earlier card entered shows locked, with how, by whom and when (P1). Below the form are cards waiting for approval (Approve, for a production manager), cards entered lately (Take back), and a recut panel (P12).
+- **Recut** (P12): a damaged panel cut again from a scanned end-bit and put back in hand in its bundle. The fabric comes off the end-bit, and the trace records the end-bit → bundle link. The backfill works the link out too.
+- **Reports**:
+  - Floor Performance's "Scan rate" is replaced by **How entries were made**: phone, floor scan, paper, typed, week by week, stage by stage and person by person.
+  - New: **Open Work Cards** (P17, P13) and the **Contractor Day List** (P23).
+  - Turnaround and the stage times read the work date, not the day it was typed.
+- **Settings → Preferences → Paper cards** (§22.6), with the owner's defaults.
+- **The floor screens**:
+  - "Work card" and "Alteration card" in a transfer's window, and "Work card" beside each card on a stage sheet;
+  - "Lay sheet" on a cutting issue;
+  - "Enter from card" on the Production Floor.
+
+### 22.2 The edge cases
+
+| # | Case | What the ERP does | Tested |
+|---|---|---|---|
+| P1 | Same work entered twice: phone then paper, two copies of a card, an offline phone save arriving later | Each part of a row — its count-in, its work — is entered once. The second is refused, naming the first entry, how it was made, who and when; the screen shows it locked. A phone save kept with no signal that was made before the card was entered is refused, naming the card; one made after it is new work | check P1 ×6, browser |
+| P2 | Partial return | The card is entered in parts and stays open; a reprint shows only what is still out | check |
+| P3 | Tickets lost; pieces back loose by size | Totals by size, shared over the card's bundles of that size, oldest first; the split shown before saving; the entry marked "by size" | check ×3, browser |
+| P4 | Loose pieces across two cards of the same contractor and step | Totals by size across every open card at the step | check |
+| P5 | Contractor writes 100, office counts 98 | Both kept on the entry; the office count goes in the ledger; the 2 are short against the contractor until a supervisor settles them (Decide, as any short at a step) | check ×2 |
+| P6 | More back than sent | Held as excess on the entry, not added to the ledger; the save says so | check |
+| P7 | Card back days late | The work date is required; never after today, never before the bundles' last entry. Older than the set days, an operator's entry waits for a production manager; nothing counts until it is approved. A manager's own entry goes straight in | check ×6 |
+| P8 | Card lost | Reprinted as a duplicate; the one before is refused if it turns up | check ×3, browser |
+| P9 | A different contractor did the work | Changed on the screen, with a reason kept on the entry | check ×2 |
+| P10 | Contractor's helper | Recorded under the card's contractor; the helper's name goes in the note | check |
+| P11 | Alteration | The Alter column; the alteration card prints, refers to the work card and pays nothing new; entered, the pieces are put right | check ×2 |
+| P12 | A panel damaged at stitching can be recut | The end-bit is scanned: the bundle's own roll, or another of the same fabric and lot. The piece goes back in hand in its bundle, the fabric comes off the end-bit, the trace records the recut. Another shade is refused, pointing to rejecting the piece for shade | check ×4 |
+| P13 | A piece missing a part | It stays in hand, keeping the card open on the open-cards report | check |
+| P14 | Wrong size found | Size change, as before | existing checks |
+| P15 | One contractor, two steps | One card per step: a card is for the step its transfer went to | check |
+| P16 | Bundles taken to the contractor's own shop | Goods leaving our premises go on a job-work challan (GST): a work card for a transfer to an outside unit is refused, and so is a card entry marked as taken off the premises, both pointing to the challan | check ×2 |
+| P17 | Card open for days | Open Work Cards: by days, contractor and stage, flagged after the set days | check ×2, browser |
+| P18 | Piece-rate pay | Not built: the ERP works out no contractor pay today (§22.4) | — |
+| P19 | Typed into the wrong card or bundle | Take back, while nothing it recorded has moved on: its work undone, then its count-in; audited. Once its pieces were worked on, it stands | check ×4, browser |
+| P20 | Network down at the office | Paper carries on; entered later under the late-entry rule (P7) | through P7 |
+| P21 | Cutter lays a roll not on the lay sheet | Added on the lay entry by scanning its sticker; it must be held by that cutter or by cutting (the lay entry's own rule) | check ×3 |
+| P22 | End-bit's sticker torn off | Found again by its PK number, the same code, and reprinted | check |
+| P23 | End of day | Contractor Day List: sent, done, damaged or short, still out, open cards, cards not entered | check, browser |
+
+### 22.3 Decisions taken here, for the owner to confirm
+
+1. **A part of a row is entered once.** The count-in is one part and the work is the other. Work done on a bundle after part of it was entered goes on a reprint, which shows only what is still out, or on the phone.
+2. **An offline phone save against a card**: refused when it was made before the card was entered (the same work), taken when made after (new work).
+3. **The contractor's figure (P5)**: a difference needs the row's reason number once Masters → Loss Reasons has reasons for pieces, as any short does.
+4. **Late entries (P7)** are counted in days in India from the work date. They are approved by a production manager (production "approve"); one entered by a manager goes straight in.
+5. **The contractor printed on a card** is the step's planned contractor.
+6. **Same shade for a recut (P12)**: the bundle's own roll, else a roll of the same fabric and lot number. A recut has no Take back yet.
+7. **The open-card alert (P17)** is a flag on the report, not a message to anybody.
+8. **The second language** covers the card's own words: column heads, signature boxes, totals. Reason names print as they are in Masters → Loss Reasons. The Hindi, Marathi and Gujarati words want a native reader's check before use.
+
+### 22.4 Piece-rate pay (P18)
+
+No contractor pay is worked out anywhere in the ERP today. Rates are kept on the Contractor master, on a routing step and on the process. Only an outside unit's job work order uses a rate, for its bill. HR & Payroll answers "not built". So nothing locks entries in a closed pay period; P18 waits until pay is worked out in the ERP.
+
+### 22.5 Migrations (local only)
+
+Applied with `migrate deploy` to the demo, the clean copy and both copies of live, never to live:
+
+- `20261213100800_paper_card_enums`: `ContractorSource` gains `PAPER`, `WipEventType` gains `RECUT`, and the new enums `FloorCardKind` and `CardEntryStatus`. In a migration of their own, as Postgres needs.
+- `20261213100900_paper_cards`: the `floor_cards` table (one row a print), the `card_entries` table (one row a card entered), and `wip_events.cardEntryId`.
+
+Additive only: two new tables and one nullable column; no existing row changes.
+
+### 22.6 Settings (Settings → Preferences → Paper cards)
+
+| Setting | Default (the owner's, until he answers) |
+|---|---|
+| Second language on work cards | None (Hindi, Marathi or Gujarati) |
+| Show the piece rate on work cards | No |
+| Days before a card entry needs approval | 3 |
+| Photo required when a card shows a difference | Off |
+| Days before an open card is flagged | 3 |
+
+### 22.7 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-paper-cards.ts` (new), in one transaction rolled back: P1–P23 as §22.2 | demo 63 / 0, copy of live 63 / 0 |
+| `e2e/browser/paper-cards.mjs` (new), data from `tools/e2e-paper-cards-setup.ts` (ZZTEST, demo only): the work card and its duplicate from a transfer's window; Enter from card (old version refused, what is missing said, a row from paper then locked and confirmed in the ledger, totals by size with the split, taken back); the lay sheet; the three reports; the settings; the screen on a phone | 22 / 0 |
+| Type checks, API and web | clean |
