@@ -3423,6 +3423,15 @@ check('the tech pack window is laid out like the other modules’ forms (owner, 
   assert.match(win, /makeProblem\(/)
   assert.match(win, /withLogLine\(/)
   for (const part of ['ArtworkPart', 'LabelsPart', 'RevisionsPart', 'QualityPart']) assert.match(parts, new RegExp(`export function ${part}\\b`))
+  // Review (stage 2): the log is the made versions', never a draft's; decimals keep the point as it is typed.
+  assert.match(win, /log: res\.data\.lastContent\?\.log \?\? \[\]/)
+  assert.match(parts, /function DecimalBox\b/)
+  assert.doesNotMatch(parts, /onValueChange=\{\(v\) => row\(a\.key, \{ widthCm: decimal\(v, 500\) \}\)\}/)
+  // The symbols' renderer loads only when a PDF is made; a logo host that hangs is given up on.
+  const pics = read('apps/web/src/components/sampling/techPack/pdfPictures.ts')
+  assert.doesNotMatch(pics, /^import .* from 'react-dom\/server'/m)
+  assert.match(pics, /await import\('react-dom\/server'\)/)
+  assert.match(pics, /AbortSignal\.timeout\(/)
 })
 // ── Picking measurement points on a sample (owner, 15 Dec 2026) ──────────────
 const measure = require('../apps/web/src/components/sampling/measurePoints.ts')

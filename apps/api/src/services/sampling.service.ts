@@ -58,6 +58,7 @@ import {
   type SampleRouteStep,
   type SampleSpecification,
 } from '../../../../packages/shared/src/sampling'
+import { normaliseTechPackContent } from '../../../../packages/shared/src/techPack'
 import {
   createSampleSchema,
   makeTechPackSchema,
@@ -1961,6 +1962,19 @@ export async function actOnSample(
       // The browser printed its number on every page: another version made first would make it wrong.
       if (d.version !== version)
         fail(`Tech pack v${version - 1} was made in another window. Open the tech pack again and make the PDF again.`, 'TECH_PACK_VERSION')
+      // The log is the made versions' (review, 15 Dec 2026): every earlier line as the last version
+      // kept it, then this version's own. A draft that lost a line never makes a version.
+      const previous = version > 1
+        ? await tx.sampleTechPack.findUnique({ where: { requestId_version: { requestId: id, version: version - 1 } }, select: { content: true } })
+        : null
+      const earlier = previous ? normaliseTechPackContent(previous.content).log : []
+      const log = d.content.log
+      const carries =
+        log.length === earlier.length + 1 &&
+        earlier.every((l, i) => log[i].version === l.version && log[i].changed === l.changed) &&
+        log[log.length - 1].version === version
+      if (!carries)
+        fail('The tech pack’s list of versions is not the one made so far. Open the tech pack again and make the PDF again.', 'TECH_PACK_LOG')
       const { sizeBytes, mimeType } = await storedFileFor(tx, id, d.storagePath)
       const file = await tx.sampleAttachment.create({
         data: {

@@ -1,6 +1,5 @@
 'use client'
 import { createElement } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
 import { WashSymbol } from '@/components/packages/WashCare'
 import type { TechPackPicture } from '../techPack'
 
@@ -31,7 +30,8 @@ async function drawn(src: string, name: string, max: number): Promise<TechPackPi
 export async function logoPicture(url: string | null | undefined): Promise<TechPackPicture | null> {
   if (!url) return null
   try {
-    const res = await fetch(url)
+    // A host that never answers is given up on: the PDF is made without the logo.
+    const res = await fetch(url, { signal: AbortSignal.timeout(8000) })
     if (!res.ok) return null
     const blobUrl = URL.createObjectURL(await res.blob())
     try {
@@ -47,6 +47,9 @@ export async function logoPicture(url: string | null | undefined): Promise<TechP
 /** Each wash-care symbol as a picture, by its key; one that cannot be drawn is left out. */
 export async function washSymbolPictures(keys: string[]): Promise<Record<string, TechPackPicture>> {
   const out: Record<string, TechPackPicture> = {}
+  if (!keys.length) return out
+  // Loaded only when a PDF is made, not with the sample page.
+  const { renderToStaticMarkup } = await import('react-dom/server')
   for (const key of keys) {
     try {
       const svg = renderToStaticMarkup(createElement(WashSymbol, { symbol: key, size: '96' })).replace(

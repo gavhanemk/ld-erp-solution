@@ -1,4 +1,5 @@
 'use client'
+import { useEffect, useState } from 'react'
 import { ImageOff, Plus, Trash2 } from 'lucide-react'
 import {
   ARTWORK_TECHNIQUES,
@@ -576,7 +577,54 @@ export function MeasurementsPart({ table }: { table: TechPackTable }) {
 }
 
 const whole = (v: string, min: number, max: number) => (v.trim() ? Math.min(max, Math.max(min, Math.round(Number(v)) || min)) : null)
-const decimal = (v: string, max: number) => (v.trim() && Number(v) > 0 ? Math.min(max, Math.round(Number(v) * 100) / 100) : null)
+/**
+ * A figure with decimals (review, 15 Dec 2026): the box keeps what is being
+ * typed — "2." stays "2." until the "5" comes — and the form gets the number
+ * (two decimals, 0 to `max`, none when empty). Built from the number alone,
+ * the box turned "2." into "2", and "2.5" was saved as 25.
+ */
+function DecimalBox({
+  value,
+  onChange,
+  max,
+  className,
+  disabled,
+  placeholder,
+  label,
+}: {
+  value: number | null
+  onChange: (n: number | null) => void
+  max: number
+  className: string
+  disabled?: boolean
+  placeholder?: string
+  label: string
+}) {
+  const [text, setText] = useState(value == null ? '' : String(value))
+  // A change from elsewhere (the draft opened again) shows; this box's own typing is left as typed.
+  useEffect(() => {
+    const shown = text.trim() === '' ? null : Number(text)
+    if (shown !== value) setText(value == null ? '' : String(value))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value])
+  return (
+    <StepInput
+      decimals
+      step={0.5}
+      max={max}
+      className={className}
+      value={text}
+      disabled={disabled}
+      placeholder={placeholder}
+      aria-label={label}
+      onValueChange={(v) => {
+        setText(v)
+        const n = v.trim() === '' ? null : Number(v)
+        onChange(n == null || !Number.isFinite(n) ? null : Math.min(max, Math.max(0, Math.round(n * 100) / 100)))
+      }}
+    />
+  )
+}
 
 export function ArtworkPart({
   content,
@@ -654,29 +702,25 @@ export function ArtworkPart({
                   </SmartSelect>
                 </td>
                 <td className="px-1.5 py-1.5">
-                  <StepInput
-                    decimals
-                    step={0.5}
+                  <DecimalBox
                     max={500}
                     className={cn(CELL, 'w-full text-right tabular-nums')}
-                    value={a.widthCm == null ? '' : String(a.widthCm)}
+                    value={a.widthCm}
                     disabled={readOnly}
                     placeholder="—"
-                    onValueChange={(v) => row(a.key, { widthCm: decimal(v, 500) })}
-                    aria-label={`Artwork ${i + 1} width`}
+                    onChange={(n) => row(a.key, { widthCm: n && n > 0 ? n : null })}
+                    label={`Artwork ${i + 1} width`}
                   />
                 </td>
                 <td className="px-1.5 py-1.5">
-                  <StepInput
-                    decimals
-                    step={0.5}
+                  <DecimalBox
                     max={500}
                     className={cn(CELL, 'w-full text-right tabular-nums')}
-                    value={a.heightCm == null ? '' : String(a.heightCm)}
+                    value={a.heightCm}
                     disabled={readOnly}
                     placeholder="—"
-                    onValueChange={(v) => row(a.key, { heightCm: decimal(v, 500) })}
-                    aria-label={`Artwork ${i + 1} height`}
+                    onChange={(n) => row(a.key, { heightCm: n && n > 0 ? n : null })}
+                    label={`Artwork ${i + 1} height`}
                   />
                 </td>
                 <td className="px-1.5 py-1.5">
@@ -981,15 +1025,14 @@ export function QualityPart({ content, set, readOnly }: { content: TechPackConte
     <div className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Shrinkage allowed (%)" hint="After washing, length and width">
-          <StepInput
-            decimals
-            step={0.5}
+          <DecimalBox
             max={100}
             className="form-input w-full"
-            value={q.shrinkagePct == null ? '' : String(q.shrinkagePct)}
+            value={q.shrinkagePct}
             disabled={readOnly}
             placeholder="e.g. 3"
-            onValueChange={(v) => quality({ shrinkagePct: v.trim() ? Math.min(100, Math.max(0, Math.round(Number(v) * 100) / 100)) : null })}
+            onChange={(n) => quality({ shrinkagePct: n })}
+            label="Shrinkage allowed (%)"
           />
         </Field>
         <Field label="Colour fastness (grade)" hint="1 to 5, 5 the best">

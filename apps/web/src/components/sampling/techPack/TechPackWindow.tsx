@@ -159,9 +159,11 @@ export function TechPackWindow({
         api.get<{ data: Array<{ label: string; behavesAs: string | null }> }>('/masters/dropdown-values?list=WASH_CARE&limit=200').catch(() => null),
       ])
       // A draft as the sample stands now: its notes found again on a new round's lines.
-      const start = res.data.draft
+      const opened = res.data.draft
         ? freshenDraft(request, res.data.draft.content)
         : startDraft(request, userName, res.data.lastContent)
+      // The log is the made versions' (review, 15 Dec 2026): never a draft's, which may be older.
+      const start = { ...opened, log: res.data.lastContent?.log ?? [] }
       setState(res.data)
       setStyle(styleRes?.data ?? null)
       setWashOptions(washRes?.data ?? [])

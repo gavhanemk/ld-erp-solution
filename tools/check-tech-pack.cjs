@@ -205,11 +205,15 @@ async function main() {
     if (res.status === 200) doc = res.body.data
     return res
   }
+  // Every version made so far, as a made version's log carries them (stage 2).
+  const logUpTo = (n) =>
+    Array.from({ length: n }, (_, i) => ({ version: i + 1, date: '2026-12-15', revision: 1, changed: i ? `Change ${i + 1}` : 'First version', by: 'Priya' }))
   const makeVersion = async (n, perms, over = {}) => {
     const fileName = over.fileName ?? `Tech pack ${doc.number} R1 v${n} 15-Dec-2026.pdf`
     const up = await uploadPdf(fileName, { forTechPack: true }, perms)
     if (!up.storagePath) return up.link
-    return act('MAKE_TECH_PACK', { storagePath: up.storagePath, fileName, version: over.version ?? n, content, printed: { colours: [] } }, undefined, perms)
+    const made = { ...content, log: over.log ?? logUpTo(n) }
+    return act('MAKE_TECH_PACK', { storagePath: up.storagePath, fileName, version: over.version ?? n, content: made, printed: { colours: [] } }, undefined, perms)
   }
   const v1 = await makeVersion(1)
   r = await call('GET', `/${doc.id}/tech-packs`)
@@ -294,6 +298,14 @@ async function main() {
   const creator = await makeVersion(5, 'sampling:view,sampling:create')
   check('whoever may make a sample makes its tech pack', () => {
     assert.equal(creator.status, 200, JSON.stringify(creator.body))
+  })
+  // Review (stage 2): a version's log carries every earlier line; one that lost a line is refused.
+  const lostLine = await makeVersion(6, undefined, { log: logUpTo(6).filter((l) => l.version !== 1) })
+  const lastLog = (await call('GET', `/${doc.id}/tech-packs`)).body.data.lastContent.log.map((l) => l.version)
+  check('a version whose log has lost an earlier line is refused', () => {
+    assert.equal(lostLine.status, 409, JSON.stringify(lostLine.body))
+    assert.equal(lostLine.body.code, 'TECH_PACK_LOG')
+    assert.deepEqual(lastLog, [1, 2, 3, 4, 5])
   })
 
   // A sample in the bin is deleted for good with its tech pack.
