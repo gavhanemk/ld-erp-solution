@@ -60,6 +60,7 @@ model SampleRequest {
   attachments SampleAttachment[]
   closeOuts   SampleCloseOut[]
   charges     SampleCharge[]
+  techPacks   SampleTechPack[]
   @@index([state, createdAt])
   @@index([styleId])
   @@index([deletedAt])
@@ -89,6 +90,7 @@ model SampleRound {
   jobWorks     SampleJobWork[]
   dispatches   SampleDispatch[]
   charges      SampleCharge[]
+  techPacks    SampleTechPack[]
   @@unique([requestId, revision])
   @@map("sample_rounds")
 }
@@ -261,6 +263,32 @@ model SampleCharge {
   removeReason String?
   @@index([requestId])
   @@map("sample_charges")
+}
+
+/// A sample's tech pack (owner, 15 Dec 2026): the request's draft (version 0,
+/// for its latest round) and its made versions (1, 2… across rounds), each
+/// with the PDF filed in Files. The typed sections are `content`; what was
+/// read from the specification as printed is `printed`.
+model SampleTechPack {
+  id            String            @id @default(cuid())
+  requestId     String
+  request       SampleRequest     @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  roundId       String
+  round         SampleRound       @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  version       Int
+  content       Json
+  printed       Json?
+  attachmentId  String?           @unique
+  attachment    SampleAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  madeById      String?
+  madeByName    String?
+  madeAt        DateTime?
+  updatedByName String
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  @@unique([requestId, version])
+  @@index([roundId])
+  @@map("sample_tech_packs")
 }
 
 /// Sample pieces sent to the buyer on a Sample Delivery Challan (the SDC
@@ -447,6 +475,8 @@ model SampleAttachment {
   uploadedById String
   uploadedBy   User @relation("SampleAttachmentUploadedBy", fields: [uploadedById], references: [id])
   createdAt    DateTime @default(now())
+  /// A made tech pack version that keeps this file (never removed while it does).
+  techPack     SampleTechPack?
   @@index([requestId])
   @@index([roundId])
   @@map("sample_attachments")

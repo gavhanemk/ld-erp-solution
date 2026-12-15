@@ -14,6 +14,10 @@ import {
   SAMPLE_DECISION_RESULTS,
   SAMPLE_DISPATCH_MODES,
   SAMPLE_CHARGE_KINDS,
+  SKETCH_VIEWS,
+  TECH_PACK_MAX_CALLOUTS,
+  TECH_PACK_MAX_SKETCHES,
+  TECH_PACK_SECTIONS,
 } from '@ld-erp/shared'
 import { MAX_FILE_BYTES } from '../lib/storage'
 import { createStyleSchema, newStyleRoutingSchema } from './master.schemas'
@@ -620,3 +624,81 @@ export const sampleItemSearchSchema = z.object({
   q: z.string().trim().max(100, 'Keep the search to 100 characters').default(''),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 })
+
+// ── The tech pack form (owner, 15 Dec 2026) ─────────────────────────────────
+// What the merchandiser types; materials, measurements and colours are the
+// specification's and never sent. Blank boxes are allowed in a draft.
+const tpText = (max = 500) => z.string().trim().max(max, `Keep this to ${max} characters`).default('')
+const tpKey = z.string().trim().min(1).max(60)
+export const techPackContentSchema = z
+  .object({
+    include: z.object(Object.fromEntries(TECH_PACK_SECTIONS.map((s) => [s, z.boolean().optional()]))).strict().default({}),
+    cover: z
+      .object({
+        madeBy: tpText(120),
+        buyerStyleRef: tpText(120),
+        description: tpText(1000),
+        frontSketch: tpKey.nullable().default(null),
+        backSketch: tpKey.nullable().default(null),
+      })
+      .strict(),
+    sketches: z
+      .array(
+        z
+          .object({
+            key: tpKey,
+            attachmentId: z.string().trim().min(1).max(100),
+            view: z.enum(SKETCH_VIEWS),
+            title: tpText(120),
+            callouts: z
+              .array(z.string().trim().max(200, 'Keep a note to 200 characters'))
+              .max(TECH_PACK_MAX_CALLOUTS, `A sketch takes up to ${TECH_PACK_MAX_CALLOUTS} notes`),
+          })
+          .strict()
+      )
+      .max(TECH_PACK_MAX_SKETCHES, `A tech pack takes up to ${TECH_PACK_MAX_SKETCHES} sketches`),
+    construction: z
+      .array(
+        z
+          .object({
+            key: tpKey,
+            area: tpText(60),
+            seam: tpText(120),
+            spi: z.number().int('Stitches per inch is a whole number').min(1).max(30, 'Stitches per inch is 30 at most').nullable(),
+            finish: tpText(),
+            notes: tpText(),
+          })
+          .strict()
+      )
+      .max(60, 'Up to 60 construction rows'),
+    materials: z
+      .array(
+        z
+          .object({
+            lineId: z.string().trim().max(100),
+            component: tpText(100),
+            itemId: z.string().trim().max(100),
+            colour: z.string().trim().max(60).nullable(),
+            supplierRef: tpText(120),
+            placement: tpText(200),
+          })
+          .strict()
+      )
+      .max(300),
+    colourways: z
+      .array(
+        z
+          .object({
+            key: tpKey,
+            component: tpText(100),
+            cells: z.record(z.string().max(60), z.string().trim().max(120, 'Keep a colour to 120 characters')),
+          })
+          .strict()
+      )
+      .max(40, 'Up to 40 colourway rows'),
+  })
+  .strict()
+/** Saving the tech pack's draft: `base` is when the draft was last read (null when there was none). */
+export const techPackDraftSchema = z
+  .object({ roundId: id, content: techPackContentSchema, base: z.string().datetime().nullable() })
+  .strict()

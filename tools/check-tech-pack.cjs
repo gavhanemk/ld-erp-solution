@@ -1,0 +1,167 @@
+// A sample's tech pack (owner, 15 Dec 2026): the form's draft, saved apart from
+// the sample, and its made versions — each a PDF kept in Files. Local
+// lderp_sampling only, through the real routes; files go to a fresh local
+// folder removed at the end.
+const assert = require('node:assert/strict')
+process.env.DATABASE_URL ||= 'postgresql://postgres@127.0.0.1:55439/lderp_sampling?schema=ld_erp'
+const target = new URL(process.env.DATABASE_URL)
+if (!['localhost', '127.0.0.1'].includes(target.hostname) || target.pathname !== '/lderp_sampling')
+  throw Error('Tech pack checks require local lderp_sampling')
+process.env.DIRECT_URL = process.env.DATABASE_URL
+process.env.SAMPLING_ENABLED = 'true'
+process.env.NODE_ENV = 'test'
+const fs = require('node:fs')
+const path = require('node:path')
+const nodeCrypto = require('node:crypto')
+delete process.env.SUPABASE_URL
+delete process.env.SUPABASE_SERVICE_ROLE_KEY
+process.env.STORAGE_DRIVER = 'local'
+process.env.LOCAL_STORAGE_SECRET = 'check-tech-pack-only-' + nodeCrypto.randomBytes(24).toString('hex')
+const checkFiles = path.join(__dirname, '..', '.local-sampling', 'check-files-tech-pack')
+fs.mkdirSync(checkFiles, { recursive: true })
+const fileRoot = fs.mkdtempSync(path.join(checkFiles, 'run-'))
+process.env.LOCAL_STORAGE_DIR = fileRoot
+require('./register-ts.cjs')
+require('express-async-errors')
+const express = require('express')
+const { prisma: db } = require('../packages/database/src/index.ts')
+const sampling = require('../apps/api/src/routes/sampling.routes.ts').default
+const localFiles = require('../apps/api/src/routes/localFiles.routes.ts').default
+const { ZodError } = require('zod')
+
+let passed = 0,
+  server
+const check = (label, fn) => {
+  fn()
+  passed++
+  console.log('PASS ' + label)
+}
+
+async function main() {
+  const [{ db: dbName }] = await db.$queryRaw`SELECT current_database() AS db`
+  assert.equal(dbName, 'lderp_sampling')
+  const api = express()
+  api.use('/api/local-files', localFiles)
+  api.use(express.json({ limit: '5mb' }))
+  api.use((req, res, next) => {
+    req.user = { id: 'sample-user', name: 'Test manager', role: 'Super Admin', superAdmin: true, roleId: 'local', email: 'sampler@example.com' }
+    if (req.headers['x-permissions'] !== undefined)
+      req.user = { ...req.user, role: 'Test operator', superAdmin: false, permissions: String(req.headers['x-permissions']).split(',') }
+    next()
+  })
+  api.use('/sampling', sampling)
+  api.use((err, req, res, next) =>
+    res.status(err.statusCode ?? (err instanceof ZodError ? 400 : 500)).json({ message: err.message, code: err.code })
+  )
+  server = api.listen(0, '127.0.0.1')
+  await new Promise((resolve) => server.once('listening', resolve))
+  const origin = `http://127.0.0.1:${server.address().port}`
+  process.env.LOCAL_STORAGE_BASE_URL = `${origin}/api/local-files`
+  const call = async (method, p, body, perms) => {
+    const r = await fetch(origin + '/sampling' + p, {
+      method,
+      headers: { 'content-type': 'application/json', ...(perms !== undefined ? { 'x-permissions': perms } : {}) },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
+    return { status: r.status, body: await r.json() }
+  }
+  const viewer = 'sampling:view'
+  const made = await call('POST', '', {
+    clientKey: crypto.randomUUID(),
+    title: 'ZZ tech pack check ' + Date.now(),
+    customerId: 'sample-buyer',
+    brandId: 'sample-brand',
+    owner: 'Test manager',
+    brief: 'Tech pack check.',
+    buyerRef: 'ZZ-TP',
+    requiredAt: null,
+  })
+  assert.equal(made.status, 201, JSON.stringify(made.body))
+  let doc = made.body.data
+  const round = doc.rounds[0]
+
+  // ── Drafts ──────────────────────────────────────────────────────────────────
+  let r = await call('GET', `/${doc.id}/tech-packs`)
+  check('a new sample has no tech pack yet', () => {
+    assert.equal(r.status, 200, JSON.stringify(r.body))
+    assert.deepEqual(r.body.data, { draft: null, versions: [], lastContent: null })
+  })
+  const content = {
+    include: { cover: true, sketches: true, construction: true, materials: true, colourways: true, measurements: true },
+    cover: { madeBy: 'Priya', buyerStyleRef: 'ZZ-TP', description: 'Camp shirt', frontSketch: null, backSketch: null },
+    sketches: [],
+    construction: [{ key: 'c1', area: 'Collar', seam: '301 lockstitch', spi: 12, finish: 'Top-stitch 1/16"', notes: '' }],
+    materials: [],
+    colourways: [],
+  }
+  const saved = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, content, base: null })
+  const versionAfter = (await db.sampleRequest.findUnique({ where: { id: doc.id } })).version
+  r = await call('GET', `/${doc.id}/tech-packs`)
+  check('a draft is saved and read back without changing the sample’s version', () => {
+    assert.equal(saved.status, 200, JSON.stringify(saved.body))
+    assert.equal(r.body.data.draft.content.cover.madeBy, 'Priya')
+    assert.equal(r.body.data.draft.content.construction[0].spi, 12)
+    assert.equal(r.body.data.draft.roundId, round.id)
+    assert.equal(versionAfter, doc.version)
+  })
+  const second = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, content, base: null })
+  const again = await call('PUT', `/${doc.id}/tech-packs/draft`, {
+    roundId: round.id,
+    content: { ...content, cover: { ...content.cover, madeBy: 'Asha' } },
+    base: saved.body.data.draft.updatedAt,
+  })
+  check('a second window’s save is refused', () => {
+    assert.equal(second.status, 409, JSON.stringify(second.body))
+    assert.equal(second.body.code, 'STALE_TECH_PACK')
+    assert.equal(again.status, 200, JSON.stringify(again.body))
+    assert.equal(again.body.data.draft.content.cover.madeBy, 'Asha')
+  })
+  const other = await db.sampleRound.findFirst({ where: { requestId: { not: doc.id } }, select: { id: true } })
+  const wrongRound = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: other.id, content, base: again.body.data.draft.updatedAt })
+  check('only the latest round’s tech pack is saved', () => {
+    assert.equal(wrongRound.status, 409, JSON.stringify(wrongRound.body))
+    assert.equal(wrongRound.body.code, 'SAMPLE_RULE')
+  })
+  const base = again.body.data.draft.updatedAt
+  const sketch = (i) => ({ key: `s${i}`, attachmentId: 'x', view: 'FRONT', title: `Sketch ${i}`, callouts: [] })
+  const tooMany = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, base, content: { ...content, sketches: Array.from({ length: 13 }, (_, i) => sketch(i)) } })
+  const longCallout = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, base, content: { ...content, sketches: [{ ...sketch(1), callouts: ['x'.repeat(201)] }] } })
+  const badSpi = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, base, content: { ...content, construction: [{ ...content.construction[0], spi: 31 }] } })
+  check('the form’s limits are kept', () => {
+    assert.deepEqual([tooMany.status, longCallout.status, badSpi.status], [400, 400, 400])
+  })
+  const viewRead = await call('GET', `/${doc.id}/tech-packs`, undefined, viewer)
+  const viewSave = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, content, base }, viewer)
+  check('viewers read the tech pack but do not save it', () => {
+    assert.equal(viewRead.status, 200)
+    assert.equal(viewSave.status, 403)
+  })
+  const header = await call('GET', '/print-header', undefined, viewer)
+  check('the print header is read with Sampling rights', () => {
+    assert.equal(header.status, 200, JSON.stringify(header.body))
+    assert.ok(header.body.data.company.name)
+  })
+
+  // A cancelled sample's tech pack is not saved (last: nothing after it changes this sample).
+  doc = (await call('GET', `/${doc.id}`)).body.data
+  const cancelled = await call('POST', `/${doc.id}/actions`, { version: doc.version, roundId: round.id, action: 'CANCEL', data: 'Tech pack check complete' })
+  assert.equal(cancelled.status, 200, JSON.stringify(cancelled.body))
+  const afterCancel = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, content, base })
+  check('a cancelled sample’s tech pack is not saved', () => {
+    assert.equal(afterCancel.status, 409, JSON.stringify(afterCancel.body))
+    assert.equal(afterCancel.body.code, 'SAMPLE_RULE')
+    assert.match(afterCancel.body.message, /cancelled/)
+  })
+
+  console.log(`\n${passed} tech pack checks passed on local lderp_sampling.`)
+}
+main()
+  .catch((e) => {
+    console.error(e)
+    process.exitCode = 1
+  })
+  .finally(async () => {
+    if (server) await new Promise((resolve) => server.close(resolve))
+    await db.$disconnect()
+    fs.rmSync(fileRoot, { recursive: true, force: true })
+  })

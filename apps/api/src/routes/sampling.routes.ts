@@ -19,10 +19,12 @@ import {
   sendCells,
 } from '@ld-erp/shared'
 import { getPrintHeader } from '../lib/printData'
+import { saveTechPackDraft, techPackView } from '../services/sampleTechPack.service'
 import {
   createSampleSchema,
   sampleActionSchema,
   sampleAttachmentListSchema,
+  techPackDraftSchema,
   sampleItemSearchSchema,
   sampleMaterialBatchSchema,
   sampleStepDoneSchema,
@@ -148,6 +150,10 @@ function withoutAmounts<E extends { action: string; detail: unknown }>(e: E, lab
 }
 router.get('/lookups', async (_req, res) =>
   res.json({ success: true, data: await prisma.$transaction(sampleLookups, T) })
+)
+/** The company's letterhead for the tech pack's pages, with Sampling rights (the purchase one needs Purchase). */
+router.get('/print-header', async (_req, res) =>
+  res.json({ success: true, data: await getPrintHeader('STP') })
 )
 /**
  * What still has to be bought for samples (one request with ?requestId=):
@@ -678,6 +684,32 @@ const lockFacts = {
   },
 } as const
 
+/**
+ * The sample's tech pack (owner, 15 Dec 2026): its draft, its made versions
+ * and the newest one's content. The draft is saved here, apart from the
+ * sample, by whoever may make or edit a sample; a version is made by the
+ * MAKE_TECH_PACK action.
+ */
+router.get('/:id/tech-packs', async (req, res) => {
+  const found = await prisma.sampleRequest.findUnique({ where: { id: req.params.id }, select: { id: true } })
+  if (!found) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data: await prisma.$transaction((tx) => techPackView(tx, found.id), T) })
+})
+router.put(
+  '/:id/tech-packs/draft',
+  requireAnyPermission([
+    ['sampling', 'create'],
+    ['sampling', 'edit'],
+  ]),
+  async (req: AuthRequest, res) => {
+    const d = techPackDraftSchema.parse(req.body)
+    const draft = await prisma.$transaction(
+      (tx) => saveTechPackDraft(tx, req.params.id, d, { name: req.user!.name }),
+      T
+    )
+    res.json({ success: true, data: { draft } })
+  }
+)
 router.get('/:id/attachments', async (req, res) => {
   const q = sampleAttachmentListSchema.parse(req.query)
   const request = await prisma.sampleRequest.findUnique({
