@@ -10,7 +10,8 @@ Delete an entry once its branch is merged and everybody has pulled.
 ## 15 Dec 2026 — Job Work as its own line of a BOM's costing
 
 **Migration:** `20261215100000_bom_job_work`
-**Branch:** `feat/bom-job-work` (on `feat/style-costing-why-different`, on `fix/style-costing-filter-row`).
+**Branch:** `feat/bom-job-work` (on `feat/style-costing-why-different`, on `fix/style-costing-filter-row`), released as
+`feat/style-costing-extras-and-report-columns`.
 
 **What it changes:** additive only; no existing row changes.
 - `BOMCostKind` gets `JOB_WORK`: an outside process (kaj button, embroidery, washing) at its rate per piece.
@@ -19,8 +20,10 @@ Delete an entry once its branch is merged and everybody has pulled.
   Overhead as a % is now of material + labour + job work, so a BOM that moves its outside work from labour to job
   work keeps the same overhead.
 
-**On live:** apply before the branch is merged (migration guard), with a backup first. Safe against the running
-code: the old code never writes `JOB_WORK` and ignores the new column. Nothing to do after pulling but
+**On live:** applied 15 Dec 2026, before the merge, with a backup first
+(`LD ERP Backups/live-before-bom-job-work-2026-12-15.json`, 217 tables). It was the only pending migration; after it
+live has 214 of 214, `bom.jobWorkCost` and the `JOB_WORK` value, no BOM changed. Safe against the running code: the
+old code never writes `JOB_WORK` and ignores the new column. Nothing to do after pulling but
 `pnpm --filter @ld-erp/database exec prisma generate`.
 
 ---
