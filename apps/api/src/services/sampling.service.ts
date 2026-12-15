@@ -6,6 +6,7 @@ import { nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE } from '../lib/fabric'
 import { pickAVariantText, variantParentsAmong, type VariantParent } from '../lib/variants'
 import { createStyleRecord, prepareStyleInput } from '../lib/styleSave'
+import { assertAssignable } from './garmentType.service'
 import { MAX_FILE_BYTES, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
 import { packageRule, positionOf } from './package.service'
@@ -669,23 +670,98 @@ export async function routingAsRoute(tx: Tx, routingId: string): Promise<SampleR
     },
   })
   if (!routing) throw new AppError('That routing is not in use.', 404, 'NOT_FOUND')
-  return routing.steps.map((s) => {
-    const outside = s.execution === 'OUTSOURCED'
-    return {
-      operationId: s.operationId,
-      name: s.operation.name,
-      kind: s.operation.kind,
-      // The process's own department, which a sample step keeps (fitRoute);
-      // the same as the routing's unless the process has moved since.
-      departmentId: s.operation.departmentId,
-      execution: s.execution,
-      // A step done outside has no floor contractor on a sample's route.
-      contractorId: outside ? null : s.contractorId,
-      vendorId:
-        outside && s.workstation?.type === 'JOB_WORK' ? (s.workstation.supplierId ?? null) : null,
-      instructions: s.instructions ?? s.operation.instructions ?? '',
-    }
+  return routing.steps.map(routeStepOf)
+}
+/** One routing step as a sample's route step: no rates; an outside step takes its job-work unit. */
+function routeStepOf(s: {
+  operationId: string
+  contractorId: string | null
+  execution: 'IN_HOUSE' | 'OUTSOURCED'
+  instructions: string | null
+  operation: { name: string; kind: SampleRouteStep['kind']; departmentId: string; instructions: string | null }
+  workstation: { type: string; supplierId: string | null } | null
+}): SampleRouteStep {
+  const outside = s.execution === 'OUTSOURCED'
+  return {
+    operationId: s.operationId,
+    name: s.operation.name,
+    kind: s.operation.kind,
+    // The process's own department, which a sample step keeps (fitRoute);
+    // the same as the routing's unless the process has moved since.
+    departmentId: s.operation.departmentId,
+    execution: s.execution,
+    // A step done outside has no floor contractor on a sample's route.
+    contractorId: outside ? null : s.contractorId,
+    vendorId:
+      outside && s.workstation?.type === 'JOB_WORK' ? (s.workstation.supplierId ?? null) : null,
+    instructions: s.instructions ?? s.operation.instructions ?? '',
+  }
+}
+/**
+ * A routing drafted on a sample's style form (the Masters style form, 15 Dec
+ * 2026) as the sample's route: the same steps routingAsRoute would give once
+ * saved. A style in sampling may not have a routing of its own, so the
+ * routing lives on as the round's route, and becomes a production routing at
+ * handover as every sample's route does.
+ */
+async function draftRoutingAsRoute(
+  tx: Tx,
+  steps: Array<{ sequence: number; operationId: string; workstationId?: string | null; contractorId?: string | null; execution: 'IN_HOUSE' | 'OUTSOURCED'; instructions?: string | null }>
+): Promise<SampleRouteStep[]> {
+  const ops = await tx.operation.findMany({
+    where: { id: { in: steps.map((s) => s.operationId) } },
+    select: { id: true, name: true, kind: true, departmentId: true, instructions: true },
   })
+  const wsIds = steps.map((s) => s.workstationId).filter((x): x is string => !!x)
+  const stations = wsIds.length
+    ? await tx.workstation.findMany({ where: { id: { in: wsIds } }, select: { id: true, type: true, supplierId: true } })
+    : []
+  return [...steps]
+    .sort((a, b) => a.sequence - b.sequence)
+    .flatMap((s) => {
+      const operation = ops.find((o) => o.id === s.operationId)
+      if (!operation) fail('A step of that routing names a process no longer in use.', 'NOT_FOUND')
+      return [
+        routeStepOf({
+          operationId: s.operationId,
+          contractorId: s.contractorId ?? null,
+          execution: s.execution,
+          instructions: s.instructions ?? null,
+          operation: operation!,
+          workstation: stations.find((w) => w.id === s.workstationId) ?? null,
+        }),
+      ]
+    })
+}
+/**
+ * The routing picked or made on a sample's style form, as its draft round's
+ * route (owner, 15 Dec 2026: "if routing is configured in the Style Form, it
+ * should automatically appear prefilled in the Specification. Users can
+ * modify it"). Picked on purpose, it takes the place of the draft's route —
+ * a new request's starting one, usually — and stays the sample's own to
+ * change. The form sends one only when somebody picks or makes one.
+ */
+async function routeFromStyleForm(
+  tx: Tx,
+  requestId: string,
+  from: { newRouting?: { steps: Parameters<typeof draftRoutingAsRoute>[1] }; assignedRoutingId?: string | null }
+): Promise<'filled' | null> {
+  const steps = from.newRouting
+    ? await draftRoutingAsRoute(tx, from.newRouting.steps)
+    : from.assignedRoutingId
+      ? await routingAsRoute(tx, from.assignedRoutingId)
+      : null
+  if (!steps?.length) return null
+  const draft = await tx.sampleRound.findFirst({
+    where: { requestId, state: 'DRAFT' },
+    orderBy: { revision: 'desc' },
+    select: { id: true, specification: true },
+  })
+  if (!draft) return null
+  const spec = normaliseSpec(draft.specification)
+  const route = await fitRoute(tx, steps)
+  await tx.sampleRound.update({ where: { id: draft.id }, data: { specification: json({ ...spec, route }) } })
+  return 'filled'
 }
 /**
  * A route checked against the masters and filled in from them: each step
@@ -1847,15 +1923,7 @@ export async function actOnSample(
     }
     case 'CREATE_STYLE': {
       // The buyer's style is usually new to us: it is made here, kept in
-      // sampling (DEVELOPMENT), and needs no masters rights to make. A routing
-      // made on its form does: it changes what production follows.
-      const sentRouting = (cmd.data as { newRouting?: unknown } | null)?.newRouting
-      if (sentRouting != null && !userCan(actor, 'masters', 'create'))
-        throw new AppError(
-          'Making a routing needs Masters rights. Save the style without one, and ask someone with Masters rights to make its routing.',
-          403,
-          'ROUTING_NEEDS_MASTERS'
-        )
+      // sampling (DEVELOPMENT), and needs no masters rights to make.
       const d = sampleCreateStyleSchema.parse(cmd.data)
       if (request.styleId)
         fail(
@@ -1883,25 +1951,27 @@ export async function actOnSample(
         )
       await assertSizeRun(tx, d.sizeGroupId)
       // Made on the Masters style form, by the Masters rules (14 Dec 2026): colours from
-      // the Colours master, lists, fabric, routing; coded as Masters codes one (LDCM-SH-2701).
-      const { newRouting, ...fields } = d
+      // the Colours master, lists, fabric; coded as Masters codes one (LDCM-SH-2701).
+      // Its routing is not the style's (a style in sampling has none): it fills the draft's route.
+      const { newRouting, assignedRoutingId, ...fields } = d
+      if (assignedRoutingId) await assertAssignable(tx, assignedRoutingId)
       const prepared = await prepareStyleInput(
         { ...fields, category, season: from(d.season, request.season), brandId: brand!.id },
         null,
         tx
       )
-      const made = await createStyleRecord(tx, { ...prepared, stage: 'DEVELOPMENT' }, newRouting, actor.id)
+      const made = await createStyleRecord(tx, { ...prepared, stage: 'DEVELOPMENT' }, undefined, actor.id)
       const style = await tx.style.findUniqueOrThrow({ where: { id: made.created.id }, select: sampleStyleSelect })
-      if (made.routing)
-        (after.mastersAudit ??= []).push({ action: 'CREATE', entityType: 'Routing', entityId: made.routing.id, after: made.routing })
       await tx.sampleRequest.update({ where: { id }, data: { styleId: style.id } })
       const refit = await refitDrafts(tx, request.rounds, style, request.customerId)
+      const route = await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId })
       detail = {
         styleId: style.id,
         code: style.code,
         stage: style.stage,
         ...styleFacts(style),
         ...(refit ? { refit } : {}),
+        ...(route ? { route } : {}),
       }
       after.styleAudit = {
         action: 'CREATE',
@@ -2015,8 +2085,15 @@ export async function actOnSample(
       }
       // By the Masters rules, as the Masters style form saves (14 Dec 2026): a colour or
       // list word the style already had may stay as it was.
+      // A routing picked or made on the form fills the draft's route, as on Create (never the
+      // style's own). An older style may still carry a routing chosen before, which the form
+      // sends back on every save: only a different one is a pick, so a route changed in the
+      // specification is not overwritten by an edit to the colours.
+      const { assignedRoutingId, newRouting, ...changes } = d
+      const picked = assignedRoutingId && assignedRoutingId !== style.assignedRoutingId ? assignedRoutingId : null
+      if (picked) await assertAssignable(tx, picked)
       const prepared = await prepareStyleInput(
-        { ...d, ...(d.season !== undefined ? { season: d.season || null } : {}) },
+        { ...changes, ...(d.season !== undefined ? { season: d.season || null } : {}) },
         style as unknown as Record<string, unknown>,
         tx
       )
@@ -2025,12 +2102,14 @@ export async function actOnSample(
         data: prepared as Prisma.StyleUncheckedUpdateInput,
       })
       const refit = await refitDrafts(tx, request.rounds, updated, request.customerId)
+      const route = await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId: picked })
       detail = {
         styleId: style.id,
         code: style.code,
         before: styleFacts(style),
         after: styleFacts(updated),
         ...(refit ? { refit } : {}),
+        ...(route ? { route } : {}),
       }
       after.styleAudit = { action: 'UPDATE', styleId: style.id, before: style, after: updated }
       eventRoundId = undefined

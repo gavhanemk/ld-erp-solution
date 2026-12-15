@@ -3005,7 +3005,9 @@ check('a sample’s style is made on the Masters style form: brand, code and col
   const fields = read('apps/web/src/components/sampling/sampleStyleFields.ts')
   assert.match(fields, /styleFormFields\.filter\(\(f\) => f\.name !== 'isActive'\)\.map\(/)
   const swapped = [...fields.matchAll(/f\.name === '(\w+)'/g)].map((m) => m[1]).sort()
-  assert.deepEqual(swapped, ['brandId', 'codePreview', 'colors', 'sizeGroupId'])
+  assert.deepEqual(swapped, ['assignedRoutingId', 'brandId', 'codePreview', 'colors', 'sizeGroupId'])
+  // A routing picked or made on it fills the sample's route, not Routing Masters (15 Dec 2026).
+  assert.match(fields, /createElement\(StyleRoutingField, \{ \.\.\.p, forSample: true \}\)/)
   assert.match(fields, /\/sampling\/colours/)
   assert.match(fields, /next-style-code/)
   // A sample's style is never switched off from its form (spec saves would refuse it).

@@ -608,6 +608,7 @@ export const sampleCreateStyleSchema = sampleStyleFields
 export const sampleLinkStyleSchema = z.object({ styleId: id.nullable() }).strict()
 export const sampleUpdateStyleSchema = sampleStyleFields
   .partial()
+  .extend({ newRouting: newStyleRoutingSchema.optional() })
   .strict()
   .refine(
     (d) => Object.values(d).some((v) => v !== undefined),

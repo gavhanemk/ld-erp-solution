@@ -250,8 +250,10 @@ export function RoutingFormDialog({
    * Opened from the New Style form: the routing is for that style, not saved
    * here — "Use this routing" hands it back, and the style's Save saves both.
    * Keep it in state on the caller's side, as `preset`.
+   * From a sample's style form (`forSample`, 15 Dec 2026) it is only ever for
+   * that style, and fills the sample's route rather than Routing Masters.
    */
-  draft?: { styleName: string; forThisStyle?: boolean; sourceCode?: string; onDone: (d: RoutingDraft) => void } | null
+  draft?: { styleName: string; forThisStyle?: boolean; forSample?: boolean; sourceCode?: string; onDone: (d: RoutingDraft) => void } | null
 }) {
   const [creatingCopy, setCreatingCopy] = useState(false)
   const [source, setSource] = useState<Routing | null>(null)
@@ -724,7 +726,7 @@ export function RoutingFormDialog({
     setCreatingCopy(true)
     setSource(from)
     setName(`${from.name} - copy`)
-    if (!(applies === 'STYLE' && styleId) && !(applies === 'CATEGORY' && category)) {
+    if (!draft?.forSample && !(applies === 'STYLE' && styleId) && !(applies === 'CATEGORY' && category)) {
       setApplies(from.styleId ? 'STYLE' : from.category ? 'CATEGORY' : 'ANY')
       setStyleId(from.styleId ?? '')
       setCategory(from.category ?? '')
@@ -772,7 +774,11 @@ export function RoutingFormDialog({
       title={draft ? `New routing for ${draft.styleName}` : isEdit ? `Edit ${record?.name}` : 'New routing'}
       subtitle={
         draft
-          ? `${draft.sourceCode ? `Starting from the steps of ${draft.sourceCode}. ` : ''}Kept with the style form: it goes into Routing Masters only when the style is saved.`
+          ? `${draft.sourceCode ? `Starting from the steps of ${draft.sourceCode}. ` : ''}${
+              draft.forSample
+                ? 'Kept with the sample’s style form: on save, its steps fill the sample’s route in the specification, not Routing Masters.'
+                : 'Kept with the style form: it goes into Routing Masters only when the style is saved.'
+            }`
           : isEdit && record
           ? [
               `Version ${record.version}`,
@@ -808,14 +814,17 @@ export function RoutingFormDialog({
       // "Offered on new orders" on the left, as Active is on the other forms, then what is missing or what Save does.
       footerNote={
         <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
-          <label className="text-foreground flex cursor-pointer select-none items-center gap-2 text-sm" title="Untick to stop using it; orders that have its steps keep them.">
-            <input type="checkbox" className="accent-primary h-4 w-4" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} />
-            Offered on new orders
-          </label>
+          {/* A sample's routing is its route, never offered on orders: no tick. */}
+          {!draft?.forSample && (
+            <label className="text-foreground flex cursor-pointer select-none items-center gap-2 text-sm" title="Untick to stop using it; orders that have its steps keep them.">
+              <input type="checkbox" className="accent-primary h-4 w-4" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} />
+              Offered on new orders
+            </label>
+          )}
           {blocker ? (
             <span className="warn-text">{blocker}</span>
           ) : (
-            <span>{draft ? 'Saved with the style' : isEdit ? 'Changes apply to future orders' : 'Saves as a new, independent routing'}</span>
+            <span>{draft?.forSample ? 'Fills the sample’s route when the style is saved' : draft ? 'Saved with the style' : isEdit ? 'Changes apply to future orders' : 'Saves as a new, independent routing'}</span>
           )}
         </span>
       }
@@ -877,7 +886,7 @@ export function RoutingFormDialog({
             />
             {missing.name && <Missing>Give the routing a name.</Missing>}
           </label>
-          <div>
+          <div className={draft?.forSample ? 'hidden' : undefined}>
             <span className="form-label">Used for</span>
             <div className="border-border bg-field flex h-[2.625rem] rounded-lg border p-0.5" role="radiogroup" aria-label="Which styles it is for">
               {APPLIES.map((a) => (
@@ -901,7 +910,7 @@ export function RoutingFormDialog({
                 <span className="form-label">Style</span>
                 <p className="form-input flex items-center gap-1.5 truncate">
                   <span className="text-foreground truncate font-medium">{draft.styleName}</span>
-                  <span className="text-muted-foreground shrink-0 text-xs">· this new style</span>
+                  <span className="text-muted-foreground shrink-0 text-xs">· {draft.forSample ? 'this sample’s style' : 'this new style'}</span>
                 </p>
               </div>
             )}

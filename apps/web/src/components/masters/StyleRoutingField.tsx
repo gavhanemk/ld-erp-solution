@@ -64,17 +64,24 @@ interface Choice {
  * Both open here, over the style form (5 Dec 2026), not in a new tab; and a
  * style with a routing of its own edits that one ("Edit this style's
  * routing"), where Customise made it a second one of its own.
+ *
+ * On a sample's style form (`forSample`, 15 Dec 2026) the style is in sampling
+ * and may not have a routing of its own: a routing picked or made here, on
+ * Create or Edit, goes with the save and fills the sample's route in its
+ * specification, never Routing Masters.
  */
 export function StyleRoutingField({
   values,
   value,
   onChange,
   record,
+  forSample = false,
 }: {
   values: Record<string, unknown>
   value: unknown
   onChange: (v: unknown) => void
   record: Record<string, unknown> | null
+  forSample?: boolean
 }) {
   const styleId = typeof record?.id === 'string' ? record.id : ''
   const [data, setData] = useState<{ own: Choice[]; shared: Choice[] } | null>(null)
@@ -89,7 +96,7 @@ export function StyleRoutingField({
   const [routingForm, setRoutingForm] = useState<{
     record: Routing | null
     preset: { styleId?: string; from: Routing | null } | null
-    draft?: { styleName: string; forThisStyle?: boolean; sourceCode?: string; onDone: (d: RoutingDraft) => void } | null
+    draft?: { styleName: string; forThisStyle?: boolean; forSample?: boolean; sourceCode?: string; onDone: (d: RoutingDraft) => void } | null
   } | null>(null)
   const [opening, setOpening] = useState(false)
 
@@ -101,7 +108,7 @@ export function StyleRoutingField({
     setRoutingForm({
       record: null,
       preset: from ? { from } : null,
-      draft: { styleName, forThisStyle, sourceCode, onDone: (d) => setValue({ draft: d }) },
+      draft: { styleName, forThisStyle, forSample, sourceCode, onDone: (d) => setValue({ draft: d }) },
     })
 
   const openRouting = async (r: Choice, edit: boolean) => {
@@ -109,7 +116,7 @@ export function StyleRoutingField({
     setNote(null)
     try {
       const res = await api.get<{ data: Routing }>(`/masters/routings/${r.id}`)
-      if (!styleId) openDraft(res.data, res.data.code)
+      if (!styleId || forSample) openDraft(res.data, res.data.code)
       else setRoutingForm(edit ? { record: res.data, preset: null } : { record: null, preset: { styleId, from: res.data } })
     } catch (err) {
       setNote({ ok: false, text: apiErrorMessage(err, `${r.code} could not be opened.`) })
@@ -161,7 +168,7 @@ export function StyleRoutingField({
       ? { id: '', code: 'New', name: draft.name, category: null, isActive: true, version: 1, steps: draft.steps }
       : null
     const follows = drafted
-      ? { r: drafted, why: 'made here for this style, saved with it' }
+      ? { r: drafted, why: forSample ? 'made here, for this sample’s route' : 'made here for this style, saved with it' }
       : own
       ? { r: own, why: 'its own routing, made for this style' }
       : chosen?.isActive
@@ -172,19 +179,19 @@ export function StyleRoutingField({
             ? { r: forAny, why: 'the routing for any style' }
             : null
     return { live, byGarment, forAny, chosen, own, follows }
-  }, [data, garment, chosenId, draft])
+  }, [data, garment, chosenId, draft, forSample])
 
   if (failed) return <p className="text-muted-foreground text-xs">The routings could not be loaded. The style still saves; its routing is shown in Routings.</p>
   if (!view) return <p className="text-muted-foreground text-xs">Loading the routings…</p>
 
   const development = record?.stage === 'DEVELOPMENT'
   // Its own routing is edited; a shared one is copied for it, the shared one left as it is.
-  const editOwn = Boolean(styleId && view.own && can('masters', 'edit'))
-  const customise = Boolean(styleId && !view.own && view.follows && can('masters', 'create'))
+  const editOwn = Boolean(styleId && !forSample && view.own && can('masters', 'edit'))
+  const customise = Boolean(styleId && !forSample && !view.own && view.follows && can('masters', 'create'))
   // A saved style with no routing of its own: one made here, saved straight to Routing Masters (8 Dec 2026).
-  const makeOwn = Boolean(styleId && !view.own && can('masters', 'create'))
-  // A new style: a routing made here, saved with the style (8 Dec 2026).
-  const makeHere = !styleId && can('masters', 'create')
+  const makeOwn = Boolean(styleId && !forSample && !view.own && can('masters', 'create'))
+  // A new style: a routing made here, saved with the style (8 Dec 2026); on a sample, Edit style too.
+  const makeHere = (!styleId || forSample) && can('masters', 'create')
   const shared = draft ? null : view.follows
 
   return (
@@ -203,7 +210,9 @@ export function StyleRoutingField({
       ) : !draft ? (
         <p className="warn-text text-sm">
           No routing yet{garment ? ` for ${garment}` : ''}.{' '}
-          {makeHere
+          {forSample
+            ? 'Pick or make one here, or set the route in the specification.'
+            : makeHere
             ? 'Make one here for this style (it is saved with the style), or in Masters → Routings.'
             : makeOwn
               ? 'Make one here for this style, or one for its garment type in Masters → Routings.'
@@ -213,7 +222,9 @@ export function StyleRoutingField({
       {draft && (
         <p className="text-muted-foreground text-xs">
           {draft.forThisStyle ? '' : `New routing ${draft.name}, for ${(draft.payload as { category?: string | null }).category || 'any style'}, made here. `}
-          It goes into Routing Masters only when you save the style; cancel the style and it is not kept.
+          {forSample
+            ? 'On save, its steps fill this sample’s route in the specification. It is not added to Routing Masters; cancel and it is not kept.'
+            : 'It goes into Routing Masters only when you save the style; cancel the style and it is not kept.'}
         </p>
       )}
 
@@ -261,7 +272,16 @@ export function StyleRoutingField({
           onCancel={() => setKeeping(null)}
         />
       )}
-      {development && <p className="text-muted-foreground text-xs">The style is still in sampling: its routing is settled at handover.</p>}
+      {forSample ? (
+        // Once one is made here, the line above already says where it goes.
+        !draft && (
+          <p className="text-muted-foreground text-xs">
+            A routing picked or made here fills this sample’s route in the specification when you save, where it can still be changed. Left as it is, the route stays as it is. The production routing is made from the route at handover.
+          </p>
+        )
+      ) : (
+        development && <p className="text-muted-foreground text-xs">The style is still in sampling: its routing is settled at handover.</p>
+      )}
 
       <div className="flex flex-wrap items-end gap-3">
         <label className="min-w-[16rem] flex-1">

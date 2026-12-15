@@ -1391,16 +1391,34 @@ async function main() {
   }
   const unknownColour = await action('CREATE_STYLE', { ...formStyle, colors: ['ZZ Not A Colour'] }, 400, samplerOnly)
   const ownRouting = await action('CREATE_STYLE', { ...formStyle, assignedRoutingId: 'sample-route' }, 400, samplerOnly)
-  // A routing made on the form keeps its Masters right; a sample's style is never switched off from it.
-  const routingBySampler = await action('CREATE_STYLE', { ...formStyle, newRouting: { name: 'ZZ' } }, 403, samplerOnly)
+  // A sample's style is never switched off from its form.
   const switchedOff = await action('CREATE_STYLE', { ...formStyle, isActive: false }, 400, samplerOnly)
-  check('a routing made on the sample’s style form needs Masters rights', () =>
-    assert.equal(routingBySampler.body.code, 'ROUTING_NEEDS_MASTERS')
-  )
   check('a sample’s style is not switched off from its form', () =>
     assert.match(switchedOff.body.message, /isActive/)
   )
-  await action('CREATE_STYLE', formStyle, 200, samplerOnly)
+  // A routing made on the form (owner, 15 Dec 2026) fills the draft's Route, which stays the sample's own to
+  // change; no production routing is made for a style still in sampling, so Sampling rights are enough.
+  const formCutting = await db.operation.findFirst({ where: { code: 'EX-CUT' }, select: { id: true, departmentId: true } })
+  const routingsBefore = await db.routing.count()
+  await action(
+    'CREATE_STYLE',
+    {
+      ...formStyle,
+      newRouting: {
+        name: 'Form shirt route',
+        forThisStyle: true,
+        steps: [{ sequence: 1, operationId: formCutting.id, departmentId: formCutting.departmentId, execution: 'IN_HOUSE', instructions: 'Cut on the bias' }],
+      },
+    },
+    200,
+    samplerOnly
+  )
+  const routingsAfter = await db.routing.count()
+  check('a routing made on the sample’s style form fills its specification’s route', () => {
+    const route = doc.rounds[0].specification.route
+    assert.deepEqual(route.map((s) => [s.operationId, s.name, s.instructions]), [[formCutting.id, 'Example Cutting', 'Cut on the bias']])
+    assert.equal(routingsAfter, routingsBefore, 'no production routing is made')
+  })
   const formMade = await db.style.findUnique({ where: { id: doc.styleId } })
   check('a sample style takes the Masters form’s fields and stays in development', () => {
     assert.deepEqual(
@@ -1423,6 +1441,52 @@ async function main() {
   check('an older sample style keeps a colour typed before the Colours master', () =>
     assert.deepEqual(keptTyped.colors, ['White', 'ZZ Typed Before', 'Navy'])
   )
+  // Edit style with no routing picked leaves the sample's route as it was changed in the specification.
+  check('a style edit with no routing picked leaves the specification’s route alone', () =>
+    assert.deepEqual(doc.rounds[0].specification.route.map((s) => s.instructions), ['Cut on the bias'])
+  )
+  // Edit style takes a routing made on the form too (15 Dec 2026), into the route, never into Routing Masters.
+  const routingsBeforeEdit = await db.routing.count()
+  const colorsNow = ['White', 'ZZ Typed Before', 'Navy']
+  await action(
+    'UPDATE_STYLE',
+    {
+      colors: colorsNow,
+      newRouting: {
+        name: 'Form shirt route again',
+        forThisStyle: true,
+        steps: [{ sequence: 1, operationId: formCutting.id, departmentId: formCutting.departmentId, execution: 'IN_HOUSE', instructions: 'Cut straight' }],
+      },
+    },
+    200,
+    samplerOnly
+  )
+  const routingsAfterEdit = await db.routing.count()
+  check('a routing made on Edit style fills the specification’s route again, not Routing Masters', () => {
+    assert.deepEqual(doc.rounds[0].specification.route.map((s) => [s.operationId, s.instructions]), [[formCutting.id, 'Cut straight']])
+    assert.equal(routingsAfterEdit, routingsBeforeEdit)
+  })
+  // An older style in sampling may still carry a routing chosen before; the form sends it back on every
+  // save. Only a different pick fills the route, so a route changed in the specification is not overwritten.
+  const sharedPick = await db.routing.create({
+    data: {
+      code: 'ZZ-RT-' + stamp,
+      name: 'ZZ shared shirt route',
+      category: 'ZZ Shirt ' + stamp,
+      steps: { create: { sequence: 1, operationId: formCutting.id, departmentId: formCutting.departmentId, execution: 'IN_HOUSE', skip: 'NEVER', instructions: 'Shared cut' } },
+    },
+  })
+  await db.style.update({ where: { id: formMade.id }, data: { assignedRoutingId: sharedPick.id } })
+  await action('UPDATE_STYLE', { colors: colorsNow, assignedRoutingId: sharedPick.id }, 200, samplerOnly)
+  check('the routing a sample style already had does not refill the route on every save', () =>
+    assert.equal(doc.rounds[0].specification.route[0].instructions, 'Cut straight')
+  )
+  await db.style.update({ where: { id: formMade.id }, data: { assignedRoutingId: null } })
+  await action('UPDATE_STYLE', { colors: colorsNow, assignedRoutingId: sharedPick.id }, 200, samplerOnly)
+  check('a routing picked on Edit style fills the specification’s route', () =>
+    assert.equal(doc.rounds[0].specification.route[0].instructions, 'Shared cut')
+  )
+  await db.routing.delete({ where: { id: sharedPick.id } })
   // Edit style opens the Masters form on the style whole, read with Sampling rights.
   const wholeStyle = await call('GET', `/${doc.id}/style`, undefined, samplerOnly)
   check('the sample reads its own style whole for Edit style', () => {

@@ -307,12 +307,15 @@ export function SampleStyleCard({
               if (loss && !(await askToClear(loss))) return { keepOpen: true }
               const action = opened === 'create' ? 'CREATE_STYLE' : 'UPDATE_STYLE'
               const updated = await post(action, data)
-              const cleared = refitText(updated.events.find((e) => e.action === action)?.detail.data?.refit)
+              const saved = updated.events.find((e) => e.action === action)?.detail.data
+              const cleared = refitText(saved?.refit)
               const said =
                 opened === 'create'
                   ? `${updated.style?.code ?? 'The style'} was created in sampling. The specification now follows it.`
                   : `${updated.style?.code ?? 'The style'} was updated. The draft specification keeps what still fits.`
-              notify(cleared ? `${said} ${cleared}` : said)
+              // A routing picked on the form fills the specification's route (15 Dec 2026).
+              const routed = saved?.route === 'filled' ? ' Its route in the specification is filled from the routing; change it there if needed.' : ''
+              notify(`${said}${routed}${cleared ? ` ${cleared}` : ''}`)
             }}
           />
         )}
