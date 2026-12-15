@@ -2,7 +2,7 @@ import { Router } from 'express'
 import type { ChallanStatus, Prisma, SalesOrderStatus } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
-import { AuthRequest, requirePermission } from '../middleware/auth'
+import { AuthRequest, requirePermission, userCan } from '../middleware/auth'
 import { AppError } from '../middleware/errorHandler'
 import { assertNotCancelling } from '../services/orderCancel.service'
 import { writeAuditLog } from '../lib/audit'
@@ -836,6 +836,60 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
   })
 })
 
+/** A save run only to be shown: thrown out of its transaction so that rolls back, carrying the sheet. */
+class PreviewOnly {
+  constructor(readonly data: unknown) {}
+}
+
+/**
+ * POST /api/sales/challans/preview — the challan as it will print, before it
+ * is saved (15 Dec 2026, preview before save). The form's own save runs — a
+ * new challan, or the draft being changed (`id`), dispatched too when
+ * `dispatch` is set — inside a transaction that is then rolled back: nothing
+ * is kept, no number is taken, no stock moves. What the save would refuse is
+ * refused here, before the preview. A new challan's number comes back empty;
+ * it is given on save.
+ */
+router.post('/preview', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const { id, ...body } = z.object({ id: z.string().min(1).optional() }).passthrough().parse(req.body)
+  if (!userCan(req.user, MODULE, id ? 'edit' : 'create')) {
+    throw new AppError(`Your role does not allow you to ${id ? 'change' : 'raise'} delivery challans.`, 403, 'FORBIDDEN')
+  }
+  const data = challanSchema.parse(body)
+  try {
+    await prisma.$transaction(
+      async (tx) => {
+        let dcId: string
+        if (id) {
+          // As PATCH /:id checks a draft before changing it.
+          await lockRow(tx, 'deliveryChallan', id)
+          const before = await tx.deliveryChallan.findUnique({ where: { id }, select: { id: true, dcNumber: true, status: true, soId: true } })
+          if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
+          if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has gone; it can no longer be changed`, 409, 'NOT_DRAFT')
+          if (data.soId !== before.soId) throw new AppError('A challan cannot move to another order', 400, 'ORDER_CHANGED')
+          if (await cartonsOnChallan(tx, before.id)) {
+            throw new AppError(`${before.dcNumber}'s lines come from the cartons loaded on it: change them on Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
+          }
+          const order = await loadOpenOrder(tx, before.soId)
+          await writeChallan(tx, order, data, { id }, req.user!.id)
+          dcId = id
+        } else {
+          const order = await loadOpenOrder(tx, data.soId)
+          dcId = (await writeChallan(tx, order, data, null, req.user!.id)).id
+        }
+        if (data.dispatch) await dispatchChallan(tx, dcId, req.user!.id)
+        const sheet = await challanPrintData(tx, dcId)
+        throw new PreviewOnly(sheet && { ...sheet, challan: { ...sheet.challan, dcNumber: id ? sheet.challan.dcNumber : null } })
+      },
+      { timeout: 30_000 },
+    )
+  } catch (err) {
+    if (err instanceof PreviewOnly) return res.json({ success: true, data: err.data })
+    throw err
+  }
+  throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
+})
+
 // POST /api/sales/challans/:id/dispatch — send a saved draft.
 router.post('/:id/dispatch', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const { before, after } = await prisma.$transaction(
@@ -1006,13 +1060,26 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
  * at the order's rates — the figure an e-way bill is judged on.
  */
 router.get('/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await challanPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
+})
+
+type Db = Prisma.TransactionClient | typeof prisma
+
+/**
+ * What a challan prints, read through `db`: the print page's, and the preview's
+ * inside the transaction its save runs in (POST /preview). Null when there is
+ * no such challan.
+ */
+export async function challanPrintData(db: Db, id: string) {
   const printCustomerSelect = {
     name: true, gstin: true, phone: true, billingAddress: true, billingCity: true, billingState: true, billingStateCode: true, billingPincode: true,
     // The consignee: where the goods go, and the GSTIN they are taken under there.
     shippingAddress: true, shippingCity: true, shippingState: true, shippingPincode: true, shippingGstin: true,
   } as const
-  const dc = await prisma.deliveryChallan.findUnique({
-    where: { id: req.params.id },
+  const dc = await db.deliveryChallan.findUnique({
+    where: { id },
     include: {
       ...challanInclude,
       so: {
@@ -1040,7 +1107,7 @@ router.get('/:id/print', requirePermission(MODULE, 'view'), async (req, res) => 
       },
     },
   })
-  if (!dc) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
+  if (!dc) return null
   // One title for every delivery challan, "DELIVERY CHALLAN" (the user's decision of
   // 28 Nov 2026): job work is said on its Type line and by what it carries, not the title.
   // The JW template is the job work challan to job workers, a different document.
@@ -1058,19 +1125,16 @@ router.get('/:id/print', requirePermission(MODULE, 'view'), async (req, res) => 
       return s + Number(l.qty) * rate * (Number(l.soLine?.gstRate ?? 0) / 100)
     }, 0),
   )
-  res.json({
-    success: true,
-    data: {
-      ...header,
-      brand: await orderBrand(prisma, { soId: dc.soId }),
-      challan: { ...dc, customer: dc.customer ?? dc.so.customer },
-      value,
-      gst,
-      valueInWords: amountInWords(round2(value + gst)),
-      ...(await printTrace(dc.so.isJobWork, dc.lines.map((l) => l.soLineId).filter((x): x is string => !!x))),
-    },
-  })
-})
+  return {
+    ...header,
+    brand: await orderBrand(db, { soId: dc.soId }),
+    challan: { ...dc, customer: dc.customer ?? dc.so.customer },
+    value,
+    gst,
+    valueInWords: amountInWords(round2(value + gst)),
+    ...(await printTrace(db, dc.so.isJobWork, dc.lines.map((l) => l.soLineId).filter((x): x is string => !!x))),
+  }
+}
 
 /**
  * A job-work challan's fabric, for its print: each garment's rolls from
@@ -1080,13 +1144,13 @@ router.get('/:id/print', requirePermission(MODULE, 'view'), async (req, res) => 
  * packed are the challan's own. Metres per piece and the shortage are left
  * out until the business confirms how they are worked out (28 Nov 2026).
  */
-async function printTrace(isJobWork: boolean, soLineIds: string[]) {
+async function printTrace(db: Db, isJobWork: boolean, soLineIds: string[]) {
   if (!isJobWork || !soLineIds.length) return { trace: {}, reconciliation: [] }
-  const traces = await fabricTrace(prisma, [...new Set(soLineIds)])
+  const traces = await fabricTrace(db, [...new Set(soLineIds)])
   const rolls = [...traces.values()].flatMap((t) => t.rolls)
   const grnIds = [...new Set(rolls.map((r) => r.grnId).filter((x): x is string => !!x))]
   const grns = grnIds.length
-    ? await prisma.customerGRN.findMany({
+    ? await db.customerGRN.findMany({
         where: { id: { in: grnIds } },
         select: { id: true, grnNumber: true, receiptDate: true, challanNumber: true, lines: { select: { rolls: { select: { meters: true } } } } },
         orderBy: { receiptDate: 'asc' },

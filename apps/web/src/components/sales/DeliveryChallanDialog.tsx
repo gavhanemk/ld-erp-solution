@@ -27,6 +27,8 @@ import { useDialogFocus } from '@/lib/keys'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { DeliveryChallanDocument, type DeliveryChallanPrint } from '@/components/print/docs/DeliveryChallanDocument'
 
 interface PrepSize {
   sizeId: string
@@ -252,6 +254,9 @@ export function DeliveryChallanDialog({
   const [grossWeight, setGrossWeight] = useState('')
   const [packingNote, setPackingNote] = useState('')
   const [notes, setNotes] = useState('')
+  /** The sheet is being drawn on the server for the preview. */
+  const [previewing, setPreviewing] = useState(false)
+  const preview = usePreviewConfirm<{ dispatch: boolean; sheet: DeliveryChallanPrint }>()
   const [send, setSend] = useState<SendDraft>({})
   const [saving, setSaving] = useState<'draft' | 'dispatch' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -466,20 +471,11 @@ export function DeliveryChallanDialog({
   // Short of stock still saves as a draft; it cannot go until the stock is there.
   const dispatchBlocker = blocker ?? (short ? `Not enough of ${short.l.item.code} available in this store to dispatch.` : null)
 
-  /** Save as a draft, or confirm the dispatch (the goods issue is posted then). */
-  const save = async (dispatch: boolean) => {
-    if (!prep || saving) return
-    // The buttons stay pressable: what is missing is said, not hidden behind a grey button.
-    const stop = dispatch ? dispatchBlocker : blocker
-    if (stop) {
-      setError(stop)
-      bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
-      return
-    }
-    setSaving(dispatch ? 'dispatch' : 'draft')
-    setError(null)
+  /** What the server is sent for this challan: by the preview, and by the save. */
+  const bodyOf = (dispatch: boolean) => {
+    if (!prep) throw new Error('The order is still loading.')
     const weight = grossWeight.trim() ? Number(grossWeight) : null
-    const body = {
+    return {
       soId: prep.order.id,
       dcDate,
       warehouseId,
@@ -520,6 +516,49 @@ export function DeliveryChallanDialog({
           : []),
       ]),
     }
+  }
+
+  /**
+   * Save draft, Confirm dispatch: the form's checks, then the challan as it
+   * will print (15 Dec 2026). The server runs this very save and rolls it back
+   * to draw it — nothing is kept, no stock moves — so what it would refuse is
+   * said here, on the form, before any preview. Confirm & Save there runs `save`.
+   */
+  const attempt = async (dispatch: boolean) => {
+    if (!prep || saving || previewing) return
+    // The buttons stay pressable: what is missing is said, not hidden behind a grey button.
+    const stop = dispatch ? dispatchBlocker : blocker
+    if (stop) {
+      setError(stop)
+      bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    setError(null)
+    setPreviewing(true)
+    try {
+      const res = await api.post<{ data: DeliveryChallanPrint }>('/sales/challans/preview', { ...bodyOf(dispatch), ...(saved ? { id: saved.id } : {}) })
+      preview.open({ dispatch, sheet: res.data })
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not prepare the preview.'))
+      bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  /** Save as a draft, or confirm the dispatch (the goods issue is posted then). */
+  const save = async (dispatch: boolean) => {
+    if (!prep || saving) return
+    // The buttons stay pressable: what is missing is said, not hidden behind a grey button.
+    const stop = dispatch ? dispatchBlocker : blocker
+    if (stop) {
+      setError(stop)
+      bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+      return
+    }
+    setSaving(dispatch ? 'dispatch' : 'draft')
+    setError(null)
+    const body = bodyOf(dispatch)
     try {
       const res = saved
         ? await api.patch<{ message?: string; data: { id: string; dcNumber: string } }>(`/sales/challans/${saved.id}`, body)
@@ -543,7 +582,7 @@ export function DeliveryChallanDialog({
 
   const o = prep?.order
   const late = o?.deliveryDate && new Date(o.deliveryDate) < new Date(new Date().toDateString())
-  const busy = saving !== null || loading
+  const busy = saving !== null || loading || previewing
   const traced = rows.filter((r) => r.l.trace)
   const traceRolls = traced.reduce((t, r) => t + (r.l.trace?.rolls.length ?? 0), 0)
   const traceMetres = traced.reduce((t, r) => t + (r.l.trace?.rolls.reduce((s, x) => s + x.issued, 0) ?? 0), 0)
@@ -1027,21 +1066,35 @@ export function DeliveryChallanDialog({
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => void save(false)}
+                onClick={() => void attempt(false)}
                 disabled={busy}
                 data-hotkey="save"
                 aria-keyshortcuts="Control+S Meta+S"
                 title="Save as a draft: no stock moves (Ctrl+S)"
               >
-                {saving === 'draft' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save draft
+                {saving === 'draft' || previewing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save draft
               </button>
-              <button type="button" className="btn-primary" onClick={() => void save(true)} disabled={busy} title="Post the goods issue: the pieces leave the store">
+              <button type="button" className="btn-primary" onClick={() => void attempt(true)} disabled={busy} title="Post the goods issue: the pieces leave the store">
                 {saving === 'dispatch' ? <Loader2 size={15} className="animate-spin" /> : <Truck size={15} />} Confirm dispatch
               </button>
             </>
           )}
         </div>
       </div>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Delivery Challan"
+        docType="DC"
+        number={saved?.dcNumber}
+        actionNote={
+          preview.value?.dispatch
+            ? 'Saves the challan and posts the goods issue: the pieces leave the store.'
+            : 'Saves the challan as a draft: no stock moves.'
+        }
+        onConfirm={(a) => save(a.dispatch)}
+      >
+        {(_header, a) => <DeliveryChallanDocument data={{ ...a.sheet, challan: { ...a.sheet.challan, dcNumber: a.sheet.challan.dcNumber ?? PREVIEW_NUMBER } }} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )
