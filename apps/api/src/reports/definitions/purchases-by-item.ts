@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportDefinition } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
-import { EXPENSE_LINE, GOODS_LINE } from '../../lib/billKind'
+import { EXPENSE_CATEGORY_SELECT, EXPENSE_LINE, GOODS_LINE, isExpenseLine } from '../../lib/billKind'
 import {
   byMonth,
   dateRangeFilters,
@@ -17,6 +17,8 @@ import {
   shadeOf,
   supplierFilter,
   topWithRest,
+  billLineOfBrand,
+  purchaseBrandFilter,
 } from './shared'
 
 /** Goods came in on a receipt; an expense — power, rent, a repair — did not. */
@@ -47,6 +49,7 @@ export const purchasesByItem: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'kind',
       label: 'Bought',
@@ -56,9 +59,12 @@ export const purchasesByItem: ReportDefinition = {
     { ...searchFilter, help: 'Our bill ref, their bill number or supplier name' },
   ],
   columns: [
-    { key: 'billDate', label: 'Booked On', type: 'date', width: 14 },
-    { key: 'billNumber', label: 'Our Ref', type: 'text', width: 16 },
-    { key: 'supplierInvoiceNo', label: 'Their Bill No.', type: 'text', width: 18 },
+    { key: 'billDate', label: 'Purchase Bill Date', type: 'date', width: 14 },
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 16 },
+    // The PO and GRN the line is for, straight after the bill (owner, 15 Dec 2026).
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
+    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 16 },
+    { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 18 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'kind', label: 'Kind', type: 'text', width: 10 },
     { key: 'category', label: 'Category', type: 'text', width: 18 },
@@ -74,7 +80,6 @@ export const purchasesByItem: ReportDefinition = {
     { key: 'gstRate', label: 'GST %', type: 'percent', total: 'none' },
     { key: 'gst', label: 'GST', type: 'money', total: 'sum' },
     { key: 'amount', label: 'Line Total', type: 'money', total: 'sum' },
-    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 16 },
   ],
 
   summary: {
@@ -98,6 +103,8 @@ export const purchasesByItem: ReportDefinition = {
     documentKey: 'billNumber',
     noun: { one: 'bill', many: 'bills' },
     documentColumns: ['billDate', 'billNumber', 'supplierInvoiceNo', 'supplier'],
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run({ tx, params, rowCap }) {
@@ -126,8 +133,14 @@ export const purchasesByItem: ReportDefinition = {
       ...(itemIds ? { itemId: { in: itemIds } } : {}),
       // Goods or expenses by what was bought, not by whether a receipt was
       // picked (lib/billKind) — the same rule as the two bill screens.
-      ...(params.kind === 'GOODS' ? { AND: [GOODS_LINE] } : {}),
-      ...(params.kind === 'EXPENSE' ? { AND: [EXPENSE_LINE] } : {}),
+      AND: [
+        ...(params.kind === 'GOODS' ? [GOODS_LINE] : []),
+        ...(params.kind === 'EXPENSE' ? [EXPENSE_LINE] : []),
+        // Bought for a brand: the line's PO (or its receipt line's), else the bill's own PO.
+        ...(params.brandId
+          ? [{ OR: [billLineOfBrand(params.brandId), { poLineId: null, grnLineId: null, bill: { po: { brandId: params.brandId } } }] }]
+          : []),
+      ],
     }
 
     const cancelled = await tx.purchaseInvoice.count({
@@ -165,16 +178,20 @@ export const purchasesByItem: ReportDefinition = {
             ...ITEM_SHADE,
             hsnCode: true,
             uom: { select: { symbol: true } },
-            category: { select: { name: true } },
+            category: { select: { name: true, ...EXPENSE_CATEGORY_SELECT } },
           },
         },
-        grnLine: { select: { grn: { select: { grnNumber: true } } } },
+        // What decides Goods or Expense (lib/billKind), with the receipt it came in on.
+        grnLineId: true,
+        poLine: { select: { po: { select: { isService: true, poNumber: true } } } },
+        grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } },
         bill: {
           select: {
             billNumber: true,
             billDate: true,
             supplierInvoiceNo: true,
             supplier: { select: { name: true } },
+            po: { select: { poNumber: true } },
           },
         },
       },
@@ -187,7 +204,7 @@ export const purchasesByItem: ReportDefinition = {
         billNumber: l.bill.billNumber,
         supplierInvoiceNo: l.bill.supplierInvoiceNo ?? '',
         supplier: l.bill.supplier?.name ?? '',
-        kind: KIND_WORDS[l.grnLine ? 'GOODS' : 'EXPENSE'],
+        kind: KIND_WORDS[isExpenseLine(l) ? 'EXPENSE' : 'GOODS'],
         category: l.item.category?.name ?? '',
         itemCode: l.item.code,
         item: l.item.name,
@@ -204,6 +221,8 @@ export const purchasesByItem: ReportDefinition = {
         gstRate: Number(l.gstRate) / 100,
         gst,
         amount: Number(l.amount),
+        // The line's own PO, its receipt line's (Book GRN), or the bill's.
+        poNumber: l.poLine?.po.poNumber ?? l.grnLine?.poLine?.po.poNumber ?? l.bill.po?.poNumber ?? '',
         grnNumber: l.grnLine?.grn?.grnNumber ?? '',
       }
     })

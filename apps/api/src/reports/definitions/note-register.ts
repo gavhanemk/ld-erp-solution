@@ -3,6 +3,8 @@ import type { Exception, Panel, ReportDefinition } from '../types'
 import {
   byMonth,
   dateRangeFilters,
+  docNumbers,
+  istYmd,
   itemAndVariants,
   itemFilter,
   mean,
@@ -10,6 +12,7 @@ import {
   searchFilter,
   supplierFilter,
   topWithRest,
+  purchaseBrandFilter,
 } from './shared'
 import {
   NOTE_REASON_WORDS,
@@ -19,6 +22,8 @@ import {
   noteStatusFilter,
   noteTypeFilter,
   noteWhere,
+  gstTreatmentFilter,
+  signedEffect,
   postedOnlyFilter,
   reasonFilter,
   sizeFilter,
@@ -78,7 +83,9 @@ export const noteRegister: ReportDefinition = {
     noteStatusFilter,
     locationFilter,
     itemFilter,
+    purchaseBrandFilter,
     sizeFilter,
+    gstTreatmentFilter,
     postedOnlyFilter,
     searchFilter,
   ],
@@ -88,15 +95,28 @@ export const noteRegister: ReportDefinition = {
     { key: 'noteNumber', label: 'Note No.', type: 'text', width: 16 },
     { key: 'noteDate', label: 'Date', type: 'date', width: 13 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
-    { key: 'billNumber', label: 'Against Bill', type: 'text', width: 16 },
-    { key: 'supplierInvoiceNo', label: 'Their Bill No.', type: 'text', width: 17 },
-    { key: 'supplierDocNo', label: 'Their Note No.', type: 'text', width: 17 },
+    { key: 'gstin', label: 'Supplier GSTIN', type: 'text', width: 17 },
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 16 },
+    { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 17 },
+    { key: 'poNumbers', label: 'PO No(s).', type: 'text', width: 18 },
+    { key: 'grnNumbers', label: 'GRN No(s).', type: 'text', width: 18 },
+    { key: 'supplierDocNo', label: 'Supplier Note No.', type: 'text', width: 17 },
     { key: 'reason', label: 'What Happened', type: 'text', width: 22 },
     { key: 'detail', label: 'Detail', type: 'text', width: 30 },
     { key: 'lines', label: 'Lines', type: 'integer', width: 7 },
-    { key: 'taxable', label: 'Taxable', type: 'money', total: 'sum' },
-    { key: 'tax', label: 'Tax', type: 'money', total: 'sum' },
-    { key: 'total', label: 'Note Total', type: 'money', total: 'sum' },
+    { key: 'effect', label: 'Effect', type: 'text', width: 20 },
+    // Each note's own amounts; not added down — a supplier's debit note adds to what we owe, a claim takes off it.
+    { key: 'taxable', label: 'Taxable', type: 'money', total: 'none' },
+    // The note's GST as it was split: CGST + SGST within the state, IGST across (14 Dec 2026).
+    { key: 'cgst', label: 'CGST', type: 'money', total: 'none' },
+    { key: 'sgst', label: 'SGST', type: 'money', total: 'none' },
+    { key: 'igst', label: 'IGST', type: 'money', total: 'none' },
+    { key: 'tax', label: 'Total GST', type: 'money', total: 'none' },
+    { key: 'total', label: 'Note Total', type: 'money', total: 'none' },
+    // What the notes do to what we owe, added the right way: reductions plus, increases minus.
+    // With an item picked: that item's own lines on the note (Note Total is the whole note's).
+    { key: 'itemValue', label: 'Item Value', type: 'money', total: 'none' },
+    { key: 'net', label: 'Net Reduction', type: 'money', total: 'sum' },
     statusColumn,
     { key: 'waiting', label: 'Days Waiting', type: 'integer', width: 12 },
     { key: 'godown', label: 'Godown', type: 'text', width: 20 },
@@ -127,11 +147,19 @@ export const noteRegister: ReportDefinition = {
   },
 
   // Printed as a register, one row to a line; its totals count notes.
-  register: { noun: { one: 'note', many: 'notes' } },
+  // Every field in a column of its own (owner, 14 Dec 2026).
+  register: { noun: { one: 'note', many: 'notes' }, separateColumns: true },
 
   async run({ tx, params, rowCap }) {
     // A parent picked in the Item filter brings every one of its variants.
-    const where = noteWhere(params, params.type as PurchaseAdjustmentDoc | undefined, await itemAndVariants(tx, params.itemId))
+    const items = await itemAndVariants(tx, params.itemId)
+    const where = noteWhere(params, params.type, items)
+    type Lines = { lines: Array<{ itemId: string; amount: unknown }> }
+    /** The picked item's own lines on a note (its variants too). */
+    const itemValueOf = (n: Lines) => round2(n.lines.filter((l) => items?.includes(l.itemId)).reduce((s, l) => s + Number(l.amount), 0))
+    /** What a note does to what we owe — with an item picked, that item's part of it. */
+    const netOf = (n: Parameters<typeof signedEffect>[0] & Lines) =>
+      items ? round2((n.effect === 'REDUCES_PAYABLE' ? 1 : -1) * itemValueOf(n)) : signedEffect(n)
 
     const totalRows = await tx.purchaseNote.count({ where })
     const notes = await tx.purchaseNote.findMany({
@@ -141,47 +169,65 @@ export const noteRegister: ReportDefinition = {
       select: noteSelect,
     })
 
+    /** The PO and GRN numbers of the lines a note is on; of its whole bill when its lines name none. */
+    const docsOf = (n: (typeof notes)[number]) => {
+      const own = n.lines
+        .filter((l) => l.billLine || l.grnLine)
+        .map((l) => ({ poLine: l.billLine?.poLine ?? null, grnLine: l.billLine?.grnLine ?? l.grnLine ?? null }))
+      return docNumbers(own.length ? own : (n.bill?.lines ?? []), n.bill?.po?.poNumber)
+    }
+
     const rows = notes.map((n) => ({
       type: n.docType,
       noteNumber: n.noteNumber,
       noteDate: n.noteDate,
       supplier: n.supplier.name,
+      gstin: n.supplier.gstin ?? '',
       billNumber: n.bill?.billNumber ?? '',
       supplierInvoiceNo: n.bill?.supplierInvoiceNo ?? '',
+      ...docsOf(n),
       supplierDocNo: n.supplierDocNo ?? '',
       reason: NOTE_REASON_WORDS[n.reason],
       detail: n.reasonNote ?? '',
       lines: n._count.lines,
+      effect: n.effect === 'REDUCES_PAYABLE' ? 'Reduces what we owe' : n.effect === 'INCREASES_PAYABLE' ? 'Adds to what we owe' : '',
       taxable: round2(Number(n.taxableAmount)),
+      cgst: round2(Number(n.cgst)),
+      sgst: round2(Number(n.sgst)),
+      igst: round2(Number(n.igst)),
       tax: taxOf(n),
       total: round2(Number(n.totalAmount)),
+      itemValue: items ? itemValueOf(n) : null,
+      net: netOf(n),
       status: n.status,
-      waiting: waitingDays(n) ?? 0,
-      godown: n.warehouse?.name ?? '',
+      // Blank once nothing is waiting (posted or cancelled), as the caveat says.
+      waiting: waitingDays(n),
+      godown: n.warehouse?.name ?? [...new Set(n.purchaseReturn?.lines.map((l) => l.warehouse.name) ?? [])].join(', '),
       raisedBy: n.createdBy?.name ?? '',
     }))
 
     // ── The position ──────────────────────────────────────────────────────
-    const claimed = round2(rows.reduce((s, r) => s + r.total, 0))
+    // Net of the two directions: a ₹10,000 claim and a ₹4,000 supplier debit note take ₹6,000 off, not ₹14,000.
+    const claimed = round2(rows.reduce((s, r) => s + r.net, 0))
     const reducesTotal = round2(notes.reduce((s, n) => s + reducesAmount(n), 0))
     const increasesTotal = round2(notes.reduce((s, n) => s + increasesAmount(n), 0))
     const reducesNotes = notes.filter((n) => n.effect === 'REDUCES_PAYABLE')
     const increasesNotes = notes.filter((n) => n.effect === 'INCREASES_PAYABLE')
 
     const posted = notes.filter((n) => n.status === 'POSTED')
-    const postedAmount = round2(posted.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const postedAmount = round2(posted.reduce((s, n) => s + netOf(n), 0))
 
     const waitingNotes = notes.filter((n) => waitingDays(n) !== null)
-    const waitingAmount = round2(waitingNotes.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const waitingAmount = round2(waitingNotes.reduce((s, n) => s + netOf(n), 0))
 
     const drafts = notes.filter((n) => n.status === 'DRAFT')
-    const draftAmount = round2(drafts.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const draftAmount = round2(drafts.reduce((s, n) => s + netOf(n), 0))
 
     const agreedNotTaken = notes.filter((n) => n.status === 'APPROVED')
-    const agreedAmount = round2(agreedNotTaken.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const agreedAmount = round2(agreedNotTaken.reduce((s, n) => s + netOf(n), 0))
 
     const unlinked = notes.filter((n) => !n.bill)
-    const unlinkedAmount = round2(unlinked.reduce((s, n) => s + Number(n.totalAmount), 0))
+    const unlinkedAmount = round2(unlinked.reduce((s, n) => s + netOf(n), 0))
 
     const oldestWaiting = waitingNotes.reduce((m, n) => Math.max(m, waitingDays(n) ?? 0), 0)
 
@@ -190,7 +236,7 @@ export const noteRegister: ReportDefinition = {
     const byReason = new Map<PurchaseNoteReason, number>()
     const byStatus = new Map<PurchaseNoteStatus, number>()
     for (const n of notes) {
-      const v = Number(n.totalAmount)
+      const v = netOf(n)
       bySupplier.set(n.supplier.name, (bySupplier.get(n.supplier.name) ?? 0) + v)
       byReason.set(n.reason, (byReason.get(n.reason) ?? 0) + v)
       byStatus.set(n.status, (byStatus.get(n.status) ?? 0) + v)
@@ -228,7 +274,8 @@ export const noteRegister: ReportDefinition = {
      * credit notes and no debit ones from the debit series entirely, and the
      * two lines would stop being comparable at the same label.
      */
-    const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    // India's month, on any server (audit 14 Dec 2026: on the UTC server a note dated 00:30 on the 1st fell in the month before).
+    const monthKey = (d: Date) => istYmd(d).slice(0, 7)
     const monthKeys = [...new Set(notes.map((n) => monthKey(n.noteDate)))].sort()
     const monthLabel = (key: string) => {
       const [y, m] = key.split('-').map(Number)
@@ -469,6 +516,7 @@ export const noteRegister: ReportDefinition = {
         ).filter((p) => p.points.length > 0),
         insights,
         caveats: [
+          'With an item picked, Item Value and Net Reduction count that item’s lines on each note; Taxable, Tax and Note Total stay the whole note’s.',
           'Cancelled and refused notes are left out — they claim nothing. Ask for that status explicitly to see them.',
           'Only a posted note has changed what a supplier is owed. Everything else on this sheet is an intention.',
           `"Days waiting" is blank for anything posted, cancelled or refused — those are not waiting on anybody.`,

@@ -85,12 +85,18 @@ export function periodLabel(params: ReportParams): string {
   return 'Everything on record'
 }
 
-/** Month buckets in order, keyed yyyy-mm so they sort as text. */
+/** A moment's calendar day in India, "2026-12-14" — whatever the server's own clock. */
+export const istYmd = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+
+/** Whole days from one India calendar day to another: today − then, by default (audit 14 Dec 2026). */
+export const istDaysBetween = (then: Date, now: Date = new Date()) =>
+  Math.round((Date.parse(istYmd(now)) - Date.parse(istYmd(then))) / 86_400_000)
+
+/** Month buckets in order, keyed yyyy-mm so they sort as text — India's month, as the register's subtotals are. */
 export function byMonth<T>(rows: T[], dateOf: (r: T) => Date, valueOf: (r: T) => number) {
   const buckets = new Map<string, number>()
   for (const r of rows) {
-    const d = dateOf(r)
-    const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    const key = istYmd(dateOf(r)).slice(0, 7)
     buckets.set(key, (buckets.get(key) ?? 0) + valueOf(r))
   }
   return [...buckets.entries()]
@@ -122,6 +128,59 @@ export function topWithRest(
 }
 
 export const round2 = (n: number) => Math.round(n * 100) / 100
+
+// ── Brand ───────────────────────────────────────────────────────────────────
+
+/**
+ * The purchase reports' Brand filter (owner, 14 Dec 2026). A purchase's brand is the in-house brand on its
+ * PO — the only purchase document that records one — so every document is read through its lines' POs.
+ */
+export const purchaseBrandFilter: ReportFilter = {
+  key: 'brandId',
+  label: 'Brand',
+  type: 'select',
+  optionsFrom: 'brands',
+  help: 'Bought for this brand, as set on the PO',
+}
+
+/** A bill line bought for a brand: its PO line's PO, or its receipt line's. */
+export const billLineOfBrand = (brandId: string): Prisma.PurchaseInvoiceLineWhereInput => ({
+  OR: [{ poLine: { po: { brandId } } }, { grnLine: { poLine: { po: { brandId } } } }],
+})
+
+/** A bill with anything bought for a brand — its own PO, or any line's. Listed whole, as the Item filter lists it. */
+export const billOfBrand = (brandId: string): Prisma.PurchaseInvoiceWhereInput => ({
+  OR: [{ po: { brandId } }, { lines: { some: billLineOfBrand(brandId) } }],
+})
+
+/** A receipt line bought for a brand: its PO line's PO, or the receipt's own PO for a line with none. */
+export const grnLineOfBrand = (brandId: string): Prisma.GRNLineWhereInput => ({
+  OR: [{ poLine: { po: { brandId } } }, { poLineId: null, grn: { po: { brandId } } }],
+})
+
+// ── A bill line's PO and GRN ────────────────────────────────────────────────
+
+/** What a bill line's PO No. and GRN No. are read from: its own PO line, or its receipt line's (Book GRN). */
+export const LINE_DOCS_SELECT = {
+  poLine: { select: { po: { select: { poNumber: true } } } },
+  grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } },
+} satisfies Prisma.PurchaseInvoiceLineSelect
+
+type LineDocs = {
+  poLine: { po: { poNumber: string } } | null
+  grnLine: { grn: { grnNumber: string }; poLine: { po: { poNumber: string } } | null } | null
+}
+
+/**
+ * The PO and GRN numbers of some bill lines, each once, in order (owner, 14 Dec 2026: every
+ * purchase report names the PO, GRN and bill a row is about). The bill's own PO when no line names one.
+ */
+export function docNumbers(lines: LineDocs[], billPo?: string | null): { poNumbers: string; grnNumbers: string } {
+  const pos = [...new Set(lines.map((l) => l.poLine?.po.poNumber ?? l.grnLine?.poLine?.po.poNumber ?? '').filter(Boolean))]
+  if (!pos.length && billPo) pos.push(billPo)
+  const grns = [...new Set(lines.map((l) => l.grnLine?.grn.grnNumber ?? '').filter(Boolean))]
+  return { poNumbers: pos.join(', '), grnNumbers: grns.join(', ') }
+}
 
 /** A ratio, or null when there is nothing to divide by. */
 export function ratio(top: number, bottom: number): number | null {

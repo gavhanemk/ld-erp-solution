@@ -5,6 +5,7 @@ import {
   byMonth,
   dateRangeFilters,
   dayRange,
+  istDaysBetween,
   itemAndVariants,
   itemFilter,
   ratio,
@@ -14,8 +15,10 @@ import {
   shadeOf,
   supplierFilter,
   topWithRest,
+  grnLineOfBrand,
+  purchaseBrandFilter,
 } from './shared'
-import { readQc, QC_RESULT_WORDS } from '../../services/grnQc.service'
+import { heldOf, readQc, QC_RESULT_WORDS } from '../../services/grnQc.service'
 import { REASON_RULES } from '../../services/purchaseNote.service'
 import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText } from '../../lib/grnOrders'
 
@@ -28,7 +31,6 @@ const RESULT_TONE: Record<string, Tone> = {
 
 const RESULT_WORDS: Record<string, string> = { ...QC_RESULT_WORDS, CANCELLED: 'Cancelled' }
 
-const DAY = 86_400_000
 
 /**
  * Every line of every quality check in the period, with what came back from
@@ -49,7 +51,9 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
   const grnWhere: Prisma.GRNWhereInput = {
     // The receipt's own supplier, the same for one PO or several (Book GRN, 11 Dec 2026).
     ...(params.supplierId ? { supplierId: params.supplierId } : {}),
-    ...(itemIds ? { lines: { some: { itemId: { in: itemIds } } } } : {}),
+    ...(itemIds || params.brandId
+      ? { lines: { some: { ...(itemIds ? { itemId: { in: itemIds } } : {}), ...(params.brandId ? grnLineOfBrand(params.brandId) : {}) } } }
+      : {}),
   }
   const where: Prisma.InwardQCWhereInput = {
     ...(range ? { inspectionDate: range } : {}),
@@ -82,16 +86,19 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           grnNumber: true,
           grnDate: true,
           challanNo: true,
-          po: { select: GRN_ORDER_SELECT },
+          po: { select: { ...GRN_ORDER_SELECT, brandId: true } },
           supplier: { select: { name: true } },
           lines: {
             select: {
               id: true,
               // The PO each line came on: a Book GRN receipt has several.
-              poLine: { select: { po: { select: GRN_ORDER_SELECT } } },
+              poLine: { select: { po: { select: { ...GRN_ORDER_SELECT, brandId: true } } } },
               unitRate: true,
+              uomFactor: true,
               item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
               warehouse: { select: { name: true } },
+              // The bills the receipt line is on, for a debit note against the rejection.
+              billLines: { where: { bill: { status: { not: 'CANCELLED' } } }, select: { bill: { select: { billNumber: true } } } },
             },
           },
         },
@@ -128,45 +135,48 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
     }
   }
 
-  const today = new Date()
-  const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-
   const rows = checks.flatMap((c) => {
     const d = readQc(c.checklistData)
     if (!d) return []
     const lineInfo = new Map(c.grn.lines.map((l) => [l.id, l]))
     const status = d.cancelled ? 'CANCELLED' : c.result
-    const qcDay = new Date(
-      c.inspectionDate.getFullYear(),
-      c.inspectionDate.getMonth(),
-      c.inspectionDate.getDate()
-    )
+    // Rejected goods held (in their store as grade R, or moved to a reject godown) keep their own
+    // tally of what was used after all and sent back — the Rejected Goods screen reads the same.
+    const tracked = d.hold === 'SAME_STORE' || !!d.rejectWarehouseId
     return d.lines
       .map((l) => {
         const info = lineInfo.get(l.grnLineId)
         const back = returned.get(l.grnLineId)
-        const rate = Number(info?.unitRate ?? 0)
-        // A return challan can also carry goods that were never rejected on
-        // QC, so what counts against the rejection is capped at it.
-        const sentBack = d.cancelled ? 0 : round2(Math.min(l.rejectedQty, back?.qty ?? 0))
-        const toReturn = d.cancelled ? 0 : round2(Math.max(0, l.rejectedQty - sentBack))
+        // Per piece: QC counts pieces, a receipt line is priced per pack (audit 14 Dec 2026: a box of 144 at
+        // ₹432 valued 288 rejected pieces at ₹1,24,416 instead of ₹864).
+        const rate = Number(info?.unitRate ?? 0) / (Number(info?.uomFactor ?? 1) || 1)
+        // Held goods: what is left of them (rejected − used after all − sent back), as the Rejected Goods
+        // screen says. Older checks, only noted: a return challan can also carry goods that were never
+        // rejected, so what counts against the rejection is capped at it, and what was used is not owed back.
+        const sentBack = d.cancelled ? 0 : tracked ? round2(l.returnedQty ?? 0) : round2(Math.min(l.rejectedQty, back?.qty ?? 0))
+        const toReturn = d.cancelled ? 0 : tracked ? round2(Math.max(0, heldOf(l))) : round2(Math.max(0, l.rejectedQty - (l.usedQty ?? 0) - sentBack))
         return {
           qcDate: c.inspectionDate,
           grnNumber: c.grn.grnNumber,
           grnDate: c.grn.grnDate,
           poNumber: info?.poLine?.po?.poNumber ?? poNumbersText(ordersOfReceipt(c.grn)),
+          billNumbers: [...new Set(info?.billLines.map((b) => b.bill.billNumber) ?? [])].join(', '),
           supplier: c.grn.supplier?.name ?? '',
           challanNo: c.grn.challanNo ?? '',
           itemCode: info?.item.code ?? '',
           item: info?.item.name ?? '',
           ...shadeOf(info?.item),
           itemId: l.itemId,
+          // The brand the line was bought for: its PO's, or the receipt's for a line with none.
+          brandId: (info?.poLine ? info.poLine.po?.brandId : c.grn.po?.brandId) ?? null,
           uom: info?.item.uom?.symbol ?? '',
           received: l.receivedQty,
           approved: l.approvedQty,
           rejected: l.rejectedQty,
           rejectRate: l.receivedQty > 0 ? l.rejectedQty / l.receivedQty : 0,
           rejectedValue: round2(l.rejectedQty * rate),
+          // What the check looked at, in ₹: the reject rate is read on value, never metres + pieces.
+          receivedValue: round2(l.receivedQty * rate),
           // The reason picked; for a check recorded before there was a list,
           // the checker's words stand in for it.
           reasonType:
@@ -186,15 +196,14 @@ async function qcRows({ tx, params, rowCap }: ReportContext) {
           toReturn,
           toReturnValue: round2(toReturn * rate),
           returnNumbers: back ? [...back.numbers].join(', ') : '',
-          daysWaiting:
-            toReturn > 0
-              ? Math.max(0, Math.floor((startOfToday.getTime() - qcDay.getTime()) / DAY))
-              : 0,
+          // In India's days (the live API runs on UTC).
+          daysWaiting: toReturn > 0 ? Math.max(0, istDaysBetween(c.inspectionDate)) : 0,
           inspectedBy: c.inspectedBy ?? '',
           status,
         }
       })
       .filter((r) => !itemIds || itemIds.includes(r.itemId))
+      .filter((r) => !params.brandId || r.brandId === params.brandId)
   })
 
   return { rows, totalRows }
@@ -206,6 +215,7 @@ const common = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     { ...searchFilter, help: 'GRN, challan or order number, or supplier name' },
   ],
 }
@@ -237,8 +247,9 @@ export const grnQcRegister: ReportDefinition = {
   columns: [
     { key: 'qcDate', label: 'QC Date', type: 'date', width: 13 },
     { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 14 },
-    { key: 'grnDate', label: 'Received On', type: 'date', width: 13 },
-    { key: 'poNumber', label: 'Order No.', type: 'text', width: 14 },
+    { key: 'grnDate', label: 'GRN Date', type: 'date', width: 13 },
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 14 },
+    { key: 'billNumbers', label: 'Purchase Bill No(s).', type: 'text', width: 18 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
@@ -285,7 +296,10 @@ export const grnQcRegister: ReportDefinition = {
   register: {
     documentKey: 'grnNumber',
     noun: { one: 'GRN', many: 'GRNs' },
-    documentColumns: ['grnNumber', 'grnDate', 'poNumber', 'supplier'],
+    documentColumns: ['grnNumber', 'grnDate', 'supplier'],
+    void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run(ctx) {
@@ -306,7 +320,8 @@ export const grnQcRegister: ReportDefinition = {
       rows.filter((r) => r.status === 'CANCELLED').map((r) => r.grnNumber + r.qcDate.toISOString())
     ).size
     const checks = new Set(live.map((r) => r.grnNumber)).size
-    const received = round2(live.reduce((s, r) => s + r.received, 0))
+    // In ₹: the lines are in different units (audit 14 Dec 2026: the rate was worked across metres and pieces).
+    const received = round2(live.reduce((s, r) => s + r.receivedValue, 0))
     const rejected = round2(live.reduce((s, r) => s + r.rejected, 0))
     const rejectedValue = round2(live.reduce((s, r) => s + r.rejectedValue, 0))
     const failedLines = live.filter((r) => r.rejected > 0).length
@@ -328,7 +343,7 @@ export const grnQcRegister: ReportDefinition = {
       (r) => r.qcDate,
       (r) => r.rejectedValue
     )
-    const rate = ratio(rejected, received)
+    const rate = ratio(rejectedValue, received)
 
     const insights: string[] = []
     if (live.length) {
@@ -348,8 +363,12 @@ export const grnQcRegister: ReportDefinition = {
         )
     }
 
+    // A cancelled check prints its lines with no figures, so nothing can add it (audit 14 Dec 2026).
+    const BLANK_WHEN_CANCELLED = ['received', 'approved', 'rejected', 'rejectRate', 'rejectedValue', 'receivedValue', 'sentBack', 'toReturn', 'toReturnValue', 'daysWaiting'] as const
+    const printed = rows.map((r) => (r.status === 'CANCELLED' ? { ...r, ...Object.fromEntries(BLANK_WHEN_CANCELLED.map((k) => [k, null])) } : r))
+
     return {
-      rows,
+      rows: printed,
       totalRows,
       analysis: {
         headline:
@@ -361,7 +380,7 @@ export const grnQcRegister: ReportDefinition = {
             label: 'Reject rate above 2%',
             value: rate != null && rate > 0.02 ? rate : null,
             format: 'percent',
-            basis: `${rejected.toLocaleString('en-IN')} of ${received.toLocaleString('en-IN')} received`,
+            basis: `₹${rejectedValue.toLocaleString('en-IN')} of ₹${received.toLocaleString('en-IN')} checked, by value`,
             tone: 'bad',
           },
           {

@@ -1,6 +1,9 @@
 import type { Prisma } from '@prisma/client'
 import type { Panel, ReportAnalysis, ReportDefinition, Tone } from '../types'
 import { ITEM_SHADE } from '../../lib/fabric'
+import { EXPENSE_BILL, GOODS_BILL } from '../../lib/billKind'
+import { fromGstin, stateName } from '../../lib/gstStates'
+import { oneOrMany } from './note-shared'
 import {
   byMonth,
   dateRangeFilters,
@@ -14,6 +17,8 @@ import {
   shadeColumns,
   shadeOf,
   topWithRest,
+  billOfBrand,
+  purchaseBrandFilter,
 } from './shared'
 
 /** Settled is green, part paid is the ordinary case, unpaid is waiting. */
@@ -62,12 +67,32 @@ export const purchaseRegister: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'status',
       label: 'Payment status',
       emptyLabel: 'All statuses',
       type: 'select',
       options: Object.entries(STATUS_WORDS).map(([value, label]) => ({ value, label })),
+    },
+    {
+      key: 'kind',
+      label: 'Bills',
+      emptyLabel: 'Goods and expense bills',
+      type: 'select',
+      // As the two screens split them (lib/billKind): what was bought, not whether a receipt was picked.
+      options: [
+        { value: 'GOODS', label: 'Goods bills (Purchase Bills)' },
+        { value: 'EXPENSE', label: 'Expense bills (Expenses)' },
+      ],
+    },
+    {
+      key: 'warehouseId',
+      label: 'Location',
+      type: 'select',
+      // As the Expenses screen's Location: a godown, or head office for a bill booked to none.
+      options: [{ value: 'none', label: 'Head office' }],
+      optionsFrom: 'warehouses',
     },
     {
       key: 'overdue',
@@ -88,14 +113,19 @@ export const purchaseRegister: ReportDefinition = {
    */
   columns: [
     { key: 'sr', label: 'Sr. No.', type: 'integer', width: 7 },
-    { key: 'billNumber', label: 'Entry No.', type: 'text', width: 15 },
-    { key: 'billDate', label: 'Entry Date', type: 'date', width: 11 },
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 15 },
+    { key: 'billDate', label: 'Purchase Bill Date', type: 'date', width: 11 },
+    // The PO and GRN the bill is for, straight after it (owner, 15 Dec 2026).
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
+    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 15 },
     { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 17 },
     { key: 'supplierInvoiceDate', label: 'Supplier Bill Date', type: 'date', width: 11 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 30 },
     { key: 'gstin', label: 'GSTIN', type: 'text', width: 17 },
-    { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
-    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 15 },
+    // Where the supplier is, where the goods were supplied to, and so which GST applies (14 Dec 2026).
+    { key: 'supplierState', label: 'Supplier State', type: 'text', width: 20 },
+    { key: 'placeOfSupply', label: 'Place of Supply', type: 'text', width: 20 },
+    { key: 'taxType', label: 'Tax Type', type: 'text', width: 22 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 13 },
     { key: 'item', label: 'Item / Quality', type: 'text', width: 28 },
     ...shadeColumns,
@@ -108,6 +138,7 @@ export const purchaseRegister: ReportDefinition = {
     { key: 'gross', label: 'Gross Amount', type: 'money', total: 'sum', width: 14 },
     { key: 'addLess', label: 'Add / Less', type: 'money', total: 'sum', width: 12 },
     { key: 'taxable', label: 'Taxable Amount', type: 'money', total: 'sum', width: 14 },
+    { key: 'nonGst', label: 'Charges without GST', type: 'money', total: 'sum', width: 12 },
     { key: 'cgst', label: 'CGST', type: 'money', total: 'sum', width: 12 },
     { key: 'sgst', label: 'SGST', type: 'money', total: 'sum', width: 12 },
     { key: 'igst', label: 'IGST', type: 'money', total: 'sum', width: 12 },
@@ -115,6 +146,7 @@ export const purchaseRegister: ReportDefinition = {
     { key: 'roundOff', label: 'Round Off', type: 'money', total: 'sum', width: 9 },
     { key: 'total', label: 'Bill Total', type: 'money', total: 'sum', width: 14 },
     { key: 'tds', label: 'TDS', type: 'money', total: 'sum', width: 11 },
+    { key: 'tdsSection', label: 'TDS Section', type: 'text', width: 9 },
     { key: 'adjusted', label: 'Adjusted by Notes', type: 'money', total: 'sum', width: 12 },
     { key: 'paid', label: 'Paid', type: 'money', total: 'sum', width: 14 },
     { key: 'balance', label: 'Outstanding', type: 'money', total: 'sum', width: 14 },
@@ -155,11 +187,13 @@ export const purchaseRegister: ReportDefinition = {
     documentKey: 'billNumber',
     noun: { one: 'bill', many: 'bills' },
     lineKeys: [
+      'poNumber',
       'grnNumber',
       'itemCode',
       'item',
       'designNo',
       'colour',
+      'size',
       'description',
       'hsn',
       'gstRate',
@@ -167,46 +201,22 @@ export const purchaseRegister: ReportDefinition = {
       'unit',
       'rate',
       'gross',
+      'addLess',
+      'taxable',
+      'nonGst',
+      'cgst',
+      'sgst',
+      'igst',
+      'gst',
     ],
     /*
-     * Twenty columns across a landscape A4, which is only possible because
-     * the figures that are read together share a column: the date under the
-     * entry number, the GSTIN under the supplier, SGST under CGST, the due
-     * date under the status. What still does not fit — the add/less broken
-     * down, round off, TDS, reverse charge, the narration — prints as a note
-     * under the bill. The workbook keeps every one in its own column.
-     *
-     * A fabric's Design No. and Colour print in two columns of their own
-     * beside the item (27 Nov 2026): one quality in two designs is two lines.
+     * Every field in a column of its own, on screen and on paper (owner, 14 Dec 2026): the
+     * date beside the bill number, the GSTIN beside the supplier, SGST beside CGST, the
+     * add/less, round off, TDS and narration each in a column — no longer stacked or printed
+     * as a note under the bill. Columns puts away what a reader does not need; a register
+     * wider than an A4 holds prints on an A3.
      */
-    print: [
-      { key: 'sr', label: 'Sr.' },
-      { key: 'billNumber', sub: ['billDate', 'poNumber'], label: 'Entry No.', subLabel: 'Date' },
-      {
-        key: 'supplierInvoiceNo',
-        sub: ['supplierInvoiceDate'],
-        label: 'Bill No.',
-        subLabel: 'Bill Date',
-      },
-      { key: 'supplier', sub: ['gstin'], subLabel: 'GSTIN', wrap: true, wide: true },
-      { key: 'item', sub: ['itemCode', 'description'], subLabel: 'Code', wrap: true, wide: true },
-      { key: 'designNo' },
-      { key: 'colour', wrap: true },
-      { key: 'hsn', sub: ['gstRate'], subLabel: 'GST %' },
-      { key: 'qty' },
-      { key: 'rate' },
-      { key: 'gross', label: 'Gross' },
-      { key: 'addLess' },
-      { key: 'taxable', label: 'Taxable' },
-      { key: 'cgst', under: 'sgst', underLabel: 'SGST' },
-      { key: 'igst' },
-      { key: 'gst' },
-      { key: 'total' },
-      { key: 'paid' },
-      { key: 'balance' },
-      { key: 'status', sub: ['dueDate'], label: 'Status', subLabel: 'Due' },
-    ],
-    noteKey: 'note',
+    separateColumns: true,
     void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
     monthKey: 'billDate',
   },
@@ -214,8 +224,17 @@ export const purchaseRegister: ReportDefinition = {
   async run({ tx, params, rowCap }) {
     // A parent picked brings every one of its variants.
     const itemIds = await itemAndVariants(tx, params.itemId)
+    // Goods bills or expense bills; an unknown value refused in words (audit 14 Dec 2026: the Bills screen's
+    // Report had no way to ask for goods bills only, so it listed expense bills the screen does not show).
+    const kind = oneOrMany<'GOODS' | 'EXPENSE'>(params.kind, ['GOODS', 'EXPENSE'], 'kind of bill')
+    const kindWhere: Prisma.PurchaseInvoiceWhereInput[] = [
+      ...(kind?.length === 1 ? [kind[0] === 'EXPENSE' ? EXPENSE_BILL : GOODS_BILL] : []),
+      // Bought for a brand: the bill listed whole, as the Item filter lists it.
+      ...(params.brandId ? [billOfBrand(params.brandId)] : []),
+    ]
     const where: Prisma.PurchaseInvoiceWhereInput = {
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+      ...(params.warehouseId ? { warehouseId: params.warehouseId === 'none' ? null : params.warehouseId } : {}),
       ...(params.status
         ? { status: params.status as Prisma.EnumInvoiceStatusFilter['equals'] }
         : {}),
@@ -233,11 +252,13 @@ export const purchaseRegister: ReportDefinition = {
       // object silently replaces the first. Under AND, asking for PAID and
       // overdue at once correctly returns nothing instead of quietly
       // returning one of the two filters the reader did not ask for.
-      ...(params.overdue === 'true'
+      ...(params.overdue === 'true' || kindWhere.length
         ? {
             AND: [
-              { dueDate: { lt: new Date() } },
-              { status: { in: ['UNPAID', 'PARTIAL'] as const } },
+              ...(params.overdue === 'true'
+                ? ([{ dueDate: { lt: new Date() } }, { status: { in: ['UNPAID', 'PARTIAL'] } }] satisfies Prisma.PurchaseInvoiceWhereInput[])
+                : []),
+              ...kindWhere,
             ],
           }
         : {}),
@@ -261,12 +282,14 @@ export const purchaseRegister: ReportDefinition = {
     const live: Prisma.PurchaseInvoiceWhereInput = {
       AND: [where, { status: { not: 'CANCELLED' } }],
     }
-    const [lineRows, emptyBills, cancelledBills] = await Promise.all([
+    const [lineRows, chargeRows, emptyBills, cancelledBills] = await Promise.all([
       tx.purchaseInvoiceLine.count({ where: { bill: live } }),
+      // A charge prints a row of its own on a bill with lines.
+      tx.purchaseInvoiceCharge.count({ where: { bill: { AND: [live, { lines: { some: {} } }] } } }),
       tx.purchaseInvoice.count({ where: { AND: [live, { lines: { none: {} } }] } }),
       tx.purchaseInvoice.count({ where: { AND: [where, { status: 'CANCELLED' }] } }),
     ])
-    const totalRows = lineRows + emptyBills + cancelledBills
+    const totalRows = lineRows + chargeRows + emptyBills + cancelledBills
 
     const bills = await tx.purchaseInvoice.findMany({
       where,
@@ -289,13 +312,15 @@ export const purchaseRegister: ReportDefinition = {
         noteAdjustment: true,
         paidAmount: true,
         balanceAmount: true,
+        // TDS kept back when paying: part of what settles the bill, and in neither Paid (cash) nor the bill's TDS.
+        payments: { where: { status: 'POSTED' }, select: { tdsAmount: true } },
         status: true,
         isReverseCharge: true,
         notes: true,
-        supplier: { select: { name: true, gstin: true } },
-        po: { select: { poNumber: true } },
+        supplier: { select: { name: true, gstin: true, stateCode: true } },
+        po: { select: { poNumber: true, placeOfSupplyCode: true } },
         charges: {
-          select: { amount: true, chargeType: { select: { name: true } } },
+          select: { amount: true, gstRate: true, cgst: true, sgst: true, igst: true, chargeType: { select: { name: true } } },
         },
         lines: {
           orderBy: { sortOrder: 'asc' },
@@ -306,8 +331,13 @@ export const purchaseRegister: ReportDefinition = {
             unitPrice: true,
             uomFactor: true,
             gstRate: true,
+            taxableValue: true,
+            cgst: true,
+            sgst: true,
+            igst: true,
             item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
-            grnLine: { select: { grn: { select: { grnNumber: true } } } },
+            poLine: { select: { po: { select: { poNumber: true } } } },
+            grnLine: { select: { grn: { select: { grnNumber: true } }, poLine: { select: { po: { select: { poNumber: true } } } } } },
           },
         },
       },
@@ -315,12 +345,21 @@ export const purchaseRegister: ReportDefinition = {
 
     const rows: Array<Record<string, unknown>> = []
 
+    /** A line's own PO: the order line it bills, or the order line of the receipt line it bills; the bill's PO last. */
+    type BillRow = (typeof bills)[number]
+    const poOf = (b: BillRow, l: BillRow['lines'][number]) => l.poLine?.po.poNumber ?? l.grnLine?.poLine?.po.poNumber ?? b.po?.poNumber ?? ''
+
+    // Our own state: the place of supply of goods delivered to us, unless the PO named another.
+    const company = await tx.company.findFirst({ select: { stateCode: true, gstin: true } })
+    const ownState = company?.stateCode ?? fromGstin(company?.gstin)?.stateCode ?? null
+    const stateOf = (code?: string | null) => (code ? `${code} – ${stateName(code) ?? 'unknown state'}` : '')
+
     for (const [n, b] of bills.entries()) {
       const cancelled = b.status === 'CANCELLED'
       const lines = cancelled ? [] : b.lines
       // A whole bill or none of it: half a bill under the cap would print
       // totals that its own lines do not add up to.
-      if (rows.length + Math.max(1, lines.length) > rowCap) break
+      if (rows.length + (lines.length ? lines.length + b.charges.length : 1) > rowCap) break
 
       const document = {
         sr: n + 1,
@@ -330,7 +369,12 @@ export const purchaseRegister: ReportDefinition = {
         supplierInvoiceDate: b.supplierInvoiceDate,
         supplier: b.supplier?.name ?? '',
         gstin: b.supplier?.gstin ?? '',
-        poNumber: b.po?.poNumber ?? '',
+        supplierState: stateOf(b.supplier?.stateCode ?? fromGstin(b.supplier?.gstin)?.stateCode),
+        placeOfSupply: stateOf(b.po?.placeOfSupplyCode ?? ownState),
+        // Short, so the column stays one line: CGST + SGST within the state, IGST across.
+        taxType: cancelled ? '' : Number(b.igst) > 0 ? 'IGST' : Number(b.cgst) + Number(b.sgst) > 0 ? 'CGST + SGST' : 'No GST',
+        // Every PO the bill draws on; each line row then names its own.
+        poNumber: [...new Set(b.lines.map((l) => poOf(b, l)).filter(Boolean))].join(', ') || (b.po?.poNumber ?? ''),
         status: b.status,
         dueDate: b.dueDate,
       }
@@ -346,12 +390,19 @@ export const purchaseRegister: ReportDefinition = {
       const ratePerPiece = (l: (typeof lines)[number]) => Number(l.unitPrice) / (Number(l.uomFactor) || 1)
       const gross = lines.map((l) => round2(Number(l.qty) * ratePerPiece(l)))
       const grossTotal = round2(gross.reduce((s, g) => s + g, 0))
-      const taxable = Number(b.taxableAmount)
+      // A charge with no GST on it is not part of the GST base: it is printed on its own.
+      const noGst = (c: (typeof b.charges)[number]) => Number(c.cgst) + Number(c.sgst) + Number(c.igst) === 0
+      const nonGst = round2(b.charges.filter(noGst).reduce((s, c) => s + Number(c.amount), 0))
+      const billTaxable = Number(b.taxableAmount)
+      const taxable = round2(billTaxable - nonGst)
       const cgst = Number(b.cgst)
       const sgst = Number(b.sgst)
       const igst = Number(b.igst)
       const roundOff = Number(b.roundOff)
-      const tds = Number(b.tdsAmount)
+      const billTds = Number(b.tdsAmount)
+      const paymentTds = round2(b.payments.reduce((s, p) => s + Number(p.tdsAmount), 0))
+      // All TDS on the bill, so the row adds across: Total − TDS − Adjusted − Paid = Outstanding (audit 14 Dec 2026).
+      const tds = round2(billTds + paymentTds)
       const adjusted = Number(b.noteAdjustment)
 
       /*
@@ -362,9 +413,9 @@ export const purchaseRegister: ReportDefinition = {
        */
       const addLess = round2(taxable - grossTotal)
       const chargeTotal = round2(b.charges.reduce((s, c) => s + Number(c.amount), 0))
-      const discount = round2(grossTotal + chargeTotal - taxable)
+      const discount = round2(grossTotal + chargeTotal - billTaxable)
       const addLessParts = [
-        ...b.charges.map((c) => `${c.chargeType.name} ${signed(Number(c.amount))}`),
+        ...b.charges.map((c) => `${c.chargeType.name} ${signed(Number(c.amount))}${noGst(c) ? ' (no GST)' : ''}`),
         ...(Math.abs(discount) >= 0.01 ? [`Discount ${signed(-discount)}`] : []),
       ]
 
@@ -374,7 +425,8 @@ export const purchaseRegister: ReportDefinition = {
       const note = [
         ...addLessParts,
         Math.abs(roundOff) >= 0.01 ? `Round off ${signed(roundOff)}` : '',
-        tds > 0 ? `TDS${b.tdsSection ? ` ${b.tdsSection}` : ''} ${money(tds)}` : '',
+        billTds > 0 ? `TDS${b.tdsSection ? ` ${b.tdsSection}` : ''} ${money(billTds)}` : '',
+        paymentTds > 0 ? `TDS at payment ${money(paymentTds)}` : '',
         Math.abs(adjusted) >= 0.01 ? `Adjusted by notes ${money(adjusted)}` : '',
         b.isReverseCharge ? 'Reverse charge: the GST is ours to pay and is not in the bill total' : '',
         narration,
@@ -382,19 +434,15 @@ export const purchaseRegister: ReportDefinition = {
         .filter(Boolean)
         .join(' · ')
 
-      const totals = {
-        addLess,
-        taxable,
-        cgst,
-        sgst,
-        igst,
-        gst: round2(cgst + sgst + igst),
+      // What only the bill as a whole has: printed on its first row.
+      const billLevel = {
         roundOff,
         total: Number(b.totalAmount),
         tds,
         adjusted,
         paid: Number(b.paidAmount),
         balance: Number(b.balanceAmount),
+        tdsSection: billTds > 0 ? (b.tdsSection ?? '') : '',
         reverseCharge: b.isReverseCharge ? 'Yes' : '',
         addLessDetails: addLessParts.join(', '),
         narration,
@@ -402,14 +450,22 @@ export const purchaseRegister: ReportDefinition = {
       }
 
       if (lines.length === 0) {
-        rows.push({ ...document, ...totals })
+        rows.push({ ...document, addLess, taxable, nonGst, cgst, sgst, igst, gst: round2(cgst + sgst + igst), ...billLevel })
         continue
       }
 
-      lines.forEach((l, i) => {
+      /*
+       * Each line its own taxable value (after its share of any discount) and GST, as the bill priced it;
+       * each charge a row of its own. The rows then add down to the bill: Σ Taxable = its GST base, Σ GST =
+       * its GST, Σ Charges without GST, and Taxable + GST + those + Round Off = Bill Total.
+       */
+      const lineRows: Array<Record<string, unknown>> = lines.map((l, i) => {
         const description = l.description?.trim() ?? ''
-        rows.push({
+        const lineTaxable = round2(Number(l.taxableValue))
+        const [lc, ls, li] = [Number(l.cgst), Number(l.sgst), Number(l.igst)]
+        return {
           ...document,
+          poNumber: poOf(b, l),
           grnNumber: l.grnLine?.grn.grnNumber ?? '',
           itemCode: l.item.code,
           item: l.item.name,
@@ -422,21 +478,59 @@ export const purchaseRegister: ReportDefinition = {
           unit: l.item.uom?.symbol ?? '',
           rate: round2(ratePerPiece(l)),
           gross: gross[i],
-          ...(i === 0 ? totals : {}),
-        })
+          addLess: round2(lineTaxable - gross[i]),
+          taxable: lineTaxable,
+          cgst: lc,
+          sgst: ls,
+          igst: li,
+          gst: round2(lc + ls + li),
+        }
       })
+      const chargeRows: Array<Record<string, unknown>> = b.charges.map((c) => {
+        const free = noGst(c)
+        const [cc, cs, ci] = [Number(c.cgst), Number(c.sgst), Number(c.igst)]
+        return {
+          ...document,
+          item: c.chargeType.name,
+          description: free ? 'Charge — no GST' : 'Charge',
+          gstRate: free ? null : Number(c.gstRate) / 100,
+          addLess: free ? null : round2(Number(c.amount)),
+          taxable: free ? null : round2(Number(c.amount)),
+          nonGst: free ? round2(Number(c.amount)) : null,
+          cgst: free ? null : cc,
+          sgst: free ? null : cs,
+          igst: free ? null : ci,
+          gst: free ? null : round2(cc + cs + ci),
+        }
+      })
+      const billRows = [...lineRows, ...chargeRows]
+      // Paise the bill rounded at its own level (never more than a few): kept on its first row, so every
+      // column still adds to the bill's own figure.
+      const sum = (k: string) => billRows.reduce((t, r) => t + Number(r[k] ?? 0), 0)
+      const first = billRows[0]
+      for (const [k, want] of [['taxable', taxable], ['cgst', cgst], ['sgst', sgst], ['igst', igst]] as const) {
+        const gap = round2(want - sum(k))
+        if (Math.abs(gap) >= 0.01) first[k] = round2(Number(first[k] ?? 0) + gap)
+      }
+      first.addLess = round2(Number(first.taxable ?? 0) - Number(first.gross ?? 0))
+      first.gst = round2(Number(first.cgst ?? 0) + Number(first.sgst ?? 0) + Number(first.igst ?? 0))
+      Object.assign(first, billLevel)
+      rows.push(...billRows)
     }
 
-    // One entry per bill — its first line, which carries its figures.
-    const perBill: BillFigures[] = rows
-      .filter((r, i) => i === 0 || r.billNumber !== rows[i - 1].billNumber)
-      .map((r) => ({
+    // One entry per bill: its rows added up, and the figures only its first row carries.
+    const byBill = new Map<string, Array<Record<string, unknown>>>()
+    for (const r of rows) byBill.set(String(r.billNumber), [...(byBill.get(String(r.billNumber)) ?? []), r])
+    const add = (list: Array<Record<string, unknown>>, k: string) => round2(list.reduce((t, r) => t + Number(r[k] ?? 0), 0))
+    const perBill: BillFigures[] = [...byBill.values()]
+      .map((list) => ({ r: list[0], list }))
+      .map(({ r, list }) => ({
         billDate: r.billDate as Date,
         supplier: String(r.supplier ?? ''),
-        taxable: Number(r.taxable ?? 0),
-        cgst: Number(r.cgst ?? 0),
-        sgst: Number(r.sgst ?? 0),
-        igst: Number(r.igst ?? 0),
+        taxable: add(list, 'taxable'),
+        cgst: add(list, 'cgst'),
+        sgst: add(list, 'sgst'),
+        igst: add(list, 'igst'),
         total: Number(r.total ?? 0),
         paid: Number(r.paid ?? 0),
         balance: Number(r.balance ?? 0),
@@ -730,3 +824,107 @@ function summaryOf(bills: BillFigures[]): ReportAnalysis {
   }
 }
 
+/**
+ * The Purchase Register's GST by HSN (owner, 14 Dec 2026: SAB-style). Built from the register's own lines, so
+ * the two never disagree: grouped by HSN / SAC, GST rate and unit. A charge has no HSN of its own and is
+ * grouped as a charge; charges without GST and cancelled bills carry no GST and are left out.
+ */
+export const purchaseHsnSummary: ReportDefinition = {
+  id: 'purchase-hsn-summary',
+  module: 'purchase',
+  title: 'HSN Summary',
+  description: 'The purchase register’s GST by HSN / SAC code, rate and unit — quantity, taxable value, CGST, SGST and IGST.',
+  filters: purchaseRegister.filters,
+  columns: [
+    { key: 'hsn', label: 'HSN / SAC', type: 'text', width: 16 },
+    { key: 'gstRate', label: 'GST %', type: 'percent', width: 8 },
+    { key: 'uqc', label: 'UQC', type: 'text', width: 8 },
+    { key: 'qty', label: 'Total Qty', type: 'qty', unitKey: 'uqc', total: 'sum' },
+    { key: 'taxable', label: 'Taxable Value', type: 'money', total: 'sum' },
+    { key: 'cgst', label: 'CGST', type: 'money', total: 'sum' },
+    { key: 'sgst', label: 'SGST', type: 'money', total: 'sum' },
+    { key: 'igst', label: 'IGST', type: 'money', total: 'sum' },
+    { key: 'gst', label: 'Total GST', type: 'money', total: 'sum' },
+    { key: 'value', label: 'Total Value', type: 'money', total: 'sum' },
+    { key: 'lines', label: 'Lines', type: 'integer', total: 'sum' },
+    // One bill can sit under several codes, so this does not add down.
+    { key: 'bills', label: 'Bills', type: 'integer', total: 'none' },
+  ],
+  register: { noun: { one: 'HSN line', many: 'HSN lines' }, separateColumns: true, monthKey: false },
+
+  async run(ctx) {
+    const reg = await purchaseRegister.run(ctx)
+    type Group = { hsn: string; gstRate: number; uqc: string; qty: number; taxable: number; cgst: number; sgst: number; igst: number; lines: number; bills: Set<string> }
+    const groups = new Map<string, Group>()
+    for (const r of reg.rows) {
+      if (r.status === 'CANCELLED' || r.gstRate == null || r.taxable == null) continue
+      const charge = String(r.description ?? '').startsWith('Charge')
+      const hsn = charge ? 'Charges (no HSN)' : String(r.hsn || 'No HSN')
+      const uqc = charge ? '' : String(r.unit ?? '')
+      const key = `${hsn}|${Number(r.gstRate)}|${uqc}`
+      const g = groups.get(key) ?? { hsn, gstRate: Number(r.gstRate), uqc, qty: 0, taxable: 0, cgst: 0, sgst: 0, igst: 0, lines: 0, bills: new Set<string>() }
+      g.qty += charge ? 0 : Number(r.qty ?? 0)
+      g.taxable += Number(r.taxable ?? 0)
+      g.cgst += Number(r.cgst ?? 0)
+      g.sgst += Number(r.sgst ?? 0)
+      g.igst += Number(r.igst ?? 0)
+      g.lines += 1
+      g.bills.add(String(r.billNumber))
+      groups.set(key, g)
+    }
+    const rows = [...groups.values()]
+      .sort((a, b) => a.hsn.localeCompare(b.hsn) || a.gstRate - b.gstRate || a.uqc.localeCompare(b.uqc))
+      .map((g) => {
+        const gst = round2(g.cgst + g.sgst + g.igst)
+        return {
+          hsn: g.hsn,
+          gstRate: g.gstRate,
+          uqc: g.uqc,
+          qty: g.uqc ? Math.round(g.qty * 1000) / 1000 : null,
+          taxable: round2(g.taxable),
+          cgst: round2(g.cgst),
+          sgst: round2(g.sgst),
+          igst: round2(g.igst),
+          gst,
+          value: round2(g.taxable + gst),
+          lines: g.lines,
+          bills: g.bills.size,
+        }
+      })
+    const taxable = round2(rows.reduce((t, r) => t + r.taxable, 0))
+    const gst = round2(rows.reduce((t, r) => t + r.gst, 0))
+    const codes = new Set(rows.map((r) => r.hsn)).size
+    return {
+      rows,
+      analysis: {
+        headline: rows.length
+          ? `₹${taxable.toLocaleString('en-IN')} taxable and ₹${gst.toLocaleString('en-IN')} GST across ${codes} ${codes === 1 ? 'code' : 'codes'}.`
+          : 'No GST on any bill in this period.',
+        kpis: [
+          { label: 'Taxable value', value: rows.length ? taxable : null, format: 'money', basis: 'on the bills, before GST' },
+          { label: 'Total GST', value: rows.length ? gst : null, format: 'money', basis: 'CGST + SGST + IGST' },
+          { label: 'HSN / SAC codes', value: rows.length ? codes : null, format: 'integer', basis: `${rows.length} ${rows.length === 1 ? 'line' : 'lines'} by rate and unit` },
+        ],
+        panels: (
+          [
+            {
+              title: 'Taxable value by HSN',
+              question: 'ranking',
+              format: 'money',
+              points: topWithRest(
+                [...new Set(rows.map((r) => r.hsn))].map((h) => ({ label: h, value: round2(rows.filter((r) => r.hsn === h).reduce((t, r) => t + r.taxable, 0)) })),
+                10,
+              ),
+            },
+          ] as Panel[]
+        ).filter((p) => p.points.length > 0),
+        insights: [],
+        caveats: [
+          'Built from the Purchase Register’s own lines, with its filters: every figure here adds to the register’s.',
+          'A charge (freight, packing) carries no HSN of its own and is grouped as a charge. Charges without GST and cancelled bills carry no GST and are left out.',
+          ...(reg.totalRows ? [`Built from the first ${reg.rows.length.toLocaleString('en-IN')} register lines: narrow the period for every bill.`] : []),
+        ],
+      },
+    }
+  },
+}

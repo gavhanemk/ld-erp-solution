@@ -126,23 +126,30 @@ const NAMES = new Set(['item', 'supplier', 'customer', 'jobWorker', 'description
  * printed in the figure ("2,316.00 mtr") instead of in a column of its own.
  * Past two quantities a Unit column is the narrower of the two.
  */
-function printFor(columns: ReportColumn[]): RegisterColumn[] {
+function printFor(columns: ReportColumn[], separate = false): RegisterColumn[] {
   const keys = new Set(columns.map((c) => c.key))
   const withUnit = columns.filter((c) => c.type === 'qty' && c.unitKey)
   const unitKey = withUnit[0]?.unitKey
+  // Separate columns: the unit and the item code keep columns of their own.
   const inline =
-    unitKey != null && withUnit.length <= 2 && withUnit.every((c) => c.unitKey === unitKey)
+    !separate && unitKey != null && withUnit.length <= 2 && withUnit.every((c) => c.unitKey === unitKey)
+  const codeUnderName = !separate && keys.has('item') && keys.has('itemCode')
 
   const out: RegisterColumn[] = []
   for (const c of columns) {
     if (inline && c.key === unitKey) continue
-    if (c.key === 'itemCode' && keys.has('item')) continue
-    if (c.key === 'item' && keys.has('itemCode')) {
+    if (codeUnderName && c.key === 'itemCode') continue
+    if (codeUnderName && c.key === 'item') {
       out.push({ key: 'item', sub: ['itemCode'], subLabel: 'Code', wrap: true, wide: true })
       continue
     }
     const words = c.type === 'text' && !CODE.test(c.key)
-    out.push({ key: c.key, ...(words ? { wrap: true, ...(NAMES.has(c.key) ? { wide: true } : {}) } : {}) })
+    // Separate columns: free text the workbook gives a wide column (a narration, a breakdown) gets room on
+    // screen and paper too, rather than a word to a line (14 Dec 2026).
+    const width = c.width ?? 0
+    const wide = NAMES.has(c.key) || (separate && width >= 20)
+    const long = separate && width >= 28
+    out.push({ key: c.key, ...(words ? { wrap: true, ...(wide ? { wide: true } : {}), ...(long ? { long: true } : {}) } : {}) })
   }
   return out
 }
@@ -158,7 +165,7 @@ export function resolveRegister(def: ReportDefinition, columns = resolveColumns(
     documentKey,
     noun: o.noun ?? { one: 'entry', many: 'entries' },
     lineKeys: !documentKey ? all : (o.lineKeys ?? all.filter((k) => !documentColumns.has(k))),
-    print: o.print ?? printFor(columns),
+    print: o.print ?? printFor(columns, o.separateColumns),
     noteKey: o.noteKey,
     void: o.void,
     monthKey:

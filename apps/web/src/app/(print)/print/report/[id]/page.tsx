@@ -8,6 +8,7 @@ import { HEAVY, SANS } from '@/components/print/doc'
 import {
   RegisterSheet,
   columnsKey,
+  blankColumns,
   paperFor,
   readHiddenColumns,
   shownColumns,
@@ -18,7 +19,7 @@ import {
 /**
  * A report, printed — and saved as the PDF.
  *
- * The same sheet the report screen shows, laid on an A4: landscape for a
+ * The same sheet the report screen shows, laid on an A4 (an A3 when wider than an A4 holds): landscape for a
  * report too wide for a portrait page, which is most of them. The browser
  * saves a PDF by printing to one, so the PDF is this page and nothing else:
  * there is no second, slightly different document to keep in step with it.
@@ -173,8 +174,10 @@ function RegisterPrint() {
 
   const { letterhead, generatedAt, generatedBy, spec } = data.register
   // The paper is chosen for the columns that print: the ones on screen, less any put away.
-  const paper = paperFor(shownColumns(spec, readHiddenColumns(columnsKey(data.report))).length)
-  const width = paper.landscape ? '297mm' : '210mm'
+  const shown = shownColumns(spec, readHiddenColumns(columnsKey(data.report)))
+  // Columns blank on every row are left off the paper (RegisterSheet), so they do not count toward the sheet.
+  const paper = paperFor(shown.length - blankColumns(shown, data.rows).length)
+  const width = paper.sheet === 'A3' ? '420mm' : paper.landscape ? '297mm' : '210mm'
   const running = [letterhead.name, data.report.title, data.periodLabel].filter(Boolean).join('  ·  ')
   const footer = `Generated on ${stampOf(generatedAt)}${generatedBy ? ` by ${generatedBy}` : ''}`
 
@@ -191,7 +194,7 @@ function RegisterPrint() {
    */
   const pageCss = `
 @page {
-  size: A4 ${paper.landscape ? 'landscape' : 'portrait'};
+  size: ${paper.sheet} ${paper.landscape ? 'landscape' : 'portrait'};
   margin: 10mm 6mm 11mm;
   @top-left { content: ${cssText(running)}; font: 600 6.5pt/1.3 "Helvetica Neue", Arial, sans-serif; letter-spacing: .04em; color: #000; vertical-align: bottom; padding-bottom: 2mm; }
   @bottom-left { content: ${cssText(footer)}; font: 600 6.5pt/1.3 "Helvetica Neue", Arial, sans-serif; letter-spacing: .04em; color: #000; border-top: 0.75pt solid #000; vertical-align: top; padding-top: 2mm; }

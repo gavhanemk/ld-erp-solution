@@ -413,6 +413,8 @@ export interface RegisterColumn {
   wrap?: boolean
   /** A party's or an item's name: given room for a few words before it wraps. */
   wide?: boolean
+  /** Free text — a narration, a breakdown — given room for a line of words before it wraps. */
+  long?: boolean
 }
 
 /**
@@ -448,6 +450,14 @@ export interface RegisterOptions {
   lineKeys?: string[]
   /** What prints, left to right, on screen and on paper. Absent: worked out from the columns. */
   print?: RegisterColumn[]
+  /**
+   * Every field in a column of its own, on screen and on paper: an item's code
+   * beside its name and a quantity's unit beside it, nothing printed under
+   * anything (owner, 14 Dec 2026: the purchase reports). Used when `print` is
+   * not given. The person hides what they do not need with Columns; a register
+   * too wide for an A4 prints on an A3.
+   */
+  separateColumns?: boolean
   /** A text column printed as a note under a document's lines, when it has one. */
   noteKey?: string
   /**

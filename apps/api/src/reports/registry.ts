@@ -1,10 +1,11 @@
 import type { ReportDefinition, ReportParams } from './types'
 import { resolveSection, type ResolvedReport } from './sections'
-import { purchaseRegister } from './definitions/purchase-register'
+import { purchaseHsnSummary, purchaseRegister } from './definitions/purchase-register'
 import { supplierOutstanding } from './definitions/supplier-outstanding'
 import { goodsReceiptRegister } from './definitions/goods-receipt-register'
 import { purchaseOrderStatus } from './definitions/purchase-order-status'
 import { noteRegister } from './definitions/note-register'
+import { purchaseReturnRegister } from './definitions/purchase-return-register'
 import { indentAgainstPo } from './definitions/indent-against-po'
 import { purchasesByItem } from './definitions/purchases-by-item'
 import { grnQcRegister } from './definitions/grn-qc'
@@ -34,9 +35,16 @@ export const REPORTS: ReportDefinition[] = [
   // GRN Against Bill (Goods Receipt Register), Rejected on QC (GRN QC
   // Register), Pending PO Items (Purchase Order Status) and the Expenses
   // Booking Register (Purchases by Item); old links to them land on these.
-  // The TDS Register is the one addition since: nothing else lists the tax
-  // kept back from suppliers.
-  purchaseRegister,
+  // Two additions since: the TDS Register (nothing else lists the tax kept back
+  // from suppliers) and the Purchase Return Register (14 Dec 2026) — ten in all.
+  // The bills, and their GST by HSN (14 Dec 2026): one report, two tabs.
+  withSections(
+    { id: purchaseRegister.id, module: purchaseRegister.module, title: purchaseRegister.title, description: purchaseRegister.description },
+    [
+      { key: 'bills', label: 'Bills', report: purchaseRegister },
+      { key: 'hsn', label: 'HSN Summary', report: purchaseHsnSummary },
+    ],
+  ),
   purchasesByItem,
   goodsReceiptRegister,
   grnQcRegister,
@@ -44,6 +52,8 @@ export const REPORTS: ReportDefinition[] = [
   indentAgainstPo,
   supplierOutstanding,
   noteRegister,
+  // Goods sent back, line by line, with the debit note each wrote (audit 14 Dec 2026: the challans had no register).
+  purchaseReturnRegister,
   // Deducted, and what is still to deduct (owner, 12 Dec 2026): one report, two tabs.
   withSections(
     { id: tdsRegister.id, module: tdsRegister.module, title: tdsRegister.title, description: tdsRegister.description },

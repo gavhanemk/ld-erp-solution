@@ -4,6 +4,7 @@ import { ITEM_SHADE } from '../../lib/fabric'
 import {
   dateRangeFilters,
   dayRange,
+  istDaysBetween,
   itemAndVariants,
   itemFilter,
   round2,
@@ -13,6 +14,7 @@ import {
   shadeOf,
   supplierFilter,
   topWithRest,
+  purchaseBrandFilter,
 } from './shared'
 
 /*
@@ -43,7 +45,6 @@ const SHOW_WORDS: Record<string, string> = {
   DUE: 'Still due only',
 }
 
-const DAY = 86_400_000
 
 /** How late the goods still owed are, for the ageing chart. */
 const LATE_BANDS = [
@@ -76,6 +77,7 @@ export const purchaseOrderStatus: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'status',
       label: 'Order Status',
@@ -91,11 +93,11 @@ export const purchaseOrderStatus: ReportDefinition = {
     { ...searchFilter, help: 'Order number, reference or supplier name' },
   ],
   columns: [
-    { key: 'poDate', label: 'Order Date', type: 'date', width: 13 },
-    { key: 'poNumber', label: 'Order No.', type: 'text', width: 14 },
+    { key: 'poDate', label: 'PO Date', type: 'date', width: 13 },
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 14 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'reference', label: 'Reference', type: 'text', width: 16 },
-    { key: 'deliveryDate', label: 'Wanted By', type: 'date', width: 13 },
+    { key: 'deliveryDate', label: 'Delivery Date', type: 'date', width: 13 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     ...shadeColumns,
@@ -103,7 +105,11 @@ export const purchaseOrderStatus: ReportDefinition = {
     { key: 'orderedQty', label: 'Ordered', type: 'qty', total: 'sum' },
     { key: 'receivedQty', label: 'Received', type: 'qty', total: 'sum' },
     { key: 'pendingQty', label: 'Still Due', type: 'qty', total: 'sum' },
+    { key: 'shortClosedQty', label: 'Closed Short', type: 'qty', total: 'sum' },
+    { key: 'shortCloseReason', label: 'Why Closed Short', type: 'text', width: 26 },
     { key: 'billedQty', label: 'Billed', type: 'qty', total: 'sum' },
+    { key: 'grnNumbers', label: 'GRN No(s).', type: 'text', width: 18 },
+    { key: 'billNumbers', label: 'Purchase Bill No(s).', type: 'text', width: 18 },
     { key: 'rate', label: 'Rate', type: 'money', total: 'none' },
     { key: 'lineValue', label: 'Order Value', type: 'money', total: 'sum' },
     { key: 'pendingValue', label: 'Value Still Due', type: 'money', total: 'sum' },
@@ -144,6 +150,9 @@ export const purchaseOrderStatus: ReportDefinition = {
     documentKey: 'poNumber',
     noun: { one: 'order', many: 'orders' },
     documentColumns: ['poDate', 'poNumber', 'supplier', 'reference'],
+    void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run({ tx, params, rowCap }) {
@@ -167,6 +176,7 @@ export const purchaseOrderStatus: ReportDefinition = {
         isService: false,
         status: { in: wanted as Prisma.EnumPurchaseOrderStatusFilter['in'] },
         ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+        ...(params.brandId ? { brandId: params.brandId } : {}),
         ...(range ? { poDate: range } : {}),
         ...(params.q
           ? {
@@ -191,6 +201,7 @@ export const purchaseOrderStatus: ReportDefinition = {
         uomFactor: true,
         discount: true,
         shortClosed: true,
+        shortCloseReason: true,
         item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
         po: {
           select: {
@@ -205,19 +216,16 @@ export const purchaseOrderStatus: ReportDefinition = {
         grnLines: {
           select: {
             receivedQty: true,
-            grn: { select: { status: true } },
+            grn: { select: { status: true, grnNumber: true } },
             // What the supplier has billed against what arrived on this line.
             billLines: {
               where: { bill: { status: { not: 'CANCELLED' } } },
-              select: { qty: true },
+              select: { qty: true, bill: { select: { billNumber: true } } },
             },
           },
         },
       },
     })
-
-    const today = new Date()
-    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate())
 
     const all = lines.map((l) => {
       const arrived = l.grnLines.filter((g) => g.grn.status !== 'CANCELLED')
@@ -230,11 +238,12 @@ export const purchaseOrderStatus: ReportDefinition = {
       const stillComing = OPEN.has(l.po.status) && !l.shortClosed
       const pendingQty = stillComing ? round2(Math.max(0, orderedQty - receivedQty)) : 0
       // Quantities here are in pieces; a line bought in a pack is priced per it, so its rate per piece.
-      const rate = round2((Number(l.unitRate) / (Number(l.uomFactor) || 1)) * (1 - Number(l.discount) / 100))
+      // Values from the exact rate, rounded once (audit 14 Dec 2026: 1,200 pcs at ₹100 a box of 12 came to ₹9,996).
+      const exactRate = (Number(l.unitRate) / (Number(l.uomFactor) || 1)) * (1 - Number(l.discount) / 100)
+      const rate = round2(exactRate)
+      const shortClosedQty = l.shortClosed ? round2(Math.max(0, orderedQty - receivedQty)) : 0
       const wantedBy = l.po.deliveryDate
-      const dueDay = wantedBy
-        ? new Date(wantedBy.getFullYear(), wantedBy.getMonth(), wantedBy.getDate())
-        : null
+      const cancelled = l.po.status === 'CANCELLED'
       return {
         poDate: l.po.poDate,
         poNumber: l.po.poNumber,
@@ -248,15 +257,18 @@ export const purchaseOrderStatus: ReportDefinition = {
         orderedQty,
         receivedQty,
         pendingQty,
+        shortClosedQty,
+        shortCloseReason: l.shortClosed ? (l.shortCloseReason ?? '') : '',
         billedQty,
+        // The receipts this line came in on and the bills for them (cancelled receipts left out).
+        grnNumbers: [...new Set(arrived.map((g) => g.grn.grnNumber))].join(', '),
+        billNumbers: [...new Set(arrived.flatMap((g) => g.billLines.map((b) => b.bill.billNumber)))].join(', '),
         rate,
-        lineValue: round2(orderedQty * rate),
-        pendingValue: round2(pendingQty * rate),
+        lineValue: round2(orderedQty * exactRate),
+        pendingValue: round2(pendingQty * exactRate),
         status: l.po.status,
-        daysLate:
-          pendingQty > 0 && dueDay
-            ? Math.max(0, Math.floor((startOfToday.getTime() - dueDay.getTime()) / DAY))
-            : 0,
+        // In India's days (the live API runs on UTC).
+        daysLate: !cancelled && pendingQty > 0 && wantedBy ? Math.max(0, istDaysBetween(wantedBy)) : 0,
       }
     })
 
@@ -307,8 +319,12 @@ export const purchaseOrderStatus: ReportDefinition = {
       )
     }
 
+    // A cancelled order prints its lines with no figures, so nothing can add it (audit 14 Dec 2026).
+    const BLANK_WHEN_CANCELLED = ['orderedQty', 'receivedQty', 'pendingQty', 'shortClosedQty', 'billedQty', 'lineValue', 'pendingValue', 'daysLate'] as const
+    const printed = rows.map((r) => (r.status === 'CANCELLED' ? { ...r, ...Object.fromEntries(BLANK_WHEN_CANCELLED.map((k) => [k, null])) } : r))
+
     return {
-      rows,
+      rows: printed,
       // The cap counts order lines fetched; with "still due only" the fully
       // received ones are dropped after, which the Notes sheet says.
       totalRows: found > rowCap ? found : undefined,
