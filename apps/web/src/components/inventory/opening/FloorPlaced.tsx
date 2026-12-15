@@ -2,19 +2,26 @@
 
 import Link from 'next/link'
 import { ExternalLink, Factory, Printer } from 'lucide-react'
+import { stickerLinks } from './floorLinks'
 
-/** What a save put on the Production Floor (spec §5): the orders, the bundles, and how many stages they are at. */
+/**
+ * What a save put on the Production Floor (spec §5): the orders — each with
+ * the opening cut records this entry's bundles on it hang off — the bundles,
+ * and how many stages they are at.
+ */
 export interface FloorDone {
-  mos?: Array<{ id: string; moNumber: string; made: boolean }>
-  bundles?: Array<{ id: string; code: string; moId: string }>
+  mos?: Array<{ id: string; moNumber: string; made: boolean; cuttings?: string[] }>
+  bundles?: Array<{ id: string; code: string; moId: string; cuttingId?: string }>
   stages?: number
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
-/** A production order's bundle stickers: the print page takes one order at a time. */
-const printUrl = (moId: string, ids: string[]) => `/print/bundles?mo=${moId}&ids=${ids.join(',')}`
 const floorUrl = (moNumber: string) => `/production/floor?tab=cards&q=${encodeURIComponent(moNumber)}`
 const open = (url: string) => window.open(url, '_blank', 'noopener')
+/** An order's bundle stickers: the print page takes one order at a time, by its opening cut records (floorLinks). */
+const printOrder = (m: { id: string; cuttings?: string[]; ids: string[] }) => {
+  for (const url of stickerLinks(m, m.ids)) open(url)
+}
 
 /**
  * After saving opening stock: the semi-finished pieces that went onto the
@@ -27,7 +34,7 @@ export function FloorPlaced({ done }: { done: FloorDone }) {
   if (!bundles.length) return null
   const orders = (done.mos ?? []).map((m) => ({ ...m, ids: bundles.filter((b) => b.moId === m.id).map((b) => b.id) })).filter((m) => m.ids.length)
   const printAll = () => {
-    for (const m of orders) open(printUrl(m.id, m.ids))
+    for (const m of orders) printOrder(m)
   }
   return (
     <div className="border-border rounded-lg border" aria-label="On the production floor">
@@ -50,7 +57,7 @@ export function FloorPlaced({ done }: { done: FloorDone }) {
             </span>
             <span className="ml-auto flex flex-wrap items-center gap-1.5">
               {orders.length > 1 && (
-                <button type="button" className="btn-ghost h-7 px-2 text-xs" onClick={() => open(printUrl(m.id, m.ids))} aria-label={`Print the stickers of ${m.moNumber}`}>
+                <button type="button" className="btn-ghost h-7 px-2 text-xs" onClick={() => printOrder(m)} aria-label={`Print the stickers of ${m.moNumber}`}>
                   <Printer size={12} /> Print {plural(m.ids.length, 'sticker', 'stickers')}
                 </button>
               )}

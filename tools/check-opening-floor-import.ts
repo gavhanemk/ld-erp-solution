@@ -23,6 +23,7 @@ import ExcelJS from 'exceljs'
 import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
 import { approvedBom } from './testBom'
+import { stickerLinks } from '../apps/web/src/components/inventory/opening/floorLinks'
 
 const API = (process.env.E2E_API || 'http://localhost:5106/api').replace(/\/+$/, '')
 const SFG_HEADS = ['Style / Article No.', 'Process', 'Colour', 'Size', 'Opening Quantity', 'Rate / Valuation', 'Department', 'Location', 'Order Reference', 'Batch / Bundle Reference', 'Stock Status', 'Remarks', 'Own Brand', 'Customer']
@@ -251,6 +252,35 @@ async function main() {
   check('the same sheet again: every row already brought in', rowsOf(again).length === 4 && rowsOf(again).every((r) => /Already brought in on OPS-/.test(r.problems.join(' ')) && !r.goesTo), rowsOf(again))
   const twice = await call('POST', '/inventory/opening-stock/import', { ...(await asSheet(good, `ofi-good-${stamp}`)), confirm: true, requestKey: `zz-ofi-sheet-${stamp}` })
   check('the same save sent twice: the first one back, with its bundles', twice.status === 200 && twice.body?.data?.again === true && twice.body?.data?.bundles?.length === 4 && twice.body?.data?.mos?.length === 4, twice.body?.data)
+
+  // ── Printing the bundle stickers: one short link per order, by the opening cut records, never a list of bundles. ──
+  // The links are built as the screen builds them (floorLinks), and each is asked of the stickers endpoint the print page calls.
+  type Placed = { id: string; moNumber: string; made: boolean; cuttings?: string[] }
+  const entryBundles = (data?.bundles ?? []) as Array<{ id: string; moId: string }>
+  const printed = await Promise.all(
+    (mos as Placed[]).map(async (m) => {
+      const links = stickerLinks(m, entryBundles.filter((b) => b.moId === m.id).map((b) => b.id))
+      const query = links.length === 1 ? new URL(links[0], 'http://x').searchParams : null
+      query?.delete('mo')
+      const got = query ? (((await call('GET', `/production/orders/${m.id}/stickers?${query}`)).body?.data?.bundles ?? []) as Array<{ id: string }>).map((b) => b.id).sort() : []
+      return { mo: m.moNumber, made: m.made, links, got, want: entryBundles.filter((b) => b.moId === m.id).map((b) => b.id).sort() }
+    }),
+  )
+  check(
+    'each order prints from one short link by its opening cut records, with no list of bundles, whether made by the entry or added to',
+    printed.length === 4 && printed.every((p) => p.links.length === 1 && /[?&]cutting=/.test(p.links[0]) && !/[?&]ids=/.test(p.links[0]) && p.links[0].length < 200),
+    printed.map((p) => ({ mo: p.mo, links: p.links })),
+  )
+  check(
+    "the stickers endpoint gives back exactly the entry's bundles for each link — not the bundle placed on the grown order earlier by hand",
+    printed.every((p) => p.got.length > 0 && JSON.stringify(p.got) === JSON.stringify(p.want)) && !printed.some((p) => p.got.includes(handData?.bundles?.[0]?.id)),
+    printed.map((p) => ({ mo: p.mo, made: p.made, got: p.got.length, want: p.want.length })),
+  )
+  const twiceMos = (twice.body?.data?.mos ?? []) as Placed[]
+  check('a save sent twice gives back the same opening cut records to print by', (mos as Placed[]).every((m) => JSON.stringify(twiceMos.find((t) => t.id === m.id)?.cuttings) === JSON.stringify(m.cuttings)), { mos, twiceMos })
+  const many = Array.from({ length: 550 }, (_, i) => `c${String(i).padStart(24, '0')}`)
+  const fallback = stickerLinks({ id: 'cmo0000000000000000000000' }, many)
+  check('without the cut records, a long list of bundles is split so no link passes 4 KB', fallback.length === 6 && fallback.every((l) => l.length < 4096) && fallback.flatMap((l) => new URL(l, 'http://x').searchParams.get('ids')!.split(',')).length === 550, fallback.map((l) => l.length))
 
   // ── The 19-column sheet: fabric at the cutting floor still goes to stock; a garment there goes on the floor. ──
   const base = { 'Opening Date': today, 'Stock Status': 'OK' }

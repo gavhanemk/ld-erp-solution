@@ -2095,7 +2095,7 @@ export async function savedFor(requestKey: string | null | undefined) {
     prisma.openingStockLine.findMany({
       where: { openingStockId: doc.id, bundleId: { not: null } },
       orderBy: { rowNo: 'asc' },
-      select: { departmentId: true, bundle: { select: { id: true, code: true, moId: true } }, mo: { select: { id: true, moNumber: true, openingEntryId: true } } },
+      select: { departmentId: true, bundle: { select: { id: true, code: true, moId: true, cuttingOrderId: true } }, mo: { select: { id: true, moNumber: true, openingEntryId: true } } },
     }),
   ])
   return {
@@ -2106,7 +2106,11 @@ export async function savedFor(requestKey: string | null | undefined) {
     floorsMade: [] as string[],
     itemsMade: [] as Array<{ code: string; name: string }>,
     ...floorDone(
-      placed.flatMap((l) => (l.bundle && l.mo ? [{ bundle: l.bundle, mo: { id: l.mo.id, moNumber: l.mo.moNumber, made: l.mo.openingEntryId === doc.id }, departmentId: l.departmentId }] : [])),
+      placed.flatMap((l) =>
+        l.bundle && l.mo
+          ? [{ bundle: { id: l.bundle.id, code: l.bundle.code, moId: l.bundle.moId, cuttingId: l.bundle.cuttingOrderId }, mo: { id: l.mo.id, moNumber: l.mo.moNumber, made: l.mo.openingEntryId === doc.id }, departmentId: l.departmentId }]
+          : [],
+      ),
     ),
     again: true,
   }
@@ -2114,12 +2118,20 @@ export async function savedFor(requestKey: string | null | undefined) {
 
 /**
  * What a save put on the Production Floor, for the screen: each order once
- * (made by this entry, or one it added to), each bundle to print, and how
- * many stages they are at.
+ * (made by this entry, or one it added to) with the opening cut records its
+ * bundles of this entry hang off — exactly those bundles, so the stickers
+ * print by them, a short link however many bundles there are — each bundle,
+ * and how many stages they are at.
  */
-function floorDone(placed: Array<{ bundle: { id: string; code: string; moId: string }; mo: { id: string; moNumber: string; made: boolean }; departmentId: string | null }>) {
+function floorDone(placed: Array<{ bundle: { id: string; code: string; moId: string; cuttingId: string }; mo: { id: string; moNumber: string; made: boolean }; departmentId: string | null }>) {
+  const mos = new Map<string, { id: string; moNumber: string; made: boolean; cuttings: string[] }>()
+  for (const p of placed) {
+    const mo = mos.get(p.mo.id) ?? { ...p.mo, cuttings: [] }
+    if (!mo.cuttings.includes(p.bundle.cuttingId)) mo.cuttings.push(p.bundle.cuttingId)
+    mos.set(p.mo.id, mo)
+  }
   return {
-    mos: [...new Map(placed.map((p) => [p.mo.id, p.mo])).values()],
+    mos: [...mos.values()],
     bundles: placed.map((p) => p.bundle),
     stages: new Set(placed.map((p) => p.departmentId)).size,
   }
@@ -2356,7 +2368,7 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
         floorRows.flatMap((r) => {
           const p = onFloor?.placed.get(String(r.plan.row))
           const mo = p ? moById.get(p.moId) : undefined
-          return p && mo ? [{ bundle: { id: p.bundleId, code: p.code, moId: p.moId }, mo, departmentId: r.ready!.departmentId }] : []
+          return p && mo ? [{ bundle: { id: p.bundleId, code: p.code, moId: p.moId, cuttingId: p.cuttingId }, mo, departmentId: r.ready!.departmentId }] : []
         }),
       )
       return { id: doc.id, number, lines: rows.length, stickers, kept, floorsMade: made, itemsMade, ...floor }

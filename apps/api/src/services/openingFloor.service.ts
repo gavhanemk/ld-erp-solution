@@ -525,7 +525,7 @@ async function putOnFloor(tx: Tx, moId: string, ds: Decision[], entry: { id: str
   ])
   let bundleNo = last._max.bundleNo ?? 0
   let cutNo = Math.max(0, ...numbered.map((c) => Number(c.cutOrderNumber.slice(prefix.length)) || 0))
-  const placed = new Map<string, { moId: string; bundleId: string; code: string }>()
+  const placed = new Map<string, { moId: string; bundleId: string; code: string; cuttingId: string }>()
   const links: LinkInput[] = []
   let total = 0
   for (const l of byLine(ds)) {
@@ -578,7 +578,7 @@ async function putOnFloor(tx: Tx, moId: string, ds: Decision[], entry: { id: str
         createdById: userId,
         moves: [{ stepId: step.id, bundleId: bundle.id, bucket: bucketOf(d.row.status, step.kind), qty: d.row.qty }],
       })
-      placed.set(d.row.key, { moId, bundleId: bundle.id, code: bundle.code })
+      placed.set(d.row.key, { moId, bundleId: bundle.id, code: bundle.code, cuttingId: cut.id })
     }
     total += pieces
   }
@@ -594,14 +594,16 @@ async function putOnFloor(tx: Tx, moId: string, ds: Decision[], entry: { id: str
  * whole when any row is (planOpeningFloor says why). An MO it makes — new for
  * opening, or from a sales order — is marked as made by this entry; an MO made
  * before never is (ruling, 15 Dec 2026), so taking the entry back removes only
- * what it made.
+ * what it made. Each row comes back with its bundle and the opening cut record
+ * it hangs off: one call's bundles on an order are exactly those cuts', so
+ * their stickers print by them (a short link, however many bundles).
  */
 export async function placeOpeningFloor(
   tx: Tx,
   rows: OpeningFloorRow[],
   entry: { id: string; number: string },
   userId: string,
-): Promise<{ mos: Array<{ id: string; moNumber: string; made: boolean }>; placed: Map<string, { moId: string; bundleId: string; code: string }> }> {
+): Promise<{ mos: Array<{ id: string; moNumber: string; made: boolean }>; placed: Map<string, { moId: string; bundleId: string; code: string; cuttingId: string }> }> {
   // The orders it goes on are locked first, then every row is checked again: their room is read
   // under the lock, as a cutting's is, so two entries saved at once cannot both take the last pieces.
   const first = await decide(tx, rows)
@@ -613,7 +615,7 @@ export async function placeOpeningFloor(
   const groups = new Map<string, Decision[]>()
   for (const d of decided) groups.set(d.group, [...(groups.get(d.group) ?? []), d])
   const mos: Array<{ id: string; moNumber: string; made: boolean }> = []
-  const placed = new Map<string, { moId: string; bundleId: string; code: string }>()
+  const placed = new Map<string, { moId: string; bundleId: string; code: string; cuttingId: string }>()
   for (const ds of groups.values()) {
     const t = ds[0].target!
     let moId: string
