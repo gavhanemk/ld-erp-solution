@@ -1091,11 +1091,16 @@ function JobWorkScreen() {
                 <PackageCheck size={15} /> Receive back
               </button>
             )}
-            <button className="btn-secondary" onClick={() => setSending(true)}>
+            {/* Staff start job work with Send out: its order is made with the challan. Planning an
+                order first (rate and quantity agreed before anything goes) is for managers only
+                (owner, 15 Dec 2026: two ways, so nobody is confused). */}
+            {can('inventory', 'approve') && (
+              <button className="btn-secondary" onClick={() => setCreatingOrder(true)} title="Agree the rate, quantity and due date before anything goes out">
+                <Plus size={15} /> Plan an order
+              </button>
+            )}
+            <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
               <Send size={15} /> Send out
-            </button>
-            <button className="btn-primary" onClick={() => setCreatingOrder(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
-              <Plus size={15} /> Create order
             </button>
           </div>
         ) : view === 'inspect' ? (

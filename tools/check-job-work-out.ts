@@ -1194,7 +1194,7 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   if (!okay(quick)) return
   const qRow = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: quick.body.data.id }, include: { lines: true, order: { include: { lines: true } } } })
   check("…to Unit A's own store, picked for it", qRow.toWarehouseId === A.store.id, { to: qRow.toWarehouseId, store: A.store.id })
-  check('…the Quick order is a store order for that process, planned at what went, now in progress', !!qRow.order && qRow.order.source === 'STORE' && qRow.order.operationId === emb.id && qRow.order.status === 'IN_PROGRESS' && Number(qRow.order.lines[0]?.plannedQty) === 5 && /Quick order/.test(qRow.order.notes ?? ''), qRow.order && { status: qRow.order.status, planned: qRow.order.lines[0]?.plannedQty })
+  check('…the order made with the challan is a store order for that process, planned at what went, now in progress', !!qRow.order && qRow.order.source === 'STORE' && qRow.order.operationId === emb.id && qRow.order.status === 'IN_PROGRESS' && Number(qRow.order.lines[0]?.plannedQty) === 5 && /Made with its challan/.test(qRow.order.notes ?? ''), qRow.order && { status: qRow.order.status, planned: qRow.order.lines[0]?.plannedQty })
   check('…and the challan line names its order line', qRow.lines[0]?.orderLineId === qRow.order?.lines[0]?.id, qRow.lines[0]?.orderLineId)
   check("…the challan's process is the order's", qRow.process === 'ZZTEST Embroidery', qRow.process)
   check('the message names the order', (quick.body?.message ?? '').includes(qRow.order?.orderNumber ?? '~'), quick.body?.message)

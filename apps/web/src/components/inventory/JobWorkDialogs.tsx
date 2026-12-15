@@ -480,8 +480,9 @@ export function SendJobWorkDialog({
         if (cancelled) return
         const open = res.data.orders
         setSending(res.data)
-        // The order picked stays if it is theirs and open; with none open, a Quick order.
-        setOrderPick((was) => (open.some((o) => o.id === was) ? was : !open.length || was === QUICK ? QUICK : ''))
+        // The order picked stays if it is theirs and open; otherwise a new order is made with the
+        // challan (owner, 15 Dec 2026: staff only press Send out, the order is made for them).
+        setOrderPick((was) => (open.some((o) => o.id === was) ? was : QUICK))
         if (checkOpened.current && opened) {
           checkOpened.current = false
           const why = open.some((o) => o.id === opened.id) ? null : notOpen(opened)
@@ -777,10 +778,10 @@ export function SendJobWorkDialog({
     setError(null)
     if (!jobWorkerId) return setError('Pick the job worker.')
     if (!sending) return setError(`Still loading ${workerName}'s orders and store. Try again in a moment.`)
-    if (!order && !quick) return setError('Pick the job work order, or Quick order to make one now.')
+    if (!order && !quick) return setError('Pick the job work order, or leave it as a new order made with this challan.')
     if (quick) {
-      if (!operation) return setError('Pick the process for the Quick order.')
-      if (converts) return setError(`${operation.name} makes something else from what is sent. Create its job work order first, saying what comes back.`)
+      if (!operation) return setError('Pick the process.')
+      if (converts) return setError(`${operation.name} makes something else from what is sent, so it needs a planned job work order saying what comes back. Ask a manager to create it first.`)
       if (forKind === 'MO' && !moId) return setError('Pick the manufacturing order it is for.')
       if (forKind === 'SO' && !soId) return setError('Pick the sales order it is for.')
     }
@@ -1047,9 +1048,15 @@ export function SendJobWorkDialog({
             )}
           </label>
           <label className="block min-w-0">
-            <Req>Job work order</Req>
+            <span className="form-label">Job work order</span>
             <SmartSelect className="form-input" value={orderPick} onChange={(e) => setOrderPick(e.target.value)} disabled={!sending} aria-label="Job work order">
-              <option value="">{!jobWorkerId ? 'Pick the job worker first' : !sending ? 'Loading...' : 'Choose an order...'}</option>
+              {!sending && <option value="">{!jobWorkerId ? 'Pick the job worker first' : 'Loading...'}</option>}
+              {/* The usual choice, and the default: the order is made with the challan (owner, 15 Dec 2026). */}
+              {sending && (
+                <option value={QUICK} data-sub="Made automatically when you send">
+                  New order, made with this challan
+                </option>
+              )}
               {sending?.orders.map((o) => (
                 <option
                   key={o.id}
@@ -1059,14 +1066,13 @@ export function SendJobWorkDialog({
                   {o.orderNumber}
                 </option>
               ))}
-              {sending && (
-                <option value={QUICK} data-sub="A one-off job: the order is made with the challan">
-                  Quick order — make one now
-                </option>
-              )}
             </SmartSelect>
-            {sending && !sending.orders.length && (
-              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">{workerName} has no open order: a Quick order is made with the challan.</span>
+            {sending && (
+              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                {sending.orders.length
+                  ? `The order is made with this challan, or pick one of ${workerName}'s ${sending.orders.length} planned ${sending.orders.length === 1 ? 'order' : 'orders'}.`
+                  : 'The order is made with this challan.'}
+              </span>
             )}
           </label>
           <label className="block min-w-0">
@@ -1198,7 +1204,7 @@ export function SendJobWorkDialog({
             </div>
             {converts && operation && (
               <p className="mt-2 text-xs text-amber-600">
-                {operation.name} makes something else from what is sent. Create its job work order first, saying what comes back.
+                {operation.name} makes something else from what is sent, so it needs a planned job work order saying what comes back. Ask a manager to create it first.
               </p>
             )}
             {sameOpen && (
@@ -1458,7 +1464,7 @@ export function SendJobWorkDialog({
           </div>
         ) : (
           <p className="text-muted-foreground text-sm">
-            {jobWorkerId ? 'Pick the job work order, or Quick order, to list what goes.' : 'Pick the job worker, then the job work order: its lines are listed here.'}
+            {jobWorkerId ? `Loading ${workerName}'s orders…` : 'Pick the job worker: what goes is listed here.'}
           </p>
         )}
         {outOfOrder && (
