@@ -139,6 +139,23 @@ async function main() {
   const rcRefused = await call('POST', '/sales/receipts/preview', { customerId: inv.customerId ?? inv.customer?.id, mode: 'NEFT', amount: 1, bankAccountId: 'nope', referenceNo: 'ZZ', allocations: [] })
   check('a receipt the save would refuse (no such account) is refused, and keeps nothing', rcRefused.status >= 400 && rcRefused.status < 500 && !!rcRefused.body?.message && (await receiptState()) === rcBefore, { status: rcRefused.status, msg: rcRefused.body?.message })
 
+  // ── Customer return: 1 unit of a customer's own material sent back ──
+  const held = (((await call('GET', '/inventory/customer-grn/lines')).body?.held ?? []) as any[]).find((x) => x.qty - (x.onHold ?? 0) >= 1 && !/VHAGAR|ZZTEST/i.test(x.customerName ?? ''))
+  const returnState = async () =>
+    JSON.stringify({
+      returns: await prisma.customerMaterialReturn.count(),
+      movements: await prisma.stockLedger.count({ where: { itemId: held.itemId } }),
+      series: await prisma.numberSeries.findMany({ where: { docType: 'CMR' }, select: { id: true, lastNumber: true } }),
+    })
+  const crBefore = await returnState()
+  const crBody = { customerId: held.customerId, warehouseId: held.warehouseId, reason: 'LEFTOVER', notes: 'ZZTEST dry run', lines: [{ itemId: held.itemId, qty: 1 }] }
+  const cr = await call('POST', '/inventory/customer-return/preview', crBody)
+  const doc = cr.body?.data?.doc
+  check('a customer return preview returns its sheet: the customer and the item, its number left to the save', cr.status === 200 && doc?.returnNumber === null && doc?.customer?.name === held.customerName && doc?.lines?.[0]?.item?.code === held.itemCode, { status: cr.status, msg: cr.body?.message, no: doc?.returnNumber })
+  check('nothing is kept: no return, no material moved, no number', (await returnState()) === crBefore, { before: crBefore, after: await returnState() })
+  const crRefused = await call('POST', '/inventory/customer-return/preview', { ...crBody, lines: [{ itemId: held.itemId, qty: 1_000_000 }] })
+  check('a return the save would refuse (more than we hold) is refused, and keeps nothing', crRefused.status >= 400 && crRefused.status < 500 && !!crRefused.body?.message && (await returnState()) === crBefore, { status: crRefused.status, msg: crRefused.body?.message })
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 
