@@ -6,7 +6,7 @@ import { findBom, orderForPlanning, PLANNABLE_ORDER_STATUSES } from './manufactu
 import { trackedRoutings } from './styleTrack.service'
 import { routingProblem } from './route.service'
 import { ensureJobCards } from './jobCard.service'
-import { balancesOf, keyOf as placeKey, lockMo, PLACE, postEvent, reverseEvent } from './wip.service'
+import { balancesOf, keyOf as placeKey, lockMo, PLACE, postEvent, reverseEvent, sizeBalancesOf } from './wip.service'
 import { syncProgress } from './floor.service'
 import { reverseLinks, writeLinks, type LinkInput } from './sticker/traceLinks.service'
 import { logger } from '../utils/logger'
@@ -729,9 +729,9 @@ async function removeMo(tx: Tx, mo: { id: string; moNumber: string; soId: string
 }
 
 /**
- * The lines' OPENING events, each still holding its pieces where it put them:
- * refused otherwise, naming the bundle and where its pieces are now
- * (MOVED_ON). Writes nothing. Asked when a take-back is requested — so a
+ * The lines' OPENING events, each still holding its pieces where it put them
+ * and in the size it entered them: refused otherwise, naming the bundle and
+ * where its pieces are now (MOVED_ON), or its sizes now (SIZE_CHANGED). Writes nothing. Asked when a take-back is requested — so a
  * request that could never be approved is not left waiting — and again, under
  * the orders' locks, when it is approved, as pieces may move in between.
  */
@@ -767,13 +767,55 @@ async function stillPlaced(tx: Tx, lineIds: string[], whole: boolean) {
       }
     }
   }
+  // Still in the size they were entered in? A size change (or anything else done in place) keeps every piece
+  // where it lies, so the count by place above does not see it: the pieces are counted size by size too.
+  const bySize = events.length ? await sizeBalancesOf(tx, [...bundleOf.keys()]) : new Map<string, Map<string | null, number>>()
+  for (const e of events) {
+    for (const x of e.entries.filter((y) => y.qty > 0)) {
+      if ((bySize.get(placeKey(x))?.get(x.sizeId) ?? 0) >= x.qty) continue
+      const line = bundleOf.get(x.bundleId)!
+      throw await sizeChanged(tx, line.rowNo, line.bundle!.code, x, bySize, whole)
+    }
+  }
   return { lines, bundleOf, moIds, events }
 }
 
 /**
+ * Refused: the bundle's pieces are no longer the size they were entered as — a size jump at stitching made
+ * them another size where they lie. Names the bundle, the size it was entered in and its sizes now.
+ */
+async function sizeChanged(
+  tx: Tx,
+  row: number,
+  code: string,
+  entered: { bundleId: string; sizeId: string | null; qty: number },
+  bySize: Map<string, Map<string | null, number>>,
+  whole: boolean,
+) {
+  // The bundle's pieces wherever they are (the place key's fourth part is the bundle), size by size.
+  const now = new Map<string | null, number>()
+  for (const [k, sizes] of bySize) {
+    if (k.split('|')[3] !== entered.bundleId) continue
+    for (const [sizeId, q] of sizes) if (q > 0) now.set(sizeId, (now.get(sizeId) ?? 0) + q)
+  }
+  const codes = new Map((await tx.size.findMany({ where: { id: { in: uniq([entered.sizeId, ...now.keys()].filter((s): s is string => !!s)) } }, select: { id: true, code: true } })).map((s) => [s.id, s.code]))
+  const sizeWord = (id: string | null) => (id ? (codes.get(id) ?? 'another size') : 'no size')
+  const holds = [...now].map(([sizeId, q]) => `${q} in size ${sizeWord(sizeId)}`).join(', ') || 'no pieces'
+  return new AppError(
+    `Row ${row}'s bundle ${code} had its size changed after it was entered (as ${entered.qty} in size ${sizeWord(entered.sizeId)}): it holds ${holds} now. ` +
+      (whole
+        ? 'The entry cannot be taken back whole: undo the size change on the Production Floor first, or take back its other rows on their own.'
+        : 'Undo the size change on the Production Floor first, then take the row back; or leave the row as it is and put it right another way.'),
+    409,
+    'SIZE_CHANGED',
+  )
+}
+
+/**
  * Refuses a take-back that could not be approved now: rows not on the floor,
- * taken back already, or whose pieces have moved on (MOVED_ON, naming the
- * bundle and where its pieces are). Read only; for the request.
+ * taken back already, whose pieces have moved on (MOVED_ON, naming the bundle
+ * and where its pieces are), or whose size was changed (SIZE_CHANGED, naming
+ * its sizes now). Read only; for the request.
  */
 export async function assertCanTakeBack(tx: Tx, lineIds: string[], opts: { whole?: boolean } = {}) {
   await stillPlaced(tx, lineIds, !!opts.whole)

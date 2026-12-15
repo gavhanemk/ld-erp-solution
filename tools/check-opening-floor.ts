@@ -23,14 +23,15 @@
  * through the approval — bundles off the floor, the opening cut records
  * cancelled, the MOs it made with nothing else removed and the others kept
  * with the pieces taken off (cut total, plan, start date); refused naming a
- * bundle that has moved on; a quantity correction refused for a floor row, a
+ * bundle that has moved on or whose size was changed, when asked for and at
+ * approval; a quantity correction refused for a floor row, a
  * rate (and Set rate) kept on the line alone, with no stock movement.
  */
 import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
 import { createMo, createMoSchema, moEditBlock, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
-import { destinationsOf, dispatch, dispatchSchema, figuresFrom, stepFigures, syncProgress } from '../apps/api/src/services/floor.service'
+import { changeSizes, destinationsOf, dispatch, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress } from '../apps/api/src/services/floor.service'
 import { approveChangeIn, requestChangeIn, setOpeningRateIn } from '../apps/api/src/services/openingControl.service'
 import { postEvent } from '../apps/api/src/services/wip.service'
 import { planOpeningFloor, placeOpeningFloor, type OpeningFloorRow } from '../apps/api/src/services/openingFloor.service'
@@ -804,6 +805,39 @@ async function main() {
         )
         const rowAOnly = await refused(() => ask(entryM.id, 'REVERSAL', [{ lineId: lA.id }]))
         check('… and so is taking back that row alone', rowAOnly.code === 'MOVED_ON' && rowAOnly.message.includes(lA.code) && (await pendingOn(entryM.id)) === 0, rowAOnly)
+
+        // Fix round 1: a size jump at stitching keeps the pieces where they lie but makes them another size, so
+        // the count by place does not see it. Refused when asked for and at approval, naming the bundle, the size
+        // it was entered in and its sizes now — not "moved on" to where it already is.
+        const entryZ = await tx.openingStock.create({ data: { number: `ZZ-OPSZ-${stamp}`, createdById: user.id } })
+        const zRef = `ZZSZ-${stamp}`
+        const [rowZA, rowZB] = [opening({ orderRef: zRef, qty: 4 }), opening({ orderRef: zRef, sizeId: S2.id, qty: 2 })]
+        const placedZ = await placeOpeningFloor(tx, [rowZA, rowZB], entryZ, user.id)
+        const zLines = await linesOf(entryZ, [rowZA, rowZB], placedZ.placed)
+        const [lZA, lZB] = [zLines.get(rowZA.key)!, zLines.get(rowZB.key)!]
+        const moZ = await moOf(lZA.moId)
+        const askZEarly = await ask(entryZ.id, 'REVERSAL', [{ lineId: lZA.id }])
+        await changeSizes(tx, moZ.id, sizeChangeSchema.parse({ stepId: stepNamed(moZ, stitch.name).id, lines: [{ bundleId: lZA.bundleId, toSizeId: S2.id, qty: 4 }], reason: 'ZZ made as the next size' }), user.id)
+        const sizeWords = `Row ${rowZA.rowNo}'s bundle ${lZA.code} had its size changed after it was entered (as 4 in size ${S.code}): it holds 4 in size ${S2.code} now. `
+        const zAtApproval = await refused(() => approve(askZEarly.id))
+        check(
+          'a size-changed opening bundle: the approval refuses it, saying its size was changed and its sizes now',
+          zAtApproval.code === 'SIZE_CHANGED' && zAtApproval.message === `${sizeWords}Undo the size change on the Production Floor first, then take the row back; or leave the row as it is and put it right another way.` &&
+            (await piecesOf(lZA.bundleId)) === 4,
+          zAtApproval,
+        )
+        await withdrawn(askZEarly.id)
+        const zAsked = await refused(() => ask(entryZ.id, 'REVERSAL', [{ lineId: lZA.id }]))
+        const zWhole = await refused(() => ask(entryZ.id, 'REVERSAL'))
+        check(
+          '… and taking it back is refused when asked for, the row or the whole entry, with nothing left waiting',
+          zAsked.code === 'SIZE_CHANGED' && zAsked.message === zAtApproval.message && zWhole.code === 'SIZE_CHANGED' &&
+            zWhole.message === `${sizeWords}The entry cannot be taken back whole: undo the size change on the Production Floor first, or take back its other rows on their own.` &&
+            (await pendingOn(entryZ.id)) === 0,
+          { zAsked, zWhole },
+        )
+        const zB = await refused(async () => approve((await ask(entryZ.id, 'REVERSAL', [{ lineId: lZB.id }])).id))
+        check("… while the entry's other row is still taken back on its own", zB.code === null && (await piecesOf(lZB.bundleId)) === 0 && (await piecesOf(lZA.bundleId)) === 4, zB)
 
         // Removal widened (coordinator, 15 Dec 2026): an MO made by an opening entry is removed when its last opening
         // pieces are taken back, whichever entry made it. Entry A makes an opening MO and B grows it; A is taken back
