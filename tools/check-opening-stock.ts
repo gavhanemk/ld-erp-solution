@@ -1,6 +1,7 @@
 /**
- * Checks the opening-stock import (the 19-column sheet) and process stock
- * (size-wise work in progress, moved process to process) against a running
+ * Checks the opening-stock import (the 19-column sheet) and Process Stock
+ * (read-only since 15 Dec 2026: where each order's pieces are on the
+ * production floor; its "Move pieces" route is gone) against a running
  * API and the demo database (lderp_demo) only. Refuses any other database.
  * Each run makes its own ZZTEST items, named with the time. From apps/api:
  *
@@ -180,38 +181,29 @@ async function main() {
   const againRows = (again.body?.data?.rows ?? []) as Array<{ problems: string[] }>
   check('the same sheet again: every row already brought in', againRows.length === 6 && againRows.every((r) => /Already brought in on OPS-/.test(r.problems.join(' '))), againRows.map((r) => r.problems))
 
-  // Process stock: sizes against processes, by order — the panel's, which stays stock at the floor
-  // (the garments are on the production floor, not here; 15 Dec 2026).
-  const ps = await call('GET', `/inventory/process-stock?orderNo=${order}`)
-  const block = (ps.body?.data?.blocks ?? []).find((b: any) => b.item.id === panel.id)
-  const shirts = (ps.body?.data?.blocks ?? []).find((b: any) => b.item.id === garment!.id)
-  const cols = (ps.body?.data?.columns ?? []) as Array<{ id: string; name: string }>
-  const colId = (name: string) => cols.find((c) => c.name === name)?.id ?? ''
-  const sizeId = (code: string) => block?.sizes.find((s: any) => s.code === code)?.id ?? 'none'
-  const shirtAtFloors = Object.values((shirts?.cells ?? {}) as Record<string, Record<string, number>>).some((byCol) => byCol[colId('Cutting')] || byCol[colId('Stitching')])
-  check('process stock: the panel’s L at Cutting, for the order; no garment pieces at the floors', block?.cells?.[sizeId('L')]?.[colId('Cutting')] === 30 && !shirtAtFloors, { block, shirts })
+  // Process Stock (15 Dec 2026): read-only, from the production floor. The garments the sheet put on the
+  // floor show on their opening order, found by its old reference, at their stages. (The panel, with no
+  // style, stays stock at the Cutting Floor: Inventory → Stock shows it, checked above.)
+  const ps = await call('GET', `/inventory/process-stock?q=${encodeURIComponent(order)}`)
+  const stageKey = (name: string) => ((ps.body?.data?.stages ?? []) as Array<{ key: string; name: string }>).find((s) => s.name === name)?.key ?? '-'
+  const shirtRows = ((ps.body?.data?.rows ?? []) as any[]).filter((r) => r.openingRef === order)
+  check(
+    'process stock: the garments on their opening order, by stage, read from the production floor',
+    okay(ps) && shirtRows.length === 1 && shirtRows[0].opening === true && shirtRows[0].byStage[stageKey('Cutting')] === 100 && shirtRows[0].byStage[stageKey('Stitching')] === 80 && shirtRows[0].total === 180,
+    ps.body?.data ?? ps.body,
+  )
 
-  // Move 10 of L on to Stitching, part of the lot.
-  const moved = await call('POST', '/inventory/process-stock/move', { itemId: panel.id, fromWarehouseId: colId('Cutting'), toWarehouseId: colId('Stitching'), orderNo: order, bundleNo: 'B-1', lines: [{ sizeId: sizeId('L'), qty: 10 }] })
-  check('10 of L moved from Cutting to Stitching', moved.status === 201, moved.body)
-  const after = (await call('GET', `/inventory/process-stock?orderNo=${order}`)).body?.data?.blocks?.find((b: any) => b.item.id === panel.id)
-  check('Cutting now 20 of L, Stitching 10 of L', after?.cells?.[sizeId('L')]?.[colId('Cutting')] === 20 && after?.cells?.[sizeId('L')]?.[colId('Stitching')] === 10, after?.cells)
-  const tooMany = await call('POST', '/inventory/process-stock/move', { itemId: panel.id, fromWarehouseId: colId('Cutting'), toWarehouseId: colId('Stitching'), orderNo: order, lines: [{ sizeId: sizeId('L'), qty: 21 }] })
-  check('never more than is there', tooMany.status === 400 && /has 20 size L/.test(tooMany.body?.message ?? ''), tooMany.body)
-  const otherOrder = await call('POST', '/inventory/process-stock/move', { itemId: panel.id, fromWarehouseId: colId('Cutting'), toWarehouseId: colId('Stitching'), orderNo: `${order}-X`, lines: [{ sizeId: sizeId('L'), qty: 1 }] })
-  check("another order's pieces are not taken", otherOrder.status === 400 && /has 0 size L/.test(otherOrder.body?.message ?? ''), otherOrder.body)
-  const line = await prisma.stockTransferLine.findFirst({ where: { transfer: { id: moved.body?.data?.id } }, select: { orderNo: true, bundleNo: true, unitRate: true } })
-  check('the move keeps order, bundle and the rate', line?.orderNo === order && line?.bundleNo === 'B-1' && Number(line?.unitRate) === 20, line)
+  // "Move pieces" is gone: pieces move only on the Production Floor (transfer cards).
+  const moved = await call('POST', '/inventory/process-stock/move', {})
+  check('the move route is gone', moved.status === 404 && moved.body?.error === 'Route not found', moved)
 
-  // A row found later, on a floor with pieces already moving: another order's
-  // pieces still come in; the same order's do not.
+  // A row found later, on a floor: another order's pieces still come in.
   const lateRow = (orderNo: string, bundle: string) => ({ ...base, Process: 'Cutting', 'Order No.': orderNo, 'Style / Article No.': style.code, 'Item Code': panel.code, Size: 'L', 'Opening Qty': 5, 'Unit Rate': 20, 'Bundle / Barcode No.': bundle })
-  const late = await call('POST', '/inventory/opening-stock/import', await sheetWith(template, [lateRow(`${order}-B`, `LB-${stamp}`), lateRow(order, `LA-${stamp}`)], 'opening-late'))
+  const late = await call('POST', '/inventory/opening-stock/import', await sheetWith(template, [lateRow(`${order}-B`, `LB-${stamp}`)], 'opening-late'))
   const lateRows = (late.body?.data?.rows ?? []) as Array<{ row: number; problems: string[] }>
   check("on a floor, another order's late row still comes in", lateRows.find((r) => r.row === 2)?.problems.length === 0, lateRows)
-  check("…but not the same order's, once its pieces have moved there", /for order ZZ-ORD-\d+ already has stock moving at Cutting/.test(lateRows.find((r) => r.row === 3)?.problems.join(' ') ?? ''), lateRows)
 
-  // Track & Trace: opening stock and a move on a sales order's own number show on its timeline.
+  // Track & Trace: opening stock on a sales order's own number shows on its timeline.
   // One with no pieces on the production floor yet: stock entered for an order on the floor is refused.
   // Sales and production orders are numbered alike (LDC-2627-…), so its number must not be an MO's on the floor either.
   const candidates = await prisma.salesOrder.findMany({ where: { customer: { name: { startsWith: 'ZZTEST' } }, manufacturingOrders: { none: { bundles: { some: {} } } } }, orderBy: { createdAt: 'desc' }, take: 20, select: { id: true, soNumber: true } })
@@ -221,14 +213,8 @@ async function main() {
   if (so) {
     const traced = await call('POST', '/inventory/opening-stock/import', { ...(await sheetWith(template, [{ ...base, Process: 'Cutting', 'Order No.': so.soNumber, 'Style / Article No.': style.code, 'Item Code': panel.code, Size: 'L', 'Opening Qty': 10, 'Unit Rate': 20, 'Bundle / Barcode No.': `TR-${stamp}` }], 'opening-trace')), confirm: true })
     check('opening stock against a sales order', traced.status === 201, traced.body)
-    const onSo = (await call('GET', `/inventory/process-stock?orderNo=${encodeURIComponent(so.soNumber)}`)).body?.data
-    const soCol = (name: string) => (onSo?.columns ?? []).find((c: any) => c.name === name)?.id ?? ''
-    const sizeL = onSo?.blocks?.find((b: any) => b.item.id === panel.id)?.sizes?.find((s: any) => s.code === 'L')?.id
-    const soMove = await call('POST', '/inventory/process-stock/move', { itemId: panel.id, fromWarehouseId: soCol('Cutting'), toWarehouseId: soCol('Stitching'), orderNo: so.soNumber, lines: [{ sizeId: sizeL, qty: 4 }] })
-    check('and 4 of them moved on', soMove.status === 201, soMove.body)
     const timeline = ((await call('GET', `/trace/order/SO/${so.id}`)).body?.data?.timeline ?? []) as Array<{ title: string; ref: string | null; detail: string | null }>
     check("trace: the opening stock is on the order's timeline", timeline.some((s) => s.ref === traced.body?.data?.number && /^Opening stock: 10 pcs at Cutting Floor$/.test(s.title) && /L 10/.test(s.detail ?? '')), timeline.slice(-6))
-    check("trace: so is the move", timeline.some((s) => s.ref === soMove.body?.data?.transferNumber && /^4 pcs moved from Cutting Floor to Stitching Floor$/.test(s.title) && /L 4/.test(s.detail ?? '')), timeline.slice(-6))
   }
 
   console.log(`\n${pass} passed, ${fail} failed`)

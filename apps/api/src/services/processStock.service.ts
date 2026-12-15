@@ -1,293 +1,202 @@
-import type { Prisma } from '@prisma/client'
+import type { Prisma, WipBucket } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
-import { AppError } from '../middleware/errorHandler'
-import { nextDocumentNumber } from '../lib/docNumber'
-import { balanceOf, lockedBalanceOf, transferStock, sharesOf } from './stock.service'
-import { processLadder } from './processFloor.service'
 
 /*
- * Work in progress and finished goods, process by process and size by size.
+ * Inventory → Process Stock (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md §5):
+ * where every order's pieces are on the production floor now, stage by stage
+ * and size by size. Read from the floor ledger — the same entries the
+ * Production Floor works from — so the two never disagree. Nothing moves
+ * here: pieces move only through the production flow (transfer cards,
+ * count-in, work, packing).
  *
- * The same stock ledger as everything else: a process's floor is a location,
- * and a garment's size is already part of every balance. What this adds is the
- * view — for an order and a style-colour, each size at each process, from
- * Cutting to the finished-goods store — and moving pieces on: the sizes taken
- * off one floor and put on the next, part of a lot at a time, never more than
- * is there.
+ * Until 15 Dec 2026 this page read the stock ledger at each process's floor
+ * and moved pieces on with a stock transfer ("Move pieces"); those moves stay
+ * in history and in Track & Trace.
  */
 
-const round3 = (n: number) => Math.round(n * 1000) / 1000
+type Db = Prisma.TransactionClient | typeof prisma
 
-type Column = { id: string; name: string; kind: 'FLOOR' | 'STORE'; process: string | null }
+/** Pieces at a stage now: on the way there, in hand, done, in rework, waiting for a decision, short, set aside as B-grade. */
+const AT_STAGE: WipBucket[] = ['TRANSIT', 'WIP', 'DONE', 'REWORK', 'DAMAGED', 'REJECTED', 'SHORT', 'B_GRADE']
+/** Packed into finished goods: off the floor. Written-off pieces (SCRAPPED) are neither. */
+const PACKED: WipBucket[] = ['PACKED', 'PACKED_B']
+
+export interface ProcessStockFilters {
+  /** Order, sales order, old order reference, style or colour. */
+  q?: string
+  /** A stage (department): only order lines with pieces there now. */
+  stageId?: string
+  brandId?: string
+  /** Only order lines with pieces on the floor now. */
+  withPieces?: boolean
+}
+
+export interface ProcessStockRow {
+  moId: string
+  moNumber: string
+  /** The old order reference an opening gave this order. */
+  openingRef: string | null
+  soNumber: string | null
+  /** Made by an opening entry. */
+  opening: boolean
+  style: string
+  colour: string
+  jobCardId: string | null
+  /** Where its link opens the job card: the furthest stage holding pieces, else the first. */
+  stepId: string
+  /** Pieces at each stage now, by department; stages holding none are left out. */
+  byStage: Record<string, number>
+  packed: number
+  /** On the floor and packed. */
+  total: number
+  sizes: Array<{ size: string; byStage: Record<string, number>; packed: number }>
+}
+
+export interface ProcessStock {
+  /**
+   * The stages of the orders searched for (by text and brand), in route order,
+   * with their pieces there now; with `packed`, the page's summary. A stage or
+   * "only with pieces" narrows the rows, not these.
+   */
+  stages: Array<{ key: string; name: string; pieces: number }>
+  packed: number
+  rows: ProcessStockRow[]
+}
+
+type Pieces = { byStage: Record<string, number>; packed: number }
+const add = (to: Record<string, number>, key: string, qty: number) => {
+  to[key] = (to[key] ?? 0) + qty
+}
+const nonZero = (r: Record<string, number>) => Object.fromEntries(Object.entries(r).filter(([, v]) => v !== 0))
+const sum = (r: Record<string, number>) => Object.values(r).reduce((n, v) => n + v, 0)
 
 /**
- * Each order and style-colour's pieces: the sizes as rows, the places as
- * columns (the process floors in floor order, then any store or outside unit
- * holding some), usable stock in the cells, and what is held or B-grade.
+ * One row per production order line (style · colour) of the released orders
+ * not yet closed: its pieces at each stage now, its packed pieces, and the
+ * same size by size. The same four reads however many orders there are —
+ * the order lines, their steps, one grouped read of the floor ledger, the
+ * sizes — never one per order.
  */
-export async function processStock(filters: { orderNo?: string; itemId?: string; q?: string }) {
-  const ladder = await processLadder()
-  const floors = ladder.filter((p) => p.floor)
-  const floorIds = floors.map((p) => p.floor!.id)
+export async function processStock(filters: ProcessStockFilters, db: Db = prisma): Promise<ProcessStock> {
+  const q = filters.q?.trim()
+  const like = (v: string) => ({ contains: v, mode: 'insensitive' as const })
+  const lines = await db.mOLine.findMany({
+    where: {
+      mo: { status: { notIn: ['DRAFT', 'CLOSED'] }, steps: { some: {} }, ...(filters.brandId ? { brandId: filters.brandId } : {}) },
+      ...(q
+        ? {
+            OR: [
+              { mo: { moNumber: like(q) } },
+              { mo: { openingRef: like(q) } },
+              { mo: { so: { soNumber: like(q) } } },
+              { style: { code: like(q) } },
+              { style: { name: like(q) } },
+              { color: like(q) },
+            ],
+          }
+        : {}),
+    },
+    select: {
+      id: true,
+      moId: true,
+      color: true,
+      style: { select: { code: true } },
+      jobCard: { select: { id: true } },
+      mo: { select: { moNumber: true, openingRef: true, openingEntryId: true, so: { select: { soNumber: true } } } },
+    },
+  })
+  const moIds = [...new Set(lines.map((l) => l.moId))]
+  const [steps, held] = await Promise.all([
+    db.mOStep.findMany({
+      where: { moId: { in: moIds } },
+      orderBy: { sequence: 'asc' },
+      select: { id: true, moId: true, sequence: true, departmentId: true, department: { select: { name: true } } },
+    }),
+    moIds.length
+      ? db.wipEntry.groupBy({
+          by: ['moLineId', 'stepId', 'sizeId', 'bucket'],
+          where: { moId: { in: moIds }, bucket: { in: [...AT_STAGE, ...PACKED] } },
+          _sum: { qty: true },
+        })
+      : [],
+  ])
+  const sizeIds = [...new Set(held.map((h) => h.sizeId).filter((s): s is string => Boolean(s)))]
+  const sizes = sizeIds.length ? await db.size.findMany({ where: { id: { in: sizeIds } }, select: { id: true, code: true, sequence: true } }) : []
+  const sizeById = new Map(sizes.map((s) => [s.id, s]))
+  const stepById = new Map(steps.map((s) => [s.id, s]))
 
-  const and: Prisma.StockLedgerWhereInput[] = [
-    { OR: [{ item: { type: { in: ['FINISHED_GOOD', 'SEMI_FINISHED'] } } }, { warehouseId: { in: floorIds } }] },
-    // A machine installed at a process is not work in progress.
-    { item: { type: { not: 'FIXED_ASSET' } } },
-  ]
-  if (filters.itemId) and.push({ itemId: filters.itemId })
-  if (filters.orderNo) and.push({ orderNo: { equals: filters.orderNo.trim(), mode: 'insensitive' } })
-  if (filters.q?.trim()) {
-    const q = filters.q.trim()
-    and.push({
-      OR: [
-        { orderNo: { contains: q, mode: 'insensitive' } },
-        { item: { name: { contains: q, mode: 'insensitive' } } },
-        { item: { code: { contains: q, mode: 'insensitive' } } },
-        { item: { style: { code: { contains: q, mode: 'insensitive' } } } },
-        { item: { color: { contains: q, mode: 'insensitive' } } },
-      ],
+  // The stages in route order: each department at its average place along the routes shown.
+  const routes = new Map<string, typeof steps>()
+  for (const s of steps) {
+    const route = routes.get(s.moId)
+    if (route) route.push(s)
+    else routes.set(s.moId, [s])
+  }
+  const place = new Map<string, { name: string; total: number; n: number }>()
+  for (const route of routes.values()) {
+    route.forEach((s, i) => {
+      const p = place.get(s.departmentId) ?? { name: s.department.name, total: 0, n: 0 }
+      p.total += route.length > 1 ? i / (route.length - 1) : 0
+      p.n += 1
+      place.set(s.departmentId, p)
     })
   }
+  const stages = [...place.entries()]
+    .map(([key, p]) => ({ key, name: p.name, at: p.total / p.n }))
+    .sort((a, b) => a.at - b.at || a.name.localeCompare(b.name))
 
-  const sums = await prisma.stockLedger.groupBy({
-    by: ['itemId', 'orderNo', 'warehouseId', 'sizeId', 'grade'],
-    where: { AND: and },
-    _sum: { inQty: true, outQty: true },
-  })
-  const rows = sums
-    .map((s) => ({ ...s, qty: round3(Number(s._sum.inQty ?? 0) - Number(s._sum.outQty ?? 0)) }))
-    .filter((s) => s.qty !== 0)
-
-  const [items, sizes, warehouses] = await Promise.all([
-    prisma.item.findMany({
-      where: { id: { in: [...new Set(rows.map((r) => r.itemId))] } },
-      select: { id: true, code: true, name: true, type: true, color: true, uom: { select: { symbol: true } }, style: { select: { code: true, name: true } } },
-    }),
-    prisma.size.findMany({
-      where: { id: { in: [...new Set(rows.map((r) => r.sizeId).filter((s): s is string => Boolean(s)))] } },
-      select: { id: true, code: true, label: true, sequence: true },
-    }),
-    prisma.warehouse.findMany({
-      where: { id: { in: [...new Set(rows.map((r) => r.warehouseId))] } },
-      select: { id: true, name: true, departmentId: true },
-    }),
-  ])
-  const itemById = new Map(items.map((i) => [i.id, i]))
-  const sizeById = new Map(sizes.map((s) => [s.id, s]))
-
-  // Every process floor, in floor order, then the stores and units holding any.
-  const columns: Column[] = [
-    ...floors.map((p) => ({ id: p.floor!.id, name: p.name, kind: 'FLOOR' as const, process: p.name })),
-    ...warehouses
-      .filter((w) => !w.departmentId)
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((w) => ({ id: w.id, name: w.name, kind: 'STORE' as const, process: null })),
-  ]
-
-  type Block = {
-    key: string
-    item: { id: string; code: string; name: string; type: string; color: string | null; style: string | null; unit: string | null }
-    orderNo: string | null
-    sizes: Array<{ id: string | null; code: string; sequence: number }>
-    /** Usable pieces: size → place → qty. */
-    cells: Record<string, Record<string, number>>
-    totals: Record<string, number>
-    total: number
-    held: number
-    bGrade: number
-  }
-  const blocks = new Map<string, Block>()
-  for (const r of rows) {
-    const item = itemById.get(r.itemId)
-    if (!item) continue
-    const key = `${r.itemId}|${r.orderNo ?? ''}`
-    const b =
-      blocks.get(key) ??
-      ({
-        key,
-        item: { id: item.id, code: item.code, name: item.name, type: item.type, color: item.color, style: item.style?.code ?? null, unit: item.uom?.symbol ?? null },
-        orderNo: r.orderNo,
-        sizes: [],
-        cells: {},
-        totals: {},
-        total: 0,
-        held: 0,
-        bGrade: 0,
-      } satisfies Block)
-    blocks.set(key, b)
-    // Rejected, or back from a job worker and waiting for inspection (Q): held, not usable.
-    if (r.grade === 'R' || r.grade === 'Q') {
-      b.held = round3(b.held + r.qty)
+  // Each line's pieces, stage by stage and size by size, and the furthest step holding any on the floor.
+  type Line = Pieces & { sizes: Map<string | null, Pieces>; furthest: { sequence: number; id: string } | null }
+  const byLine = new Map<string, Line>(lines.map((l) => [l.id, { byStage: {}, packed: 0, sizes: new Map(), furthest: null }]))
+  for (const h of held) {
+    const qty = h._sum.qty ?? 0
+    const line = byLine.get(h.moLineId)
+    const step = stepById.get(h.stepId)
+    if (!qty || !line || !step) continue
+    const size = line.sizes.get(h.sizeId) ?? { byStage: {}, packed: 0 }
+    line.sizes.set(h.sizeId, size)
+    if (PACKED.includes(h.bucket)) {
+      line.packed += qty
+      size.packed += qty
       continue
     }
-    if (r.grade === 'B') {
-      b.bGrade = round3(b.bGrade + r.qty)
-      continue
-    }
-    const sizeKey = r.sizeId ?? 'none'
-    if (!b.sizes.some((s) => (s.id ?? 'none') === sizeKey)) {
-      const s = r.sizeId ? sizeById.get(r.sizeId) : null
-      b.sizes.push({ id: r.sizeId, code: s?.code ?? '—', sequence: s?.sequence ?? 999 })
-    }
-    b.cells[sizeKey] = b.cells[sizeKey] ?? {}
-    b.cells[sizeKey][r.warehouseId] = round3((b.cells[sizeKey][r.warehouseId] ?? 0) + r.qty)
-    b.totals[r.warehouseId] = round3((b.totals[r.warehouseId] ?? 0) + r.qty)
-    b.total = round3(b.total + r.qty)
+    add(line.byStage, step.departmentId, qty)
+    add(size.byStage, step.departmentId, qty)
+    if (qty > 0 && (!line.furthest || step.sequence > line.furthest.sequence)) line.furthest = { sequence: step.sequence, id: step.id }
   }
-  for (const b of blocks.values()) b.sizes.sort((x, y) => x.sequence - y.sequence || x.code.localeCompare(y.code))
 
+  const sizeOrder = (id: string | null) => (id ? (sizeById.get(id)?.sequence ?? 999) : 1000)
+  const found: ProcessStockRow[] = lines
+    .map((l) => {
+      const line = byLine.get(l.id)!
+      const byStage = nonZero(line.byStage)
+      return {
+        moId: l.moId,
+        moNumber: l.mo.moNumber,
+        openingRef: l.mo.openingRef,
+        soNumber: l.mo.so?.soNumber ?? null,
+        opening: Boolean(l.mo.openingEntryId || l.mo.openingRef),
+        style: l.style.code,
+        colour: l.color,
+        jobCardId: l.jobCard?.id ?? null,
+        stepId: line.furthest?.id ?? routes.get(l.moId)?.[0]?.id ?? '',
+        byStage,
+        packed: line.packed,
+        total: sum(byStage) + line.packed,
+        sizes: [...line.sizes.entries()]
+          .filter(([, s]) => s.packed !== 0 || Object.values(s.byStage).some((v) => v !== 0))
+          .sort(([x], [y]) => sizeOrder(x) - sizeOrder(y))
+          .map(([id, s]) => ({ size: (id && sizeById.get(id)?.code) || '—', byStage: nonZero(s.byStage), packed: s.packed })),
+      }
+    })
+    .sort((a, b) => a.moNumber.localeCompare(b.moNumber) || a.style.localeCompare(b.style) || a.colour.localeCompare(b.colour))
+
+  // The summary is of every order searched for: picking a stage, or only those with pieces, narrows the rows, not the totals.
+  const pieces: Record<string, number> = {}
+  for (const r of found) for (const [k, v] of Object.entries(r.byStage)) add(pieces, k, v)
   return {
-    columns,
-    blocks: [...blocks.values()].sort(
-      (a, b) => (a.orderNo ? 0 : 1) - (b.orderNo ? 0 : 1) || (a.orderNo ?? '').localeCompare(b.orderNo ?? '') || a.item.code.localeCompare(b.item.code),
-    ),
-    processes: ladder.map((p) => ({ id: p.id, name: p.name, floorId: p.floor?.id ?? null })),
+    stages: stages.map((s) => ({ key: s.key, name: s.name, pieces: pieces[s.key] ?? 0 })),
+    packed: found.reduce((n, r) => n + r.packed, 0),
+    rows: found.filter((r) => (!filters.withPieces || r.total - r.packed > 0) && (!filters.stageId || (r.byStage[filters.stageId] ?? 0) > 0)),
   }
-}
-
-/** Usable pieces of one size of an item at a place, for one order or for all. */
-async function availableOf(
-  tx: Prisma.TransactionClient,
-  k: { itemId: string; warehouseId: string; sizeId: string | null; orderNo: string | null },
-) {
-  // Holds the place's lock until the move is written, so two moves cannot both take the same pieces.
-  const all = await lockedBalanceOf(tx, { itemId: k.itemId, warehouseId: k.warehouseId, ownership: 'OWNED', sizeId: k.sizeId, grade: 'A' })
-  if (!k.orderNo) return all.qty
-  const rows = await tx.stockLedger.aggregate({
-    where: {
-      itemId: k.itemId,
-      warehouseId: k.warehouseId,
-      ownership: 'OWNED',
-      sizeId: k.sizeId,
-      grade: 'A',
-      orderNo: { equals: k.orderNo, mode: 'insensitive' },
-    },
-    _sum: { inQty: true, outQty: true },
-  })
-  const forOrder = round3(Number(rows._sum.inQty ?? 0) - Number(rows._sum.outQty ?? 0))
-  return Math.min(forOrder, all.qty)
-}
-
-/** The own brand of an order named on a move: an MO's, else a sales order's; none is central. */
-async function brandOfOrderNo(tx: Prisma.TransactionClient, orderNo: string): Promise<string | null> {
-  const mo = await tx.manufacturingOrder.findFirst({ where: { moNumber: { equals: orderNo, mode: 'insensitive' } }, select: { brand: { select: { id: true, type: true } } } })
-  const so = mo ? null : await tx.salesOrder.findFirst({ where: { soNumber: { equals: orderNo, mode: 'insensitive' } }, select: { brand: { select: { id: true, type: true } } } })
-  const b = mo?.brand ?? so?.brand ?? null
-  return b && b.type !== 'CUSTOM' ? b.id : null
-}
-
-export interface MoveInput {
-  itemId: string
-  fromWarehouseId: string
-  toWarehouseId: string
-  orderNo?: string | null
-  lotNo?: string | null
-  bundleNo?: string | null
-  date?: Date
-  notes?: string | null
-  lines: Array<{ sizeId: string | null; qty: number }>
-}
-
-/**
- * Moves pieces from one process (or place) to the next, size by size: taken
- * off the first, put on the second, at what they were carried at. A transfer
- * document like any other, with the order, lot and bundle on each line.
- */
-export async function moveStock(tx: Prisma.TransactionClient, input: MoveInput, userId: string | null) {
-  if (input.fromWarehouseId === input.toWarehouseId) throw new AppError('From and To are the same place.', 400, 'SAME_WAREHOUSE')
-  const lines = input.lines.filter((l) => l.qty > 0).map((l) => ({ ...l, qty: round3(l.qty) }))
-  if (!lines.length) throw new AppError('Enter how many pieces of at least one size move.', 400, 'NOTHING_TO_MOVE')
-
-  const [from, to, item] = await Promise.all([
-    tx.warehouse.findUnique({ where: { id: input.fromWarehouseId }, select: { id: true, name: true } }),
-    tx.warehouse.findUnique({ where: { id: input.toWarehouseId }, select: { id: true, name: true } }),
-    tx.item.findUnique({ where: { id: input.itemId }, select: { code: true } }),
-  ])
-  if (!from || !to) throw new AppError('One of those places no longer exists.', 404, 'NOT_FOUND')
-  if (!item) throw new AppError('That item no longer exists.', 404, 'NOT_FOUND')
-  const orderNo = input.orderNo?.trim() || null
-
-  // Never more than is there: per size, and per order when one is named.
-  const sizeCodes = new Map(
-    (await tx.size.findMany({ where: { id: { in: lines.map((l) => l.sizeId).filter((s): s is string => Boolean(s)) } }, select: { id: true, code: true } })).map((s) => [s.id, s.code]),
-  )
-  for (const l of lines) {
-    const available = await availableOf(tx, { itemId: input.itemId, warehouseId: from.id, sizeId: l.sizeId, orderNo })
-    if (l.qty > available) {
-      const size = l.sizeId ? `size ${sizeCodes.get(l.sizeId) ?? ''} ` : ''
-      throw new AppError(
-        `${from.name} has ${available} ${size}of ${item.code}${orderNo ? ` for ${orderNo}` : ''}, not ${l.qty}.`,
-        400,
-        'INSUFFICIENT_STOCK',
-      )
-    }
-  }
-
-  const when = input.date ?? new Date()
-  const transferNumber = await nextDocumentNumber(tx, 'STN', when)
-  const transfer = await tx.stockTransfer.create({
-    data: {
-      transferNumber,
-      fromWarehouseId: from.id,
-      toWarehouseId: to.id,
-      transferDate: when,
-      notes: input.notes ?? null,
-      movedById: userId,
-      lines: {
-        create: lines.map((l) => ({
-          itemId: input.itemId,
-          qty: l.qty,
-          sizeId: l.sizeId,
-          orderNo,
-          lotNo: input.lotNo?.trim() || null,
-          bundleNo: input.bundleNo?.trim() || null,
-        })),
-      },
-    },
-    include: { lines: true },
-  })
-
-  // Multi-brand phase 5: pieces move as themselves, share by share — the
-  // order's brand first when an order is named, then central, then any other
-  // brand's earmark — each staying on its own share, at its own average.
-  const preferred = orderNo ? await brandOfOrderNo(tx, orderNo) : null
-  for (const line of transfer.lines) {
-    const shares = (await sharesOf(tx, { itemId: input.itemId, warehouseId: from.id, ownership: 'OWNED', sizeId: line.sizeId, grade: 'A' }))
-      .filter((x) => x.qty > 0.0005)
-      .sort((a, b) => Number(b.brandId === preferred) - Number(a.brandId === preferred) || Number(b.brandId === null) - Number(a.brandId === null))
-    let left = round3(Number(line.qty))
-    let first = true
-    for (const sh of shares) {
-      if (left <= 0.0005) break
-      const q = round3(Math.min(left, sh.qty))
-      const carried = await balanceOf(tx, { itemId: input.itemId, warehouseId: from.id, ownership: 'OWNED', sizeId: line.sizeId, grade: 'A', brandId: sh.brandId })
-      await transferStock(tx, {
-        brandId: sh.brandId,
-        itemId: input.itemId,
-        fromWarehouseId: from.id,
-        toWarehouseId: to.id,
-        qty: q,
-        referenceType: 'STOCK_TRANSFER',
-        referenceId: transfer.id,
-        sizeId: line.sizeId,
-        grade: 'A',
-        batchNumber: line.lotNo,
-        orderNo,
-        transactionDate: when,
-        notes: [`${transferNumber}: ${from.name} → ${to.name}`, orderNo, line.bundleNo ? `bundle ${line.bundleNo}` : null].filter(Boolean).join(' · '),
-        stickers: 'caller',
-      })
-      if (first) await tx.stockTransferLine.update({ where: { id: line.id }, data: { qty: q, unitRate: carried.avgRate, brandId: sh.brandId } })
-      else
-        await tx.stockTransferLine.create({
-          data: { transferId: transfer.id, itemId: input.itemId, qty: q, sizeId: line.sizeId, orderNo: line.orderNo, lotNo: line.lotNo, bundleNo: line.bundleNo, unitRate: carried.avgRate, brandId: sh.brandId },
-        })
-      first = false
-      left = round3(left - q)
-    }
-    if (left > 0.0005) throw new AppError(`${from.name} is short of ${item.code} by ${left}.`, 400, 'INSUFFICIENT_STOCK')
-  }
-
-  return { id: transfer.id, transferNumber, from: from.name, to: to.name, pieces: round3(lines.reduce((s, l) => s + l.qty, 0)) }
 }

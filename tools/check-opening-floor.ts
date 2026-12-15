@@ -26,6 +26,13 @@
  * bundle that has moved on or whose size was changed, when asked for and at
  * approval; a quantity correction refused for a floor row, a
  * rate (and Set rate) kept on the line alone, with no stock movement.
+ *
+ * Section `processStock` (Task 6, spec §5): Inventory → Process Stock read
+ * from the floor ledger — an order with pieces cut in the ERP and opening
+ * pieces shows both at their stages, packed apart, written-off pieces
+ * nowhere; its sizes, sales order, job card and the stage its link opens;
+ * an opening order found by its old reference; the stage, brand and "only
+ * with pieces" filters; released orders only.
  */
 import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
@@ -38,6 +45,7 @@ import { planOpeningFloor, placeOpeningFloor, type OpeningFloorRow } from '../ap
 import { materialPlan } from '../apps/api/src/services/manufacturing.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
 import { boardCards } from '../apps/api/src/services/jobCard.service'
+import { processStock } from '../apps/api/src/services/processStock.service'
 import { defaultBrand } from '../apps/api/src/lib/brandRules'
 import { runningPart } from '../apps/api/src/lib/brandNumber'
 import { resolveSection } from '../apps/api/src/reports/sections'
@@ -655,6 +663,101 @@ async function main() {
         check('cutting more than planned − cut − opening is refused', tooMany.code === 'MORE_THAN_PLANNED', tooMany)
         const theRest = await cutOn(12)
         check('… the rest can be cut', theRest.code === null, theRest)
+
+        // ── section processStock (Task 6, spec §5): read-only, from the floor ledger ──
+        // Review focus 5: an order of 30 with 20 cut in the ERP and sent on to Stitching (on the way there),
+        // and 10 opening pieces placed at Washing on it.
+        const psOf = (f: Parameters<typeof processStock>[0]) => processStock(f, tx)
+        const moPS = (await releasedMo('PS', 30)).mo
+        await tx.materialRequisition.create({
+          data: { mrNumber: `ZZ-MRPS-${stamp}`, moId: moPS.id, departmentId: cutOp.departmentId, status: 'APPROVED', lines: { create: [{ itemId: raw.id, requestedQty: 100, issuedQty: 100, warehouseId: store.id }] } },
+        })
+        await createCutting(tx, moPS.id, cuttingSchema.parse({ fabricItemId: raw.id, fabricUsed: 1, sizes: [{ sizeId: S.id, qty: 20 }] }), user.id)
+        const mPS = await moOf(moPS.id)
+        const [psCut, , psWash] = mPS.steps
+        const psCutBundles = await tx.productionBundle.findMany({ where: { moId: moPS.id }, select: { id: true, qty: true } })
+        await dispatch(tx, moPS.id, dispatchSchema.parse({ fromStepId: psCut.id, lines: psCutBundles.map((b) => ({ bundleId: b.id, qty: b.qty })) }), user.id)
+        const rPS = opening({ orderRef: moPS.moNumber, departmentId: atWash, qty: 10 })
+        const psOpening = (await placeOpeningFloor(tx, [rPS], entry2, user.id)).placed.get(rPS.key)!
+        const mixed = await psOf({ q: moPS.moNumber })
+        const mixedRow = mixed.rows?.find((r) => r.moId === moPS.id)
+        const stageIn = (ps: typeof mixed, key: string) => ps.stages?.find((s) => s.key === key)?.pieces
+        check(
+          'mixed MO totals',
+          mixed.rows?.length === 1 && mixedRow?.byStage[atSew] === 20 && mixedRow.byStage[atWash] === 10 && !mixedRow.byStage[atCut] && mixedRow.total === 30 && mixedRow.packed === 0 &&
+            stageIn(mixed, atSew) === 20 && stageIn(mixed, atWash) === 10 && stageIn(mixed, atCut) === 0 && mixed.packed === 0,
+          mixed,
+        )
+        const psCard = await tx.jobCard.findUnique({ where: { moLineId: mPS.lines[0].id }, select: { id: true } })
+        check(
+          '… the row names its order, sales order, style, colour and job card, and opens at the furthest stage holding pieces',
+          mixedRow?.moNumber === moPS.moNumber && mixedRow.soNumber === `ZZ-SOPS-${stamp}` && mixedRow.openingRef === null && mixedRow.opening === false &&
+            mixedRow.style === style.code && mixedRow.colour === color && !!psCard && mixedRow.jobCardId === psCard.id && mixedRow.stepId === psWash.id,
+          mixedRow,
+        )
+        check(
+          '… its sizes, stage by stage',
+          mixedRow?.sizes.length === 1 && mixedRow.sizes[0].size === S.code && mixedRow.sizes[0].byStage[atSew] === 20 && mixedRow.sizes[0].byStage[atWash] === 10 && mixedRow.sizes[0].packed === 0,
+          mixedRow?.sizes,
+        )
+        // Packed pieces have left the floor: under Packed, not at their stage. Written-off pieces are nowhere.
+        await postEvent(tx, {
+          moId: moPS.id, type: 'PACK', stepId: psWash.id, createdById: user.id, contractorId: null,
+          moves: [{ stepId: psWash.id, bundleId: psOpening.bundleId, bucket: 'WIP', qty: -4 }, { stepId: psWash.id, bundleId: psOpening.bundleId, bucket: 'PACKED', qty: 4 }],
+        })
+        await postEvent(tx, {
+          moId: moPS.id, type: 'DECIDE', stepId: psWash.id, createdById: user.id, contractorId: null,
+          moves: [{ stepId: psWash.id, bundleId: psOpening.bundleId, bucket: 'WIP', qty: -1 }, { stepId: psWash.id, bundleId: psOpening.bundleId, bucket: 'SCRAPPED', qty: 1 }],
+        })
+        const packedPs = await psOf({ q: moPS.moNumber })
+        const packedRow = packedPs.rows?.[0]
+        check(
+          'packed pieces under Packed, written-off pieces nowhere',
+          packedRow?.byStage[atSew] === 20 && packedRow.byStage[atWash] === 5 && packedRow.packed === 4 && packedRow.total === 29 && packedRow.sizes[0]?.packed === 4 &&
+            stageIn(packedPs, atWash) === 5 && packedPs.packed === 4,
+          packedRow,
+        )
+        const atCutOnly = await psOf({ q: moPS.moNumber, stageId: atCut })
+        check(
+          'the stage filter: only orders with pieces at that stage; the summary stays that of every order searched for',
+          (await psOf({ q: moPS.moNumber, stageId: atWash })).rows?.length === 1 && atCutOnly.rows?.length === 0 && stageIn(atCutOnly, atSew) === 20 && atCutOnly.packed === 4,
+          atCutOnly,
+        )
+
+        // An opening MO: found by its old order reference and shown with it, a row per colour, its sizes in size order.
+        const byRef = await psOf({ q: ref })
+        const refLine1 = byRef.rows?.find((r) => r.moId === mRef.id && r.colour === color)
+        check(
+          'an opening MO: found by its old reference, shown with it, marked opening',
+          byRef.rows?.length === 3 && byRef.rows.every((r) => r.openingRef === ref && r.opening && r.soNumber === null) &&
+            byRef.rows.filter((r) => r.moId === mRef.id).length === 2 && byRef.rows.some((r) => r.moId === placedOther.mos[0].id),
+          byRef.rows,
+        )
+        check(
+          '… its sizes in size order, and the stage totals add up its rows',
+          refLine1?.sizes.map((z) => `${z.size}:${z.byStage[atSew]}`).join() === `${S.code}:6,${S2.code}:3` && refLine1.total === 9 &&
+            stageIn(byRef, atSew) === 11 && stageIn(byRef, atWash) === 4,
+          { refLine1, stages: byRef.stages },
+        )
+        const ofBrandB = await psOf({ q: ref, brandId: brandB.id })
+        check('the brand filter', ofBrandB.rows?.length === 1 && ofBrandB.rows[0].moId === placedOther.mos[0].id, ofBrandB.rows)
+        const byNumber = (await psOf({ q: m1.moNumber })).rows
+        check('an opening MO made with no reference is marked opening too', !!byNumber?.length && byNumber.every((r) => r.moId === m1.id && r.opening && r.openingRef === null), byNumber)
+
+        // "Only with pieces", and released orders only (not drafts, not closed).
+        const moNone = (await releasedMo('PN', 5)).mo
+        const noneAll = await psOf({ q: moNone.moNumber })
+        check(
+          'an order with nothing on the floor: listed with no pieces, opening at its first stage; left out with "only with pieces"',
+          noneAll.rows?.length === 1 && noneAll.rows[0].total === 0 && Object.keys(noneAll.rows[0].byStage).length === 0 && noneAll.rows[0].stepId === (await moOf(moNone.id)).steps[0].id &&
+            (await psOf({ q: moNone.moNumber, withPieces: true })).rows?.length === 0,
+          noneAll.rows,
+        )
+        await tx.manufacturingOrder.update({ where: { id: moNone.id }, data: { status: 'DRAFT' } })
+        const asDraft = (await psOf({ q: moNone.moNumber })).rows?.length
+        await tx.manufacturingOrder.update({ where: { id: moNone.id }, data: { status: 'CLOSED' } })
+        const asClosed = (await psOf({ q: moNone.moNumber })).rows?.length
+        check('a draft or closed order is not listed', asDraft === 0 && asClosed === 0, { asDraft, asClosed })
 
         // ── section takeback (Task 5, spec §9) ──
         // The opening lines as the import writes them: no stock movement, the MO and bundle each became.

@@ -28,7 +28,7 @@ export const INVENTORY_SECTIONS: InventorySection[] = [
       { label: 'Opening Stock', href: '/inventory/opening-stock' },
     ],
   },
-  // Work in progress and finished goods by process and size, moved process to process.
+  // Where every order's pieces are on the production floor now, stage by stage and size by size (read-only).
   { label: 'Process Stock', tabs: [{ label: 'Process Stock', href: '/inventory/process-stock' }] },
   // Every movement in and out, with its document and party: its own line, so
   // "where did it go" is one click from anywhere.

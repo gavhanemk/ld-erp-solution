@@ -24,7 +24,7 @@ import * as customerMaterialImport from '../services/customerMaterialImport.serv
 import * as openingStock from '../services/openingStock.service'
 import * as openingControl from '../services/openingControl.service'
 import * as processStock from '../services/processStock.service'
-import { floorFor, processLadder } from '../services/processFloor.service'
+import { processLadder } from '../services/processFloor.service'
 import { trackedRoutings } from '../services/styleTrack.service'
 import { z as zod } from 'zod'
 import { inventoryDashboard } from '../services/inventoryDashboard.service'
@@ -8429,48 +8429,20 @@ router.get('/opening-stock/:id', requirePermission(MODULE, 'view'), async (req, 
 })
 
 /*
- * Work in progress and finished goods by process and size, and moving pieces
- * from one process to the next.
+ * Inventory → Process Stock: where every order's pieces are on the production
+ * floor now, read from the floor ledger (docs/superpowers/specs/
+ * 2026-12-15-opening-wip-on-floor-design.md §5). Read-only: pieces move only
+ * on the Production Floor, so there is no move here.
  */
 router.get('/process-stock', requirePermission(MODULE, 'view'), async (req, res) => {
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
-  const data = await processStock.processStock({ orderNo: text(req.query.orderNo), itemId: text(req.query.itemId), q: text(req.query.q) })
-  res.json({ success: true, data })
-})
-
-router.post('/process-stock/move', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const data = moveSchema.parse(req.body)
-  await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: data.itemId, qty: l.qty, what: 'Move' })))
-  if (!data.toWarehouseId && !data.toProcessId) throw new AppError('Pick where the pieces go.', 400, 'NO_DESTINATION')
-  const done = await prisma.$transaction(
-    async (tx) => {
-      const toWarehouseId = data.toWarehouseId ?? (await floorFor(tx, data.toProcessId!)).id
-      return processStock.moveStock(tx, { ...data, toWarehouseId }, req.user?.id ?? null)
-    },
-    { timeout: 60_000, maxWait: 20_000 },
-  )
-  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'StockTransfer', entityId: done.id, after: done })
-  res.status(201).json({
-    success: true,
-    message: `${done.transferNumber}: ${done.pieces} moved from ${done.from} to ${done.to}.`,
-    data: done,
+  const data = await processStock.processStock({
+    q: text(req.query.q),
+    stageId: text(req.query.stageId),
+    brandId: text(req.query.brandId),
+    withPieces: ['1', 'true'].includes(text(req.query.withPieces) ?? ''),
   })
-})
-
-const moveSchema = zod.object({
-  itemId: zod.string().min(1, 'Pick the item'),
-  fromWarehouseId: zod.string().min(1, 'Pick where the pieces are'),
-  // Where they go: a place, or a process whose floor is made if it has none yet.
-  toWarehouseId: zod.string().min(1).optional(),
-  toProcessId: zod.string().min(1).optional(),
-  orderNo: zod.string().max(60).optional().nullable(),
-  lotNo: zod.string().max(60).optional().nullable(),
-  bundleNo: zod.string().max(60).optional().nullable(),
-  date: zod.coerce.date().optional(),
-  notes: zod.string().max(500).optional().nullable(),
-  lines: zod
-    .array(zod.object({ sizeId: zod.string().min(1).nullable(), qty: zod.number().nonnegative() }))
-    .min(1, 'Enter the pieces of at least one size'),
+  res.json({ success: true, data })
 })
 
 export default router
