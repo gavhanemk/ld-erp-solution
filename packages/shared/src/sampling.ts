@@ -139,6 +139,21 @@ export interface SampleSpecification {
   notes: string
 }
 
+/**
+ * A point of Masters → Measurement Parameters as a sample's Measurements part
+ * offers it (15 Dec 2026): the garment types it is for (none = every garment),
+ * its default tolerance and unit, and how to measure it.
+ */
+export interface MeasurementPointOption {
+  id: string
+  name: string
+  garmentTypes: string[]
+  tolerance: number | null
+  unit: 'cm' | 'in'
+  howToMeasure: string | null
+  sortOrder: number
+}
+
 /** An item as the sample BOM's picker shows it. */
 export interface SampleItemOption {
   id: string

@@ -8991,6 +8991,28 @@ model LossReason {
   @@map("loss_reasons")
 }
 
+/// Masters → Measurement Parameters (owner, 15 Dec 2026): the points a
+/// sample's Measurements part picks from — Chest ½, Length, Sleeve — with the
+/// garment types each is for (none = every garment), a default tolerance and
+/// unit, and how to measure it. A sample keeps a point by its name, so
+/// nothing points at a row here.
+model MeasurementParameter {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  /// Words from Dropdown Lists → Garment Type; empty = every garment.
+  garmentTypes String[] @default([])
+  tolerance    Decimal? @db.Decimal(6, 2)
+  /// "cm" or "in".
+  unit         String   @default("cm")
+  howToMeasure String?
+  sortOrder    Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("measurement_parameters")
+}
+
 /// One roll laid on a rolls-recorded lay (docs/16 R8–R14). The roll must
 /// balance: receivedQty = usedQty + endBitQty + damageQty + shortQty, within the
 /// lay tolerance (a setting).

@@ -93,6 +93,8 @@ import {
   createHsnCodeSchema,
   createDropdownValueSchema,
   updateDropdownValueSchema,
+  createMeasurementParameterSchema,
+  updateMeasurementParameterSchema,
   createBankAccountSchema,
   createWarehouseSchema,
   createWorkstationSchema,
@@ -2452,6 +2454,28 @@ router.use(
     // Spaces tidied, and one its list already has (capitals and extra spaces
     // ignored) refused; a garment type gets its short code (lib/styleLists).
     beforeSave: async (data, before) => ({ data: await dropdownValueOnSave(data, before) }),
+  }),
+)
+
+/*
+ * Measurement points (owner, 15 Dec 2026): what a sample's Measurements part
+ * picks from, with the garment types each is for, a default tolerance and
+ * unit, and how to measure it. Read by whoever makes samples; a sample keeps
+ * a point by its name, so deleting one leaves every sample as it was.
+ */
+router.use(
+  '/measurement-parameters',
+  crudRouter({
+    model: 'measurementParameter',
+    readableAlsoBy: SAMPLE_STYLE_MAKERS,
+    module: MODULE,
+    entityType: 'MeasurementParameter',
+    createSchema: createMeasurementParameterSchema,
+    updateSchema: updateMeasurementParameterSchema,
+    uniqueFields: ['name'],
+    searchFields: ['name', 'howToMeasure'],
+    sortableFields: ['sortOrder', 'name', 'createdAt'],
+    defaultSort: { field: 'sortOrder', order: 'asc' },
   }),
 )
 

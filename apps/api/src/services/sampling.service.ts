@@ -52,6 +52,7 @@ import {
   sizesInUse,
   type SampleAttachmentKind,
   type SampleBomLine,
+  type MeasurementPointOption,
   type SampleItemOption,
   type SampleMaterialType,
   type SampleRouteStep,
@@ -2309,6 +2310,11 @@ export async function sampleLookups(tx: Tx) {
     select: { id: true, name: true },
     orderBy: { name: 'asc' },
   })
+  // The points the Measurements part picks from (Masters → Measurement Parameters).
+  const measurementPoints = await tx.measurementParameter.findMany({
+    where: { isActive: true },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
+  })
   // What the specification's route and BOM are made of.
   const [operations, departments, contractors, jobWorkers, itemCategories, uoms] =
     await Promise.all([
@@ -2380,6 +2386,28 @@ export async function sampleLookups(tx: Tx) {
     ),
     itemCategories,
     uoms,
+    measurementPoints: measurementPoints.map(measurementPointOption),
+  }
+}
+
+/** A measurement point as the Measurements part offers it: the tolerance a plain number. */
+export function measurementPointOption(p: {
+  id: string
+  name: string
+  garmentTypes: string[]
+  tolerance: unknown
+  unit: string
+  howToMeasure: string | null
+  sortOrder: number
+}): MeasurementPointOption {
+  return {
+    id: p.id,
+    name: p.name,
+    garmentTypes: p.garmentTypes,
+    tolerance: p.tolerance == null ? null : Number(p.tolerance),
+    unit: p.unit === 'in' ? 'in' : 'cm',
+    howToMeasure: p.howToMeasure,
+    sortOrder: p.sortOrder,
   }
 }
 

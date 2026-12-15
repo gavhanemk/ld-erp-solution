@@ -29,6 +29,11 @@ import {
   sampleUploadUrlSchema,
 } from '../schemas/sampling.schemas'
 import {
+  measurementPointName,
+  measurementTolerance,
+  measurementUnit,
+} from '../schemas/master.schemas'
+import {
   SAMPLE_FILE_FOLDER,
   actOnMaterials,
   actOnSample,
@@ -36,6 +41,7 @@ import {
   attachmentLock,
   createSample,
   fileLimitProblem,
+  measurementPointOption,
   routeTemplate,
   routingAsRoute,
   sampleDetail,
@@ -212,6 +218,55 @@ router.post(
       after: { ...colour, parameter: 'Colour', from: 'sample style form' },
     })
     res.status(201).json({ success: true, data: colour })
+  }
+)
+/**
+ * A measurement point typed on a sample's Measurements part and not in
+ * Masters → Measurement Parameters yet (owner, 15 Dec 2026): added there, for
+ * the sample's garment type, by whoever may make or edit a sample. A name the
+ * master already has, in any capitals, is the master's point: given back, not
+ * added twice.
+ */
+router.post(
+  '/measurement-points',
+  requireAnyPermission([
+    ['sampling', 'create'],
+    ['sampling', 'edit'],
+  ]),
+  async (req: AuthRequest, res) => {
+    const d = z
+      .object({
+        name: measurementPointName,
+        tolerance: measurementTolerance,
+        unit: measurementUnit.optional(),
+        garmentType: z.string().trim().max(100).nullable().optional(),
+      })
+      .strict()
+      .parse(req.body)
+    const { point, made } = await prisma.$transaction(async (tx) => {
+      const found = await tx.measurementParameter.findFirst({
+        where: { name: { equals: d.name, mode: 'insensitive' } },
+      })
+      if (found) return { point: found, made: false }
+      const point = await tx.measurementParameter.create({
+        data: {
+          name: d.name,
+          tolerance: d.tolerance ?? null,
+          unit: d.unit ?? 'cm',
+          garmentTypes: d.garmentType ? [d.garmentType] : [],
+        },
+      })
+      return { point, made: true }
+    })
+    if (made)
+      await writeAuditLog(req, {
+        module: 'masters',
+        action: 'CREATE',
+        entityType: 'MeasurementParameter',
+        entityId: point.id,
+        after: { ...point, from: 'sample measurements' },
+      })
+    res.status(made ? 201 : 200).json({ success: true, data: measurementPointOption(point) })
   }
 )
 router.post('/items', requirePermission('sampling', 'edit'), async (req: AuthRequest, res) => {
