@@ -197,7 +197,9 @@ export function FilterBar({
         title={f.help}
         aria-label={f.label}
         className={`${CONTROL} w-[9rem]`}
-        placeholder="Search…"
+        // Its own name ("Design No.", "Colour", "Stage"); "Search…" only for the search box (15 Dec 2026: every
+        // text box read "Search…" and three on one bar could not be told apart). The help is the tooltip.
+        placeholder={f.label === 'Search' ? 'Search…' : `${f.label}…`}
         value={values[f.key] ?? ''}
         onChange={(e) => set(f.key, e.target.value)}
       />
