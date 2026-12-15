@@ -125,6 +125,20 @@ async function main() {
   const cnRefused = await call('POST', '/sales/credit-notes/preview', { invoiceId: inv.id, type: 'ADJUSTMENT', reason: 'ZZTEST dry run', lines: [{ invoiceLineId: invLine?.invoiceLineId, amount: 100_000_000 }] })
   check('a credit the save would refuse (more than the line) is refused, and keeps nothing', cnRefused.status >= 400 && cnRefused.status < 500 && !!cnRefused.body?.message && (await noteState()) === cnBefore, { status: cnRefused.status, msg: cnRefused.body?.message })
 
+  // ── Payment receipt: ₹1 in cash, kept on account ──
+  const receiptState = async () =>
+    JSON.stringify({
+      receipts: await prisma.paymentReceipt.count(),
+      series: await prisma.numberSeries.findMany({ where: { docType: 'RCPT' }, select: { id: true, lastNumber: true } }),
+    })
+  const rcBefore = await receiptState()
+  const rc = await call('POST', '/sales/receipts/preview', { customerId: inv.customerId ?? inv.customer?.id, mode: 'CASH', amount: 1, notes: 'ZZTEST dry run', allocations: [] })
+  const r = rc.body?.data?.receipt
+  check('a receipt preview returns its sheet: the customer and the amount, its number left to the save', rc.status === 200 && r?.receiptNumber === null && Number(r?.amount) === 1 && !!r?.customer?.name && !!rc.body?.data?.amountInWords, { status: rc.status, msg: rc.body?.message, no: r?.receiptNumber })
+  check('nothing is kept: no receipt, no number', (await receiptState()) === rcBefore, { before: rcBefore, after: await receiptState() })
+  const rcRefused = await call('POST', '/sales/receipts/preview', { customerId: inv.customerId ?? inv.customer?.id, mode: 'NEFT', amount: 1, bankAccountId: 'nope', referenceNo: 'ZZ', allocations: [] })
+  check('a receipt the save would refuse (no such account) is refused, and keeps nothing', rcRefused.status >= 400 && rcRefused.status < 500 && !!rcRefused.body?.message && (await receiptState()) === rcBefore, { status: rcRefused.status, msg: rcRefused.body?.message })
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 
