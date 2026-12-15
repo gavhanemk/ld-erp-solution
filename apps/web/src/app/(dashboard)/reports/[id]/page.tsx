@@ -1,14 +1,12 @@
 'use client'
 
 import { use, useCallback, useEffect, useMemo, useState } from 'react'
-import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { AlertCircle, ArrowLeft, FileText, LayoutDashboard, Printer, RefreshCw } from 'lucide-react'
+import { AlertCircle, FileText, LayoutDashboard, Printer, RefreshCw } from 'lucide-react'
 import { api, ApiError, masterResource } from '@/lib/api'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { ReportDashboard, type Analysis, type Tone } from '@/components/reports/Dashboard'
 import { SummaryTable } from '@/components/reports/SummaryTable'
-import { MODULE_WORDS, moduleReportsHref } from '@/components/reports/modules'
 import { FilterBar, type Filter, type FilterOption } from '@/components/reports/FilterBar'
 import { RegisterSheet, type RegisterData } from '@/components/reports/RegisterSheet'
 import { describeReport, downloadReport, openRegisterPrint } from '@/lib/reportDownload'
@@ -80,8 +78,6 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
-  /** The report's module, for the way back to that module's reports. */
-  const [module, setModule] = useState<string | null>(null)
   /*
    * Which tab is showing. A report opens on its summary — the KPIs, what
    * needs attention and the totals — with the detailed report, the one the
@@ -125,7 +121,6 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
           return
         }
         const mine = res.data.find((r) => r.id === id)
-        setModule(mine?.module ?? null)
         const tabs = mine?.sections ?? []
         setSections(tabs)
         const tab = tabs.find((s) => s.key === search.get('section')) ?? tabs[0]
@@ -258,25 +253,77 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
   const printRegister = () => openRegisterPrint(id, ranWith)
   const hasSummary = Boolean(result?.analysis)
 
+  /*
+   * The page's head in one row (owner, 15 Dec 2026: "too much space wasted … report starting after almost
+   * half page"): the way back, the title, its tabs, Full Report / Summary and the actions side by side; the
+   * description is the title's tooltip; the filters one row under it.
+   */
+  const sectionDescription = sections.find((s) => s.key === currentSection)?.description
+  const description = sectionDescription ?? result?.report.description
   return (
-    <div className="space-y-5">
-      <div className="page-header flex-wrap gap-3">
-        <div className="min-w-0">
-          <Link
-            href={module ? moduleReportsHref(module) : '/reports'}
-            className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1 text-xs"
-          >
-            <ArrowLeft size={13} /> {module ? `${MODULE_WORDS[module] ?? module} reports` : 'All reports'}
-          </Link>
-          <h1 className="page-title mt-1">{result?.report.reportTitle ?? result?.report.title ?? 'Report'}</h1>
-          {result && !sections.length && <p className="page-subtitle hidden sm:block">{result.report.description}</p>}
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <button className="btn-ghost" onClick={() => void run()} disabled={loading}>
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <h1 className="min-w-0 text-lg leading-tight font-semibold sm:text-xl" title={description}>
+          {result?.report.reportTitle ?? result?.report.title ?? 'Report'}
+        </h1>
+
+        {/* A report made of tabs: one per side of its subject, each its own register. */}
+        {sections.length > 1 && (
+          <div className="border-border bg-secondary inline-flex max-w-full overflow-x-auto rounded-lg border p-0.5" role="tablist" aria-label="Parts of this report">
+            {sections.map((s) => {
+              const on = s.key === currentSection
+              return (
+                <button
+                  key={s.key}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  disabled={loading && !on}
+                  onClick={() => openSection(s.key)}
+                  title={s.description}
+                  className={`rounded-md px-2.5 py-1 text-xs whitespace-nowrap transition-colors sm:text-sm ${
+                    on ? 'bg-card text-foreground font-medium shadow-sm' : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {result && hasSummary && (
+          <div className="border-border bg-secondary inline-flex rounded-lg border p-0.5" role="tablist" aria-label="Report or summary">
+            {(
+              [
+                { key: 'report', label: 'Full Report', icon: FileText },
+                { key: 'summary', label: 'Summary', icon: LayoutDashboard },
+              ] as const
+            ).map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={view === t.key}
+                onClick={() => showTab(t.key)}
+                className={`flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs transition-colors sm:text-sm ${
+                  view === t.key
+                    ? 'bg-card text-foreground font-medium shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+              >
+                <t.icon size={14} /> {t.label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <button className="btn-ghost h-8" onClick={() => void run()} disabled={loading} title="Run again" aria-label="Run again">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
           <button
-            className="btn-ghost"
+            className="btn-ghost h-8"
             onClick={printRegister}
             disabled={loading || !result}
             title="Print, or save as PDF"
@@ -304,39 +351,6 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
         </div>
       )}
 
-      {/* A report made of tabs: one per side of its subject, each its own register. */}
-      {sections.length > 1 && (
-        <div className="space-y-2">
-          <div className="border-border overflow-x-auto border-b" role="tablist" aria-label="Parts of this report">
-            <div className="flex min-w-max gap-1">
-              {sections.map((s) => {
-                const on = s.key === currentSection
-                return (
-                  <button
-                    key={s.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={on}
-                    disabled={loading && !on}
-                    onClick={() => openSection(s.key)}
-                    className={`-mb-px border-b-2 px-3 py-2 text-sm whitespace-nowrap transition-colors ${
-                      on
-                        ? 'border-primary text-foreground font-medium'
-                        : 'text-muted-foreground hover:text-foreground border-transparent'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-          <p className="text-muted-foreground text-sm">
-            {sections.find((s) => s.key === currentSection)?.description}
-          </p>
-        </div>
-      )}
-
       {filters.length > 0 && (
         <FilterBar
           filters={filters}
@@ -353,32 +367,6 @@ export default function ReportPage({ params }: { params: Promise<{ id: string }>
         <p className="text-muted-foreground text-sm">Running...</p>
       ) : result ? (
         <>
-          {hasSummary && (
-            <div className="border-border bg-secondary inline-flex rounded-lg border p-1" role="tablist">
-              {(
-                [
-                  { key: 'report', label: 'Full Report', icon: FileText },
-                  { key: 'summary', label: 'Summary', icon: LayoutDashboard },
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.key}
-                  type="button"
-                  role="tab"
-                  aria-selected={view === t.key}
-                  onClick={() => showTab(t.key)}
-                  className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-sm transition-colors ${
-                    view === t.key
-                      ? 'bg-card text-foreground font-medium shadow-sm'
-                      : 'text-muted-foreground hover:text-foreground'
-                  }`}
-                >
-                  <t.icon size={15} /> {t.label}
-                </button>
-              ))}
-            </div>
-          )}
-
           {view === 'summary' && result.analysis ? (
             <>
               <p className="text-muted-foreground text-xs">

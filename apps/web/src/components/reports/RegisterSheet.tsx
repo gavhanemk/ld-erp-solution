@@ -604,7 +604,7 @@ export function RegisterSheet({ data, mode }: { data: RegisterData; mode: 'scree
       <div className="flex flex-wrap items-center gap-2 text-xs">
         <span className="text-muted-foreground">
           {count.toLocaleString('en-IN')} {noun}
-          {pages > 1 && ` · ${PAGE} a page`}
+          {pages > 1 && ` · ${PAGE} a page`} · {data.periodLabel} · Amounts in ₹
         </span>
         {sortedBy && (
           <span className="border-border text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-0.5">
@@ -679,7 +679,7 @@ const SHEET_CSS = `
   font-size: var(--reg-size); line-height: 1.3;
 }
 .reg-screen {
-  border-radius: 12px; padding: 20px 20px 14px;
+  border-radius: 12px; padding: 8px 10px 8px;
   box-shadow: 0 1px 3px rgba(15, 23, 42, .12), 0 0 0 1px rgba(15, 23, 42, .06);
 }
 /* Print sizes come from paperFor(), set on the element by column count. */
@@ -701,7 +701,13 @@ const SHEET_CSS = `
 }
 .reg-partial { margin-top: 4px; font-weight: 700; color: #a11; }
 
-.reg-screen .reg-scroll { overflow: auto; max-height: calc(100vh - 230px); min-height: 160px; }
+/* On screen the page already says what it is and the count row says the period: the letterhead, title,
+   filters and "Generated on" are for paper (15 Dec 2026, owner: no space or text wasted above the report).
+   A warning that the rows were cut stays. */
+.reg-screen .reg-head > :not(.reg-partial) { display: none; }
+.reg-screen .reg-head { margin-bottom: 0; }
+.reg-screen .reg-partial { margin: 0 0 6px; }
+.reg-screen .reg-scroll { overflow: auto; max-height: calc(100vh - 175px); min-height: 160px; }
 @media (max-width: 640px) { .reg-screen { padding: 14px 12px 10px; } }
 
 .reg-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }

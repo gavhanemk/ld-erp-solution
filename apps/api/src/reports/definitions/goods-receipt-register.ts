@@ -91,6 +91,7 @@ export const goodsReceiptRegister: ReportDefinition = {
     {
       key: 'billing',
       label: 'Billing',
+      emptyLabel: 'Billed or not',
       type: 'select',
       options: Object.entries(BILLING_WORDS).map(([value, label]) => ({ value, label })),
     },
