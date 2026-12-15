@@ -153,7 +153,7 @@ export function RecordReceiptDialog({
   const [notes, setNotes] = useState('')
   /** The receipt is being drawn on the server for the preview. */
   const [previewing, setPreviewing] = useState(false)
-  const preview = usePreviewConfirm<PaymentReceiptPrint>()
+  const preview = usePreviewConfirm<{ sheet: PaymentReceiptPrint; body: ReturnType<typeof receiptBody> }>()
   /** What is typed against each invoice: the cash, and any TDS. */
   const [applied, setApplied] = useState<Record<string, { amount: string; tds: string }>>({})
   const filesRef = useRef<AttachmentsBoxHandle>(null)
@@ -335,8 +335,10 @@ export function RecordReceiptDialog({
     setError(null)
     setPreviewing(true)
     try {
-      const res = await api.post<{ data: PaymentReceiptPrint }>('/sales/receipts/preview', receiptBody())
-      preview.open(res.data)
+    // What the preview was drawn from is what Confirm & Save sends: a box changed while it loaded is not saved unseen.
+      const body = receiptBody()
+      const res = await api.post<{ data: PaymentReceiptPrint }>('/sales/receipts/preview', body)
+      preview.open({ sheet: res.data, body })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
     } finally {
@@ -344,8 +346,9 @@ export function RecordReceiptDialog({
     }
   }
 
-  const save = async () => {
-    if (blocker) return
+  /** Records the receipt (or applies the advance): `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof receiptBody>) => {
+    if (!previewed && blocker) return
     setSaving(true)
     setError(null)
     const allocations = allocationsNow()
@@ -354,7 +357,7 @@ export function RecordReceiptDialog({
         const res = await api.post<{ message?: string; data: { id: string } }>(`/sales/receipts/${apply.id}/allocate`, { allocations })
         onSaved(res.message ?? `${apply.receiptNumber} applied.`, res.data.id)
       } else {
-        const res = await api.post<{ message?: string; data: { id: string } }>('/sales/receipts', receiptBody())
+        const res = await api.post<{ message?: string; data: { id: string } }>('/sales/receipts', previewed ?? receiptBody())
         const { failed } = (await filesRef.current?.uploadPending(res.data.id)) ?? { failed: [] }
         const base = res.message ?? 'Receipt recorded.'
         onSaved(
@@ -679,9 +682,9 @@ export function RecordReceiptDialog({
         docName="Payment Receipt"
         docType="RCPT"
         actionNote="Records the receipt; its number is given when you save."
-        onConfirm={() => save()}
+        onConfirm={(a) => save(a.body)}
       >
-        {(_header, sheet) => <PaymentReceiptDocument data={{ ...sheet, receipt: { ...sheet.receipt, receiptNumber: sheet.receipt.receiptNumber ?? PREVIEW_NUMBER } }} />}
+        {(_header, { sheet }) => <PaymentReceiptDocument data={{ ...sheet, receipt: { ...sheet.receipt, receiptNumber: sheet.receipt.receiptNumber ?? PREVIEW_NUMBER } }} />}
       </PreviewConfirmDialog>
     </div>,
     document.body

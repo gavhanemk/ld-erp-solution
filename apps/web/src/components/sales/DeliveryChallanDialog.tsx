@@ -256,7 +256,7 @@ export function DeliveryChallanDialog({
   const [notes, setNotes] = useState('')
   /** The sheet is being drawn on the server for the preview. */
   const [previewing, setPreviewing] = useState(false)
-  const preview = usePreviewConfirm<{ dispatch: boolean; sheet: DeliveryChallanPrint }>()
+  const preview = usePreviewConfirm<{ dispatch: boolean; sheet: DeliveryChallanPrint; body: ReturnType<typeof bodyOf> }>()
   const [send, setSend] = useState<SendDraft>({})
   const [saving, setSaving] = useState<'draft' | 'dispatch' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -536,8 +536,10 @@ export function DeliveryChallanDialog({
     setError(null)
     setPreviewing(true)
     try {
-      const res = await api.post<{ data: DeliveryChallanPrint }>('/sales/challans/preview', { ...bodyOf(dispatch), ...(saved ? { id: saved.id } : {}) })
-      preview.open({ dispatch, sheet: res.data })
+    // What the preview was drawn from is what Confirm & Save sends: a box changed while it loaded is not saved unseen.
+      const body = bodyOf(dispatch)
+      const res = await api.post<{ data: DeliveryChallanPrint }>('/sales/challans/preview', { ...body, ...(saved ? { id: saved.id } : {}) })
+      preview.open({ dispatch, sheet: res.data, body })
     } catch (err) {
       setError(apiErrorMessage(err, 'Could not prepare the preview.'))
       bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -546,11 +548,11 @@ export function DeliveryChallanDialog({
     }
   }
 
-  /** Save as a draft, or confirm the dispatch (the goods issue is posted then). */
-  const save = async (dispatch: boolean) => {
+  /** Save as a draft, or confirm the dispatch (the goods issue is posted then): `previewed`, exactly what the preview showed. */
+  const save = async (dispatch: boolean, previewed?: ReturnType<typeof bodyOf>) => {
     if (!prep || saving) return
     // The buttons stay pressable: what is missing is said, not hidden behind a grey button.
-    const stop = dispatch ? dispatchBlocker : blocker
+    const stop = previewed ? null : dispatch ? dispatchBlocker : blocker
     if (stop) {
       setError(stop)
       bodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
@@ -558,7 +560,7 @@ export function DeliveryChallanDialog({
     }
     setSaving(dispatch ? 'dispatch' : 'draft')
     setError(null)
-    const body = bodyOf(dispatch)
+    const body = previewed ?? bodyOf(dispatch)
     try {
       const res = saved
         ? await api.patch<{ message?: string; data: { id: string; dcNumber: string } }>(`/sales/challans/${saved.id}`, body)
@@ -1091,7 +1093,7 @@ export function DeliveryChallanDialog({
             ? 'Saves the challan and posts the goods issue: the pieces leave the store.'
             : 'Saves the challan as a draft: no stock moves.'
         }
-        onConfirm={(a) => save(a.dispatch)}
+        onConfirm={(a) => save(a.dispatch, a.body)}
       >
         {(_header, a) => <DeliveryChallanDocument data={{ ...a.sheet, challan: { ...a.sheet.challan, dcNumber: a.sheet.challan.dcNumber ?? PREVIEW_NUMBER } }} />}
       </PreviewConfirmDialog>

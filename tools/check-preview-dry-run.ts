@@ -9,11 +9,14 @@
  *
  *   POST /api/sales/challans/preview
  *
- * Reads the local test copy only (refuses any other database); writes nothing.
+ * Reads the local test copy only (refuses any other database). Writes only a
+ * ZZTEST role and user for the permission case, and deletes them after.
  *
  *   DATABASE_URL=<test copy> E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
  *     npx tsx ../../tools/check-preview-dry-run.ts
  */
+import { randomBytes } from 'node:crypto'
+import bcrypt from 'bcryptjs'
 import { PrismaClient } from '@prisma/client'
 
 const API = (process.env.E2E_API || 'http://localhost:5108/api').replace(/\/+$/, '')
@@ -98,6 +101,26 @@ async function main() {
   const refused = await call('POST', '/sales/challans/preview', { ...body, lines: [{ soLineId: line.soLineId, sizes: [{ sizeId: size.sizeId, qty: 1_000_000 }] }], dispatch: true })
   check('what the save would refuse, the preview refuses (more than the store holds)', refused.status >= 400 && refused.status < 500 && !!refused.body?.message, { status: refused.status, msg: refused.body?.message })
   check('…and the refusal keeps nothing', (await counts(line.item.id)) === before, {})
+
+  // Rights on Sales Orders only — none on Delivery Challan — run no challan, even rolled back.
+  {
+    const stamp = Date.now().toString().slice(-6)
+    const password = randomBytes(12).toString('hex')
+    const perms = await Promise.all(
+      ['view', 'create'].map((action) => prisma.permission.upsert({ where: { module_action: { module: 'sales.orders', action } }, update: {}, create: { module: 'sales.orders', action } })),
+    )
+    const role = await prisma.role.create({ data: { name: `ZZTEST challan preview ${stamp}`, permissions: { create: perms.map((p) => ({ permissionId: p.id })) } } })
+    const user = await prisma.user.create({ data: { name: `ZZTEST challan preview ${stamp}`, email: `zztest.cp.${stamp}@example.test`, passwordHash: await bcrypt.hash(password, 10), roleId: role.id } })
+    try {
+      const login = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: user.email, password }) })
+      const t = ((await login.json()) as { accessToken?: string }).accessToken ?? ''
+      const r = await fetch(`${API}/sales/challans/preview`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` }, body: JSON.stringify(body) })
+      check('without a right on Delivery Challan (only on Sales Orders), a challan preview is refused', !!t && r.status === 403, { login: !!t, status: r.status })
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+      await prisma.role.delete({ where: { id: role.id } })
+    }
+  }
 
   const missing = await call('POST', '/sales/challans/preview', { ...body, id: 'nope' })
   check('a draft that does not exist is 404', missing.status === 404, { status: missing.status })

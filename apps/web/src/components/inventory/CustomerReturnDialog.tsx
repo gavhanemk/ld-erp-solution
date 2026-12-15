@@ -83,7 +83,7 @@ export function CustomerReturnDialog({
   const [error, setError] = useState<string | null>(null)
   /** The challan is being drawn on the server for the preview. */
   const [previewing, setPreviewing] = useState(false)
-  const preview = usePreviewConfirm<CustomerReturnPrint>()
+  const preview = usePreviewConfirm<{ sheet: CustomerReturnPrint; body: ReturnType<typeof returnBody> }>()
 
   const customers = useMemo(() => {
     const m = new Map<string, string>()
@@ -166,8 +166,10 @@ export function CustomerReturnDialog({
     if (stop) return setError(stop)
     setPreviewing(true)
     try {
-      const res = await api.post<{ data: CustomerReturnPrint }>('/inventory/customer-return/preview', returnBody())
-      preview.open(res.data)
+    // What the preview was drawn from is what Confirm & Save sends: a box changed while it loaded is not saved unseen.
+      const body = returnBody()
+      const res = await api.post<{ data: CustomerReturnPrint }>('/inventory/customer-return/preview', body)
+      preview.open({ sheet: res.data, body })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
     } finally {
@@ -175,13 +177,14 @@ export function CustomerReturnDialog({
     }
   }
 
-  const save = async () => {
+  /** Sends it back: `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof returnBody>) => {
     setError(null)
-    const stop = problem()
+    const stop = previewed ? null : problem()
     if (stop) return setError(stop)
     setSaving(true)
     try {
-      const res = await api.post<{ message?: string; data: { id: string; returnNumber: string } }>('/inventory/customer-return', returnBody())
+      const res = await api.post<{ message?: string; data: { id: string; returnNumber: string } }>('/inventory/customer-return', previewed ?? returnBody())
       onSaved(res.message ?? `${res.data.returnNumber} saved.`, { type: 'CUSTOMER_RETURN', id: res.data.id })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
@@ -476,9 +479,9 @@ export function CustomerReturnDialog({
         docName="Customer Return"
         docType="CMR"
         actionNote="Sends the material back and takes it off our books; the challan's number is given when you save."
-        onConfirm={() => save()}
+        onConfirm={(a) => save(a.body)}
       >
-        {(_header, sheet) => <CustomerReturnDocument data={{ ...sheet, doc: { ...sheet.doc, returnNumber: sheet.doc.returnNumber ?? PREVIEW_NUMBER } }} />}
+        {(_header, { sheet }) => <CustomerReturnDocument data={{ ...sheet, doc: { ...sheet.doc, returnNumber: sheet.doc.returnNumber ?? PREVIEW_NUMBER } }} />}
       </PreviewConfirmDialog>
     </div>,
     document.body,

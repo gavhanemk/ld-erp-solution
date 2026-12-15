@@ -93,7 +93,7 @@ export function CreditNoteDialog({
   const [saving, setSaving] = useState(false)
   /** The note is being drawn on the server for the preview. */
   const [previewing, setPreviewing] = useState(false)
-  const preview = usePreviewConfirm<CreditNotePrint>()
+  const preview = usePreviewConfirm<{ sheet: CreditNotePrint; body: ReturnType<typeof bodyOf> }>()
   const [error, setError] = useState<string | null>(null)
 
   // Escape closes this window only — not the ones behind it.
@@ -215,8 +215,10 @@ export function CreditNoteDialog({
     setError(null)
     setPreviewing(true)
     try {
-      const res = await api.post<{ data: CreditNotePrint }>('/sales/credit-notes/preview', bodyOf())
-      preview.open(res.data)
+    // What the preview was drawn from is what Confirm & Save sends: a box changed while it loaded is not saved unseen.
+      const body = bodyOf()
+      const res = await api.post<{ data: CreditNotePrint }>('/sales/credit-notes/preview', body)
+      preview.open({ sheet: res.data, body })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
     } finally {
@@ -224,12 +226,13 @@ export function CreditNoteDialog({
     }
   }
 
-  const save = async () => {
-    if (blocker || !prep) return
+  /** Issues the note: `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof bodyOf>) => {
+    if ((!previewed && blocker) || !prep) return
     setSaving(true)
     setError(null)
     try {
-      const res = await api.post<{ message?: string; data: { id: string } }>('/sales/credit-notes', bodyOf())
+      const res = await api.post<{ message?: string; data: { id: string } }>('/sales/credit-notes', previewed ?? bodyOf())
       onSaved(res.message ?? 'Credit note issued.', res.data.id)
       onClose()
     } catch (err) {
@@ -455,9 +458,9 @@ export function CreditNoteDialog({
         docName="Credit Note"
         docType="CN"
         actionNote="Issues the credit note against the invoice; its number is given when you save."
-        onConfirm={() => save()}
+        onConfirm={(a) => save(a.body)}
       >
-        {(_header, sheet) => <CreditNoteDocument data={{ ...sheet, note: { ...sheet.note, noteNumber: sheet.note.noteNumber ?? PREVIEW_NUMBER } }} />}
+        {(_header, { sheet }) => <CreditNoteDocument data={{ ...sheet, note: { ...sheet.note, noteNumber: sheet.note.noteNumber ?? PREVIEW_NUMBER } }} />}
       </PreviewConfirmDialog>
     </div>,
     document.body

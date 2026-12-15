@@ -848,7 +848,8 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
  */
 router.post('/preview', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const { id, ...body } = z.object({ id: z.string().min(1).optional() }).passthrough().parse(req.body)
-  if (!userCan(req.user, MODULE, id ? 'edit' : 'create')) {
+  // The Delivery Challan screen's own right, as the save's: a right on another Sales screen runs no challan.
+  if (!userCan(req.user, 'sales.challans', id ? 'edit' : 'create')) {
     throw new AppError(`Your role does not allow you to ${id ? 'change' : 'raise'} delivery challans.`, 403, 'FORBIDDEN')
   }
   const data = challanSchema.parse(body)

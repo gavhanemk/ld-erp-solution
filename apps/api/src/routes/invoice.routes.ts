@@ -1,4 +1,4 @@
-import { chargeSnapshot } from '@ld-erp/shared'
+import { chargeSnapshot, invoiceLineDescription } from '@ld-erp/shared'
 import { Router } from 'express'
 import type { InvoiceStatus, Prisma } from '@prisma/client'
 import { z } from 'zod'
@@ -334,7 +334,7 @@ async function priceInvoice(tx: Prisma.TransactionClient, dc: Billable, data: In
       itemId: b.dcLine.itemId ?? b.soLine.itemId,
       soLineId: b.soLine.id,
       grade: b.dcLine.grade,
-      description: b.dcLine.grade === 'B' ? ['B-grade', b.soLine.description].filter(Boolean).join(' · ') : b.soLine.description,
+      description: invoiceLineDescription(b.dcLine.grade, b.soLine.description),
       hsnCode: b.soLine.hsnCode ?? b.dcLine.item?.hsnCode ?? null,
       qty: b.qty,
       unitPrice: b.unitPrice,

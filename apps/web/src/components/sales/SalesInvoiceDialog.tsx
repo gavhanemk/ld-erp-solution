@@ -29,7 +29,7 @@ import { GST_STATES } from '@/lib/gstStates'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
-import { amountInWords, foldChargesIntoHsn, priceSaleCharge, type ChargeRow, type ChargeTaxTreatment } from '@ld-erp/shared'
+import { amountInWords, foldChargesIntoHsn, invoiceLineDescription, priceSaleCharge, type ChargeRow, type ChargeTaxTreatment } from '@ld-erp/shared'
 import { chargeNote } from './SaleCharges'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -554,7 +554,8 @@ export function SalesInvoiceDialog({
       invoice: {
         invoiceNumber: PREVIEW_NUMBER,
         invoiceDate,
-        dueDate: dueDate || null,
+        // Left empty, the invoice falls due after the customer's credit days; its terms are the order's.
+        dueDate: dueDate || new Date(Date.parse(invoiceDate) + (prep.customer.creditDays ?? 0) * 86_400_000).toISOString(),
         status: 'UNPAID',
         placeOfSupplyCode,
         // What the server keeps when a box is left empty: the order's, the challan's.
@@ -584,7 +585,7 @@ export function SalesInvoiceDialog({
         roundOff: String(t.roundOff),
         totalAmount: String(t.total),
         notes: notes.trim() || null,
-        terms: terms.trim() || null,
+        terms: terms.trim() || prep.order.terms || null,
         cancelledAt: null,
         cancelReason: null,
         customer: {
@@ -619,7 +620,7 @@ export function SalesInvoiceDialog({
         lines: t.lines.map((l) => ({
           id: lineKey(l),
           soLineId: l.soLineId,
-          description: l.description,
+          description: invoiceLineDescription(l.grade, l.description),
           hsnCode: l.hsnCode,
           qty: String(l.qty),
           pcs: pcsOf(l),
