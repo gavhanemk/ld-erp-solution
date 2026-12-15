@@ -468,6 +468,27 @@ async function main() {
         const pNown = await plan1(opening({ orderRef: mN.moNumber, qty: 1 }))
         check("… and it stays the sales order's: by its number it takes pieces within its room, it does not grow", pNown.goesTo?.way === 'EXISTING_MO' && pNown.goesTo.moId === mN.id, pNown)
 
+        // A number that is both a sales order's and a production order's (ruling, 15 Dec 2026): refused as it
+        // is; "MO …" or "SO …" in front says which. A sales order numbered as MO P is made for it, and rolled
+        // back after, so the checks below still find MO P by its number alone.
+        await tx.$executeRawUnsafe('SAVEPOINT clash')
+        const soClash = await prepareOrder(tx, createSalesOrderSchema.parse({ customerId: cust.id, brandId, lines: [{ itemId: fg.id, color, totalQty: 20, unitPrice: 300, sizes: [{ sizeId: S.id, qty: 20 }] }] }))
+        const both = await tx.salesOrder.create({ data: { ...soClash.header, soNumber: moP.moNumber, status: 'CONFIRMED', createdById: user.id, lines: { create: soClash.lines } }, select: { soNumber: true } })
+        check(
+          'a number of both a sales order and a production order is refused, saying how to write it',
+          words(await plan1(opening({ orderRef: ` ${moP.moNumber} `, qty: 1 }))) === `${moP.moNumber} is the number of both a sales order and a production order. Write it as MO ${moP.moNumber} or SO ${moP.moNumber}.`,
+        )
+        const asMo = await plan1(opening({ orderRef: `MO ${moP.moNumber}`, qty: 1 }))
+        check('"MO <number>" → the production order', asMo.goesTo?.way === 'EXISTING_MO' && asMo.goesTo.moId === moP.id && asMo.goesTo.label === `${moP.moNumber} (made before) · ${stitch.name}`, asMo)
+        const asMoTight = await plan1(opening({ orderRef: `mo${moP.moNumber.toLowerCase()}`, qty: 1 }))
+        check('"mo<number>", any case, no space → the production order', asMoTight.goesTo?.way === 'EXISTING_MO' && asMoTight.goesTo.moId === moP.id, asMoTight)
+        const asSo = await plan1(opening({ orderRef: `so ${moP.moNumber.toLowerCase()}`, qty: 1 }))
+        check('"so <number>" → the sales order\'s way: a new MO from it', asSo.goesTo?.way === 'NEW_FROM_SO' && asSo.goesTo.label === `New production order for ${both.soNumber}`, asSo)
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT clash')
+        const oldSo = await plan1(opening({ orderRef: `SO-OLD-${stamp}`, qty: 1 }))
+        check('an old order number that begins with SO, matching no sales order, is an old reference as typed', oldSo.goesTo?.way === 'NEW_OPENING_MO' && oldSo.goesTo.label === `New production order (opening) · ref SO-OLD-${stamp}`, oldSo)
+        check('a number of only one kind goes as before', (await plan1(opening({ orderRef: moP.moNumber, qty: 1 }))).goesTo?.moId === moP.id)
+
         // §6 release rule and §12: no approved BOM; no route; a process not on the style's route.
         check(
           'a colour without an approved BOM is refused',

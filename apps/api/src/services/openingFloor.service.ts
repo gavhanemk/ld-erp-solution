@@ -22,6 +22,8 @@ import { writeLinks, type LinkInput } from './sticker/traceLinks.service'
  * of an opening MO made earlier for the same brand and customer (it grows).
  * An opening MO's own number is taken as its old reference would be (ruling,
  * 15 Dec 2026). Anything else, or nothing, makes a direct MO for opening (way a).
+ * A number that is both a sales order's and an MO's is refused unless written
+ * "MO …" or "SO …", which looks up only that kind (ruling, 15 Dec 2026).
  *
  * Placing never posts to the stock ledger (owner, 15 Dec 2026): each MO line
  * gets an opening cut record (cutting in name only, so bundles keep their
@@ -68,6 +70,17 @@ export type GoesTo = { way: 'EXISTING_MO' | 'NEW_FROM_SO' | 'GROW_OPENING_MO' | 
 
 /** Case and spaces ignored: " ord 114 " is ORD114. */
 const squash = (s: string | null | undefined) => (s ?? '').replace(/\s+/g, '').toLowerCase()
+/**
+ * "MO LDC-2627-0005" or "so ldc-2627-0005" (a space after it or not): the
+ * kind of order the reference names, and the number after it. Sales and
+ * production orders can share a number (ruling, 15 Dec 2026); with this in
+ * front only that kind is looked up. When no order of that kind has the
+ * number, the reference is taken whole, as an old order number may begin so.
+ */
+const kindNamed = (ref: string | null | undefined) => {
+  const m = /^(mo|so)\s*(\S.*)$/i.exec((ref ?? '').trim())
+  return m ? { kind: m[1].toUpperCase() as 'MO' | 'SO', number: squash(m[2]) } : null
+}
 const same = (a: string | null | undefined, b: string | null | undefined) => squash(a) === squash(b)
 const uniq = <T>(xs: T[]) => [...new Set(xs)]
 const breakupOf = (v: Prisma.JsonValue | null) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, number>) : {})
@@ -153,8 +166,9 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
   const tracked = await trackedRoutings(db, styles.map((s) => ({ id: s.id, category: s.category })))
   const fallbackBrand = await defaultBrand(db as Tx).catch(() => null)
 
-  // The references: MO numbers, sales order numbers, opening MOs' old references.
-  const refs = uniq(rows.map((r) => squash(r.orderRef)).filter(Boolean))
+  // The references: MO numbers, sales order numbers, opening MOs' old references — each as typed,
+  // and, after an "MO" or "SO" in front, the number that follows.
+  const refs = uniq(rows.flatMap((r) => [squash(r.orderRef), kindNamed(r.orderRef)?.number ?? '']).filter(Boolean))
   const byNumber = refs.length ? await db.manufacturingOrder.findMany({ where: { OR: refs.map((r) => ({ moNumber: { equals: r, mode: 'insensitive' as const } })) }, select: moSelect }) : []
   const moByRef = new Map(byNumber.map((m) => [squash(m.moNumber), m]))
   const sos = refs.length
@@ -281,8 +295,18 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
 
     let ref = (row.orderRef ?? '').trim()
     let key = squash(ref)
-    const mo = key ? moByRef.get(key) : undefined
-    const so = key && !mo ? soByRef.get(key) : undefined
+    // "MO …" or "SO …" in front: only that kind of order, when one has the number. Otherwise the
+    // reference as typed; a number that is both a sales order's and a production order's is not
+    // guessed at (ruling, 15 Dec 2026).
+    const kind = kindNamed(ref)
+    const kindMo = kind?.kind === 'MO' ? moByRef.get(kind.number) : undefined
+    const kindSo = kind?.kind === 'SO' ? soByRef.get(kind.number) : undefined
+    const mo = kindMo ?? (kindSo || !key ? undefined : moByRef.get(key))
+    const so = kindSo ?? (kindMo || !key ? undefined : soByRef.get(key))
+    if (mo && so) {
+      problems.push(`${ref} is the number of both a sales order and a production order. Write it as MO ${ref} or SO ${ref}.`)
+      continue
+    }
     // An opening MO's own number: taken as its old reference would be (way a, below).
     const named = mo && isOpeningMo(mo) ? mo : undefined
     if (mo && !named) {
