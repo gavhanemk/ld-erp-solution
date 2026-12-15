@@ -314,10 +314,21 @@ export async function buildTechPackFormPdf(pages: TechPackPage[], head: TechPack
     if (page.pictures?.length) {
       const boxW = (W - 6) / 2
       const boxH = page.section === 'cover' ? 95 : 80
+      const LINE = 3.6
+      // Every line of a caption and its notes, wrapped to the box: nothing is cut off (review, 15 Dec 2026).
+      const wrapped = (p: TechPackPagePicture) => {
+        doc.setFontSize(8)
+        doc.setFont('helvetica', 'bold')
+        const caption = doc.splitTextToSize(pdfText(p.caption), boxW) as string[]
+        doc.setFont('helvetica', 'normal')
+        const notes = p.notes.flatMap((n) => doc.splitTextToSize(pdfText(n), boxW) as string[])
+        return { caption, notes }
+      }
       for (let i = 0; i < page.pictures.length; i += 2) {
         const pair = page.pictures.slice(i, i + 2)
-        const noteLines = Math.max(...pair.map((p) => p.notes.length))
-        room(boxH + 8 + noteLines * 4)
+        const lines = pair.map(wrapped)
+        const under = Math.max(...lines.map((l) => l.caption.length + l.notes.length)) * LINE
+        room(boxH + 4 + under)
         for (const [k, p] of pair.entries()) {
           const x = M + k * (boxW + 6)
           doc.setLineWidth(0.2)
@@ -328,13 +339,14 @@ export async function buildTechPackFormPdf(pages: TechPackPage[], head: TechPack
             const h = p.picture.height * scale
             doc.addImage(p.picture.dataUrl, 'JPEG', x + (boxW - w) / 2, y + (boxH - h) / 2, w, h)
           }
-          doc.setFont('helvetica', 'bold')
+          const { caption, notes } = lines[k]
           doc.setFontSize(8)
-          doc.text(doc.splitTextToSize(pdfText(p.caption), boxW)[0] ?? '', x, y + boxH + 4)
+          doc.setFont('helvetica', 'bold')
+          caption.forEach((line, j) => doc.text(line, x, y + boxH + 4 + j * LINE))
           doc.setFont('helvetica', 'normal')
-          p.notes.forEach((note, j) => doc.text(doc.splitTextToSize(pdfText(note), boxW)[0] ?? '', x, y + boxH + 8 + j * 4))
+          notes.forEach((line, j) => doc.text(line, x, y + boxH + 4 + (caption.length + j) * LINE))
         }
-        y += boxH + 8 + noteLines * 4 + 2
+        y += boxH + 4 + under + 3
       }
     }
     for (const t of page.tables) {

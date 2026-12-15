@@ -3228,6 +3228,20 @@ check('a new draft starts from the facts, or from the last version without sketc
   assert.deepEqual(next.sketches.map((s) => s.key), ['k1'])
   assert.equal(next.cover.frontSketch, null)
 })
+check('a draft carried into a new round keeps its supplier notes and drops sketches whose picture is gone', () => {
+  const request = { ...packInput().request, rounds: tpRounds, attachments: [{ id: 'pic-1' }] }
+  const draft = {
+    ...tpShared.emptyTechPackContent(),
+    materials: [{ lineId: 'a1', component: 'Labels', itemId: 'lab', colour: null, supplierRef: 'LBL-77', placement: 'Centre back neck' }],
+    sketches: [
+      { key: 'k1', attachmentId: 'pic-1', view: 'FRONT', title: '', callouts: [] },
+      { key: 'k2', attachmentId: 'pic-gone', view: 'BACK', title: '', callouts: [] },
+    ],
+  }
+  const fresh = tpf.freshenDraft(request, draft)
+  assert.deepEqual(fresh.materials.map((m) => [m.lineId, m.supplierRef]), [['a2', 'LBL-77']])
+  assert.deepEqual(fresh.sketches.map((s) => s.key), ['k1'])
+})
 check('the cover says which round and milestone the tech pack is for', () => {
   const request = { ...packInput().request, rounds: tpRounds }
   const facts = Object.fromEntries(tpf.coverFacts(request, tpRound2, tpf.styleColours(tpRounds)))
@@ -3305,6 +3319,12 @@ check('the tech pack window saves a draft, makes the PDF, and waits for unsaved 
   assert.match(files, /versions\.map\(/)
   // Stage 2 takes the quick one away.
   assert.match(files, /Quick tech pack from the specification/)
+  // Review fixes: the latest round and the printed version go with Make PDF; a draft is freshened when opened;
+  // a new tech pack is not "unsaved" before anything is typed.
+  assert.match(win, /post\('MAKE_TECH_PACK', \{[\s\S]*?version,[\s\S]*?\}, round\.id\)/)
+  assert.match(win, /freshenDraft\(request, res\.data\.draft\.content\)/)
+  assert.match(win, /setSaved\(JSON\.stringify\(start\)\)/)
+  assert.match(read('apps/web/src/components/sampling/SampleWorkspace.tsx'), /post=\{\(action, data, roundId\) => post\(action, data, roundId\)\}/)
   // A tech pack version's PDF is kept apart from the 20 files, on the screen as on the server.
   assert.match(files, /limitFilter=\{countsTowardLimit\}/)
   assert.match(files, /filesFullText\(files\.filter\(countsTowardLimit\)\)/)
@@ -3407,6 +3427,18 @@ check('a view-only user is offered neither + New point nor Add all', () => {
   ).toString('latin1')
   // TP_DUMP=<file> keeps a copy to look at.
   if (process.env.TP_DUMP) require('node:fs').writeFileSync(process.env.TP_DUMP, formPdf, 'latin1')
+  // A long note prints whole, wrapped, not cut to one line.
+  const longNote = tpPagesInput()
+  longNote.content = {
+    ...longNote.content,
+    sketches: [{ ...longNote.content.sketches[0], callouts: ['Patch pocket two centimetres below the yoke seam, bar-tacked at both top corners, edge-stitched all round ZZEND'] }],
+  }
+  const longPdf2 = Buffer.from(
+    await tpPages.buildTechPackFormPdf(tpPages.techPackPages({ ...longNote, pictures: { k1: null, k2: null } }), {
+      company: 'Example Garment Workshop', address: 'Mumbai', sampleNo: 'SMP-2627-0009', styleNo: 'LDCM-SH-2701', revision: 2, version: 3, madeOn: new Date('2026-12-15T06:30:00.000Z'),
+    })
+  ).toString('latin1')
+  check('a long sketch note prints whole in the PDF', () => assert.match(longPdf2, /ZZEND/))
   check('Make PDF writes one page per section with the tech pack’s heading on each', () => {
     assert.ok(formPdf.startsWith('%PDF-'))
     assert.equal(formPdf.split('/Type /Page\n').length - 1, 6)

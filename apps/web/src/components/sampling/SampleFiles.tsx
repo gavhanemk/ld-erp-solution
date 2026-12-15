@@ -44,7 +44,7 @@ export function SampleFiles({
   canEdit: boolean
   /** Why files can no longer be added or removed, when they cannot. */
   closedReason: string
-  post: (action: string, data: unknown) => Promise<SampleRequest>
+  post: (action: string, data: unknown, roundId?: string) => Promise<SampleRequest>
   onBusyChange: (busy: boolean) => void
   /** Why Make tech pack waits: unsaved specification changes, which it would leave out. */
   held?: string

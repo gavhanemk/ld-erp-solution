@@ -144,25 +144,25 @@ async function main() {
   })
 
   // ── Making a version ────────────────────────────────────────────────────────
-  const uploadPdf = async (fileName, extra = {}) => {
+  const uploadPdf = async (fileName, extra = {}, perms) => {
     const bytes = '%PDF-1.4 tech pack ' + fileName
-    const link = await call('POST', `/${doc.id}/attachments/upload-url`, { fileName, sizeBytes: Buffer.byteLength(bytes), ...extra })
+    const link = await call('POST', `/${doc.id}/attachments/upload-url`, { fileName, sizeBytes: Buffer.byteLength(bytes), ...extra }, perms)
     if (link.status !== 200) return { link }
     const sent = await fetch(link.body.data.uploadUrl, { method: 'PUT', headers: { 'content-type': 'application/pdf' }, body: bytes })
     assert.equal(sent.status, 200, await sent.text())
     return { link, storagePath: link.body.data.storagePath }
   }
-  const act = async (action, data, version) => {
+  const act = async (action, data, version, perms) => {
     const now = (await call('GET', `/${doc.id}`)).body.data
-    const res = await call('POST', `/${doc.id}/actions`, { version: version ?? now.version, roundId: round.id, action, data })
+    const res = await call('POST', `/${doc.id}/actions`, { version: version ?? now.version, roundId: round.id, action, data }, perms)
     if (res.status === 200) doc = res.body.data
     return res
   }
-  const makeVersion = async (n) => {
-    const fileName = `Tech pack ${doc.number} R1 v${n} 15-Dec-2026.pdf`
-    const up = await uploadPdf(fileName, { forTechPack: true })
+  const makeVersion = async (n, perms, over = {}) => {
+    const fileName = over.fileName ?? `Tech pack ${doc.number} R1 v${n} 15-Dec-2026.pdf`
+    const up = await uploadPdf(fileName, { forTechPack: true }, perms)
     if (!up.storagePath) return up.link
-    return act('MAKE_TECH_PACK', { storagePath: up.storagePath, fileName, content, printed: { colours: [] } })
+    return act('MAKE_TECH_PACK', { storagePath: up.storagePath, fileName, version: over.version ?? n, content, printed: { colours: [] } }, undefined, perms)
   }
   const v1 = await makeVersion(1)
   r = await call('GET', `/${doc.id}/tech-packs`)
@@ -185,7 +185,7 @@ async function main() {
     assert.match(r.body.data.versions[0].fileName, /^Tech pack .* R1 v2 /)
   })
   const notTechPack = await uploadPdf('Something else.pdf', { forTechPack: true })
-  const wrongName = await act('MAKE_TECH_PACK', { storagePath: notTechPack.storagePath, fileName: 'Something else.pdf', content, printed: {} })
+  const wrongName = await act('MAKE_TECH_PACK', { storagePath: notTechPack.storagePath, fileName: 'Something else.pdf', version: 3, content, printed: {} })
   check('only a tech pack’s file is made into a version', () => {
     assert.equal(wrongName.status, 400, JSON.stringify(wrongName.body))
     assert.equal(wrongName.body.code, 'WRONG_DOCUMENT')
@@ -226,12 +226,26 @@ async function main() {
   })
   const before = await db.sampleTechPack.count({ where: { requestId: doc.id } })
   const staleUp = await uploadPdf(`Tech pack ${doc.number} R1 v5 15-Dec-2026.pdf`, { forTechPack: true })
-  const stale = await act('MAKE_TECH_PACK', { storagePath: staleUp.storagePath, fileName: `Tech pack ${doc.number} R1 v5 15-Dec-2026.pdf`, content, printed: {} }, doc.version - 1)
+  const stale = await act('MAKE_TECH_PACK', { storagePath: staleUp.storagePath, fileName: `Tech pack ${doc.number} R1 v5 15-Dec-2026.pdf`, version: 5, content, printed: {} }, doc.version - 1)
   const after = await db.sampleTechPack.count({ where: { requestId: doc.id } })
   check('a stale Make PDF is refused and files nothing', () => {
     assert.equal(stale.status, 409, JSON.stringify(stale.body))
     assert.equal(stale.body.code, 'STALE_SAMPLE')
     assert.equal(after, before)
+  })
+
+  // Review fixes (15 Dec 2026): only a tech pack's own file name, the version the browser printed, and Sampling create is enough.
+  const looseName = await makeVersion(5, undefined, { fileName: 'Tech pack anything.pdf' })
+  const wrongVersion = await makeVersion(5, undefined, { version: 9 })
+  check('a version is only made from a tech pack’s own PDF name and the number it printed', () => {
+    assert.equal(looseName.status, 400, JSON.stringify(looseName.body))
+    assert.equal(looseName.body.code, 'WRONG_DOCUMENT')
+    assert.equal(wrongVersion.status, 409, JSON.stringify(wrongVersion.body))
+    assert.equal(wrongVersion.body.code, 'TECH_PACK_VERSION')
+  })
+  const creator = await makeVersion(5, 'sampling:view,sampling:create')
+  check('whoever may make a sample makes its tech pack', () => {
+    assert.equal(creator.status, 200, JSON.stringify(creator.body))
   })
 
   // A sample in the bin is deleted for good with its tech pack.

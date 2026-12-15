@@ -739,7 +739,14 @@ router.get('/:id/attachments', async (req, res) => {
 /** Step one: a one-use link to send the file to. Nothing is recorded yet. */
 router.post(
   '/:id/attachments/upload-url',
-  requirePermission('sampling', 'edit'),
+  // A tech pack's PDF is sent by whoever may make or edit a sample; any other file needs edit.
+  (req, res, next) =>
+    (req.body as { forTechPack?: unknown } | undefined)?.forTechPack === true
+      ? requireAnyPermission([
+          ['sampling', 'create'],
+          ['sampling', 'edit'],
+        ])(req, res, next)
+      : requirePermission('sampling', 'edit')(req, res, next),
   async (req, res) => {
     const d = sampleUploadUrlSchema.parse(req.body)
     const request = await prisma.sampleRequest.findUnique({

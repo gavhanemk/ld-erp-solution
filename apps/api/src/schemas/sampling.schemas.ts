@@ -711,6 +711,8 @@ export const makeTechPackSchema = z
   .object({
     storagePath: z.string().min(1).max(1024),
     fileName: z.string().trim().min(1, 'The file needs a name').max(255),
+    // The number the browser printed on every page: refused if another version came first.
+    version: z.number().int().min(1),
     content: techPackContentSchema,
     printed: z.record(z.string(), z.unknown()),
   })

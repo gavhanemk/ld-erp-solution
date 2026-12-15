@@ -1013,6 +1013,8 @@ export function fileLimitProblem(
  * removing that row would delete the file under the kept one.
  */
 const STORED_FILE_NAME = /^[a-z0-9]{1,8}-[A-Za-z0-9_.-]{1,80}$/
+/** A tech pack version's PDF as Make PDF names it (techPackVersionFileName). */
+const TECH_PACK_FILE = /^Tech pack \S+ R\d+ v\d+ \d{1,2}-[A-Z][a-z]{2}-\d{4}\.pdf$/
 
 /**
  * A file the browser has put in storage, checked before it is filed on the
@@ -1260,7 +1262,10 @@ export async function actOnSample(
     'FINALISE_COST',
     'REOPEN_COST',
   ].includes(cmd.action)
-  grant(actor, 'sampling', approver ? 'approve' : 'edit')
+  // A tech pack is made by whoever may make or edit a sample (15 Dec 2026).
+  if (cmd.action === 'MAKE_TECH_PACK') {
+    if (!userCan(actor, 'sampling', 'create') && !userCan(actor, 'sampling', 'edit')) grant(actor, 'sampling', 'edit')
+  } else grant(actor, 'sampling', approver ? 'approve' : 'edit')
   if (
     ['ATTACH', 'DETACH', 'CREATE_STYLE', 'LINK_STYLE', 'UPDATE_STYLE'].includes(cmd.action) &&
     request.rounds.some((x) => x.handover)
@@ -1948,11 +1953,15 @@ export async function actOnSample(
       // tech pack file, the draft becomes the next version, and the version is
       // never changed again. Past the file limit and after a handover too.
       const d = makeTechPackSchema.parse(cmd.data)
-      if (!d.fileName.startsWith('Tech pack '))
+      // Only a PDF named as Make PDF names it ("Tech pack SMP-… R2 v3 15-Dec-2026.pdf") is kept past the limit.
+      if (!TECH_PACK_FILE.test(d.fileName))
         throw new AppError('Only a tech pack’s PDF is made into a version.', 400, 'WRONG_DOCUMENT')
-      const { sizeBytes, mimeType } = await storedFileFor(tx, id, d.storagePath)
       const last = await tx.sampleTechPack.aggregate({ where: { requestId: id }, _max: { version: true } })
       const version = (last._max.version ?? 0) + 1
+      // The browser printed its number on every page: another version made first would make it wrong.
+      if (d.version !== version)
+        fail(`Tech pack v${version - 1} was made in another window. Open the tech pack again and make the PDF again.`, 'TECH_PACK_VERSION')
+      const { sizeBytes, mimeType } = await storedFileFor(tx, id, d.storagePath)
       const file = await tx.sampleAttachment.create({
         data: {
           requestId: id,

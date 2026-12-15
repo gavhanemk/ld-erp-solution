@@ -16,7 +16,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { isPicture, pictureForPdf } from '@/components/ui/FilePreview'
 import { useConfirm } from '../spec/parts'
 import type { TechPackPicture } from '../techPack'
-import { colourwayGrid, coverFacts, startDraft, styleColours, techPackMaterials } from '../techPackForm'
+import { colourwayGrid, coverFacts, freshenDraft, startDraft, styleColours, techPackMaterials } from '../techPackForm'
 import { buildTechPackFormPdf, techPackPages, techPackPrinted, techPackVersionFileName } from '../techPackPages'
 import type { Lookups, SampleRequest } from '../types'
 import { ColourwaysPart, ConstructionPart, CoverPart, MaterialsPart, MeasurementsPart, SketchesPart } from './TechPackParts'
@@ -66,7 +66,7 @@ export function TechPackWindow({
   canEdit: boolean
   /** Why Make PDF waits: unsaved specification changes it would leave out. */
   held: string
-  post: (action: string, data: unknown) => Promise<SampleRequest>
+  post: (action: string, data: unknown, roundId?: string) => Promise<SampleRequest>
   onClose: () => void
   onMade: (message: string) => void
 }) {
@@ -90,10 +90,14 @@ export function TechPackWindow({
     try {
       const res = await api.get<{ data: TechPackState }>(`/sampling/${request.id}/tech-packs`, { fresh: true })
       const userName = (currentUser() as { name?: string } | null)?.name ?? ''
-      const start = res.data.draft?.content ?? startDraft(request, userName, res.data.lastContent)
+      // A draft as the sample stands now: its notes found again on a new round's lines.
+      const start = res.data.draft
+        ? freshenDraft(request, res.data.draft.content)
+        : startDraft(request, userName, res.data.lastContent)
       setState(res.data)
       setContent(start)
-      setSaved(res.data.draft ? JSON.stringify(res.data.draft.content) : '')
+      // Nothing typed yet is nothing unsaved, even before the first save.
+      setSaved(JSON.stringify(start))
       setBase(res.data.draft?.updatedAt ?? null)
     } catch (e) {
       setError(apiErrorMessage(e, 'The tech pack could not be read. Try again.'))
@@ -187,7 +191,14 @@ export function TechPackWindow({
       // The token is in the link itself: no header of ours goes with it.
       const sent = await fetch(signed.data.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: new Blob([bytes], { type: 'application/pdf' }) })
       if (!sent.ok) throw new Error('The tech pack could not be sent. Check your connection and try again.')
-      await post('MAKE_TECH_PACK', { storagePath: signed.data.storagePath, fileName, content, printed: techPackPrinted(input) })
+      // On the latest round, whichever round the page shows; with the number printed on every page.
+      await post('MAKE_TECH_PACK', {
+        storagePath: signed.data.storagePath,
+        fileName,
+        version,
+        content,
+        printed: techPackPrinted(input),
+      }, round.id)
       onMade(`Tech pack v${version} made and filed in Files.`)
     } catch (e) {
       setError(apiErrorMessage(e, 'The tech pack could not be made. Try again.'))

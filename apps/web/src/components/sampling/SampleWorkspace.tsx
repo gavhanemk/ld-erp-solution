@@ -709,7 +709,8 @@ export function SampleWorkspace({
                           ? 'This request has a production handover; its files are kept with it.'
                           : ''
                     }
-                    post={(action, data) => post(action, data)}
+                    // The tech pack is made on the latest round, whichever round is shown.
+                    post={(action, data, roundId) => post(action, data, roundId)}
                     onBusyChange={setFiling}
                     held={dirty ? 'Save the technical draft first: the tech pack is made from the saved specification.' : ''}
                   />

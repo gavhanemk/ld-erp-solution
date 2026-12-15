@@ -157,18 +157,7 @@ export function startDraft(
   userName: string,
   last: TechPackContent | null
 ): TechPackContent {
-  if (last) {
-    const files = new Set((request.attachments ?? []).map((f) => f.id))
-    const sketches = last.sketches.filter((s) => files.has(s.attachmentId))
-    const kept = (key: string | null) => (key && sketches.some((s) => s.key === key) ? key : null)
-    const colours = styleColours(request.rounds)
-    return {
-      ...last,
-      cover: { ...last.cover, frontSketch: kept(last.cover.frontSketch), backSketch: kept(last.cover.backSketch) },
-      sketches,
-      materials: rematchMaterialNotes(last.materials, techPackMaterials(request.rounds, colours)),
-    }
-  }
+  if (last) return freshenDraft(request, last)
   const fresh = emptyTechPackContent()
   return {
     ...fresh,
@@ -182,6 +171,28 @@ export function startDraft(
       finish: '',
       notes: '',
     })),
+  }
+}
+
+/**
+ * A draft or the last version as the sample stands now (review, 15 Dec 2026):
+ * its sketches whose picture is no longer in Files dropped (and off the
+ * cover), and its supplier and placement notes found again on today's
+ * material lines — a new round gives every line a new id.
+ */
+export function freshenDraft(
+  request: Pick<SampleRequest, 'rounds'> & { attachments?: Array<{ id: string }> },
+  content: TechPackContent
+): TechPackContent {
+  const files = new Set((request.attachments ?? []).map((f) => f.id))
+  const sketches = content.sketches.filter((s) => files.has(s.attachmentId))
+  const kept = (key: string | null) => (key && sketches.some((s) => s.key === key) ? key : null)
+  const colours = styleColours(request.rounds)
+  return {
+    ...content,
+    cover: { ...content.cover, frontSketch: kept(content.cover.frontSketch), backSketch: kept(content.cover.backSketch) },
+    sketches,
+    materials: rematchMaterialNotes(content.materials, techPackMaterials(request.rounds, colours)),
   }
 }
 
