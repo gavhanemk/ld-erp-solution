@@ -87,6 +87,7 @@ export const navItems: NavItem[] = [
       { label: 'Loss Reasons', href: '/masters/loss-reasons' },
       { label: 'Extra Charges', href: '/masters/charges' },
       { label: 'Dropdown Lists', href: '/masters/dropdown-lists' },
+      { label: 'Measurement Parameters', href: '/masters/measurement-parameters' },
       { label: 'Warehouses', href: '/masters/warehouses' },
       { label: 'Transporters', href: '/masters/transporters' },
       { label: 'Bank Accounts', href: '/masters/bank-accounts' },

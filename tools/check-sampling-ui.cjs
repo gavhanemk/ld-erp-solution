@@ -3126,6 +3126,20 @@ check('only pictures and PDFs are shown inside the ERP; any other file opens fro
   // The tech pack waits for unsaved specification changes.
   assert.match(read('apps/web/src/components/sampling/SampleFiles.tsx'), /disabled=\{making \|\| !!full \|\| !!held\}/)
 })
+// ── Masters → Measurement Parameters (owner, 15 Dec 2026) ────────────────────
+check('the Measurement Parameters page lists and edits the master', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const page = read('apps/web/src/app/(dashboard)/masters/measurement-parameters/page.tsx')
+  assert.match(page, /resource="measurement-parameters"/)
+  assert.match(page, /title="Measurement Parameters"/)
+  // Garment types ticked from Dropdown Lists → Garment Type, as the words.
+  assert.match(page, /name: 'garmentTypes'[\s\S]*?type: 'chips'[\s\S]*?resource: 'dropdown-values'[\s\S]*?valueKey: 'label'[\s\S]*?list: 'GARMENT_TYPE'/)
+  assert.match(page, /name: 'unit'[\s\S]*?value: 'cm'[\s\S]*?value: 'in'/)
+  assert.match(page, /name: 'howToMeasure'[\s\S]*?type: 'textarea'/)
+  assert.match(page, /name: 'tolerance'[\s\S]*?type: 'number'/)
+  assert.match(page, /All garments/)
+  assert.match(read('apps/web/src/components/layout/Sidebar.tsx'), /\{ label: 'Measurement Parameters', href: '\/masters\/measurement-parameters' \}/)
+})
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {
   // A real PDF comes out, with the tech pack's own words in it.
