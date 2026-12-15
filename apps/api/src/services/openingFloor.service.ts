@@ -6,9 +6,10 @@ import { findBom, orderForPlanning, PLANNABLE_ORDER_STATUSES } from './manufactu
 import { trackedRoutings } from './styleTrack.service'
 import { routingProblem } from './route.service'
 import { ensureJobCards } from './jobCard.service'
-import { lockMo, postEvent } from './wip.service'
+import { balancesOf, keyOf as placeKey, lockMo, PLACE, postEvent, reverseEvent } from './wip.service'
 import { syncProgress } from './floor.service'
-import { writeLinks, type LinkInput } from './sticker/traceLinks.service'
+import { reverseLinks, writeLinks, type LinkInput } from './sticker/traceLinks.service'
+import { logger } from '../utils/logger'
 
 /**
  * Opening work in progress on the Production Floor (docs/superpowers/specs/
@@ -632,6 +633,236 @@ export async function placeOpeningFloor(
     for (const [k, v] of done.placed) placed.set(k, v)
   }
   return { mos, placed }
+}
+
+// ─── Taking back (spec §9) ───────────────────────────────────────
+
+/**
+ * Every place the bundle's pieces are now, in words: "10 on the way to
+ * Washing", "4 done at Stitching (Raju Washers)".
+ */
+async function whereNow(tx: Tx, moId: string, bundleId: string) {
+  const here = (await balancesOf(tx, moId)).filter((b) => b.bundleId === bundleId && b.qty > 0)
+  const [steps, vendors] = await Promise.all([
+    tx.mOStep.findMany({ where: { id: { in: uniq(here.map((h) => h.stepId)) } }, select: { id: true, name: true } }),
+    tx.supplier.findMany({ where: { id: { in: uniq(here.map((h) => h.vendorId).filter((v): v is string => !!v)) } }, select: { id: true, name: true } }),
+  ])
+  const name = (id: string) => steps.find((s) => s.id === id)?.name ?? 'another stage'
+  const unit = (id: string | null) => (id ? ` (${vendors.find((v) => v.id === id)?.name ?? 'a unit'})` : '')
+  return here.map((h) => `${h.qty} ${PLACE[h.bucket]} ${name(h.stepId)}${unit(h.vendorId)}`).join(', ') || 'none of them where they were placed'
+}
+
+/** Refused, naming the bundle and where its pieces went (spec §9). */
+function movedOn(row: number, code: string, where: string, whole: boolean) {
+  return new AppError(
+    `Row ${row}'s bundle ${code} has moved on since it was entered: ${where} now. ` +
+      (whole
+        ? 'The entry cannot be taken back whole: take back its other rows on their own, or undo what came after first.'
+        : 'Undo what came after it first (cancel the transfer, or undo the work recorded), then take it back.'),
+    409,
+    'MOVED_ON',
+  )
+}
+
+/**
+ * Nothing on the order but opening pieces, all taken back: no other floor event, no real cutting, and none of
+ * the documents that hang off an order (transfers, receipts, requisitions, job work, garments, packages…).
+ */
+async function onlyOpening(tx: Tx, moId: string) {
+  const counts = await Promise.all([
+    tx.wipEvent.count({ where: { moId, NOT: { OR: [{ type: 'OPENING', reversedAt: { not: null } }, { type: 'REVERSAL', reversalOf: { is: { type: 'OPENING' } } }] } } }),
+    tx.cuttingOrder.count({ where: { moId, isOpening: false } }),
+    tx.processTransfer.count({ where: { moId } }),
+    tx.finishedGoodsReceipt.count({ where: { moId } }),
+    tx.materialRequisition.count({ where: { moId } }),
+    tx.jobWorkOrder.count({ where: { moId } }),
+    tx.jobWorkChallan.count({ where: { moId } }),
+    tx.garment.count({ where: { moId } }),
+    tx.materialExtra.count({ where: { moId } }),
+    tx.packageHandover.count({ where: { moId } }),
+    tx.packingOrder.count({ where: { moId } }),
+    tx.productionEntry.count({ where: { moId } }),
+    tx.productionQC.count({ where: { moId } }),
+    tx.stockPackage.count({ where: { heldForMoId: moId } }),
+    tx.stockReallocation.count({ where: { moId } }),
+    tx.washLot.count({ where: { moId } }),
+    tx.sizeChange.count({ where: { moId } }),
+    tx.floorChallanValue.count({ where: { moLine: { moId } } }),
+  ])
+  return counts.every((n) => n === 0)
+}
+
+let savepoints = 0
+
+/**
+ * An MO made for opening pieces alone, all of them taken back: removed, with
+ * its floor ledger, job cards and opening cut records (its number is not used
+ * again). Should anything unforeseen still refer to it, it is closed instead,
+ * saying why, so the take-back never fails half way. Its sales order, with
+ * nothing else being made for it, is confirmed again.
+ */
+async function removeMo(tx: Tx, mo: { id: string; moNumber: string; soId: string | null }, why: string, userId: string): Promise<'REMOVED' | 'CLOSED'> {
+  const name = `opening_take_back_${++savepoints}`
+  await tx.$executeRawUnsafe(`SAVEPOINT ${name}`)
+  let outcome: 'REMOVED' | 'CLOSED' = 'REMOVED'
+  try {
+    // Children first: the ledger (its entries go with it), the job cards, the opening cut records (their
+    // bundles go with them, the opening lines keep only their history), then the order (lines, steps).
+    await tx.wipEvent.deleteMany({ where: { moId: mo.id } })
+    await tx.jobCard.deleteMany({ where: { moId: mo.id } })
+    await tx.cuttingOrder.deleteMany({ where: { moId: mo.id } })
+    await tx.manufacturingOrder.delete({ where: { id: mo.id } })
+    await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`)
+  } catch (err) {
+    await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${name}`)
+    await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`)
+    logger.warn(`Opening take-back: ${mo.moNumber} could not be removed, so it is closed instead: ${(err as Error).message}`)
+    await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { status: 'CLOSED', closedAt: new Date(), closedById: userId, closeReason: why.slice(0, 500), heldAt: null, heldById: null, holdReason: null } })
+    outcome = 'CLOSED'
+  }
+  if (mo.soId) {
+    const { LIVE } = await moMaker()
+    const others = await tx.manufacturingOrder.count({ where: { soId: mo.soId, status: { in: LIVE } } })
+    if (!others) await tx.salesOrder.updateMany({ where: { id: mo.soId, status: 'IN_PRODUCTION' }, data: { status: 'CONFIRMED' } })
+  }
+  return outcome
+}
+
+/**
+ * Takes opening rows back off the floor (spec §9), inside the caller's
+ * transaction: each line's OPENING event is reversed while its pieces are
+ * still where it put them — otherwise refused, naming the bundle and where its
+ * pieces are now. Then, order by order:
+ *
+ *  - its opening cut records hold only what is still placed, and one left
+ *    with no live bundle is cancelled;
+ *  - its cut total drops by the pieces taken back, and an opening MO's plan
+ *    (exactly its opening pieces) with it;
+ *  - a start date that came from an opening now taken back is worked out
+ *    again from what remains, or cleared;
+ *  - an MO made by the lines' entry with nothing else on it is removed; any
+ *    other stays, with the opening pieces taken off.
+ *
+ * No stock movement either way: floor lines never had one (§8).
+ */
+export async function takeBackOpening(
+  tx: Tx,
+  lineIds: string[],
+  reason: string,
+  userId: string,
+  opts: { whole?: boolean } = {},
+): Promise<{ removedMos: string[]; closedMos: string[] }> {
+  const lines = await tx.openingStockLine.findMany({
+    where: { id: { in: uniq(lineIds) } },
+    orderBy: { rowNo: 'asc' },
+    select: { id: true, rowNo: true, openingStockId: true, openingStock: { select: { number: true } }, bundle: { select: { id: true, code: true, moId: true } } },
+  })
+  if (!lines.length) return { removedMos: [], closedMos: [] }
+  for (const l of lines) if (!l.bundle) throw new AppError(`Row ${l.rowNo} is not on the production floor.`, 400, 'NOT_ON_FLOOR')
+  const bundleOf = new Map(lines.map((l) => [l.bundle!.id, l]))
+  const moIds = uniq(lines.map((l) => l.bundle!.moId)).sort()
+  for (const id of moIds) await lockMo(tx, id)
+
+  const events = await tx.wipEvent.findMany({
+    where: { type: 'OPENING', reversedAt: null, entries: { some: { bundleId: { in: [...bundleOf.keys()] } } } },
+    select: { id: true, moId: true, eventDate: true, cuttingOrderId: true, entries: { select: { bundleId: true, stepId: true, vendorId: true, bucket: true, reworkStepId: true, moLineId: true, sizeId: true, qty: true } } },
+  })
+  for (const e of events) {
+    if (e.entries.some((x) => !bundleOf.has(x.bundleId))) throw new AppError('An opening entry on the floor holds other rows too, so it cannot be taken back on its own.', 500, 'OPENING_SHARED')
+  }
+  for (const l of lines) {
+    if (!events.some((e) => e.entries.some((x) => x.bundleId === l.bundle!.id))) throw new AppError(`Row ${l.rowNo} is taken back already.`, 400, 'TAKEN_BACK')
+  }
+
+  // Still where they were placed? Every bundle checked before anything is written.
+  for (const moId of moIds) {
+    const held = new Map((await balancesOf(tx, moId)).map((b) => [placeKey(b), b.qty]))
+    for (const e of events.filter((x) => x.moId === moId)) {
+      for (const x of e.entries.filter((y) => y.qty > 0)) {
+        if ((held.get(placeKey(x)) ?? 0) >= x.qty) continue
+        const line = bundleOf.get(x.bundleId)!
+        throw movedOn(line.rowNo, line.bundle!.code, await whereNow(tx, moId, x.bundleId), !!opts.whole)
+      }
+    }
+  }
+  for (const e of events) {
+    const line = bundleOf.get(e.entries[0].bundleId)!
+    try {
+      await reverseEvent(tx, e.id, `${line.openingStock.number} row ${line.rowNo} taken back: ${reason}`.slice(0, 500), userId)
+    } catch (err) {
+      if (err instanceof AppError && err.code === 'NOT_ENOUGH_PIECES') throw movedOn(line.rowNo, line.bundle!.code, await whereNow(tx, e.moId, line.bundle!.id), !!opts.whole)
+      throw err
+    }
+  }
+  // Their bundles hold nothing now: their links to the opening cut are kept, marked undone (as a cancelled cutting's).
+  await reverseLinks(tx, 'BUNDLE', [...bundleOf.keys()])
+
+  const entries = new Set(lines.map((l) => l.openingStockId))
+  const numbers = uniq(lines.map((l) => l.openingStock.number))
+  const removedMos: string[] = []
+  const closedMos: string[] = []
+  for (const moId of moIds) {
+    const mine = events.filter((e) => e.moId === moId)
+    const out = mine.flatMap((e) => e.entries.filter((x) => x.qty > 0))
+    const pieces = out.reduce((t, x) => t + x.qty, 0)
+    const rows = uniq(mine.map((e) => bundleOf.get(e.entries[0].bundleId)!.rowNo)).sort((a, b) => a - b)
+    const said = `${numbers.join(', ')} ${rows.length === 1 ? 'row' : 'rows'} ${rows.join(', ')} taken back`
+    const mo = await tx.manufacturingOrder.findUniqueOrThrow({
+      where: { id: moId },
+      select: { id: true, moNumber: true, soId: true, openingEntryId: true, openingRef: true, actualStartDate: true, totalCutQty: true },
+    })
+
+    // The opening cut records: what is still placed on each, or cancelled with none left.
+    for (const cutId of uniq(mine.map((e) => e.cuttingOrderId).filter((c): c is string => !!c))) {
+      const live = await tx.wipEntry.groupBy({ by: ['sizeId'], where: { eventType: 'OPENING', qty: { gt: 0 }, event: { cuttingOrderId: cutId, reversedAt: null } }, _sum: { qty: true } })
+      const left = live.reduce((t, r) => t + (r._sum.qty ?? 0), 0)
+      const cut = await tx.cuttingOrder.findUniqueOrThrow({ where: { id: cutId }, select: { notes: true } })
+      const notes = [cut.notes, said].filter(Boolean).join(' · ').slice(0, 1000)
+      await tx.cuttingOrder.update({
+        where: { id: cutId },
+        data: left
+          ? { sizeBreakup: Object.fromEntries(live.filter((r) => r.sizeId).map((r) => [r.sizeId!, r._sum.qty ?? 0])), actualPieces: left, plannedPieces: left, notes }
+          : { status: 'CANCELLED', notes },
+      })
+    }
+
+    // An opening MO's plan is exactly its opening pieces: it shrinks by those taken back. Any other keeps
+    // its plan, and the pieces are to be cut again.
+    if (!mo.soId && (mo.openingEntryId || mo.openingRef)) {
+      const bySize = new Map<string, { moLineId: string; sizeId: string; qty: number }>()
+      for (const x of out) {
+        if (!x.sizeId) continue
+        const k = `${x.moLineId}|${x.sizeId}`
+        bySize.set(k, { moLineId: x.moLineId, sizeId: x.sizeId, qty: (bySize.get(k)?.qty ?? 0) + x.qty })
+      }
+      for (const z of bySize.values()) {
+        await tx.mOLineSize.updateMany({ where: { moLineId: z.moLineId, sizeId: z.sizeId }, data: { qty: { decrement: z.qty } } })
+        await tx.mOLine.update({ where: { id: z.moLineId }, data: { totalQty: { decrement: z.qty } } })
+      }
+      await tx.mOLineSize.deleteMany({ where: { moLine: { moId }, qty: { lte: 0 } } })
+      const total = await tx.mOLine.aggregate({ where: { moId }, _sum: { totalQty: true } })
+      await tx.manufacturingOrder.update({ where: { id: moId }, data: { totalPlannedQty: Math.max(0, total._sum.totalQty ?? 0) } })
+    }
+
+    // Not counted as cut any more; a start date from an opening that no longer exists is worked out again
+    // from what remains (cutting and openings), or cleared (ruling, 15 Dec 2026).
+    const fromTakenBack = !!mo.actualStartDate && mine.some((e) => e.eventDate.getTime() === mo.actualStartDate!.getTime())
+    const remains = fromTakenBack
+      ? (await tx.wipEvent.aggregate({ where: { moId, type: { in: ['CUT', 'OPENING'] }, reversedAt: null }, _min: { eventDate: true } }))._min.eventDate
+      : undefined
+    await tx.manufacturingOrder.update({
+      where: { id: moId },
+      data: { totalCutQty: Math.max(0, mo.totalCutQty - pieces), ...(fromTakenBack ? { actualStartDate: remains ?? null } : {}) },
+    })
+    await syncProgress(tx, moId)
+
+    // Made by this entry, for these pieces alone: removed. Anything else on it keeps it.
+    if (mo.openingEntryId && entries.has(mo.openingEntryId) && (await onlyOpening(tx, moId))) {
+      const outcome = await removeMo(tx, mo, `Made for opening stock ${numbers.join(', ')}, which was taken back: ${reason}`, userId)
+      ;(outcome === 'REMOVED' ? removedMos : closedMos).push(mo.moNumber)
+    }
+  }
+  return { removedMos, closedMos }
 }
 
 /**

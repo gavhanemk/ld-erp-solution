@@ -8253,7 +8253,8 @@ router.get('/opening-stock/lines', requirePermission(MODULE, 'view'), async (req
     },
   })
   const packing = await openingStock.linesPacking(full)
-  const byId = new Map(full.map((l) => [l.id, { ...l, stickers: packing.get(l.id) ?? null }]))
+  // Taken back (spec §9), on its own row or with its entry: shown so, and no longer valued.
+  const byId = new Map(full.map((l) => [l.id, { ...l, takenBack: l.dedupeKey.includes('|reversed:'), stickers: packing.get(l.id) ?? null }]))
   res.json({
     success: true,
     data: {
@@ -8306,12 +8307,18 @@ router.post('/opening-stock/lines/:id/rate', requirePermission(MODULE, 'approve'
   const { rate } = openingRateBody.parse(req.body)
   const done = await openingControl.setOpeningRate(req.params.id, rate, req.user?.id ?? null)
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'OpeningStockLine', entityId: req.params.id, before: { valuationPending: true }, after: { rate: done.rate, value: done.value, repriced: done.repriced } })
+  const valued = `${done.number} row ${done.row} (${done.item}) valued at ₹${done.rate}: ₹${done.value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
   res.json({
     success: true,
-    message: `${done.number} row ${done.row} (${done.item}) valued at ₹${done.rate}: ₹${done.value.toLocaleString('en-IN', { minimumFractionDigits: 2 })} from the opening date.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
+    message: done.onFloor
+      ? `${valued}. Its pieces are on the production floor, so the value stays on the line: they carry no stock value until they are packed.`
+      : `${valued} from the opening date.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
     data: done,
   })
 })
+
+/** "row 3" or "rows 3, 5". */
+const rowWords = (rows: number[]) => `${rows.length === 1 ? 'row' : 'rows'} ${rows.join(', ')}`
 
 const openingChangeBody = zod.object({
   kind: zod.enum(['CORRECTION', 'REVERSAL']),
@@ -8325,9 +8332,11 @@ router.post('/opening-stock/:id/changes', requirePermission(MODULE, 'create'), a
   const body = openingChangeBody.parse(req.body)
   const made = await openingControl.requestChange({ openingStockId: req.params.id, ...body }, req.user?.id ?? null)
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'OpeningStockChange', entityId: made.id, after: { number: made.number, kind: body.kind, reason: body.reason, lines: body.lines?.length ?? 0 } })
+  // Rows taken back on their own (spec §9) are named; a whole entry's reversal and a correction read as before.
+  const rows = body.kind === 'REVERSAL' && Array.isArray(made.lines) ? (made.lines as Array<{ row: number }>).map((l) => l.row) : []
   res.status(201).json({
     success: true,
-    message: `${made.number}: ${body.kind === 'REVERSAL' ? 'reversal' : 'correction'} asked for. It is posted once someone with Inventory → approve approves it.`,
+    message: `${made.number}: ${rows.length ? `taking back ${rowWords(rows)}` : body.kind === 'REVERSAL' ? 'reversal' : 'correction'} asked for. It is posted once someone with Inventory → approve approves it.`,
     data: made,
   })
 })
@@ -8341,10 +8350,28 @@ const openingDecisionBody = zod.object({ note: zod.string().trim().max(500).opti
 router.post('/opening-stock/changes/:id/approve', requirePermission(MODULE, 'approve'), async (req: AuthRequest, res) => {
   const { note } = openingDecisionBody.parse(req.body ?? {})
   const done = await openingControl.approveChange(req.params.id, { id: req.user!.id, isAdmin: isAdmin(req.user) }, note)
-  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'OpeningStockChange', entityId: done.id, after: { number: done.number, kind: done.kind, entry: done.entry, repriced: done.repriced } })
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'APPROVE',
+    entityType: 'OpeningStockChange',
+    entityId: done.id,
+    after: { number: done.number, kind: done.kind, entry: done.entry, repriced: done.repriced, rows: done.rows, removedMos: done.removedMos, closedMos: done.closedMos },
+  })
+  // What a take-back did: stock out of its stores, pieces off the floor (spec §9), and the orders it made removed.
+  const stockRows = done.rows.length - done.floor
+  const what =
+    done.kind !== 'REVERSAL'
+      ? 'corrected'
+      : !done.whole
+        ? `${rowWords(done.rows)} taken back off the production floor`
+        : `taken back — ${[stockRows || !done.floor ? 'its stock out again, its stickers voided' : null, done.floor ? 'its pieces off the production floor' : null].filter(Boolean).join('; ')}`
+  const orders = [
+    done.removedMos.length ? ` ${done.removedMos.join(', ')} removed: made for these pieces only.` : '',
+    done.closedMos.length ? ` ${done.closedMos.join(', ')} closed instead: something else still refers to ${done.closedMos.length === 1 ? 'it' : 'them'}.` : '',
+  ].join('')
   res.json({
     success: true,
-    message: `${done.number} approved: ${done.entry} ${done.kind === 'REVERSAL' ? 'taken back — its stock out again, its stickers voided' : 'corrected'}.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
+    message: `${done.number} approved: ${done.entry} ${what}.${orders}${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
     data: done,
   })
 })
@@ -8390,12 +8417,15 @@ router.get('/opening-stock/:id', requirePermission(MODULE, 'view'), async (req, 
           warehouse: { select: { name: true } },
           department: { select: { name: true } },
           size: { select: { code: true } },
+          // Placed on the Production Floor (spec §6, §7): the order and bundle it became.
+          mo: { select: { moNumber: true } },
+          bundle: { select: { code: true } },
         },
       },
     },
   })
   if (!doc) throw new AppError('That opening stock upload does not exist.', 404, 'NOT_FOUND')
-  res.json({ success: true, data: doc })
+  res.json({ success: true, data: { ...doc, lines: doc.lines.map((l) => ({ ...l, takenBack: l.dedupeKey.includes('|reversed:') })) } })
 })
 
 /*

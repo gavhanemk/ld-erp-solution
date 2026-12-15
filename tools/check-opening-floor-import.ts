@@ -307,6 +307,91 @@ async function main() {
   const allBoms = await unbomedNow()
   check('readiness: C, without a BOM until now, was one of them', twoBoms.count - allBoms.count === 1, { before: twoBoms.count, after: allBoms.count })
 
+  // ── Taking back (Task 5, spec §9): Set rate and a rate correction on the line alone, a quantity correction
+  // refused, one row taken back, then the rest of the entry; and the sheet entry taken back whole. ──
+  const approve = (id: string | undefined) => call('POST', `/inventory/opening-stock/changes/${id}/approve`, {})
+  const piecesOf = async (bundleId: string | null) => (bundleId ? ((await prisma.wipEntry.aggregate({ where: { bundleId }, _sum: { qty: true } }))._sum.qty ?? 0) : 0)
+  const R5 = `ZZ-ORD5-${stamp}`
+  const tbLines = [
+    { ...handLine, order: R5, bundle: `OLD-${stamp}-T1`, size: S.code, qty: 4, rate: '' },
+    { ...handLine, order: R5, bundle: `OLD-${stamp}-T2`, size: M.code, qty: 3, rate: 30 },
+  ]
+  const tb = await call('POST', '/inventory/opening-stock/entry', { ...handBody, lines: tbLines, confirm: true, requestKey: `zz-ofi-tb-${stamp}` })
+  const tbId: string = tb.body?.data?.id ?? ''
+  const tbMo = tb.body?.data?.mos?.[0] as { id: string; moNumber: string; made: boolean } | undefined
+  const tbRows = await prisma.openingStockLine.findMany({ where: { openingStockId: tbId }, orderBy: { rowNo: 'asc' }, select: { id: true, rowNo: true, bundleId: true, valuationPending: true } })
+  check('take-back: an entry of two rows on a new opening MO, one waiting for its rate', tb.status === 201 && tbRows.length === 2 && tbRows[0].valuationPending && !tbRows[1].valuationPending && !!tbMo?.made, tb.body)
+  const [t1, t2] = tbRows
+  const ledgerOf = () => prisma.stockLedger.count({ where: { OR: [{ referenceId: tbId }, { itemId: itemA.id }] } })
+  const ledgerBefore = await ledgerOf()
+  const rated = await call('POST', `/inventory/opening-stock/lines/${t1?.id}/rate`, { rate: 50 })
+  const t1Rated = await prisma.openingStockLine.findUnique({ where: { id: t1?.id ?? '' }, select: { unitRate: true, value: true, valuationPending: true, ledgerId: true } })
+  check(
+    'Set rate on a floor line: the line valued, no stock movement',
+    rated.status === 200 && Number(t1Rated?.value) === 200 && !t1Rated?.valuationPending && !t1Rated?.ledgerId && /production floor/.test(rated.body?.message ?? ''),
+    { rated: rated.body, t1Rated },
+  )
+  const qtyAsked = await call('POST', `/inventory/opening-stock/${tbId}/changes`, { kind: 'CORRECTION', reason: 'Recounted', lines: [{ lineId: t2?.id, qty: 2 }] })
+  check('quantity correction refused for floor lines', qtyAsked.status === 400 && qtyAsked.body?.message === 'Pieces on the floor are not changed in place: take the row back and enter it again.', qtyAsked.body)
+  const rateAsked = await call('POST', `/inventory/opening-stock/${tbId}/changes`, { kind: 'CORRECTION', reason: 'Rate from the costing sheet', lines: [{ lineId: t2?.id, rate: 35 }] })
+  const rateOk = await approve(rateAsked.body?.data?.id)
+  const t2Rated = await prisma.openingStockLine.findUnique({ where: { id: t2?.id ?? '' }, select: { unitRate: true, value: true, qty: true, ledgerId: true } })
+  check(
+    'rate correction still allowed: on the line alone',
+    rateAsked.status === 201 && rateOk.status === 200 && Number(t2Rated?.unitRate) === 35 && Number(t2Rated?.value) === 105 && Number(t2Rated?.qty) === 3 && !t2Rated?.ledgerId,
+    { rateAsked: rateAsked.body, rateOk: rateOk.body, t2Rated },
+  )
+  const rowAsked = await call('POST', `/inventory/opening-stock/${tbId}/changes`, { kind: 'REVERSAL', reason: 'Wrong size on the first row', lines: [{ lineId: t1?.id }] })
+  check('one row asked to be taken back, named in the message', rowAsked.status === 201 && /taking back row 1 asked for/.test(rowAsked.body?.message ?? ''), rowAsked.body)
+  const rowOk = await approve(rowAsked.body?.data?.id)
+  check(
+    'one row taken back: its bundle off the floor, the other row and the MO kept',
+    rowOk.status === 200 && (await piecesOf(t1?.bundleId ?? null)) === 0 && (await piecesOf(t2?.bundleId ?? null)) === 3 && !!(await prisma.manufacturingOrder.findUnique({ where: { id: tbMo?.id ?? '' } })) &&
+      /row 1 taken back off the production floor/.test(rowOk.body?.message ?? ''),
+    rowOk.body,
+  )
+  const tbDetail = await call('GET', `/inventory/opening-stock/${tbId}`)
+  const shown = (id?: string) => ((tbDetail.body?.data?.lines ?? []) as Array<{ id: string; takenBack: boolean; bundle: { code: string } | null }>).find((l) => l.id === id)
+  check('the entry shows the row taken back, and the other on its bundle', shown(t1?.id)?.takenBack === true && shown(t2?.id)?.takenBack === false && !!shown(t2?.id)?.bundle?.code, tbDetail.body?.data?.lines)
+  const restAsked = await call('POST', `/inventory/opening-stock/${tbId}/changes`, { kind: 'REVERSAL', reason: 'The whole entry was wrong' })
+  const restOk = await approve(restAsked.body?.data?.id)
+  const tbAfter = await prisma.openingStock.findUnique({ where: { id: tbId }, select: { reversedAt: true } })
+  check(
+    'the rest of the entry taken back: the MO it made removed, the entry reversed',
+    restOk.status === 200 && !(await prisma.manufacturingOrder.findUnique({ where: { id: tbMo?.id ?? '' } })) && !!tbAfter?.reversedAt && restOk.body?.message?.includes(`${tbMo?.moNumber} removed`),
+    { restOk: restOk.body, tbAfter },
+  )
+  check('… and nothing in the stock ledger for any of it', (await ledgerOf()) === ledgerBefore, { before: ledgerBefore, after: await ledgerOf() })
+  const reEntered = await call('POST', '/inventory/opening-stock/entry', { ...handBody, lines: tbLines })
+  check('the same rows may be entered again after', rowsOf(reEntered).length === 2 && rowsOf(reEntered).every((r) => !r.problems.length && r.goesTo === `New production order (opening) · ref ${R5}`), rowsOf(reEntered))
+
+  // The sheet entry, whole: the MO made before stays with its cut total back; the MO from the sales order and the
+  // new opening MO it made are removed (the sales order confirmed again); the opening MO it grew stays, smaller.
+  const grownBefore = await prisma.manufacturingOrder.findUnique({ where: { id: openingMo?.id ?? '' }, select: { totalPlannedQty: true, totalCutQty: true } })
+  const newOpening = mos.find((m) => m.made && m.id !== fromSo?.id)
+  const sheetAsked = await call('POST', `/inventory/opening-stock/${data?.id}/changes`, { kind: 'REVERSAL', reason: 'Entered against the wrong orders' })
+  const sheetOk = await approve(sheetAsked.body?.data?.id)
+  const [beforeAfter, grownAfter, soAfter] = await Promise.all([
+    prisma.manufacturingOrder.findUnique({ where: { id: before?.id ?? '' }, select: { totalCutQty: true, totalPlannedQty: true, actualStartDate: true } }),
+    prisma.manufacturingOrder.findUnique({ where: { id: openingMo?.id ?? '' }, select: { totalPlannedQty: true, totalCutQty: true } }),
+    prisma.salesOrder.findUnique({ where: { id: so.id }, select: { status: true } }),
+  ])
+  check(
+    'the sheet entry taken back: the MO made before stays, its cut total back and no start date',
+    sheetOk.status === 200 && beforeAfter?.totalCutQty === 0 && beforeAfter.totalPlannedQty === 50 && beforeAfter.actualStartDate === null,
+    { sheetOk: sheetOk.body, beforeAfter },
+  )
+  check(
+    '… the MO from the sales order and the new opening MO removed, the sales order confirmed again',
+    !(await prisma.manufacturingOrder.findUnique({ where: { id: fromSo?.id ?? '' } })) && !(await prisma.manufacturingOrder.findUnique({ where: { id: newOpening?.id ?? '' } })) && soAfter?.status === 'CONFIRMED',
+    { soAfter, removed: sheetOk.body?.message },
+  )
+  check(
+    '… the opening MO it grew stays, its plan and cut down by the 4 pieces it added',
+    grownAfter?.totalPlannedQty === (grownBefore?.totalPlannedQty ?? 0) - 4 && grownAfter?.totalCutQty === (grownBefore?.totalCutQty ?? 0) - 4,
+    { grownBefore, grownAfter },
+  )
+
   console.log(`\n${pass} passed, ${fail} failed — ZZTEST data stays on the demo (run ${stamp})`)
   if (fail) process.exitCode = 1
 }
