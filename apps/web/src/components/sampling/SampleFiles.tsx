@@ -1,15 +1,16 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { FilePlus2, FileText, Loader2, Paperclip, Shirt, UploadCloud } from 'lucide-react'
-import { SAMPLE_MAX_FILES, type SampleAttachment } from '@ld-erp/shared'
-import { api, can, currentUser } from '@/lib/api'
+import { FilePlus2, Paperclip, Shirt, UploadCloud } from 'lucide-react'
+import { SAMPLE_MAX_FILES, emptyTechPackContent, type SampleAttachment } from '@ld-erp/shared'
+import { api, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { AttachmentsBox, type Attachment, type AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
-import { FilePreview, FileThumb, isPicture, pictureForPdf, type PreviewFile } from '@/components/ui/FilePreview'
+import { FilePreview, FileThumb, isPicture, type PreviewFile } from '@/components/ui/FilePreview'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Section } from '@/components/purchase/Section'
 import { filesFullText } from './samplingFlow'
-import { buildTechPackPdf, techPackFileName, techPackFingerprint, techPackOutdated } from './techPack'
+import { styleColours, techPackChangedSince, techPackMaterials } from './techPackForm'
+import { techPackPrinted } from './techPackPages'
 import { TechPackWindow, type TechPackState } from './techPack/TechPackWindow'
 import type { Lookups, SampleRequest } from './types'
 
@@ -46,15 +47,13 @@ export function SampleFiles({
   closedReason: string
   post: (action: string, data: unknown, roundId?: string) => Promise<SampleRequest>
   onBusyChange: (busy: boolean) => void
-  /** Why Make tech pack waits: unsaved specification changes, which it would leave out. */
+  /** Why Make PDF waits: unsaved specification changes, which it would leave out. */
   held?: string
 }) {
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<SampleAttachment | null>(null)
   const [busy, setBusy] = useState(false)
   const [previewing, setPreviewing] = useState<PreviewFile | null>(null)
-  const [making, setMaking] = useState(false)
-  const [note, setNote] = useState('')
   const box = useRef<AttachmentsBoxHandle>(null)
   const files = request.attachments ?? []
   const open = canEdit && !closedReason
@@ -78,50 +77,21 @@ export function SampleFiles({
   // A tech pack version's PDF is kept apart from the limit (15 Dec 2026), as the server counts.
   const countsTowardLimit = (f: object) => !(f as Pick<SampleAttachment, "techPack">).techPack
   const full = filesFullText(files.filter(countsTowardLimit))
-  // What a tech pack made now would say; the box compares it with the newest one filed.
-  const fingerprint = useMemo(
-    () => techPackFingerprint({ request, round: request.rounds[0], lookups }),
-    [request, lookups]
-  )
-  const outdated = open && techPackOutdated(files, fingerprint)
-  /**
-   * Our own tech pack, from the latest round's specification and up to four
-   * pictures from the Files, filed here like an upload (owner, 15 Dec 2026).
-   */
-  const makeTechPack = async () => {
-    setMaking(true)
-    setError('')
-    setNote('')
-    try {
-      const round = request.rounds[0]
-      // The first four pictures that can be read; one that cannot is left out and said so.
-      const pictures: Awaited<ReturnType<typeof pictureForPdf>>[] = []
-      const unread: string[] = []
-      for (const f of files.filter((x) => isPicture(x))) {
-        if (pictures.length === 4) break
-        const p = await pictureForPdf(LINKS, f).catch(() => null)
-        if (p) pictures.push(p)
-        else unread.push(f.fileName)
-      }
-      const madeOn = new Date()
-      const bytes = await buildTechPackPdf({
-        request,
-        round,
-        lookups,
-        pictures,
-        madeBy: (currentUser() as { name?: string } | null)?.name ?? 'Sampling',
-        madeOn,
-      })
-      const name = techPackFileName(request.number, round.revision, madeOn, fingerprint)
-      await box.current?.upload([new File([bytes], name, { type: 'application/pdf' })])
-      if (unread.length)
-        setNote(`${unread.join(', ')} could not be read as ${unread.length === 1 ? 'a picture' : 'pictures'}, so the tech pack was made without ${unread.length === 1 ? 'it' : 'them'}.`)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not make the tech pack. Try again.')
-    } finally {
-      setMaking(false)
-    }
-  }
+  // What the sample would print in a tech pack now, against what the newest version printed (stage 2).
+  const changedSince = useMemo(() => {
+    if (!versions.length || !techPacks?.lastPrinted) return false
+    const colours = styleColours(request.rounds)
+    const now = techPackPrinted({
+      request,
+      round: request.rounds[0],
+      lookups,
+      content: emptyTechPackContent(),
+      colours,
+      materials: techPackMaterials(request.rounds, colours),
+      pictures: {},
+    })
+    return techPackChangedSince(now, techPacks.lastPrinted)
+  }, [request, lookups, techPacks, versions.length])
   const detach = async (reason: string) => {
     if (!removing) return
     setBusy(true)
@@ -151,7 +121,7 @@ export function SampleFiles({
       {blockTitle(
         <FilePlus2 size={15} className="text-primary" />,
         'Create tech pack',
-        'Our own tech pack, section by section: cover, sketches, construction, materials, colourways and measurements. Save a draft to finish later; Make PDF files each version here.'
+        'Our own tech pack, section by section: cover, sketches, construction, materials, colourways, measurements, artwork, labels and packing, revisions and quality. Save a draft to finish later; Make PDF files each version here.'
       )}
       {techPackEdit && (
         <button type="button" className="btn-primary mt-auto h-9 w-fit px-3 text-xs" onClick={() => setTechPackOpen(true)}>
@@ -180,24 +150,11 @@ export function SampleFiles({
           })}
         </ul>
       )}
-      {open && (
-        <button
-          type="button"
-          className="btn-ghost h-8 w-fit px-2 text-xs"
-          disabled={making || !!full || !!held}
-          title={held || full || 'Make a tech pack PDF straight from this sample’s specification and file it below'}
-          onClick={() => void makeTechPack()}
-        >
-          {making ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-          {making ? 'Making…' : 'Quick tech pack from the specification'}
-        </button>
-      )}
       {held && <p className="text-muted-foreground text-xs">{held}</p>}
       {madeNote && <p className="text-primary text-xs">{madeNote}</p>}
-      {note && <p className="warn-text text-xs">{note}</p>}
-      {outdated && (
+      {changedSince && (
         <p className="warn-text text-xs">
-          The specification has changed since the tech pack was made. Make it again to bring it up to date.
+          The sample has changed since v{versions[0].version}: its colours, materials or measurements are not what that PDF shows. Make the PDF again to bring it up to date.
         </p>
       )}
     </div>
@@ -249,7 +206,7 @@ export function SampleFiles({
           }}
           onBusyChange={onBusyChange}
           onError={setError}
-          emptyText={open ? 'No files yet. Add the buyer’s tech pack, or make our own with Make tech pack.' : 'No files on this request.'}
+          emptyText={open ? 'No files yet. Add the buyer’s tech pack, or make our own with Create tech pack.' : 'No files on this request.'}
         />
         {previewing && <FilePreview linkBasePath={LINKS} file={previewing} onClose={() => setPreviewing(null)} />}
         {techPackOpen && (

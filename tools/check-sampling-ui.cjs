@@ -3121,13 +3121,12 @@ check('only pictures and PDFs are shown inside the ERP; any other file opens fro
   assert.match(preview, /useEscape\(/)
   assert.match(preview, /useDialogFocus\(/)
   assert.match(preview, /revokeObjectURL/)
-  // Two blocks (owner, 15 Dec 2026): upload a tech pack, or create one; the quick one until the form is designed.
+  // Two blocks (owner, 15 Dec 2026): upload a tech pack, or create one (the form; the quick one went in stage 2).
   const filesBox = read('apps/web/src/components/sampling/SampleFiles.tsx')
   assert.match(filesBox, /Upload tech pack/)
   assert.match(filesBox, /Create tech pack/)
-  assert.match(filesBox, /Quick tech pack from the specification/)
-  // The tech pack waits for unsaved specification changes.
-  assert.match(read('apps/web/src/components/sampling/SampleFiles.tsx'), /disabled=\{making \|\| !!full \|\| !!held\}/)
+  // The tech pack's Make PDF waits for unsaved specification changes.
+  assert.match(read('apps/web/src/components/sampling/techPack/TechPackWindow.tsx'), /disabled=\{!content \|\| !!busy \|\| !!held\}/)
 })
 // ── Masters → Measurement Parameters (owner, 15 Dec 2026) ────────────────────
 check('the Measurement Parameters page lists and edits the master', () => {
@@ -3393,8 +3392,10 @@ check('the tech pack window saves a draft, makes the PDF, and waits for unsaved 
   assert.match(files, /Create tech pack/)
   assert.match(files, /Continue tech pack \(draft\)/)
   assert.match(files, /versions\.map\(/)
-  // Stage 2 takes the quick one away.
-  assert.match(files, /Quick tech pack from the specification/)
+  // Stage 2 took the quick one away; the box says when the sample has moved on since the newest version.
+  assert.doesNotMatch(files, /Quick tech pack from the specification/)
+  assert.match(files, /techPackChangedSince\(/)
+  assert.match(files, /has changed since v/)
   // Review fixes: the latest round and the printed version go with Make PDF; a draft is freshened when opened;
   // a new tech pack is not "unsaved" before anything is typed.
   assert.match(win, /post\('MAKE_TECH_PACK', \{[\s\S]*?version,[\s\S]*?\}, round\.id\)/)
@@ -3404,6 +3405,21 @@ check('the tech pack window saves a draft, makes the PDF, and waits for unsaved 
   // A tech pack version's PDF is kept apart from the 20 files, on the screen as on the server.
   assert.match(files, /limitFilter=\{countsTowardLimit\}/)
   assert.match(files, /filesFullText\(files\.filter\(countsTowardLimit\)\)/)
+})
+check('the tech pack window is laid out like the other modules’ forms (owner, 15 Dec 2026)', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const win = read('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+  const parts = read('apps/web/src/components/sampling/techPack/TechPackParts.tsx')
+  // Section cards, as the purchase order and the style form are made of.
+  assert.match(win, /<Section\b[\s\S]*?foldable/)
+  assert.doesNotMatch(win, /aria-label="Tech pack sections"/)
+  // Who, when and what changed at the top, as every process window.
+  assert.match(win, /Made by/)
+  assert.match(win, /What changed in this version/)
+  // From v2 on, Make PDF says what is missing; each version adds its log line.
+  assert.match(win, /makeProblem\(/)
+  assert.match(win, /withLogLine\(/)
+  for (const part of ['ArtworkPart', 'LabelsPart', 'RevisionsPart', 'QualityPart']) assert.match(parts, new RegExp(`export function ${part}\\b`))
 })
 // ── Picking measurement points on a sample (owner, 15 Dec 2026) ──────────────
 const measure = require('../apps/web/src/components/sampling/measurePoints.ts')

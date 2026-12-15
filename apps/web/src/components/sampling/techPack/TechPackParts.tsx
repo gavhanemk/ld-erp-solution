@@ -1,20 +1,28 @@
 'use client'
 import { ImageOff, Plus, Trash2 } from 'lucide-react'
 import {
+  ARTWORK_TECHNIQUES,
+  ARTWORK_TECHNIQUE_LABEL,
   COLOURWAY_COMPONENTS,
   CONSTRUCTION_AREAS,
+  SAMPLE_COLOUR_RESULT_LABEL,
   SKETCH_VIEWS,
   SKETCH_VIEW_LABEL,
+  TECH_PACK_LABELS,
+  TECH_PACK_MAX_ARTWORK,
   TECH_PACK_MAX_CALLOUTS,
   TECH_PACK_MAX_SKETCHES,
   type SampleAttachment,
+  type SampleColourResult,
   type TechPackContent,
+  type TechPackLabels,
   type TechPackMaterialNote,
 } from '@ld-erp/shared'
 import { cn } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { FileThumb } from '@/components/ui/FilePreview'
+import { WashSymbol } from '@/components/packages/WashCare'
 import { CELL, TH } from '../spec/parts'
 import type { TechPackTable } from '../techPack'
 import type { ColourwayGridRow, TechPackColour, TechPackMaterialRow } from '../techPackForm'
@@ -113,10 +121,7 @@ export function CoverPart({
         ))}
       </dl>
       <p className="text-muted-foreground text-xs">These come from the sample and its style. The version and date are added when the PDF is made.</p>
-      <div className="grid gap-3 sm:grid-cols-2">
-        <Field label="Made by">
-          <input className="form-input w-full" value={content.cover.madeBy} disabled={readOnly} maxLength={120} onChange={(e) => cover({ madeBy: e.target.value })} />
-        </Field>
+      <div className="grid gap-3 sm:grid-cols-3">
         <Field label="Buyer’s style ref">
           <input className="form-input w-full" value={content.cover.buyerStyleRef} disabled={readOnly} maxLength={120} onChange={(e) => cover({ buyerStyleRef: e.target.value })} />
         </Field>
@@ -566,6 +571,464 @@ export function MeasurementsPart({ table }: { table: TechPackTable }) {
     <div className="space-y-2">
       <FromSpec part="Measurements" />
       <ReadTable table={table} />
+    </div>
+  )
+}
+
+const whole = (v: string, min: number, max: number) => (v.trim() ? Math.min(max, Math.max(min, Math.round(Number(v)) || min)) : null)
+const decimal = (v: string, max: number) => (v.trim() && Number(v) > 0 ? Math.min(max, Math.round(Number(v) * 100) / 100) : null)
+
+export function ArtworkPart({
+  content,
+  set,
+  pictures,
+  readOnly,
+}: {
+  content: TechPackContent
+  set: SetContent
+  pictures: SampleAttachment[]
+  readOnly: boolean
+}) {
+  const row = (key: string, patch: Partial<TechPackContent['artwork'][number]>) =>
+    set((c) => ({ ...c, artwork: c.artwork.map((a) => (a.key === key ? { ...a, ...patch } : a)) }))
+  const add = () =>
+    set((c) => ({
+      ...c,
+      // The first row brings Artwork into the PDF.
+      include: c.artwork.length ? c.include : { ...c.include, artwork: true },
+      artwork: [
+        ...c.artwork,
+        { key: newKey('a'), placement: '', technique: 'PRINT', widthCm: null, heightCm: null, colours: '', attachmentId: null, notes: '' },
+      ],
+    }))
+  return (
+    <div className="space-y-3">
+      <p className="text-muted-foreground text-xs">
+        Prints, embroideries and badges: where each goes, how it is made, its size and colours. A picture of it comes from the sample’s Files.
+      </p>
+      <div className="border-border overflow-x-auto rounded-lg border">
+        <table className="w-full min-w-max text-sm">
+          <thead className="bg-secondary/60">
+            <tr className="border-border border-b">
+              <th className={cn(TH, 'w-10 pl-3')}>#</th>
+              <th className={cn(TH, 'w-44')}>Placement</th>
+              <th className={cn(TH, 'w-36')}>Technique</th>
+              <th className={cn(TH, 'w-24 text-right')}>Width (cm)</th>
+              <th className={cn(TH, 'w-24 text-right')}>Height (cm)</th>
+              <th className={cn(TH, 'w-40')}>Colours</th>
+              <th className={cn(TH, 'w-44')}>Picture</th>
+              <th className={cn(TH, 'w-48')}>Notes</th>
+              <th className={cn(TH, 'w-12 pr-3')}>
+                <span className="sr-only">Remove</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {content.artwork.map((a, i) => (
+              <tr key={a.key} className="border-border/50 border-b">
+                <td className="text-primary py-1.5 pl-3 pr-2 font-mono text-xs font-semibold">{i + 1}</td>
+                <td className="px-1.5 py-1.5">
+                  <input
+                    className={cn(CELL, 'w-full')}
+                    value={a.placement}
+                    disabled={readOnly}
+                    maxLength={120}
+                    placeholder="e.g. Left chest"
+                    onChange={(e) => row(a.key, { placement: e.target.value })}
+                    aria-label={`Artwork ${i + 1} placement`}
+                  />
+                </td>
+                <td className="px-1.5 py-1.5">
+                  <SmartSelect
+                    className={cn(CELL, 'w-full')}
+                    value={a.technique}
+                    disabled={readOnly}
+                    onChange={(e) => row(a.key, { technique: e.target.value as typeof a.technique })}
+                    aria-label={`Artwork ${i + 1} technique`}
+                  >
+                    {ARTWORK_TECHNIQUES.map((t) => (
+                      <option key={t} value={t}>
+                        {ARTWORK_TECHNIQUE_LABEL[t]}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </td>
+                <td className="px-1.5 py-1.5">
+                  <StepInput
+                    decimals
+                    step={0.5}
+                    max={500}
+                    className={cn(CELL, 'w-full text-right tabular-nums')}
+                    value={a.widthCm == null ? '' : String(a.widthCm)}
+                    disabled={readOnly}
+                    placeholder="—"
+                    onValueChange={(v) => row(a.key, { widthCm: decimal(v, 500) })}
+                    aria-label={`Artwork ${i + 1} width`}
+                  />
+                </td>
+                <td className="px-1.5 py-1.5">
+                  <StepInput
+                    decimals
+                    step={0.5}
+                    max={500}
+                    className={cn(CELL, 'w-full text-right tabular-nums')}
+                    value={a.heightCm == null ? '' : String(a.heightCm)}
+                    disabled={readOnly}
+                    placeholder="—"
+                    onValueChange={(v) => row(a.key, { heightCm: decimal(v, 500) })}
+                    aria-label={`Artwork ${i + 1} height`}
+                  />
+                </td>
+                <td className="px-1.5 py-1.5">
+                  <input
+                    className={cn(CELL, 'w-full')}
+                    value={a.colours}
+                    disabled={readOnly}
+                    maxLength={200}
+                    placeholder="e.g. Navy thread"
+                    onChange={(e) => row(a.key, { colours: e.target.value })}
+                    aria-label={`Artwork ${i + 1} colours`}
+                  />
+                </td>
+                <td className="px-1.5 py-1.5">
+                  <SmartSelect
+                    className={cn(CELL, 'w-full')}
+                    value={a.attachmentId ?? ''}
+                    disabled={readOnly}
+                    onChange={(e) => row(a.key, { attachmentId: e.target.value || null })}
+                    aria-label={`Artwork ${i + 1} picture`}
+                  >
+                    <option value="">None</option>
+                    {a.attachmentId && !pictures.some((p) => p.id === a.attachmentId) && (
+                      <option value={a.attachmentId}>Picture no longer in Files</option>
+                    )}
+                    {pictures.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.fileName}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </td>
+                <td className="px-1.5 py-1.5">
+                  <input
+                    className={cn(CELL, 'w-full')}
+                    value={a.notes}
+                    disabled={readOnly}
+                    maxLength={500}
+                    onChange={(e) => row(a.key, { notes: e.target.value })}
+                    aria-label={`Artwork ${i + 1} notes`}
+                  />
+                </td>
+                <td className="py-1.5 pl-1 pr-3">
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      className="btn-ghost h-8 px-2"
+                      title="Take this row off"
+                      onClick={() => set((c) => ({ ...c, artwork: c.artwork.filter((x) => x.key !== a.key) }))}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+            {!content.artwork.length && (
+              <tr>
+                <td colSpan={9} className="text-muted-foreground px-3 py-4 text-center">
+                  No artwork yet. Add a row for each print or embroidery; Artwork goes into the PDF once it has one.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      {!readOnly && (
+        <button type="button" className="btn-secondary h-9 px-3 text-sm" disabled={content.artwork.length >= TECH_PACK_MAX_ARTWORK} onClick={add}>
+          <Plus size={14} /> Add artwork
+        </button>
+      )}
+    </div>
+  )
+}
+
+export function LabelsPart({
+  content,
+  set,
+  readOnly,
+  care,
+  style,
+  sizes,
+}: {
+  content: TechPackContent
+  set: SetContent
+  readOnly: boolean
+  /** The style's wash care, in words and as symbols. */
+  care: { words: string[]; symbols: string[] }
+  style: { composition?: string | null; mrp?: number | string | null } | null
+  /** The sizes the style is made in now, for the carton ratio. */
+  sizes: Array<{ id: string; code: string }>
+}) {
+  const labels = (patch: Partial<TechPackLabels>) => set((c) => ({ ...c, labels: { ...c.labels, ...patch } }))
+  const l = content.labels
+  const mrp = style?.mrp != null && style.mrp !== '' && Number(style.mrp) ? `₹ ${Number(style.mrp)}` : '—'
+  return (
+    <div className="space-y-4">
+      <div className="border-border rounded-lg border p-3">
+        <span className="form-label">Care label</span>
+        <div className="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[2fr_1fr_1fr]">
+          <div>
+            <span className="text-muted-foreground block text-xs">Wash care</span>
+            {care.symbols.length > 0 && (
+              <span className="text-foreground my-1 flex flex-wrap gap-1.5">
+                {care.symbols.map((s) => (
+                  <WashSymbol key={s} symbol={s} size="22" />
+                ))}
+              </span>
+            )}
+            <span>{care.words.length ? care.words.join(', ') : '—'}</span>
+          </div>
+          <div>
+            <span className="text-muted-foreground block text-xs">Composition</span>
+            {style?.composition?.trim() || '—'}
+          </div>
+          <div>
+            <span className="text-muted-foreground block text-xs">MRP</span>
+            {mrp}
+          </div>
+        </div>
+        <p className="text-muted-foreground mt-2 text-xs">From the style. Change them with Edit style on the sample.</p>
+        <div className="mt-3 w-full sm:w-64">
+          <Field label="Country of origin">
+            <input
+              className="form-input w-full"
+              value={l.countryOfOrigin}
+              disabled={readOnly}
+              maxLength={60}
+              onChange={(e) => labels({ countryOfOrigin: e.target.value })}
+            />
+          </Field>
+        </div>
+      </div>
+      <div className="border-border overflow-x-auto rounded-lg border">
+        <table className="w-full min-w-max text-sm">
+          <thead className="bg-secondary/60">
+            <tr className="border-border border-b">
+              <th className={cn(TH, 'w-36 pl-3')}>Label</th>
+              <th className={cn(TH, 'w-72')}>Placement</th>
+              <th className={cn(TH, 'w-72 pr-3')}>Notes</th>
+            </tr>
+          </thead>
+          <tbody>
+            {TECH_PACK_LABELS.map(([key, label]) => (
+              <tr key={key} className="border-border/50 border-b">
+                <td className="py-1.5 pl-3 pr-1.5 font-medium">{label}</td>
+                <td className="px-1.5 py-1.5">
+                  <input
+                    className={cn(CELL, 'w-full')}
+                    value={l[key].placement}
+                    disabled={readOnly}
+                    maxLength={200}
+                    placeholder={key === 'mainLabel' ? 'e.g. Centre back neck' : undefined}
+                    onChange={(e) => labels({ [key]: { ...l[key], placement: e.target.value } } as Partial<TechPackLabels>)}
+                    aria-label={`${label} placement`}
+                  />
+                </td>
+                <td className="py-1.5 pl-1.5 pr-3">
+                  <input
+                    className={cn(CELL, 'w-full')}
+                    value={l[key].notes}
+                    disabled={readOnly}
+                    maxLength={500}
+                    onChange={(e) => labels({ [key]: { ...l[key], notes: e.target.value } } as Partial<TechPackLabels>)}
+                    aria-label={`${label} notes`}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="grid gap-3 sm:grid-cols-4">
+        <Field label="Folding">
+          <input className="form-input w-full" value={l.folding} disabled={readOnly} maxLength={200} placeholder="e.g. Folded with board" onChange={(e) => labels({ folding: e.target.value })} />
+        </Field>
+        <Field label="Polybag">
+          <input className="form-input w-full" value={l.polybag} disabled={readOnly} maxLength={200} placeholder="e.g. Self-seal, warning printed" onChange={(e) => labels({ polybag: e.target.value })} />
+        </Field>
+        <Field label="Pieces per polybag">
+          <StepInput
+            className="form-input w-full"
+            min={1}
+            max={500}
+            value={l.piecesPerPolybag == null ? '' : String(l.piecesPerPolybag)}
+            disabled={readOnly}
+            placeholder="1"
+            onValueChange={(v) => labels({ piecesPerPolybag: whole(v, 1, 500) })}
+          />
+        </Field>
+        <Field label="Carton marking">
+          <input className="form-input w-full" value={l.cartonMarking} disabled={readOnly} maxLength={500} placeholder="e.g. Buyer, style, colour, ratio" onChange={(e) => labels({ cartonMarking: e.target.value })} />
+        </Field>
+      </div>
+      <div>
+        <span className="form-label">Size ratio in a carton</span>
+        {sizes.length ? (
+          <div className="flex flex-wrap gap-2">
+            {sizes.map((z) => (
+              <label key={z.id} className="w-20">
+                <span className="text-muted-foreground block text-center text-xs font-medium">{z.code}</span>
+                <StepInput
+                  className="form-input w-full text-center tabular-nums"
+                  min={0}
+                  max={999}
+                  value={l.ratio[z.id] == null ? '' : String(l.ratio[z.id])}
+                  disabled={readOnly}
+                  placeholder="—"
+                  onValueChange={(v) => {
+                    const n = whole(v, 0, 999)
+                    const ratio = { ...l.ratio }
+                    if (n == null) delete ratio[z.id]
+                    else ratio[z.id] = n
+                    labels({ ratio })
+                  }}
+                  aria-label={`Pieces of size ${z.code} in a carton`}
+                />
+              </label>
+            ))}
+          </div>
+        ) : (
+          <p className="text-muted-foreground text-sm">The sizes come from Specification → Style & colours.</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+export function RevisionsPart({
+  content,
+  comments,
+  nextVersion,
+}: {
+  content: TechPackContent
+  comments: Array<{ revision: number; colour: string; result: string; comments: string }>
+  nextVersion: number
+}) {
+  return (
+    <div className="space-y-4">
+      <p className="text-muted-foreground text-xs">Each version adds its line when its PDF is made. Say what changed in this one at the top of the tech pack.</p>
+      <div className="border-border overflow-x-auto rounded-lg border">
+        <table className="w-full min-w-max text-sm">
+          <thead className="bg-secondary/60">
+            <tr className="border-border border-b">
+              {['Version', 'Date', 'Round', 'What changed', 'By'].map((h) => (
+                <th key={h} className={cn(TH, 'px-3')}>
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {content.log.map((line) => (
+              <tr key={line.version} className="border-border/50 border-b">
+                <td className="px-3 py-1.5 font-semibold">v{line.version}</td>
+                <td className="px-3 py-1.5">{line.date}</td>
+                <td className="px-3 py-1.5">{line.revision}</td>
+                <td className="px-3 py-1.5">{line.changed || '—'}</td>
+                <td className="px-3 py-1.5">{line.by || '—'}</td>
+              </tr>
+            ))}
+            <tr className="bg-primary/5">
+              <td className="text-primary px-3 py-1.5 font-semibold">v{nextVersion}</td>
+              <td className="text-muted-foreground px-3 py-1.5" colSpan={2}>
+                This version, when its PDF is made
+              </td>
+              <td className="px-3 py-1.5">
+                {content.revision.changed.trim() || (nextVersion === 1 ? 'First version' : <span className="warn-text">Not said yet</span>)}
+              </td>
+              <td className="px-3 py-1.5" />
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div className="space-y-1.5">
+        <span className="form-label">Buyer’s comments</span>
+        {comments.length ? (
+          <ul className="space-y-1 text-sm">
+            {comments.map((c, i) => (
+              <li key={i}>
+                <span className="text-muted-foreground">
+                  Round {c.revision} · {c.colour} · {SAMPLE_COLOUR_RESULT_LABEL[c.result as SampleColourResult] ?? c.result}:
+                </span>{' '}
+                {c.comments}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-muted-foreground text-sm">No comments from the buyer yet.</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+const AQL_LEVELS = ['1.0', '1.5', '2.5', '4.0', '6.5']
+
+export function QualityPart({ content, set, readOnly }: { content: TechPackContent; set: SetContent; readOnly: boolean }) {
+  const quality = (patch: Partial<TechPackContent['quality']>) => set((c) => ({ ...c, quality: { ...c.quality, ...patch } }))
+  const q = content.quality
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Field label="Shrinkage allowed (%)" hint="After washing, length and width">
+          <StepInput
+            decimals
+            step={0.5}
+            max={100}
+            className="form-input w-full"
+            value={q.shrinkagePct == null ? '' : String(q.shrinkagePct)}
+            disabled={readOnly}
+            placeholder="e.g. 3"
+            onValueChange={(v) => quality({ shrinkagePct: v.trim() ? Math.min(100, Math.max(0, Math.round(Number(v) * 100) / 100)) : null })}
+          />
+        </Field>
+        <Field label="Colour fastness (grade)" hint="1 to 5, 5 the best">
+          <input className="form-input w-full" value={q.colourFastness} disabled={readOnly} maxLength={60} placeholder="e.g. 4" onChange={(e) => quality({ colourFastness: e.target.value })} />
+        </Field>
+        <Field label="AQL level" hint="Acceptable quality limit for inspection">
+          <SmartSelect
+            className="form-input w-full"
+            value={q.aql}
+            disabled={readOnly}
+            onChange={(e) => quality({ aql: e.target.value })}
+            onCreate={readOnly ? undefined : (typed) => quality({ aql: typed.trim() })}
+            createNoun="level"
+            aria-label="AQL level"
+          >
+            <option value="">None</option>
+            {q.aql && !AQL_LEVELS.includes(q.aql) && <option value={q.aql}>{q.aql}</option>}
+            {AQL_LEVELS.map((a) => (
+              <option key={a} value={a}>
+                {a}
+              </option>
+            ))}
+          </SmartSelect>
+        </Field>
+      </div>
+      <Field label="Other tests">
+        <textarea
+          className="form-input w-full"
+          rows={2}
+          maxLength={500}
+          disabled={readOnly}
+          placeholder="e.g. Seam strength, pilling, button pull"
+          value={q.otherTests}
+          onChange={(e) => quality({ otherTests: e.target.value })}
+        />
+      </Field>
+      <Field label="Notes">
+        <textarea className="form-input w-full" rows={2} maxLength={500} disabled={readOnly} value={q.notes} onChange={(e) => quality({ notes: e.target.value })} />
+      </Field>
     </div>
   )
 }

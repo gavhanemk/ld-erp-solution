@@ -1,9 +1,24 @@
 'use client'
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { FileText, Loader2, Save, Shirt } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Brush,
+  FileText,
+  History,
+  Loader2,
+  Package,
+  Palette,
+  PenTool,
+  Ruler,
+  Save,
+  Scissors,
+  ShieldCheck,
+  Shirt,
+  Tag,
+  type LucideIcon,
+} from 'lucide-react'
+import {
+  TECH_PACK_SECTIONS,
   TECH_PACK_SECTION_LABEL,
-  TECH_PACK_STAGE_ONE,
   normaliseSpec,
   type SampleAttachment,
   type TechPackContent,
@@ -12,14 +27,37 @@ import {
 import { ApiError, api, apiErrorMessage, currentUser } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
-import { SmartSelect } from '@/components/ui/SmartSelect'
+import { Section } from '@/components/purchase/Section'
 import { isPicture, pictureForPdf } from '@/components/ui/FilePreview'
 import { useConfirm } from '../spec/parts'
-import type { TechPackPicture } from '../techPack'
-import { colourwayGrid, coverFacts, freshenDraft, startDraft, styleColours, techPackMaterials } from '../techPackForm'
-import { buildTechPackFormPdf, techPackPages, techPackPrinted, techPackVersionFileName } from '../techPackPages'
+import { longDay, type TechPackPicture } from '../techPack'
+import {
+  buyerComments,
+  careLines,
+  colourwayGrid,
+  coverFacts,
+  freshenDraft,
+  makeProblem,
+  startDraft,
+  styleColours,
+  techPackMaterials,
+  withLogLine,
+} from '../techPackForm'
+import { buildTechPackFormPdf, techPackPages, techPackPrinted, techPackVersionFileName, type TechPackPagesInput } from '../techPackPages'
 import type { Lookups, SampleRequest } from '../types'
-import { ColourwaysPart, ConstructionPart, CoverPart, MaterialsPart, MeasurementsPart, SketchesPart } from './TechPackParts'
+import { logoPicture, washSymbolPictures } from './pdfPictures'
+import {
+  ArtworkPart,
+  ColourwaysPart,
+  ConstructionPart,
+  CoverPart,
+  LabelsPart,
+  MaterialsPart,
+  MeasurementsPart,
+  QualityPart,
+  RevisionsPart,
+  SketchesPart,
+} from './TechPackParts'
 
 const LINKS = '/sampling/attachments'
 
@@ -27,29 +65,52 @@ export interface TechPackState {
   draft: { roundId: string; content: TechPackContent; updatedAt: string; updatedByName: string } | null
   versions: Array<{ id: string; version: number; roundId: string; revision: number; attachmentId: string | null; fileName: string | null; madeAt: string | null; madeByName: string | null }>
   lastContent: TechPackContent | null
+  /** What the newest version printed from the specification, for "changed since". */
+  lastPrinted?: Record<string, unknown> | null
+}
+type StyleFacts = { washCare?: string[]; composition?: string | null; mrp?: number | string | null }
+
+const ICON: Record<TechPackSection, LucideIcon> = {
+  cover: FileText,
+  sketches: PenTool,
+  construction: Scissors,
+  materials: Package,
+  colourways: Palette,
+  measurements: Ruler,
+  artwork: Brush,
+  labels: Tag,
+  revisions: History,
+  quality: ShieldCheck,
 }
 
 /** What each section's unsaved dot compares. */
 const sectionSlice: Record<TechPackSection, (c: TechPackContent) => unknown> = {
-  cover: (c) => [c.cover, c.include.cover],
+  cover: (c) => [c.cover.buyerStyleRef, c.cover.description, c.cover.frontSketch, c.cover.backSketch, c.include.cover],
   sketches: (c) => [c.sketches, c.include.sketches],
   construction: (c) => [c.construction, c.include.construction],
   materials: (c) => [c.materials, c.include.materials],
   colourways: (c) => [c.colourways, c.include.colourways],
   measurements: (c) => [c.include.measurements],
-  artwork: () => null,
-  labels: () => null,
-  revisions: () => null,
-  quality: () => null,
+  artwork: (c) => [c.artwork, c.include.artwork],
+  labels: (c) => [c.labels, c.include.labels],
+  revisions: (c) => [c.include.revisions],
+  quality: (c) => [c.quality, c.include.quality],
 }
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+/** Today as it is in India, yyyy-mm-dd, for the version's log line. */
+const indianDate = (d: Date) => new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
 
 /**
- * The tech pack window (owner, 15 Dec 2026): the industry's sections down the
- * left, each ticked in or left out of the PDF and dotted while it has unsaved
- * changes; the chosen section on the right. Save draft (Ctrl+S) keeps it to
- * finish later, apart from the sample; Make PDF saves it, draws the PDF one
- * section a page, files it in Files and makes it the next version. Materials,
- * measurements and colours are the sample's, changed in its specification.
+ * The tech pack window (owner, 15 Dec 2026), laid out as the other modules'
+ * forms are (owner, 15 Dec 2026: "keep ui of form similar to other modules
+ * structured and professional"): who, when and what changed at the top, as
+ * every process window; a bar of the ten sections to jump between; then a
+ * card for each, numbered, with its icon, an "In the PDF" tick and a dot
+ * while it has unsaved changes, folding away to a line that says what it
+ * holds. Save draft (Ctrl+S) keeps it to finish later, apart from the sample;
+ * Make PDF saves it, draws the PDF one section a page, files it in Files and
+ * makes it the next version. Materials, measurements and colours are the
+ * sample's, changed in its specification.
  */
 export function TechPackWindow({
   request,
@@ -75,26 +136,35 @@ export function TechPackWindow({
   const pictures = useMemo(() => files.filter((f) => isPicture(f)), [files])
   const [state, setState] = useState<TechPackState | null>(null)
   const [content, setContent] = useState<TechPackContent | null>(null)
+  const [style, setStyle] = useState<StyleFacts | null>(null)
+  const [washOptions, setWashOptions] = useState<Array<{ label: string; behavesAs: string | null }>>([])
   const [saved, setSaved] = useState('')
   const [base, setBase] = useState<string | null>(null)
-  const [section, setSection] = useState<TechPackSection>('cover')
   const [busy, setBusy] = useState<'' | 'saving' | 'making'>('')
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
   const [note, setNote] = useState('')
+  const top = useRef<HTMLDivElement>(null)
   const { ask, dialog } = useConfirm()
+  const userName = (currentUser() as { name?: string } | null)?.name ?? ''
 
   const load = useCallback(async () => {
     setError('')
     setStale(false)
     try {
-      const res = await api.get<{ data: TechPackState }>(`/sampling/${request.id}/tech-packs`, { fresh: true })
-      const userName = (currentUser() as { name?: string } | null)?.name ?? ''
+      const [res, styleRes, washRes] = await Promise.all([
+        api.get<{ data: TechPackState }>(`/sampling/${request.id}/tech-packs`, { fresh: true }),
+        // The care label and the price ticket read the style; none yet is no care label yet.
+        api.get<{ data: StyleFacts }>(`/sampling/${request.id}/style`, { fresh: true }).catch(() => null),
+        api.get<{ data: Array<{ label: string; behavesAs: string | null }> }>('/masters/dropdown-values?list=WASH_CARE&limit=200').catch(() => null),
+      ])
       // A draft as the sample stands now: its notes found again on a new round's lines.
       const start = res.data.draft
         ? freshenDraft(request, res.data.draft.content)
         : startDraft(request, userName, res.data.lastContent)
       setState(res.data)
+      setStyle(styleRes?.data ?? null)
+      setWashOptions(washRes?.data ?? [])
       setContent(start)
       // Nothing typed yet is nothing unsaved, even before the first save.
       setSaved(JSON.stringify(start))
@@ -111,14 +181,18 @@ export function TechPackWindow({
 
   const colours = useMemo(() => styleColours(request.rounds), [request.rounds])
   const materials = useMemo(() => techPackMaterials(request.rounds, colours), [request.rounds, colours])
+  const care = useMemo(() => careLines(style?.washCare ?? [], washOptions), [style, washOptions])
+  const comments = useMemo(() => buyerComments(request.rounds), [request.rounds])
+  const sizesMade = useMemo(() => {
+    const made = new Set(colours.flatMap((c) => c.sizes.filter((z) => z.qty > 0).map((z) => z.sizeId)))
+    return lookups.sizes.filter((z) => made.has(z.id)).map((z) => ({ id: z.id, code: z.code }))
+  }, [colours, lookups.sizes])
+  const nextVersion = (state?.versions[0]?.version ?? 0) + 1
   const readOnly = !canEdit || !!busy
   const set = (change: (c: TechPackContent) => TechPackContent) => setContent((c) => (c ? change(c) : c))
   const dirty = !!content && JSON.stringify(content) !== saved
-  const changedIn = (s: TechPackSection) => {
-    if (!content) return false
-    if (!saved) return true
-    return JSON.stringify(sectionSlice[s](content)) !== JSON.stringify(sectionSlice[s](JSON.parse(saved) as TechPackContent))
-  }
+  const changedIn = (s: TechPackSection) =>
+    !!content && !!saved && JSON.stringify(sectionSlice[s](content)) !== JSON.stringify(sectionSlice[s](JSON.parse(saved) as TechPackContent))
 
   /** Saves the draft; false when it could not be (said in the window). */
   const saveDraft = async (): Promise<boolean> => {
@@ -146,33 +220,48 @@ export function TechPackWindow({
     setBusy('')
   }
 
-  const pagesInput = (pics: Record<string, TechPackPicture | null>) => ({
+  const pagesInput = (c: TechPackContent, pics: Record<string, TechPackPicture | null>): TechPackPagesInput => ({
     request,
     round,
     lookups,
-    content: content!,
+    content: c,
     colours,
     materials,
     pictures: pics,
+    style,
+    care,
+    rounds: request.rounds,
   })
   const make = async () => {
     if (!content) return
+    // Save stays pressable; what is missing is said where it is typed.
+    const problem = makeProblem(content, nextVersion)
+    if (problem) {
+      setError(problem)
+      top.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      return
+    }
     setBusy('making')
     setNote('')
     try {
       if (!(await saveDraft())) return
       const pics: Record<string, TechPackPicture | null> = {}
-      for (const s of content.sketches) {
-        const file = files.find((f) => f.id === s.attachmentId)
-        pics[s.key] = file ? await pictureForPdf(LINKS, file).catch(() => null) : null
+      const read = async (attachmentId: string | null) => {
+        const file = attachmentId ? files.find((f) => f.id === attachmentId) : undefined
+        return file ? await pictureForPdf(LINKS, file).catch(() => null) : null
       }
+      for (const s of content.sketches) pics[s.key] = await read(s.attachmentId)
+      for (const a of content.artwork) if (a.attachmentId) pics[`art:${a.key}`] = await read(a.attachmentId)
       const header = await api
-        .get<{ data: { company: { name: string; address?: string | null; city?: string | null; state?: string | null; pincode?: string | null } } }>('/sampling/print-header')
+        .get<{ data: { company: { name: string; address?: string | null; city?: string | null; state?: string | null; pincode?: string | null; logoUrl?: string | null } } }>('/sampling/print-header')
         .catch(() => null)
       const company = header?.data.company
-      const version = (state?.versions[0]?.version ?? 0) + 1
+      const version = nextVersion
       const madeOn = new Date()
-      const input = pagesInput(pics)
+      // This version's line in the log, printed on its own revisions page.
+      const made = withLogLine(content, { version, date: indianDate(madeOn), revision: round.revision, by: content.cover.madeBy.trim() || userName })
+      const input = pagesInput(made, pics)
+      const [logo, washSymbols] = await Promise.all([logoPicture(company?.logoUrl), washSymbolPictures(care.symbols)])
       const bytes = await buildTechPackFormPdf(techPackPages(input), {
         company: company?.name ?? '',
         address: [company?.address, company?.city, company?.state, company?.pincode].filter(Boolean).join(', '),
@@ -181,6 +270,8 @@ export function TechPackWindow({
         revision: round.revision,
         version,
         madeOn,
+        logo,
+        washSymbols,
       })
       const fileName = techPackVersionFileName(request.number, round.revision, version, madeOn)
       const signed = await api.post<{ data: { uploadUrl: string; storagePath: string } }>(`/sampling/${request.id}/attachments/upload-url`, {
@@ -196,7 +287,7 @@ export function TechPackWindow({
         storagePath: signed.data.storagePath,
         fileName,
         version,
-        content,
+        content: made,
         printed: techPackPrinted(input),
       }, round.id)
       onMade(`Tech pack v${version} made and filed in Files.`)
@@ -216,12 +307,60 @@ export function TechPackWindow({
     })
   }
 
-  const pages = useMemo(() => (content ? techPackPages({ ...pagesInput({}), content: { ...content, include: {} } }) : []),
+  // Every page as the PDF would print it, for the parts that only show what the sample says.
+  const pages = useMemo(
+    () => (content ? techPackPages({ ...pagesInput(content, {}), content: { ...content, include: {} } }) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [content, colours, materials, lookups, round])
+    [content, colours, materials, lookups, round, style, care]
+  )
   const table = (s: TechPackSection, i = 0) => pages.find((p) => p.section === s)?.tables[i] ?? { title: '', head: [], widths: [], rows: [], empty: 'None yet.' }
   const spec = normaliseSpec(round.specification)
-  const label = (s: TechPackSection) => `${TECH_PACK_STAGE_ONE.indexOf(s) + 1}. ${TECH_PACK_SECTION_LABEL[s]}`
+  const label = (s: TechPackSection) => `${TECH_PACK_SECTIONS.indexOf(s) + 1}. ${TECH_PACK_SECTION_LABEL[s]}`
+  const jump = (s: TechPackSection) => document.getElementById(`tech-pack-${s}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+
+  /** What a folded card still says. */
+  const summary = (s: TechPackSection): string => {
+    if (!content) return ''
+    const out = content.include[s] === false ? 'Left out of the PDF · ' : ''
+    const what: Record<TechPackSection, string> = {
+      cover: content.cover.description.trim() || 'Style and sample details',
+      sketches: plural(content.sketches.length, 'sketch', 'sketches'),
+      construction: plural(content.construction.filter((r) => r.seam.trim() || r.finish.trim() || r.notes.trim() || r.spi).length, 'row'),
+      materials: plural(materials.length, 'line'),
+      colourways: plural(colours.length, 'colour'),
+      measurements: plural(spec.measurements.length ? new Set(spec.measurements.map((m) => m.name)).size : 0, 'point'),
+      artwork: plural(content.artwork.length, 'row'),
+      labels: content.labels.countryOfOrigin ? `Made in ${content.labels.countryOfOrigin}` : 'Care label and packing',
+      revisions: plural(content.log.length, 'version'),
+      quality: content.quality.aql ? `AQL ${content.quality.aql}` : 'Tests',
+    }
+    return out + what[s]
+  }
+  const part = (s: TechPackSection) => {
+    if (!content) return null
+    switch (s) {
+      case 'cover':
+        return <CoverPart facts={coverFacts(request, round, colours)} content={content} set={set} readOnly={readOnly} />
+      case 'sketches':
+        return <SketchesPart content={content} set={set} pictures={pictures} readOnly={readOnly} />
+      case 'construction':
+        return <ConstructionPart instructions={spec.construction} content={content} set={set} readOnly={readOnly} />
+      case 'materials':
+        return <MaterialsPart rows={materials} table={table('materials')} content={content} set={set} readOnly={readOnly} />
+      case 'colourways':
+        return <ColourwaysPart grid={colourwayGrid(content, materials, colours, lookups.items)} colours={colours} pieces={table('colourways', 1)} content={content} set={set} readOnly={readOnly} />
+      case 'measurements':
+        return <MeasurementsPart table={table('measurements')} />
+      case 'artwork':
+        return <ArtworkPart content={content} set={set} pictures={pictures} readOnly={readOnly} />
+      case 'labels':
+        return <LabelsPart content={content} set={set} readOnly={readOnly} care={care} style={style} sizes={sizesMade} />
+      case 'revisions':
+        return <RevisionsPart content={content} comments={comments} nextVersion={nextVersion} />
+      case 'quality':
+        return <QualityPart content={content} set={set} readOnly={readOnly} />
+    }
+  }
 
   return (
     <FormFrame
@@ -259,7 +398,7 @@ export function TechPackWindow({
               type="button"
               className="btn-secondary h-9 px-4 text-sm"
               disabled={!content || !!busy || !!held}
-              title={held || 'Save the draft, make the PDF, and file it in Files as the next version'}
+              title={held || `Save the draft, make the PDF, and file it in Files as v${nextVersion}`}
               onClick={() => void make()}
             >
               {busy === 'making' ? <Loader2 size={15} className="animate-spin" /> : <FileText size={15} />} Make PDF
@@ -282,51 +421,120 @@ export function TechPackWindow({
           <Loader2 size={15} className="animate-spin" /> Reading the tech pack…
         </p>
       ) : (
-        <div className="grid gap-4 md:grid-cols-[14rem_1fr]">
-          {/* On a phone the sections are a list to pick from above the part. */}
-          <div className="md:hidden">
-            <SmartSelect className="form-input w-full" value={section} onChange={(e) => setSection(e.target.value as TechPackSection)} aria-label="Section">
-              {TECH_PACK_STAGE_ONE.map((s) => (
-                <option key={s} value={s}>
-                  {label(s)}
-                </option>
-              ))}
-            </SmartSelect>
-          </div>
-          <nav className="hidden space-y-1 md:block" aria-label="Tech pack sections">
-            {TECH_PACK_STAGE_ONE.map((s) => (
-              <div key={s} className={cn('flex items-center gap-2 rounded-lg px-2 py-1.5', section === s ? 'bg-primary/10' : 'hover:bg-secondary/60')}>
+        <div className="space-y-4">
+          {/* Who, when and what changed, at the top as on every process window. */}
+          <div ref={top} className="border-border bg-card scroll-mt-4 space-y-3 rounded-xl border p-4">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <label className="block">
+                <span className="form-label">Made by</span>
                 <input
-                  type="checkbox"
-                  className="accent-primary h-4 w-4"
-                  checked={content.include[s] !== false}
+                  className="form-input w-full"
+                  value={content.cover.madeBy}
                   disabled={readOnly}
-                  title="In the PDF"
-                  aria-label={`${TECH_PACK_SECTION_LABEL[s]} in the PDF`}
-                  onChange={(e) => set((c) => ({ ...c, include: { ...c.include, [s]: e.target.checked } }))}
+                  maxLength={120}
+                  onChange={(e) => set((c) => ({ ...c, cover: { ...c.cover, madeBy: e.target.value } }))}
                 />
-                <button type="button" className={cn('min-w-0 flex-1 truncate text-left text-sm', section === s ? 'text-primary font-semibold' : 'text-foreground')} onClick={() => setSection(s)}>
-                  {label(s)}
-                </button>
-                {changedIn(s) && <span className="bg-primary h-1.5 w-1.5 shrink-0 rounded-full" role="img" aria-label="changes not saved yet" />}
+              </label>
+              <div>
+                <span className="form-label">Date</span>
+                <p className="form-readout">{longDay(new Date())}</p>
+                <span className="text-muted-foreground mt-1 block text-xs">Set when the PDF is made</span>
               </div>
-            ))}
-            <p className="text-muted-foreground px-2 pt-2 text-xs">Artwork, Labels and packing, Revisions and Quality come next.</p>
-          </nav>
-          <section className="min-w-0 space-y-3" aria-label={TECH_PACK_SECTION_LABEL[section]}>
-            <h3 className="text-base font-semibold">
-              {label(section)}
-              {content.include[section] === false && <span className="text-muted-foreground ml-2 text-xs font-normal">· left out of the PDF</span>}
-            </h3>
-            {section === 'cover' && <CoverPart facts={coverFacts(request, round, colours)} content={content} set={set} readOnly={readOnly} />}
-            {section === 'sketches' && <SketchesPart content={content} set={set} pictures={pictures} readOnly={readOnly} />}
-            {section === 'construction' && <ConstructionPart instructions={spec.construction} content={content} set={set} readOnly={readOnly} />}
-            {section === 'materials' && <MaterialsPart rows={materials} table={table('materials')} content={content} set={set} readOnly={readOnly} />}
-            {section === 'colourways' && (
-              <ColourwaysPart grid={colourwayGrid(content, materials, colours, lookups.items)} colours={colours} pieces={table('colourways', 1)} content={content} set={set} readOnly={readOnly} />
+              <div>
+                <span className="form-label">Version</span>
+                <p className="form-readout">
+                  v{nextVersion} · Round {round.revision}
+                </p>
+              </div>
+            </div>
+            <label className="block">
+              <span className="form-label">
+                What changed in this version
+                {nextVersion > 1 && <span className="ml-0.5 text-red-400">*</span>}
+              </span>
+              <textarea
+                className={cn('form-input w-full', error && makeProblem(content, nextVersion) && 'border-red-400')}
+                rows={2}
+                maxLength={1000}
+                disabled={readOnly}
+                placeholder={nextVersion === 1 ? 'First version' : 'e.g. Sleeve shortened 1 cm; collar band changed to 3 cm'}
+                value={content.revision.changed}
+                onChange={(e) => set((c) => ({ ...c, revision: { changed: e.target.value } }))}
+              />
+            </label>
+            {comments.length > 0 && (
+              <div className="space-y-1">
+                <span className="text-muted-foreground text-xs">The buyer’s comments, to copy from:</span>
+                <ul className="space-y-1 text-sm">
+                  {comments.map((c, i) => (
+                    <li key={i} className="flex flex-wrap items-baseline gap-2">
+                      <span className="text-muted-foreground text-xs">
+                        Round {c.revision} · {c.colour}
+                      </span>
+                      <span>{c.comments}</span>
+                      {!readOnly && (
+                        <button
+                          type="button"
+                          className="text-primary text-xs font-medium hover:underline"
+                          onClick={() =>
+                            set((x) => ({ ...x, revision: { changed: [x.revision.changed.trim(), c.comments].filter(Boolean).join('; ') } }))
+                          }
+                        >
+                          Copy
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
-            {section === 'measurements' && <MeasurementsPart table={table('measurements')} />}
-          </section>
+          </div>
+
+          {/* The ten sections, to jump between. */}
+          <nav className="flex flex-wrap gap-1.5" aria-label="Jump to a section">
+            {TECH_PACK_SECTIONS.map((s) => (
+              <button
+                key={s}
+                type="button"
+                onClick={() => jump(s)}
+                className={cn(
+                  'border-border flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors hover:border-primary hover:text-primary',
+                  content.include[s] === false ? 'text-muted-foreground' : 'text-foreground'
+                )}
+              >
+                {label(s)}
+                {changedIn(s) && <span className="bg-primary h-1.5 w-1.5 rounded-full" role="img" aria-label="changes not saved yet" />}
+              </button>
+            ))}
+          </nav>
+
+          {TECH_PACK_SECTIONS.map((s) => (
+            <Section
+              key={s}
+              id={`tech-pack-${s}`}
+              icon={ICON[s]}
+              title={label(s)}
+              foldable
+              summary={summary(s)}
+              actions={
+                <>
+                  {changedIn(s) && <span className="text-primary text-xs">Not saved</span>}
+                  <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+                    <input
+                      type="checkbox"
+                      className="accent-primary h-4 w-4"
+                      checked={content.include[s] !== false}
+                      disabled={readOnly}
+                      onChange={(e) => set((c) => ({ ...c, include: { ...c.include, [s]: e.target.checked } }))}
+                    />
+                    In the PDF
+                  </label>
+                </>
+              }
+            >
+              {part(s)}
+            </Section>
+          ))}
         </div>
       )}
       {dialog}
