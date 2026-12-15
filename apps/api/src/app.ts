@@ -25,6 +25,7 @@ import supplierVehicleRoutes from './routes/supplierVehicles.routes'
 import purchaseNoteRoutes from './routes/purchase-notes.routes'
 import purchaseEnquiryRoutes from './routes/purchase-enquiries.routes'
 import purchaseReturnRoutes from './routes/purchase-returns.routes'
+import printHeaderRoutes from './routes/printHeader.routes'
 import grnQcRoutes from './routes/grn-qc.routes'
 import grnDraftRoutes from './routes/grn-drafts.routes'
 import purchaseDashboardRoutes from './routes/purchase-dashboard.routes'
@@ -331,6 +332,8 @@ app.use('/api/purchase/orders-dashboard', authMiddleware, purchaseDashboardRoute
 app.use('/api/purchase/tds', authMiddleware, purchaseTdsRoutes)
 app.use('/api/purchase/supplier-vehicles', authMiddleware, supplierVehicleRoutes)
 app.use('/api/purchase', authMiddleware, purchaseRoutes)
+// The letterhead a form's preview reads before it saves, for every module's documents (15 Dec 2026).
+app.use('/api/print-header', authMiddleware, printHeaderRoutes)
 app.use('/api/reports', authMiddleware, reportsRoutes)
 // Statements for a customer or a job worker, ahead of the inventory router.
 app.use('/api/inventory/statements', authMiddleware, statementRoutes)
