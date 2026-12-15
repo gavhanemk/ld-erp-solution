@@ -6048,6 +6048,46 @@ router.get('/job-work/next-number', requirePermission(MODULE, 'view'), async (re
 })
 
 /*
+ * GET /job-work/mo-material?moId=&itemIds= — what of an MO's material has
+ * already gone out, item by item: issued to its departments on requisitions,
+ * and sent to job workers on challans (rework challans left out: the same
+ * pieces again). Send out and the requisition issue windows warn with it
+ * (owner, 15 Dec 2026): the same fabric going out both ways is sent twice.
+ * A warning only; nothing is refused. Ahead of /job-work/:id.
+ */
+router.get('/job-work/mo-material', requirePermission(MODULE, 'view'), async (req, res) => {
+  const moId = typeof req.query.moId === 'string' ? req.query.moId : ''
+  const itemIds = [...new Set((typeof req.query.itemIds === 'string' ? req.query.itemIds : '').split(',').filter(Boolean))].slice(0, 200)
+  if (!moId || !itemIds.length) return res.json({ success: true, data: [] })
+  const item = { select: { name: true, uom: { select: { symbol: true } } } }
+  const [issued, sent] = await Promise.all([
+    prisma.materialRequisitionLine.findMany({
+      where: { itemId: { in: itemIds }, issuedQty: { gt: 0 }, mr: { moId } },
+      select: { itemId: true, issuedQty: true, item, mr: { select: { mrNumber: true, issuedAt: true, updatedAt: true } } },
+    }),
+    prisma.jobWorkChallanLine.findMany({
+      where: { itemId: { in: itemIds }, challan: { status: { not: 'CANCELLED' }, reworkOfReturnId: null, OR: [{ moId }, { order: { moId } }] } },
+      select: { itemId: true, qty: true, item, challan: { select: { challanNumber: true, challanDate: true, jobWorker: { select: { name: true } } } } },
+    }),
+  ])
+  const data = itemIds
+    .map((id) => {
+      const mine = issued.filter((l) => l.itemId === id)
+      const out = sent.filter((l) => l.itemId === id)
+      const first = mine[0]?.item ?? out[0]?.item
+      return {
+        itemId: id,
+        name: first?.name ?? '',
+        unit: first?.uom?.symbol ?? '',
+        requisitions: mine.map((l) => ({ number: l.mr.mrNumber, qty: Number(l.issuedQty), on: l.mr.issuedAt ?? l.mr.updatedAt })),
+        challans: out.map((l) => ({ number: l.challan.challanNumber, qty: Number(l.qty), on: l.challan.challanDate, jobWorker: l.challan.jobWorker.name })),
+      }
+    })
+    .filter((x) => x.requisitions.length || x.challans.length)
+  res.json({ success: true, data })
+})
+
+/*
  * The job workers with material out on open challans in one store — the
  * store standing for their floor — for sending it on to another unit
  * (section 143(1)(a)). Empty for an ordinary store. Ahead of /job-work/:id.

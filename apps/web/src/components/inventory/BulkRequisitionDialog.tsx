@@ -10,6 +10,7 @@ import type { ProcessRequisition } from './ProcessDialog'
 import { noBuyBox, planRows, r3, spread, startingQty, type FulfilData } from './processPlan'
 import { isAdminRole } from '@/lib/access'
 import { itemShade, type ShadeFields } from '@/lib/items'
+import { otherWayOut, type MoMaterialOut } from './MoMaterialWarning'
 
 /**
  * Several requisitions at once — an MO raises one per department, and taking
@@ -56,6 +57,8 @@ interface Plan {
   /** Why nothing is done for it, when nothing is. */
   why: string | null
   outward?: OutwardRef
+  /** Its MO's material already sent to a job worker on Send out: issuing it too sends it twice (owner, 15 Dec 2026). */
+  warn?: string[]
 }
 type Result = { ok: boolean; message: string; outward?: OutwardRef }
 
@@ -120,8 +123,15 @@ export function BulkRequisitionDialog({
       if (!give.length) return { ...base, why: 'Nothing in stock for it yet.' }
       const lines = give.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q })))
       const storeName = (r: (typeof rows)[number], id: string) => r.stores.find((s) => s.id === id)?.name ?? 'store'
+      const warn = mr.mo
+        ? await api
+            .get<{ data: MoMaterialOut[] }>(`/inventory/job-work/mo-material?moId=${encodeURIComponent(mr.mo.id)}&itemIds=${encodeURIComponent(give.map(({ r }) => r.l.item.id).join(','))}`)
+            .then((x) => x.data.filter((o) => o.challans.length).map((o) => `${o.name}: ${otherWayOut(o, 'jobWork')}`))
+            .catch(() => [] as string[])
+        : []
       return {
         ...base,
+        warn,
         lines: give.map(({ r, v }) => `${named(r.l.item)}: ${fmt(v)} ${r.unit} from ${[...spread(r, v).keys()].map((id) => storeName(r, id)).join(' and ')}`),
         call: { method: 'post', path: `/inventory/requisitions/${mr.id}/issue`, body: { lines, requestId: newRequestId() } },
         outward: { type: 'MR', id: mr.id, q: lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') },
@@ -222,11 +232,18 @@ export function BulkRequisitionDialog({
                   ) : p.why ? (
                     <p className="text-muted-foreground text-xs">{p.why}</p>
                   ) : (
-                    <ul className="text-muted-foreground text-xs">
-                      {p.lines.map((t) => (
-                        <li key={t}>{t}</li>
-                      ))}
-                    </ul>
+                    <>
+                      <ul className="text-muted-foreground text-xs">
+                        {p.lines.map((t) => (
+                          <li key={t}>{t}</li>
+                        ))}
+                      </ul>
+                      {!!p.warn?.length && (
+                        <p className="mt-1 text-xs text-amber-600">
+                          Already sent to a job worker for {p.mr.mo?.moNumber}: {p.warn.join('; ')}. Issuing it as well may send it twice.
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
                 {r?.ok && r.outward && (

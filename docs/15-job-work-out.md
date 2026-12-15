@@ -1352,3 +1352,18 @@ Owner: the lists one below another read as one table; "Loss above allowance" was
 - The hub's Challans filter bar no longer shows under Orders and Settle & bills (it is for Challans and the Dashboard).
 
 Nothing is worked out on the screen: every amount, debit note and bill is as before.
+
+## 23. Material balance, and one MO's material going out two ways (owner, 15 Dec 2026)
+
+Owner's garment job-work review, steps A and F (no migration).
+
+**A. Material balance per order line** (`figures.ts` `lineFigures`, from `lineFigures.service.ts`; on each store order's page, `MaterialBalance.tsx`, from `GET …/orders/:id/figures`). Two rows, each adding up, each with a tick:
+
+- **Where everything sent is now**, in the unit sent: Sent (= sent first time + sent again for rework) = Used + Returned unused + Process loss + Damaged there, not returned + Lost + Sent on to another job worker + Still with job worker. *Used* is the input worked on and back: the same item counts what came back (received + rejected at receipt), a conversion what its receipt settled less the rest (unused, loss, damaged there in input units, lost).
+- **What came back**, in the unit it came back in: Received = Passed + B-grade + Rework + Rejected + Damaged at inspection + To inspect.
+- The two damages are kept apart: `damagedThere` (spoiled at the job worker, never came back, in input units) and `damagedAtInspection` (came back, found damaged). `damaged` (the two added) is gone; the Production Floor's damaged-or-lost on its vendor statement is `damagedThere`.
+- **Short** = their challan − our count, summed over receipts; not a bucket of its own: those pieces are still with the job worker, and the note inside *Still with job worker* says how many (`short`, and `excess` the other way).
+- `sentAddsUp` / `backAddsUp`: false means the line's records disagree; the screen shows "Check", never a smoothed figure. Checks: six cases by hand (inspected with part sent on; rework sent again; a conversion with unused back, damage and a short challan; closed by hand; part inspected; a receipt that does not account for what it settled — caught), and every store order line of the database (2,355 on the demo, all adding up).
+- Floor orders keep their own figures (they have no lines); the balance is for store orders.
+
+**F. One MO, two ways out.** An MO's material can be issued to its departments on a requisition or sent to a job worker on Send out; the same item going both ways is sent twice. `GET /inventory/job-work/mo-material?moId=&itemIds=` lists, per item, the requisitions that issued it to the MO and the challans (not rework challans, the same pieces again) that sent it for the MO. Send out (a new order for an MO, or an MO's order) warns of the requisitions; the requisition's issue (its window, and the bulk issue) warns of the challans. A warning only: nothing is refused. Checks: an issued requisition named, a challan named, nothing for an item that went neither way.

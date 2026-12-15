@@ -224,17 +224,19 @@ router.post('/alerts/notify', requirePermission(MODULE, 'approve'), async (_req,
 /**
  * GET /:id/figures — R17: each line's figures (a floor order: the order's, in
  * pieces) — sent, settled, pending, received, passed, rework out, rejected,
- * damaged, billable, billed, days out, return-by. The reports count from the same.
+ * damaged there and at inspection, billable, billed, days out, return-by — and
+ * its material balance, the two rows that each add up (owner, 15 Dec 2026), with
+ * what the line comes back as, for the second row's unit. The reports count from the same.
  */
 router.get('/:id/figures', requirePermission(MODULE, 'view'), async (req, res) => {
-  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { id: true, source: true, lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItem: { select: { name: true, uom: { select: { symbol: true } } } } } } } })
+  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { id: true, source: true, lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItem: { select: { name: true, uom: { select: { symbol: true } } } }, outputItem: { select: { name: true, uom: { select: { symbol: true } } } } } } } })
   if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
   if (o.source === 'FLOOR') {
     const f = (await floorOrderFigures(prisma, { id: o.id })).get(o.id) ?? null
     return res.json({ success: true, data: { order: f, lines: [] } })
   }
   const byLine = await orderLineFigures(prisma, [o.id])
-  res.json({ success: true, data: { order: null, lines: o.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, item: l.inputItem.name, unit: l.inputItem.uom?.symbol ?? '', figures: byLine.get(l.id) ?? null })) } })
+  res.json({ success: true, data: { order: null, lines: o.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, item: l.inputItem.name, unit: l.inputItem.uom?.symbol ?? '', backAs: l.outputItem.name, backUnit: l.outputItem.uom?.symbol ?? '', figures: byLine.get(l.id) ?? null })) } })
 })
 
 router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {

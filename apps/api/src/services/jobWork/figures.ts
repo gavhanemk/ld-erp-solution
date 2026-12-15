@@ -202,6 +202,8 @@ export interface FigureChallan {
   consumed: number
   /** Sent on to another job worker from it. */
   sentOnward: number
+  /** A rework challan: pieces sent again to be put right, not the first time. */
+  rework?: boolean
 }
 
 /** One receipt line on the line, and its inspection when it had one. */
@@ -212,27 +214,67 @@ export interface FigureReceipt {
   unworked: number
   damagedNotReturned: number
   lost: number
+  /** What this receipt line settled of what was sent, input units (used + unworked + process loss + damaged there + lost). */
+  consumed?: number
+  /** Output per one unit of input: 1 when the same item came back. */
+  yieldPerInput?: number
+  /** The same item came back (not something made from it). Unset: the same item. */
+  sameItem?: boolean
+  /** What their challan says came back, output units; null or unset when not given. */
+  theirQty?: number | null
   /** Null: no inspection on the order, so what was received counts as passed. */
   inspection: { passed: number; rework: number; rejected: number; damaged: number; bGrade: number } | null
   /** Waiting for inspection: received, not yet passed. */
   waiting: boolean
 }
 
+/**
+ * The material balance of a line (owner, 15 Dec 2026), two rows that each add up:
+ *
+ *   Sent (input units)    = Used + Returned unused + Process loss + Damaged there, not returned
+ *                           + Lost + Sent on to another job worker + Still with the job worker
+ *   Came back (output)    = Passed + B-grade + Rework + Rejected + Damaged at inspection + To inspect
+ *
+ * The two damages stay apart: spoiled at the job worker (never came back) and
+ * found damaged at our inspection (came back). Short — their challan said more
+ * than we counted — is not a bucket of its own: those pieces are still with the
+ * job worker, and `short` names how many of them.
+ */
 export interface LineFigures {
   /** Σ challan lines, fresh and rework, in input units. */
   sent: number
+  /** Sent the first time, and sent again for rework (rework challans): together, sent. */
+  sentFirst: number
+  sentRework: number
   /** Used + unworked returned + process loss + damaged-not-returned + lost + sent onward. */
   settled: number
   pending: number
+  /** Input worked on and back — as itself (the same item) or made into what came back. Input units. */
+  used: number
+  /** Spoiled at the job worker and not returned, in input units (what it took of what was sent). */
+  damagedThere: number
+  /** Counted in on receipts (good), output units. */
   received: number
+  /** Everything that came back: received + rejected at receipt (the older receive form). Output units. */
+  cameBack: number
   passed: number
+  bGrade: number
   reworkOut: number
   rejected: number
-  damaged: number
+  /** Found damaged at our inspection: it came back. Output units. */
+  damagedAtInspection: number
+  /** Received, waiting for inspection. */
+  toInspect: number
   processLoss: number
   unworked: number
   lost: number
   sentOnward: number
+  /** Their challans said more came back than we counted (short) or less (excess), output units. */
+  short: number
+  excess: number
+  /** The two rows add up. False means the line's records disagree: a check, never a figure to hide. */
+  sentAddsUp: boolean
+  backAddsUp: boolean
   /** What the job worker may bill: the charges (passed, rejected for our fault, B-grade), not waived. */
   billable: number
   billed: number
@@ -263,19 +305,57 @@ export function lineFigures(i: { challans: FigureChallan[]; receipts: FigureRece
     return !m || by < m ? by : m
   }, null)
   const charges = i.charges.filter((c) => !c.waived)
+  const pending = round3(Math.max(0, sent - settled))
+  const sentOnward = sum(i.challans, (c) => c.sentOnward)
+  const processLoss = sum(i.receipts, (r) => r.processLoss)
+  const unworked = sum(i.receipts, (r) => r.unworked)
+  const lost = sum(i.receipts, (r) => r.lost)
+  // Damaged there, in what it took of what was sent: pieces made from metres count back in metres.
+  const damagedThereOf = (r: FigureReceipt) => ((r.sameItem ?? true) ? r.damagedNotReturned : r.damagedNotReturned / (r.yieldPerInput || 1))
+  const damagedThere = sum(i.receipts, damagedThereOf)
+  // Used: the same item back is counted, so it stands on its own; a conversion's is what its receipt settled less the rest.
+  const used = sum(i.receipts, (r) =>
+    (r.sameItem ?? true)
+      ? r.received + r.rejectedAtReceipt
+      : r.consumed != null
+        ? r.consumed - r.unworked - r.processLoss - round3(damagedThereOf(r)) - r.lost
+        : (r.received + r.rejectedAtReceipt) / (r.yieldPerInput || 1),
+  )
+  const inspected = (r: FigureReceipt) => !!r.inspection || r.waiting
+  const parts = (r: FigureReceipt) => (r.inspection ? r.inspection.passed + r.inspection.rework + r.inspection.rejected + r.inspection.damaged + r.inspection.bGrade : 0)
+  const cameBack = sum(i.receipts, (r) => r.received + r.rejectedAtReceipt)
+  const passed = sum(i.receipts, (r) => (r.inspection ? r.inspection.passed : r.waiting ? 0 : r.received))
+  const bGrade = sum(i.receipts, (r) => r.inspection?.bGrade ?? 0)
+  const reworkOut = sum(i.receipts, (r) => r.inspection?.rework ?? 0)
+  const rejected = sum(i.receipts, (r) => r.rejectedAtReceipt + (r.inspection?.rejected ?? 0))
+  const damagedAtInspection = sum(i.receipts, (r) => r.inspection?.damaged ?? 0)
+  const toInspect = sum(i.receipts, (r) => (inspected(r) ? Math.max(0, r.received - parts(r)) : 0))
+  const their = i.receipts.filter((r) => r.theirQty != null).map((r) => r.theirQty! - (r.received + r.rejectedAtReceipt))
+  const near = (a: number, b: number) => Math.abs(round3(a) - round3(b)) < 0.0015
   return {
     sent,
+    sentFirst: sum(i.challans, (c) => (c.rework ? 0 : c.qty)),
+    sentRework: sum(i.challans, (c) => (c.rework ? c.qty : 0)),
     settled,
-    pending: round3(Math.max(0, sent - settled)),
+    pending,
+    used,
+    damagedThere,
     received: sum(i.receipts, (r) => r.received),
-    passed: sum(i.receipts, (r) => (r.inspection ? r.inspection.passed : r.waiting ? 0 : r.received)),
-    reworkOut: sum(i.receipts, (r) => r.inspection?.rework ?? 0),
-    rejected: sum(i.receipts, (r) => r.rejectedAtReceipt + (r.inspection?.rejected ?? 0)),
-    damaged: sum(i.receipts, (r) => r.damagedNotReturned + (r.inspection?.damaged ?? 0)),
-    processLoss: sum(i.receipts, (r) => r.processLoss),
-    unworked: sum(i.receipts, (r) => r.unworked),
-    lost: sum(i.receipts, (r) => r.lost),
-    sentOnward: sum(i.challans, (c) => c.sentOnward),
+    cameBack,
+    passed,
+    bGrade,
+    reworkOut,
+    rejected,
+    damagedAtInspection,
+    toInspect,
+    processLoss,
+    unworked,
+    lost,
+    sentOnward,
+    short: round3(their.reduce((t, d) => t + Math.max(0, d), 0)),
+    excess: round3(their.reduce((t, d) => t + Math.max(0, -d), 0)),
+    sentAddsUp: near(sent, used + unworked + processLoss + damagedThere + lost + sentOnward + pending),
+    backAddsUp: near(cameBack, passed + bGrade + reworkOut + rejected + damagedAtInspection + toInspect),
     billable: sum(charges, (c) => c.qty),
     billed: sum(charges, (c) => Math.min(c.qty, c.billed)),
     daysOut: oldest ? Math.max(0, Math.floor((i.now.getTime() - oldest.getTime()) / 86_400_000)) : null,

@@ -29,6 +29,7 @@ import { InspectDialog, ReasonSelect } from './jobWorkOrders/InspectDialog'
 import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { transporterFormFields } from '@/components/masters/transporterFormFields'
+import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 
 /**
  * Sending material out to a job worker, and receiving it back.
@@ -678,6 +679,10 @@ export function SendJobWorkDialog({
   const converts = quick && operation?.jobWorkMode === 'CONVERTS'
   const mo = mos.find((m) => m.id === moId)
   const so = sos.find((s) => s.id === soId)
+  // The MO this send is for, and what of its material already went out on a requisition:
+  // the same fabric issued to the floor and sent to a job worker is sent twice (owner, 15 Dec 2026).
+  const forMo = order ? order.mo : quick && forKind === 'MO' && mo ? { id: mo.id, moNumber: mo.moNumber } : null
+  const moOut = useMoMaterialOut(forMo?.id, (order ? orderRows : lines).map((l) => l.itemId))
   // An open order of theirs for the same process and the same MO or sales order: offered before a new one.
   const sameOpen =
     quick && operationId
@@ -1327,6 +1332,8 @@ export function SendJobWorkDialog({
           </>
         )}
       </Section>
+
+      {forMo && <MoMaterialWarning moNumber={forMo.moNumber} out={moOut} about="requisition" />}
 
       <Section
         icon={Boxes}

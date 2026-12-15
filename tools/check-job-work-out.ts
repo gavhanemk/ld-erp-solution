@@ -42,6 +42,7 @@ import { inventoryValue } from '../apps/api/src/services/accounts/finalAccounts.
 import { itc04Received } from '../apps/api/src/reports/definitions/itc04-received'
 import { itc04Sent } from '../apps/api/src/reports/definitions/itc04-sent'
 import { jobWorkPending } from '../apps/api/src/reports/definitions/job-work-pending'
+import { orderLineFigures } from '../apps/api/src/services/jobWork/lineFigures.service'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
 
@@ -359,6 +360,115 @@ async function main() {
   await phaseFour({ call, approverCall, A, fabric })
   await phaseSix({ call, approverCall, A, B, fabric })
   await phaseSeven({ call, B, fabric })
+  await materialBalance()
+  await moMaterialWarnings(call)
+}
+
+/**
+ * One MO, two ways out (owner, 15 Dec 2026): what a requisition issued to an MO is
+ * named on Send out for that MO, and what Send out sent is named on its requisitions'
+ * issue — read from GET /inventory/job-work/mo-material. Warnings only.
+ */
+async function moMaterialWarnings(call: Call) {
+  console.log('\nOne MO, two ways out — the requisition and Send out warn about each other')
+  const URL = '/inventory/job-work/mo-material'
+  const mr = await prisma.materialRequisitionLine.findFirst({
+    where: { issuedQty: { gt: 0 }, mr: { moId: { not: null } } },
+    orderBy: { id: 'desc' },
+    select: { itemId: true, mr: { select: { mrNumber: true, moId: true } } },
+  })
+  if (mr) {
+    const r = await call('GET', `${URL}?moId=${mr.mr.moId}&itemIds=${mr.itemId}`)
+    const row = (r.body?.data ?? []).find((x: { itemId: string }) => x.itemId === mr.itemId)
+    check(`issued to its MO on ${mr.mr.mrNumber}: named for Send out of that MO`, okay(r) && !!row?.requisitions.some((x: { number: string }) => x.number === mr.mr.mrNumber), r.body)
+  } else console.log('SKIP  no requisition issued to an MO on this database')
+  const jw = await prisma.jobWorkChallanLine.findFirst({
+    where: { challan: { status: { not: 'CANCELLED' }, reworkOfReturnId: null, moId: { not: null } } },
+    orderBy: { id: 'desc' },
+    select: { itemId: true, challan: { select: { challanNumber: true, moId: true } } },
+  })
+  if (jw) {
+    const r = await call('GET', `${URL}?moId=${jw.challan.moId}&itemIds=${jw.itemId}`)
+    const row = (r.body?.data ?? []).find((x: { itemId: string }) => x.itemId === jw.itemId)
+    check(`sent for its MO on ${jw.challan.challanNumber}: named on that MO's requisition issue`, okay(r) && !!row?.challans.some((x: { number: string }) => x.number === jw.challan.challanNumber), r.body)
+    const none = await call('GET', `${URL}?moId=${jw.challan.moId}&itemIds=zz-no-such-item`)
+    check('an item that went neither way: nothing to warn of', okay(none) && Array.isArray(none.body?.data) && none.body.data.length === 0, none.body)
+  } else console.log('SKIP  no job work challan for an MO on this database')
+  const rework = await prisma.jobWorkChallanLine.findFirst({
+    where: { challan: { status: { not: 'CANCELLED' }, reworkOfReturnId: { not: null }, moId: { not: null } } },
+    select: { itemId: true, challan: { select: { challanNumber: true, moId: true } } },
+  })
+  if (rework) {
+    const r = await call('GET', `${URL}?moId=${rework.challan.moId}&itemIds=${rework.itemId}`)
+    const row = (r.body?.data ?? []).find((x: { itemId: string }) => x.itemId === rework.itemId)
+    check(`a rework challan (${rework.challan.challanNumber}) is the same pieces again: not named`, okay(r) && !row?.challans.some((x: { number: string }) => x.number === rework.challan.challanNumber), r.body)
+  }
+}
+
+/**
+ * The material balance (owner, 15 Dec 2026): each order line's two rows add up —
+ *   Sent = Used + Returned unused + Process loss + Damaged there + Lost + Sent on + Still with job worker
+ *   Received = Passed + B-grade + Rework + Rejected + Damaged at inspection + To inspect
+ * — first on cases worked by hand, then on every store order line of this database.
+ */
+async function materialBalance() {
+  console.log('\nMaterial balance — both rows add up')
+  const day = new Date(Date.now() - 5 * 86_400_000)
+  const ch = (qty: number, consumed: number, extra: { sentOnward?: number; rework?: boolean } = {}) => ({ qty, challanDate: day, gstReturnBy: null, consumed, sentOnward: extra.sentOnward ?? 0, rework: extra.rework })
+  const rc = (r: Partial<Parameters<typeof lineFigures>[0]['receipts'][number]> & { received: number }) => ({
+    rejectedAtReceipt: 0,
+    processLoss: 0,
+    unworked: 0,
+    damagedNotReturned: 0,
+    lost: 0,
+    inspection: null,
+    waiting: false,
+    ...r,
+  })
+  const fig = (challans: ReturnType<typeof ch>[], receipts: ReturnType<typeof rc>[]) => lineFigures({ challans, receipts, charges: [], now: new Date() })
+
+  // Same item, inspected, part sent on: 100 = 55 used + 2 loss + 3 damaged there + 20 sent on + 20 still out.
+  const a = fig([ch(100, 60, { sentOnward: 20 })], [rc({ received: 55, processLoss: 2, damagedNotReturned: 3, consumed: 60, inspection: { passed: 50, rework: 2, rejected: 2, damaged: 1, bGrade: 0 } })])
+  check(
+    'sent 100 = used 55 + loss 2 + damaged there 3 + sent on 20 + still out 20; came back 55 = passed 50 + rework 2 + rejected 2 + damaged at inspection 1',
+    a.used === 55 && a.damagedThere === 3 && a.damagedAtInspection === 1 && a.pending === 20 && a.sentAddsUp && a.backAddsUp,
+    a,
+  )
+  // Rework sent again: counted apart from the first send, and both rows still add up.
+  const b = fig(
+    [ch(10, 10), ch(2, 2, { rework: true })],
+    [rc({ received: 10, consumed: 10, inspection: { passed: 8, rework: 2, rejected: 0, damaged: 0, bGrade: 0 } }), rc({ received: 2, consumed: 2, inspection: { passed: 2, rework: 0, rejected: 0, damaged: 0, bGrade: 0 } })],
+  )
+  check('sent 12 = 10 first + 2 again for rework; used 12; came back 12 = passed 10 + rework 2', b.sentFirst === 10 && b.sentRework === 2 && b.used === 12 && b.passed === 10 && b.reworkOut === 2 && b.sentAddsUp && b.backAddsUp, b)
+  // Made into something else: 110 m out; 54 pcs back at 0.6 a metre (90 m used), 5 m unused back, 2 m loss, 3 pcs spoiled there (5 m); their challan said 56.
+  const c = fig([ch(110, 102)], [rc({ received: 54, unworked: 5, processLoss: 2, damagedNotReturned: 3, consumed: 102, yieldPerInput: 0.6, sameItem: false, theirQty: 56 })])
+  check(
+    'conversion: 110 m = 90 used + 5 back unused + 2 loss + 5 damaged there + 8 still out; 54 pcs passed; their challan 2 pcs more = short, inside still out',
+    c.used === 90 && c.unworked === 5 && c.damagedThere === 5 && c.pending === 8 && c.passed === 54 && c.short === 2 && c.excess === 0 && c.sentAddsUp && c.backAddsUp,
+    c,
+  )
+  // Closed by hand: what was out is lost, nothing used.
+  const d = fig([ch(10, 10)], [rc({ received: 0, lost: 10, consumed: 10 })])
+  check('closed by hand: 10 sent = 10 lost, nothing used, nothing still out', d.used === 0 && d.lost === 10 && d.pending === 0 && d.sentAddsUp && d.backAddsUp, d)
+  // Part inspected: what is left waits as To inspect.
+  const e = fig([ch(10, 10)], [rc({ received: 10, consumed: 10, waiting: true, inspection: { passed: 4, rework: 1, rejected: 0, damaged: 0, bGrade: 0 } })])
+  check('part inspected: 10 came back = 4 passed + 1 rework + 5 to inspect', e.toInspect === 5 && e.passed === 4 && e.backAddsUp && e.sentAddsUp, e)
+  // A record that disagrees is caught, never smoothed over.
+  const f = fig([ch(10, 10)], [rc({ received: 7, consumed: 10 })])
+  check('a receipt that settled 10 but accounts for only 7 does not add up', f.sentAddsUp === false, f)
+
+  // Every store order line on this database.
+  const ids = (await prisma.jobWorkOrder.findMany({ where: { source: 'STORE' }, select: { id: true } })).map((o) => o.id)
+  let lines = 0
+  const wrong: Array<{ line: string; sentAddsUp: boolean; backAddsUp: boolean }> = []
+  for (let k = 0; k < ids.length; k += 300) {
+    const byLine = await orderLineFigures(prisma, ids.slice(k, k + 300))
+    for (const [line, fl] of byLine) {
+      lines++
+      if (!fl.sentAddsUp || !fl.backAddsUp) wrong.push({ line, sentAddsUp: fl.sentAddsUp, backAddsUp: fl.backAddsUp })
+    }
+  }
+  check(`every store order line's two rows add up (${lines} lines on ${ids.length} orders)`, lines > 0 && wrong.length === 0, wrong.slice(0, 5))
 }
 
 /**
@@ -2173,8 +2283,8 @@ async function phaseSix(ctx: { call: Call; approverCall: Call; A: Unit; B: Unit;
   const yearOn = new Date(sentOn)
   yearOn.setFullYear(yearOn.getFullYear() + 1)
   check(
-    'R17: sent 100, settled 80 (used, loss, damaged + 20 sent on), pending 20; received 55, passed 50, rework out 2, rejected 2, damaged 4',
-    f.sent === 100 && f.settled === 80 && f.pending === 20 && f.received === 55 && f.passed === 50 && f.reworkOut === 2 && f.rejected === 2 && f.damaged === 4 && f.sentOnward === 20,
+    'R17: sent 100, settled 80 (used, loss, damaged + 20 sent on), pending 20; received 55, passed 50, rework out 2, rejected 2, damaged 3 there + 1 at inspection (kept apart)',
+    f.sent === 100 && f.settled === 80 && f.pending === 20 && f.received === 55 && f.passed === 50 && f.reworkOut === 2 && f.rejected === 2 && f.damagedThere === 3 && f.damagedAtInspection === 1 && f.sentOnward === 20,
     f,
   )
   check('R17: billable 52 (the waived charge left out), billed 30; 10 days out; return-by a year from sending', f.billable === 52 && f.billed === 30 && f.daysOut === 10 && iso(f.returnBy) === iso(yearOn), { billable: f.billable, billed: f.billed, daysOut: f.daysOut, returnBy: f.returnBy })
