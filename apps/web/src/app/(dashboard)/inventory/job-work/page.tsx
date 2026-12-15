@@ -1173,9 +1173,9 @@ function JobWorkScreen() {
         />
       )}
 
-      {/* The search, the period and the dropdowns, the same on both tabs.
-          Raised so an open dropdown lies over the cards and charts. */}
-      {view !== 'inspect' && <div className="glass-card relative z-30 p-0">{filterBar}</div>}
+      {/* The search, the period and the dropdowns of Challans and the Dashboard, the same on both.
+          Orders, To inspect and Settle & bills have their own. Raised so an open dropdown lies over the cards and charts. */}
+      {(view === 'challans' || view === 'dashboard') && <div className="glass-card relative z-30 p-0">{filterBar}</div>}
 
       {view === 'challans' && (
         <>

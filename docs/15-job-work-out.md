@@ -1340,3 +1340,15 @@ Owner's review asked for a Job Worker Master, selectable by the processes each o
 - **Production Floor, Send on to an outside unit:** job workers with a card for the next step's process come first, with their rate, then the units set up for that department, then "Other job workers".
 
 Nothing is refused: the order is only a help, and anyone can still be picked. Checks: `tools/check-job-work-out.ts` (Unit A listed for Embroidery at its ₹4.50; the any-job-worker line lists nobody; a clerk with no purchase access sees the pair without the rate).
+
+## 22. Settle & bills, one list at a time (owner, 15 Dec 2026)
+
+Owner: the lists one below another read as one table; "Loss above allowance" was not understood; order and receipt numbers were in one cell. Now, on the hub and on each order's page:
+
+- **A toggle** with each list's count and amount: **The job worker pays for** · **Received, not billed** · **Bills to approve** (hub) · **Settled** (an order's page). One list shows at a time, each with its heading, what it is for, "What to do", its own search and filters, a total of the rows shown, and 50 rows a page.
+- **Plain words:** "Loss above allowance" is now **Extra wastage**; a legend under the heading says what Damaged, Rejected, Lost and Extra wastage mean. An extra-wastage row says why: "Wasted 5 pcs, allowed 1 (1%)" (`settleView` now sends each proposal's `unit` and `loss {wasted, allowed, pct}`, read-only).
+- **Separate columns:** Order No and Receipt No (and Inspection No on Received, not billed); the challan is in the receipt's tooltip.
+- **Ticking for a debit note:** once a row is ticked, rows of another job worker or kind are dimmed and cannot be ticked; a bar shows what is ticked and its amount. B-grade, Scrap, Dismiss, Book bill and Waive are in each row's menu.
+- The hub's Challans filter bar no longer shows under Orders and Settle & bills (it is for Challans and the Dashboard).
+
+Nothing is worked out on the screen: every amount, debit note and bill is as before.
