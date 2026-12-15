@@ -1366,7 +1366,7 @@ function JobWorkScreen() {
                                 href={`/print/job-work/${r.challanId}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="teal-ink font-mono text-xs hover:underline"
+                                className="font-mono text-xs font-semibold text-foreground hover:underline"
                                 title="Open the printed challan"
                               >
                                 {r.challanNumber}
@@ -1382,7 +1382,7 @@ function JobWorkScreen() {
                             </td>
                             <td className="whitespace-nowrap text-xs">
                               {r.orderNumber ? (
-                                <Link href={`/inventory/job-work/orders/${r.orderId}`} className="badge-info font-mono hover:underline" title="Open the job work order">
+                                <Link href={`/inventory/job-work/orders/${r.orderId}`} className="font-mono text-[11px] text-foreground hover:underline" title="Open the job work order">
                                   {r.orderNumber}
                                 </Link>
                               ) : (
@@ -1415,14 +1415,14 @@ function JobWorkScreen() {
                             </td>
                             <td className="text-right tabular-nums">
                               {stack(sent)}
-                              {sentValue > 0 && <div className="text-[10px] text-muted-foreground">{inr(sentValue)}</div>}
+                              {sentValue > 0 && <div className="text-[11px] text-muted-foreground">{inr(sentValue)}</div>}
                             </td>
                             <td className="text-right tabular-nums">{back.length ? stack(back) : <span className="text-muted-foreground">—</span>}</td>
                             <td className="text-right tabular-nums">
                               {f.out ? (
                                 <>
                                   {stack(stillOut, true)}
-                                  {f.valueOut > 0 && <div className="text-[10px] text-muted-foreground">{inr(f.valueOut)}</div>}
+                                  {f.valueOut > 0 && <div className="text-[11px] text-muted-foreground">{inr(f.valueOut)}</div>}
                                 </>
                               ) : r.status === 'CANCELLED' ? (
                                 <span className="text-muted-foreground">—</span>
@@ -1458,17 +1458,17 @@ function JobWorkScreen() {
                             <td className="whitespace-nowrap">
                               <span className={STATUS_CLASS[r.status]}>{STATUS_LABEL[r.status]}</span>
                               {onward.length > 0 && (
-                                <div className="max-w-[180px] truncate text-[10px] text-muted-foreground" title={onward.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
+                                <div className="max-w-[180px] truncate text-[11px] text-muted-foreground" title={onward.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
                                   sent on to {[...new Set(onward.map((x) => x.jobWorkerName))].join(', ')}
                                 </div>
                               )}
                               {r.bills.length > 0 && (
-                                <div className="max-w-[180px] truncate text-[10px] text-muted-foreground" title="The job worker's processing bills">
+                                <div className="max-w-[180px] truncate text-[11px] text-muted-foreground" title="The job worker's processing bills">
                                   Billed: {r.bills.map((b) => `${b.billNumber} ${inr(b.totalAmount)}`).join(', ')}
                                 </div>
                               )}
                               {r.cancelReason && (
-                                <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={r.cancelReason}>
+                                <div className="max-w-[160px] truncate text-[11px] text-muted-foreground" title={r.cancelReason}>
                                   {r.cancelReason}
                                 </div>
                               )}
@@ -1550,7 +1550,7 @@ function JobWorkScreen() {
                                                 </div>
                                               ))}
                                               {l.onwardQty > 0 && (
-                                                <div className="text-[10px] text-muted-foreground" title={l.onwardTo.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
+                                                <div className="text-[11px] text-muted-foreground" title={l.onwardTo.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
                                                   {qtyFmt(l.onwardQty)} sent on to {[...new Set(l.onwardTo.map((x) => x.jobWorkerName))].join(', ')}
                                                 </div>
                                               )}
@@ -1572,7 +1572,7 @@ function JobWorkScreen() {
                                               {l.stillOutQty > 0 ? (
                                                 <>
                                                   <span className="font-semibold">{qtyFmt(l.stillOutQty)}</span>
-                                                  {fact(l).valueOut > 0 && <div className="text-[10px] text-muted-foreground">{inr(fact(l).valueOut)}</div>}
+                                                  {fact(l).valueOut > 0 && <div className="text-[11px] text-muted-foreground">{inr(fact(l).valueOut)}</div>}
                                                 </>
                                               ) : l.status === 'CANCELLED' || l.status === 'PENDING_APPROVAL' ? (
                                                 <span className="text-muted-foreground">—</span>
