@@ -43,8 +43,10 @@ async function openFromStorage(linkBasePath: string, f: PreviewFile) {
 }
 
 /**
- * A picture's small likeness in a file list, drawn straight from its storage
- * link (an <img> never runs anything); nothing for any other file.
+ * A picture's small likeness in a file list; nothing for any other file.
+ * Fetched as the preview is, not drawn from the storage link: storage that
+ * forbids its files on another site's page (the local test copy's API)
+ * would leave a broken picture. Its copy is freed with it.
  */
 export function FileThumb({ linkBasePath, file }: { linkBasePath: string; file: PreviewFile }) {
   const [src, setSrc] = useState<string | null>(null)
@@ -52,11 +54,17 @@ export function FileThumb({ linkBasePath, file }: { linkBasePath: string; file: 
   useEffect(() => {
     if (!picture) return
     let live = true
-    storageLink(linkBasePath, file)
-      .then((u) => live && setSrc(u))
+    let made: string | null = null
+    localCopy(linkBasePath, file)
+      .then((u) => {
+        made = u
+        if (live) setSrc(u)
+        else URL.revokeObjectURL(u)
+      })
       .catch(() => {})
     return () => {
       live = false
+      if (made) URL.revokeObjectURL(made)
     }
     // The file's id names it; a new list object for the same file is not a new picture.
     // eslint-disable-next-line react-hooks/exhaustive-deps
