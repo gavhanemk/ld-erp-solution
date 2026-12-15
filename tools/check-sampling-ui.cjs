@@ -3140,6 +3140,67 @@ check('the Measurement Parameters page lists and edits the master', () => {
   assert.match(page, /All garments/)
   assert.match(read('apps/web/src/components/layout/Sidebar.tsx'), /\{ label: 'Measurement Parameters', href: '\/masters\/measurement-parameters' \}/)
 })
+// ── Picking measurement points on a sample (owner, 15 Dec 2026) ──────────────
+const measure = require('../apps/web/src/components/sampling/measurePoints.ts')
+const mp = (name, garmentTypes, sortOrder, extra = {}) => ({
+  id: name,
+  name,
+  garmentTypes,
+  tolerance: null,
+  unit: 'cm',
+  howToMeasure: null,
+  sortOrder,
+  ...extra,
+})
+const measureMaster = [
+  mp('Chest ½', ['Shirt'], 1, { tolerance: 1, howToMeasure: '1 cm below armhole' }),
+  mp('Length', [], 2),
+  mp('Waist', ['Trouser'], 1),
+]
+const onRound = (names) => names.map((name, i) => ({ key: `r${i}`, name, tolerance: '', unit: 'cm', targets: {} }))
+check('the point list offers the sample’s garment points first, then the rest', () => {
+  assert.deepEqual(measure.pointChoices(measureMaster, 'shirt').map((p) => p.name), ['Chest ½', 'Length', 'Waist'])
+  assert.deepEqual(measure.pointChoices(measureMaster, null).map((p) => p.name), ['Length', 'Chest ½', 'Waist'])
+})
+check('Add all adds the garment’s points the round does not have yet, in the master’s order', () => {
+  const r = measure.pointsToAdd(onRound(['chest ½']), measureMaster, 'Shirt')
+  assert.deepEqual([r.add.map((p) => p.name), r.leftOut], [['Length'], 0])
+  const all = measure.pointsToAdd([], measureMaster, 'Shirt')
+  assert.deepEqual(all.add.map((p) => [p.name, p.tolerance, p.unit]), [['Chest ½', '1', 'cm'], ['Length', '', 'cm']])
+  // No garment type: only the points for every garment.
+  assert.deepEqual(measure.pointsToAdd([], measureMaster, null).add.map((p) => p.name), ['Length'])
+})
+check('Add all never goes past the 200 points a round can hold, and says how many it left out', () => {
+  const full = onRound(Array.from({ length: 199 }, (_, i) => `Point ${i}`))
+  const r = measure.pointsToAdd(full, measureMaster, 'Shirt')
+  assert.deepEqual([r.add.map((p) => p.name), r.leftOut], [['Chest ½'], 1])
+})
+check('picking a point fills its name, tolerance and unit; its note is found by name', () => {
+  assert.deepEqual(measure.fromMaster(measureMaster[0]), { name: 'Chest ½', tolerance: '1', unit: 'cm' })
+  assert.deepEqual(measure.fromMaster(measureMaster[1]), { name: 'Length', tolerance: '', unit: 'cm' })
+  assert.equal(measure.howToOf('CHEST  ½', measureMaster), '1 cm below armhole')
+  assert.equal(measure.howToOf('Hip', measureMaster), null)
+  assert.equal(measure.inMaster('chest ½', measureMaster), true)
+  assert.equal(measure.inMaster('Typed before', measureMaster), false)
+})
+check('the Add all button names the garment, or says any garment without one', () => {
+  assert.equal(measure.addAllLabel('Shirt'), 'Add all Shirt points')
+  assert.equal(measure.addAllLabel(null), 'Add the points for any garment')
+  assert.equal(measure.addAllLabel('  '), 'Add the points for any garment')
+})
+check('the tech pack prints how to measure under a point that has a note', () => {
+  const input = packInput()
+  const withNotes = { ...input, lookups: { ...input.lookups, measurementPoints: [mp('Chest', ['Shirt'], 1, { howToMeasure: '1 cm below armhole' })] } }
+  const rows = techPack.techPackContent(withNotes).tables.find((t) => t.title === 'Measurements').rows
+  assert.deepEqual(rows.map((r) => r[0]), ['Chest\n1 cm below armhole', 'Length'])
+})
+check('a view-only user is offered neither + New point nor Add all', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const tab = read('apps/web/src/components/sampling/spec/MeasurementsTab.tsx')
+  assert.match(tab, /onCreate=\{canAdd \? /)
+  assert.match(tab, /\{canAdd && adding\.add\.length > 0 && \(/)
+  assert.match(read('apps/web/src/components/sampling/SampleSpecEditor.tsx'), /<MeasurementsTab[\s\S]*?garment=\{requestStyle\?\.category \?\? null\}/)
+})
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {
   // A real PDF comes out, with the tech pack's own words in it.

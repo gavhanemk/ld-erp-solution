@@ -1,4 +1,5 @@
 import type {
+  MeasurementPointOption,
   SampleChargeKind,
   SampleCostSheet,
   SampleHandoverBom,
@@ -60,6 +61,8 @@ export interface Lookups {
   /** For adding a material the masters do not have yet. */
   itemCategories: Array<Choice & { parentId: string | null; departmentId: string | null }>
   uoms: Array<Choice & { symbol: string }>
+  /** Masters → Measurement Parameters, active, in their order: what Measurements picks from. */
+  measurementPoints: MeasurementPointOption[]
 }
 export interface LookupOperation {
   id: string

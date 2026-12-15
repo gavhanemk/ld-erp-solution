@@ -1,5 +1,6 @@
 import { lineRequiredQty, SAMPLE_MATERIAL_SOURCE_LABEL } from '@ld-erp/shared'
 import { colourGrid, lineColour, lineItem, measureMatrix, stepFacts } from './samplingFlow'
+import { howToOf } from './measurePoints'
 import type { Lookups, SampleRequest, SampleRound } from './types'
 
 /**
@@ -34,7 +35,9 @@ export interface TechPackInput {
     style: { code: string; name: string } | null
   }
   round: Pick<SampleRound, 'revision' | 'specification' | 'materials'>
-  lookups: Pick<Lookups, 'sizes' | 'items' | 'operations' | 'departments' | 'contractors' | 'jobWorkers'>
+  lookups: Pick<Lookups, 'sizes' | 'items' | 'operations' | 'departments' | 'contractors' | 'jobWorkers'> &
+    // How to measure each point, from Masters → Measurement Parameters (15 Dec 2026).
+    Partial<Pick<Lookups, 'measurementPoints'>>
   pictures?: TechPackPicture[]
   madeBy: string
   madeOn: Date
@@ -175,11 +178,15 @@ export function techPackContent(input: TechPackInput) {
       title: 'Measurements',
       head: ['Point', 'Tolerance', ...matrix.sizeIds.map(size)],
       widths: [3, 1.6, ...matrix.sizeIds.map(() => 1)],
-      rows: matrix.points.map((p) => [
-        p.name || 'Point not named',
-        `± ${figure(p.tolerance)} ${p.unit}`,
-        ...matrix.sizeIds.map((id) => (id in p.targets ? figure(p.targets[id]) : '—')),
-      ]),
+      rows: matrix.points.map((p) => {
+        // How to measure it, under its name, when the master says.
+        const how = p.name ? howToOf(p.name, lookups.measurementPoints ?? []) : null
+        return [
+          p.name ? (how ? `${p.name}\n${how}` : p.name) : 'Point not named',
+          `± ${figure(p.tolerance)} ${p.unit}`,
+          ...matrix.sizeIds.map((id) => (id in p.targets ? figure(p.targets[id]) : '—')),
+        ]
+      }),
       empty: 'No measurements yet.',
     },
     {

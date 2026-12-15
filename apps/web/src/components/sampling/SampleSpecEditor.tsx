@@ -210,7 +210,15 @@ export function SampleSpecEditor({
           />
         )
       case 'measurements':
-        return <MeasurementsTab draft={draft} update={update} lookups={lookups} gaps={byTab.measurements} />
+        return (
+          <MeasurementsTab
+            draft={draft}
+            update={update}
+            lookups={lookups}
+            gaps={byTab.measurements}
+            garment={requestStyle?.category ?? null}
+          />
+        )
       case 'materials':
         return (
           <MaterialsTab
