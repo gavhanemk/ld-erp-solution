@@ -723,7 +723,7 @@ router.get('/:id/attachments', async (req, res) => {
       ...(q.roundId ? { roundId: q.roundId === 'none' ? null : q.roundId } : {}),
       ...(q.kind ? { kind: q.kind } : {}),
     },
-    include: { uploadedBy: { select: { id: true, name: true } } },
+    include: { uploadedBy: { select: { id: true, name: true } }, techPack: { select: { version: true } } },
     orderBy: { createdAt: 'asc' },
   })
   // Whether each can still be removed, by the rule DETACH applies.
@@ -750,7 +750,9 @@ router.post(
     if (request.deletedAt)
       throw new AppError(`${request.number} is in the recycle bin.`, 404, 'SAMPLE_BINNED')
     if (request.cancelledAt) throw new AppError('This request is cancelled.', 409, 'SAMPLE_RULE')
-    if (request.rounds.some((x) => x.handover))
+    // A tech pack version's PDF is made after a handover too, and kept apart
+    // from the file limit (MAKE_TECH_PACK files it; 15 Dec 2026).
+    if (!d.forTechPack && request.rounds.some((x) => x.handover))
       throw new AppError(
         'This request has a production handover. Its details are now frozen.',
         409,
@@ -763,9 +765,9 @@ router.post(
     // Every file of the request counts, whatever it is (12 Dec 2026).
     const here = await prisma.sampleAttachment.findMany({
       where: { requestId: request.id },
-      select: { roundId: true, kind: true, createdAt: true },
+      select: { roundId: true, kind: true, createdAt: true, techPack: { select: { version: true } } },
     })
-    const full = fileLimitProblem(request, here)
+    const full = d.forTechPack ? null : fileLimitProblem(request, here)
     if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
     const path = storagePathFor(SAMPLE_FILE_FOLDER, request.id, d.fileName)
     const { uploadUrl } = await signedUploadUrl(path)

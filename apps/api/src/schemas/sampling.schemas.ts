@@ -241,6 +241,7 @@ export const sampleActionSchema = z.object({
     'UPDATE_STYLE',
     'WAIVE_MATERIAL',
     'CLOSE_MATERIAL',
+    'MAKE_TECH_PACK',
   ]),
   data: z.unknown(),
 })
@@ -565,6 +566,9 @@ export const sampleUploadUrlSchema = z.object({
     .max(MAX_FILE_BYTES, `Files have to be ${MAX_FILE_BYTES / 1024 / 1024}MB or smaller`),
   kind: sampleAttachmentKindSchema.optional(),
   roundId: id.nullable().optional(),
+  // A tech pack version's PDF (15 Dec 2026): kept apart from the file limit,
+  // and made after a handover too (the final production tech pack).
+  forTechPack: z.boolean().optional(),
 })
 /** Step three: the file is in storage, so it is filed against the request. */
 export const sampleAttachSchema = z
@@ -701,4 +705,13 @@ export const techPackContentSchema = z
 /** Saving the tech pack's draft: `base` is when the draft was last read (null when there was none). */
 export const techPackDraftSchema = z
   .object({ roundId: id, content: techPackContentSchema, base: z.string().datetime().nullable() })
+  .strict()
+/** Make PDF: the PDF is in storage; it becomes the next version, with the content and what was printed. */
+export const makeTechPackSchema = z
+  .object({
+    storagePath: z.string().min(1).max(1024),
+    fileName: z.string().trim().min(1, 'The file needs a name').max(255),
+    content: techPackContentSchema,
+    printed: z.record(z.string(), z.unknown()),
+  })
   .strict()

@@ -60,6 +60,7 @@ import {
 } from '../../../../packages/shared/src/sampling'
 import {
   createSampleSchema,
+  makeTechPackSchema,
   sampleAttachSchema,
   sampleCreateStyleSchema,
   sampleDetachSchema,
@@ -185,7 +186,11 @@ export const sampleInclude = {
   },
   attachments: {
     orderBy: { createdAt: 'asc' as const },
-    include: { uploadedBy: { select: { id: true, name: true } } },
+    include: {
+      uploadedBy: { select: { id: true, name: true } },
+      // A made tech pack version keeps its PDF (15 Dec 2026).
+      techPack: { select: { version: true } },
+    },
   },
 } satisfies Prisma.SampleRequestInclude
 /**
@@ -953,8 +958,10 @@ const STYLE_FIXED =
  */
 export function attachmentLock(
   request: { cancelledAt: Date | null; rounds: Array<RoundState & { handover: unknown }> },
-  file: { roundId: string | null; kind: string; createdAt: Date }
+  file: { roundId: string | null; kind: string; createdAt: Date; techPack?: { version: number } | null }
 ): string | null {
+  // A made tech pack version is never changed, so neither is its PDF (15 Dec 2026).
+  if (file.techPack) return `Kept with tech pack v${file.techPack.version}.`
   if (request.cancelledAt) return 'This request is cancelled; its files are kept with it.'
   if (request.rounds.some((x) => x.handover))
     return 'This request has a production handover; its files are kept with it.'
@@ -985,8 +992,10 @@ export function fileLimitProblem(
     cancelledAt: Date | null
     rounds: Array<RoundState & { handover: unknown }>
   },
-  files: Array<{ roundId: string | null; kind: string; createdAt: Date }>
+  all: Array<{ roundId: string | null; kind: string; createdAt: Date; techPack?: { version: number } | null }>
 ): string | null {
+  // A tech pack version's PDF is kept apart from the limit (15 Dec 2026).
+  const files = all.filter((f) => !f.techPack)
   if (files.length < SAMPLE_MAX_FILES) return null
   // A request from before the limit may hold more than it allows.
   const has = `${request.number} already has ${files.length} files${files.length > SAMPLE_MAX_FILES ? ` (${SAMPLE_MAX_FILES} at most)` : ''}`
@@ -1004,6 +1013,44 @@ export function fileLimitProblem(
  * removing that row would delete the file under the kept one.
  */
 const STORED_FILE_NAME = /^[a-z0-9]{1,8}-[A-Za-z0-9_.-]{1,80}$/
+
+/**
+ * A file the browser has put in storage, checked before it is filed on the
+ * request (ATTACH, and a tech pack's Make PDF): its path was handed out for
+ * this request, no row names it yet, and storage holds it within the size
+ * limit. Gives what storage says it is.
+ */
+async function storedFileFor(tx: Tx, requestId: string, storagePath: string) {
+  // A path is handed out for one request only; this stops it being replayed on another.
+  const [folder, docId, name, ...rest] = storagePath.split('/')
+  if (folder !== SAMPLE_FILE_FOLDER || docId !== requestId || !name || rest.length)
+    throw new AppError('That file does not belong to this request', 400, 'WRONG_DOCUMENT')
+  if (!STORED_FILE_NAME.test(name))
+    throw new AppError(
+      'That file location is not one this server hands out. Upload the file again.',
+      400,
+      'BAD_STORAGE_PATH'
+    )
+  // Ignoring capitals, as a Windows disk does: one stored file, one row.
+  if (
+    await tx.sampleAttachment.findFirst({
+      where: { storagePath: { equals: storagePath, mode: 'insensitive' } },
+      select: { id: true },
+    })
+  )
+    fail('That file is already attached.', 'ALREADY_ATTACHED')
+  // The size as storage has it, not as the browser said.
+  const { sizeBytes, mimeType } = await statObject(storagePath)
+  if (sizeBytes > MAX_FILE_BYTES) {
+    await removeObject(storagePath).catch(() => {})
+    throw new AppError(
+      `That file is ${(sizeBytes / 1024 / 1024).toFixed(1)}MB. The limit is ${MAX_FILE_BYTES / 1024 / 1024}MB.`,
+      400,
+      'FILE_TOO_LARGE'
+    )
+  }
+  return { sizeBytes, mimeType }
+}
 
 /**
  * A draft specification moved onto another style, or off one. What still fits
@@ -1836,37 +1883,10 @@ export async function actOnSample(
       const roundId = d.roundId || null
       if (roundId && !request.rounds.some((x) => x.id === roundId))
         fail('That round is not on this request.')
-      // A path is handed out for one request only; this stops it being replayed on another.
-      const [folder, docId, name, ...rest] = d.storagePath.split('/')
-      if (folder !== SAMPLE_FILE_FOLDER || docId !== id || !name || rest.length)
-        throw new AppError('That file does not belong to this request', 400, 'WRONG_DOCUMENT')
-      if (!STORED_FILE_NAME.test(name))
-        throw new AppError(
-          'That file location is not one this server hands out. Upload the file again.',
-          400,
-          'BAD_STORAGE_PATH'
-        )
       const kind = d.kind as SampleAttachmentKind
+      const { sizeBytes, mimeType } = await storedFileFor(tx, id, d.storagePath)
       const full = fileLimitProblem(request, request.attachments)
       if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
-      // Ignoring capitals, as a Windows disk does: one stored file, one row.
-      if (
-        await tx.sampleAttachment.findFirst({
-          where: { storagePath: { equals: d.storagePath, mode: 'insensitive' } },
-          select: { id: true },
-        })
-      )
-        fail('That file is already attached.', 'ALREADY_ATTACHED')
-      // The size as storage has it, not as the browser said.
-      const { sizeBytes, mimeType } = await statObject(d.storagePath)
-      if (sizeBytes > MAX_FILE_BYTES) {
-        await removeObject(d.storagePath).catch(() => {})
-        throw new AppError(
-          `That file is ${(sizeBytes / 1024 / 1024).toFixed(1)}MB. The limit is ${MAX_FILE_BYTES / 1024 / 1024}MB.`,
-          400,
-          'FILE_TOO_LARGE'
-        )
-      }
       const file = await tx.sampleAttachment.create({
         data: {
           requestId: id,
@@ -1920,6 +1940,49 @@ export async function actOnSample(
         storagePath: file.storagePath,
       }
       eventRoundId = file.roundId ?? undefined
+      break
+    }
+    case 'MAKE_TECH_PACK': {
+      // Make PDF (15 Dec 2026): the browser made the PDF from the tech pack's
+      // form and put it in storage; it is filed on the latest round as a kept
+      // tech pack file, the draft becomes the next version, and the version is
+      // never changed again. Past the file limit and after a handover too.
+      const d = makeTechPackSchema.parse(cmd.data)
+      if (!d.fileName.startsWith('Tech pack '))
+        throw new AppError('Only a tech pack’s PDF is made into a version.', 400, 'WRONG_DOCUMENT')
+      const { sizeBytes, mimeType } = await storedFileFor(tx, id, d.storagePath)
+      const last = await tx.sampleTechPack.aggregate({ where: { requestId: id }, _max: { version: true } })
+      const version = (last._max.version ?? 0) + 1
+      const file = await tx.sampleAttachment.create({
+        data: {
+          requestId: id,
+          roundId: round.id,
+          kind: 'TECH_PACK',
+          fileName: d.fileName,
+          storagePath: d.storagePath,
+          mimeType,
+          sizeBytes,
+          uploadedById: actor.id,
+          createdAt: new Date(),
+        },
+      })
+      await tx.sampleTechPack.deleteMany({ where: { requestId: id, version: 0 } })
+      await tx.sampleTechPack.create({
+        data: {
+          requestId: id,
+          roundId: round.id,
+          version,
+          content: d.content as unknown as Prisma.InputJsonValue,
+          printed: d.printed as Prisma.InputJsonValue,
+          attachmentId: file.id,
+          madeById: actor.id,
+          madeByName: actor.name,
+          madeAt: new Date(),
+          updatedByName: actor.name,
+        },
+      })
+      detail = { version, attachmentId: file.id, fileName: file.fileName, roundId: round.id }
+      eventRoundId = round.id
       break
     }
     case 'CREATE_STYLE': {

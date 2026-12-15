@@ -25,6 +25,7 @@ require('./register-ts.cjs')
 require('express-async-errors')
 const express = require('express')
 const { prisma: db } = require('../packages/database/src/index.ts')
+const { Prisma } = require('@prisma/client')
 const sampling = require('../apps/api/src/routes/sampling.routes.ts').default
 const localFiles = require('../apps/api/src/routes/localFiles.routes.ts').default
 const { ZodError } = require('zod')
@@ -140,6 +141,111 @@ async function main() {
   check('the print header is read with Sampling rights', () => {
     assert.equal(header.status, 200, JSON.stringify(header.body))
     assert.ok(header.body.data.company.name)
+  })
+
+  // ── Making a version ────────────────────────────────────────────────────────
+  const uploadPdf = async (fileName, extra = {}) => {
+    const bytes = '%PDF-1.4 tech pack ' + fileName
+    const link = await call('POST', `/${doc.id}/attachments/upload-url`, { fileName, sizeBytes: Buffer.byteLength(bytes), ...extra })
+    if (link.status !== 200) return { link }
+    const sent = await fetch(link.body.data.uploadUrl, { method: 'PUT', headers: { 'content-type': 'application/pdf' }, body: bytes })
+    assert.equal(sent.status, 200, await sent.text())
+    return { link, storagePath: link.body.data.storagePath }
+  }
+  const act = async (action, data, version) => {
+    const now = (await call('GET', `/${doc.id}`)).body.data
+    const res = await call('POST', `/${doc.id}/actions`, { version: version ?? now.version, roundId: round.id, action, data })
+    if (res.status === 200) doc = res.body.data
+    return res
+  }
+  const makeVersion = async (n) => {
+    const fileName = `Tech pack ${doc.number} R1 v${n} 15-Dec-2026.pdf`
+    const up = await uploadPdf(fileName, { forTechPack: true })
+    if (!up.storagePath) return up.link
+    return act('MAKE_TECH_PACK', { storagePath: up.storagePath, fileName, content, printed: { colours: [] } })
+  }
+  const v1 = await makeVersion(1)
+  r = await call('GET', `/${doc.id}/tech-packs`)
+  const v1File = doc.attachments?.find((f) => f.fileName.endsWith('v1 15-Dec-2026.pdf'))
+  check('Make PDF files the PDF and numbers the version', () => {
+    assert.equal(v1.status, 200, JSON.stringify(v1.body))
+    assert.equal(r.body.data.draft, null)
+    assert.equal(r.body.data.versions[0].version, 1)
+    assert.equal(r.body.data.lastContent.cover.madeBy, 'Priya')
+    assert.equal(v1File.kind, 'TECH_PACK')
+    assert.equal(v1File.roundId, round.id)
+  })
+  const v2 = await makeVersion(2)
+  check('the next Make PDF is the next version', () => {
+    assert.equal(v2.status, 200, JSON.stringify(v2.body))
+  })
+  r = await call('GET', `/${doc.id}/tech-packs`)
+  check('versions are listed newest first with their files', () => {
+    assert.deepEqual(r.body.data.versions.map((v) => [v.version, v.revision]), [[2, 1], [1, 1]])
+    assert.match(r.body.data.versions[0].fileName, /^Tech pack .* R1 v2 /)
+  })
+  const notTechPack = await uploadPdf('Something else.pdf', { forTechPack: true })
+  const wrongName = await act('MAKE_TECH_PACK', { storagePath: notTechPack.storagePath, fileName: 'Something else.pdf', content, printed: {} })
+  check('only a tech pack’s file is made into a version', () => {
+    assert.equal(wrongName.status, 400, JSON.stringify(wrongName.body))
+    assert.equal(wrongName.body.code, 'WRONG_DOCUMENT')
+  })
+  const detach = await act('DETACH', { attachmentId: v1File.id, reason: 'Trying to remove a made tech pack' })
+  const listed = (await call('GET', `/${doc.id}`)).body.data.attachments.find((f) => f.id === v1File.id)
+  check('a tech pack PDF is kept', () => {
+    assert.equal(listed.removable, false)
+    assert.match(listed.lockedReason, /tech pack v1/)
+    assert.equal(detach.status, 409, JSON.stringify(detach.body))
+    assert.equal(detach.body.code, 'FILE_KEPT')
+  })
+  const ordinary = await db.sampleAttachment.count({ where: { requestId: doc.id, techPack: null } })
+  await db.sampleAttachment.createMany({
+    data: Array.from({ length: 20 - ordinary }, (_, i) => ({
+      requestId: doc.id,
+      kind: 'OTHER',
+      fileName: `ZZ filler ${i}.pdf`,
+      storagePath: `samples/${doc.id}/zz${i}-filler.pdf`,
+      sizeBytes: 10,
+      uploadedById: 'sample-user',
+    })),
+  })
+  const full = await uploadPdf('One more.pdf')
+  const v3 = await makeVersion(3)
+  check('a tech pack PDF does not count toward the 20 files', () => {
+    assert.equal(full.link.status, 409, JSON.stringify(full.link.body))
+    assert.equal(full.link.body.code, 'TOO_MANY_FILES')
+    assert.equal(v3.status, 200, JSON.stringify(v3.body))
+  })
+  await db.sampleRound.update({ where: { id: round.id }, data: { handover: { at: new Date().toISOString() } } })
+  const frozen = await uploadPdf('After handover.pdf')
+  const v4 = await makeVersion(4)
+  await db.sampleRound.update({ where: { id: round.id }, data: { handover: Prisma.JsonNull } })
+  check('a tech pack is made after the handover', () => {
+    assert.equal(frozen.link.status, 409, JSON.stringify(frozen.link.body))
+    assert.equal(v4.status, 200, JSON.stringify(v4.body))
+  })
+  const before = await db.sampleTechPack.count({ where: { requestId: doc.id } })
+  const staleUp = await uploadPdf(`Tech pack ${doc.number} R1 v5 15-Dec-2026.pdf`, { forTechPack: true })
+  const stale = await act('MAKE_TECH_PACK', { storagePath: staleUp.storagePath, fileName: `Tech pack ${doc.number} R1 v5 15-Dec-2026.pdf`, content, printed: {} }, doc.version - 1)
+  const after = await db.sampleTechPack.count({ where: { requestId: doc.id } })
+  check('a stale Make PDF is refused and files nothing', () => {
+    assert.equal(stale.status, 409, JSON.stringify(stale.body))
+    assert.equal(stale.body.code, 'STALE_SAMPLE')
+    assert.equal(after, before)
+  })
+
+  // A sample in the bin is deleted for good with its tech pack.
+  const spare = (
+    await call('POST', '', { clientKey: crypto.randomUUID(), title: 'ZZ tech pack bin ' + Date.now(), customerId: 'sample-buyer', brandId: 'sample-brand', owner: 'Test manager', brief: 'Bin check.', buyerRef: 'ZZ-TP', requiredAt: null })
+  ).body.data
+  await call('PUT', `/${spare.id}/tech-packs/draft`, { roundId: spare.rounds[0].id, content, base: null })
+  const binned = await call('DELETE', `/${spare.id}`)
+  const gone = await call('DELETE', `/${spare.id}?permanent=1`)
+  const left = await db.sampleTechPack.count({ where: { requestId: spare.id } })
+  check('a sample in the bin is deleted for good with its tech pack', () => {
+    assert.equal(binned.status, 200, JSON.stringify(binned.body))
+    assert.equal(gone.status, 200, JSON.stringify(gone.body))
+    assert.equal(left, 0)
   })
 
   // A cancelled sample's tech pack is not saved (last: nothing after it changes this sample).
