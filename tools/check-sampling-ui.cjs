@@ -3285,6 +3285,24 @@ check('a tech pack version’s file is named for its sample, round and version',
   assert.deepEqual(printed.colours.map((c) => c.colour), ['Navy', 'White'])
   assert.equal(printed.materials.length, 3)
 })
+check('the tech pack window saves a draft, makes the PDF, and waits for unsaved specification changes', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const win = read('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+  assert.match(win, /<FormFrame/)
+  assert.match(win, /title=\{`Tech pack — /)
+  assert.match(win, /Save draft/)
+  assert.match(win, /Make PDF/)
+  assert.match(win, /disabled=\{[^}]*!!held/)
+  assert.match(win, /forTechPack: true/)
+  assert.match(win, /post\('MAKE_TECH_PACK'/)
+  assert.match(win, /STALE_TECH_PACK/)
+  const files = read('apps/web/src/components/sampling/SampleFiles.tsx')
+  assert.match(files, /Create tech pack/)
+  assert.match(files, /Continue tech pack \(draft\)/)
+  assert.match(files, /versions\.map\(/)
+  // Stage 2 takes the quick one away.
+  assert.match(files, /Quick tech pack from the specification/)
+})
 // ── Picking measurement points on a sample (owner, 15 Dec 2026) ──────────────
 const measure = require('../apps/web/src/components/sampling/measurePoints.ts')
 const mp = (name, garmentTypes, sortOrder, extra = {}) => ({

@@ -1,8 +1,8 @@
 'use client'
-import { useMemo, useRef, useState } from 'react'
-import { FilePlus2, FileText, Loader2, Paperclip, UploadCloud } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { FilePlus2, FileText, Loader2, Paperclip, Shirt, UploadCloud } from 'lucide-react'
 import { SAMPLE_MAX_FILES, type SampleAttachment } from '@ld-erp/shared'
-import { currentUser } from '@/lib/api'
+import { api, can, currentUser } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { AttachmentsBox, type Attachment, type AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
 import { FilePreview, FileThumb, isPicture, pictureForPdf, type PreviewFile } from '@/components/ui/FilePreview'
@@ -10,6 +10,7 @@ import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Section } from '@/components/purchase/Section'
 import { filesFullText } from './samplingFlow'
 import { buildTechPackPdf, techPackFileName, techPackFingerprint, techPackOutdated } from './techPack'
+import { TechPackWindow, type TechPackState } from './techPack/TechPackWindow'
 import type { Lookups, SampleRequest } from './types'
 
 const LINKS = '/sampling/attachments'
@@ -57,6 +58,23 @@ export function SampleFiles({
   const box = useRef<AttachmentsBoxHandle>(null)
   const files = request.attachments ?? []
   const open = canEdit && !closedReason
+  // Our tech pack, made in its own window (15 Dec 2026): after a handover too, never once cancelled.
+  const techPackEdit = (canEdit || can('sampling', 'create')) && !request.cancelledAt
+  const [techPacks, setTechPacks] = useState<TechPackState | null>(null)
+  const [techPackOpen, setTechPackOpen] = useState(false)
+  const [reloadPacks, setReloadPacks] = useState(0)
+  const [madeNote, setMadeNote] = useState('')
+  useEffect(() => {
+    let alive = true
+    api
+      .get<{ data: TechPackState }>(`/sampling/${request.id}/tech-packs`, { fresh: true })
+      .then((r) => alive && setTechPacks(r.data))
+      .catch(() => alive && setTechPacks(null))
+    return () => {
+      alive = false
+    }
+  }, [request.id, files.length, reloadPacks])
+  const versions = techPacks?.versions ?? []
   const full = filesFullText(files)
   // What a tech pack made now would say; the box compares it with the newest one filed.
   const fingerprint = useMemo(
@@ -131,19 +149,49 @@ export function SampleFiles({
       {blockTitle(
         <FilePlus2 size={15} className="text-primary" />,
         'Create tech pack',
-        'Our own tech pack. Its full form is being designed with the merchandiser; until then, make a quick one from this sample’s specification.'
+        'Our own tech pack, section by section: cover, sketches, construction, materials, colourways and measurements. Save a draft to finish later; Make PDF files each version here.'
       )}
-      <button
-        type="button"
-        className="btn-secondary mt-auto h-9 w-fit px-3 text-xs"
-        disabled={making || !!full || !!held}
-        title={held || full || 'Make a tech pack PDF from this sample’s specification and file it below'}
-        onClick={() => void makeTechPack()}
-      >
-        {making ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-        {making ? 'Making…' : 'Quick tech pack from the specification'}
-      </button>
+      {techPackEdit && (
+        <button type="button" className="btn-primary mt-auto h-9 w-fit px-3 text-xs" onClick={() => setTechPackOpen(true)}>
+          <Shirt size={14} /> {techPacks?.draft ? 'Continue tech pack (draft)' : 'Create tech pack'}
+        </button>
+      )}
+      {versions.length > 0 && (
+        <ul className="space-y-1 text-xs" aria-label="Tech pack versions">
+          {versions.map((v) => {
+            const file = files.find((x) => x.id === v.attachmentId)
+            return (
+              <li key={v.id} className="flex flex-wrap items-center gap-x-2">
+                <span className="font-semibold">v{v.version}</span>
+                <span className="text-muted-foreground">
+                  Round {v.revision}
+                  {v.madeAt ? ` · ${formatDate(v.madeAt)}` : ''}
+                  {v.madeByName ? ` · ${v.madeByName}` : ''}
+                </span>
+                {file && (
+                  <button type="button" className="text-primary font-medium hover:underline" onClick={() => setPreviewing(file)}>
+                    Open
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {open && (
+        <button
+          type="button"
+          className="btn-ghost h-8 w-fit px-2 text-xs"
+          disabled={making || !!full || !!held}
+          title={held || full || 'Make a tech pack PDF straight from this sample’s specification and file it below'}
+          onClick={() => void makeTechPack()}
+        >
+          {making ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
+          {making ? 'Making…' : 'Quick tech pack from the specification'}
+        </button>
+      )}
       {held && <p className="text-muted-foreground text-xs">{held}</p>}
+      {madeNote && <p className="text-primary text-xs">{madeNote}</p>}
       {note && <p className="warn-text text-xs">{note}</p>}
       {outdated && (
         <p className="warn-text text-xs">
@@ -162,6 +210,8 @@ export function SampleFiles({
         )}
         <p className="text-muted-foreground text-xs">{FILES_NEEDED}</p>
         {open && full && <p className="text-muted-foreground text-xs">{full}</p>}
+        {/* Files are closed after a handover, but the tech pack is still made and its versions shown. */}
+        {!open && (techPackEdit || versions.length > 0) && createBlock}
         <AttachmentsBox
           ref={box}
           zoneTitle={blockTitle(
@@ -199,6 +249,24 @@ export function SampleFiles({
           emptyText={open ? 'No files yet. Add the buyer’s tech pack, or make our own with Make tech pack.' : 'No files on this request.'}
         />
         {previewing && <FilePreview linkBasePath={LINKS} file={previewing} onClose={() => setPreviewing(null)} />}
+        {techPackOpen && (
+          <TechPackWindow
+            request={request}
+            lookups={lookups}
+            canEdit={techPackEdit}
+            held={held}
+            post={post}
+            onClose={() => {
+              setTechPackOpen(false)
+              setReloadPacks((n) => n + 1)
+            }}
+            onMade={(message) => {
+              setTechPackOpen(false)
+              setReloadPacks((n) => n + 1)
+              setMadeNote(message)
+            }}
+          />
+        )}
         {removing && (
           <ReasonDialog
             title={`Remove ${removing.fileName}?`}
