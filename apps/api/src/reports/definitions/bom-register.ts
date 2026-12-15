@@ -203,7 +203,9 @@ const costingSummary: ReportDefinition = {
       { key: 'costPc', label: 'Cost / Pc' },
       { key: 'sellingPrice', label: 'Price' },
       { key: 'marginPct', label: 'Margin' },
-      { key: 'approvedOn', sub: ['approvedBy'], label: 'Approved' },
+      // Each in its own column (15 Dec 2026), not the name under the date.
+      { key: 'approvedOn', label: 'Approved On' },
+      { key: 'approvedBy', label: 'Approved By', wrap: true },
     ],
     monthKey: false,
   },

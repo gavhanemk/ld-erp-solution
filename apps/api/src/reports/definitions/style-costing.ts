@@ -99,11 +99,15 @@ export const styleCostingReport: ReportDefinition = {
     noun: { one: 'MO', many: 'MOs' },
     print: [
       { key: 'sr', label: 'Sr.' },
-      { key: 'styleCode', sub: ['styleName'], label: 'Style', wrap: true, wide: true },
-      { key: 'moNumber', sub: ['soText'], label: 'MO No.', subLabel: 'SO No.' },
+      // Each field in its own column (15 Dec 2026): name beside code, SO No. beside MO No., produced beside ordered.
+      { key: 'styleCode', label: 'Style Code' },
+      { key: 'styleName', label: 'Style Name', wrap: true, wide: true },
+      { key: 'soText', label: 'SO No.' },
+      { key: 'moNumber', label: 'MO No.' },
       { key: 'customer', wrap: true, wide: true },
       { key: 'status' },
-      { key: 'orderQty', sub: ['producedQty'], label: 'Order Qty', subLabel: 'Produced' },
+      { key: 'orderQty', label: 'Order Qty' },
+      { key: 'producedQty', label: 'Produced' },
       { key: 'fabric' },
       { key: 'trims' },
       { key: 'accessories' },

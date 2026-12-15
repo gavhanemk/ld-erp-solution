@@ -165,7 +165,9 @@ export function resolveRegister(def: ReportDefinition, columns = resolveColumns(
     documentKey,
     noun: o.noun ?? { one: 'entry', many: 'entries' },
     lineKeys: !documentKey ? all : (o.lineKeys ?? all.filter((k) => !documentColumns.has(k))),
-    print: o.print ?? printFor(columns, o.separateColumns),
+    // Every field in a column of its own unless a report says otherwise (15 Dec 2026).
+    print: o.print ?? printFor(columns, o.separateColumns ?? true),
+    ownPrint: Boolean(o.print),
     noteKey: o.noteKey,
     void: o.void,
     monthKey:
