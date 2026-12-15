@@ -394,6 +394,19 @@ export function SendJobWorkDialog({
   const [sending, setSending] = useState<Sending | null>(null)
   const [sendingTick, setSendingTick] = useState(0)
   const [makingStore, setMakingStore] = useState(false)
+  // The challan number the send will take, shown before saving (owner, 15 Dec 2026). A preview:
+  // the number is still given on save, so a challan saved in between takes it and this one the next.
+  const [nextChallan, setNextChallan] = useState('')
+  useEffect(() => {
+    let live = true
+    api
+      .get<{ data: { number: string | null } }>('/inventory/job-work/next-number', { fresh: true })
+      .then((res) => live && setNextChallan(res.data.number ?? ''))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [])
   /** An open order's id, QUICK for a Quick order, or '' while none is picked. */
   const [orderPick, setOrderPick] = useState(openedOn ?? '')
   // A Quick order's process and what it is for; its due back is the challan's expected back.
@@ -1022,7 +1035,19 @@ export function SendJobWorkDialog({
       busy={saving}
     >
       <Section icon={Factory} title="Order and job worker">
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-5">
+          <label className="block min-w-0">
+            <span className="form-label">Challan No.</span>
+            <input
+              className="form-input font-mono"
+              value={nextChallan}
+              placeholder="Given when you send"
+              title="Our delivery challan number. It is given when you send: if another challan is sent first, this one takes the next."
+              aria-label="Challan No."
+              readOnly
+            />
+            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">Our challan, given automatically</span>
+          </label>
           <label className="block min-w-0">
             <Req>Job worker</Req>
             <SmartSelect
