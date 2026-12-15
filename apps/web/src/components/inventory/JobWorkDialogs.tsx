@@ -15,6 +15,9 @@ import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type LossReason, type PendingLine, type Sending } from './jobWorkOrders/orderTypes'
 import { settleFigures } from './jobWorkOrders/settle'
 import { InspectDialog, ReasonSelect } from './jobWorkOrders/InspectDialog'
+import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
+import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { transporterFormFields } from '@/components/masters/transporterFormFields'
 
 /**
  * Sending material out to a job worker, and receiving it back.
@@ -124,6 +127,8 @@ interface EWayCheck {
 const everyStore = <T,>() => fetchEveryPage<T>((page) => `/masters/warehouses?limit=200&active=true&page=${page}`).then((r) => ({ data: r.rows }))
 
 const QUICK = 'QUICK'
+/** The Transporter box's choice for a name typed, not in Masters → Transporters. */
+const TYPED = '__typed__'
 
 const num = (v: string) => Number(v) || 0
 /** An item in a sentence, with its design and colour: "Cotton Twill (Design No: 1164 · Colour: Navy)". */
@@ -206,7 +211,10 @@ const dmy = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-GB') :
  * The rolls of a line in the store, to tick (or scan) the ones going out:
  * barcode, quantity, lot and design, and — for a customer's — the receipt and
  * their own challan each came in on. Oldest first, as first-in-first-out
- * takes them. "Pick oldest" starts from the line's quantity.
+ * takes them. Three ways to pick (owner, 15 Dec 2026: every control says what
+ * it does): scan or type a roll's sticker barcode; tick rolls, or Select all;
+ * or type the line's Send now and press Pick oldest, which ticks whole rolls,
+ * oldest first, until that much is covered. Clear unticks them all.
  */
 function RollPicker({
   info,
@@ -220,19 +228,22 @@ function RollPicker({
   picked: PickedRoll[]
   onChange: (next: PickedRoll[]) => void
   uom: string
-  /** The line's quantity: what "Pick oldest" covers until it is changed here. */
+  /** The line's Send now: what "Pick oldest" covers. */
   wanted?: string
   /** A scanned roll not among those listed (the oldest 500): read on its own, and added to the list. */
   lookUp?: (code: string) => Promise<RollOption | null>
 }) {
   const [scan, setScan] = useState('')
-  const [want, setWant] = useState(wanted)
   const [note, setNote] = useState<string | null>(null)
-  useEffect(() => setWant(wanted), [wanted])
   const pickedOf = new Map(picked.map((p) => [p.packageId, p]))
   const add = (r: RollOption) => [...picked, { packageId: r.id, qty: String(r.qty), baleNo: '' }]
   const toggle = (r: RollOption) => onChange(pickedOf.has(r.id) ? picked.filter((p) => p.packageId !== r.id) : add(r))
   const total = picked.reduce((t, p) => t + num(p.qty), 0)
+  // Select all: every roll listed, whole; ticking it again clears them.
+  const allPicked = info.rolls.length > 0 && info.rolls.every((r) => pickedOf.has(r.id))
+  const somePicked = picked.length > 0 && !allPicked
+  const selectAll = () =>
+    onChange(allPicked ? [] : info.rolls.map((r) => pickedOf.get(r.id) ?? { packageId: r.id, qty: String(r.qty), baleNo: '' }))
 
   const onScan = async () => {
     const code = scan.trim()
@@ -248,9 +259,9 @@ function RollPicker({
     }
     setScan('')
   }
-  // Oldest receipt first, whole rolls, until the metres wanted are covered.
+  // Oldest receipt first, whole rolls, until the line's Send now is covered.
   const pickOldest = () => {
-    const target = num(want)
+    const target = num(wanted)
     if (target <= 0) return
     const next: PickedRoll[] = []
     let got = 0
@@ -285,21 +296,41 @@ function RollPicker({
               aria-label="Scan a roll"
             />
           </div>
-          <StepInput decimals className="form-input h-8 w-28 text-right text-xs" value={want} onValueChange={setWant} placeholder={`${uom || 'qty'} wanted`} aria-label="Quantity wanted" />
-          <button type="button" className="btn-secondary h-8 text-xs" onClick={pickOldest} disabled={num(want) <= 0}>
-            Pick oldest
+          <button
+            type="button"
+            className="btn-secondary h-8 text-xs"
+            onClick={pickOldest}
+            disabled={num(wanted) <= 0}
+            title={num(wanted) > 0 ? `Tick whole rolls, oldest first, until ${fmt(num(wanted))} ${uom} is covered` : 'Type Send now on the line first'}
+          >
+            {num(wanted) > 0 ? `Pick oldest for ${fmt(num(wanted))} ${uom}` : 'Pick oldest'}
           </button>
           <button type="button" className="btn-ghost h-8 text-xs" onClick={() => onChange([])} disabled={!picked.length}>
             Clear
           </button>
         </div>
       </div>
+      <p className="mb-1.5 text-[11px] text-muted-foreground">
+        Scan a roll's sticker, tick the rolls going out, or type Send now on the line and press Pick oldest. Rolls are listed oldest first.
+      </p>
       {note && <p className="mb-1.5 text-[11px] text-red-500">{note}</p>}
       <div className="max-h-64 overflow-auto">
         <table className="w-full text-xs [&_td]:px-2 [&_th]:px-2 [&_th]:font-medium">
           <thead className="text-muted-foreground text-left">
             <tr>
-              <th className="w-7 py-1" />
+              <th className="w-7 py-1">
+                <input
+                  type="checkbox"
+                  checked={allPicked}
+                  ref={(el) => {
+                    if (el) el.indeterminate = somePicked
+                  }}
+                  onChange={selectAll}
+                  disabled={!info.rolls.length}
+                  aria-label={allPicked ? 'Untick every roll' : 'Select all rolls'}
+                  title={allPicked ? 'Untick every roll' : 'Select all rolls'}
+                />
+              </th>
               <th className="py-1">Barcode</th>
               <th className="py-1 text-right">{uom || 'Qty'}</th>
               <th className="py-1">Lot</th>
@@ -418,6 +449,17 @@ export function SendJobWorkDialog({
   const [expectedBackOn, setExpectedBackOn] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
   const [transporter, setTransporter] = useState('')
+  // Masters → Transporters (owner, 15 Dec 2026), as on Job Work In: picked, added there from
+  // here, or — for someone who may not add to the master — kept as typed on the challan.
+  const [transporters, setTransporters] = useState<Array<{ id: string; name: string; code?: string | null }>>([])
+  const [newTransporter, setNewTransporter] = useState<string | null>(null)
+  useEffect(() => {
+    masterResource<{ id: string; name: string; code?: string | null }>('transporters')
+      .list({ limit: 500, active: true })
+      .then((r) => setTransporters(r.data))
+      .catch(() => setTransporters([]))
+  }, [])
+  const transporterPick = transporters.find((t) => t.name.toLowerCase() === transporter.trim().toLowerCase())?.id ?? (transporter.trim() ? TYPED : '')
   const [lrNumber, setLrNumber] = useState('')
   const [lrDate, setLrDate] = useState('')
   const [eWayBillNo, setEWayBillNo] = useState('')
@@ -1021,8 +1063,8 @@ export function SendJobWorkDialog({
     <FormFrame
       icon={Send}
       title="Send out for job work"
+      width="max-w-none"
       subtitle="Goods go out on a job work order, to the job worker's own store. They stay whoever's they are — ours, or the customer's — so the stock screen still shows them, just somewhere else."
-      width="max-w-6xl"
       primary={sendButton}
       footer={
         <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
@@ -1151,6 +1193,7 @@ export function SendJobWorkDialog({
             <div className="block min-w-0">
               <span className="form-label">Process</span>
               <span className={shownCls}>{order.process?.name ?? '—'}</span>
+              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From order {order.orderNumber}</span>
             </div>
             <div className="block min-w-0">
               <span className="form-label">For</span>
@@ -1179,6 +1222,7 @@ export function SendJobWorkDialog({
                     </option>
                   ))}
                 </SmartSelect>
+                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From Masters → Processes</span>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">For</span>
@@ -1517,22 +1561,54 @@ export function SendJobWorkDialog({
               <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From the order&apos;s due back. The GST date is worked out by itself.</span>
             </label>
           )}
-          <label className="block min-w-0">
+          <div className="block min-w-0">
             <span className="form-label">Vehicle number</span>
-            <input
-              className="form-input placeholder:text-muted-foreground/60"
+            {/* The vehicles used for this job worker before, newest first; a new one is typed and kept on save. */}
+            <SupplierVehicleInput
+              supplierId={jobWorkerId || null}
+              supplierName={workerName}
               value={vehicleNo}
-              onChange={(e) => setVehicleNo(e.target.value)}
-              placeholder="e.g. MH04AB1234"
+              onChange={setVehicleNo}
+              className="form-input placeholder:text-muted-foreground/60"
+              emptyHint="Pick the job worker first"
+              listUrl={(id) => `/inventory/job-work/vehicles/${id}`}
             />
-          </label>
+          </div>
           <label className="block min-w-0">
             <span className="form-label">Transporter</span>
-            <input className="form-input" value={transporter} onChange={(e) => setTransporter(e.target.value)} placeholder="Who carries it" />
+            <SmartSelect
+              className="form-input"
+              value={transporterPick}
+              onChange={(e) => {
+                const id = e.target.value
+                if (id === TYPED) return
+                setTransporter(id ? (transporters.find((t) => t.id === id)?.name ?? '') : '')
+              }}
+              onCreate={(typed) => (can('masters', 'create') ? setNewTransporter(typed) : setTransporter(typed.trim()))}
+              createNoun="transporter"
+              aria-label="Transporter"
+            >
+              <option value="">Own vehicle / none</option>
+              {/* A name typed by someone who may not add to the master: kept on this challan as typed. */}
+              {transporterPick === TYPED && (
+                <option value={TYPED} data-sub="As typed, not in Masters → Transporters">
+                  {transporter}
+                </option>
+              )}
+              {transporters.map((t) => (
+                <option key={t.id} value={t.id} data-sub={t.code || undefined}>
+                  {t.name}
+                </option>
+              ))}
+            </SmartSelect>
+            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From Masters → Transporters; type a new name to add it.</span>
           </label>
           <label className="block min-w-0">
             <span className="form-label">LR number</span>
-            <input className="form-input" value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} />
+            <input className="form-input placeholder:text-muted-foreground/60" value={lrNumber} onChange={(e) => setLrNumber(e.target.value)} placeholder="From the transporter's receipt" />
+            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+              The lorry receipt the transporter gives when they take the goods. Typed from their slip; none for our own vehicle.
+            </span>
           </label>
           <label className="block min-w-0">
             <span className="form-label">LR date</span>
@@ -1564,6 +1640,23 @@ export function SendJobWorkDialog({
           </label>
         </div>
       </Section>
+
+      {/* A transporter not in the list, added to Masters → Transporters as typed, and picked (as Job Work In). */}
+      <MasterFormDialog<{ id: string; name: string; code?: string | null; isActive?: boolean }>
+        open={newTransporter !== null}
+        onClose={() => setNewTransporter(null)}
+        onSaved={() => {}}
+        onCreated={(row) => {
+          if (row.isActive === false) return
+          setTransporters((prev) => [...prev.filter((t) => t.id !== row.id), row].sort((a, b) => a.name.localeCompare(b.name)))
+          setTransporter(row.name)
+        }}
+        resource="transporters"
+        fields={transporterFormFields}
+        initialValues={newTransporter ? { name: newTransporter } : undefined}
+        title="Transporter"
+        stacked
+      />
     </FormFrame>
   )
 }

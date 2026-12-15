@@ -39,6 +39,7 @@ export function SupplierVehicleInput({
   onChange,
   className,
   emptyHint = 'Pick the order first',
+  listUrl = (id: string) => `/purchase/supplier-vehicles/${id}`,
 }: {
   supplierId: string | null | undefined
   supplierName?: string | null
@@ -47,6 +48,11 @@ export function SupplierVehicleInput({
   className?: string
   /** What the box says before there is a supplier to list vehicles for. */
   emptyHint?: string
+  /**
+   * Where the vehicles are read from: Purchase's list by default; Job Work Out's
+   * Send out reads the same list under its own right (inventory), for the job worker.
+   */
+  listUrl?: (supplierId: string) => string
 }) {
   const [vehicles, setVehicles] = useState<SupplierVehicle[]>([])
   const [loading, setLoading] = useState(false)
@@ -62,7 +68,7 @@ export function SupplierVehicleInput({
     let live = true
     setLoading(true)
     api
-      .get<{ data: SupplierVehicle[] }>(`/purchase/supplier-vehicles/${supplierId}`)
+      .get<{ data: SupplierVehicle[] }>(listUrl(supplierId))
       .then((res) => live && setVehicles(res.data))
       // Without the list the box is a plain text box, as it always was.
       .catch(() => live && setVehicles([]))

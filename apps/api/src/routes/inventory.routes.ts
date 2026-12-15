@@ -6,6 +6,7 @@ import { AppError } from '../middleware/errorHandler'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { nextDocumentNumber, peekDocumentNumber } from '../lib/docNumber'
+import { rememberVehicle, vehiclesOf } from '../services/supplierVehicles.service'
 import { getPrintHeader } from '../lib/printData'
 import { assertStockUnused, balanceOf, lockBalances, lockedBalanceOf, onHand, partsForValue, recordMovement, reorderStatus, transferStock, sharesOf } from '../services/stock.service'
 import { lockRow } from '../lib/lockRow'
@@ -5902,6 +5903,8 @@ export async function createJobWorkChallan(
       },
     },
   })
+  // The vehicle kept against the job worker, offered next time on Send out (owner, 15 Dec 2026), as Purchase does.
+  await rememberVehicle(tx, data.jobWorkerId, data.vehicleNo, userId)
 
   if (!waits) await dispatchJobWorkChallan(tx, created.id, when, { user, fifoReason: data.fifoReason ?? null })
 
@@ -5995,6 +5998,16 @@ router.get('/job-work', requirePermission(MODULE, 'view'), async (req, res) => {
     data: rows,
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   })
+})
+
+/*
+ * GET /job-work/vehicles/:jobWorkerId — the vehicles goods have gone to (or
+ * come from) this job worker on before, most recent first, for Send out's
+ * Vehicle number box (owner, 15 Dec 2026). The same list Purchase keeps per
+ * supplier, read under the job work right. Ahead of /job-work/:id.
+ */
+router.get('/job-work/vehicles/:jobWorkerId', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ data: await vehiclesOf(prisma, req.params.jobWorkerId) })
 })
 
 /*
