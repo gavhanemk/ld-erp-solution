@@ -31,6 +31,25 @@ export interface OrderLine {
   yieldPerInput: number
   expectedOutputQty: number
   notes: string | null
+  /** On the Orders list: R17's figures, the same as every report's (null when nothing went out). */
+  figures?: OrderFigures | null
+}
+
+/** What went out, came back, was lost in process or lost, and is still out — in the line's unit (R17). */
+export interface OrderFigures {
+  sent: number
+  received: number
+  processLoss: number
+  lost: number
+  pending: number
+}
+
+/** GET /inventory/job-work/orders: the page, the tiles' counts and the filters' choices. */
+export interface OrdersList {
+  data: JobWorkOrder[]
+  summary: { orders: number; jobWorkers: number; atJobWorker: number; pastDue: number; drafts: number }
+  facets: { jobWorkers: Array<{ value: string; label: string; count: number }>; processes: Array<{ value: string; label: string; count: number }> }
+  pagination: { totalPages: number; total: number }
 }
 
 export interface JobWorkOrder {
@@ -67,6 +86,8 @@ export interface JobWorkOrder {
   cancelReason: string | null
   closedAt: string | null
   lines: OrderLine[]
+  /** On the Orders list, a Production Floor order's figures as one (its bundles have no lines). */
+  floorFigures?: OrderFigures | null
   /** On the order page only: the challans that went out on it, newest first. */
   challans?: OrderChallan[]
   /** On the order page only: what came back on it, receipt by receipt, newest first. */

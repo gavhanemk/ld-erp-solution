@@ -1045,6 +1045,8 @@ export function SendJobWorkDialog({
               title="Our delivery challan number. It is given when you send: if another challan is sent first, this one takes the next."
               aria-label="Challan No."
               readOnly
+              // Shown, not typed: the cursor starts on the job worker, and Tab passes over it.
+              tabIndex={-1}
             />
             <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">Our challan, given automatically</span>
           </label>

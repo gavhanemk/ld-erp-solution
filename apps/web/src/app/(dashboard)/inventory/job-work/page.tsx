@@ -22,6 +22,7 @@ import { Pagination } from '@/components/tables/Pagination'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { RowPanel } from '@/components/tables/RowPanel'
+import { PERIODS, periodRange } from '@/components/inventory/jobWorkOrders/periods'
 import {
   DaysOutBars, DueDonut, GstClock, ProcessPie, SentBackTrend, WasteColumns, WorkerBars,
 } from '@/components/inventory/JobWorkCharts'
@@ -179,37 +180,9 @@ const DEFAULT_THRESHOLDS: Thresholds = { ageing: [30, 60, 90], gstWarnDays: 60 }
 type JobWorkAlert = { key: string; tone: 'bad' | 'warn'; title: string; message: string; count: number; href: string }
 const OUT_STATES = ['overdue', 'soon', 'ontime', 'nodate']
 
-function presetRange(p: string): { from: string; to: string } {
-  const now = new Date()
-  const today = dayKey(now)
-  const back = (days: number) => dayKey(new Date(now.getTime() - days * 86400000))
-  switch (p) {
-    case 'today':
-      return { from: today, to: today }
-    case '7d':
-      return { from: back(6), to: today }
-    case '30d':
-      return { from: back(29), to: today }
-    case 'month':
-      return { from: `${today.slice(0, 8)}01`, to: today }
-    case 'fy': {
-      const y = Number(today.slice(0, 4)) - (Number(today.slice(5, 7)) < 4 ? 1 : 0)
-      return { from: `${y}-04-01`, to: today }
-    }
-    default:
-      return { from: '', to: '' }
-  }
-}
-
-const PRESETS = [
-  { key: 'all', label: 'All time' },
-  { key: 'today', label: 'Today' },
-  { key: '7d', label: '7 days' },
-  { key: '30d', label: '30 days' },
-  { key: 'month', label: 'This month' },
-  { key: 'fy', label: 'This FY' },
-  { key: 'custom', label: 'Custom dates' },
-]
+// The period picker is shared with the Orders tab (components/inventory/jobWorkOrders/periods).
+const presetRange = periodRange
+const PRESETS = PERIODS
 
 const PAGE = 50
 /** The sideways scrollbar under the Challans list: thicker, on a track, easy to catch (as Goods Receipt). */
