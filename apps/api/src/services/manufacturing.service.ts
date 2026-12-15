@@ -231,9 +231,10 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
  * own before go-live (ruling, 15 Dec 2026): a BOM line's material is left out
  * for the opening pieces of each size placed past the step its department
  * works at. A line with no department is cutting's, and pieces at cutting are
- * cut, so they have used cutting's materials too; a department not on the
- * route counts as used. Their own stage's materials and later ones (labels,
- * trims, packing) are still needed, and pieces still to cut need everything.
+ * cut, so they have used cutting's materials too. A department not on the
+ * route comes after every step, as for size jumps below, so it is still
+ * needed. Their own stage's materials and later ones (labels, trims,
+ * packing) are still needed, and pieces still to cut need everything.
  */
 export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<string> } = {}) {
   const [jumped, opened] = await Promise.all([netSizeChanges(db, { moId }), openingPiecesAt(db, moId)])
@@ -296,16 +297,17 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
   for (const s of mo.steps) firstStepOf.set(s.departmentId, Math.min(firstStepOf.get(s.departmentId) ?? Infinity, s.sequence))
   // Opening pieces of a line (and size) that have already used a BOM line's material: placed past the
   // step its department works at, or at cutting for cutting's (and a line with no department, which is
-  // cutting's). A department not on the route: used by them all. None on an order without opening pieces.
+  // cutting's). A department not on the route comes after every step, as in cutBefore below: still
+  // needed by them all. None on an order without opening pieces.
   const stepById = new Map(mo.steps.map((s) => [s.id, s]))
   const cutAt = Math.min(Infinity, ...mo.steps.filter((s) => s.kind === 'CUTTING').map((s) => s.sequence))
   const usedBy = (lineId: string, sizeId: string | undefined, department: { id: string } | null) => {
-    const at = department ? firstStepOf.get(department.id) : cutAt
+    const at = department ? (firstStepOf.get(department.id) ?? Infinity) : cutAt
     return opened
       .filter((o) => o.moLineId === lineId && (sizeId === undefined || o.sizeId === sizeId))
       .reduce((t, o) => {
         const s = stepById.get(o.stepId)
-        const used = !!s && (at === undefined || s.sequence > at || (s.sequence === at && s.kind === 'CUTTING'))
+        const used = !!s && (s.sequence > at || (s.sequence === at && s.kind === 'CUTTING'))
         return used ? t + o.qty : t
       }, 0)
   }

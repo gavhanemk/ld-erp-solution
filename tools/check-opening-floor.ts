@@ -573,7 +573,8 @@ async function main() {
         // §7 materials, ruling 15 Dec: the plan by stage. An opening piece at a stage has used the materials
         // of BOM lines whose department works before it, and of lines with no department (cutting's); pieces
         // at Cutting are cut, so they have used cutting's too. It still needs those of its stage and later.
-        // A department not on the route counts as used. Pieces still to cut need everything.
+        // A department not on the route comes after every step (fix round 1): still needed. Pieces still to
+        // cut need everything.
         const required = async (moId: string) => (await materialPlan(tx, moId)).rows.reduce((t, r) => t + r.required, 0)
         check('the material plan of an opening MO asks no fabric for its opening pieces', (await required(m1.id)) === 0)
         check('… of an MO made before, fabric for the pieces still to cut only', (await required(moP.id)) === 12)
@@ -597,18 +598,22 @@ async function main() {
         const plan5 = await byDept(m5.id)
         const plan5Of = [null, atCut, atSew, atWash, offRouteDept.id].map((x) => plan5(x))
         check(
-          "opening pieces at Stitching and Cutting need no fabric (no department, or cutting's), nor a department off the route",
-          plan5(null) === 0 && plan5(atCut) === 0 && plan5(offRouteDept.id) === 0,
+          "opening pieces at Stitching and Cutting need no fabric (no department, or cutting's)",
+          plan5(null) === 0 && plan5(atCut) === 0,
           plan5Of,
         )
-        check("… but still need their own stage's materials and later ones: stitching's, and packing at Washing", plan5(atSew) === 14 && plan5(atWash) === 14, plan5Of)
+        check(
+          "… but still need their own stage's materials and later ones: stitching's, packing at Washing, and a department off the route",
+          plan5(atSew) === 14 && plan5(atWash) === 14 && plan5(offRouteDept.id) === 14,
+          plan5Of,
+        )
         const mo5b = (await releasedMo('M', 30, { itemId: fg5.id, colour: color5 })).mo
         await placeOpeningFloor(tx, [opening({ orderRef: mo5b.moNumber, colour: color5, qty: 12 })], entry2, user.id)
         const plan5b = await byDept(mo5b.id)
         const plan5bOf = [null, atCut, atSew, atWash, offRouteDept.id].map((x) => plan5b(x))
         check(
-          'a way-(b) MO: the pieces still to cut need everything; its opening pieces need their stage and later',
-          plan5b(null) === 18 && plan5b(atCut) === 18 && plan5b(offRouteDept.id) === 18 && plan5b(atSew) === 30 && plan5b(atWash) === 30,
+          'a way-(b) MO: the pieces still to cut need everything; its opening pieces need their stage, later ones and a department off the route',
+          plan5b(null) === 18 && plan5b(atCut) === 18 && plan5b(offRouteDept.id) === 30 && plan5b(atSew) === 30 && plan5b(atWash) === 30,
           plan5bOf,
         )
         check('an MO with opening pieces has its plan fixed', (await moEditBlock(tx, m1)) === `${m1.moNumber} has opening pieces on the floor: its plan is fixed.`)
