@@ -699,6 +699,7 @@ export function SampleWorkspace({
               <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="min-w-0 space-y-4">
                   <SampleFiles
+                    lookups={lookups}
                     request={request}
                     canEdit={can('sampling', 'edit')}
                     closedReason={

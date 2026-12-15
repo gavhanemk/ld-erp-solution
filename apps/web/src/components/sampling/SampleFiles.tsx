@@ -1,13 +1,20 @@
 'use client'
-import { useState } from 'react'
-import { Paperclip } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { FileText, Loader2, Paperclip } from 'lucide-react'
 import { SAMPLE_MAX_FILES, type SampleAttachment } from '@ld-erp/shared'
+import { currentUser } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
-import { AttachmentsBox, type Attachment } from '@/components/purchase/AttachmentsBox'
+import { AttachmentsBox, type Attachment, type AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
+import { FilePreview, FileThumb, isPicture, pictureForPdf, type PreviewFile } from '@/components/ui/FilePreview'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Section } from '@/components/purchase/Section'
 import { filesFullText } from './samplingFlow'
-import type { SampleRequest } from './types'
+import { buildTechPackPdf, techPackFileName, techPackOutdated } from './techPack'
+import type { Lookups, SampleRequest } from './types'
+
+const LINKS = '/sampling/attachments'
+/** What the sample needs on file (owner, 15 Dec 2026: "mention what file they need to upload like techpack"). */
+export const FILES_NEEDED = 'Needed: the tech pack. Add photos, patterns or anything else the sample needs.'
 
 /**
  * A sample request's files in one plain box (owner, 12 Dec 2026): the buyer's
@@ -22,12 +29,15 @@ import type { SampleRequest } from './types'
  */
 export function SampleFiles({
   request,
+  lookups,
   canEdit,
   closedReason,
   post,
   onBusyChange,
 }: {
   request: SampleRequest
+  /** The page's lists: the tech pack names sizes, materials and processes from them. */
+  lookups: Lookups
   /** Sampling edit permission on an open request. */
   canEdit: boolean
   /** Why files can no longer be added or removed, when they cannot. */
@@ -38,9 +48,44 @@ export function SampleFiles({
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<SampleAttachment | null>(null)
   const [busy, setBusy] = useState(false)
+  const [previewing, setPreviewing] = useState<PreviewFile | null>(null)
+  const [making, setMaking] = useState(false)
+  const box = useRef<AttachmentsBoxHandle>(null)
   const files = request.attachments ?? []
   const open = canEdit && !closedReason
   const full = filesFullText(files)
+  const outdated = techPackOutdated(request)
+  /**
+   * Our own tech pack, from the latest round's specification and up to four
+   * pictures from the Files, filed here like an upload (owner, 15 Dec 2026).
+   */
+  const makeTechPack = async () => {
+    setMaking(true)
+    setError('')
+    try {
+      const round = request.rounds[0]
+      const pictures = []
+      for (const f of files.filter((x) => isPicture(x)).slice(0, 4)) {
+        // A picture that cannot be read is left out, not a reason to fail.
+        pictures.push(await pictureForPdf(LINKS, f).catch(() => null))
+      }
+      const madeOn = new Date()
+      const bytes = await buildTechPackPdf({
+        request,
+        round,
+        lookups,
+        pictures: pictures.filter((p): p is NonNullable<typeof p> => p !== null),
+        madeBy: (currentUser() as { name?: string } | null)?.name ?? 'Sampling',
+        madeOn,
+      })
+      const name = techPackFileName(request.number, round.revision, madeOn)
+      await box.current?.upload([new File([bytes], name, { type: 'application/pdf' })])
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not make the tech pack. Try again.')
+    } finally {
+      setMaking(false)
+    }
+  }
   const detach = async (reason: string) => {
     if (!removing) return
     setBusy(true)
@@ -57,17 +102,43 @@ export function SampleFiles({
     }
   }
   return (
-    <Section icon={Paperclip} title="Files">
+    <Section
+      icon={Paperclip}
+      title="Files"
+      actions={
+        open && (
+          <button
+            type="button"
+            className="btn-secondary h-8 px-3 text-xs"
+            disabled={making || !!full}
+            title={full || 'Make a tech pack PDF from this sample and file it here'}
+            onClick={() => void makeTechPack()}
+          >
+            {making ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
+            {making ? 'Making…' : 'Make tech pack'}
+          </button>
+        )
+      }
+    >
       <div className="space-y-3">
         {error && (
           <p role="alert" className="warn-text text-sm">
             {error}
           </p>
         )}
+        <p className="text-muted-foreground text-xs">{FILES_NEEDED}</p>
+        {outdated && (
+          <p className="warn-text text-xs">
+            The specification has changed since the tech pack was made. Make it again to bring it up to date.
+          </p>
+        )}
         {open && full && <p className="text-muted-foreground text-xs">{full}</p>}
         <AttachmentsBox
+          ref={box}
+          onOpen={(f) => setPreviewing(f)}
+          leading={(f) => (isPicture(f) ? <FileThumb linkBasePath={LINKS} file={f} /> : null)}
           basePath="/sampling"
-          linkBasePath="/sampling/attachments"
+          linkBasePath={LINKS}
           recordId={request.id}
           files={files}
           maxFiles={SAMPLE_MAX_FILES}
@@ -90,8 +161,9 @@ export function SampleFiles({
           }}
           onBusyChange={onBusyChange}
           onError={setError}
-          emptyText={open ? 'No files yet. Add the buyer’s tech pack, photos or anything else for this sample.' : 'No files on this request.'}
+          emptyText={open ? 'No files yet. Add the buyer’s tech pack, or make our own with Make tech pack.' : 'No files on this request.'}
         />
+        {previewing && <FilePreview linkBasePath={LINKS} file={previewing} onClose={() => setPreviewing(null)} />}
         {removing && (
           <ReasonDialog
             title={`Remove ${removing.fileName}?`}

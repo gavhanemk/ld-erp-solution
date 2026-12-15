@@ -3016,8 +3016,83 @@ check('a sample’s style is made on the Masters style form: brand, code and col
   assert.match(card, /useMemo\(\s*\(\) => sampleStyleFields\(/)
   assert.doesNotMatch(card, /function StyleWindow/)
 })
+// ── Sample files: our own tech pack (owner, 15 Dec 2026) ─────────────────────
+const techPack = require('../apps/web/src/components/sampling/techPack.ts')
+const packInput = () => ({
+  request: {
+    number: 'SMP-2627-0009',
+    title: 'Test Shirt',
+    customer: { name: 'Example Buyer' },
+    brand: { name: 'Example Studio' },
+    buyerRef: 'TEST-01',
+    buyerStyleRef: 'BS-01',
+    season: 'SS-27',
+    garmentCategory: 'Shirt',
+    owner: 'Priya',
+    requiredAt: '2026-12-21T00:00:00.000Z',
+    style: { code: 'LDCM-SH-2701', name: 'Camp shirt' },
+  },
+  round: { revision: 1, state: 'DRAFT', specification: sample(), materials: [] },
+  lookups: {
+    sizes: runSizes,
+    items: [{ id: 'fab', code: 'FAB-1', name: 'Poplin', uom: { symbol: 'm' } }],
+    operations: [
+      { id: 'op-cut', name: 'Cutting' },
+      { id: 'op-emb', name: 'Embroidery' },
+    ],
+    departments: [],
+    contractors: [],
+    jobWorkers: [{ id: 'sup-emb', name: 'Example Embroiderers' }],
+  },
+  pictures: [],
+  madeBy: 'Priya',
+  madeOn: new Date('2026-12-15T06:30:00.000Z'),
+})
+check('the tech pack names its sample and holds every part of the specification', () => {
+  const c = techPack.techPackContent(packInput())
+  assert.equal(c.title, 'TECH PACK')
+  const facts = Object.fromEntries(c.facts)
+  assert.equal(facts['Sample No'], 'SMP-2627-0009')
+  assert.equal(facts['Style No'], 'LDCM-SH-2701 · Camp shirt')
+  assert.equal(facts['Buyer'], 'Example Buyer')
+  assert.equal(facts['Season'], 'SS-27')
+  const notes = Object.fromEntries(c.notes)
+  assert.equal(notes['Construction'], 'Single-needle side seams')
+  assert.equal(notes['Tech pack ref'], 'TP-27-01')
+  assert.equal(notes['Pattern'], 'PAT v2')
+  assert.deepEqual(c.tables.map((t) => t.title), ['Colours and pieces', 'Measurements', 'Materials and trims', 'Making route'])
+  const [colours, measures, materials, route] = c.tables
+  assert.deepEqual(colours.head, ['Colour', 'M', 'L', 'Total'])
+  assert.deepEqual(colours.rows, [['White', '2', '1', '3'], ['Navy', '1', '—', '1']])
+  assert.deepEqual(colours.foot, ['Total', '3', '1', '4'])
+  assert.deepEqual(measures.rows.map((r) => r[0]), ['Chest', 'Length'])
+  assert.deepEqual(measures.rows[0].slice(2), ['52', '54'])
+  assert.ok(materials.rows.some((r) => r.some((cell) => cell.includes('Poplin (FAB-1)'))))
+  assert.ok(route.rows.some((r) => r.includes('Embroidery') && r.some((cell) => cell.includes('Example Embroiderers'))))
+  // No style yet: said plainly.
+  const none = techPack.techPackContent({ ...packInput(), request: { ...packInput().request, style: null } })
+  assert.equal(Object.fromEntries(none.facts)['Style No'], 'Not made yet')
+})
+check('a tech pack is filed under a plain name, and the box says when the specification has moved on', () => {
+  assert.equal(techPack.techPackFileName('SMP-2627-0009', 1, new Date('2026-12-15T06:30:00.000Z')), 'Tech pack SMP-2627-0009 R1 15-Dec-2026.pdf')
+  const at = (h) => `2026-12-15T${h}:00:00.000Z`
+  const withPack = (events) => ({ attachments: [{ fileName: 'Tech pack SMP-2627-0009 R1 15-Dec-2026.pdf', createdAt: at('10') }], events })
+  assert.equal(techPack.techPackOutdated(withPack([{ action: 'SAVE_DRAFT', createdAt: at('11') }])), true)
+  assert.equal(techPack.techPackOutdated(withPack([{ action: 'SAVE_DRAFT', createdAt: at('09') }])), false)
+  assert.equal(techPack.techPackOutdated(withPack([{ action: 'ATTACH', createdAt: at('11') }])), false)
+  assert.equal(techPack.techPackOutdated({ attachments: [], events: [{ action: 'SAVE_DRAFT', createdAt: at('11') }] }), false)
+})
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {
+  // A real PDF comes out, with the tech pack's own words in it.
+  const pdf = await techPack.buildTechPackPdf(packInput())
+  check('Make tech pack writes a PDF with the sample in it', () => {
+    const text = Buffer.from(pdf).toString('latin1')
+    assert.ok(text.startsWith('%PDF-'), 'a PDF')
+    assert.match(text, /\(TECH PACK\)/)
+    assert.match(text, /SMP-2627-0009/)
+    assert.match(text, /Single-needle side seams/)
+  })
   let reads = 0
   let fail = false
   const cache = flow.lookupsCache(async () => {

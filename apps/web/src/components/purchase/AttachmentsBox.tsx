@@ -44,6 +44,11 @@ export interface AttachmentsBoxHandle {
    * did not make it, and it can be added again by reopening the document.
    */
   uploadPending: (recordId: string) => Promise<{ failed: string[] }>
+  /**
+   * Files files made on the page rather than chosen (a sample's own tech pack,
+   * 15 Dec 2026), the same three steps as a chosen one. Errors go to onError.
+   */
+  upload: (files: File[]) => Promise<void>
 }
 
 const MAX_FILE_MB = 50
@@ -121,6 +126,10 @@ export const AttachmentsBox = forwardRef<
     onBusyChange?: (busy: boolean) => void
     /** What the list says when there is nothing in it. */
     emptyText?: string
+    /** Opens a file another way than a new tab (a sample's preview, 15 Dec 2026). */
+    onOpen?: (file: Attachment) => void
+    /** What stands before a file's name in place of the clip: a picture's thumbnail, say. Null keeps the clip. */
+    leading?: (file: Attachment) => React.ReactNode
   }
 >(function AttachmentsBox(
   {
@@ -142,6 +151,8 @@ export const AttachmentsBox = forwardRef<
     describe,
     onBusyChange,
     emptyText = 'Nothing attached yet.',
+    onOpen,
+    leading,
   },
   ref
 ) {
@@ -287,6 +298,9 @@ export const AttachmentsBox = forwardRef<
       setPendingFiles([])
       return { failed }
     },
+    upload: async (made: File[]) => {
+      if (recordId) await uploadNow(made, recordId)
+    },
   }))
 
   const openFile = async (id: string) => {
@@ -394,11 +408,11 @@ export const AttachmentsBox = forwardRef<
                 key={f.id}
                 className={`border-border bg-secondary flex items-center gap-2 rounded-lg border px-3 py-1.5 ${note || kept ? 'flex-wrap' : ''}`}
               >
-                <Paperclip size={13} className="text-muted-foreground shrink-0" />
+                {leading?.(f) ?? <Paperclip size={13} className="text-muted-foreground shrink-0" />}
                 <button
                   type="button"
                   className="text-primary min-w-0 flex-1 truncate text-left text-sm underline"
-                  onClick={() => void openFile(f.id)}
+                  onClick={() => (onOpen ? onOpen(f) : void openFile(f.id))}
                   title={`Open ${f.fileName}`}
                 >
                   {f.fileName}
