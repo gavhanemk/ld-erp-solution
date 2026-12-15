@@ -1,6 +1,6 @@
 'use client'
 import { useMemo, useRef, useState } from 'react'
-import { FileText, Loader2, Paperclip } from 'lucide-react'
+import { FilePlus2, FileText, Loader2, Paperclip, UploadCloud } from 'lucide-react'
 import { SAMPLE_MAX_FILES, type SampleAttachment } from '@ld-erp/shared'
 import { currentUser } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
@@ -117,25 +117,43 @@ export function SampleFiles({
       setBusy(false)
     }
   }
+  // Two blocks (owner, 15 Dec 2026: "one is upload and one is to create techpack").
+  const blockTitle = (icon: React.ReactNode, title: string, text: string) => (
+    <div>
+      <p className="flex items-center gap-1.5 text-sm font-semibold">
+        {icon} {title}
+      </p>
+      <p className="text-muted-foreground mt-0.5 text-xs">{text}</p>
+    </div>
+  )
+  const createBlock = (
+    <div className="border-border flex flex-col gap-2 rounded-lg border p-3">
+      {blockTitle(
+        <FilePlus2 size={15} className="text-primary" />,
+        'Create tech pack',
+        'Our own tech pack. Its full form is being designed with the merchandiser; until then, make a quick one from this sample’s specification.'
+      )}
+      <button
+        type="button"
+        className="btn-secondary mt-auto h-9 w-fit px-3 text-xs"
+        disabled={making || !!full || !!held}
+        title={held || full || 'Make a tech pack PDF from this sample’s specification and file it below'}
+        onClick={() => void makeTechPack()}
+      >
+        {making ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
+        {making ? 'Making…' : 'Quick tech pack from the specification'}
+      </button>
+      {held && <p className="text-muted-foreground text-xs">{held}</p>}
+      {note && <p className="warn-text text-xs">{note}</p>}
+      {outdated && (
+        <p className="warn-text text-xs">
+          The specification has changed since the tech pack was made. Make it again to bring it up to date.
+        </p>
+      )}
+    </div>
+  )
   return (
-    <Section
-      icon={Paperclip}
-      title="Files"
-      actions={
-        open && (
-          <button
-            type="button"
-            className="btn-secondary h-8 px-3 text-xs"
-            disabled={making || !!full || !!held}
-            title={held || full || 'Make a tech pack PDF from this sample and file it here'}
-            onClick={() => void makeTechPack()}
-          >
-            {making ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
-            {making ? 'Making…' : 'Make tech pack'}
-          </button>
-        )
-      }
-    >
+    <Section icon={Paperclip} title="Files">
       <div className="space-y-3">
         {error && (
           <p role="alert" className="warn-text text-sm">
@@ -143,16 +161,15 @@ export function SampleFiles({
           </p>
         )}
         <p className="text-muted-foreground text-xs">{FILES_NEEDED}</p>
-        {open && held && <p className="text-muted-foreground text-xs">{held}</p>}
-        {note && <p className="warn-text text-xs">{note}</p>}
-        {outdated && (
-          <p className="warn-text text-xs">
-            The specification has changed since the tech pack was made. Make it again to bring it up to date.
-          </p>
-        )}
         {open && full && <p className="text-muted-foreground text-xs">{full}</p>}
         <AttachmentsBox
           ref={box}
+          zoneTitle={blockTitle(
+            <UploadCloud size={15} className="text-primary" />,
+            'Upload tech pack',
+            'The buyer’s tech pack, photos, patterns or anything else the sample needs.'
+          )}
+          besideZone={open ? createBlock : undefined}
           onOpen={(f) => setPreviewing(f)}
           leading={(f) => (isPicture(f) ? <FileThumb linkBasePath={LINKS} file={f} /> : null)}
           basePath="/sampling"

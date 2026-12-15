@@ -130,6 +130,13 @@ export const AttachmentsBox = forwardRef<
     onOpen?: (file: Attachment) => void
     /** What stands before a file's name in place of the clip: a picture's thumbnail, say. Null keeps the clip. */
     leading?: (file: Attachment) => React.ReactNode
+    /**
+     * A block beside the drop zone, the two side by side above the list (a
+     * sample's "Create tech pack", 15 Dec 2026), with `zoneTitle` over the
+     * drop zone's own block. Left out, the box is as it always was.
+     */
+    besideZone?: React.ReactNode
+    zoneTitle?: React.ReactNode
   }
 >(function AttachmentsBox(
   {
@@ -153,6 +160,8 @@ export const AttachmentsBox = forwardRef<
     emptyText = 'Nothing attached yet.',
     onOpen,
     leading,
+    besideZone,
+    zoneTitle,
   },
   ref
 ) {
@@ -340,8 +349,13 @@ export const AttachmentsBox = forwardRef<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileCount])
 
+  // A block beside the drop zone, each in its own box (a sample's "Create tech pack"); none: as before.
+  const blocks = Boolean(besideZone) && !readOnly
   return (
     <div className="space-y-2">
+      <div className={blocks ? 'grid items-stretch gap-3 md:grid-cols-2' : 'contents'}>
+      <div className={blocks ? 'border-border flex flex-col gap-2 rounded-lg border p-3' : 'contents'}>
+      {blocks && zoneTitle}
       {!readOnly && (
         <label
           onDragOver={(e) => {
@@ -394,6 +408,9 @@ export const AttachmentsBox = forwardRef<
           />
         </label>
       )}
+      </div>
+      {blocks && besideZone}
+      </div>
 
       {fileCount === 0 ? (
         <p className="text-muted-foreground text-xs">{emptyText}</p>

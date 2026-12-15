@@ -3116,6 +3116,11 @@ check('only pictures and PDFs are shown inside the ERP; any other file opens fro
   assert.match(preview, /useEscape\(/)
   assert.match(preview, /useDialogFocus\(/)
   assert.match(preview, /revokeObjectURL/)
+  // Two blocks (owner, 15 Dec 2026): upload a tech pack, or create one; the quick one until the form is designed.
+  const filesBox = read('apps/web/src/components/sampling/SampleFiles.tsx')
+  assert.match(filesBox, /Upload tech pack/)
+  assert.match(filesBox, /Create tech pack/)
+  assert.match(filesBox, /Quick tech pack from the specification/)
   // The tech pack waits for unsaved specification changes.
   assert.match(read('apps/web/src/components/sampling/SampleFiles.tsx'), /disabled=\{making \|\| !!full \|\| !!held\}/)
 })
