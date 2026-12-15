@@ -7624,6 +7624,13 @@ const openingImportBody = customerMaterialImport.importBody.extend({
   /** An HSN code typed on the review for a new item, by its key. */
   hsn: zod.record(zod.string().max(300), zod.string().trim().max(12)).optional(),
 })
+/** What a save put on the Production Floor, in a few words for its message (spec §5). */
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const onTheFloor = (done: { mos?: unknown[]; bundles?: unknown[]; stages?: number }) =>
+  done.bundles?.length
+    ? `. On the production floor: ${plural(done.mos?.length ?? 0, 'production order', 'production orders')}, ${plural(done.bundles.length, 'bundle', 'bundles')} at ${plural(done.stages ?? 0, 'stage', 'stages')}`
+    : ''
+
 async function readOpeningSheet(body: zod.infer<typeof openingImportBody>) {
   await sheetIsFor(body)
   const rows = await openingStock.readSheet(Buffer.from(body.file, 'base64'), body.fileName, body.kind)
@@ -7658,13 +7665,13 @@ router.post('/opening-stock/import', requirePermission(MODULE, 'create'), async 
     action: 'CREATE',
     entityType: 'OpeningStock',
     entityId: done.id,
-    after: { number: done.number, fileName, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, itemsMade: done.itemsMade },
+    after: { number: done.number, fileName, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, itemsMade: done.itemsMade, onFloor: done.mos.map((m) => m.moNumber), bundles: done.bundles.length },
   })
   res.status(201).json({
     success: true,
     message: `${done.number}: ${done.lines} ${done.lines === 1 ? 'line' : 'lines'} of opening stock brought in${
       done.stickers ? `, ${done.stickers} ${done.stickers === 1 ? 'sticker' : 'stickers'} ready to print` : ''
-    }${done.itemsMade.length ? `. ${done.itemsMade.length} new ${done.itemsMade.length === 1 ? 'item' : 'items'} made: ${done.itemsMade.map((i) => i.code).join(', ')}` : ''}${
+    }${onTheFloor(done)}${done.itemsMade.length ? `. ${done.itemsMade.length} new ${done.itemsMade.length === 1 ? 'item' : 'items'} made: ${done.itemsMade.map((i) => i.code).join(', ')}` : ''}${
       done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''
     }.`,
     data: { ...done, summary },
@@ -7982,13 +7989,13 @@ router.post('/opening-stock/entry', requirePermission(MODULE, 'create'), async (
     action: 'CREATE',
     entityType: 'OpeningStock',
     entityId: done.id,
-    after: { number: done.number, byHand: true, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade },
+    after: { number: done.number, byHand: true, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, onFloor: done.mos.map((m) => m.moNumber), bundles: done.bundles.length },
   })
   res.status(201).json({
     success: true,
     message: `${done.number}: ${done.lines} ${done.lines === 1 ? 'line' : 'lines'} of opening stock saved${
       done.stickers ? `, ${done.stickers} ${done.stickers === 1 ? 'sticker' : 'stickers'} ready to print` : ''
-    }${done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''}.`,
+    }${onTheFloor(done)}${done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''}.`,
     data: { ...done, summary },
   })
 })

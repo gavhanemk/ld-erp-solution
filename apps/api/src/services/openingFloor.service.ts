@@ -2,7 +2,6 @@ import type { Prisma, PrismaClient, ProcessKind, StepExecution, WipBucket } from
 import { AppError } from '../middleware/errorHandler'
 import { defaultBrand } from '../lib/brandRules'
 import { runningPart } from '../lib/brandNumber'
-import { createMo, createMoSchema } from '../routes/production.routes'
 import { findBom, orderForPlanning, PLANNABLE_ORDER_STATUSES } from './manufacturing.service'
 import { trackedRoutings } from './styleTrack.service'
 import { routingProblem } from './route.service'
@@ -34,6 +33,13 @@ import { writeLinks, type LinkInput } from './sticker/traceLinks.service'
 type Db = PrismaClient | Prisma.TransactionClient
 type Tx = Prisma.TransactionClient
 
+/**
+ * How an MO is made, read when it is needed: the routes file it lives in loads
+ * the opening stock service, which loads this one, so a script that starts at
+ * the opening stock service would otherwise meet a half-loaded module.
+ */
+const moMaker = () => import('../routes/production.routes')
+
 export type OpeningFloorRow = {
   key: string
   rowNo: number
@@ -51,6 +57,11 @@ export type OpeningFloorRow = {
   ownership: 'OWNED' | 'CUSTOMER'
   bundleRef: string | null
   openingDate: Date
+  /**
+   * Its finished item is made by the caller before the pieces are placed (a
+   * sheet's new colour, made on import): the check does not ask for it yet.
+   */
+  itemMadeOnSave?: boolean
 }
 
 export type GoesTo = { way: 'EXISTING_MO' | 'NEW_FROM_SO' | 'GROW_OPENING_MO' | 'NEW_OPENING_MO'; moId: string | null; label: string; stepName: string }
@@ -221,7 +232,7 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
       if (!style.isActive) problems.push(`${style.code} is switched off in Masters → Styles, so nothing is made in it.`)
       if (style.stage === 'DEVELOPMENT') problems.push(`${style.code} is still in sampling, so it cannot have a BOM, route or order yet.`)
       if (!(await bomOf(style.id, d.colour))) problems.push(noBom(style.code, d.colour))
-      if (!(await finishedOf(style.id, d.colour, style.colors.length > 0))) {
+      if (!row.itemMadeOnSave && !(await finishedOf(style.id, d.colour, style.colors.length > 0))) {
         problems.push(`${style.code} ${d.colour} has no finished item yet, to book its pieces in as: add it first (Masters → Items & Products).`)
       }
     }
@@ -409,6 +420,7 @@ function bySize(ds: Decision[]) {
 
 /** A direct MO for opening pieces, released on the style's route; its plan is exactly these pieces. */
 async function newOpeningMo(tx: Tx, t: Extract<Target, { way: 'NEW_OPENING_MO' }>, ds: Decision[], entry: { id: string; number: string }, userId: string) {
+  const { createMo, createMoSchema } = await moMaker()
   const mo = await createMo(
     tx,
     createMoSchema.parse({
@@ -431,6 +443,7 @@ async function newOpeningMo(tx: Tx, t: Extract<Target, { way: 'NEW_OPENING_MO' }
 async function newMoFromSo(tx: Tx, t: Extract<Target, { way: 'NEW_FROM_SO' }>, ds: Decision[], entry: { id: string; number: string }, userId: string) {
   const { lines } = await orderForPlanning(tx, t.soId)
   const wanted = lines.filter((l) => ds.some((d) => l.style?.id === d.row.styleId && same(l.color, d.colour)))
+  const { createMo, createMoSchema } = await moMaker()
   const mo = await createMo(
     tx,
     createMoSchema.parse({

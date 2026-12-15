@@ -1,0 +1,286 @@
+/**
+ * Opening work in progress on the production floor (docs/superpowers/specs/
+ * 2026-12-15-opening-wip-on-floor-design.md §5, §6, §8), Task 4: the opening
+ * import and the hand entry place garment rows on the floor. Against a running
+ * API and the demo database (lderp_demo) only; refuses any other database.
+ * ZZTEST data stays on the demo: one style (ZZTEST-SH-OFI, made once) with
+ * three colours of this run's own — two with an approved BOM, one without.
+ * From apps/api:
+ *
+ *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_demo?schema=ld_erp" \
+ *   E2E_API=http://localhost:5106/api E2E_EMAIL=... E2E_PASSWORD=... npx tsx ../../tools/check-opening-floor-import.ts
+ *
+ * - The check step gives every garment row at a process its "Goes to" — each
+ *   of the four ways — or its refusal words, and nothing is saved while any
+ *   row is refused.
+ * - After saving, the lines carry their MO and bundle (no stock movement), the
+ *   bundles are on the floor at their stages, and Inventory → Stock shows
+ *   nothing for them; fabric at the cutting floor still goes to stock.
+ * - The hand entry does the same; the same row twice is refused; "Before you
+ *   start" lists a colour without an approved BOM.
+ */
+import ExcelJS from 'exceljs'
+import { prisma } from '../packages/database/src/index'
+import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
+import { approvedBom } from './testBom'
+
+const API = (process.env.E2E_API || 'http://localhost:5106/api').replace(/\/+$/, '')
+const SFG_HEADS = ['Style / Article No.', 'Process', 'Colour', 'Size', 'Opening Quantity', 'Rate / Valuation', 'Department', 'Location', 'Order Reference', 'Batch / Bundle Reference', 'Stock Status', 'Remarks', 'Own Brand', 'Customer']
+const ALL_HEADS = [
+  'Opening Date', 'Process', 'Department / Location', 'Order No.', 'Style / Article No.', 'Item Code', 'Item Description',
+  'Item Category', 'Fabric / Material', 'Colour', 'Size', 'Lot / Batch / Roll No.', 'Bundle / Barcode No.', 'UOM',
+  'Opening Qty', 'Unit Rate', 'Opening Value', 'Stock Status', 'Remarks', 'HSN Code', 'GST %', 'Design No.', 'Own Brand', 'Customer',
+]
+
+let pass = 0, fail = 0
+const check = (name: string, ok: boolean, extra?: unknown) => {
+  ok ? pass++ : fail++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && extra !== undefined ? `  — ${JSON.stringify(extra).slice(0, 700)}` : ''}`)
+}
+type Res = { status: number; body: any }
+let token = ''
+async function call(method: string, path: string, body?: unknown): Promise<Res> {
+  const r = await fetch(`${API}${path}`, { method, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: body === undefined ? undefined : JSON.stringify(body) })
+  let j: any = null
+  try { j = await r.json() } catch {}
+  return { status: r.status, body: j }
+}
+
+/** A template from the API with these rows filled in (its grey example row deleted first), as an upload body. */
+async function sheet(type: 'SFG' | null, rows: Array<Partial<Record<string, string | number>>>, name: string) {
+  const res = await fetch(`${API}/inventory/opening-stock/import-template${type ? `?type=${type}` : ''}`, { headers: { authorization: `Bearer ${token}` } })
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(Buffer.from(await res.arrayBuffer()) as unknown as ExcelJS.Buffer)
+  const ws = wb.getWorksheet(type ? 'Semi Finished Goods' : 'Opening Stock')!
+  const heads = type ? SFG_HEADS : ALL_HEADS
+  ws.spliceRows(2, 1)
+  rows.forEach((r, i) => heads.forEach((h, c) => { if (r[h] !== undefined) ws.getCell(i + 2, c + 1).value = r[h] as string | number }))
+  return { fileName: `${name}.xlsx`, file: Buffer.from(await wb.xlsx.writeBuffer()).toString('base64') }
+}
+type Row = { row: number; problems: string[]; goesTo?: string | null }
+const rowsOf = (r: Res) => (r.body?.data?.rows ?? []) as Row[]
+const rowOf = (r: Res, n: number) => rowsOf(r).find((x) => x.row === n)
+
+async function main() {
+  const email = process.env.E2E_EMAIL
+  const password = process.env.E2E_PASSWORD
+  if (!email || !password) { console.error('Set E2E_EMAIL and E2E_PASSWORD.'); process.exitCode = 2; return }
+  const [{ current_database: dbName }] = await prisma.$queryRaw<{ current_database: string }[]>`select current_database()`
+  if (dbName !== 'lderp_demo') { console.error('Refusing to run: not lderp_demo.'); process.exitCode = 2; return }
+  token = (await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }) }).then((r) => r.json() as Promise<{ accessToken?: string }>)).accessToken ?? ''
+  if (!token) throw new Error('login failed')
+  const stamp = Date.now().toString(36).toUpperCase().slice(-6)
+  const today = new Date(Date.now() + 330 * 60 * 1000).toISOString().slice(0, 10)
+
+  // ── Setup: the style (made once), this run's colours, their finished items and BOMs, its route. ──
+  const model = await prisma.style.findFirstOrThrow({ where: { code: 'ZZTEST-SH-01' }, select: { brandType: true, brandId: true, category: true, sizeGroupId: true } })
+  const style = await prisma.style.upsert({
+    where: { code: 'ZZTEST-SH-OFI' },
+    create: { code: 'ZZTEST-SH-OFI', name: 'ZZTEST opening floor import', brandType: model.brandType, brandId: model.brandId, category: model.category, sizeGroupId: model.sizeGroupId, colors: [] },
+    update: {},
+    select: { id: true, code: true, colors: true, brandId: true, sizeGroupId: true },
+  })
+  const [A, B, C] = ['A', 'B', 'C'].map((t) => `ZZ${t}${stamp}`)
+  // The colours of earlier runs are let go: only this run's, so the style stays small.
+  await prisma.style.update({ where: { id: style.id }, data: { colors: [A, B, C] } })
+  const sizes = await prisma.size.findMany({ where: { sizeGroupId: style.sizeGroupId! }, orderBy: { sequence: 'asc' }, select: { id: true, code: true } })
+  const [S, M] = sizes
+  const fgModel = await prisma.item.findFirstOrThrow({ where: { styleId: { not: null }, type: 'FINISHED_GOOD', isActive: true }, select: { categoryId: true, uomId: true, hsnCode: true, taxRateId: true } })
+  const fgOf = (c: string) =>
+    prisma.item.create({
+      data: { code: `ZZTEST-OFI-${stamp}-${c.slice(2, 3)}`, name: `ZZTEST opening floor shirt ${c}`, type: 'FINISHED_GOOD', styleId: style.id, color: c, categoryId: fgModel.categoryId, uomId: fgModel.uomId, hsnCode: fgModel.hsnCode, taxRateId: fgModel.taxRateId, standardRate: 250 },
+      select: { id: true, code: true },
+    })
+  const [itemA, itemB, itemC] = [await fgOf(A), await fgOf(B), await fgOf(C)]
+  // "Before you start" counts the colours without an approved BOM: before and after A's and B's.
+  const unbomedNow = async () => {
+    const r = await call('GET', '/inventory/opening-stock/readiness')
+    return { count: r.body?.data?.unbomedCount as number, listed: (r.body?.data?.unbomed ?? []) as Array<{ style: string; colour: string }> }
+  }
+  const noBoms = await unbomedNow()
+  await approvedBom(prisma, style.id, A)
+  await approvedBom(prisma, style.id, B)
+  const op = (name: string) => prisma.operation.findFirstOrThrow({ where: { name, isActive: true }, select: { id: true, departmentId: true, name: true } })
+  const [cutOp, sewOp, finOp] = [await op('Cutting'), await op('Stitching'), await op('Finishing')]
+  let routing = await prisma.routing.findFirst({ where: { styleId: style.id, isActive: true }, select: { id: true } })
+  if (!routing) {
+    routing = await prisma.routing.create({
+      data: { code: 'ZZTEST-RT-OFI', name: 'ZZTEST route for the opening floor import check', styleId: style.id, steps: { create: [cutOp, sewOp, finOp].map((o, i) => ({ sequence: i + 1, operationId: o.id, departmentId: o.departmentId })) } },
+      select: { id: true },
+    })
+  }
+  const fabricCat = await prisma.itemCategory.findFirstOrThrow({ where: { name: 'Fabric', isActive: true }, select: { id: true } })
+  const mtr = await prisma.uOM.findFirstOrThrow({ where: { symbol: 'mtr' }, select: { id: true } })
+  const fabric = (await call('POST', '/masters/items', { name: `ZZTEST Floor Fabric ${stamp}`, type: 'RAW_MATERIAL', categoryId: fabricCat.id, uomId: mtr.id })).body?.data
+  const unitStore = await prisma.warehouse.findFirstOrThrow({ where: { isActive: true, kind: 'JOB_WORK' }, select: { name: true } })
+  check('test style, colours, items and BOMs', Boolean(itemA && itemB && itemC && fabric?.code && S && M))
+
+  // Way (b): a direct MO made before for colour A, released.
+  const made = await call('POST', '/production/orders', { brandId: style.brandId, purpose: 'STOCK', routingId: routing.id, release: true, notes: 'ZZTEST opening floor import', lines: [{ styleId: style.id, color: A, sizes: [{ sizeId: S.id, qty: 30 }, { sizeId: M.id, qty: 20 }] }] })
+  const before = made.body?.data as { id: string; moNumber: string; status: string } | undefined
+  check('an MO made before, released', made.status === 201 && before?.status === 'RELEASED', made.body)
+  // A new MO from a sales order: a confirmed order for colour B, with no MO yet.
+  const customer = await prisma.customer.findFirstOrThrow({ where: { isActive: true, isBlacklisted: false, name: { startsWith: 'ZZTEST' }, OR: [{ shippingStateCode: { not: null } }, { billingStateCode: { not: null } }] }, select: { id: true } })
+  const user = await prisma.user.findFirstOrThrow({ where: { email }, select: { id: true } })
+  const so = await prisma.$transaction(async (tx) => {
+    const { header, lines } = await prepareOrder(tx, createSalesOrderSchema.parse({ customerId: customer.id, brandId: style.brandId, lines: [{ itemId: itemB.id, color: B, totalQty: 30, unitPrice: 300, sizes: [{ sizeId: S.id, qty: 20 }, { sizeId: M.id, qty: 10 }] }] }))
+    return tx.salesOrder.create({ data: { ...header, soNumber: `ZZ-SOOFI-${stamp}`, status: 'CONFIRMED', createdById: user.id, lines: { create: lines } }, select: { id: true, soNumber: true } })
+  })
+  const stepName = async (moId: string, departmentId: string) => (await prisma.mOStep.findFirst({ where: { moId, departmentId }, select: { name: true } }))?.name ?? '(no such stage)'
+
+  // ── "Before you start": the colours without an approved BOM are counted and listed, by style and colour. ──
+  const twoBoms = await unbomedNow()
+  check(
+    'readiness counts a colour without an approved BOM, and drops one once it has one',
+    noBoms.count - twoBoms.count === 2 && twoBoms.count >= 1 && twoBoms.listed.length === Math.min(12, twoBoms.count) && twoBoms.listed.every((u) => u.style && u.colour) && !twoBoms.listed.some((u) => u.style === style.code && (u.colour === A || u.colour === B)),
+    { before: noBoms.count, after: twoBoms.count, listed: twoBoms.listed.slice(0, 4) },
+  )
+
+  // ── By hand: a garment at Stitching with an old order reference → a new opening MO. ──
+  const R1 = `ZZ-ORD-${stamp}`
+  const handLine = { date: today, process: 'Stitching', location: '', order: R1, bundle: `OLD-${stamp}-1`, style: style.code, code: itemA.code, colour: A, size: S.code, qty: 5, rate: 40 }
+  const handBody = { kind: 'SFG', labels: { process: 'Process', location: 'Location', qty: 'Pieces' }, lines: [handLine] }
+  const handCheck = await call('POST', '/inventory/opening-stock/entry', handBody)
+  check('by hand: the check says where it goes', rowOf(handCheck, 1)?.goesTo === `New production order (opening) · ref ${R1}` && rowOf(handCheck, 1)?.problems.length === 0, rowsOf(handCheck))
+  // A store named as the Location of pieces at a process: they are at the stage, so the line is kept at the process's floor.
+  const inStore = await call('POST', '/inventory/opening-stock/entry', { ...handBody, lines: [{ ...handLine, location: 'Store' }] })
+  check('by hand: a store named for pieces at a process still goes on the floor, kept at the process floor', rowOf(inStore, 1)?.goesTo === `New production order (opening) · ref ${R1}` && (rowOf(inStore, 1) as { location?: string } | undefined)?.location === 'Stitching Floor', rowsOf(inStore))
+  const hand = await call('POST', '/inventory/opening-stock/entry', { ...handBody, confirm: true, requestKey: `zz-ofi-hand-${stamp}` })
+  const handData = hand.body?.data
+  check('by hand: saved, with the MO it made and its bundle', hand.status === 201 && handData?.mos?.length === 1 && handData.mos[0].made === true && handData?.bundles?.length === 1 && /-B001$/.test(handData.bundles[0].code), hand.body)
+  const openingMo = await prisma.manufacturingOrder.findUnique({ where: { id: handData?.mos?.[0]?.id ?? '' }, select: { id: true, moNumber: true, openingRef: true, openingEntryId: true, status: true } })
+  check('by hand: the MO keeps the old reference and the entry that made it', openingMo?.openingRef === R1 && openingMo?.openingEntryId === handData?.id && openingMo?.status === 'RELEASED', openingMo)
+  const handLines = await prisma.openingStockLine.findMany({ where: { openingStockId: handData?.id ?? '' }, select: { moId: true, bundleId: true, ledgerId: true, unitRate: true, value: true } })
+  check('by hand: the line carries its MO and bundle, no stock movement, and keeps its rate', handLines.length === 1 && handLines[0].moId === openingMo?.id && handLines[0].bundleId === handData?.bundles?.[0]?.id && handLines[0].ledgerId === null && Number(handLines[0].value) === 200, handLines)
+  check('by hand: nothing in the stock ledger', (await prisma.stockLedger.count({ where: { referenceId: handData?.id ?? '' } })) === 0)
+  const handOnFloor = await prisma.wipEntry.findMany({ where: { bundleId: handData?.bundles?.[0]?.id ?? '', eventType: 'OPENING' }, select: { qty: true, bucket: true, step: { select: { departmentId: true } } } })
+  check('by hand: the bundle is on the floor at Stitching, in hand', handOnFloor.length === 1 && handOnFloor[0].qty === 5 && handOnFloor[0].bucket === 'WIP' && handOnFloor[0].step.departmentId === sewOp.departmentId, handOnFloor)
+  check('by hand: the message says what went on the floor', /production floor/i.test(hand.body?.message ?? ''), hand.body?.message)
+  const handAgain = await call('POST', '/inventory/opening-stock/entry', handBody)
+  check('by hand: the same line again is refused', /Already brought in on OPS-/.test(rowOf(handAgain, 1)?.problems.join(' ') ?? '') && !rowOf(handAgain, 1)?.goesTo, rowsOf(handAgain))
+
+  // ── The sheet: every way, and the refusals. ──
+  const sfg = (o: Partial<Record<string, string | number>>) => ({ 'Style / Article No.': style.code, 'Rate / Valuation': 50, ...o })
+  const good = [
+    sfg({ Process: 'Stitching', Colour: A, Size: S.code, 'Opening Quantity': 10, 'Order Reference': before?.moNumber ?? '' }), // 2: made before
+    sfg({ Process: 'Cutting', Colour: B, Size: S.code, 'Opening Quantity': 8, 'Order Reference': so.soNumber }), // 3: from the sales order
+    sfg({ Process: 'Finishing', Colour: A, Size: M.code, 'Opening Quantity': 4, 'Order Reference': ` ${R1.toLowerCase()} ` }), // 4: the opening MO grows
+    sfg({ Process: 'Stitching', Colour: B, Size: M.code, 'Opening Quantity': 6, 'Batch / Bundle Reference': `OLD-${stamp}-5`, 'Stock Status': 'Hold' }), // 5: a new opening MO
+  ]
+  const bad = [
+    sfg({ Process: 'Stitching', Colour: C, Size: S.code, 'Opening Quantity': 3, 'Order Reference': `ZZ-ORD2-${stamp}` }), // 6: no approved BOM
+    sfg({ Process: 'Stitching', Colour: A, Size: M.code, 'Opening Quantity': 999, 'Order Reference': before?.moNumber ?? '' }), // 7: no room
+    sfg({ Process: 'Stitching', Colour: A, Size: S.code, 'Opening Quantity': 2, Location: unitStore.name, 'Order Reference': `ZZ-ORD3-${stamp}` }), // 8: at a unit
+    { ...good[3] }, // 9: the same as row 5
+  ]
+  const asSheet = (rows: typeof good, name: string) => sheet('SFG', rows, name).then((s) => ({ ...s, kind: 'SFG', openingDate: today }))
+  const checked = await call('POST', '/inventory/opening-stock/import', await asSheet([...good, ...bad], `ofi-check-${stamp}`))
+  check('the sheet is checked', checked.status === 200, checked.body)
+  const [mStitch, sCut] = before ? [await stepName(before.id, sewOp.departmentId), cutOp.name] : ['', '']
+  const want: Array<[number, string, string]> = [
+    [2, `${before?.moNumber} (made before) · ${mStitch}`, 'an MO number: the MO made before'],
+    [3, `New production order for ${so.soNumber}`, 'a sales order with no MO for the colour: a new MO from it'],
+    [4, `${openingMo?.moNumber} (opening, adds to it) · ${finOp.name}`, "an opening MO's old reference, any case and spacing: it grows"],
+    [5, 'New production order (opening)', 'no reference: a new opening MO'],
+  ]
+  for (const [n, label, what] of want) check(`goes to: ${what}`, rowOf(checked, n)?.goesTo === label && rowOf(checked, n)?.problems.length === 0, rowOf(checked, n))
+  const refusedWith: Array<[number, string, string]> = [
+    [6, `${style.code} in ${C} has no approved BOM. Approve one in Masters → Bill of Materials.`, 'a colour without an approved BOM'],
+    [7, `${before?.moNumber} has only 20 of size ${M.code} left to place`, 'more than the MO has room for'],
+    [8, `${mStitch} is done outside. Pieces at a unit are not entered as opening stock: enter them at the stage after it once they are back, or at the stage before if they have not gone out yet.`, "a job worker's store as the Location"],
+  ]
+  for (const [n, words, what] of refusedWith) check(`refused: ${what}`, (rowOf(checked, n)?.problems ?? []).includes(words) && !rowOf(checked, n)?.goesTo, rowOf(checked, n))
+  check('refused: the same row twice on one sheet', /Same as row 5/.test(rowOf(checked, 9)?.problems.join(' ') ?? ''), rowOf(checked, 9))
+  check('the summary counts the refused rows', checked.body?.data?.summary?.problems === 4, checked.body?.data?.summary)
+  void sCut
+  const mosBefore = await prisma.manufacturingOrder.count({ where: { lines: { some: { styleId: style.id } } } })
+  const refusedSave = await call('POST', '/inventory/opening-stock/import', { ...(await asSheet([...good, ...bad], `ofi-bad-${stamp}`)), confirm: true })
+  check(
+    'nothing is saved while any row is refused',
+    refusedSave.status === 400 && (await prisma.manufacturingOrder.count({ where: { lines: { some: { styleId: style.id } } } })) === mosBefore && (await prisma.productionBundle.count({ where: { moId: before?.id ?? '' } })) === 0,
+    refusedSave.body,
+  )
+
+  // ── Saved: on the floor, no stock movement. ──
+  const saved = await call('POST', '/inventory/opening-stock/import', { ...(await asSheet(good, `ofi-good-${stamp}`)), confirm: true, requestKey: `zz-ofi-sheet-${stamp}` })
+  const data = saved.body?.data
+  check('the good rows are saved', saved.status === 201 && data?.lines === 4, saved.body)
+  const mos = (data?.mos ?? []) as Array<{ id: string; moNumber: string; made: boolean }>
+  const fromSo = await prisma.manufacturingOrder.findFirst({ where: { soId: so.id }, select: { id: true, moNumber: true, openingEntryId: true } })
+  check(
+    'four MOs: the one made before and the grown one not made by it; the new opening MO and the one from the sales order made by it',
+    mos.length === 4 &&
+      mos.some((m) => m.id === before?.id && !m.made) &&
+      mos.some((m) => m.id === openingMo?.id && !m.made) &&
+      mos.some((m) => m.id === fromSo?.id && m.made) &&
+      mos.filter((m) => m.made).length === 2 &&
+      fromSo?.openingEntryId === data?.id,
+    { mos, fromSo },
+  )
+  const lines = await prisma.openingStockLine.findMany({
+    where: { openingStockId: data?.id ?? '' },
+    orderBy: { rowNo: 'asc' },
+    select: { rowNo: true, moId: true, bundleId: true, ledgerId: true, bundle: { select: { code: true, oldRef: true } } },
+  })
+  check('every line carries its MO and bundle, and no stock movement', lines.length === 4 && lines.every((l) => l.moId && l.bundleId && l.ledgerId === null), lines)
+  check('the bundles are the ones the save gives back, to print', (data?.bundles ?? []).length === 4 && lines.every((l) => (data?.bundles ?? []).some((b: { id: string; code: string }) => b.id === l.bundleId && b.code === l.bundle?.code)), data?.bundles)
+  check('the batch reference is kept on its bundle', lines.find((l) => l.rowNo === 5)?.bundle?.oldRef === `OLD-${stamp}-5`, lines.find((l) => l.rowNo === 5))
+  check('nothing in the stock ledger for the entry', (await prisma.stockLedger.count({ where: { referenceId: data?.id ?? '' } })) === 0)
+  const at = async (rowNo: number) => {
+    const l = lines.find((x) => x.rowNo === rowNo)
+    return prisma.wipEntry.findMany({ where: { bundleId: l?.bundleId ?? '', eventType: 'OPENING' }, select: { qty: true, bucket: true, moId: true, step: { select: { departmentId: true } } } })
+  }
+  const stages: Array<[number, string, string, number, string | undefined]> = [
+    [2, sewOp.departmentId, 'WIP', 10, before?.id],
+    [3, cutOp.departmentId, 'DONE', 8, fromSo?.id],
+    [4, finOp.departmentId, 'WIP', 4, openingMo?.id],
+    [5, sewOp.departmentId, 'REJECTED', 6, mos.find((m) => m.made && m.id !== fromSo?.id)?.id],
+  ]
+  for (const [rowNo, dept, bucket, qty, moId] of stages) {
+    const e = await at(rowNo)
+    check(`row ${rowNo}: its bundle is on the floor at its stage (${bucket})`, e.length === 1 && e[0].step.departmentId === dept && e[0].bucket === bucket && e[0].qty === qty && e[0].moId === moId, e)
+  }
+  check('the message says what went on the floor', /4 production orders, 4 bundles at 3 stages/.test(saved.body?.message ?? ''), saved.body?.message)
+  const stockOf = async (itemId: string) => ((await call('GET', `/inventory/stock?itemId=${itemId}`)).body?.data ?? []) as Array<{ warehouseId: string; qty?: number }>
+  const floors = new Set((await prisma.warehouse.findMany({ where: { departmentId: { not: null } }, select: { id: true } })).map((w) => w.id))
+  const shownA = await stockOf(itemA.id)
+  const shownB = await stockOf(itemB.id)
+  check('Inventory → Stock shows nothing for them at the process floors', ![...shownA, ...shownB].some((r) => floors.has(r.warehouseId)), { shownA, shownB })
+
+  const again = await call('POST', '/inventory/opening-stock/import', await asSheet(good, `ofi-again-${stamp}`))
+  check('the same sheet again: every row already brought in', rowsOf(again).length === 4 && rowsOf(again).every((r) => /Already brought in on OPS-/.test(r.problems.join(' ')) && !r.goesTo), rowsOf(again))
+  const twice = await call('POST', '/inventory/opening-stock/import', { ...(await asSheet(good, `ofi-good-${stamp}`)), confirm: true, requestKey: `zz-ofi-sheet-${stamp}` })
+  check('the same save sent twice: the first one back, with its bundles', twice.status === 200 && twice.body?.data?.again === true && twice.body?.data?.bundles?.length === 4 && twice.body?.data?.mos?.length === 4, twice.body?.data)
+
+  // ── The 19-column sheet: fabric at the cutting floor still goes to stock; a garment there goes on the floor. ──
+  const base = { 'Opening Date': today, 'Stock Status': 'OK' }
+  const mixed = [
+    { ...base, Process: 'Cutting', 'Item Code': fabric?.code, UOM: 'mtr', 'Opening Qty': 12, 'Unit Rate': 100, 'Lot / Batch / Roll No.': `L-${stamp}` }, // 2: fabric
+    { ...base, Process: 'Stitching', 'Order No.': R1, 'Style / Article No.': style.code, 'Item Code': itemA.code, Colour: A, Size: M.code, 'Opening Qty': 3, 'Unit Rate': 60 }, // 3: a garment
+  ]
+  const mixedCheck = await call('POST', '/inventory/opening-stock/import', await sheet(null, mixed, `ofi-mixed-${stamp}`))
+  check('19 columns: the fabric has no "Goes to", the garment grows the opening MO', !rowOf(mixedCheck, 2)?.goesTo && rowOf(mixedCheck, 2)?.problems.length === 0 && rowOf(mixedCheck, 3)?.goesTo === `${openingMo?.moNumber} (opening, adds to it) · ${await stepName(openingMo?.id ?? '', sewOp.departmentId)}`, rowsOf(mixedCheck))
+  const mixedSaved = await call('POST', '/inventory/opening-stock/import', { ...(await sheet(null, mixed, `ofi-mixed-${stamp}`)), confirm: true })
+  const mixedLines = await prisma.openingStockLine.findMany({ where: { openingStockId: mixedSaved.body?.data?.id ?? '' }, orderBy: { rowNo: 'asc' }, select: { rowNo: true, moId: true, bundleId: true, ledgerId: true, warehouse: { select: { name: true } } } })
+  const fabricLedger = await prisma.stockLedger.findMany({ where: { referenceId: mixedSaved.body?.data?.id ?? '' }, select: { itemId: true, inQty: true, warehouse: { select: { name: true, departmentId: true } } } })
+  check(
+    'fabric at the cutting floor still posts to the stock ledger there; the garment does not',
+    mixedSaved.status === 201 && fabricLedger.length === 1 && fabricLedger[0].itemId === fabric?.id && fabricLedger[0].warehouse.departmentId === cutOp.departmentId && Number(fabricLedger[0].inQty) === 12 &&
+      !!mixedLines[0]?.ledgerId && !mixedLines[0]?.moId && mixedLines[1]?.moId === openingMo?.id && !!mixedLines[1]?.bundleId && !mixedLines[1]?.ledgerId,
+    { status: mixedSaved.status, body: mixedSaved.status === 201 ? undefined : mixedSaved.body, fabricLedger, mixedLines },
+  )
+  const fabricShown = await stockOf(fabric?.id ?? '')
+  check('Inventory → Stock shows the fabric at the cutting floor', fabricShown.some((r) => floors.has(r.warehouseId)), fabricShown)
+
+  // C was counted among the colours without one: approved now, it is not.
+  await approvedBom(prisma, style.id, C)
+  const allBoms = await unbomedNow()
+  check('readiness: C, without a BOM until now, was one of them', twoBoms.count - allBoms.count === 1, { before: twoBoms.count, after: allBoms.count })
+
+  console.log(`\n${pass} passed, ${fail} failed — ZZTEST data stays on the demo (run ${stamp})`)
+  if (fail) process.exitCode = 1
+}
+
+main()
+  .catch((e) => { console.error(e); process.exitCode = 1 })
+  .finally(() => prisma.$disconnect())

@@ -14,15 +14,19 @@ import { trackedRoutings } from './styleTrack.service'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, itemShadeText } from '../lib/fabric'
 import { makeVariantsIn, parametersOfCategory, styleColourParameters, type ParameterWithValues } from '../lib/variants'
 import { otherUnitsOf, stockRateOf, toStock, type OtherUnit } from './unitQuantity.service'
+import { placeOpeningFloor, planOpeningFloor, type OpeningFloorRow } from './openingFloor.service'
+import { bomColourless, bomCovers } from '../lib/bomColours'
 
 /*
  * Opening stock from the mill's own 19-column sheet, process by process.
  *
  * Raw materials go into the store named in Department / Location, each row
  * (a roll, a lot, a box) labelled as one package with its lot or roll number
- * when its category is labelled by package. Work in progress goes onto its
- * process's own floor (Cutting Floor, Stitching Floor…) — or the outside unit
- * named — size by size. Finished goods go into their store, size by size.
+ * when its category is labelled by package. A style's garments at a process go
+ * onto the Production Floor at that stage, as bundles on a production order
+ * (openingFloor.service; no stock movement); anything else at a process stays
+ * stock on that process's own floor (Cutting Floor…). Finished goods go into
+ * their store, size by size.
  * Order, style, colour, lot and bundle are kept on every line.
  *
  * Checked first, all or nothing: every row's item, category, unit, size,
@@ -145,9 +149,9 @@ export const TYPE_COLUMNS: Record<OsKind, SheetColumn<OsKey>[]> = {
     { key: 'qty', head: 'Opening Quantity *', width: 15, note: 'Required. Pieces.' },
     { key: 'rate', head: 'Rate / Valuation', width: 15, note: 'Optional: what one piece is valued at, at this stage. Empty: nought.' },
     { key: 'department', head: 'Department', width: 16, list: 'processes', note: 'Optional: the process says it.' },
-    { key: 'location', head: 'Location', width: 22, list: 'locations', note: "Optional. Empty puts the pieces on the process's own floor; name an outside unit when they are there." },
-    { key: 'order', head: 'Order Reference', width: 16, note: 'Optional: SO, MO or old order number.' },
-    { key: 'bundle', head: 'Batch / Bundle Reference', width: 20, note: 'Optional.' },
+    { key: 'location', head: 'Location', width: 22, list: 'locations', note: 'Optional. Empty: the pieces go onto the production floor at that process. Pieces out at a unit are entered once they are back.' },
+    { key: 'order', head: 'Order Reference', width: 16, note: 'Optional. Empty, or an old order number the ERP does not know: the opening makes a production order for these pieces. A sales order or production order number in the ERP: the pieces join that order.' },
+    { key: 'bundle', head: 'Batch / Bundle Reference', width: 20, note: 'Optional. Kept on the bundle and printed small on its sticker.' },
     { key: 'status', head: 'Stock Status', width: 12, list: 'statuses', note: 'Optional. OK, Hold, Rejected or B-Grade. Empty is OK.' },
     { key: 'remarks', head: 'Remarks', width: 24, note: 'Optional.' },
     { key: 'brand', head: 'Own Brand', aka: ['Brand'], width: 16, list: 'brands', note: BRAND_NOTE },
@@ -505,6 +509,12 @@ export interface OsRowPlan {
   customer?: string | null
   /** Given in another of the item's units (1 Dec 2026): what was entered, "50 kg (1 kg = 4.2 mtr)". Qty, unit and rate are the item's own. */
   entered?: string | null
+  /**
+   * A garment at a process: the production order its pieces go on, and the
+   * stage — "LDC-2627-0402 (made before) · Washing" (spec §5). Null when
+   * refused; left out for a row that is not a garment at a process.
+   */
+  goesTo?: string | null
 }
 
 /** What posting needs for a row the check passed. */
@@ -535,6 +545,16 @@ interface Ready {
   pack: PackPlan | null
   /** An item to make first: `itemId` is then `new:<key>` until it is made. */
   newItem: NewItem | null
+  /** The style the item is a garment of, and the row's colour (its own, else the item's). */
+  styleId: string | null
+  colour: string | null
+  /**
+   * A style's garment at a process (spec §6): its pieces go onto the
+   * Production Floor at that stage, not into the stock ledger.
+   */
+  onFloor: boolean
+  /** On the floor, the job worker's store named as its Location: the floor check refuses pieces at a unit. */
+  unitWarehouseId: string | null
   raw: Raw
 }
 type Resolved = { plan: OsRowPlan; ready?: Ready }
@@ -574,7 +594,7 @@ async function loadMasters() {
         style: { select: { code: true, name: true, sizeGroupId: true } },
       },
     }),
-    prisma.warehouse.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true, departmentId: true } }),
+    prisma.warehouse.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true, departmentId: true, kind: true, jobWorkerId: true } }),
     prisma.department.findMany({
       where: { isActive: true },
       select: { id: true, name: true, code: true, operations: { where: { isActive: true }, select: { id: true }, take: 1 } },
@@ -636,10 +656,11 @@ const BEFORE_YOU_START: Partial<Record<OsKind, string[]>> = {
     'Own Brand is optional: leave it empty for ordinary stock. Your own brands come from Masters → In House Brands (customer brands are not used here).',
   ],
   SFG: [
-    'BEFORE YOU START — three things, in this order:',
+    'BEFORE YOU START — four things, in this order:',
     '   (a) the style is in Masters → Styles, with its colours and size run;',
     '   (b) the style has a route in Masters → Routings: the processes it goes through (Cutting → Stitching → Finishing…). The pieces can only be at a process on that route;',
-    '   (c) optional: your own brands in Masters → In House Brands, if some stock already belongs to one brand.',
+    '   (c) each colour has an approved BOM in Masters → Bill of Materials: the pieces go on a production order, and an order is made only from an approved BOM;',
+    '   (d) optional: your own brands in Masters → In House Brands, if some stock already belongs to one brand.',
     'The Lists sheet shows what is there now, with each style’s route; an empty list means none have been made yet. Only a few lines? Add them by hand instead: Inventory → Opening Stock → Add by hand → Semi Finished Goods.',
   ],
 }
@@ -664,13 +685,25 @@ async function routesOfStyles(styles: Array<{ id: string; category: string | nul
  * that every row of would be refused.
  */
 export async function readiness() {
-  const [styles, brands] = await Promise.all([
-    prisma.style.findMany({ where: { isActive: true }, select: { id: true, code: true, name: true, category: true, sizeGroupId: true, colors: true }, orderBy: { code: 'asc' } }),
+  const [styles, brands, boms] = await Promise.all([
+    prisma.style.findMany({ where: { isActive: true }, select: { id: true, code: true, name: true, category: true, sizeGroupId: true, colors: true, stage: true }, orderBy: { code: 'asc' } }),
     prisma.brand.findMany({ where: { isActive: true, type: { not: 'CUSTOM' } }, select: { name: true }, orderBy: { name: 'asc' } }),
+    prisma.bOM.findMany({ where: { status: 'APPROVED', isActive: true, style: { isActive: true } }, select: { styleId: true, color: true, colors: true } }),
   ])
   const routes = await routesOfStyles(styles)
   const unrouted = styles.filter((st) => !routes.get(st.id))
   const incomplete = styles.filter((st) => !st.sizeGroupId || st.colors.length === 0)
+  // Each colour of a style in production without an approved BOM (one for it, or one for every colour):
+  // its pieces cannot go onto the floor, as an order of it cannot be released (owner, 12 Dec 2026).
+  const bomsOf = new Map<string, typeof boms>()
+  for (const b of boms) bomsOf.set(b.styleId, [...(bomsOf.get(b.styleId) ?? []), b])
+  const unbomed = styles
+    .filter((st) => st.stage !== 'DEVELOPMENT')
+    .flatMap((st) => {
+      const own = bomsOf.get(st.id) ?? []
+      if (own.some((b) => bomColourless(b))) return []
+      return st.colors.filter((c) => c.trim() && !own.some((b) => bomCovers(b, c))).map((colour) => ({ style: st.code, colour }))
+    })
   return {
     styles: styles.length,
     routed: styles.length - unrouted.length,
@@ -679,6 +712,8 @@ export async function readiness() {
     incomplete: incomplete.slice(0, 12).map((st) => st.code),
     incompleteCount: incomplete.length,
     brands: brands.map((b) => b.name),
+    unbomed: unbomed.slice(0, 12),
+    unbomedCount: unbomed.length,
   }
 }
 
@@ -720,9 +755,10 @@ const HOW_TO: Record<OsKind, string[]> = {
     'One row per style, process, colour and size.',
     "Process: where the pieces are now — one of the processes on the style's route (Masters → Routings).",
     'Department may be left empty: the process says where the work is done.',
-    "Location may be left empty: the pieces go on the process's own floor. Name an outside unit when they are there.",
-    'Order Reference and Batch / Bundle Reference are optional and kept on every line.',
-    'Pieces of an order already on the Production Floor are counted there, so they are not opening stock.',
+    'The pieces go onto the Production Floor at their process, as bundles on a production order, and move on from there like any order. Location may be left empty. Pieces out at a unit are entered once they are back, at the process they go to next.',
+    'Order Reference empty, or an old order number the ERP does not know: the opening makes a production order for these pieces.',
+    'Order Reference a sales order or production order number in the ERP: the pieces join that order.',
+    'Batch / Bundle Reference is optional: kept on the bundle and printed small on its sticker.',
     'Stock Status: OK, Hold, Rejected or B-Grade. Empty is OK.',
     "Customer: empty for our own stock; a customer's name or code for their material kept here, which comes in at nought and is never valued.",
   ],
@@ -1497,6 +1533,8 @@ export async function planImport(
     let sizeId: string | null = null
     // Given in another of the item's units: its quantity and rate are converted into the item's own.
     let entered: OtherUnit | null = null
+    // A style's garment at a process: its pieces go onto the Production Floor (spec §6).
+    let floorRow = false
     if (item) {
       // Named with a fabric's design and colour, so the check shows which of a name it found.
       plan.item = { code: newItem ? '' : item.code, name: shaded(item) }
@@ -1535,15 +1573,19 @@ export async function planImport(
       if (opts.kind !== 'FA' && opts.kind && group === 'FIXED_ASSETS') problems.push(`${item.code} is a fixed asset: enter it under Fixed Assets.`)
       if (kind === 'PROCESS' && group === 'FIXED_ASSETS') problems.push(`${item.code} is a fixed asset, not work in progress: give the department it is at as its Location, with Process Store.`)
 
-      // A garment at a process: on its style's route, and not an order already on the Production Floor.
+      // A garment at a process: on its style's route. A style's garment (semi-finished or finished)
+      // goes onto the Production Floor at that stage, on the order its reference names or one the
+      // opening makes (spec §6, asked after every row is checked); anything else stays stock at the
+      // process's floor, and not for an order whose pieces are already on the Production Floor.
       const routeStyle = item.styleId ? styleById.get(item.styleId) : style
+      floorRow = kind === 'PROCESS' && !!process && !!item.styleId && (group === 'SEMI_FINISHED' || group === 'FINISHED_GOODS')
       if (kind === 'PROCESS' && process && group !== 'RAW_MATERIALS') {
         if (routeStyle) {
           const route = routeOf(routeStyle.id)
           if (!route) problems.push(`${routeStyle.code} has no route yet, so where its pieces can be is not known. Set one in Masters → Routings, then enter its semi-finished stock.`)
           else if (!route.some((d) => d.id === process!.id)) problems.push(`${process.name} is not on ${routeStyle.code}'s route (${route.map((d) => d.name).join(' → ')}).`)
         }
-        const mo = plan.order ? onFloor.get(squash(plan.order)) : undefined
+        const mo = !floorRow && plan.order ? onFloor.get(squash(plan.order)) : undefined
         if (mo) problems.push(`${plan.order} is already on the Production Floor (${mo}): its pieces are counted there, not as opening stock.`)
       }
 
@@ -1609,6 +1651,8 @@ export async function planImport(
         }
       } else if (group === 'FINISHED_GOODS' && item.style?.sizeGroupId) {
         problems.push(`${item.code} comes in sizes: give the Size.`)
+      } else if (floorRow) {
+        problems.push(`Give the ${L('size')}: pieces on the production floor are kept size by size.`)
       }
 
       // Quantity, in the places the item allows: in its own unit, as given or converted.
@@ -1753,6 +1797,21 @@ export async function planImport(
       } else problems.push(`${L('location')} is empty, and there is no store called Store to put it in: name the store it is in.`)
     }
 
+    // On the floor, the pieces are at the stage: the line is kept at the process's own floor, whatever
+    // store was named. A job worker's store is told to the floor check, which refuses pieces at a unit.
+    let unitWarehouseId: string | null = null
+    if (floorRow && process && (warehouseId || floorOf)) {
+      const named = warehouseId ? m.warehouses.find((w) => w.id === warehouseId) : undefined
+      if (named && (named.kind === 'JOB_WORK' || named.jobWorkerId)) unitWarehouseId = named.id
+      else if (named?.departmentId !== process.id) {
+        const floor = floorByProcess.get(process.id)
+        warehouseId = floor?.id ?? null
+        floorOf = floor ? null : process.id
+        plan.location = floor?.name ?? `${process.name} Floor`
+        plan.newFloor = !floor
+      }
+    }
+
     const ready =
       !problems.length && item && date instanceof Date && status && plan.qty !== null && plan.rate !== null && (warehouseId || floorOf)
         ? ({
@@ -1777,6 +1836,10 @@ export async function planImport(
             sticker: false,
             pack,
             newItem,
+            styleId: item.styleId ?? null,
+            colour: colourText || item.color || null,
+            onFloor: floorRow,
+            unitWarehouseId,
             raw,
           } satisfies Ready)
         : undefined
@@ -1784,7 +1847,58 @@ export async function planImport(
   }
 
   await checkDuplicates(out, opts.rowWord ?? 'row', L('bundle'))
+  await planFloor(out)
   return out
+}
+
+/**
+ * A row going onto the floor, as the floor service takes it. Checking, a
+ * new colour made on import is not asked for yet: it is made on saving,
+ * before the pieces are placed, and placing asks for it then.
+ */
+function floorRowOf(r: Resolved, checking: boolean): OpeningFloorRow {
+  const d = r.ready!
+  return {
+    key: String(r.plan.row),
+    rowNo: r.plan.row,
+    styleId: d.styleId!,
+    colour: d.colour ?? '',
+    itemId: d.itemId,
+    sizeId: d.sizeId!,
+    qty: d.qty,
+    departmentId: d.departmentId!,
+    unitWarehouseId: d.unitWarehouseId,
+    status: d.status,
+    orderRef: d.orderNo,
+    brandId: d.brandId,
+    ownerCustomerId: d.ownerCustomerId,
+    ownership: d.ownerCustomerId ? 'CUSTOMER' : 'OWNED',
+    bundleRef: d.bundleNo,
+    openingDate: d.date,
+    itemMadeOnSave: checking && Boolean(d.newItem),
+  }
+}
+
+/**
+ * Where each garment row at a process goes on the floor — its "Goes to" —
+ * or why it cannot (spec §5, §6): asked once, for every such row still
+ * right, after the repeats are refused, so a refused row takes no order's
+ * room. A refused row is not saved, as for any other problem.
+ */
+async function planFloor(resolved: Resolved[]) {
+  const rows = resolved.filter((r) => r.ready?.onFloor)
+  if (!rows.length) return
+  const planned = await planOpeningFloor(prisma, rows.map((r) => floorRowOf(r, true)))
+  for (const r of rows) {
+    const p = planned.get(String(r.plan.row))
+    if (p?.goesTo && !p.problems.length) {
+      r.plan.goesTo = p.goesTo.label
+      continue
+    }
+    r.plan.goesTo = null
+    r.plan.problems.push(...(p?.problems.length ? p.problems : ['Where these pieces go on the production floor could not be worked out.']))
+    r.ready = undefined
+  }
 }
 
 /** Where a row's stock sits, for telling one row from another: a floor not made yet goes by its process. */
@@ -1862,6 +1976,9 @@ async function checkDuplicates(resolved: Resolved[], rowWord: 'row' | 'line', bu
       r.ready = undefined
       continue
     }
+    // Pieces going onto the Production Floor never touch the stock ledger: stock moving at the
+    // process's floor is not theirs, and where they may go is the floor check's (planFloor).
+    if (d.onFloor) continue
     const s = spot({ itemId: d.itemId, warehouseId: d.warehouseId!, sizeId: d.sizeId, grade: d.grade, ownerCustomerId: d.ownerCustomerId })
     const byOrder = Boolean(d.orderNo) && onFloor.has(d.warehouseId!)
     const since = tradingSince.get(byOrder ? `${s}|${squash(d.orderNo)}` : s)
@@ -1948,6 +2065,8 @@ export function summarise(resolved: Resolved[]) {
     noHsn: [...new Set(resolved.filter((r) => r.plan.newItem && !r.plan.newItem.hsn).map((r) => r.plan.newItem!.key))].length,
     /** Lines coming in without a rate: valuation pending until it is set. */
     valuationPending: lines.filter((r) => r.plan.valuationPending).length,
+    /** Garment rows at a process: placed on the Production Floor as bundles, not stock. */
+    onFloor: lines.filter((r) => r.ready?.onFloor).length,
     /** Customers' material on the entry (1 Dec 2026): at nought, kept apart from our stock. */
     customers: [...new Set(lines.map((r) => r.plan.customer).filter((c): c is string => Boolean(c)))],
     customerLines: lines.filter((r) => r.plan.customer).length,
@@ -1971,8 +2090,39 @@ export async function savedFor(requestKey: string | null | undefined) {
   if (!requestKey) return null
   const doc = await prisma.openingStock.findUnique({ where: { requestKey }, select: { id: true, number: true, _count: { select: { lines: true } } } })
   if (!doc) return null
-  const stickers = await prisma.stockPackage.count({ where: { sourceId: doc.id } })
-  return { id: doc.id, number: doc.number, lines: doc._count.lines, stickers, floorsMade: [] as string[], itemsMade: [] as Array<{ code: string; name: string }>, again: true }
+  const [stickers, placed] = await Promise.all([
+    prisma.stockPackage.count({ where: { sourceId: doc.id } }),
+    prisma.openingStockLine.findMany({
+      where: { openingStockId: doc.id, bundleId: { not: null } },
+      orderBy: { rowNo: 'asc' },
+      select: { departmentId: true, bundle: { select: { id: true, code: true, moId: true } }, mo: { select: { id: true, moNumber: true, openingEntryId: true } } },
+    }),
+  ])
+  return {
+    id: doc.id,
+    number: doc.number,
+    lines: doc._count.lines,
+    stickers,
+    floorsMade: [] as string[],
+    itemsMade: [] as Array<{ code: string; name: string }>,
+    ...floorDone(
+      placed.flatMap((l) => (l.bundle && l.mo ? [{ bundle: l.bundle, mo: { id: l.mo.id, moNumber: l.mo.moNumber, made: l.mo.openingEntryId === doc.id }, departmentId: l.departmentId }] : [])),
+    ),
+    again: true,
+  }
+}
+
+/**
+ * What a save put on the Production Floor, for the screen: each order once
+ * (made by this entry, or one it added to), each bundle to print, and how
+ * many stages they are at.
+ */
+function floorDone(placed: Array<{ bundle: { id: string; code: string; moId: string }; mo: { id: string; moNumber: string; made: boolean }; departmentId: string | null }>) {
+  return {
+    mos: [...new Map(placed.map((p) => [p.mo.id, p.mo])).values()],
+    bundles: placed.map((p) => p.bundle),
+    stages: new Set(placed.map((p) => p.departmentId)).size,
+  }
 }
 
 /** Brought in, all or nothing. No file name: entered by hand on the screen. */
@@ -2086,6 +2236,17 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
       const itemById = new Map(items.map((i) => [i.id, i]))
       const ruleOf = await packageRules(tx)
 
+      // Garments at a process go onto the Production Floor (spec §6, §7), all together so the rows of
+      // one order share its MO, checked again under the orders' locks. No stock movement for them:
+      // their rate and value stay on the line (owner, 15 Dec 2026).
+      const floorRows = rows.filter((r) => r.ready!.onFloor)
+      let onFloor: Awaited<ReturnType<typeof placeOpeningFloor>> | null = null
+      if (floorRows.length) {
+        if (!opts.userId) throw new AppError('Sign in again: the pieces placed on the floor are kept with who placed them.', 401, 'NO_USER')
+        onFloor = await placeOpeningFloor(tx, floorRows.map((r) => floorRowOf(r, false)), { id: doc.id, number }, opts.userId)
+      }
+      const moById = new Map((onFloor?.mos ?? []).map((m) => [m.id, m]))
+
       // Earliest first, so each place's stock is dated in order.
       const ordered = [...rows].sort((a, b) => a.ready!.date.getTime() - b.ready!.date.getTime() || a.plan.row - b.plan.row)
       let stickers = 0
@@ -2097,7 +2258,9 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
         const remarks = [(d.raw.remarks ?? '').trim(), d.enteredAs ? `Entered as ${d.enteredAs}.` : ''].filter(Boolean).join(' ') || null
         const note = [`${number} ${byHand ? 'line' : 'row'} ${r.plan.row}`, d.bundleNo ? `bundle ${d.bundleNo}` : null, remarks].filter(Boolean).join(' · ')
         const owner = d.ownerCustomerId ? ({ ownership: 'CUSTOMER_OWNED', ownerCustomerId: d.ownerCustomerId } as const) : ({ ownership: 'OWNED', ownerCustomerId: null } as const)
-        const posted = await recordMovement(tx, {
+        const placed = d.onFloor ? onFloor?.placed.get(String(r.plan.row)) : undefined
+        if (d.onFloor && !placed) throw new AppError(`${byHand ? 'Line' : 'Row'} ${r.plan.row} was not placed on the production floor. Nothing was saved: try again.`, 500, 'OPENING_NOT_PLACED')
+        const posted = placed ? null : await recordMovement(tx, {
           brandId: d.brandId,
           ...owner,
           itemId: d.itemId,
@@ -2153,7 +2316,10 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
             dedupeKey: dedupeKey(d, d.warehouseId!),
             // In without a rate: valued at nought until its rate is set. A customer's is never valued.
             valuationPending: d.rate === 0 && !d.ownerCustomerId,
-            ledgerId: posted.ledgerId,
+            ledgerId: posted?.ledgerId ?? null,
+            // On the floor: the order and bundle its pieces became, in place of a stock movement.
+            moId: placed?.moId ?? null,
+            bundleId: placed?.bundleId ?? null,
             brandId: d.brandId,
             ...owner,
           },
@@ -2185,7 +2351,15 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
           if (pkgs[0]) await tx.openingStockLine.update({ where: { id: line.id }, data: { packageId: pkgs[0].id } })
         }
       }
-      return { id: doc.id, number, lines: rows.length, stickers, kept, floorsMade: made, itemsMade }
+      // Each bundle once, in row order, with the order it is on: printed from the order's stickers.
+      const floor = floorDone(
+        floorRows.flatMap((r) => {
+          const p = onFloor?.placed.get(String(r.plan.row))
+          const mo = p ? moById.get(p.moId) : undefined
+          return p && mo ? [{ bundle: { id: p.bundleId, code: p.code, moId: p.moId }, mo, departmentId: r.ready!.departmentId }] : []
+        }),
+      )
+      return { id: doc.id, number, lines: rows.length, stickers, kept, floorsMade: made, itemsMade, ...floor }
     },
     { timeout: 300_000, maxWait: 20_000 },
   )
