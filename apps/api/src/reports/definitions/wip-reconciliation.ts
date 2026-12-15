@@ -100,7 +100,7 @@ export const wipReconciliation: ReportDefinition = {
     // The production floor, by order and place.
     const wip = await tx.$queryRaw<Array<{ moId: string; bucket: string; qty: number; cut: number }>>`
       SELECT "moId", bucket::text AS bucket, SUM(qty)::int AS qty,
-             COALESCE(SUM(qty) FILTER (WHERE "eventType"::text = 'CUT' AND qty > 0), 0)::int AS cut
+             COALESCE(SUM(qty) FILTER (WHERE "eventType"::text IN ('CUT', 'OPENING') AND qty > 0), 0)::int AS cut
       FROM ld_erp.wip_entries
       WHERE "moId" IN (${Prisma.join(ids)})
       GROUP BY "moId", bucket`

@@ -173,6 +173,7 @@ export function sheetRows(d: JobCardDetail, step: FlowStep): SheetRow[] {
 
 const UNDOABLE = ['PROCESS', 'DECIDE', 'REWORK_DONE', 'VENDOR_RETURN', 'SETTLE']
 const EVENT_LABEL: Record<string, string> = {
+  OPENING: 'Opening stock',
   RECEIVE: 'Counted in',
   EXCESS: 'Counted over',
   SETTLE: 'Short settled',

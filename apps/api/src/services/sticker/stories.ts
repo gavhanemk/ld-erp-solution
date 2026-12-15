@@ -15,6 +15,7 @@ type Db = Prisma.TransactionClient | PrismaClient
 
 const EVENT: Record<WipEventType, { title: string; phase: Phase; minor?: boolean }> = {
   CUT: { title: 'Cut', phase: 'cutting' },
+  OPENING: { title: 'Opening stock', phase: 'cutting' },
   DISPATCH: { title: 'Sent on', phase: 'production' },
   RECEIVE: { title: 'Counted in', phase: 'production' },
   SHORT: { title: 'Short when counted in', phase: 'production' },

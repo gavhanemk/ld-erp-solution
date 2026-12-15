@@ -63,6 +63,7 @@ const moveText = (m: SizeMove) => `${pcs(m.qty)} pcs ${m.fromSize} → ${m.toSiz
 function what(r: Row, check: boolean) {
   if (r.type === 'SIZE_CHANGE') return r.sizeChange?.length === 1 ? `Size changed: ${moveText(r.sizeChange[0])}` : 'Size changed'
   if (r.type === 'CUT') return 'Cut'
+  if (r.type === 'OPENING') return 'Opening stock'
   if (r.type === 'RECEIVE') return `Counted in${r.from ? ` from ${r.from}` : ''}`
   if (r.type === 'EXCESS') return `Counted in, more than sent${r.from ? `, from ${r.from}` : ''}`
   if (r.type === 'SETTLE') return 'Short settled'

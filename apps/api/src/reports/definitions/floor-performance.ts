@@ -232,7 +232,7 @@ const entryMethods: ReportDefinition = {
     const from = params.from ? istDayStart(params.from) : new Date(Date.now() - 90 * 86_400_000)
     const to = params.to ? istDayEnd(params.to) : new Date()
     const events = await tx.wipEvent.findMany({
-      where: { createdAt: { gte: from, lte: to }, reversedAt: null, type: { notIn: ['REVERSAL', 'CUT'] } },
+      where: { createdAt: { gte: from, lte: to }, reversedAt: null, type: { notIn: ['REVERSAL', 'CUT', 'OPENING'] } },
       take: 50_000,
       select: { createdAt: true, scanned: true, cardEntryId: true, ...CONTRACTOR_SELECT, createdBy: { select: { name: true } }, step: { select: { name: true } } },
     })
