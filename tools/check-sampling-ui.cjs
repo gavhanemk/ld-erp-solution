@@ -3140,6 +3140,99 @@ check('the Measurement Parameters page lists and edits the master', () => {
   assert.match(page, /All garments/)
   assert.match(read('apps/web/src/components/layout/Sidebar.tsx'), /\{ label: 'Measurement Parameters', href: '\/masters\/measurement-parameters' \}/)
 })
+// ── The tech pack form's facts (owner, 15 Dec 2026) ─────────────────────────
+const tpf = require('../apps/web/src/components/sampling/techPackForm.ts')
+const tpShared = require('../packages/shared/src/techPack.ts')
+const bomLine = (id, component, itemId, colour) => ({
+  id, component, itemId, colour, departmentId: null, qtyPerPiece: 1.5, wastagePct: 5, requiredQty: 0,
+  requiredOverride: false, overrideReason: '', source: 'PURCHASE', estRate: 0, remarks: '',
+})
+const decided = (result, colour) => ({ colour, result, conditions: result === 'CHANGES_REQUIRED' ? 'Shorten sleeve 1 cm' : '', buyerName: 'Buyer', evidence: 'mail' })
+const tpRound1 = {
+  id: 'r1', revision: 1, state: 'CHANGES_REQUIRED',
+  specification: {
+    ...sample(),
+    colours: [
+      { colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] },
+      { colour: 'Navy', sizes: [{ sizeId: 'm', qty: 1 }] },
+      { colour: 'Black', sizes: [{ sizeId: 'm', qty: 1 }] },
+    ],
+    materials: [bomLine('w1', 'Body fabric', 'fab-w', 'White'), bomLine('n1', 'Body fabric', 'fab-n', 'Navy'), bomLine('a1', 'Labels', 'lab', null)],
+  },
+  decision: { colours: { white: decided('APPROVED', 'White'), navy: decided('CHANGES_REQUIRED', 'Navy'), black: decided('DROPPED', 'Black') } },
+}
+const tpRound2 = {
+  id: 'r2', revision: 2, state: 'DRAFT',
+  specification: {
+    ...sample(),
+    colours: [{ colour: 'Navy', sizes: [{ sizeId: 'm', qty: 1 }, { sizeId: 'l', qty: 1 }] }],
+    materials: [bomLine('n2', 'Body fabric', 'fab-n2', 'Navy'), bomLine('a2', 'Labels', 'lab', null)],
+  },
+  decision: null,
+}
+const tpRounds = [tpRound2, tpRound1]
+const tpItems = [
+  { id: 'fab-w', code: 'FAB-W', name: 'Poplin', color: 'White', designNo: null, uom: { symbol: 'm' } },
+  { id: 'fab-n', code: 'FAB-N', name: 'Poplin', color: 'Navy', designNo: null, uom: { symbol: 'm' } },
+  { id: 'fab-n2', code: 'FAB-N2', name: 'Oxford', color: 'Navy', designNo: 'D-12', uom: { symbol: 'm' } },
+  { id: 'lab', code: 'LAB', name: 'Main label', color: null, designNo: null, uom: { symbol: 'pc' } },
+]
+check('a tech pack covers every colour of the style, each from the newest round that makes it', () => {
+  const colours = tpf.styleColours(tpRounds)
+  assert.deepEqual(colours.map((c) => [c.colour, c.revision]), [['Navy', 2], ['White', 1]])
+  assert.deepEqual(colours[0].sizes, [{ sizeId: 'm', qty: 1 }, { sizeId: 'l', qty: 1 }])
+})
+check('the bill of materials takes each colour’s lines from its round and the all-colour lines once', () => {
+  const rows = tpf.techPackMaterials(tpRounds, tpf.styleColours(tpRounds))
+  assert.deepEqual(rows.map((r) => [r.line.id, r.revision, r.colour]), [['n2', 2, 'Navy'], ['w1', 1, 'White'], ['a2', 2, null]])
+})
+check('supplier and placement typed on a line are found again in a new round', () => {
+  const rows = tpf.techPackMaterials(tpRounds, tpf.styleColours(tpRounds))
+  const notes = [
+    { lineId: 'a1', component: 'Labels', itemId: 'lab', colour: null, supplierRef: 'LBL-77', placement: 'Centre back neck' },
+    { lineId: 'gone', component: 'Thread', itemId: 'thr', colour: null, supplierRef: 'T-1', placement: '' },
+  ]
+  assert.deepEqual(tpf.rematchMaterialNotes(notes, rows), [{ ...notes[0], lineId: 'a2' }])
+})
+check('a colourway cell comes from the materials, and only a cell with no line is typed', () => {
+  const colours = tpf.styleColours(tpRounds)
+  const rows = tpf.techPackMaterials(tpRounds, colours)
+  const content = { ...tpShared.emptyTechPackContent(), colourways: [{ key: 'p', component: 'Print', cells: { navy: 'Pantone 19-4052' } }] }
+  const grid = tpf.colourwayGrid(content, rows, colours, tpItems)
+  assert.deepEqual(grid.map((g) => [g.component, g.typed]), [['Body fabric', false], ['Labels', false], ['Print', true]])
+  assert.deepEqual(grid[0].cells.navy, { text: 'Oxford · Navy · D-12', fromMaterials: true })
+  assert.deepEqual(grid[0].cells.white, { text: 'Poplin · White', fromMaterials: true })
+  assert.deepEqual(grid[1].cells.white, { text: 'Main label', fromMaterials: true })
+  assert.deepEqual(grid[2].cells.navy, { text: 'Pantone 19-4052', fromMaterials: false })
+})
+check('a new draft starts from the facts, or from the last version without sketches whose picture is gone', () => {
+  const request = { ...packInput().request, rounds: tpRounds, attachments: [{ id: 'pic-1', kind: 'PHOTO', fileName: 'front.jpg' }] }
+  const fresh = tpf.startDraft(request, 'Priya', null)
+  assert.equal(fresh.cover.madeBy, 'Priya')
+  assert.equal(fresh.cover.buyerStyleRef, 'BS-01')
+  assert.deepEqual(fresh.construction.map((c) => c.area), ['Collar', 'Cuff', 'Placket', 'Pocket'])
+  assert.deepEqual(Object.keys(fresh.include).sort(), [...tpShared.TECH_PACK_STAGE_ONE].sort())
+  const last = {
+    ...tpShared.emptyTechPackContent(),
+    cover: { ...fresh.cover, madeBy: 'Asha', frontSketch: 'k2' },
+    sketches: [
+      { key: 'k1', attachmentId: 'pic-1', view: 'FRONT', title: 'Front', callouts: [] },
+      { key: 'k2', attachmentId: 'pic-gone', view: 'BACK', title: 'Back', callouts: [] },
+    ],
+  }
+  const next = tpf.startDraft(request, 'Priya', last)
+  assert.equal(next.cover.madeBy, 'Asha')
+  assert.deepEqual(next.sketches.map((s) => s.key), ['k1'])
+  assert.equal(next.cover.frontSketch, null)
+})
+check('the cover says which round and milestone the tech pack is for', () => {
+  const request = { ...packInput().request, rounds: tpRounds }
+  const facts = Object.fromEntries(tpf.coverFacts(request, tpRound2, tpf.styleColours(tpRounds)))
+  assert.equal(facts['Round'], '2')
+  assert.equal(facts['Milestone'], 'Fit sample')
+  assert.equal(facts['Colours'], 'Navy, White')
+  assert.equal(facts['Style No'], 'LDCM-SH-2701')
+})
 // ── Picking measurement points on a sample (owner, 15 Dec 2026) ──────────────
 const measure = require('../apps/web/src/components/sampling/measurePoints.ts')
 const mp = (name, garmentTypes, sortOrder, extra = {}) => ({
