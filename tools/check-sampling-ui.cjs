@@ -3233,6 +3233,58 @@ check('the cover says which round and milestone the tech pack is for', () => {
   assert.equal(facts['Colours'], 'Navy, White')
   assert.equal(facts['Style No'], 'LDCM-SH-2701')
 })
+// ── The tech pack's PDF pages (owner, 15 Dec 2026) ───────────────────────────
+const tpPages = require('../apps/web/src/components/sampling/techPackPages.ts')
+const tpPagesInput = (over = {}) => {
+  const colours = tpf.styleColours(tpRounds)
+  const request = { ...packInput().request, rounds: tpRounds, attachments: [] }
+  const content = {
+    ...tpf.startDraft(request, 'Priya', null),
+    sketches: [
+      { key: 'k1', attachmentId: 'pic-1', view: 'FRONT', title: 'Front view', callouts: ['Patch pocket 2 cm below yoke', ''] },
+      { key: 'k2', attachmentId: 'pic-gone', view: 'BACK', title: 'Back view', callouts: [] },
+    ],
+  }
+  return {
+    request,
+    round: { ...tpRound2, materials: [] },
+    lookups: { ...packInput().lookups, items: tpItems },
+    content,
+    colours,
+    materials: tpf.techPackMaterials(tpRounds, colours),
+    pictures: { k1: { name: 'front.jpg', dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==', width: 10, height: 20 }, k2: null },
+    ...over,
+  }
+}
+check('the tech pack has one page per section it includes, in order', () => {
+  const pages = tpPages.techPackPages(tpPagesInput())
+  assert.deepEqual(pages.map((p) => p.section), ['cover', 'sketches', 'construction', 'materials', 'colourways', 'measurements'])
+  const input = tpPagesInput()
+  input.content = { ...input.content, include: { ...input.content.include, construction: false } }
+  assert.ok(!tpPages.techPackPages(input).some((p) => p.section === 'construction'))
+})
+check('the bill of materials says which round each line is from', () => {
+  const page = tpPages.techPackPages(tpPagesInput()).find((p) => p.section === 'materials')
+  assert.equal(page.tables[0].head[0], 'Round')
+  assert.deepEqual(page.tables[0].rows.map((r) => r[0]), ['2', '1', '2'])
+})
+check('an empty part says None yet, and a sketch whose picture is gone says so', () => {
+  const input = tpPagesInput()
+  input.round = { ...input.round, specification: { ...input.round.specification, measurements: [] } }
+  const pages = tpPages.techPackPages(input)
+  assert.equal(pages.find((p) => p.section === 'measurements').tables[0].empty, 'None yet.')
+  assert.deepEqual(pages.find((p) => p.section === 'measurements').tables[0].rows, [])
+  const sketches = pages.find((p) => p.section === 'sketches').pictures
+  assert.equal(sketches[1].picture, null)
+  assert.equal(sketches[1].caption, 'Picture no longer in Files')
+  assert.deepEqual(sketches[0].notes, ['1. Patch pocket 2 cm below yoke'])
+})
+check('a tech pack version’s file is named for its sample, round and version', () => {
+  assert.equal(tpPages.techPackVersionFileName('SMP-2627-0009', 2, 3, new Date('2026-12-15T06:30:00.000Z')), 'Tech pack SMP-2627-0009 R2 v3 15-Dec-2026.pdf')
+  const printed = tpPages.techPackPrinted(tpPagesInput())
+  assert.deepEqual(printed.colours.map((c) => c.colour), ['Navy', 'White'])
+  assert.equal(printed.materials.length, 3)
+})
 // ── Picking measurement points on a sample (owner, 15 Dec 2026) ──────────────
 const measure = require('../apps/web/src/components/sampling/measurePoints.ts')
 const mp = (name, garmentTypes, sortOrder, extra = {}) => ({
@@ -3317,6 +3369,27 @@ check('a view-only user is offered neither + New point nor Add all', () => {
 })
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {
+  // The tech pack form's PDF: one section a page, each page saying where it came from.
+  const formPdf = Buffer.from(
+    await tpPages.buildTechPackFormPdf(tpPages.techPackPages({ ...tpPagesInput(), pictures: { k1: null, k2: null } }), {
+      company: 'Example Garment Workshop',
+      address: 'Mumbai',
+      sampleNo: 'SMP-2627-0009',
+      styleNo: 'LDCM-SH-2701',
+      revision: 2,
+      version: 3,
+      madeOn: new Date('2026-12-15T06:30:00.000Z'),
+    })
+  ).toString('latin1')
+  // TP_DUMP=<file> keeps a copy to look at.
+  if (process.env.TP_DUMP) require('node:fs').writeFileSync(process.env.TP_DUMP, formPdf, 'latin1')
+  check('Make PDF writes one page per section with the tech pack’s heading on each', () => {
+    assert.ok(formPdf.startsWith('%PDF-'))
+    assert.equal(formPdf.split('/Type /Page\n').length - 1, 6)
+    assert.match(formPdf, /\(TECH PACK\)/)
+    assert.match(formPdf, /Bill of materials/)
+    assert.match(formPdf, /page 6 of 6/)
+  })
   // A real PDF comes out, with the tech pack's own words in it.
   const pdf = await techPack.buildTechPackPdf(packInput())
   check('Make tech pack writes a PDF with the sample in it', () => {

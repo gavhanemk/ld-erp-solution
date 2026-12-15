@@ -55,15 +55,15 @@ export interface TechPackTable {
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 /** A day as it is in India: 15 Dec 2026. */
-function indianDay(d: Date) {
+export function indianDay(d: Date) {
   const ist = new Date(d.getTime() + 5.5 * 3600 * 1000)
   return { day: ist.getUTCDate(), month: MONTHS[ist.getUTCMonth()], year: ist.getUTCFullYear() }
 }
-const longDay = (d: Date) => {
+export const longDay = (d: Date) => {
   const x = indianDay(d)
   return `${x.day} ${x.month} ${x.year}`
 }
-const figure = (n: number) => String(Math.round(n * 1000) / 1000)
+export const figure = (n: number) => String(Math.round(n * 1000) / 1000)
 const orDash = (s: string | null | undefined) => (s && s.trim() ? s.trim() : '—')
 
 /**
