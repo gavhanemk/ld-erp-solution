@@ -3317,7 +3317,11 @@ const tpPagesInput = (over = {}) => {
 }
 check('the tech pack has one page per section it includes, in order', () => {
   const pages = tpPages.techPackPages(tpPagesInput())
-  assert.deepEqual(pages.map((p) => p.section), ['cover', 'sketches', 'construction', 'materials', 'colourways', 'measurements'])
+  // Artwork waits for a row (stage 2); the other nine are in.
+  assert.deepEqual(pages.map((p) => p.section), ['cover', 'sketches', 'construction', 'materials', 'colourways', 'measurements', 'labels', 'revisions', 'quality'])
+  const all = tpPagesInput()
+  all.content = { ...all.content, include: { ...all.content.include, artwork: true } }
+  assert.deepEqual(tpPages.techPackPages(all).map((p) => p.section), [...tpShared.TECH_PACK_SECTIONS])
   const input = tpPagesInput()
   input.content = { ...input.content, include: { ...input.content.include, construction: false } }
   assert.ok(!tpPages.techPackPages(input).some((p) => p.section === 'construction'))
@@ -3337,6 +3341,36 @@ check('an empty part says None yet, and a sketch whose picture is gone says so',
   assert.equal(sketches[1].picture, null)
   assert.equal(sketches[1].caption, 'Picture no longer in Files')
   assert.deepEqual(sketches[0].notes, ['1. Patch pocket 2 cm below yoke'])
+})
+check('the last four pages: artwork, labels and packing, revisions, quality', () => {
+  const input = tpPagesInput()
+  input.content = {
+    ...input.content,
+    include: { ...input.content.include, artwork: true },
+    artwork: [{ key: 'a1', placement: 'Left chest', technique: 'EMBROIDERY', widthCm: 6, heightCm: 4.5, colours: 'Navy thread', attachmentId: null, notes: 'Logo' }],
+    labels: { ...tpShared.emptyTechPackLabels(), hangtag: { placement: 'Left sleeve', notes: '' }, folding: 'Folded with board', piecesPerPolybag: 1, ratio: { m: 2, l: 1 } },
+    log: [{ version: 1, date: '2026-12-15', revision: 1, changed: 'First version', by: 'Priya' }],
+    quality: { shrinkagePct: 3, colourFastness: '4', aql: '2.5', otherTests: '', notes: '' },
+  }
+  input.style = { composition: '100% Cotton', mrp: 1499 }
+  input.care = { words: ['Machine wash 30°', 'Hand dry flat'], symbols: ['WASH_30'] }
+  input.rounds = tpRounds
+  const pages = Object.fromEntries(tpPages.techPackPages(input).map((p) => [p.section, p]))
+  assert.deepEqual(pages.artwork.tables[0].rows, [['1', 'Left chest', 'Embroidery', '6 × 4.5 cm', 'Navy thread', 'Logo']])
+  const care = Object.fromEntries(pages.labels.facts)
+  assert.deepEqual([care['Wash care'], care['Composition'], care['Country of origin'], care['MRP']], ['Machine wash 30°, Hand dry flat', '100% Cotton', 'India', 'Rs 1499'])
+  assert.deepEqual(pages.labels.symbols, ['WASH_30'])
+  assert.deepEqual(pages.labels.tables[0].rows.find((r) => r[0] === 'Hangtag'), ['Hangtag', 'Left sleeve', '—'])
+  assert.deepEqual(pages.labels.tables[1].head, ['Size', 'M', 'L'])
+  assert.deepEqual(pages.labels.tables[1].rows, [['Pieces per carton', '2', '1']])
+  assert.deepEqual(pages.revisions.tables[0].rows, [['v1', '15 Dec 2026', '1', 'First version', 'Priya']])
+  assert.deepEqual(pages.revisions.tables[1].rows, [['1', 'Navy', 'Changes required', 'Shorten sleeve 1 cm']])
+  const quality = Object.fromEntries(pages.quality.facts)
+  assert.deepEqual([quality['Shrinkage allowed'], quality['Colour fastness'], quality['AQL level']], ['3%', 'Grade 4', '2.5'])
+  // A style with no wash care, composition or MRP still prints.
+  const bare = tpPagesInput()
+  const bareCare = Object.fromEntries(tpPages.techPackPages({ ...bare, style: null }).find((p) => p.section === 'labels').facts)
+  assert.deepEqual([bareCare['Wash care'], bareCare['Composition'], bareCare['MRP']], ['—', '—', '—'])
 })
 check('a tech pack version’s file is named for its sample, round and version', () => {
   assert.equal(tpPages.techPackVersionFileName('SMP-2627-0009', 2, 3, new Date('2026-12-15T06:30:00.000Z')), 'Tech pack SMP-2627-0009 R2 v3 15-Dec-2026.pdf')
@@ -3481,12 +3515,26 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     })
   ).toString('latin1')
   check('a long sketch note prints whole in the PDF', () => assert.match(longPdf2, /ZZEND/))
+  // All ten, with no logo to draw: the PDF is still made.
+  const allTen = tpPagesInput()
+  allTen.content = { ...allTen.content, include: { ...allTen.content.include, artwork: true } }
+  const tenPdf = Buffer.from(
+    await tpPages.buildTechPackFormPdf(tpPages.techPackPages({ ...allTen, pictures: { k1: null, k2: null } }), {
+      company: 'Example Garment Workshop', address: 'Mumbai', sampleNo: 'SMP-2627-0009', styleNo: 'LDCM-SH-2701', revision: 2, version: 3, madeOn: new Date('2026-12-15T06:30:00.000Z'), logo: null, washSymbols: {},
+    })
+  ).toString('latin1')
+  check('Make PDF writes all ten sections, a page each, with no logo to draw', () => {
+    assert.equal(tenPdf.split('/Type /Page\n').length - 1, 10)
+    assert.match(tenPdf, /page 10 of 10/)
+    assert.match(tenPdf, /Fit comments and revisions/)
+  })
   check('Make PDF writes one page per section with the tech pack’s heading on each', () => {
     assert.ok(formPdf.startsWith('%PDF-'))
-    assert.equal(formPdf.split('/Type /Page\n').length - 1, 6)
+    assert.equal(formPdf.split('/Type /Page\n').length - 1, 9)
     assert.match(formPdf, /\(TECH PACK\)/)
     assert.match(formPdf, /Bill of materials/)
-    assert.match(formPdf, /page 6 of 6/)
+    assert.match(formPdf, /Labels and packing/)
+    assert.match(formPdf, /page 9 of 9/)
   })
   // A real PDF comes out, with the tech pack's own words in it.
   const pdf = await techPack.buildTechPackPdf(packInput())

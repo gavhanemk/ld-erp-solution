@@ -1,16 +1,20 @@
 import {
+  ARTWORK_TECHNIQUE_LABEL,
+  SAMPLE_COLOUR_RESULT_LABEL,
   SAMPLE_MATERIAL_SOURCE_LABEL,
   SKETCH_VIEW_LABEL,
+  TECH_PACK_LABELS,
+  TECH_PACK_SECTIONS,
   TECH_PACK_SECTION_LABEL,
-  TECH_PACK_STAGE_ONE,
   normaliseSpec,
+  type SampleColourResult,
   type TechPackContent,
   type TechPackSection,
 } from '@ld-erp/shared'
 import { howToOf } from './measurePoints'
 import { measureMatrix } from './samplingFlow'
-import { figure, indianDay, pdfText, type TechPackInput, type TechPackPicture, type TechPackTable } from './techPack'
-import { colourwayGrid, coverFacts, type TechPackColour, type TechPackMaterialRow } from './techPackForm'
+import { figure, indianDay, longDay, pdfText, type TechPackInput, type TechPackPicture, type TechPackTable } from './techPack'
+import { buyerComments, colourwayGrid, coverFacts, type TechPackColour, type TechPackMaterialRow } from './techPackForm'
 import type { SampleRound } from './types'
 
 /**
@@ -28,8 +32,13 @@ export interface TechPackPagesInput {
   content: TechPackContent
   colours: TechPackColour[]
   materials: TechPackMaterialRow[]
-  /** Each sketch's picture by its key; null when it is no longer in Files. */
+  /** Each sketch's picture by its key, and each artwork row's by `art:<key>`; null when it is no longer in Files. */
   pictures: Record<string, TechPackPicture | null>
+  /** What the style says for the care label and price ticket (stage 2). */
+  style?: { composition?: string | null; mrp?: number | string | null } | null
+  care?: { words: string[]; symbols: string[] }
+  /** Every round, for the buyer's comments on the revisions page. */
+  rounds?: Array<Pick<SampleRound, 'id' | 'revision' | 'specification'> & { decision?: unknown }>
 }
 export interface TechPackPagePicture {
   picture: TechPackPicture | null
@@ -44,6 +53,8 @@ export interface TechPackPage {
   /** Longer words under a label, one to a row. */
   notes?: Array<[string, string]>
   pictures?: TechPackPagePicture[]
+  /** Wash-care symbols drawn in a row under the facts (their keys). */
+  symbols?: string[]
   tables: TechPackTable[]
 }
 
@@ -191,13 +202,127 @@ export function techPackPages(input: TechPackPagesInput): TechPackPage[] {
         ],
       }
     },
-    // Stage 2.
-    artwork: () => ({ section: 'artwork', title: TECH_PACK_SECTION_LABEL.artwork, tables: [] }),
-    labels: () => ({ section: 'labels', title: TECH_PACK_SECTION_LABEL.labels, tables: [] }),
-    revisions: () => ({ section: 'revisions', title: TECH_PACK_SECTION_LABEL.revisions, tables: [] }),
-    quality: () => ({ section: 'quality', title: TECH_PACK_SECTION_LABEL.quality, tables: [] }),
+    artwork: () => {
+      const size = (w: number | null, h: number | null) => (w == null && h == null ? '—' : `${w == null ? '—' : figure(w)} × ${h == null ? '—' : figure(h)} cm`)
+      return {
+        section: 'artwork',
+        title: TECH_PACK_SECTION_LABEL.artwork,
+        tables: [
+          {
+            title: 'Artwork',
+            head: ['#', 'Placement', 'Technique', 'Size', 'Colours', 'Notes'],
+            widths: [0.4, 1.8, 1.3, 1.3, 1.8, 2.4],
+            rows: content.artwork.map((a, i) => [
+              String(i + 1),
+              dash(a.placement),
+              ARTWORK_TECHNIQUE_LABEL[a.technique] ?? a.technique,
+              size(a.widthCm, a.heightCm),
+              dash(a.colours),
+              dash(a.notes),
+            ]),
+            empty: NONE,
+          },
+        ],
+        pictures: content.artwork
+          .map((a, i) => ({ a, i }))
+          .filter(({ a }) => a.attachmentId)
+          .map(({ a, i }) => {
+            const picture = input.pictures[`art:${a.key}`] ?? null
+            return { picture, caption: picture ? `${i + 1}. ${dash(a.placement)}` : gone, notes: [] }
+          }),
+      }
+    },
+    labels: () => {
+      const l = content.labels
+      const mrp = input.style?.mrp
+      const sizeIds = [...new Set(colours.flatMap((c) => c.sizes.filter((z) => z.qty > 0).map((z) => z.sizeId)))].sort(
+        (a, b) => sizeOrder.indexOf(a) - sizeOrder.indexOf(b)
+      )
+      const anyRatio = sizeIds.some((id) => l.ratio[id])
+      return {
+        section: 'labels',
+        title: TECH_PACK_SECTION_LABEL.labels,
+        facts: [
+          ['Wash care', dash(input.care?.words.join(', '))],
+          ['Composition', dash(input.style?.composition)],
+          ['Country of origin', dash(l.countryOfOrigin)],
+          ['MRP', mrp != null && mrp !== '' && Number(mrp) ? `Rs ${figure(Number(mrp))}` : '—'],
+        ],
+        symbols: input.care?.symbols ?? [],
+        notes: [
+          ['Folding', dash(l.folding)],
+          ['Polybag', dash(l.polybag)],
+          ['Pieces per polybag', l.piecesPerPolybag ? String(l.piecesPerPolybag) : '—'],
+          ['Carton marking', dash(l.cartonMarking)],
+        ],
+        tables: [
+          {
+            title: 'Labels',
+            head: ['Label', 'Placement', 'Notes'],
+            widths: [1.4, 3, 3.6],
+            rows: TECH_PACK_LABELS.map(([key, label]) => [label, dash(l[key].placement), dash(l[key].notes)]),
+            empty: NONE,
+          },
+          {
+            title: 'Size ratio in a carton',
+            head: ['Size', ...sizeIds.map(sizeCode)],
+            widths: [2, ...sizeIds.map(() => 1)],
+            rows: anyRatio ? [['Pieces per carton', ...sizeIds.map((id) => (l.ratio[id] ? String(l.ratio[id]) : '—'))]] : [],
+            empty: NONE,
+          },
+        ],
+      }
+    },
+    revisions: () => ({
+      section: 'revisions',
+      title: TECH_PACK_SECTION_LABEL.revisions,
+      tables: [
+        {
+          title: 'Versions',
+          head: ['Version', 'Date', 'Round', 'What changed', 'By'],
+          widths: [0.9, 1.4, 0.8, 4.6, 1.6],
+          rows: content.log.map((line) => [
+            `v${line.version}`,
+            /^\d{4}-\d{2}-\d{2}$/.test(line.date) ? longDay(new Date(`${line.date}T00:00:00.000Z`)) : dash(line.date),
+            String(line.revision),
+            dash(line.changed),
+            dash(line.by),
+          ]),
+          empty: NONE,
+        },
+        {
+          title: 'Buyer’s comments',
+          head: ['Round', 'Colour', 'Result', 'Comments'],
+          widths: [0.8, 1.4, 1.6, 5],
+          rows: buyerComments(input.rounds ?? []).map((c) => [
+            String(c.revision),
+            c.colour,
+            SAMPLE_COLOUR_RESULT_LABEL[c.result as SampleColourResult] ?? c.result,
+            c.comments,
+          ]),
+          empty: 'No comments from the buyer yet.',
+        },
+      ],
+    }),
+    quality: () => {
+      const q = content.quality
+      return {
+        section: 'quality',
+        title: TECH_PACK_SECTION_LABEL.quality,
+        facts: [
+          ['Shrinkage allowed', q.shrinkagePct != null ? `${figure(q.shrinkagePct)}%` : '—'],
+          ['Colour fastness', q.colourFastness.trim() ? `Grade ${q.colourFastness.trim()}` : '—'],
+          ['AQL level', dash(q.aql)],
+        ],
+        notes: [
+          ['Other tests', dash(q.otherTests)],
+          ['Notes', dash(q.notes)],
+        ],
+        tables: [],
+      }
+    },
   }
-  return TECH_PACK_STAGE_ONE.filter((s) => content.include[s] !== false).map((s) => pages[s]())
+  return TECH_PACK_SECTIONS.filter((s) => content.include[s] !== false).map((s) => pages[s]())
 }
 
 /** What was read from the specification as printed, kept with the version. */
@@ -233,6 +358,10 @@ export interface TechPackPdfHead {
   /** Null on a preview of the draft. */
   version: number | null
   madeOn: Date
+  /** The company's logo, drawn in the browser; none when there is none or it could not be read. */
+  logo?: TechPackPicture | null
+  /** Each wash-care symbol as a picture, by its key, drawn in the browser. */
+  washSymbols?: Record<string, TechPackPicture>
 }
 
 /**
@@ -301,6 +430,13 @@ export async function buildTechPackFormPdf(pages: TechPackPage[], head: TechPack
         },
       })
       y = after() + 2
+    }
+    // The care label's symbols in a row, as the label prints them; one not drawn is left out.
+    const symbols = (page.symbols ?? []).map((s) => head.washSymbols?.[s]).filter((p): p is TechPackPicture => !!p)
+    if (symbols.length) {
+      room(14)
+      symbols.forEach((p, i) => doc.addImage(p.dataUrl, 'PNG', M + i * 12, y, 10, 10))
+      y += 13
     }
     if (page.notes?.length) {
       autoTable(doc, {
@@ -379,14 +515,20 @@ export async function buildTechPackFormPdf(pages: TechPackPage[], head: TechPack
   const count = doc.getNumberOfPages()
   const x = indianDay(head.madeOn)
   const line2 = `Style ${head.styleNo} · ${head.sampleNo} · Round ${head.revision} · ${head.version ? `v${head.version}` : 'Draft'} · ${x.day} ${x.month} ${x.year}`
+  // The logo, 11 mm high at most, before the company's name; none when there is none.
+  const logo = head.logo ?? null
+  const logoW = logo ? Math.min(30, (logo.width / logo.height) * 11) : 0
+  const logoH = logo ? (logoW / logo.width) * logo.height : 0
+  const nameX = M + (logo ? logoW + 3 : 0)
   for (let i = 1; i <= count; i++) {
     doc.setPage(i)
+    if (logo) doc.addImage(logo.dataUrl, 'PNG', M, M - 1, logoW, logoH)
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(11)
-    doc.text(pdfText(head.company), M, M + 4)
+    doc.text(pdfText(head.company), nameX, M + 4)
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(7.5)
-    doc.text(doc.splitTextToSize(pdfText(head.address), W / 2)[0] ?? '', M, M + 8.5)
+    doc.text(doc.splitTextToSize(pdfText(head.address), W / 2)[0] ?? '', nameX, M + 8.5)
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(16)
     doc.text('TECH PACK', M + W, M + 5, { align: 'right' })
