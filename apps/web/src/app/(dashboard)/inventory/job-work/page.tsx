@@ -1021,13 +1021,74 @@ function JobWorkScreen() {
 
   return (
     <div className="space-y-4">
-      {/* The title, the two tabs beside it, and the buttons on the right: one line. */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-4">
-          <div>
+      {/* Two rows, aligned at any width (owner, 15 Dec 2026: the header looked unstructured):
+          the title and the buttons, then the tabs and today's alerts. */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
             <h1 className="page-title">Job Work Out</h1>
             <p className="text-muted-foreground text-xs">Goods sent to job workers on a Job Work Challan, received back and inspected</p>
           </div>
+          <div className="ml-auto">
+            {view === 'orders' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {mayReceive && (
+                  <button className="btn-secondary" onClick={() => setReceiving({ challanId: null })}>
+                    <PackageCheck size={15} /> Receive back
+                  </button>
+                )}
+                {/* Job work starts with Send out: its order is made with the challan. No planning an
+                    order first (owner, 15 Dec 2026: "remove plan order option, it's making it complicated"). */}
+                <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
+                  <Send size={15} /> Send out
+                </button>
+              </div>
+            ) : view === 'inspect' ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button className="btn-ghost" onClick={() => void loadInspect()} disabled={inspectLoading} title="Refresh">
+                  <RefreshCw size={15} className={inspectLoading ? 'animate-spin' : undefined} />
+                </button>
+                {mayReceive && (
+                  <button className="btn-primary" onClick={() => setReceiving({ challanId: null })} data-hotkey="new" aria-keyshortcuts="Alt+N">
+                    <PackageCheck size={15} /> Receive back
+                  </button>
+                )}
+              </div>
+            ) : view === 'settle' ? null : (
+              <div className="flex flex-wrap items-center gap-2">
+                <button className="btn-ghost" onClick={() => void load()} disabled={loading} title="Refresh">
+                  <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={() => void exportRows()}
+                  disabled={exporting || shown.length === 0}
+                  title={narrowed ? 'Export the rows the filters leave' : 'Export every row'}
+                >
+                  {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Export
+                </button>
+                {/* One job worker's account: sent, back, wasted, still with them. */}
+                <Link
+                  href={`/print/job-work-statement${picked.worker?.length === 1 ? `?jobWorkerId=${picked.worker[0]}` : ''}`}
+                  target="_blank"
+                  className="btn-secondary"
+                  title="What a job worker was sent, what came back and what they still hold"
+                >
+                  <FileText size={15} /> Statement
+                </Link>
+                {mayReceive && (
+                  <button className="btn-secondary" onClick={() => setReceiving({ challanId: null })}>
+                    <PackageCheck size={15} /> Receive back
+                  </button>
+                )}
+                <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
+                  <Send size={15} /> Send out
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex rounded-lg border border-border bg-secondary p-1" role="tablist">
             {([
               { key: 'orders', label: 'Orders', icon: ClipboardList },
@@ -1055,75 +1116,18 @@ function JobWorkScreen() {
               </button>
             ))}
           </div>
+          {alerts.length > 0 && (
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2" aria-label="Job work alerts">
+              {alerts.map((a) => (
+                <Link key={a.key} href={a.href} title={a.message} className={`${a.tone === 'bad' ? 'badge-danger' : 'badge-warning'} inline-flex items-center gap-1.5 hover:underline`}>
+                  <ShieldAlert size={12} aria-hidden /> {a.title}
+                  <span className="tabular-nums font-semibold">{a.count}</span>
+                </Link>
+              ))}
+            </div>
+          )}
         </div>
-        {view === 'orders' ? (
-          <div className="flex flex-wrap items-center gap-2">
-            {mayReceive && (
-              <button className="btn-secondary" onClick={() => setReceiving({ challanId: null })}>
-                <PackageCheck size={15} /> Receive back
-              </button>
-            )}
-            {/* Job work starts with Send out: its order is made with the challan. No planning an
-                order first (owner, 15 Dec 2026: "remove plan order option, it's making it complicated"). */}
-            <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
-              <Send size={15} /> Send out
-            </button>
-          </div>
-        ) : view === 'inspect' ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <button className="btn-ghost" onClick={() => void loadInspect()} disabled={inspectLoading} title="Refresh">
-              <RefreshCw size={15} className={inspectLoading ? 'animate-spin' : undefined} />
-            </button>
-            {mayReceive && (
-              <button className="btn-primary" onClick={() => setReceiving({ challanId: null })} data-hotkey="new" aria-keyshortcuts="Alt+N">
-                <PackageCheck size={15} /> Receive back
-              </button>
-            )}
-          </div>
-        ) : view === 'settle' ? null : (
-          <div className="flex flex-wrap items-center gap-2">
-            <button className="btn-ghost" onClick={() => void load()} disabled={loading} title="Refresh">
-              <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
-            </button>
-            <button
-              className="btn-secondary"
-              onClick={() => void exportRows()}
-              disabled={exporting || shown.length === 0}
-              title={narrowed ? 'Export the rows the filters leave' : 'Export every row'}
-            >
-              {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Export
-            </button>
-            {/* One job worker's account: sent, back, wasted, still with them. */}
-            <Link
-              href={`/print/job-work-statement${picked.worker?.length === 1 ? `?jobWorkerId=${picked.worker[0]}` : ''}`}
-              target="_blank"
-              className="btn-secondary"
-              title="What a job worker was sent, what came back and what they still hold"
-            >
-              <FileText size={15} /> Statement
-            </Link>
-            {mayReceive && (
-              <button className="btn-secondary" onClick={() => setReceiving({ challanId: null })}>
-                <PackageCheck size={15} /> Receive back
-              </button>
-            )}
-            <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
-              <Plus size={15} /> Send out
-            </button>
-          </div>
-        )}
       </div>
-
-      {alerts.length > 0 && (
-        <div className="flex flex-wrap gap-2" aria-label="Job work alerts">
-          {alerts.map((a) => (
-            <Link key={a.key} href={a.href} title={a.message} className={`${a.tone === 'bad' ? 'badge-danger' : 'badge-warning'} inline-flex items-center gap-1.5 hover:underline`}>
-              <ShieldAlert size={12} aria-hidden /> {a.title}
-              <span className="tabular-nums font-semibold">{a.count}</span>
-            </Link>
-          ))}
-        </div>
-      )}
 
       {view === 'orders' && <JobWorkOrdersTab />}
 
