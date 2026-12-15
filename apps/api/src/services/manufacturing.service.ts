@@ -5,6 +5,7 @@ import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
 import { bomColourless, bomCovers } from '../lib/bomColours'
 import { netSizeChanges } from './sizeChanges.service'
+import { openingPiecesOf } from './openingFloor.service'
 
 type Db = PrismaClient | Prisma.TransactionClient
 
@@ -224,9 +225,14 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
  * under a Fabric category). Thread, interlining, trims and packing are ours
  * unless the customer sent them. `swap` turns a row the other way — the
  * plan's "ours / customer's" switch — keyed by item and department.
+ *
+ * Opening pieces placed on the order (docs/superpowers/specs/2026-12-15-
+ * opening-wip-on-floor-design.md §7) are left out, size by size: their
+ * materials were used before go-live. An order made for opening needs
+ * nothing; one made before needs only the pieces still to cut.
  */
 export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<string> } = {}) {
-  const jumped = await netSizeChanges(db, { moId })
+  const [jumped, opened] = await Promise.all([netSizeChanges(db, { moId }), openingPiecesOf(db, moId)])
   const mo = await db.manufacturingOrder.findUnique({
     where: { id: moId },
     select: {
@@ -334,13 +340,18 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
   const missing: Array<{ style: string; color: string; pieces: number }> = []
 
   for (const line of mo.lines) {
+    // Less the opening pieces: what the floor still makes of each size, and in all.
+    const openedOf = (sizeId: string | null) => opened.get(`${line.id}|${sizeId ?? ''}`) ?? 0
+    const toMake = line.sizes.map((sz) => ({ sizeId: sz.sizeId, qty: Math.max(0, sz.qty - openedOf(sz.sizeId)) }))
+    const openedOnLine = [...opened.entries()].filter(([k]) => k.startsWith(`${line.id}|`)).reduce((t, [, n]) => t + n, 0)
+    const totalToMake = Math.max(0, line.totalQty - openedOnLine)
     if (!line.bom) {
-      missing.push({ style: line.style.code, color: line.color, pieces: line.totalQty })
+      missing.push({ style: line.style.code, color: line.color, pieces: totalToMake })
       continue
     }
     // Each size as it is now made: the plan moved by size jumps at stitching
     // (20 cut as M made as L: M 180, L 170). The line's total is the same.
-    const revised = line.sizes.map((sz) => ({ sizeId: sz.sizeId, qty: Math.max(0, sz.qty + jumped(line.id, sz.sizeId)) }))
+    const revised = toMake.map((sz) => ({ sizeId: sz.sizeId, qty: Math.max(0, sz.qty + jumped(line.id, sz.sizeId)) }))
     for (const b of line.bom.lines) {
       const cat = b.componentItem.category
       const isFabric = /fabric/i.test(cat?.name ?? '') || /fabric/i.test(cat?.parent?.name ?? '')
@@ -351,10 +362,10 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       // sizes planned, so it stays on the plan. A material the same for every
       // size comes to the same total either way.
       const cutBefore = isFabric || /cutting/i.test(b.department?.name ?? '') || (!!b.department && (firstStepOf.get(b.department.id) ?? Infinity) < jumpAt)
-      const counts = b.sizes.length && !cutBefore ? revised : line.sizes
+      const counts = b.sizes.length && !cutBefore ? revised : toMake
       const required = line.sizes.length
         ? counts.reduce((s, sz) => s + sz.qty * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
-        : line.totalQty * Number(b.effectiveQty)
+        : totalToMake * Number(b.effectiveQty)
       const baseKey = `${b.componentItem.id}|${b.department?.id ?? ''}`
       const byDefault = !!orderCustomer && (b.customerSupplied || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
       const theirs = !!orderCustomer && (opts.swap?.has(baseKey) ? !byDefault : byDefault)

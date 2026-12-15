@@ -723,8 +723,8 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
  *
  * Its plan stays open, released or not and with requisitions raised or not,
  * until work has really started on it: material issued from the store to
- * it, cutting recorded, pieces packed, or the order finished. After that the
- * floor is working to the plan as it stands.
+ * it, cutting recorded, opening pieces placed on the floor, pieces packed, or
+ * the order finished. After that the floor is working to the plan as it stands.
  */
 export async function moEditBlock(db: Prisma.TransactionClient | typeof prisma, mo: { id: string; moNumber: string; status: string }) {
   if (mo.status === 'COMPLETED' || mo.status === 'CLOSED') return `${mo.moNumber} is ${mo.status.toLowerCase()}, so it can no longer be changed.`
@@ -738,7 +738,9 @@ export async function moEditBlock(db: Prisma.TransactionClient | typeof prisma, 
     select: { mrNumber: true },
   })
   if (issued) return `The store has issued material to ${mo.moNumber} (${issued.mrNumber}), so its plan can no longer be changed.`
-  const cut = await db.cuttingOrder.findFirst({ where: { moId: mo.id, status: { not: 'CANCELLED' } }, select: { cutOrderNumber: true } })
+  const cut = await db.cuttingOrder.findFirst({ where: { moId: mo.id, status: { not: 'CANCELLED' } }, select: { cutOrderNumber: true, isOpening: true }, orderBy: { isOpening: 'asc' } })
+  // An opening cut record is no cutting: its pieces were put on the floor at their stage (opening stock).
+  if (cut?.isOpening) return `${mo.moNumber} has opening pieces on the floor: its plan is fixed.`
   if (cut) return `Cutting is recorded on ${mo.moNumber} (${cut.cutOrderNumber}), so its plan can no longer be changed.`
   const packed = await db.manufacturingOrder.count({ where: { id: mo.id, fgReceipts: { some: { cancelledAt: null } } } })
   if (packed) return `Pieces of ${mo.moNumber} are packed, so its plan can no longer be changed.`

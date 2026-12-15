@@ -13,13 +13,24 @@
  * their own — as cut, as received, done and sent on there, and as through
  * those stages for sending to the last one — and the order starts on the
  * opening date.
+ *
+ * Section `place` (Task 3): which order each opening row goes on (spec §6) and
+ * how it is placed (§7), one check per rule of §6 and row of §12 — the way and
+ * the "Goes to" words, or the exact refusal words — and the figures, material
+ * plan, plan lock and cutting rule that follow from placing.
  */
 import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
-import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/production.routes'
+import { createMo, createMoSchema, moEditBlock, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { destinationsOf, figuresFrom, stepFigures, syncProgress } from '../apps/api/src/services/floor.service'
 import { postEvent } from '../apps/api/src/services/wip.service'
+import { planOpeningFloor, placeOpeningFloor, type OpeningFloorRow } from '../apps/api/src/services/openingFloor.service'
+import { materialPlan } from '../apps/api/src/services/manufacturing.service'
+import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
+import { boardCards } from '../apps/api/src/services/jobCard.service'
+import { defaultBrand } from '../apps/api/src/lib/brandRules'
+import { runningPart } from '../apps/api/src/lib/brandNumber'
 import { resolveSection } from '../apps/api/src/reports/sections'
 import { floorPerformance } from '../apps/api/src/reports/definitions/floor-performance'
 import { wipReconciliation } from '../apps/api/src/reports/definitions/wip-reconciliation'
@@ -72,6 +83,12 @@ async function main() {
   const cutOp = await prisma.operation.findFirstOrThrow({ where: { kind: 'CUTTING', isActive: true } })
   const sewOp = await prisma.operation.findFirstOrThrow({ where: { kind: 'STITCHING', isActive: true } })
   const washDept = await prisma.department.findFirstOrThrow({ where: { isActive: true, id: { notIn: [sewOp.departmentId, cutOp.departmentId] } } })
+  // Section place: a process not on the test route, a size of another size run, material to issue, a store.
+  const offRouteDept = await prisma.department.findFirstOrThrow({ where: { isActive: true, id: { notIn: [sewOp.departmentId, cutOp.departmentId, washDept.id] } } })
+  const foreignSize = await prisma.size.findFirst({ where: { sizeGroupId: { not: style.sizeGroupId! } } })
+  const raw = await prisma.item.findFirstOrThrow({ where: { isActive: true, type: 'RAW_MATERIAL' }, orderBy: { code: 'asc' } })
+  const store = await prisma.warehouse.findFirstOrThrow({ where: { isActive: true } })
+  const jobWorker = await prisma.supplier.findFirst({ select: { id: true, name: true } })
   const zone = daysIn('Asia/Kolkata')
   const today = zone.day(new Date())
 
@@ -247,6 +264,309 @@ async function main() {
           gradedAt(fStitch.id).bGrade === 4 && gradedAt(fStitch.id).received === 10 && gradedAt(fWash.id).yetToCome === 6,
           graded,
         )
+
+        // ── section place ──
+        // The test route: cutting, this run's own stitching, washing — three departments, so a row's
+        // process names one stage. The style has two more colours (one with no approved BOM), a
+        // finished item for each, and no brand of its own unless a check gives it one.
+        if (cutOp.departmentId === sewOp.departmentId) throw new Error('test data: cutting and stitching share a department')
+        const S2 = sizes[1]
+        if (!S2) throw new Error('test data: the style needs two sizes')
+        const [atCut, atSew, atWash] = [cutOp.departmentId, sewOp.departmentId, washDept.id]
+        const routeWords = `${cutOp.name} → ${stitch.name} → ${washing.name}`
+        const color2 = `ZZ Opening 2 ${stamp}`
+        const color3 = `ZZ Opening 3 ${stamp}`
+        const color4 = `ZZ Opening 4 ${stamp}`
+        await tx.style.update({ where: { id: style.id }, data: { colors: { push: [color2, color3, color4] }, brandId: null } })
+        await approvedBom(tx, style.id, color2)
+        await approvedBom(tx, style.id, color4)
+        for (const [c, tag] of [[color2, '2'], [color3, '3']]) {
+          await tx.item.create({
+            data: { code: `ZZ-FGO${tag}-${stamp}`, name: 'Opening floor test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color: c, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
+          })
+        }
+        const brandB = await tx.brand.create({ data: { companyId: company.id, name: `ZZ Opening B ${stamp}`, code: `ZB${stamp.slice(-5)}`, docPrefix: `ZB${stamp.slice(-3)}`, type: 'LD_COTTON_MILLS' } })
+        const entry1 = await tx.openingStock.create({ data: { number: `ZZ-OPS1-${stamp}`, createdById: user.id } })
+        const entry2 = await tx.openingStock.create({ data: { number: `ZZ-OPS2-${stamp}`, createdById: user.id } })
+        let rowNo = 0
+        const opening = (o: Partial<OpeningFloorRow>): OpeningFloorRow => {
+          rowNo += 1
+          return {
+            key: `r${rowNo}`, rowNo, styleId: style.id, colour: color, itemId: fg.id, sizeId: S.id, qty: 10, departmentId: atSew, unitWarehouseId: null,
+            status: 'OK', orderRef: null, brandId, ownerCustomerId: null, ownership: 'OWNED', bundleRef: null, openingDate: openedOn, ...o,
+          }
+        }
+        const plan1 = async (r: OpeningFloorRow) => (await planOpeningFloor(tx, [r])).get(r.key)!
+        const words = (p: { problems: string[] }) => p.problems[0] ?? ''
+        const moOf = (id: string) => tx.manufacturingOrder.findUniqueOrThrow({ where: { id }, include: { lines: { include: { sizes: true } }, steps: { orderBy: { sequence: 'asc' } } } })
+        const stepNamed = (mo: Awaited<ReturnType<typeof moOf>>, name: string) => mo.steps.find((s) => s.name === name)!
+        const sitting = async (bundleId: string, stepId: string, bucket: 'WIP' | 'DONE' | 'REJECTED' | 'B_GRADE') =>
+          (await tx.wipEntry.aggregate({ where: { bundleId, stepId, bucket, vendorId: null }, _sum: { qty: true } }))._sum.qty ?? 0
+
+        // §6.4: an empty reference makes a direct MO for opening.
+        const rEmpty = opening({ bundleRef: 'OLD-B1' })
+        const pEmpty = await plan1(rEmpty)
+        check(
+          'empty reference → a new opening MO',
+          pEmpty.goesTo?.way === 'NEW_OPENING_MO' && pEmpty.goesTo.label === 'New production order (opening)' && pEmpty.goesTo.moId === null && pEmpty.goesTo.stepName === stitch.name && !pEmpty.problems.length,
+          pEmpty,
+        )
+        const placedEmpty = await placeOpeningFloor(tx, [rEmpty], entry1, user.id)
+        const m1 = await moOf(placedEmpty.mos[0].id)
+        const b1 = placedEmpty.placed.get(rEmpty.key)!
+        const b1Row = await tx.productionBundle.findUniqueOrThrow({ where: { id: b1.bundleId }, include: { cuttingOrder: true } })
+        check(
+          'placed: purpose STOCK, no old reference, released, made by the entry',
+          placedEmpty.mos.length === 1 && placedEmpty.mos[0].made && m1.purpose === 'STOCK' && m1.openingRef === null && m1.status === 'RELEASED' && m1.openingEntryId === entry1.id && m1.brandId === brandId,
+          { mos: placedEmpty.mos, purpose: m1.purpose, openingRef: m1.openingRef, status: m1.status, openingEntryId: m1.openingEntryId },
+        )
+        check('placed: a job card, the plan and the cut total are the pieces', (await tx.jobCard.count({ where: { moId: m1.id } })) === 1 && m1.totalCutQty === 10 && m1.totalPlannedQty === 10, m1)
+        check(
+          'placed: one bundle with its old reference, on an opening cut of its own number',
+          b1Row.oldRef === 'OLD-B1' && b1Row.qty === 10 && b1.code === `${m1.moNumber}-B001` && b1.moId === m1.id &&
+            b1Row.cuttingOrder.isOpening && b1Row.cuttingOrder.status === 'COMPLETED' && b1Row.cuttingOrder.actualPieces === 10 && b1Row.cuttingOrder.cutOrderNumber === `OPEN/${runningPart(m1.moNumber)}/01`,
+          { b1, cut: b1Row.cuttingOrder },
+        )
+        const ev1 = await tx.wipEvent.findFirst({ where: { moId: m1.id, type: 'OPENING' } })
+        check(
+          'placed: OPENING at its stage, in hand, dated the opening date, with no contractor',
+          (await sitting(b1.bundleId, stepNamed(m1, stitch.name).id, 'WIP')) === 10 && ev1?.stepId === stepNamed(m1, stitch.name).id && ev1.eventDate.getTime() === openedOn.getTime() && ev1.contractorId === null,
+          ev1,
+        )
+        check('placed: no stock-ledger row for the garment', (await tx.stockLedger.count({ where: { itemId: fg.id } })) === 0)
+        check(
+          "placed: the bundle is linked to its opening cut, as a lay's bundles are (trace)",
+          (await tx.traceLink.count({ where: { parentKind: 'LAY', parentCode: b1Row.cuttingOrder.cutOrderNumber, childKind: 'BUNDLE', childCode: b1.code, eventType: 'BUNDLE', eventId: b1.bundleId, reversedAt: null } })) === 1,
+        )
+
+        // §6.4 and §6.3: an unknown reference makes an opening MO that keeps it; the same reference
+        // later (another entry, same brand and customer) grows that MO.
+        const ref = `ZZORD-${stamp}`
+        const rRef = opening({ orderRef: ref, qty: 6 })
+        const pRef = await plan1(rRef)
+        check('unknown reference → a new opening MO', pRef.goesTo?.way === 'NEW_OPENING_MO' && pRef.goesTo.label === `New production order (opening) · ref ${ref}`, pRef)
+        const mRef = await moOf((await placeOpeningFloor(tx, [rRef], entry1, user.id)).mos[0].id)
+        check('… which keeps the reference as its old order reference', mRef.openingRef === ref && mRef.openingEntryId === entry1.id, { openingRef: mRef.openingRef })
+        const rGrowNew = opening({ orderRef: `  ${ref.toLowerCase()} `, colour: color2, qty: 4, departmentId: atWash })
+        const rGrowSame = opening({ orderRef: ref, sizeId: S2.id, qty: 3 })
+        const pGrow = await planOpeningFloor(tx, [rGrowNew, rGrowSame])
+        const [g1, g2] = [pGrow.get(rGrowNew.key)!, pGrow.get(rGrowSame.key)!]
+        check(
+          'the same reference again → that opening MO grows',
+          g1.goesTo?.way === 'GROW_OPENING_MO' && g1.goesTo.moId === mRef.id && g1.goesTo.label === `${mRef.moNumber} (opening, adds to it) · ${washing.name}` &&
+            g2.goesTo?.way === 'GROW_OPENING_MO' && g2.goesTo.moId === mRef.id && g2.goesTo.label === `${mRef.moNumber} (opening, adds to it) · ${stitch.name}`,
+          [g1, g2],
+        )
+        const placedGrow = await placeOpeningFloor(tx, [rGrowNew, rGrowSame], entry2, user.id)
+        const mGrown = await moOf(mRef.id)
+        const [line1, line2] = [mGrown.lines.find((l) => l.color === color), mGrown.lines.find((l) => l.color === color2)]
+        check(
+          '… a new line for a new colour, more pieces on the same colour, the plan the sum of its lines',
+          placedGrow.mos.length === 1 && placedGrow.mos[0].id === mRef.id && !placedGrow.mos[0].made && mGrown.lines.length === 2 && line2?.totalQty === 4 &&
+            line1?.totalQty === 9 && line1.sizes.find((z) => z.sizeId === S2.id)?.qty === 3 && mGrown.totalPlannedQty === 13 && mGrown.totalCutQty === 13,
+          mGrown,
+        )
+        check("… a job card for the new line, and it stays the first entry's order", (await tx.jobCard.count({ where: { moId: mGrown.id } })) === 2 && mGrown.openingEntryId === entry1.id)
+
+        // Review focus 1: the same old reference under another brand is another order.
+        const rOther = opening({ orderRef: ref, brandId: brandB.id, qty: 2 })
+        const pOther = await plan1(rOther)
+        const placedOther = await placeOpeningFloor(tx, [rOther], entry2, user.id)
+        check('separate MO for another brand', pOther.goesTo?.way === 'NEW_OPENING_MO' && placedOther.mos[0].id !== mRef.id && (await moOf(placedOther.mos[0].id)).brandId === brandB.id, pOther)
+
+        // §6.4 brand: the row's; empty, the style's; the style without one, the default own brand.
+        await tx.style.update({ where: { id: style.id }, data: { brandId: brandB.id } })
+        const placedStyleBrand = await placeOpeningFloor(tx, [opening({ orderRef: `ZZSB-${stamp}`, brandId: null, qty: 2 })], entry2, user.id)
+        await tx.style.update({ where: { id: style.id }, data: { brandId: null } })
+        const placedDefault = await placeOpeningFloor(tx, [opening({ orderRef: `ZZDB-${stamp}`, brandId: null, qty: 2 })], entry2, user.id)
+        check("brand empty → the style's brand", (await moOf(placedStyleBrand.mos[0].id)).brandId === brandB.id)
+        check('… a style without one → the default own brand', (await moOf(placedDefault.mos[0].id)).brandId === (await defaultBrand(tx)).id)
+
+        // §6.4 purpose: a customer given makes it the customer's; their own material makes it job work.
+        const mCust = await moOf((await placeOpeningFloor(tx, [opening({ orderRef: `ZZC-${stamp}`, ownerCustomerId: cust.id, qty: 2 })], entry2, user.id)).mos[0].id)
+        const mJw = await moOf((await placeOpeningFloor(tx, [opening({ orderRef: `ZZJ-${stamp}`, ownerCustomerId: cust.id, ownership: 'CUSTOMER', qty: 2 })], entry2, user.id)).mos[0].id)
+        check('customer given → purpose CUSTOMER', mCust.purpose === 'CUSTOMER' && mCust.customerId === cust.id && !mCust.isJobWork, { purpose: mCust.purpose, jw: mCust.isJobWork })
+        check("customer's material → job work", mJw.purpose === 'CUSTOMER' && mJw.customerId === cust.id && mJw.isJobWork, { purpose: mJw.purpose, jw: mJw.isJobWork })
+
+        // §6.1: an MO number → that MO (way b), within its room. It started cutting after go-live
+        // (a later start date), so the opening date moves its start back.
+        const moP = (await releasedMo('P', 30)).mo
+        await tx.manufacturingOrder.update({ where: { id: moP.id }, data: { actualStartDate: new Date('2026-06-01T00:00:00.000Z') } })
+        const rP = opening({ orderRef: `  ${moP.moNumber.toLowerCase()} `, qty: 18 })
+        const pP = await plan1(rP)
+        check('an MO number → that MO (made before)', pP.goesTo?.way === 'EXISTING_MO' && pP.goesTo.moId === moP.id && pP.goesTo.label === `${moP.moNumber} (made before) · ${stitch.name}`, pP)
+        const placedP = await placeOpeningFloor(tx, [rP], entry2, user.id)
+        const mP = await moOf(moP.id)
+        check(
+          '… placed on it: no new MO, not marked as made by the entry, the cut total up by the pieces',
+          placedP.mos.length === 1 && placedP.mos[0].id === moP.id && !placedP.mos[0].made && mP.openingEntryId === null && mP.totalCutQty === 18 && mP.totalPlannedQty === 30,
+          { mos: placedP.mos, openingEntryId: mP.openingEntryId, cut: mP.totalCutQty },
+        )
+        check('an opening dated earlier moves the start date back', mP.actualStartDate?.getTime() === openedOn.getTime(), mP.actualStartDate)
+        check('no room: "only N left to place"', words(await plan1(opening({ orderRef: moP.moNumber, qty: 13 }))) === `${moP.moNumber} has only 12 of size ${S.code} left to place`)
+        check('an MO with no line for the colour is refused', words(await plan1(opening({ orderRef: moP.moNumber, colour: color2 }))) === `${moP.moNumber} has no line for ${style.code} in ${color2}.`)
+        check('size not on the line is refused', words(await plan1(opening({ orderRef: moP.moNumber, sizeId: S2.id }))) === `${moP.moNumber} has no size ${S2.code} on ${style.code} in ${color}.`)
+        if (foreignSize) {
+          check("a size not on the style's size run is refused", words(await plan1(opening({ sizeId: foreignSize.id }))) === `Size ${foreignSize.code} is not in ${style.code}'s size run.`)
+        }
+        check(
+          "a stage not on the MO's route is refused, naming the route",
+          words(await plan1(opening({ orderRef: moP.moNumber, departmentId: offRouteDept.id }))) === `${offRouteDept.name} is not on ${moP.moNumber}'s route (${routeWords}).`,
+        )
+        const moR = (await releasedMo('R', 10)).mo
+        const onR = async () => words(await plan1(opening({ orderRef: moR.moNumber, qty: 1 })))
+        await tx.manufacturingOrder.update({ where: { id: moR.id }, data: { heldAt: new Date(), holdReason: 'ZZ buyer query' } })
+        check('an MO on hold is refused', (await onR()) === `${moR.moNumber} is on hold (ZZ buyer query): resume it first.`)
+        await tx.manufacturingOrder.update({ where: { id: moR.id }, data: { heldAt: null, holdReason: null, status: 'CLOSED' } })
+        check('a closed MO is refused', (await onR()) === `${moR.moNumber} is closed, so nothing more goes on it.`)
+        await tx.manufacturingOrder.update({ where: { id: moR.id }, data: { status: 'COMPLETED' } })
+        check('a completed MO is refused', (await onR()) === `${moR.moNumber} is completed, so nothing more goes on it.`)
+        await tx.manufacturingOrder.update({ where: { id: moR.id }, data: { status: 'DRAFT' } })
+        check('a draft MO is refused', (await onR()) === `${moR.moNumber} is still a draft: release it first.`)
+
+        // §6.2: a sales order number.
+        const soP = (await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moP.id }, select: { so: { select: { id: true, soNumber: true, lines: { select: { id: true } } } } } })).so!
+        const viaSo = await plan1(opening({ orderRef: soP.soNumber, qty: 1 }))
+        check('an SO with one MO for the colour → that MO', viaSo.goesTo?.way === 'EXISTING_MO' && viaSo.goesTo.moId === moP.id, viaSo)
+        await createMo(tx, createMoSchema.parse({ soId: soP.id, lines: [{ soLineId: soP.lines[0].id, sizes: [{ sizeId: S.id, qty: 5 }] }] }), user.id)
+        check('an SO with two MOs for the colour is refused', words(await plan1(opening({ orderRef: soP.soNumber, qty: 1 }))) === `${soP.soNumber} has several production orders for this colour; give the MO number`)
+        const soNew = await prepareOrder(
+          tx,
+          createSalesOrderSchema.parse({ customerId: cust.id, brandId, lines: [{ itemId: fg.id, color, totalQty: 35, unitPrice: 300, sizes: [{ sizeId: S.id, qty: 20 }, { sizeId: S2.id, qty: 15 }] }] }),
+        )
+        const soN = await tx.salesOrder.create({ data: { ...soNew.header, soNumber: `ZZ-SON-${stamp}`, status: 'CONFIRMED', createdById: user.id, lines: { create: soNew.lines } }, include: { lines: true } })
+        check('an SO line with no room for the size is refused', words(await plan1(opening({ orderRef: soN.soNumber, qty: 21 }))) === `${soN.soNumber} has only 20 of size ${S.code} left to plan`)
+        const rN = opening({ orderRef: soN.soNumber, qty: 8 })
+        const pN = await plan1(rN)
+        check('an SO with no MO for the colour → a new MO for it', pN.goesTo?.way === 'NEW_FROM_SO' && pN.goesTo.label === `New production order for ${soN.soNumber}` && pN.goesTo.moId === null, pN)
+        const placedN = await placeOpeningFloor(tx, [rN], entry2, user.id)
+        const mN = await moOf(placedN.mos[0].id)
+        const nLine = mN.lines[0]
+        check(
+          "… linked to the SO, planned as the line's unplanned sizes, made by the entry",
+          placedN.mos[0].made && mN.soId === soN.id && nLine?.soLineId === soN.lines[0].id && nLine.sizes.find((z) => z.sizeId === S.id)?.qty === 20 &&
+            nLine.sizes.find((z) => z.sizeId === S2.id)?.qty === 15 && mN.totalPlannedQty === 35 && mN.totalCutQty === 8 && mN.openingEntryId === entry2.id && mN.status === 'RELEASED',
+          mN,
+        )
+        check('… the rest of the line still to cut', words(await plan1(opening({ orderRef: mN.moNumber, qty: 13 }))) === `${mN.moNumber} has only 12 of size ${S.code} left to place`)
+
+        // §6 release rule and §12: no approved BOM; no route; a process not on the style's route.
+        check(
+          'a colour without an approved BOM is refused',
+          words(await plan1(opening({ orderRef: `ZZNB-${stamp}`, colour: color3 }))) === `${style.code} in ${color3} has no approved BOM. Approve one in Masters → Bill of Materials.`,
+        )
+        check(
+          'a new opening MO needs the finished item of the style and colour',
+          words(await plan1(opening({ orderRef: `ZZNF-${stamp}`, colour: color4 }))) === `${style.code} ${color4} has no finished item yet, to book its pieces in as: add it first (Masters → Items & Products).`,
+        )
+        await tx.$executeRawUnsafe('SAVEPOINT noroute')
+        await tx.routing.updateMany({ where: { OR: [{ styleId: style.id }, { styleId: null }] }, data: { isActive: false } })
+        const noRoute = await plan1(opening({ orderRef: `ZZNR-${stamp}` }))
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT noroute')
+        check(
+          'a style without a route is refused',
+          words(noRoute) === `${style.code} has no route yet, so where its pieces can be is not known. Set one in Masters → Routings, then enter its semi-finished stock.`,
+          noRoute,
+        )
+        check("a stage not on the style's route is refused, naming the route", words(await plan1(opening({ departmentId: offRouteDept.id }))) === `${offRouteDept.name} is not on ${style.code}'s route (${routeWords}).`)
+
+        // §7 and §12: one order's pieces at several stages, sizes and statuses, in one entry.
+        const mixRef = `ZZMIX-${stamp}`
+        const mix = [
+          opening({ orderRef: mixRef, departmentId: atCut, qty: 5 }),
+          opening({ orderRef: mixRef, sizeId: S2.id, status: 'HOLD', qty: 4 }),
+          opening({ orderRef: mixRef, status: 'REJECTED', qty: 3 }),
+          opening({ orderRef: mixRef, departmentId: atWash, status: 'B_GRADE', qty: 2 }),
+          opening({ orderRef: mixRef, departmentId: atWash, sizeId: S2.id, qty: 6 }),
+        ]
+        const placedMix = await placeOpeningFloor(tx, mix, entry2, user.id)
+        const mMix = await moOf(placedMix.mos[0].id)
+        const [mixCut, mixSew, mixWash] = mMix.steps
+        const bOf = (i: number) => placedMix.placed.get(mix[i].key)!.bundleId
+        check(
+          'pieces of one order at several stages, sizes and statuses → one MO, one line, a bundle per row',
+          placedMix.mos.length === 1 && mMix.lines.length === 1 && (await tx.productionBundle.count({ where: { moId: mMix.id } })) === 5 && mMix.totalPlannedQty === 20 && mMix.totalCutQty === 20,
+          { mos: placedMix.mos, lines: mMix.lines.length },
+        )
+        const fromCut = (await destinationsOf(tx, { id: mMix.id, steps: mMix.steps }, mixCut.id))[0]
+        check('pieces at cutting are done there, ready to send on', (await sitting(bOf(0), mixCut.id, 'DONE')) === 5 && fromCut?.caps[bOf(0)] === 5, fromCut)
+        const mixEvents = await tx.wipEvent.findMany({ where: { moId: mMix.id, type: 'OPENING' }, select: { notes: true, entries: { select: { bundleId: true } } } })
+        const noteOf = (i: number) => mixEvents.find((e) => e.entries.some((x) => x.bundleId === bOf(i)))?.notes ?? ''
+        check(
+          'Hold and Rejected wait for a decision at their stage, the status kept in the note',
+          (await sitting(bOf(1), mixSew.id, 'REJECTED')) === 4 && (await sitting(bOf(2), mixSew.id, 'REJECTED')) === 3 && noteOf(1).includes('Hold') && noteOf(2).includes('Rejected'),
+          mixEvents.map((e) => e.notes),
+        )
+        check('B-Grade is set aside as B-grade at its stage', (await sitting(bOf(3), mixWash.id, 'B_GRADE')) === 2)
+        check('pieces at the last stage are in hand there', (await sitting(bOf(4), mixWash.id, 'WIP')) === 6)
+
+        // Figures carried from Task 2's review.
+        const mixFigs = await stepFigures(tx, mMix.id, mMix.steps, mMix.totalPlannedQty)
+        const sewFig = mixFigs.find((x) => x.stepId === mixSew.id)!
+        check('an opening at Washing reads as received, done and sent on at Stitching', sewFig.received === 7 + 8 && sewFig.completed === 8 && sewFig.sentOn === 8, sewFig)
+        check("a Rejected opening lands in its stage's rejected", sewFig.rejected === 7 && sewFig.rejectedNow === 7, sewFig)
+        const mRc = await moOf((await placeOpeningFloor(tx, [opening({ orderRef: `ZZRC-${stamp}`, departmentId: atCut, status: 'REJECTED', qty: 5 })], entry2, user.id)).mos[0].id)
+        const rcCut = (await stepFigures(tx, mRc.id, mRc.steps, mRc.totalPlannedQty)).find((x) => x.stepId === mRc.steps[0].id)!
+        const rcNeeds = await boardCards(tx, { moId: mRc.id, needs: 'cutting', page: 1, limit: 10 })
+        check("a Rejected opening at cutting counts as cutting's work: the job card has no cutting to do", rcCut.completed === 5 && rcNeeds.total === 0, { rcCut, needsCutting: rcNeeds.total })
+        const grownCards = await boardCards(tx, { moId: mGrown.id, show: 'all', page: 1, limit: 10 })
+        const card2 = grownCards.data.find((c) => c.line.color === color2)
+        const [card2Sew, card2Wash] = [card2?.steps.find((s) => s.name === stitch.name)?.figures, card2?.steps.find((s) => s.name === washing.name)?.figures]
+        check(
+          "the job card's own figures show the opening pieces",
+          card2Wash?.received === 4 && card2Wash.inHand === 4 && card2Sew?.received === 4 && card2Sew.sentOn === 4,
+          card2?.steps.map((s) => ({ name: s.name, f: s.figures })),
+        )
+
+        // §7: a stage done outside. With no unit: the exact words. At a unit's store: refused (§15, see the report).
+        const pWash = stepNamed(mP, washing.name)
+        await tx.mOStep.update({ where: { id: pWash.id }, data: { execution: 'OUTSOURCED' } })
+        check(
+          'a stage done outside with no unit is refused',
+          words(await plan1(opening({ orderRef: moP.moNumber, departmentId: atWash, qty: 1 }))) ===
+            `${washing.name} is done outside: give the unit's store as Location, or enter the pieces at the stage before if they have not gone out yet.`,
+        )
+        if (jobWorker) {
+          const unitStore = await tx.warehouse.create({ data: { companyId: company.id, name: `ZZ unit ${stamp}`, code: `ZZU${stamp}`, kind: 'JOB_WORK', jobWorkerId: jobWorker.id } })
+          check(
+            'pieces at an outside unit are refused, saying what to do',
+            words(await plan1(opening({ orderRef: moP.moNumber, departmentId: atWash, unitWarehouseId: unitStore.id, qty: 1 }))) ===
+              `Pieces at ${jobWorker.name}, an outside unit, are not entered on the floor as opening: enter them once they are back, at the process they go to next.`,
+          )
+        }
+        await tx.mOStep.update({ where: { id: pWash.id }, data: { execution: 'IN_HOUSE' } })
+
+        // §12: an order already cut in the ERP, with more pieces from before go-live: way (b), within
+        // the line's room — its real cut counts against the room, and the opening date moves its start back.
+        const moK = (await releasedMo('K', 30)).mo
+        await tx.materialRequisition.create({
+          data: { mrNumber: `ZZ-MRK-${stamp}`, moId: moK.id, departmentId: cutOp.departmentId, status: 'APPROVED', lines: { create: [{ itemId: raw.id, requestedQty: 100, issuedQty: 100, warehouseId: store.id }] } },
+        })
+        await createCutting(tx, moK.id, cuttingSchema.parse({ fabricItemId: raw.id, fabricUsed: 1, sizes: [{ sizeId: S.id, qty: 10 }] }), user.id)
+        const rK = opening({ orderRef: moK.moNumber, qty: 15 })
+        const placedK = (await placeOpeningFloor(tx, [rK], entry2, user.id)).placed.get(rK.key)!
+        const mK = await moOf(moK.id)
+        const kCut = (await stepFigures(tx, mK.id, mK.steps, mK.totalPlannedQty)).find((x) => x.stepId === mK.steps[0].id)!
+        check(
+          'an order already cut in the ERP takes opening pieces within its room',
+          mK.totalCutQty === 25 && kCut.received === 25 && placedK.code === `${mK.moNumber}-B002` && mK.actualStartDate?.getTime() === openedOn.getTime(),
+          { cut: mK.totalCutQty, received: kCut.received, code: placedK.code, start: mK.actualStartDate },
+        )
+        check('… its real cut counts against the room', words(await plan1(opening({ orderRef: moK.moNumber, qty: 6 }))) === `${moK.moNumber} has only 5 of size ${S.code} left to place`)
+
+        // §7 materials, plan lock, and the cutting rule.
+        const required = async (moId: string) => (await materialPlan(tx, moId)).rows.reduce((t, r) => t + r.required, 0)
+        check('the material plan of an opening MO asks nothing for its opening pieces', (await required(m1.id)) === 0)
+        check('… of an MO made before, only the pieces still to cut', (await required(moP.id)) === 12)
+        check('an MO with opening pieces has its plan fixed', (await moEditBlock(tx, m1)) === `${m1.moNumber} has opening pieces on the floor: its plan is fixed.`)
+        await tx.materialRequisition.create({
+          data: { mrNumber: `ZZ-MRO-${stamp}`, moId: moP.id, departmentId: cutOp.departmentId, status: 'APPROVED', lines: { create: [{ itemId: raw.id, requestedQty: 100, issuedQty: 100, warehouseId: store.id }] } },
+        })
+        const cutOn = (qty: number) => refused(() => createCutting(tx, moP.id, cuttingSchema.parse({ fabricItemId: raw.id, fabricUsed: 1, sizes: [{ sizeId: S.id, qty }] }), user.id))
+        const tooMany = await cutOn(13)
+        check('cutting more than planned − cut − opening is refused', tooMany.code === 'MORE_THAN_PLANNED', tooMany)
+        const theRest = await cutOn(12)
+        check('… the rest can be cut', theRest.code === null, theRest)
 
         throw ROLLBACK
       },

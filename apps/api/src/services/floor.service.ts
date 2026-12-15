@@ -1742,8 +1742,12 @@ export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pi
     const straightOn = outOf(s.id, 'WIP', ['DISPATCH', 'EXCESS', 'PACK'])
     // Done pieces made as another size here count as done in the size they
     // are made as; for a job card or an order the two sides cancel out.
+    // Opening pieces at a cutting step were cut before go-live whatever they
+    // are now (done, rejected, B-grade): all of them are cutting's work there.
+    // At any other step only those placed as done are.
     const completed =
-      inOf(s.id, 'DONE', ['CUT', 'OPENING', 'PROCESS', 'VENDOR_RETURN', 'REWORK_DONE', 'DECIDE', 'SIZE_CHANGE']) -
+      inOf(s.id, 'DONE', ['CUT', 'PROCESS', 'VENDOR_RETURN', 'REWORK_DONE', 'DECIDE', 'SIZE_CHANGE']) +
+      (s.kind === 'CUTTING' ? openedHere : inOf(s.id, 'DONE', ['OPENING'])) -
       outOf(s.id, 'DONE', ['DECIDE', 'SIZE_CHANGE']) +
       straightOn +
       openedPast
