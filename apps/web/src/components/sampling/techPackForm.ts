@@ -230,8 +230,18 @@ export function makeProblem(content: TechPackContent, nextVersion: number): stri
 /** Whether what the tech pack prints from the sample (colours, materials, measurements) differs from the newest version's. */
 export function techPackChangedSince(printedNow: Record<string, unknown>, lastPrinted: Record<string, unknown> | null): boolean {
   if (!lastPrinted) return false
-  const pick = (p: Record<string, unknown>) => JSON.stringify([p.colours ?? null, p.materials ?? null, p.measurements ?? null])
+  const pick = (p: Record<string, unknown>) => canonical([p.colours ?? null, p.materials ?? null, p.measurements ?? null])
   return pick(printedNow) !== pick(lastPrinted)
+}
+/** JSON with every object's keys in one order: the database keeps them in its own. */
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`
+  if (v && typeof v === 'object')
+    return `{${Object.keys(v as Record<string, unknown>)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
+      .join(',')}}`
+  return JSON.stringify(v ?? null)
 }
 
 /** The care label: every wash care in words, and the symbols among them in the standard order. */

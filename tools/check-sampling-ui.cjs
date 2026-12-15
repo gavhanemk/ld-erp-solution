@@ -3278,6 +3278,9 @@ check('the sample has changed since the last version only when what the tech pac
   assert.equal(tpf.techPackChangedSince(printed, null), false)
   assert.equal(tpf.techPackChangedSince({ ...printed, route: ['other'] }, printed), false)
   assert.equal(tpf.techPackChangedSince({ ...printed, measurements: [{ name: 'Length' }] }, printed), true)
+  // The database keeps the printed snapshot with its keys in its own order: that is no change.
+  const fromDb = { measurements: [{ unit: 'cm', name: 'Chest' }], materials: [], colours: [{ revision: 2, colour: 'Navy' }] }
+  assert.equal(tpf.techPackChangedSince({ colours: [{ colour: 'Navy', revision: 2 }], materials: [], measurements: [{ name: 'Chest', unit: 'cm' }] }, fromDb), false)
 })
 check('the care label lists every wash care in words, and the symbols it has', () => {
   const care = tpf.careLines(['Machine wash 30°', 'Hand dry flat'], [{ label: 'Machine wash 30°', behavesAs: 'WASH_30' }])
