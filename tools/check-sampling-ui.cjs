@@ -3214,7 +3214,9 @@ check('a new draft starts from the facts, or from the last version without sketc
   assert.equal(fresh.cover.madeBy, 'Priya')
   assert.equal(fresh.cover.buyerStyleRef, 'BS-01')
   assert.deepEqual(fresh.construction.map((c) => c.area), ['Collar', 'Cuff', 'Placket', 'Pocket'])
-  assert.deepEqual(Object.keys(fresh.include).sort(), [...tpShared.TECH_PACK_STAGE_ONE].sort())
+  // All ten sections in, but Artwork, which waits for a row (stage 2).
+  assert.deepEqual(Object.keys(fresh.include).sort(), [...tpShared.TECH_PACK_SECTIONS].sort())
+  assert.deepEqual(tpShared.TECH_PACK_SECTIONS.filter((s) => !fresh.include[s]), ['artwork'])
   const last = {
     ...tpShared.emptyTechPackContent(),
     cover: { ...fresh.cover, madeBy: 'Asha', frontSketch: 'k2' },
@@ -3241,6 +3243,46 @@ check('a draft carried into a new round keeps its supplier notes and drops sketc
   const fresh = tpf.freshenDraft(request, draft)
   assert.deepEqual(fresh.materials.map((m) => [m.lineId, m.supplierRef]), [['a2', 'LBL-77']])
   assert.deepEqual(fresh.sketches.map((s) => s.key), ['k1'])
+})
+check('a new version’s draft starts with what changed empty and keeps the log and only the sizes made', () => {
+  const request = { ...packInput().request, rounds: tpRounds, attachments: [] }
+  const last = {
+    ...tpShared.emptyTechPackContent(),
+    revision: { changed: 'Sleeve shortened 1 cm' },
+    log: [{ version: 1, date: '2026-12-15', revision: 1, changed: 'First version', by: 'Priya' }],
+    labels: { ...tpShared.emptyTechPackLabels(), ratio: { m: 2, l: 1, xl: 1 } },
+  }
+  const next = tpf.startDraft(request, 'Priya', last)
+  assert.equal(next.revision.changed, '')
+  assert.equal(next.log.length, 1)
+  // Navy (R2) makes M and L; White (R1) makes M: XL is no size the style makes now.
+  assert.deepEqual(next.labels.ratio, { m: 2, l: 1 })
+})
+check('the buyer’s comments of every round are there to copy from', () => {
+  assert.deepEqual(tpf.buyerComments(tpRounds), [{ revision: 1, colour: 'Navy', result: 'CHANGES_REQUIRED', comments: 'Shorten sleeve 1 cm' }])
+})
+check('a version’s log line says what changed, and v1 is the first version', () => {
+  const base = { ...tpShared.emptyTechPackContent(), revision: { changed: '  Sleeve shortened  ' } }
+  const two = tpf.withLogLine(base, { version: 2, date: '2026-12-15', revision: 2, by: 'Priya' })
+  assert.deepEqual(two.log, [{ version: 2, date: '2026-12-15', revision: 2, changed: 'Sleeve shortened', by: 'Priya' }])
+  const one = tpf.withLogLine({ ...base, revision: { changed: '' } }, { version: 1, date: '2026-12-15', revision: 1, by: 'Priya' })
+  assert.equal(one.log[0].changed, 'First version')
+})
+check('from v2 on, Make PDF asks what changed', () => {
+  const blank = tpShared.emptyTechPackContent()
+  assert.equal(tpf.makeProblem(blank, 1), null)
+  assert.equal(tpf.makeProblem(blank, 2), 'Say what changed in this version, at the top of the tech pack.')
+  assert.equal(tpf.makeProblem({ ...blank, revision: { changed: 'Collar changed' } }, 2), null)
+})
+check('the sample has changed since the last version only when what the tech pack prints has', () => {
+  const printed = { colours: [{ colour: 'Navy' }], materials: [], measurements: [{ name: 'Chest' }] }
+  assert.equal(tpf.techPackChangedSince(printed, null), false)
+  assert.equal(tpf.techPackChangedSince({ ...printed, route: ['other'] }, printed), false)
+  assert.equal(tpf.techPackChangedSince({ ...printed, measurements: [{ name: 'Length' }] }, printed), true)
+})
+check('the care label lists every wash care in words, and the symbols it has', () => {
+  const care = tpf.careLines(['Machine wash 30°', 'Hand dry flat'], [{ label: 'Machine wash 30°', behavesAs: 'WASH_30' }])
+  assert.deepEqual(care, { words: ['Machine wash 30°', 'Hand dry flat'], symbols: ['WASH_30'] })
 })
 check('the cover says which round and milestone the tech pack is for', () => {
   const request = { ...packInput().request, rounds: tpRounds }

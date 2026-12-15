@@ -1,12 +1,15 @@
 import {
   CONSTRUCTION_AREAS,
-  TECH_PACK_STAGE_ONE,
+  TECH_PACK_SECTIONS,
   colourKey,
   emptyTechPackContent,
   normaliseDecision,
   normaliseSpec,
+  printSymbols,
+  washCareLines,
   type SampleBomLine,
   type TechPackContent,
+  type TechPackLogLine,
 } from '@ld-erp/shared'
 import type { SampleRequest, SampleRound } from './types'
 
@@ -157,11 +160,13 @@ export function startDraft(
   userName: string,
   last: TechPackContent | null
 ): TechPackContent {
-  if (last) return freshenDraft(request, last)
+  // The next version: what changed is typed again; the log goes on.
+  if (last) return { ...freshenDraft(request, last), revision: { changed: '' } }
   const fresh = emptyTechPackContent()
   return {
     ...fresh,
-    include: Object.fromEntries(TECH_PACK_STAGE_ONE.map((s) => [s, true])),
+    // Every section in, but Artwork until a row is added (stage 2).
+    include: Object.fromEntries(TECH_PACK_SECTIONS.map((s) => [s, s !== 'artwork'])),
     cover: { ...fresh.cover, madeBy: userName, buyerStyleRef: request.buyerStyleRef ?? '' },
     construction: CONSTRUCTION_AREAS.slice(0, 4).map((area, i) => ({
       key: `c${i + 1}`,
@@ -188,12 +193,51 @@ export function freshenDraft(
   const sketches = content.sketches.filter((s) => files.has(s.attachmentId))
   const kept = (key: string | null) => (key && sketches.some((s) => s.key === key) ? key : null)
   const colours = styleColours(request.rounds)
+  // The carton ratio keeps only the sizes the style is made in now.
+  const made = new Set(colours.flatMap((c) => c.sizes.filter((z) => z.qty > 0).map((z) => z.sizeId)))
+  const ratio = Object.fromEntries(Object.entries(content.labels.ratio).filter(([sizeId]) => made.has(sizeId)))
   return {
     ...content,
     cover: { ...content.cover, frontSketch: kept(content.cover.frontSketch), backSketch: kept(content.cover.backSketch) },
     sketches,
     materials: rematchMaterialNotes(content.materials, techPackMaterials(request.rounds, colours)),
+    labels: { ...content.labels, ratio },
   }
+}
+
+/** Every round's buyer comments, newest round first: what the merchandiser copies into "what changed". */
+export function buyerComments(rounds: RoundFacts[]): Array<{ revision: number; colour: string; result: string; comments: string }> {
+  const out: Array<{ revision: number; colour: string; result: string; comments: string }> = []
+  for (const round of newestFirst(rounds)) {
+    const decision = normaliseDecision(round.decision, normaliseSpec(round.specification))
+    for (const d of Object.values(decision?.colours ?? {}))
+      if (d.conditions?.trim()) out.push({ revision: round.revision, colour: d.colour, result: d.result, comments: d.conditions.trim() })
+  }
+  return out
+}
+
+/** The version's line in the log, added when it is made; v1 with nothing typed is the first version. */
+export function withLogLine(content: TechPackContent, line: Omit<TechPackLogLine, 'changed'>): TechPackContent {
+  const changed = content.revision.changed.trim() || (line.version === 1 ? 'First version' : '')
+  return { ...content, log: [...content.log, { ...line, changed }] }
+}
+
+/** Why Make PDF cannot make this version yet, or null: from v2 on, what changed has to be said. */
+export function makeProblem(content: TechPackContent, nextVersion: number): string | null {
+  return nextVersion > 1 && !content.revision.changed.trim() ? 'Say what changed in this version, at the top of the tech pack.' : null
+}
+
+/** Whether what the tech pack prints from the sample (colours, materials, measurements) differs from the newest version's. */
+export function techPackChangedSince(printedNow: Record<string, unknown>, lastPrinted: Record<string, unknown> | null): boolean {
+  if (!lastPrinted) return false
+  const pick = (p: Record<string, unknown>) => JSON.stringify([p.colours ?? null, p.materials ?? null, p.measurements ?? null])
+  return pick(printedNow) !== pick(lastPrinted)
+}
+
+/** The care label: every wash care in words, and the symbols among them in the standard order. */
+export function careLines(washCare: string[], options: Array<{ label: string; behavesAs: string | null }>) {
+  const lines = washCareLines(washCare, options)
+  return { words: lines.map((l) => l.label), symbols: printSymbols(lines) }
 }
 
 /** The cover's facts, shown and printed: what the sample and its style already say. */
