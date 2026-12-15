@@ -33,3 +33,27 @@ export const GOODS_BILL: Prisma.PurchaseInvoiceWhereInput = { NOT: EXPENSE_BILL 
 
 /** The goods lines of any bill: what "Purchases by Item" counts as goods. */
 export const GOODS_LINE: Prisma.PurchaseInvoiceLineWhereInput = { NOT: EXPENSE_LINE }
+
+/** What `isExpenseLine` reads off a bill line's item, for a select. */
+export const EXPENSE_CATEGORY_SELECT = {
+  parentId: true,
+  itemGroup: true,
+  parent: { select: { itemGroup: true } },
+} satisfies Prisma.ItemCategorySelect
+
+/**
+ * `EXPENSE_LINE`, on a line already read: a report row says Goods or Expense
+ * by the same rule its filter and the two bill screens use (audit 14 Dec 2026:
+ * Purchases by Item labelled a row by "no receipt", so goods billed straight
+ * from the invoice were listed under Goods and called Expense).
+ */
+export function isExpenseLine(l: {
+  grnLineId: string | null
+  item: { category: { parentId: string | null; itemGroup: string | null; parent: { itemGroup: string | null } | null } | null }
+  poLine: { po: { isService: boolean } } | null
+}): boolean {
+  if (l.grnLineId) return false
+  const c = l.item.category
+  const expenseHead = !!c && ((c.parentId === null && c.itemGroup === 'EXPENSES') || c.parent?.itemGroup === 'EXPENSES')
+  return expenseHead || Boolean(l.poLine?.po.isService)
+}

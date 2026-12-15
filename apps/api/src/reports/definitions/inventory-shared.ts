@@ -49,6 +49,7 @@ export const brandFilter: ReportFilter = {
 export const ownershipFilter: ReportFilter = {
   key: 'ownership',
   label: 'Whose stock',
+  emptyLabel: 'Our own stock',
   type: 'select',
   options: [
     { value: 'OWNED', label: 'Our own stock' },

@@ -31,6 +31,7 @@ import { ExportButton } from '@/components/tables/ExportButton'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { RowPanel } from '@/components/tables/RowPanel'
 import { asDate, asNumber, downloadRows, fetchEveryPage, type ExportColumn, type ExportFormat } from '@/lib/export'
+import { describeReport, downloadReport, openRegisterPrint } from '@/lib/reportDownload'
 import { useAppSettings } from '@/lib/appSettings'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -219,6 +220,28 @@ function ExpensesTable() {
     }
   }
 
+  /** The same filters as the Purchase Register: expense bills only, as this list is (14 Dec 2026). */
+  const reportParams = () => {
+    const params: Record<string, string> = { kind: 'EXPENSE' }
+    if (debounced) params.q = debounced
+    if (status) params.status = status
+    if (supplierId) params.supplierId = supplierId
+    if (headId) params.itemId = headId
+    if (location) params.warehouseId = location
+    if (fromDate) params.from = fromDate
+    if (toDate) params.to = toDate
+    return params
+  }
+
+  const exportReport = async () => {
+    setError(null)
+    try {
+      setMessage(describeReport(await downloadReport('purchase-register', 'xlsx', reportParams())))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The report could not be built.')
+    }
+  }
+
   const cancel = async (bill: PurchaseBill) => {
     const reason = prompt(`Cancel ${bill.billNumber}?\n\nThe bill and its number stay on the record. Say why:`)
     if (reason === null) return
@@ -318,7 +341,14 @@ function ExpensesTable() {
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
-          <ExportButton onExport={exportList} disabled={loading} />
+          <ExportButton
+            onExport={exportList}
+            onReport={exportReport}
+            reportLabel="Purchase Register (.xlsx)"
+            reportHint="Summary, and every expense line with its tax split"
+            onPdf={() => openRegisterPrint('purchase-register', reportParams())}
+            disabled={loading}
+          />
           <Link href="/purchase/debit-notes" className="btn-secondary hidden md:inline-flex">
             <Undo2 size={15} /> Debit notes
           </Link>

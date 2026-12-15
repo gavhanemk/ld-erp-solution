@@ -1,7 +1,7 @@
 'use client'
 
 import { useMemo } from 'react'
-import { Check, Play, RotateCcw, SlidersHorizontal, X } from 'lucide-react'
+import { Check, Play, RotateCcw } from 'lucide-react'
 import { presetFor, presets, ymd } from '@/lib/period'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 
@@ -17,8 +17,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
  * Nothing was dropped to get there. The named periods became a dropdown, the
  * stacked labels went into the controls themselves — a select that says "All
  * suppliers" needs no caption over it — and every line of help became the
- * control's tooltip. What is actually set still prints as chips along the
- * bottom, because a filter you cannot see is the reason a figure looks wrong.
+ * control's tooltip. One row since 15 Dec 2026 (owner): every box shows what is
+ * set in it, so the strip of chips that repeated them under the bar went.
  */
 
 export interface Filter {
@@ -51,8 +51,6 @@ export interface FilterOption {
    screens offer the same ones, and two copies would have been two definitions
    of the financial year. */
 
-const DAY = new Intl.DateTimeFormat('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
-const pretty = (iso: string) => (iso ? DAY.format(new Date(`${iso}T00:00:00`)) : '')
 
 /**
  * "All suppliers", "All statuses" — the caption, moved inside the control.
@@ -93,35 +91,8 @@ export function FilterBar({
   /** Which named period the current dates are, if they are one. */
   const activePreset = presetFor(values.from ?? '', values.to ?? '')
 
-  const chips = useMemo(() => {
-    const out: Array<{ key: string; text: string; clears: string[] }> = []
-
-    if (values.from || values.to) {
-      const text =
-        values.from && values.to
-          ? `${pretty(values.from)} – ${pretty(values.to)}`
-          : values.from
-            ? `From ${pretty(values.from)}`
-            : `Up to ${pretty(values.to)}`
-      out.push({ key: 'period', text, clears: ['from', 'to'] })
-    }
-
-    for (const f of rest) {
-      const v = values[f.key]
-      if (!v) continue
-      let shown = v
-      if (f.type === 'boolean') shown = 'Yes'
-      else if (f.type === 'select') {
-        const picked = options[f.optionsFrom ?? '']?.find((o) => o.id === v)
-        shown =
-          f.options?.find((o) => o.value === v)?.label ??
-          (picked ? (picked.shade ? `${picked.name} · ${picked.shade}` : picked.name) : undefined) ??
-          v
-      }
-      out.push({ key: f.key, text: `${f.label}: ${shown}`, clears: [f.key] })
-    }
-    return out
-  }, [values, rest, options])
+  // Whether anything is set, for the button that clears every filter.
+  const anySet = filters.some((f) => Boolean(values[f.key]))
 
   const clear = (keys: string[]) => {
     const next = { ...values }
@@ -142,7 +113,8 @@ export function FilterBar({
 
   const missing = filters.filter((f) => f.required && !values[f.key]).map((f) => f.label)
 
-  const CONTROL = 'form-input h-9 text-sm'
+  // One row (owner, 15 Dec 2026): compact boxes; a screen too narrow for them scrolls the row sideways.
+  const CONTROL = 'form-input h-8 shrink-0 px-2 text-xs'
 
   /** One control, captioned by itself. Help rides as the tooltip. */
   const field = (f: Filter) => {
@@ -155,7 +127,7 @@ export function FilterBar({
           title={f.help}
           onClick={() => set(f.key, on ? '' : 'true')}
           aria-pressed={on}
-          className={`flex h-9 shrink-0 items-center gap-2 rounded-lg border px-3 text-sm transition-colors ${
+          className={`flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs whitespace-nowrap transition-colors ${
             on
               ? 'border-primary/40 bg-primary/10 text-foreground'
               : 'border-border text-muted-foreground hover:border-primary/30'
@@ -179,7 +151,7 @@ export function FilterBar({
           key={f.key}
           title={f.help}
           aria-label={f.label}
-          className={`${CONTROL} ${f.wide ? 'w-[15rem]' : 'w-[9.5rem]'}`}
+          className={`${CONTROL} ${f.wide ? 'w-[13rem]' : 'w-[7.75rem]'}`}
           value={values[f.key] ?? ''}
           onChange={(e) => set(f.key, e.target.value)}
         >
@@ -200,14 +172,32 @@ export function FilterBar({
       )
     }
 
+    // A date on its own ("As on", "Approved On") says what it is: a bare date box beside the period read as a
+    // second "to" date (14 Dec 2026).
+    if (f.type === 'date') {
+      return (
+        <label key={f.key} className="flex shrink-0 items-center gap-1.5">
+          <span className="text-muted-foreground text-xs whitespace-nowrap">{f.label}</span>
+          <input
+            type="date"
+            title={f.help}
+            aria-label={f.label}
+            className={`${CONTROL} w-[8rem]`}
+            value={values[f.key] ?? ''}
+            onChange={(e) => set(f.key, e.target.value)}
+          />
+        </label>
+      )
+    }
+
     return (
       <input
         key={f.key}
-        type={f.type === 'date' ? 'date' : 'text'}
+        type="text"
         title={f.help}
         aria-label={f.label}
-        className={`${CONTROL} ${f.type === 'text' ? 'w-[11rem]' : 'w-[9rem]'}`}
-        placeholder={f.type === 'text' ? (f.help ?? 'Search…') : undefined}
+        className={`${CONTROL} w-[9rem]`}
+        placeholder="Search…"
         value={values[f.key] ?? ''}
         onChange={(e) => set(f.key, e.target.value)}
       />
@@ -216,16 +206,13 @@ export function FilterBar({
 
   return (
     <div className="border-border bg-card rounded-xl border">
-      <div className="flex flex-wrap items-center gap-2 px-3 py-2.5">
-        <span className="bg-primary/10 border-primary/20 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border">
-          <SlidersHorizontal size={14} className="text-primary" />
-        </span>
+      <div className="flex items-center gap-1.5 overflow-x-auto px-2 py-1.5">
 
         {dated && (
           <>
             <SmartSelect
               aria-label="Period"
-              className={`${CONTROL} w-[8.5rem]`}
+              className={`${CONTROL} w-[7.5rem]`}
               value={activePreset}
               onChange={(e) => {
                 const p = presets().find((x) => x.label === e.target.value)
@@ -249,7 +236,7 @@ export function FilterBar({
               type="date"
               aria-label="From"
               title="From"
-              className={`${CONTROL} w-[8.75rem]`}
+              className={`${CONTROL} w-[8rem]`}
               value={values.from ?? ''}
               onChange={(e) => set('from', e.target.value)}
             />
@@ -258,7 +245,7 @@ export function FilterBar({
               type="date"
               aria-label="To"
               title="To"
-              className={`${CONTROL} w-[8.75rem]`}
+              className={`${CONTROL} w-[8rem]`}
               value={values.to ?? ''}
               onChange={(e) => set('to', e.target.value)}
             />
@@ -267,26 +254,27 @@ export function FilterBar({
 
         {rest.map(field)}
 
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
           {missing.length > 0 && (
             <span className="text-xs text-red-400">
               {missing.join(' and ')} {missing.length === 1 ? 'is' : 'are'} required
             </span>
           )}
-          {chips.length > 0 && (
+          {anySet && (
             <button
               type="button"
               onClick={() => clear(filters.map((f) => f.key))}
               title="Clear every filter"
-              className="text-muted-foreground hover:text-foreground flex h-9 items-center gap-1.5 px-1 text-xs transition-colors"
+              className="text-muted-foreground hover:text-foreground flex h-8 items-center gap-1.5 px-1 text-xs transition-colors"
             >
               <RotateCcw size={13} />
             </button>
           )}
           <button
-            className={`btn-primary h-9 ${dirty ? '' : 'opacity-90'}`}
+            className={`btn-primary h-8 px-3 text-xs whitespace-nowrap ${dirty ? '' : 'opacity-90'}`}
             onClick={onRun}
             disabled={loading || missing.length > 0}
+            title={dirty ? 'The filters changed since this ran: run it again' : undefined}
           >
             <Play size={13} />
             {dirty ? 'Run' : 'Re-run'}
@@ -294,31 +282,6 @@ export function FilterBar({
         </div>
       </div>
 
-      {/* Only when something is set. An empty strip under every report is a
-        row of nothing that still costs a row. */}
-      {chips.length > 0 && (
-        <div className="border-border/70 flex flex-wrap items-center gap-1.5 border-t px-3 py-2">
-          {dirty && (
-            <span className="mr-1 text-[11px] font-medium text-amber-400">Not run yet:</span>
-          )}
-          {chips.map((c) => (
-            <span
-              key={c.key}
-              className="border-border bg-secondary text-foreground flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px]"
-            >
-              {c.text}
-              <button
-                type="button"
-                onClick={() => clear(c.clears)}
-                aria-label={`Clear ${c.text}`}
-                className="text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <X size={11} />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
     </div>
   )
 }

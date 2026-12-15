@@ -66,6 +66,7 @@ import {
   type OverLine,
   type ShortLine,
 } from '@/components/purchase/receiving/ReceiptSections'
+import { PoPicker } from '@/components/purchase/receiving/PoPicker'
 import {
   DRAFT_FILE_NOTE,
   DRAFT_FILES_NOT_KEPT,
@@ -90,6 +91,8 @@ type PickerOrder = OrderOption & { poDate?: string; lines?: PickerLine[] }
  * nothing; the items are what the challan in their hand lists).
  */
 const dueLinesOf = (o: PickerOrder) => (o.lines ?? []).filter((l) => !l.shortClosed && Number(l.pendingQty) > 0)
+/** One item still due, as the PO list and the dropdown say it: "Poplin White — 40 mtr". */
+const dueTextOf = (l: PickerLine) => `${nameInWords(l.item)} — ${qtyFmt(Number(l.pendingQty))} ${l.item.uom?.symbol ?? ''}`.trim()
 /** A PO loaded in full, as the picker lists it: for a draft's PO older than the picker's newest 200. */
 const pickerOf = (d: OrderDetail): PickerOrder => ({
   ...d,
@@ -429,6 +432,13 @@ export function BookGrnDialog({
   }
 
   /** The tick-all box over the tick column (owner, 12 Dec 2026): every PO shown, or none of them. */
+  /** The ticked POs, newest first as the dropdown lists them: the table under the top row shows these. */
+  const tickedPos = useMemo(() => pos.filter((o) => ticked.includes(o.id)), [pos, ticked])
+  const clearTicked = () => {
+    setError(null)
+    setTicked([])
+  }
+
   const allShownTicked = shownPos.length > 0 && shownPos.every((o) => ticked.includes(o.id))
   const someShownTicked = shownPos.some((o) => ticked.includes(o.id))
   const tickAllShown = () => {
@@ -896,19 +906,24 @@ export function BookGrnDialog({
                   editing ? (
                     <input className="form-input text-muted-foreground h-9" value={poNumbers} placeholder="Loading…" disabled title={poNumbers || undefined} />
                   ) : (
-                    // One box (owner, 12 Dec 2026): typing a PO number here narrows the list below.
-                    <input
-                      id="bookgrn-po-filter"
-                      type="search"
-                      className="form-input h-9"
-                      value={poFilter}
-                      onChange={(e) => setPoFilter(e.target.value)}
-                      placeholder={supplierId ? 'Find a PO or item' : 'Pick the supplier first'}
+                    // A dropdown (owner, 14 Dec 2026): type to search by PO number or item, tick several.
+                    <PoPicker
+                      id="bookgrn-po"
                       disabled={!supplierId}
-                      autoComplete="off"
+                      placeholder={supplierId ? 'Pick the POs' : 'Pick the supplier first'}
+                      options={shownPos.map((o) => ({ id: o.id, poNumber: o.poNumber, poDate: o.poDate ?? null, due: dueLinesOf(o).map(dueTextOf) }))}
+                      query={poFilter}
+                      onQuery={setPoFilter}
+                      ticked={ticked.map((id) => ({ id, poNumber: pos.find((o) => o.id === id)?.poNumber ?? details[id]?.poNumber ?? '…' }))}
+                      onToggle={togglePo}
+                      allTicked={allShownTicked}
+                      someTicked={someShownTicked}
+                      onToggleAll={tickAllShown}
+                      onClear={clearTicked}
                     />
                   )
                 }
+                poLabelFor={editing ? undefined : 'bookgrn-po'}
                 supplierField={
                   editing ? (
                     <input className="form-input text-muted-foreground h-9" value={supplierName} disabled placeholder="—" />
@@ -933,80 +948,59 @@ export function BookGrnDialog({
                 onGrnTime={setGrnTime}
               />
 
-              {/* The one thing Receive goods does not have: this supplier's POs, ticked by hand. */}
+              {/* The POs ticked in PO No above, with their date, what is still due and where it is to arrive. */}
               {!editing && supplierId && (
                 <div className="mt-3 space-y-2">
                   <div className="flex justify-end">
                     <span className="text-muted-foreground text-xs">
-                      {pos.length} PO{pos.length === 1 ? '' : 's'} waiting · {ticked.length} ticked · tick the ones this challan covers
+                      {pos.length} PO{pos.length === 1 ? '' : 's'} waiting · {ticked.length} picked
+                      {ticked.length === 0 ? ' — pick the ones this challan covers in PO No above' : ''}
                     </span>
                   </div>
-                  <div className="border-border overflow-x-auto rounded-lg border">
-                    <table className="data-table table-compact w-full">
-                      <thead>
-                        <tr className="divide-border/60 divide-x">
-                          <th style={{ width: 36 }}>
-                            <input
-                              type="checkbox"
-                              data-po-all
-                              checked={allShownTicked}
-                              ref={(el) => {
-                                if (el) el.indeterminate = someShownTicked && !allShownTicked
-                              }}
-                              onChange={tickAllShown}
-                              disabled={!shownPos.length}
-                              aria-label="Tick all POs shown"
-                              title="Tick all POs shown"
-                            />
-                          </th>
-                          <th>PO No</th>
-                          <th>PO Date</th>
-                          <th title="Each item this PO is still waiting for, and how much">Items still due</th>
-                          <th>Location</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {shownPos.length === 0 && (
-                          <tr>
-                            <td colSpan={5} className="text-muted-foreground py-4 text-center text-sm">
-                              {pos.length === 0 ? 'No PO of this supplier is waiting for goods.' : `No PO or item matches "${poFilter.trim()}".`}
-                            </td>
+                  {tickedPos.length > 0 && (
+                    <div className="border-border overflow-x-auto rounded-lg border">
+                      <table className="data-table table-compact w-full">
+                        <thead>
+                          <tr className="divide-border/60 divide-x">
+                            <th>PO No</th>
+                            <th>PO Date</th>
+                            <th title="Each item this PO is still waiting for, and how much">Items still due</th>
+                            <th>Location</th>
                           </tr>
-                        )}
-                        {shownPos.map((o) => (
-                          <tr key={o.id} className="cursor-pointer" onClick={() => togglePo(o.id)}>
-                            <td onClick={(e) => e.stopPropagation()}>
-                              <input type="checkbox" data-po={o.id} checked={ticked.includes(o.id)} onChange={() => togglePo(o.id)} aria-label={`Tick ${o.poNumber}`} />
-                            </td>
-                            <td className="font-mono text-xs">{o.poNumber}</td>
-                            <td className="text-xs">{o.poDate ? new Date(o.poDate).toLocaleDateString('en-GB') : '—'}</td>
-                            <td>
-                              {(() => {
-                                const due = dueLinesOf(o)
-                                if (!due.length) return <span className="text-muted-foreground text-xs">Nothing due</span>
-                                const line = (l: PickerLine) => `${nameInWords(l.item)} — ${qtyFmt(Number(l.pendingQty))} ${l.item.uom?.symbol ?? ''}`.trim()
-                                return (
-                                  <ul className="space-y-0.5 text-xs" title={due.length > DUE_SHOWN ? due.map(line).join('\n') : undefined}>
-                                    {due.slice(0, DUE_SHOWN).map((l, i) => (
-                                      <li key={i}>
-                                        <span className="text-foreground">{nameInWords(l.item)}</span>
-                                        <span className="text-muted-foreground tabular-nums">
-                                          {' '}
-                                          — {qtyFmt(Number(l.pendingQty))} {l.item.uom?.symbol ?? ''}
-                                        </span>
-                                      </li>
-                                    ))}
-                                    {due.length > DUE_SHOWN && <li className="text-muted-foreground">+ {due.length - DUE_SHOWN} more</li>}
-                                  </ul>
-                                )
-                              })()}
-                            </td>
-                            <td className="text-xs">{o.deliveryWarehouse?.name ?? '—'}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {tickedPos.map((o) => {
+                            const due = dueLinesOf(o)
+                            return (
+                              <tr key={o.id} data-po-row={o.id}>
+                                <td className="font-mono text-xs">{o.poNumber}</td>
+                                <td className="text-xs">{o.poDate ? new Date(o.poDate).toLocaleDateString('en-GB') : '—'}</td>
+                                <td>
+                                  {due.length ? (
+                                    <ul className="space-y-0.5 text-xs" title={due.length > DUE_SHOWN ? due.map(dueTextOf).join('\n') : undefined}>
+                                      {due.slice(0, DUE_SHOWN).map((l, i) => (
+                                        <li key={i}>
+                                          <span className="text-foreground">{nameInWords(l.item)}</span>
+                                          <span className="text-muted-foreground tabular-nums">
+                                            {' '}
+                                            — {qtyFmt(Number(l.pendingQty))} {l.item.uom?.symbol ?? ''}
+                                          </span>
+                                        </li>
+                                      ))}
+                                      {due.length > DUE_SHOWN && <li className="text-muted-foreground">+ {due.length - DUE_SHOWN} more</li>}
+                                    </ul>
+                                  ) : (
+                                    <span className="text-muted-foreground text-xs">Nothing due</span>
+                                  )}
+                                </td>
+                                <td className="text-xs">{o.deliveryWarehouse?.name ?? '—'}</td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1040,12 +1034,12 @@ export function BookGrnDialog({
             />
 
             {!supplierId && !editing && (
-              <p className="text-muted-foreground py-10 text-center text-sm">Pick the supplier above, then tick the POs this challan covers.</p>
+              <p className="text-muted-foreground py-10 text-center text-sm">Pick the supplier above, then the POs this challan covers in PO No.</p>
             )}
 
             {supplierId && (
               <Section icon={PackageCheck} title="What Arrived">
-                {orders.length === 0 && <p className="text-muted-foreground py-6 text-center text-sm">Tick the POs above to see what&rsquo;s due.</p>}
+                {orders.length === 0 && <p className="text-muted-foreground py-6 text-center text-sm">Pick the POs in PO No above to see what&rsquo;s due.</p>}
                 {/* One panel a PO (owner, 12 Dec 2026): its number on top, then its lines, then its
                   own Lot Configuration — so every lot card sits under the PO and line it belongs to. */}
                 {orders.map((o) => {

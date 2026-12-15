@@ -264,7 +264,8 @@ function PurchaseBillsTable() {
    * screen, and saying nothing about it, would be worse than no button.
    */
   const reportParams = () => {
-    const params: Record<string, string> = {}
+    // Goods bills, as this list is: without it the report also listed the expense bills (audit 14 Dec 2026).
+    const params: Record<string, string> = { kind: 'GOODS' }
     if (debounced) params.q = debounced
     if (status) params.status = status
     if (supplierId) params.supplierId = supplierId

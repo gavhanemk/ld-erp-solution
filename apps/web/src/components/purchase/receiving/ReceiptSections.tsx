@@ -206,6 +206,7 @@ export function ReceiptFacts({
   onGrnTime,
   idPrefix,
   supplierFirst = false,
+  poLabelFor,
 }: {
   grnNumber: string
   confirmNote: boolean
@@ -222,6 +223,11 @@ export function ReceiptFacts({
   idPrefix?: string
   /** Book GRN: the supplier box first, and the vehicle box last (owner, 14 Dec 2026). */
   supplierFirst?: boolean
+  /**
+   * The PO box's id, when it is a control of its own with a list inside (Book GRN's PO
+   * dropdown, 14 Dec 2026): labelled by id, since a list of checkboxes cannot sit inside a label.
+   */
+  poLabelFor?: string
 }) {
   const grn = (
     <label key="grn" className="block">
@@ -231,7 +237,14 @@ export function ReceiptFacts({
       {confirmNote && <span className="text-muted-foreground mt-1 block text-[11px]">Confirmed when you save</span>}
     </label>
   )
-  const po = (
+  const po = poLabelFor ? (
+    <div key="po" className="block">
+      <label htmlFor={poLabelFor} className="form-label">
+        PO No
+      </label>
+      {poField}
+    </div>
+  ) : (
     <label key="po" className="block">
       <span className="form-label">PO No</span>
       {poField}

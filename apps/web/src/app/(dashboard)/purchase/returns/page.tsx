@@ -21,6 +21,9 @@ import { Pagination } from '@/components/tables/Pagination'
 import { RowPanel } from '@/components/tables/RowPanel'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { PurchaseDeleteDialog, useCanDeletePurchase, type DeleteTarget } from '@/components/purchase/PurchaseDeleteDialog'
+import { ExportButton } from '@/components/tables/ExportButton'
+import { describeReport, downloadReport } from '@/lib/reportDownload'
+import { asDate, asNumber, downloadRows, fetchEveryPage, type ExportColumn, type ExportFormat } from '@/lib/export'
 
 /**
  * Purchase returns — the challans goods went back to suppliers on.
@@ -144,15 +147,21 @@ export default function PurchaseReturnsPage() {
       })
   }, [])
 
+  /** The filters on screen, as the list and the report both take them. */
+  const filterParams = useCallback(() => {
+    const q: Record<string, string> = {}
+    if (debounced) q.q = debounced
+    if (status) q.status = status
+    if (supplierId) q.supplierId = supplierId
+    if (fromDate) q.from = fromDate
+    if (toDate) q.to = toDate
+    return q
+  }, [debounced, status, supplierId, fromDate, toDate])
+
   const load = useCallback(async () => {
     setLoading(true)
     setError(null)
-    const q = new URLSearchParams({ page: String(page), limit: '25' })
-    if (debounced) q.set('q', debounced)
-    if (status) q.set('status', status)
-    if (supplierId) q.set('supplierId', supplierId)
-    if (fromDate) q.set('from', fromDate)
-    if (toDate) q.set('to', toDate)
+    const q = new URLSearchParams({ page: String(page), limit: '25', ...filterParams() })
     try {
       const res = await api.get<Paginated<ReturnRow>>('/purchase/returns?' + q.toString())
       setRows(res.data)
@@ -163,11 +172,63 @@ export default function PurchaseReturnsPage() {
     } finally {
       setLoading(false)
     }
-  }, [page, debounced, status, supplierId, fromDate, toDate])
+  }, [page, filterParams])
 
   useEffect(() => {
     void load()
   }, [load])
+
+  /** One row per challan, as the list shows it; the report is the line-by-line register. */
+  const EXPORT_COLUMNS: ExportColumn<ReturnRow>[] = [
+    { header: 'Return Challan No', value: (r) => r.returnNumber },
+    { header: 'Return Date', value: (r) => asDate(r.returnDate) },
+    { header: 'Status', value: (r) => STATUS[r.status]?.label ?? r.status },
+    { header: 'Supplier Name', value: (r) => r.supplier.name },
+    { header: 'Against Bill', value: (r) => r.bill.billNumber },
+    { header: 'Their Bill No', value: (r) => r.bill.supplierInvoiceNo ?? '' },
+    { header: 'Why', value: (r) => r.reasonLabel },
+    { header: 'Lines', value: (r) => r.lines.length },
+    { header: 'Taxable', value: (r) => asNumber(r.taxableValue) },
+    { header: 'Value', value: (r) => asNumber(r.totalValue) },
+    { header: 'Debit Note No', value: (r) => r.debitNotes.map((n) => n.noteNumber).join(', ') },
+    { header: 'Debit Note', value: (r) => r.debitNotes.map((n) => NOTE_STATUS[n.status]?.label ?? n.status).join(', ') },
+    { header: 'Vehicle No', value: (r) => r.vehicleNo ?? '' },
+    { header: 'Transporter', value: (r) => r.transporterName ?? '' },
+    { header: 'LR No', value: (r) => r.lrNumber ?? '' },
+    { header: 'Raised By', value: (r) => r.createdBy.name },
+  ]
+
+  /** Every challan the filters allow, not the twenty-five on this page (the list gives 100 at a time). */
+  const exportList = async (format: ExportFormat) => {
+    setError(null)
+    try {
+      const { rows: all, total, truncated } = await fetchEveryPage<ReturnRow>(
+        (p) => '/purchase/returns?' + new URLSearchParams({ page: String(p), limit: '100', ...filterParams() }).toString()
+      )
+      if (all.length === 0) {
+        setMessage('Nothing to export — no returns match these filters.')
+        return
+      }
+      await downloadRows({ rows: all, columns: EXPORT_COLUMNS, name: 'purchase-returns', sheet: 'Purchase Returns', format })
+      setMessage(
+        truncated
+          ? `Exported the first ${all.length} of ${total} returns. Narrow the filters to get the rest.`
+          : `Exported ${all.length} ${all.length === 1 ? 'return' : 'returns'}.`
+      )
+    } catch (err) {
+      setError(apiErrorMessage(err, 'Could not build the export.'))
+    }
+  }
+
+  /** The same filters, as the Purchase Return Register: line by line, with each challan's debit note. */
+  const exportReport = async () => {
+    setError(null)
+    try {
+      setMessage(describeReport(await downloadReport('purchase-return-register', 'xlsx', filterParams())))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'The report could not be built.')
+    }
+  }
 
   const filtered = Boolean(debounced || status || supplierId || fromDate || toDate)
   const clearAll = () => {
@@ -279,6 +340,7 @@ export default function PurchaseReturnsPage() {
           >
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
+          <ExportButton onExport={exportList} onReport={exportReport} disabled={loading} />
           {/* No "New" here. A return is always against a bill, and the bill
             is where its lines and what is left of each already are. */}
           <Link href="/purchase/bills" className="btn-secondary">

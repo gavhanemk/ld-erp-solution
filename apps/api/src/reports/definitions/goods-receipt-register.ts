@@ -6,6 +6,7 @@ import {
   byMonth,
   dateRangeFilters,
   dayRange,
+  istDaysBetween,
   mean,
   round2,
   supplierFilter,
@@ -16,7 +17,10 @@ import {
   shadeOf,
   sumByItem,
   topWithRest,
+  grnLineOfBrand,
+  purchaseBrandFilter,
 } from './shared'
+import { qcByGrnLine } from '../../services/grnQc.service'
 
 /** Refused is the one state on a receipt that needs somebody to act. */
 const STATUS_TONE: Record<string, Tone> = {
@@ -52,7 +56,6 @@ const BILLING_TONE: Record<string, Tone> = {
   BILLED: 'good',
 }
 
-const DAY = 86_400_000
 
 /**
  * What actually arrived, one row per item on each receipt — and whether the
@@ -77,39 +80,48 @@ export const goodsReceiptRegister: ReportDefinition = {
     ...dateRangeFilters,
     supplierFilter,
     itemFilter,
+    purchaseBrandFilter,
     {
       key: 'status',
       label: 'Status',
       type: 'select',
-      options: Object.entries(STATUS_WORDS).map(([value, label]) => ({ value, label })),
+      // A receipt is saved Received and can be cancelled; nothing else is ever written to it.
+      options: (['ACCEPTED', 'CANCELLED'] as const).map((value) => ({ value, label: STATUS_WORDS[value] })),
     },
     {
       key: 'billing',
       label: 'Billing',
+      emptyLabel: 'Billed or not',
       type: 'select',
       options: Object.entries(BILLING_WORDS).map(([value, label]) => ({ value, label })),
     },
     searchFilter,
   ],
   columns: [
-    { key: 'grnDate', label: 'Received On', type: 'date', width: 14 },
+    { key: 'grnDate', label: 'GRN Date', type: 'date', width: 14 },
     { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 16 },
-    { key: 'poNumber', label: 'Order No.', type: 'text', width: 14 },
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 14 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
-    { key: 'challanNo', label: 'Challan No.', type: 'text', width: 14 },
+    { key: 'challanNo', label: 'Supplier Challan No.', type: 'text', width: 14 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 16 },
     { key: 'item', label: 'Item', type: 'text', width: 30 },
     ...shadeColumns,
     { key: 'uom', label: 'UOM', type: 'text', width: 8 },
-    { key: 'ordered', label: 'Ordered', type: 'qty', total: 'sum' },
+    // The PO line's quantity, repeated on every delivery against it: not added down (audit 14 Dec 2026).
+    { key: 'ordered', label: 'Ordered', type: 'qty', total: 'none' },
     { key: 'received', label: 'Received', type: 'qty', total: 'sum' },
     { key: 'rejected', label: 'Rejected', type: 'qty', total: 'sum' },
+    // From the quality check (optional), not the receipt: a receipt line's own rejected figure is always 0.
+    { key: 'qcState', label: 'QC', type: 'text', width: 13 },
     { key: 'accepted', label: 'Into Stock', type: 'qty', total: 'sum' },
+    { key: 'rate', label: 'Rate', type: 'money', total: 'none' },
+    { key: 'receivedValue', label: 'Received Value', type: 'money', total: 'sum' },
+    { key: 'rejectedValue', label: 'Rejected Value', type: 'money', total: 'sum' },
     { key: 'billedQty', label: 'Billed', type: 'qty', total: 'sum' },
     { key: 'unbilledQty', label: 'Not Billed', type: 'qty', total: 'sum' },
     { key: 'unbilledValue', label: 'Value Not Billed', type: 'money', total: 'sum' },
-    { key: 'billNumbers', label: 'Our Bill Ref(s)', type: 'text', width: 18 },
-    { key: 'theirBills', label: 'Their Bill No(s).', type: 'text', width: 20 },
+    { key: 'billNumbers', label: 'Purchase Bill No(s).', type: 'text', width: 18 },
+    { key: 'theirBills', label: 'Supplier Bill No(s).', type: 'text', width: 20 },
     { key: 'store', label: 'Store', type: 'text', width: 22 },
     {
       key: 'status',
@@ -134,8 +146,8 @@ export const goodsReceiptRegister: ReportDefinition = {
     // By what was refused, not by what arrived: the biggest delivery is
     // rarely the one a manager needs to look at, and the worst one always is.
     title: 'Most refused at the gate',
-    columns: ['grnDate', 'grnNumber', 'supplier', 'item', 'received', 'rejected', 'status'],
-    by: 'rejected',
+    columns: ['grnDate', 'grnNumber', 'supplier', 'item', 'received', 'rejected', 'rejectedValue', 'status'],
+    by: 'rejectedValue',
     limit: 12,
   },
 
@@ -160,7 +172,11 @@ export const goodsReceiptRegister: ReportDefinition = {
   register: {
     documentKey: 'grnNumber',
     noun: { one: 'GRN', many: 'GRNs' },
-    documentColumns: ['grnDate', 'grnNumber', 'poNumber', 'supplier', 'challanNo'],
+    documentColumns: ['grnDate', 'grnNumber', 'supplier', 'challanNo'],
+    // Listed so the numbering has no gap, counted nowhere: its quantities are blank (audit 14 Dec 2026).
+    void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
+    // Every field in a column of its own (owner, 14 Dec 2026).
+    separateColumns: true,
   },
 
   async run({ tx, params, rowCap }) {
@@ -174,7 +190,9 @@ export const goodsReceiptRegister: ReportDefinition = {
       ...(range ? { grnDate: range } : {}),
       // The same two clauses the Goods Receipt list runs, so the Export button
       // on that screen reports on exactly the rows it is showing.
-      ...(itemIds ? { lines: { some: { itemId: { in: itemIds } } } } : {}),
+      ...(itemIds || params.brandId
+        ? { lines: { some: { ...(itemIds ? { itemId: { in: itemIds } } : {}), ...(params.brandId ? grnLineOfBrand(params.brandId) : {}) } } }
+        : {}),
       ...(params.q
         ? {
             OR: [
@@ -198,18 +216,19 @@ export const goodsReceiptRegister: ReportDefinition = {
         grnDate: true,
         challanNo: true,
         status: true,
-        po: { select: GRN_ORDER_SELECT },
+        po: { select: { ...GRN_ORDER_SELECT, brandId: true } },
         supplier: { select: { name: true } },
         lines: {
           select: {
+            id: true,
+            itemId: true,
             orderedQty: true,
             receivedQty: true,
-            rejectedQty: true,
             acceptedQty: true,
             unitRate: true,
             uomFactor: true,
             // With the PO it is on: a Book GRN receipt's lines are on several.
-            poLine: { select: { unitRate: true, discount: true, uomFactor: true, po: { select: GRN_ORDER_SELECT } } },
+            poLine: { select: { unitRate: true, discount: true, uomFactor: true, po: { select: { ...GRN_ORDER_SELECT, brandId: true } } } },
             billLines: {
               where: { bill: { status: { not: 'CANCELLED' } } },
               select: {
@@ -224,11 +243,17 @@ export const goodsReceiptRegister: ReportDefinition = {
       },
     })
 
-    const today = new Date()
-    const startOfToday = new Date(today.getFullYear(), today.getMonth(), today.getDate())
+    // What the checks not cancelled rejected on each line (audit 14 Dec 2026: Rejected read the receipt line's
+    // own figure, pinned at 0 since QC moved to its own checks, so it was always nothing).
+    const qc = await qcByGrnLine(tx, receipts.flatMap((g) => g.lines.map((l) => l.id)))
 
     const all = receipts.flatMap((g) =>
-      g.lines.map((l) => {
+      // With an item picked, its lines only (audit 14 Dec 2026: the other lines of its receipts came too).
+      // With an item or a brand picked, its lines only (a brand: the line's PO, or the receipt's for a line with none).
+      g.lines
+        .filter((l) => !itemIds || itemIds.includes(l.itemId))
+        .filter((l) => !params.brandId || (l.poLine ? l.poLine.po?.brandId : g.po?.brandId) === params.brandId)
+        .map((l) => {
         const received = Number(l.receivedQty)
         const cancelledReceipt = g.status === 'CANCELLED'
         const billedQty = round2(l.billLines.reduce((s, b) => s + Number(b.qty), 0))
@@ -241,7 +266,6 @@ export const goodsReceiptRegister: ReportDefinition = {
           receiptRate > 0
             ? receiptRate
             : round2((Number(l.poLine?.unitRate ?? 0) / (Number(l.poLine?.uomFactor ?? 1) || 1)) * (1 - Number(l.poLine?.discount ?? 0) / 100))
-        const day = new Date(g.grnDate.getFullYear(), g.grnDate.getMonth(), g.grnDate.getDate())
         return {
           grnDate: g.grnDate,
           grnNumber: g.grnNumber,
@@ -254,11 +278,24 @@ export const goodsReceiptRegister: ReportDefinition = {
           uom: l.item.uom?.symbol ?? '',
           ordered: Number(l.orderedQty),
           received,
-          rejected: Number(l.rejectedQty),
+          rejected: round2(qc.get(l.id)?.rejected ?? 0),
+          qcState: cancelledReceipt
+            ? ''
+            : !qc.has(l.id)
+              ? 'Not checked'
+              : (qc.get(l.id)!.rejected ?? 0) <= 0
+                ? 'Passed'
+                : qc.get(l.id)!.rejected >= received - 0.0005
+                  ? 'Rejected'
+                  : 'Part rejected',
           accepted: Number(l.acceptedQty),
           billedQty,
           unbilledQty,
           unbilledValue: round2(unbilledQty * rate),
+          rate: round2(rate),
+          receivedValue: round2(received * rate),
+          rejectedValue: round2((qc.get(l.id)?.rejected ?? 0) * rate),
+          acceptedValue: round2(Number(l.acceptedQty) * rate),
           billNumbers: [...new Set(l.billLines.map((b) => b.bill.billNumber))].join(', '),
           theirBills: [...new Set(l.billLines.map((b) => b.bill.supplierInvoiceNo ?? ''))]
             .filter(Boolean)
@@ -273,10 +310,8 @@ export const goodsReceiptRegister: ReportDefinition = {
               : billedQty < received
                 ? 'PART_BILLED'
                 : 'BILLED',
-          daysUnbilled:
-            unbilledQty > 0
-              ? Math.max(0, Math.floor((startOfToday.getTime() - day.getTime()) / DAY))
-              : 0,
+          // In India's days (the live API runs on UTC).
+          daysUnbilled: unbilledQty > 0 ? Math.max(0, istDaysBetween(g.grnDate)) : 0,
         }
       })
     )
@@ -285,18 +320,18 @@ export const goodsReceiptRegister: ReportDefinition = {
     // A cancelled receipt is listed and counted nowhere — it booked nothing in.
     const live = rows.filter((r) => r.status !== 'CANCELLED')
     const cancelled = rows.length - live.length
-    const received = round2(live.reduce((s, r) => s + r.received, 0))
-    const rejected = round2(live.reduce((s, r) => s + r.rejected, 0))
-    const accepted = round2(live.reduce((s, r) => s + r.accepted, 0))
+    const received = round2(live.reduce((s, r) => s + r.receivedValue, 0))
+    const rejected = round2(live.reduce((s, r) => s + r.rejectedValue, 0))
+    const accepted = round2(live.reduce((s, r) => s + r.acceptedValue, 0))
     const deliveries = new Set(live.map((r) => r.grnNumber)).size
 
     // By item code: one name in two designs is two items.
-    const byItem = sumByItem(live, (r) => r.accepted)
+    const byItem = sumByItem(live, (r) => r.acceptedValue)
 
     const bySupplierRejects = new Map<string, number>()
     for (const r of live) {
-      if (r.rejected > 0)
-        bySupplierRejects.set(r.supplier, (bySupplierRejects.get(r.supplier) ?? 0) + r.rejected)
+      if (r.rejectedValue > 0)
+        bySupplierRejects.set(r.supplier, (bySupplierRejects.get(r.supplier) ?? 0) + r.rejectedValue)
     }
 
     const rejectRate = received === 0 ? null : rejected / received
@@ -308,11 +343,11 @@ export const goodsReceiptRegister: ReportDefinition = {
     const staleUnbilledValue = round2(staleUnbilled.reduce((s, r) => s + r.unbilledValue, 0))
 
     const bySupplier = new Map<string, number>()
-    for (const r of live) bySupplier.set(r.supplier, (bySupplier.get(r.supplier) ?? 0) + r.accepted)
+    for (const r of live) bySupplier.set(r.supplier, (bySupplier.get(r.supplier) ?? 0) + r.acceptedValue)
 
     const byStore = new Map<string, number>()
     for (const r of live) {
-      if (r.store) byStore.set(r.store, (byStore.get(r.store) ?? 0) + r.accepted)
+      if (r.store) byStore.set(r.store, (byStore.get(r.store) ?? 0) + r.acceptedValue)
     }
 
     /*
@@ -333,15 +368,15 @@ export const goodsReceiptRegister: ReportDefinition = {
     const insights: string[] = []
     if (rejected > 0) {
       insights.push(
-        `${rejected.toLocaleString('en-IN')} of ${received.toLocaleString('en-IN')} received was refused at the gate — ${((rejected / received) * 100).toFixed(1)}%.`
+        `₹${rejected.toLocaleString('en-IN')} of the ₹${received.toLocaleString('en-IN')} received was rejected — ${((rejected / received) * 100).toFixed(1)}% by value.`
       )
       const worst = [...bySupplierRejects.entries()].sort((a, b) => b[1] - a[1])[0]
       if (worst)
         insights.push(
-          `Most refusals came against ${worst[0]} — ${round2(worst[1]).toLocaleString('en-IN')} units.`
+          `Most rejections came against ${worst[0]} — ₹${round2(worst[1]).toLocaleString('en-IN')}.`
         )
     } else if (live.length) {
-      insights.push('Nothing was refused at the gate in this period.')
+      insights.push('Nothing was rejected in this period.')
     }
     if (unbilled.length) {
       insights.push(
@@ -354,16 +389,19 @@ export const goodsReceiptRegister: ReportDefinition = {
       )
     }
 
+    const BLANK_WHEN_CANCELLED = ['ordered', 'received', 'rejected', 'accepted', 'receivedValue', 'rejectedValue', 'billedQty', 'unbilledQty', 'unbilledValue', 'daysUnbilled'] as const
+    const printed = rows.map((r) => (r.status === 'CANCELLED' ? { ...r, ...Object.fromEntries(BLANK_WHEN_CANCELLED.map((k) => [k, null])) } : r))
+
     return {
-      rows,
+      rows: printed,
       totalRows,
       analysis: {
         exceptions: [
           {
             label: 'Refused at the gate',
             value: rejected || null,
-            format: 'qty',
-            basis: `of ${received.toLocaleString('en-IN')} received — raise a debit note if it has been billed`,
+            format: 'money',
+            basis: `of ₹${received.toLocaleString('en-IN')} received — raise a debit note if it has been billed`,
             tone: 'bad',
           },
           {
@@ -383,17 +421,17 @@ export const goodsReceiptRegister: ReportDefinition = {
             tone: 'warn',
           },
           {
-            label: 'Waiting for checking',
-            value: live.filter((r) => r.status === 'QC_PENDING').length || null,
+            label: 'Not yet checked',
+            value: live.filter((r) => r.qcState === 'Not checked').length || null,
             format: 'integer',
-            basis: 'receipt lines booked in but not yet passed or refused',
+            basis: 'receipt lines with no quality check (checking is optional)',
             tone: 'warn',
           },
         ],
         headline:
           live.length === 0
             ? 'Nothing was booked in during this period.'
-            : `${deliveries} deliveries booked in, ${accepted.toLocaleString('en-IN')} units reaching stock.`,
+            : `${deliveries} deliveries booked in, ₹${accepted.toLocaleString('en-IN')} reaching stock.`,
         kpis: [
           {
             label: 'Deliveries',
@@ -404,14 +442,14 @@ export const goodsReceiptRegister: ReportDefinition = {
           {
             label: 'Received',
             value: live.length ? received : null,
-            format: 'qty',
-            basis: 'total units booked at the gate',
+            format: 'money',
+            basis: 'value booked at the gate',
           },
           {
             label: 'Refused',
             value: live.length ? rejected : null,
-            format: 'qty',
-            basis: `of ${received.toLocaleString('en-IN')} received`,
+            format: 'money',
+            basis: `of ₹${received.toLocaleString('en-IN')} received`,
             tone: rejected > 0 ? 'warn' : 'good',
           },
           {
@@ -420,7 +458,7 @@ export const goodsReceiptRegister: ReportDefinition = {
             format: 'percent',
             basis:
               received > 0
-                ? `${rejected.toLocaleString('en-IN')} of ${received.toLocaleString('en-IN')}`
+                ? `₹${rejected.toLocaleString('en-IN')} of ₹${received.toLocaleString('en-IN')}`
                 : 'nothing received to measure against',
             tone: rejectRate != null && rejectRate > 0.02 ? 'bad' : rejectRate ? 'warn' : 'good',
           },
@@ -429,16 +467,16 @@ export const goodsReceiptRegister: ReportDefinition = {
           byMonth(
             live,
             (r) => r.grnDate,
-            (r) => r.accepted
+            (r) => r.acceptedValue
           ).length > 1
             ? {
                 title: 'Units reaching stock, by month',
                 valueLabel: 'Into stock',
-                format: 'qty',
+                format: 'money',
                 points: byMonth(
                   live,
                   (r) => r.grnDate,
-                  (r) => r.accepted
+                  (r) => r.acceptedValue
                 ),
               }
             : undefined,
@@ -447,14 +485,14 @@ export const goodsReceiptRegister: ReportDefinition = {
             {
               title: 'Most received items',
               question: 'ranking',
-              format: 'qty',
+              format: 'money',
               points: topWithRest(byItem, 8),
               note: 'Quantity that reached stock. Units differ by item — see the Data sheet.',
             },
             {
               title: 'Refusals by supplier',
               question: 'ranking',
-              format: 'qty',
+              format: 'money',
               points: [...bySupplierRejects]
                 .map(([label, value]) => ({ label, value: round2(value), exception: true }))
                 .sort((a, b) => b.value - a.value)
@@ -473,17 +511,17 @@ export const goodsReceiptRegister: ReportDefinition = {
                */
               title: 'What each supplier delivered, and what was refused',
               question: 'split',
-              format: 'qty',
-              points: topSuppliers.map((s) => ({ label: s, value: supplierSum(s, (r) => r.received) })),
+              format: 'money',
+              points: topSuppliers.map((s) => ({ label: s, value: supplierSum(s, (r) => r.receivedValue) })),
               series: [
                 {
                   name: 'Into stock',
-                  values: topSuppliers.map((s) => supplierSum(s, (r) => r.accepted)),
+                  values: topSuppliers.map((s) => supplierSum(s, (r) => r.acceptedValue)),
                   tone: 'good',
                 },
                 {
                   name: 'Refused',
-                  values: topSuppliers.map((s) => supplierSum(s, (r) => r.rejected)),
+                  values: topSuppliers.map((s) => supplierSum(s, (r) => r.rejectedValue)),
                   tone: 'bad',
                 },
               ],
@@ -492,7 +530,7 @@ export const goodsReceiptRegister: ReportDefinition = {
             {
               title: 'Where the goods were put away',
               question: 'comparison',
-              format: 'qty',
+              format: 'money',
               points: [...byStore]
                 .map(([label, value]) => ({ label, value: round2(value) }))
                 .sort((a, b) => b.value - a.value)
@@ -506,8 +544,8 @@ export const goodsReceiptRegister: ReportDefinition = {
           cancelled > 0
             ? `${cancelled} line${cancelled === 1 ? '' : 's'} on cancelled receipts appear on the Data sheet and are counted nowhere on this Dashboard.`
             : 'No cancelled receipts fell in this period.',
-          'Quantities are in each item’s own unit and are not comparable across items. The totals add unlike units and are there for a filtered column, not for the whole sheet.',
-          'A receipt still in draft has booked nothing into stock, but its ordered and received figures are counted here.',
+          'Quantities are in each item’s own unit and are totalled unit by unit. The dashboard’s figures are values — quantity × the receipt’s rate per piece — so receipts in different units add up.',
+          'Rejected is what the quality checks not cancelled rejected; a line never checked reads "Not checked" (checking is optional).',
           'Billed counts live bills only. The value not billed is at the receipt rate, before tax.',
         ],
       },

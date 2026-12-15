@@ -1,6 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import type { Exception, Panel, ReportDefinition } from '../types'
-import { byMonth, dateRangeFilters, dayRange, periodLabel, round2, searchFilter, supplierFilter, topWithRest } from './shared'
+import { byMonth, dateRangeFilters, dayRange, istDayEnd, istDaysBetween, periodLabel, round2, searchFilter, supplierFilter, topWithRest, billOfBrand, purchaseBrandFilter } from './shared'
 
 /**
  * Every rupee of TDS kept back from a supplier, by section, supplier and
@@ -16,7 +16,27 @@ import { byMonth, dateRangeFilters, dayRange, periodLabel, round2, searchFilter,
 
 const SOURCE_WORDS: Record<string, string> = { BILL: 'On the bill', PAYMENT: 'At payment' }
 
-const MONTH = new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric' })
+const MONTH = new Intl.DateTimeFormat('en-IN', { month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' })
+
+/** Who holds a PAN, from its fourth letter — the deductee type the TDS return asks for (audit 14 Dec 2026). */
+const PAN_HOLDER: Record<string, string> = {
+  C: 'Company',
+  P: 'Individual',
+  H: 'HUF',
+  F: 'Firm / LLP',
+  A: 'Association of Persons',
+  B: 'Body of Individuals',
+  T: 'Trust',
+  L: 'Local Authority',
+  J: 'Artificial Juridical Person',
+  G: 'Government',
+}
+export function deducteeTypeOf(pan?: string | null): string {
+  const p = (pan ?? '').trim().toUpperCase()
+  if (!p) return 'No PAN'
+  if (!/^[A-Z]{5}\d{4}[A-Z]$/.test(p)) return 'PAN not valid'
+  return PAN_HOLDER[p[3]] ?? 'Other'
+}
 
 export const tdsRegister: ReportDefinition = {
   id: 'tds-register',
@@ -27,6 +47,7 @@ export const tdsRegister: ReportDefinition = {
   filters: [
     ...dateRangeFilters,
     supplierFilter,
+    purchaseBrandFilter,
     {
       key: 'source',
       label: 'Deducted',
@@ -39,17 +60,23 @@ export const tdsRegister: ReportDefinition = {
   columns: [
     { key: 'date', label: 'Date', type: 'date', width: 13 },
     { key: 'month', label: 'Month', type: 'text', width: 10 },
-    { key: 'document', label: 'Document', type: 'text', width: 14 },
-    { key: 'theirBillNo', label: 'Their Bill No.', type: 'text', width: 16 },
+    { key: 'document', label: 'Bill / Payment No.', type: 'text', width: 14 },
+    // The bill itself, or the bill a payment settled.
+    { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 15 },
+    { key: 'theirBillNo', label: 'Supplier Bill No.', type: 'text', width: 16 },
     { key: 'source', label: 'Deducted', type: 'text', width: 12 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'pan', label: 'PAN', type: 'text', width: 13 },
+    { key: 'deducteeType', label: 'Deductee Type', type: 'text', width: 14 },
     { key: 'section', label: 'Section', type: 'text', width: 9 },
     { key: 'sectionLabel', label: 'Nature of Payment', type: 'text', width: 26 },
     { key: 'amount', label: 'Amount Deducted On', type: 'money', total: 'sum' },
     { key: 'rate', label: 'Rate %', type: 'percent', total: 'none', width: 8 },
     { key: 'tds', label: 'TDS', type: 'money', total: 'sum' },
   ],
+
+  // Every field in a column of its own (owner, 14 Dec 2026).
+  register: { separateColumns: true },
 
   summary: {
     title: 'Biggest deductions in this period',
@@ -74,6 +101,7 @@ export const tdsRegister: ReportDefinition = {
       status: { not: 'CANCELLED' },
       tdsAmount: { gt: 0 },
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+      ...(params.brandId ? { AND: [billOfBrand(params.brandId)] } : {}),
       ...(range ? { billDate: range } : {}),
       ...(q
         ? {
@@ -89,6 +117,8 @@ export const tdsRegister: ReportDefinition = {
       status: 'POSTED',
       tdsAmount: { gt: 0 },
       ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+      // A payment's brand is its bill's.
+      ...(params.brandId ? { invoice: billOfBrand(params.brandId) } : {}),
       ...(range ? { paymentDate: range } : {}),
       ...(q
         ? {
@@ -111,6 +141,7 @@ export const tdsRegister: ReportDefinition = {
             take: rowCap,
             orderBy: [{ billDate: 'desc' }, { billNumber: 'desc' }],
             select: {
+              id: true,
               billNumber: true,
               billDate: true,
               supplierInvoiceNo: true,
@@ -129,53 +160,81 @@ export const tdsRegister: ReportDefinition = {
             take: rowCap,
             orderBy: [{ paymentDate: 'desc' }, { paymentNumber: 'desc' }],
             select: {
+              id: true,
               paymentNumber: true,
               paymentDate: true,
               amount: true,
               tdsAmount: true,
-              invoice: { select: { supplierInvoiceNo: true } },
+              invoice: { select: { billNumber: true, supplierInvoiceNo: true, taxableAmount: true, totalAmount: true } },
               supplier: { select: { name: true, pan: true } },
             },
           })
         : Promise.resolve([]),
     ])
 
-    const rows = [
-      ...bills.map((b) => ({
-        date: b.billDate,
-        month: MONTH.format(b.billDate),
-        document: b.billNumber,
-        theirBillNo: b.supplierInvoiceNo ?? '',
-        source: SOURCE_WORDS.BILL,
-        supplier: b.supplier.name,
-        pan: b.supplier.pan ?? '',
-        section: b.tdsSectionRef?.section ?? b.tdsSection ?? '',
-        sectionLabel: b.tdsSectionRef?.label ?? '',
-        amount: round2(Number(b.taxableAmount)),
-        rate: b.tdsRate == null ? null : Number(b.tdsRate) / 100,
-        tds: round2(Number(b.tdsAmount)),
-      })),
-      // Taken at payment: deducted on what the payment settled, cash and tax
-      // together. No section was recorded with it, so none is shown.
-      ...payments.map((p) => ({
-        date: p.paymentDate,
-        month: MONTH.format(p.paymentDate),
-        document: p.paymentNumber,
-        theirBillNo: p.invoice?.supplierInvoiceNo ?? '',
-        source: SOURCE_WORDS.PAYMENT,
-        supplier: p.supplier.name,
-        pan: p.supplier.pan ?? '',
-        section: '',
-        sectionLabel: '',
-        amount: round2(Number(p.amount) + Number(p.tdsAmount)),
-        rate: null,
-        tds: round2(Number(p.tdsAmount)),
-      })),
-    ].sort((a, b) => b.date.getTime() - a.date.getTime())
+    /*
+     * Each row's TDS is its base × its rate (audit 14 Dec 2026). A bill's TDS can hold more than its own
+     * deduction: pending TDS carried from earlier bills and taken here, and a catch-up on the year's earlier
+     * bills when this one crosses the section's limit. Those are rows of their own, each with the base its
+     * TDS was worked on; TDS kept back at payment is based on the bill's taxable value that payment
+     * settled, not on cash plus GST.
+     */
+    const taken = await tx.pendingTds.findMany({
+      where: {
+        amount: { lt: 0 },
+        OR: [{ billId: { in: bills.map((b) => b.id) } }, { paymentId: { in: payments.map((p) => p.id) } }],
+      },
+      select: { amount: true, billId: true, paymentId: true, tdsSection: { select: { section: true, label: true, rate: true } } },
+    })
+    const takenOn = (key: 'billId' | 'paymentId', id: string) => taken.filter((t) => t[key] === id)
+
+    type Row = { date: Date; month: string; document: string; billNumber: string; theirBillNo: string; source: string; supplier: string; pan: string; deducteeType: string; section: string; sectionLabel: string; amount: number | null; rate: number | null; tds: number }
+    const rows: Row[] = []
+    const pendingRows = (base: Omit<Row, 'source' | 'section' | 'sectionLabel' | 'amount' | 'rate' | 'tds'>, source: string, list: typeof taken) => {
+      for (const t of list) {
+        const tds = round2(-Number(t.amount))
+        const rate = t.tdsSection ? Number(t.tdsSection.rate) / 100 : null
+        rows.push({ ...base, source, section: t.tdsSection?.section ?? '', sectionLabel: t.tdsSection?.label ?? '', amount: rate ? round2(tds / rate) : null, rate, tds })
+      }
+    }
+
+    for (const b of bills) {
+      const head = { date: b.billDate, month: MONTH.format(b.billDate), document: b.billNumber, billNumber: b.billNumber, theirBillNo: b.supplierInvoiceNo ?? '', supplier: b.supplier.name, pan: b.supplier.pan ?? '', deducteeType: deducteeTypeOf(b.supplier.pan) }
+      const mine = takenOn('billId', b.id)
+      const own = round2(Number(b.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
+      const rate = b.tdsRate == null ? null : Number(b.tdsRate) / 100
+      const taxable = round2(Number(b.taxableAmount))
+      const section = { section: b.tdsSectionRef?.section ?? b.tdsSection ?? '', sectionLabel: b.tdsSectionRef?.label ?? '' }
+      if (own > 0.005) {
+        const onThis = rate ? round2(taxable * rate) : own
+        if (rate && own > onThis + 0.5) {
+          rows.push({ ...head, ...section, source: SOURCE_WORDS.BILL, amount: taxable, rate, tds: onThis })
+          const extra = round2(own - onThis)
+          rows.push({ ...head, ...section, source: 'On the bill — catch-up on earlier bills', amount: round2(extra / rate), rate, tds: extra })
+        } else {
+          rows.push({ ...head, ...section, source: SOURCE_WORDS.BILL, amount: taxable, rate, tds: own })
+        }
+      }
+      pendingRows(head, 'On the bill — pending TDS taken', mine)
+    }
+
+    for (const p of payments) {
+      const head = { date: p.paymentDate, month: MONTH.format(p.paymentDate), document: p.paymentNumber, billNumber: p.invoice?.billNumber ?? '', theirBillNo: p.invoice?.supplierInvoiceNo ?? '', supplier: p.supplier.name, pan: p.supplier.pan ?? '', deducteeType: deducteeTypeOf(p.supplier.pan) }
+      const mine = takenOn('paymentId', p.id)
+      const own = round2(Number(p.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
+      if (own > 0.005) {
+        // The bill's taxable value this payment settled: (cash + TDS) out of the bill total.
+        const total = Number(p.invoice?.totalAmount ?? 0)
+        const base = total > 0 ? round2(Number(p.invoice?.taxableAmount ?? 0) * ((Number(p.amount) + Number(p.tdsAmount)) / total)) : null
+        rows.push({ ...head, source: SOURCE_WORDS.PAYMENT, section: '', sectionLabel: '', amount: base, rate: base ? round2((own / base) * 10000) / 10000 : null, tds: own })
+      }
+      pendingRows(head, 'At payment — pending TDS taken', mine)
+    }
+    rows.sort((a, b) => b.date.getTime() - a.date.getTime())
 
     // ── The position ──────────────────────────────────────────────────────
     const totalTds = round2(rows.reduce((s, r) => s + r.tds, 0))
-    const totalOn = round2(rows.reduce((s, r) => s + r.amount, 0))
+    const totalOn = round2(rows.reduce((s, r) => s + (r.amount ?? 0), 0))
     const suppliers = new Set(rows.map((r) => r.supplier))
     const noPan = rows.filter((r) => !r.pan.trim())
     const noPanTds = round2(noPan.reduce((s, r) => s + r.tds, 0))
@@ -297,35 +356,80 @@ export const tdsPendingRegister: ReportDefinition = {
   module: 'purchase',
   title: 'TDS Pending',
   description: 'TDS still to deduct from suppliers — a catch-up a bill could not carry — until their next bill or payment takes it.',
-  filters: [],
+  filters: [
+    supplierFilter,
+    { key: 'asOn', label: 'As on', type: 'date', help: 'What was still to deduct at the end of this day; blank for today' },
+  ],
   columns: [
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'pan', label: 'PAN', type: 'text', width: 13 },
+    { key: 'deducteeType', label: 'Deductee Type', type: 'text', width: 14 },
+    // The section the next bill or payment takes it under: the latest it was carried in (tdsPending.service).
     { key: 'section', label: 'Section', type: 'text', width: 9 },
-    { key: 'carried', label: 'Carried (₹)', type: 'money' },
-    { key: 'taken', label: 'Taken Since (₹)', type: 'money' },
-    { key: 'pending', label: 'Pending (₹)', type: 'money' },
+    { key: 'carried', label: 'Carried (₹)', type: 'money', total: 'sum' },
+    { key: 'taken', label: 'Taken Since (₹)', type: 'money', total: 'sum' },
+    { key: 'pending', label: 'Pending (₹)', type: 'money', total: 'sum' },
     { key: 'since', label: 'Pending Since', type: 'date', width: 13 },
+    { key: 'days', label: 'Days Pending', type: 'integer', width: 12 },
     { key: 'arose', label: 'Arose On', type: 'text', width: 30 },
   ],
-  async run({ tx, rowCap }) {
-    const rows = await tx.pendingTds.findMany({
-      orderBy: { createdAt: 'asc' },
+  // Every field in a column of its own (owner, 14 Dec 2026).
+  register: { separateColumns: true },
+  /*
+   * Oldest carried, first taken (audit 14 Dec 2026). Pending Since and Arose On
+   * are the carries still open: the tab used to give the first carry ever and
+   * every bill that ever carried, though those were long deducted, and the
+   * first section rather than the one the next deduction is made under.
+   */
+  async run({ tx, params, rowCap }) {
+    const asOn = params.asOn ? istDayEnd(params.asOn) : undefined
+    const entries = await tx.pendingTds.findMany({
+      where: {
+        ...(params.supplierId ? { supplierId: params.supplierId } : {}),
+        ...(asOn ? { createdAt: { lte: asOn } } : {}),
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       select: { supplierId: true, amount: true, createdAt: true, supplier: { select: { name: true, pan: true } }, tdsSection: { select: { section: true } }, bill: { select: { billNumber: true } } },
     })
-    const by = new Map<string, { supplier: string; pan: string; section: string; carried: number; taken: number; since: Date | null; arose: string[] }>()
-    for (const r of rows) {
-      const x = by.get(r.supplierId) ?? { supplier: r.supplier.name, pan: r.supplier.pan ?? '', section: r.tdsSection?.section ?? '', carried: 0, taken: 0, since: null, arose: [] }
-      const amt = Number(r.amount)
+    type Open = { amount: number; at: Date; bill: string | null }
+    const by = new Map<string, { supplier: string; pan: string; section: string; carried: number; taken: number; open: Open[] }>()
+    for (const e of entries) {
+      const x = by.get(e.supplierId) ?? { supplier: e.supplier.name, pan: e.supplier.pan ?? '', section: '', carried: 0, taken: 0, open: [] }
+      const amt = Number(e.amount)
       if (amt > 0) {
         x.carried += amt
-        x.since = x.since ?? r.createdAt
-        if (r.bill) x.arose.push(r.bill.billNumber)
-      } else x.taken += -amt
-      by.set(r.supplierId, x)
+        x.open.push({ amount: amt, at: e.createdAt, bill: e.bill?.billNumber ?? null })
+        x.section = e.tdsSection?.section ?? x.section
+      } else {
+        // A deduction takes the oldest carry first.
+        let left = -amt
+        x.taken += left
+        while (left > 0.005 && x.open.length) {
+          const used = Math.min(x.open[0].amount, left)
+          x.open[0].amount -= used
+          left -= used
+          if (x.open[0].amount <= 0.005) x.open.shift()
+        }
+      }
+      by.set(e.supplierId, x)
     }
     const out = [...by.values()]
-      .map((x) => ({ ...x, carried: Math.round(x.carried * 100) / 100, taken: Math.round(x.taken * 100) / 100, pending: Math.round((x.carried - x.taken) * 100) / 100, arose: x.arose.join(', ') }))
+      .map((x) => {
+        const since = x.open[0]?.at ?? null
+        return {
+          supplier: x.supplier,
+          pan: x.pan,
+          deducteeType: deducteeTypeOf(x.pan),
+          section: x.section,
+          carried: round2(x.carried),
+          taken: round2(x.taken),
+          pending: round2(x.carried - x.taken),
+          since,
+          // In India's days (the live API runs on UTC), to the day asked for.
+          days: since ? Math.max(0, istDaysBetween(since, asOn ?? new Date())) : null,
+          arose: [...new Set(x.open.map((o) => o.bill).filter((b): b is string => Boolean(b)))].join(', '),
+        }
+      })
       .filter((x) => x.pending > 0.005)
       .sort((a, b) => b.pending - a.pending)
     return { rows: out.slice(0, rowCap), ...(out.length > rowCap ? { totalRows: out.length } : {}) }
