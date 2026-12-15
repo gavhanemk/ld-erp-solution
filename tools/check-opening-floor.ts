@@ -17,6 +17,7 @@ import { postEvent } from '../apps/api/src/services/wip.service'
 import { resolveSection } from '../apps/api/src/reports/sections'
 import { floorPerformance } from '../apps/api/src/reports/definitions/floor-performance'
 import { wipReconciliation } from '../apps/api/src/reports/definitions/wip-reconciliation'
+import { istDayEnd, istDayStart } from '../apps/api/src/reports/definitions/shared'
 import { ROW_CAP } from '../apps/api/src/reports/types'
 import { daysIn } from '../apps/api/src/services/sticker/floorDays'
 import { approvedBom } from './testBom'
@@ -81,6 +82,12 @@ async function main() {
           ?? await tx.operation.create({
             data: { departmentId: washDept.id, code: `ZZOW${stamp}`.slice(0, 20), name: `ZZ Opening washing ${stamp}`, kind: 'FINISHING', smv: 0, jobWorkRate: 0 },
           })
+        // Its own stitching operation, not the shared one every real order uses: its stage name
+        // is unique to this run, so "no OPENING row at this stage" cannot be mistaken for "no
+        // floor activity today, database-wide" on a shared, actively-used database (lderp_demo).
+        const stitch = await tx.operation.create({
+          data: { departmentId: sewOp.departmentId, code: `ZZOS${stamp}`.slice(0, 20), name: `ZZ Opening stitching ${stamp}`, kind: 'STITCHING', smv: 0, jobWorkRate: 0 },
+        })
         const brandId = brand?.id ?? (await tx.brand.create({ data: { companyId: company.id, name: `ZZ Opening ${stamp}`, code: `ZZ${stamp.slice(-4)}`, docPrefix: `ZZ${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })).id
         const color = `ZZ Opening ${stamp}`
         await tx.style.update({ where: { id: style.id }, data: { colors: { push: color } } })
@@ -98,7 +105,7 @@ async function main() {
             steps: {
               create: [
                 { sequence: 1, operationId: cutOp.id, departmentId: cutOp.departmentId, execution: 'IN_HOUSE', skip: 'WITH_APPROVAL', isQcStep: false },
-                { sequence: 2, operationId: sewOp.id, departmentId: sewOp.departmentId, execution: 'IN_HOUSE', skip: 'WITH_APPROVAL', isQcStep: false },
+                { sequence: 2, operationId: stitch.id, departmentId: stitch.departmentId, execution: 'IN_HOUSE', skip: 'WITH_APPROVAL', isQcStep: false },
                 { sequence: 3, operationId: washing.id, departmentId: washing.departmentId, execution: 'IN_HOUSE', skip: 'WITH_APPROVAL', isQcStep: false },
               ],
             },
@@ -147,7 +154,18 @@ async function main() {
         const entries = resolveSection(floorPerformance, { section: 'entries' }).def
         const howRows = (await entries.run({ prisma, tx, params: { from: today, to: today }, rowCap: ROW_CAP })).rows
         const mine = howRows.filter((r) => r.stage === stitching.name)
-        check('floor performance does not count OPENING', mine.length === 0, mine)
+        // The stage is this run's own (a fresh ZZ stitching operation), so a row here could only be
+        // the OPENING event just posted. A control query without OPENING among the excluded types
+        // confirms that event is there to find in range — so the report's own exclusion, not an
+        // empty database, is what keeps it off "How Entries Were Made".
+        const inclusive = await tx.wipEvent.count({
+          where: { stepId: stitching.id, createdAt: { gte: istDayStart(today), lte: istDayEnd(today) }, reversedAt: null, type: { notIn: ['REVERSAL', 'CUT'] } },
+        })
+        check(
+          'floor performance does not count OPENING, though an inclusive count of the same stage and day finds it',
+          mine.length === 0 && inclusive === 1,
+          { mine, inclusive },
+        )
 
         const recon = (await wipReconciliation.run({ prisma, tx, params: { which: 'all' }, rowCap: ROW_CAP })).rows
         const row = recon.find((r) => r.mo === mo.moNumber)
