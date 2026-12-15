@@ -35,10 +35,12 @@ import {
   isLate,
   REGISTER_COLUMNS,
   REGISTER_HIDDEN_BY_DEFAULT,
+  registerNextAction,
   registerParams,
   registerSearch,
   sampleHref,
   stateBadge,
+  STYLE_NOT_MADE,
 } from './samplingFlow'
 import type { SampleRequest, Lookups } from './types'
 import { sampleLookups } from './sampleLookups'
@@ -326,7 +328,7 @@ function Register({ view }: { view: RegisterView }) {
           'Buyer',
           'Brand',
           'Buyer style ref',
-          'Style',
+          'Style No',
           'Owner',
           'Required',
           'Round',
@@ -402,7 +404,8 @@ function Register({ view }: { view: RegisterView }) {
             )}
           </span>
         ) : (
-          none
+          // Made in the request's Style & colours part.
+          <span className="text-muted-foreground text-xs">{STYLE_NOT_MADE}</span>
         )
       case 'season':
         return r.season || none
@@ -439,26 +442,7 @@ function Register({ view }: { view: RegisterView }) {
         return null
     }
   }
-  const nextAction = (r: SampleRequest) =>
-    r.cancelledAt
-      ? 'View the cancellation record'
-      : r.rounds[0]?.handover?.acceptedAt
-        ? 'Handover complete'
-        : r.rounds[0]?.handover
-          ? 'Await production acceptance'
-          : ({
-              // The specification is prepared on the request's style, so that comes first.
-              DRAFT: r.styleId
-                ? 'Prepare the specification'
-                : 'Add the tech pack and set the style',
-              RELEASED: 'Continue materials, making or QC',
-              QC_FAILED: 'Inspect again or start a correction round',
-              QC_PASSED: 'Send samples to the buyer',
-              SUBMITTED: 'Record the buyer’s decision',
-              CHANGES_REQUIRED: 'Start a correction round',
-              REJECTED: 'Review feedback and next steps',
-              APPROVED: 'Reconcile material and prepare handover',
-            }[r.rounds[0]?.state] ?? 'Review request')
+  const nextAction = registerNextAction
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -729,6 +713,11 @@ function Register({ view }: { view: RegisterView }) {
           close={() => setCreating(false)}
           done={(r) => {
             setCreating(false)
+            // Listed at once, and said so: its own page can take a moment to open
+            // (17.8 s on a first open, 14 Dec 2026), and the list behind it stayed old.
+            setError('')
+            setMessage(`${r.number} created. Opening it…`)
+            void load()
             // Straight on to the new request, to attach the tech pack and set the style.
             open(r)
           }}

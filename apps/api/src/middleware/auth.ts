@@ -167,3 +167,18 @@ export const requirePermission = (module: string, action: string) => {
     })
   }
 }
+
+/**
+ * Guards a route that more than one module's people use: any one of the
+ * rights lets them through (a Masters list the style form reads, opened to a
+ * sample's style with Sampling rights, 14 Dec 2026). Refused in the words of
+ * the first.
+ */
+export const requireAnyPermission = (pairs: Array<[module: string, action: string]>) => {
+  const guards = pairs.map(([module, action]) => requirePermission(module, action))
+  return (req: AuthRequest, res: Response, next: NextFunction) => {
+    if (!req.user) return res.status(401).json({ success: false, message: 'Unauthorized' })
+    if (req.user.superAdmin || pairs.some(([module, action]) => userCan(req.user, module, action))) return next()
+    return guards[0](req, res, next)
+  }
+}

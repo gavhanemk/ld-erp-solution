@@ -2659,6 +2659,22 @@ check('the register always shows the request, its buyer and where it stands', ()
     assert.ok(keys.includes(k), k)
   assert.deepEqual(flow.REGISTER_HIDDEN_BY_DEFAULT, ['season', 'garment', 'createdAt'])
 })
+check('Style No: named so, "Not made yet" until the style is made, and first in the next action (14 Dec 2026)', () => {
+  assert.equal(flow.REGISTER_COLUMNS.find((c) => c.key === 'style').label, 'Style No')
+  assert.equal(flow.STYLE_NOT_MADE, 'Not made yet')
+  const draft = (styleId) => ({ cancelledAt: null, styleId, rounds: [{ state: 'DRAFT', handover: null }] })
+  // The column cuts the words short, so the style comes first.
+  assert.equal(flow.registerNextAction(draft(null)), 'Make the Style No, then add the tech pack')
+  assert.equal(flow.registerNextAction(draft('s1')), 'Prepare the specification')
+  assert.equal(flow.registerNextAction({ ...draft('s1'), cancelledAt: '2026-12-01' }), 'View the cancellation record')
+  assert.equal(flow.registerNextAction({ cancelledAt: null, styleId: 's1', rounds: [{ state: 'RELEASED', handover: null }] }), 'Continue materials, making or QC')
+  const print = require('node:fs').readFileSync(
+    require('node:path').join(__dirname, '../apps/web/src/app/(print)/print/sample/[id]/page.tsx'),
+    'utf8'
+  )
+  assert.match(print, /\['Style No', style \? style\.code : STYLE_NOT_MADE, true\]/)
+  assert.doesNotMatch(print, /Style not set|Style pending/)
+})
 // Phase 2 (Materials tabs), 11 Dec 2026.
 check('an address naming a round but no step opens where that round stands', () => {
   // Round 2 is a draft without a style; round 1 was released and is being made.
@@ -2983,6 +2999,22 @@ check('Send out has its date, who sends it and the note at the top, as every pro
   assert.match(top, /label="Sent by"/)
   assert.match(top, /label="Note"/)
   assert.match(send, /sentOn: on \|\| undefined/)
+})
+check('a sample’s style is made on the Masters style form: brand, code and colours swapped, size run needed (14 Dec 2026)', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const fields = read('apps/web/src/components/sampling/sampleStyleFields.ts')
+  assert.match(fields, /styleFormFields\.filter\(\(f\) => f\.name !== 'isActive'\)\.map\(/)
+  const swapped = [...fields.matchAll(/f\.name === '(\w+)'/g)].map((m) => m[1]).sort()
+  assert.deepEqual(swapped, ['brandId', 'codePreview', 'colors', 'sizeGroupId'])
+  assert.match(fields, /\/sampling\/colours/)
+  assert.match(fields, /next-style-code/)
+  // A sample's style is never switched off from its form (spec saves would refuse it).
+  assert.match(fields, /\.filter\(\(f\) => f\.name !== 'isActive'\)/)
+  const card = read('apps/web/src/components/sampling/SampleStyleCard.tsx')
+  assert.match(card, /<MasterFormDialog/)
+  // Made once per request, so a redraw of the sample page never resets what was typed.
+  assert.match(card, /useMemo\(\s*\(\) => sampleStyleFields\(/)
+  assert.doesNotMatch(card, /function StyleWindow/)
 })
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {

@@ -122,6 +122,20 @@ async function seed() {
       update: {},
       create: { list, label, behavesAs },
     })
+  // The Colours master (Masters → Parameters → Colour): a sample's style takes its
+  // colours from it, as Masters → Styles does (14 Dec 2026). Every colour the checks use.
+  const colourParameter = await db.parameter.upsert({
+    where: { code: 'COLOUR' },
+    update: {},
+    create: { code: 'COLOUR', name: 'Colour', sortOrder: 1 },
+  })
+  const colours = ['White', 'Navy', 'Olive', 'Teal', 'Sky', 'Blue', 'Green', 'Sand', 'Rust', 'Black']
+  for (const [i, name] of colours.entries())
+    await db.parameterValue.upsert({
+      where: { parameterId_name: { parameterId: colourParameter.id, name } },
+      update: {},
+      create: { parameterId: colourParameter.id, name, code: name.toUpperCase(), sortOrder: (i + 1) * 10 },
+    })
   // One of our own brands, as LD Cotton Mills is on live: orders and quotations
   // are made under an own brand, never a customer's (Masters → In House Brands).
   await db.brand.upsert({

@@ -5,8 +5,7 @@ import { userCan, type AuthRequest } from '../middleware/auth'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE } from '../lib/fabric'
 import { pickAVariantText, variantParentsAmong, type VariantParent } from '../lib/variants'
-import { takeStyleCode } from '../lib/masterCode'
-import { listSpelling } from '../lib/styleLists'
+import { createStyleRecord, prepareStyleInput } from '../lib/styleSave'
 import { MAX_FILE_BYTES, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
 import { packageRule, positionOf } from './package.service'
@@ -1036,33 +1035,6 @@ function otherRequestsOn(tx: Tx, styleId: string, requestId: string) {
   })
 }
 
-/**
- * The style a request makes for itself, coded the way the Styles master codes
- * one (LDCM-SH-2701, 12 Dec 2026). Its number is taken from the run's counter
- * inside the request's own transaction, which holds the counter until it ends:
- * two at once get consecutive numbers, and a request that fails gives its
- * number back.
- */
-async function createDevelopmentStyle(
-  tx: Tx,
-  data: {
-    name: string
-    category: string | null
-    season: string | null
-    sizeGroupId: string
-    colors: string[]
-    brandId: string
-    brandType: Prisma.StyleCreateInput['brandType']
-  }
-) {
-  // The garment in Masters → Dropdown Lists' spelling when the list has it (2 Dec 2026); a new word is kept as typed.
-  data = { ...data, category: await listSpelling('GARMENT_TYPE', data.category, tx) }
-  const code = await takeStyleCode(tx, data)
-  return tx.style.create({
-    data: { ...data, code, stage: 'DEVELOPMENT' },
-    select: sampleStyleSelect,
-  })
-}
 const styleFacts = (s: {
   name: string
   category: string | null
@@ -1875,7 +1847,15 @@ export async function actOnSample(
     }
     case 'CREATE_STYLE': {
       // The buyer's style is usually new to us: it is made here, kept in
-      // sampling (DEVELOPMENT), and needs no masters rights to make.
+      // sampling (DEVELOPMENT), and needs no masters rights to make. A routing
+      // made on its form does: it changes what production follows.
+      const sentRouting = (cmd.data as { newRouting?: unknown } | null)?.newRouting
+      if (sentRouting != null && !userCan(actor, 'masters', 'create'))
+        throw new AppError(
+          'Making a routing needs Masters rights. Save the style without one, and ask someone with Masters rights to make its routing.',
+          403,
+          'ROUTING_NEEDS_MASTERS'
+        )
       const d = sampleCreateStyleSchema.parse(cmd.data)
       if (request.styleId)
         fail(
@@ -1902,15 +1882,18 @@ export async function actOnSample(
           'CATEGORY_REQUIRED'
         )
       await assertSizeRun(tx, d.sizeGroupId)
-      const style = await createDevelopmentStyle(tx, {
-        name: d.name,
-        category,
-        season: from(d.season, request.season),
-        sizeGroupId: d.sizeGroupId,
-        colors: d.colors,
-        brandId: brand.id,
-        brandType: brand.type,
-      })
+      // Made on the Masters style form, by the Masters rules (14 Dec 2026): colours from
+      // the Colours master, lists, fabric, routing; coded as Masters codes one (LDCM-SH-2701).
+      const { newRouting, ...fields } = d
+      const prepared = await prepareStyleInput(
+        { ...fields, category, season: from(d.season, request.season), brandId: brand!.id },
+        null,
+        tx
+      )
+      const made = await createStyleRecord(tx, { ...prepared, stage: 'DEVELOPMENT' }, newRouting, actor.id)
+      const style = await tx.style.findUniqueOrThrow({ where: { id: made.created.id }, select: sampleStyleSelect })
+      if (made.routing)
+        (after.mastersAudit ??= []).push({ action: 'CREATE', entityType: 'Routing', entityId: made.routing.id, after: made.routing })
       await tx.sampleRequest.update({ where: { id }, data: { styleId: style.id } })
       const refit = await refitDrafts(tx, request.rounds, style, request.customerId)
       detail = {
@@ -2030,15 +2013,16 @@ export async function actOnSample(
             'STYLE_COLOUR_IN_USE'
           )
       }
+      // By the Masters rules, as the Masters style form saves (14 Dec 2026): a colour or
+      // list word the style already had may stay as it was.
+      const prepared = await prepareStyleInput(
+        { ...d, ...(d.season !== undefined ? { season: d.season || null } : {}) },
+        style as unknown as Record<string, unknown>,
+        tx
+      )
       const updated = await tx.style.update({
         where: { id: style.id },
-        data: {
-          ...(d.name !== undefined ? { name: d.name } : {}),
-          ...(d.category !== undefined ? { category: await listSpelling('GARMENT_TYPE', d.category || null, tx) } : {}),
-          ...(d.season !== undefined ? { season: d.season || null } : {}),
-          ...(d.colors ? { colors: d.colors } : {}),
-          ...(d.sizeGroupId !== undefined ? { sizeGroupId: d.sizeGroupId } : {}),
-        },
+        data: prepared as Prisma.StyleUncheckedUpdateInput,
       })
       const refit = await refitDrafts(tx, request.rounds, updated, request.customerId)
       detail = {

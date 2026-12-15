@@ -1324,6 +1324,39 @@ async function main() {
     assert.equal(preview.body.data.code, devStyle.code)
     assert.equal(previewViewOnly.status, 403)
   })
+  // The Masters style form on a sample (14 Dec 2026): its lists, read with Sampling rights alone.
+  const samplerOnly = 'sampling:view,sampling:create,sampling:edit'
+  const mastersGet = async (path, perms) => {
+    const res = await fetch(origin + '/masters' + path, { headers: perms !== undefined ? { 'x-permissions': perms } : {} })
+    return { status: res.status, body: await res.json() }
+  }
+  const formReads = [
+    '/styles/colours',
+    '/size-groups?limit=500&sort=name&order=asc',
+    '/dropdown-values?list=GARMENT_TYPE&sort=label&order=asc',
+    '/dropdown-values?list=WASH_CARE&limit=200',
+    '/styles/fabric-items',
+    '/styles/routing-choices',
+  ]
+  const readsBySampler = await Promise.all(formReads.map((p) => mastersGet(p, samplerOnly)))
+  const coloursViewOnly = await mastersGet('/styles/colours', viewOnly)
+  check('a sampler can read the style form’s lists without Masters rights', () => {
+    readsBySampler.forEach((r, i) => assert.equal(r.status, 200, `${formReads[i]}: ${JSON.stringify(r.body)}`))
+    assert.equal(coloursViewOnly.status, 403)
+  })
+  const seaGreen = `ZZ Sea Green ${stamp}`
+  const sampleColourAdded = await call('POST', '/colours', { name: seaGreen }, samplerOnly)
+  const newColourTwice = await call('POST', '/colours', { name: seaGreen.toLowerCase() }, samplerOnly)
+  const sampleColourViewOnly = await call('POST', '/colours', { name: `ZZ Plum ${stamp}` }, viewOnly)
+  const sampleColoursAfter = await mastersGet('/styles/colours', samplerOnly)
+  check('a colour added from a sample joins Parameters → Colour, spelt once', () => {
+    assert.equal(sampleColourAdded.status, 201, JSON.stringify(sampleColourAdded.body))
+    assert.equal(sampleColourAdded.body.data.name, seaGreen)
+    assert.ok(sampleColoursAfter.body.data.values.some((v) => v.name === seaGreen))
+    assert.equal(newColourTwice.status, 400)
+    assert.match(newColourTwice.body.message, new RegExp(`has ${seaGreen} \\(`))
+    assert.equal(sampleColourViewOnly.status, 403)
+  })
   check('the merchandiser makes a development style for the request', () => {
     assert.equal(devStyle.stage, 'DEVELOPMENT')
     // Our own code (12 Dec 2026): LDCM, the garment, the season's year, a running number.
@@ -1342,6 +1375,61 @@ async function main() {
     assert.equal(doc.rounds[0].specification.styleId, devStyle.id)
     assert.equal(doc.rounds[0].specification.construction, 'Kept through the style change')
   })
+  // The Masters style form's fields, on a request of its own (14 Dec 2026).
+  const keptDoc = doc
+  doc = (await call('POST', '', { ...payload, clientKey: crypto.randomUUID(), title: title + ' masters form' })).body.data
+  const formStyle = {
+    name: 'Form shirt ' + stamp,
+    category: 'Shirt',
+    season: 'SS-27',
+    sizeGroupId: 'sample-sizes',
+    colors: ['White', 'Navy'],
+    gsm: 120,
+    composition: '100% Cotton',
+    mrp: 1499,
+    washCare: [],
+  }
+  const unknownColour = await action('CREATE_STYLE', { ...formStyle, colors: ['ZZ Not A Colour'] }, 400, samplerOnly)
+  const ownRouting = await action('CREATE_STYLE', { ...formStyle, assignedRoutingId: 'sample-route' }, 400, samplerOnly)
+  // A routing made on the form keeps its Masters right; a sample's style is never switched off from it.
+  const routingBySampler = await action('CREATE_STYLE', { ...formStyle, newRouting: { name: 'ZZ' } }, 403, samplerOnly)
+  const switchedOff = await action('CREATE_STYLE', { ...formStyle, isActive: false }, 400, samplerOnly)
+  check('a routing made on the sample’s style form needs Masters rights', () =>
+    assert.equal(routingBySampler.body.code, 'ROUTING_NEEDS_MASTERS')
+  )
+  check('a sample’s style is not switched off from its form', () =>
+    assert.match(switchedOff.body.message, /isActive/)
+  )
+  await action('CREATE_STYLE', formStyle, 200, samplerOnly)
+  const formMade = await db.style.findUnique({ where: { id: doc.styleId } })
+  check('a sample style takes the Masters form’s fields and stays in development', () => {
+    assert.deepEqual(
+      [formMade.stage, formMade.brandId, formMade.gsm, formMade.composition, Number(formMade.mrp)],
+      ['DEVELOPMENT', doc.brandId, 120, '100% Cotton', 1499]
+    )
+    assert.deepEqual(formMade.colors, ['White', 'Navy'])
+  })
+  check('a sampler without Masters rights makes the style', () => assert.equal(doc.style.code, formMade.code))
+  check('a colour not in the Colours master is refused, in Masters’ words', () =>
+    assert.match(unknownColour.body.message, /"ZZ Not A Colour" is not in the Colours master/)
+  )
+  check('a routing chosen on the form follows the Masters rule', () =>
+    assert.equal(ownRouting.body.code, 'ROUTING_NOT_SHARED')
+  )
+  // A style made before the Colours master keeps the colour typed then.
+  await db.style.update({ where: { id: formMade.id }, data: { colors: ['White', 'ZZ Typed Before'] } })
+  await action('UPDATE_STYLE', { colors: ['White', 'ZZ Typed Before', 'Navy'] }, 200, samplerOnly)
+  const keptTyped = await db.style.findUnique({ where: { id: formMade.id } })
+  check('an older sample style keeps a colour typed before the Colours master', () =>
+    assert.deepEqual(keptTyped.colors, ['White', 'ZZ Typed Before', 'Navy'])
+  )
+  // Edit style opens the Masters form on the style whole, read with Sampling rights.
+  const wholeStyle = await call('GET', `/${doc.id}/style`, undefined, samplerOnly)
+  check('the sample reads its own style whole for Edit style', () => {
+    assert.equal(wholeStyle.status, 200, JSON.stringify(wholeStyle.body))
+    assert.deepEqual([wholeStyle.body.data.code, wholeStyle.body.data.gsm, wholeStyle.body.data.composition], [formMade.code, 120, '100% Cotton'])
+  })
+  doc = keptDoc
   const styleAudit = () =>
     db.auditLog.findMany({
       where: { entityType: 'Style', entityId: devStyle.id },
