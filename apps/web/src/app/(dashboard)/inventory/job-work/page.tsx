@@ -219,7 +219,6 @@ function JobWorkScreen() {
   const [exporting, setExporting] = useState(false)
   const [sending, setSending] = useState(false)
   // A new job work order (the Orders tab's window).
-  const [creatingOrder, setCreatingOrder] = useState(false)
   // Receive back: from a challan's row (its job worker picked, its lines first), or for any job worker.
   const [receiving, setReceiving] = useState<{ challanId: string | null } | null>(null)
   // What waits for inspection and for rework: the To inspect tab, and the count on it.
@@ -1064,14 +1063,8 @@ function JobWorkScreen() {
                 <PackageCheck size={15} /> Receive back
               </button>
             )}
-            {/* Staff start job work with Send out: its order is made with the challan. Planning an
-                order first (rate and quantity agreed before anything goes) is for managers only
-                (owner, 15 Dec 2026: two ways, so nobody is confused). */}
-            {can('inventory', 'approve') && (
-              <button className="btn-secondary" onClick={() => setCreatingOrder(true)} title="Agree the rate, quantity and due date before anything goes out">
-                <Plus size={15} /> Plan an order
-              </button>
-            )}
+            {/* Job work starts with Send out: its order is made with the challan. No planning an
+                order first (owner, 15 Dec 2026: "remove plan order option, it's making it complicated"). */}
             <button className="btn-primary" onClick={() => setSending(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
               <Send size={15} /> Send out
             </button>
@@ -1132,7 +1125,7 @@ function JobWorkScreen() {
         </div>
       )}
 
-      {view === 'orders' && <JobWorkOrdersTab createOpen={creatingOrder} onCreateClose={() => setCreatingOrder(false)} />}
+      {view === 'orders' && <JobWorkOrdersTab />}
 
       {view === 'settle' && (
         <>

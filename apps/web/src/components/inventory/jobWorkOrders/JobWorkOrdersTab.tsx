@@ -2,7 +2,6 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
 import {
   AlertCircle,
   AlertTriangle,
@@ -14,7 +13,6 @@ import {
   ClipboardList,
   ExternalLink,
   Factory,
-  FileText,
   Loader2,
   Pencil,
   Printer,
@@ -86,8 +84,7 @@ function byUnit(o: JobWorkOrder) {
 
 const dash = <span className="text-muted-foreground">—</span>
 
-export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: boolean; onCreateClose: () => void }) {
-  const router = useRouter()
+export function JobWorkOrdersTab() {
   const [list, setList] = useState<OrdersList | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -343,7 +340,7 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
       {/* The search, the period and the dropdowns. Raised so an open dropdown lies over the tiles. */}
       <div className="glass-card relative z-30 p-0">{filterBar}</div>
 
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <KpiTile
           compact
           icon={ClipboardList}
@@ -378,17 +375,6 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
             setPage(1)
           }}
           active={due === 'past'}
-        />
-        <KpiTile
-          compact
-          icon={FileText}
-          tone={TONE.amber}
-          label="Drafts"
-          value={String(summary?.drafts ?? '—')}
-          valueClass={summary?.drafts ? 'text-amber-500' : 'text-foreground'}
-          sub={isSet('status', ['DRAFT']) ? 'showing only these · click to show all' : 'planned, not released yet'}
-          onClick={() => toggleTo('status', ['DRAFT'])}
-          active={isSet('status', ['DRAFT'])}
         />
       </div>
 
@@ -651,22 +637,15 @@ export function JobWorkOrdersTab({ createOpen, onCreateClose }: { createOpen: bo
         />
       )}
 
-      {(createOpen || editing) && (
+      {/* An order made before planning was taken away, still a draft: changed here. */}
+      {editing && (
         <JobWorkOrderDialog
-          order={editing ?? undefined}
-          onClose={() => {
+          order={editing}
+          onClose={() => setEditing(null)}
+          onSaved={(_saved, msg) => {
             setEditing(null)
-            onCreateClose()
-          }}
-          onSaved={(saved, msg) => {
-            if (editing) {
-              setEditing(null)
-              setMessage(msg)
-              void load()
-            } else {
-              onCreateClose()
-              router.push(`/inventory/job-work/orders/${saved.id}`)
-            }
+            setMessage(msg)
+            void load()
           }}
         />
       )}

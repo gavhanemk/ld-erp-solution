@@ -91,7 +91,7 @@ export async function orderForChallan(
   }
   if (operation.jobWorkMode === 'CONVERTS') {
     throw new AppError(
-      `${operation.name} makes something else from what is sent, so it needs a planned job work order saying what comes back. Ask a manager to create it, then send on it.`,
+      `${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`,
       400,
       'QUICK_NEEDS_ORDER',
     )

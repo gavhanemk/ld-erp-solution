@@ -1319,3 +1319,14 @@ Owner: "can't we work without creating stores". Nobody creates a job worker's st
 - **The scrap store**, "Scrap Store": made with the first damaged pieces at inspection, the first rejected batch scrapped on Settle & bills, or the first scrap back from a job worker, when no active scrap store exists (it was `NO_SCRAP_STORE`). One lock for the install, so two at once make one store.
 
 Both are ordinary stores afterwards: renamed, or given a distance, in Masters → Warehouses. Checks: `tools/check-job-work-out.ts` sends to a job worker with no store (store made, challan goes there, audit row), ticks Job worker on a supplier (store made once; Create store then says HAS_STORE), and inspects damaged pieces with every scrap store switched off inside a rolled-back transaction ("Scrap Store" made, the 2 pieces held in it).
+
+## 20. Job work starts with Send out (owner, 15 Dec 2026)
+
+Owner: three ways to start job work confused users; then "remove plan order option, it's making it complicated". Now:
+
+- **Production goods:** the Production Floor sends a stage to an outside unit, and its order is made automatically (§16, unchanged).
+- **Everything else: Send out.** Its order box starts on "New order, made with this challan" (what was the Quick order, R1), so the order is made with the challan; an open order of that job worker can still be picked to send more on it.
+- **No planning an order first:** the Create order / Plan an order button is gone, and the Drafts tile with it. `POST /api/inventory/job-work/orders` stays (the check tools use it); a draft made before this can still be changed and released from its order page.
+- **A process that makes something else** (jobWorkMode CONVERTS, fabric into cut sets) needs what comes back, which only a planned order carried: Send out refuses it with "Send out does not handle yet. Ask your ERP administrator." Live had no such process on 15 Dec 2026.
+- **Send out shows our challan number** before saving: a read-only Challan No. box (`GET /inventory/job-work/next-number`, the read-only preview Sales Orders use); the number is still given on save.
+- **The Orders tab is laid out as Job Work In:** the same filter bar (search, dates and period, Status / Job worker / Process / Store or floor), three tiles (Orders, At job worker, Past due date), one row per order with Planned, Sent, Received and Still out by unit, and "What goes out" line by line when opened (R17 figures).

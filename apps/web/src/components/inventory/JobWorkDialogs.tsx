@@ -794,7 +794,7 @@ export function SendJobWorkDialog({
     if (!order && !quick) return setError('Pick the job work order, or leave it as a new order made with this challan.')
     if (quick) {
       if (!operation) return setError('Pick the process.')
-      if (converts) return setError(`${operation.name} makes something else from what is sent, so it needs a planned job work order saying what comes back. Ask a manager to create it first.`)
+      if (converts) return setError(`${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`)
       if (forKind === 'MO' && !moId) return setError('Pick the manufacturing order it is for.')
       if (forKind === 'SO' && !soId) return setError('Pick the sales order it is for.')
     }
@@ -1097,7 +1097,7 @@ export function SendJobWorkDialog({
             {sending && (
               <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
                 {sending.orders.length
-                  ? `The order is made with this challan, or pick one of ${workerName}'s ${sending.orders.length} planned ${sending.orders.length === 1 ? 'order' : 'orders'}.`
+                  ? `The order is made with this challan, or pick one of ${workerName}'s ${sending.orders.length} open ${sending.orders.length === 1 ? 'order' : 'orders'}.`
                   : 'The order is made with this challan.'}
               </span>
             )}
@@ -1231,7 +1231,7 @@ export function SendJobWorkDialog({
             </div>
             {converts && operation && (
               <p className="mt-2 text-xs text-amber-600">
-                {operation.name} makes something else from what is sent, so it needs a planned job work order saying what comes back. Ask a manager to create it first.
+                {operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.
               </p>
             )}
             {sameOpen && (
