@@ -4,7 +4,11 @@ import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, Calculator, Copy, FileText, Hash, Loader2, Lock, Package, Pencil, Plus, Save, Send, StickyNote, Tag, Trash2, User, X } from 'lucide-react'
 import { loadInHouseBrands, numberHint, otherBrandLines, suggestedBrand, type OwnBrand } from '@/components/sales/brand'
-import { api, ApiError, apiErrorMessage, can } from '@/lib/api'
+import { api, ApiError, apiErrorMessage, can, currentUser } from '@/lib/api'
+import { GST_STATES } from '@/lib/gstStates'
+import { amountInWords } from '@ld-erp/shared'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import { QuotationDocument, type QuotationPrint } from '@/components/print/docs/QuotationDocument'
 import { fetchEveryPage } from '@/lib/export'
 import { formatRupees } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
@@ -16,7 +20,7 @@ import { BRAND_LABEL, styleFormFields } from '@/components/masters/styleFormFiel
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import type { CustomerContext, CustomerOption } from './CustomerPanel'
-import { orderTotals } from './orderTotals'
+import { JOB_WORK_SAC, orderTotals } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft, type SaleChargeType } from './SaleCharges'
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
 import { CustomerMasterDialog } from './CustomerMasterDialog'
@@ -34,6 +38,9 @@ interface ItemOption {
   style: { code: string } | null
   taxRate: { rate: string | number } | null
   hsn: { gstRate: string | number; priceLimit: string | number | null; rateAbove: string | number | null } | null
+  /** As the printed quotation shows them (the items list sends both). */
+  hsnCode?: string | null
+  uom?: { symbol: string } | null
 }
 
 /** A BOM's cost and selling price per piece, as the styles list sends it. */
@@ -117,6 +124,8 @@ interface SavedQuote {
   id: string
   quoteNumber: string
   status: string
+  /** Who made it: the name its printout signs with. */
+  createdBy?: { name: string } | null
   customerId: string
   brandId: string
   quoteDate: string
@@ -291,6 +300,8 @@ export function QuotationDialog({
   const [bomEdit, setBomEdit] = useState<Bom | null>(null)
   const [bomLoading, setBomLoading] = useState<string | null>(null)
   const [saved, setSaved] = useState<SavedQuote | null>(null)
+  /** Save or Save & send pressed, the checks passed: the quotation as it will print, `true` when sending. */
+  const preview = usePreviewConfirm<boolean>()
   const [customerId, setCustomerId] = useState('')
   // The Customer master's form over this one: a new customer, or the picked one's details changed.
   const [customerForm, setCustomerForm] = useState<{ editId?: string; typed?: string } | null>(null)
@@ -832,8 +843,8 @@ export function QuotationDialog({
                   : null
   const blocker = problem?.text ?? null
 
-  const save = async (send: boolean) => {
-    // Save stays pressable: pressed too early, it says what is missing and goes to it.
+  /** Save stays pressable: pressed too early, it says what is missing and goes to it. */
+  const sayProblem = () => {
     if (problem) {
       setTried(true)
       if (problem.lineKey) {
@@ -844,8 +855,106 @@ export function QuotationDialog({
         // Straight into the first size box when it is the sizes that are missing.
         if (noSizes && problem.lineKey === noSizes.l.key) row?.parentElement?.querySelector<HTMLInputElement>(`[data-qt-sizes="${at}"] input`)?.focus({ preventScroll: true })
       }
-      return
     }
+  }
+
+  /** Save, Save & send: the checks, then the quotation as it will print; Confirm & Save there runs `save`. */
+  const attempt = (send: boolean) => {
+    if (problem) return sayProblem()
+    setError(null)
+    preview.open(send)
+  }
+
+  /**
+   * The quotation as the print page will draw it, from the form as it stands:
+   * priced by the same engine the server saves with, the draft band until it
+   * is sent, its own number when it has one and "Assigned on save" when not.
+   */
+  const buildPreview = (header: PrintHeader, send: boolean): QuotationPrint => {
+    const t = totals
+    const c = customers.find((x) => x.id === customerId)
+    const me = currentUser() as { name?: string } | null
+    const placeOfSupplyCode = context?.placeOfSupply?.code ?? null
+    const chargeRows = chargesToPrice(charges, chargeTypeById).flatMap((row) => {
+      const p = t.chargeByKey.get(row.key)
+      const draft = charges.find((x) => x.key === row.key)
+      if (!p || !draft) return []
+      const config = draft.taxOverride ?? draft.config ?? null
+      return [{
+        id: row.key,
+        taxSnapshot: config ? { ...config, parts: p.parts } : null,
+        amount: String(p.amount),
+        netAmount: String(p.net),
+        taxTreatment: p.treatment,
+        gstRate: String(p.gstRate),
+        cgst: String(p.cgst),
+        sgst: String(p.sgst),
+        igst: String(p.igst),
+        chargeType: { name: config?.name || chargeTypeById.get(draft.chargeTypeId)?.name || 'Charge' },
+      }]
+    })
+    return {
+      ...header,
+      taxMode: t.igst > 0 ? 'IGST' : t.cgst > 0 ? 'CGST_SGST' : 'NONE',
+      placeOfSupplyState: placeOfSupplyCode ? (GST_STATES[placeOfSupplyCode] ?? null) : null,
+      totalInWords: amountInWords(t.total),
+      quote: {
+        quoteNumber: saved?.quoteNumber ?? PREVIEW_NUMBER,
+        quoteDate,
+        validUntil: validUntil || null,
+        // Sending a draft sends it; a quotation already sent stays as it is.
+        status: send && (!saved || saved.status === 'DRAFT') ? 'SENT' : (saved?.status ?? 'DRAFT'),
+        isJobWork,
+        customerRef: customerRef.trim() || null,
+        salesperson: salesperson.trim() || null,
+        placeOfSupplyCode,
+        subtotal: String(t.subtotal),
+        discountAmount: String(t.discount),
+        taxableAmount: String(t.taxable),
+        cgst: String(t.cgst),
+        sgst: String(t.sgst),
+        igst: String(t.igst),
+        roundOff: String(t.roundOff),
+        totalAmount: String(t.total),
+        terms: terms.trim() || null,
+        notes: notes.trim() || null,
+        customer: {
+          name: c?.name ?? '',
+          gstin: c?.gstin ?? null,
+          phone: c?.phone ?? null,
+          billingAddress: c?.billingAddress ?? null,
+          billingCity: c?.billingCity ?? null,
+          billingState: c?.billingState ?? null,
+          billingPincode: c?.billingPincode ?? null,
+        },
+        brand: { name: brand?.name ?? '' },
+        createdBy: saved ? (saved.createdBy ?? null) : me?.name ? { name: me.name } : null,
+        // As the server keeps them: the style and colour from the item when the line has none.
+        lines: filled.map((p) => ({
+          id: p.l.key,
+          styleCode: p.l.styleCode.trim() || p.item?.style?.code || null,
+          color: p.l.color.trim() || p.item?.color || null,
+          description: p.l.description.trim() || null,
+          qty: String(p.qty),
+          unitPrice: String(p.rate),
+          discount: String(p.disc),
+          gstRate: String(p.gst ?? 0),
+          hsnCode: isJobWork ? JOB_WORK_SAC : (p.item?.hsnCode ?? null),
+          amount: String(p.amount),
+          item: { code: p.item?.code ?? '', name: p.item?.name ?? '', color: p.item?.color ?? null, hsnCode: p.item?.hsnCode ?? null, uom: p.item?.uom ?? null },
+          sizes: p.run
+            ? p.run
+                .map((z) => ({ qty: String(Number(p.l.sizes[z.id]) || 0), size: { code: z.code, sequence: (z as SizeOption & { sequence?: number }).sequence ?? null } }))
+                .filter((z) => Number(z.qty) > 0)
+            : [],
+        })),
+        charges: chargeRows,
+      },
+    }
+  }
+
+  const save = async (send: boolean) => {
+    if (problem) return sayProblem()
     setSaving(send ? 'send' : 'draft')
     setError(null)
     const body = {
@@ -912,7 +1021,7 @@ export function QuotationDialog({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {(!saved || saved.status === 'DRAFT') && (
-              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save(true)} disabled={busy}>
+              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => attempt(true)} disabled={busy}>
                 {saving === 'send' ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Save &amp; mark sent
               </button>
             )}
@@ -1482,16 +1591,32 @@ export function QuotationDialog({
           <button type="button" onClick={onClose} className="btn-secondary hidden sm:inline-flex" disabled={saving !== null}>
             Cancel
           </button>
-          <button type="button" className={saved && saved.status !== 'DRAFT' ? 'btn-primary' : 'btn-secondary'} onClick={() => void save(false)} disabled={busy} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S" title={saved && saved.status !== 'DRAFT' ? 'Save (Ctrl+S)' : 'Save as draft (Ctrl+S)'}>
+          <button type="button" className={saved && saved.status !== 'DRAFT' ? 'btn-primary' : 'btn-secondary'} onClick={() => attempt(false)} disabled={busy} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S" title={saved && saved.status !== 'DRAFT' ? 'Save (Ctrl+S)' : 'Save as draft (Ctrl+S)'}>
             {saving === 'draft' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {saved && saved.status !== 'DRAFT' ? 'Save' : 'Save as draft'}
           </button>
           {(!saved || saved.status === 'DRAFT') && (
-            <button type="button" className="btn-primary" onClick={() => void save(true)} disabled={busy}>
+            <button type="button" className="btn-primary" onClick={() => attempt(true)} disabled={busy}>
               {saving === 'send' ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} Save &amp; mark sent
             </button>
           )}
         </div>
       </div>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Quotation"
+        docType="QT"
+        number={saved?.quoteNumber}
+        actionNote={
+          preview.value && (!saved || saved.status === 'DRAFT')
+            ? 'Saves the quotation and marks it sent.'
+            : saved && saved.status !== 'DRAFT'
+              ? undefined
+              : 'Saves the quotation as a draft, not yet sent.'
+        }
+        onConfirm={(send) => save(send)}
+      >
+        {(header, send) => <QuotationDocument data={buildPreview(header, send)} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )
