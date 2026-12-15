@@ -619,6 +619,8 @@ export interface SampleAttachment {
   removable?: boolean
   /** Why it can no longer be removed, in words; null while it can. */
   lockedReason?: string | null
+  /** The tech pack version this file is the PDF of (15 Dec 2026): kept, and apart from the file limit. */
+  techPack?: { version: number } | null
 }
 
 /**

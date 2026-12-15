@@ -75,7 +75,9 @@ export function SampleFiles({
     }
   }, [request.id, files.length, reloadPacks])
   const versions = techPacks?.versions ?? []
-  const full = filesFullText(files)
+  // A tech pack version's PDF is kept apart from the limit (15 Dec 2026), as the server counts.
+  const countsTowardLimit = (f: object) => !(f as Pick<SampleAttachment, "techPack">).techPack
+  const full = filesFullText(files.filter(countsTowardLimit))
   // What a tech pack made now would say; the box compares it with the newest one filed.
   const fingerprint = useMemo(
     () => techPackFingerprint({ request, round: request.rounds[0], lookups }),
@@ -227,6 +229,7 @@ export function SampleFiles({
           recordId={request.id}
           files={files}
           maxFiles={SAMPLE_MAX_FILES}
+          limitFilter={countsTowardLimit}
           // Why a file is kept shows on its lock: one sentence a file was too many.
           keptReasonLine={false}
           uploadBody={{}}

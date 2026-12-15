@@ -382,6 +382,9 @@ check('history reads file and style actions in words', () => {
   assert.equal(eventNote(at('ATTACH', { fileName: 'pack.pdf', kind: 'TECH_PACK', roundId: null }), rounds), 'pack.pdf')
   assert.equal(eventNote(at('ATTACH', { fileName: 'fit.pdf', kind: 'PHOTO', roundId: 'r1' }), rounds), 'fit.pdf · Round 1')
   assert.equal(eventNote(at('DETACH', { fileName: 'fit.pdf', kind: 'PHOTO', reason: 'Wrong file' }), rounds), 'fit.pdf · Reason: Wrong file')
+  // A tech pack version (15 Dec 2026).
+  assert.equal(eventLabel('MAKE_TECH_PACK'), 'Tech pack made')
+  assert.equal(eventNote(at('MAKE_TECH_PACK', { version: 2, fileName: 'Tech pack SMP-1 R1 v2 15-Dec-2026.pdf', roundId: 'r1' }), rounds), 'v2 · Tech pack SMP-1 R1 v2 15-Dec-2026.pdf')
   assert.equal(
     eventNote(at('LINK_STYLE', { before: null, after: { code: 'EX-SH-2701' } }), rounds),
     'No style → EX-SH-2701'
@@ -3302,6 +3305,9 @@ check('the tech pack window saves a draft, makes the PDF, and waits for unsaved 
   assert.match(files, /versions\.map\(/)
   // Stage 2 takes the quick one away.
   assert.match(files, /Quick tech pack from the specification/)
+  // A tech pack version's PDF is kept apart from the 20 files, on the screen as on the server.
+  assert.match(files, /limitFilter=\{countsTowardLimit\}/)
+  assert.match(files, /filesFullText\(files\.filter\(countsTowardLimit\)\)/)
 })
 // ── Picking measurement points on a sample (owner, 15 Dec 2026) ──────────────
 const measure = require('../apps/web/src/components/sampling/measurePoints.ts')
