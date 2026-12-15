@@ -69,8 +69,8 @@ export async function orderForChallan(
   userId: string | null,
 ): Promise<ChallanOrder> {
   if (data.orderId) return onOrder(tx, data.orderId, data, whose)
-  if (!data.jobWorkerId) throw new AppError('Pick the job work order, or the job worker for a Quick order.', 400, 'NO_ORDER')
-  if (!userId) throw new AppError('Sign in again: a Quick order is made in your name.', 401, 'NO_USER')
+  if (!data.jobWorkerId) throw new AppError('Pick the job worker, or the job work order.', 400, 'NO_ORDER')
+  if (!userId) throw new AppError('Sign in again: the order is made in your name.', 401, 'NO_USER')
 
   // The process: picked, or typed as it is named in Masters → Processes.
   const typed = (data.process ?? '').trim()
@@ -91,7 +91,7 @@ export async function orderForChallan(
   }
   if (operation.jobWorkMode === 'CONVERTS') {
     throw new AppError(
-      `${operation.name} makes something else from what is sent. Create its job work order first, saying what comes back, then send on it.`,
+      `${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`,
       400,
       'QUICK_NEEDS_ORDER',
     )
@@ -114,7 +114,7 @@ export async function orderForChallan(
       soId: data.soId ?? null,
       orderDate: data.challanDate ?? undefined,
       expectedBy: data.expectedBackOn ?? null,
-      notes: 'Quick order, made on Send out',
+      notes: 'Made with its challan on Send out',
       release: true,
       lines: [...planned.values()].map((p) => ({
         inputItemId: p.itemId,

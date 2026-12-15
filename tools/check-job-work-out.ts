@@ -1189,12 +1189,19 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
 
   // ── R1: a Quick order made with the challan ──
   console.log('\nQuick order (R1)')
-  const quick = await out({ jobWorkerId: A.supplier.id, process: 'ZZTEST Embroidery', lines: line(5) })
+  const quick = await out({ jobWorkerId: A.supplier.id, process: 'ZZTEST Embroidery', lines: line(5), vehicleNo: 'mh 04 zz 0001' })
   check('sent with no order: it goes, on a Quick order made with it', quick.status === 201 && quick.body?.data?.status === 'SENT' && !!quick.body?.data?.order?.orderNumber, [quick.status, quick.body?.message])
   if (!okay(quick)) return
+  // Its vehicle kept against the job worker, offered next time on Send out (owner, 15 Dec 2026).
+  const vehicles = await call('GET', `/inventory/job-work/vehicles/${A.supplier.id}`)
+  check(
+    "the challan's vehicle is kept against the job worker and listed for their next Send out",
+    okay(vehicles) && (vehicles.body?.data ?? []).some((v: { vehicleNo: string }) => v.vehicleNo.toUpperCase().replace(/[^A-Z0-9]/g, '') === 'MH04ZZ0001'),
+    vehicles.body?.data,
+  )
   const qRow = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: quick.body.data.id }, include: { lines: true, order: { include: { lines: true } } } })
   check("…to Unit A's own store, picked for it", qRow.toWarehouseId === A.store.id, { to: qRow.toWarehouseId, store: A.store.id })
-  check('…the Quick order is a store order for that process, planned at what went, now in progress', !!qRow.order && qRow.order.source === 'STORE' && qRow.order.operationId === emb.id && qRow.order.status === 'IN_PROGRESS' && Number(qRow.order.lines[0]?.plannedQty) === 5 && /Quick order/.test(qRow.order.notes ?? ''), qRow.order && { status: qRow.order.status, planned: qRow.order.lines[0]?.plannedQty })
+  check('…the order made with the challan is a store order for that process, planned at what went, now in progress', !!qRow.order && qRow.order.source === 'STORE' && qRow.order.operationId === emb.id && qRow.order.status === 'IN_PROGRESS' && Number(qRow.order.lines[0]?.plannedQty) === 5 && /Made with its challan/.test(qRow.order.notes ?? ''), qRow.order && { status: qRow.order.status, planned: qRow.order.lines[0]?.plannedQty })
   check('…and the challan line names its order line', qRow.lines[0]?.orderLineId === qRow.order?.lines[0]?.id, qRow.lines[0]?.orderLineId)
   check("…the challan's process is the order's", qRow.process === 'ZZTEST Embroidery', qRow.process)
   check('the message names the order', (quick.body?.message ?? '').includes(qRow.order?.orderNumber ?? '~'), quick.body?.message)

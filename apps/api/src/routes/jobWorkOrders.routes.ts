@@ -68,30 +68,40 @@ const STATUSES: JobWorkOrderStatus[] = ['DRAFT', 'RELEASED', 'IN_PROGRESS', 'COM
 /** An order as the screens get it, with what has gone out on each line. */
 const shaped = async (o: LoadedOrder, req: AuthRequest) => shapeOrder(o, seesMoney(req), await sentByLine(prisma, [o.id]))
 
-/** GET / — the orders, newest first. ?source=ALL (default, since Phase 5: the floor's beside the store's, R58) | STORE | FLOOR; status, jobWorkerId, operationId, q. */
+/**
+ * GET / — the orders, newest first, for the Orders tab (laid out as Job Work In,
+ * owner 15 Dec 2026). Filters, each a comma list: status, source (STORE | FLOOR),
+ * jobWorkerId, operationId; and q, from / to (the day it was made, IST), due=past
+ * (released or at the job worker, past its due back date).
+ *
+ * Each store order's lines carry their R17 figures (received, process loss,
+ * lost, still out), a floor order its own; `summary` counts for the tiles
+ * (over the filters but the status and due ones, which the tiles set) and
+ * `facets` the job workers and processes to pick from.
+ */
 router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null)
-  const and: Prisma.JobWorkOrderWhereInput[] = []
-  const source = text(req.query.source) ?? 'ALL'
-  if (source !== 'ALL') {
-    if (source !== 'STORE' && source !== 'FLOOR') throw new AppError(`Unknown source '${source}'`, 400, 'BAD_SOURCE')
-    and.push({ source })
-  }
-  const status = text(req.query.status)
-  if (status) {
-    if (!STATUSES.includes(status as JobWorkOrderStatus)) throw new AppError(`Unknown status '${status}'`, 400, 'BAD_STATUS')
-    // In progress takes in the floor's older word for it, OPEN (data step 1 turns those over).
-    and.push(status === 'IN_PROGRESS' ? { status: { in: ['IN_PROGRESS', 'OPEN'] } } : { status: status as JobWorkOrderStatus })
-  }
-  const jobWorkerId = text(req.query.jobWorkerId)
-  if (jobWorkerId) and.push({ vendorId: jobWorkerId })
-  const operationId = text(req.query.operationId)
-  if (operationId) and.push({ operationId })
+  const list = (v: unknown) => (text(v) ?? '').split(',').map((x) => x.trim()).filter(Boolean)
+  const day = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null)
+
+  // Everything but status and due: what the tiles count over.
+  const base: Prisma.JobWorkOrderWhereInput[] = []
+  const sources = list(req.query.source).filter((x) => x !== 'ALL')
+  for (const x of sources) if (x !== 'STORE' && x !== 'FLOOR') throw new AppError(`Unknown source '${x}'`, 400, 'BAD_SOURCE')
+  if (sources.length === 1) base.push({ source: sources[0] as 'STORE' | 'FLOOR' })
+  const workers = list(req.query.jobWorkerId)
+  if (workers.length) base.push({ vendorId: { in: workers } })
+  const processes = list(req.query.operationId)
+  if (processes.length) base.push({ operationId: { in: processes } })
+  const from = day(req.query.from)
+  if (from) base.push({ createdAt: { gte: new Date(`${from}T00:00:00+05:30`) } })
+  const to = day(req.query.to)
+  if (to) base.push({ createdAt: { lte: new Date(`${to}T23:59:59.999+05:30`) } })
   const q = text(req.query.q)
   if (q) {
-    and.push({
+    base.push({
       OR: [
         { orderNumber: { contains: q, mode: 'insensitive' } },
         { vendor: { name: { contains: q, mode: 'insensitive' } } },
@@ -102,16 +112,66 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
       ],
     })
   }
+
+  // At the job worker takes in the floor's older word for it, OPEN (data step 1 turns those over).
+  const AT_WORKER: JobWorkOrderStatus[] = ['IN_PROGRESS', 'OPEN']
+  const today = new Date(`${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}T00:00:00+05:30`)
+  const pastDue: Prisma.JobWorkOrderWhereInput = { status: { in: ['RELEASED', ...AT_WORKER] }, expectedBy: { lt: today } }
+  const and = [...base]
+  const statuses = list(req.query.status)
+  for (const x of statuses) if (!STATUSES.includes(x as JobWorkOrderStatus)) throw new AppError(`Unknown status '${x}'`, 400, 'BAD_STATUS')
+  if (statuses.length) {
+    const wanted = statuses.flatMap((x) => (x === 'IN_PROGRESS' ? AT_WORKER : [x as JobWorkOrderStatus]))
+    and.push({ status: { in: wanted } })
+  }
+  if (text(req.query.due) === 'past') and.push(pastDue)
   const where: Prisma.JobWorkOrderWhereInput = and.length ? { AND: and } : {}
-  const [rows, total] = await Promise.all([
+  const baseWhere: Prisma.JobWorkOrderWhereInput = base.length ? { AND: base } : {}
+
+  const [rows, total, byWorker, atWorker, overdue, drafts, workerFacet, processFacet] = await Promise.all([
     prisma.jobWorkOrder.findMany({ where, include: orderInclude, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
     prisma.jobWorkOrder.count({ where }),
+    prisma.jobWorkOrder.groupBy({ by: ['vendorId'], where: baseWhere }),
+    prisma.jobWorkOrder.count({ where: { AND: [baseWhere, { status: { in: AT_WORKER } }] } }),
+    prisma.jobWorkOrder.count({ where: { AND: [baseWhere, pastDue] } }),
+    prisma.jobWorkOrder.count({ where: { AND: [baseWhere, { status: 'DRAFT' }] } }),
+    prisma.jobWorkOrder.groupBy({ by: ['vendorId'], _count: { _all: true } }),
+    prisma.jobWorkOrder.groupBy({ by: ['operationId'], _count: { _all: true } }),
+  ])
+  const [workerNames, processNames] = await Promise.all([
+    prisma.supplier.findMany({ where: { id: { in: workerFacet.map((w) => w.vendorId) } }, select: { id: true, name: true } }),
+    prisma.operation.findMany({ where: { id: { in: processFacet.map((p) => p.operationId).filter((x): x is string => !!x) } }, select: { id: true, name: true } }),
   ])
   const money = seesMoney(req as AuthRequest)
   const sent = await sentByLine(prisma, rows.map((o) => o.id))
+  // R17, the figures every report uses: a store order's line by line, a floor order's as one.
+  const [lineFig, floorFig] = await Promise.all([
+    orderLineFigures(prisma, rows.filter((o) => o.source === 'STORE').map((o) => o.id)),
+    floorOrderFigures(prisma, { id: { in: rows.filter((o) => o.source === 'FLOOR').map((o) => o.id) } }),
+  ])
+  const pick = (f: { received: number; processLoss: number; lost: number; pending: number; sent: number } | undefined) =>
+    f ? { sent: f.sent, received: f.received, processLoss: f.processLoss, lost: f.lost, pending: f.pending } : null
+  const nameOf = new Map([...workerNames, ...processNames].map((x) => [x.id, x.name]))
   res.json({
     success: true,
-    data: rows.map((o) => shapeOrder(o, money, sent)),
+    data: rows.map((o) => {
+      const shaped = shapeOrder(o, money, sent)
+      return {
+        ...shaped,
+        lines: shaped.lines.map((l) => ({ ...l, figures: pick(lineFig.get(l.id)) })),
+        floorFigures: o.source === 'FLOOR' ? pick(floorFig.get(o.id)) : null,
+      }
+    }),
+    summary: { orders: total, jobWorkers: byWorker.length, atJobWorker: atWorker, pastDue: overdue, drafts },
+    facets: {
+      jobWorkers: workerFacet
+        .map((w) => ({ value: w.vendorId, label: nameOf.get(w.vendorId) ?? '—', count: w._count._all }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+      processes: processFacet
+        .filter((p) => p.operationId)
+        .map((p) => ({ value: p.operationId as string, label: nameOf.get(p.operationId as string) ?? '—', count: p._count._all }))
+        .sort((a, b) => a.label.localeCompare(b.label)),
+    },
     pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
   })
 })

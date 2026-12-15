@@ -5,7 +5,8 @@ import type { ItemType, LossPaidBy, MOStatus } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
-import { nextDocumentNumber } from '../lib/docNumber'
+import { nextDocumentNumber, peekDocumentNumber } from '../lib/docNumber'
+import { rememberVehicle, vehiclesOf } from '../services/supplierVehicles.service'
 import { getPrintHeader } from '../lib/printData'
 import { assertStockUnused, balanceOf, lockBalances, lockedBalanceOf, onHand, partsForValue, recordMovement, reorderStatus, transferStock, sharesOf } from '../services/stock.service'
 import { lockRow } from '../lib/lockRow'
@@ -5902,6 +5903,8 @@ export async function createJobWorkChallan(
       },
     },
   })
+  // The vehicle kept against the job worker, offered next time on Send out (owner, 15 Dec 2026), as Purchase does.
+  await rememberVehicle(tx, data.jobWorkerId, data.vehicleNo, userId)
 
   if (!waits) await dispatchJobWorkChallan(tx, created.id, when, { user, fifoReason: data.fifoReason ?? null })
 
@@ -5995,6 +5998,27 @@ router.get('/job-work', requirePermission(MODULE, 'view'), async (req, res) => {
     data: rows,
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   })
+})
+
+/*
+ * GET /job-work/vehicles/:jobWorkerId — the vehicles goods have gone to (or
+ * come from) this job worker on before, most recent first, for Send out's
+ * Vehicle number box (owner, 15 Dec 2026). The same list Purchase keeps per
+ * supplier, read under the job work right. Ahead of /job-work/:id.
+ */
+router.get('/job-work/vehicles/:jobWorkerId', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ data: await vehiclesOf(prisma, req.params.jobWorkerId) })
+})
+
+/*
+ * GET /job-work/next-number?date= — the challan number the next Send out will
+ * take, for the form to show before saving (owner, 15 Dec 2026). Read only:
+ * the number is still given on save, so a challan saved in between takes it
+ * and this one the next. Ahead of /job-work/:id.
+ */
+router.get('/job-work/next-number', requirePermission(MODULE, 'view'), async (req, res) => {
+  const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(req.query.date) : new Date()
+  res.json({ success: true, data: { number: await peekDocumentNumber(prisma, 'JW', date) } })
 })
 
 /*
