@@ -2464,7 +2464,7 @@ export function SalesOrderDialog({
                                       {f.colourGrid && <div className="min-w-0 basis-full">{f.colourGrid}</div>}
                                       {!f.colourGrid && p.run && (
                                         <>
-                                          <SizeQtyGrid
+                                          <SizeQtyGrid pick
                                             sizes={p.run}
                                             values={p.line.sizes}
                                             name={`Row ${i + 1}`}
@@ -2569,7 +2569,7 @@ export function SalesOrderDialog({
                             {f.colourGrid ? (
                               f.colourGrid
                             ) : p.run ? (
-                              <SizeQtyGrid
+                              <SizeQtyGrid pick
                                 layout="grid"
                                 sizes={p.run}
                                 values={p.line.sizes}

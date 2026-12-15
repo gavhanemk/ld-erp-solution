@@ -1,6 +1,7 @@
 'use client'
 
 import { StepInput } from '@/components/ui/StepInput'
+import { SizePicker, useSizeChoice } from './SizePicker'
 
 /**
  * One line's pieces, size by size.
@@ -12,6 +13,10 @@ import { StepInput } from '@/components/ui/StepInput'
  *
  * `layout="grid"` is the phone form: three boxes to a row, big enough for a
  * thumb. `"row"` wraps along a table cell at a desk.
+ *
+ * `pick` (15 Dec 2026, the owner, on the order forms): a "Sizes" box first to
+ * choose the sizes the line needs, and boxes that widen to fill the line for
+ * the sizes shown, wrapping on a narrow screen.
  */
 export interface SizeOption {
   id: string
@@ -26,6 +31,7 @@ export function SizeQtyGrid({
   layout = 'row',
   disabled = false,
   name,
+  pick = false,
 }: {
   sizes: SizeOption[]
   values: Record<string, string>
@@ -34,7 +40,10 @@ export function SizeQtyGrid({
   disabled?: boolean
   /** What the boxes are for, for screen readers: "Line 2". */
   name: string
+  /** Choose the sizes shown, and boxes sized to fit them. */
+  pick?: boolean
 }) {
+  const choice = useSizeChoice(pick ? sizes : null, [values])
   /*
    * Left and Right move between the sizes (2 Dec 2026): from the end of a box,
    * Right goes to the next size; from its start, Left goes back. Inside a
@@ -55,6 +64,36 @@ export function SizeQtyGrid({
     e.preventDefault()
     next.focus()
     next.select()
+  }
+
+  if (pick && choice.shown) {
+    const shown = choice.shown
+    return (
+      <div className={`flex min-w-0 flex-1 gap-2 ${layout === 'grid' ? 'flex-col' : 'flex-wrap items-end'}`}>
+        <SizePicker run={sizes} shown={choice.shownIds} locked={choice.locked} onChange={choice.setShown} label={`${name} sizes`} />
+        <div
+          data-size-grid
+          className={layout === 'grid' ? 'grid grid-cols-3 gap-2' : 'grid min-w-0 flex-1 gap-1.5'}
+          // Each box a share of the line, from 3¾ to 6½ rem: few sizes, wide boxes; many, they wrap.
+          style={layout === 'grid' ? undefined : { gridTemplateColumns: 'repeat(auto-fit, minmax(3.75rem, 1fr))', maxWidth: `${shown.length * 6.5}rem` }}
+        >
+          {shown.map((s) => (
+            <label key={s.id} className="flex min-w-0 flex-col items-center gap-0.5" title={s.label}>
+              <span className="text-muted-foreground text-[10px] font-medium leading-none">{s.code}</span>
+              <StepInput
+                className={`form-input w-full px-1 text-center tabular-nums ${layout === 'grid' ? 'h-10 text-sm' : 'h-9 text-sm'}`}
+                value={values[s.id] ?? ''}
+                placeholder="0"
+                disabled={disabled}
+                onValueChange={(v) => onChange(s.id, v)}
+                onKeyDown={step}
+                aria-label={`${name}, size ${s.label}`}
+              />
+            </label>
+          ))}
+        </div>
+      </div>
+    )
   }
 
   return (

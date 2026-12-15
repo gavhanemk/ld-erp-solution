@@ -1425,7 +1425,7 @@ export function QuotationDialog({
                                       </div>
                                     ) : p.run ? (
                                       <>
-                                        <SizeQtyGrid sizes={p.run} values={p.l.sizes} name={`Row ${i + 1}`} onChange={(sizeId, v) => setLine(p.l.key, { sizes: { ...p.l.sizes, [sizeId]: v } })} />
+                                        <SizeQtyGrid pick sizes={p.run} values={p.l.sizes} name={`Row ${i + 1}`} onChange={(sizeId, v) => setLine(p.l.key, { sizes: { ...p.l.sizes, [sizeId]: v } })} />
                                         <span className={`ml-auto self-center text-xs font-semibold tabular-nums ${p.qty <= 0 ? 'warn-text' : 'text-foreground'}`}>
                                           {p.qty > 0 ? `= ${p.qty.toLocaleString('en-IN')} pcs` : 'Type the pieces under each size'}
                                         </span>
