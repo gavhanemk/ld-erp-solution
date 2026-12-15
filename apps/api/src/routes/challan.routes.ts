@@ -18,6 +18,7 @@ import { netSizeChanges } from '../services/sizeChanges.service'
 import { orderBrand } from '../lib/orderBrand'
 import { dispatchShare, ownShare, reverseChallanMoves } from '../services/brandStock.service'
 import { fabricTrace } from '../services/fabricTrace.service'
+import { dryRun } from '../lib/dryRun'
 
 /**
  * Delivery challans: the goods leaving for the buyer against a sales order.
@@ -836,11 +837,6 @@ router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest,
   })
 })
 
-/** A save run only to be shown: thrown out of its transaction so that rolls back, carrying the sheet. */
-class PreviewOnly {
-  constructor(readonly data: unknown) {}
-}
-
 /**
  * POST /api/sales/challans/preview — the challan as it will print, before it
  * is saved (15 Dec 2026, preview before save). The form's own save runs — a
@@ -856,38 +852,29 @@ router.post('/preview', requirePermission(MODULE, 'view'), async (req: AuthReque
     throw new AppError(`Your role does not allow you to ${id ? 'change' : 'raise'} delivery challans.`, 403, 'FORBIDDEN')
   }
   const data = challanSchema.parse(body)
-  try {
-    await prisma.$transaction(
-      async (tx) => {
-        let dcId: string
-        if (id) {
-          // As PATCH /:id checks a draft before changing it.
-          await lockRow(tx, 'deliveryChallan', id)
-          const before = await tx.deliveryChallan.findUnique({ where: { id }, select: { id: true, dcNumber: true, status: true, soId: true } })
-          if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
-          if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has gone; it can no longer be changed`, 409, 'NOT_DRAFT')
-          if (data.soId !== before.soId) throw new AppError('A challan cannot move to another order', 400, 'ORDER_CHANGED')
-          if (await cartonsOnChallan(tx, before.id)) {
-            throw new AppError(`${before.dcNumber}'s lines come from the cartons loaded on it: change them on Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
-          }
-          const order = await loadOpenOrder(tx, before.soId)
-          await writeChallan(tx, order, data, { id }, req.user!.id)
-          dcId = id
-        } else {
-          const order = await loadOpenOrder(tx, data.soId)
-          dcId = (await writeChallan(tx, order, data, null, req.user!.id)).id
-        }
-        if (data.dispatch) await dispatchChallan(tx, dcId, req.user!.id)
-        const sheet = await challanPrintData(tx, dcId)
-        throw new PreviewOnly(sheet && { ...sheet, challan: { ...sheet.challan, dcNumber: id ? sheet.challan.dcNumber : null } })
-      },
-      { timeout: 30_000 },
-    )
-  } catch (err) {
-    if (err instanceof PreviewOnly) return res.json({ success: true, data: err.data })
-    throw err
-  }
-  throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
+  const sheet = await dryRun(async (tx) => {
+    let dcId: string
+    if (id) {
+      // As PATCH /:id checks a draft before changing it.
+      await lockRow(tx, 'deliveryChallan', id)
+      const before = await tx.deliveryChallan.findUnique({ where: { id }, select: { id: true, dcNumber: true, status: true, soId: true } })
+      if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
+      if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has gone; it can no longer be changed`, 409, 'NOT_DRAFT')
+      if (data.soId !== before.soId) throw new AppError('A challan cannot move to another order', 400, 'ORDER_CHANGED')
+      if (await cartonsOnChallan(tx, before.id)) {
+        throw new AppError(`${before.dcNumber}'s lines come from the cartons loaded on it: change them on Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
+      }
+      const order = await loadOpenOrder(tx, before.soId)
+      await writeChallan(tx, order, data, { id }, req.user!.id)
+      dcId = id
+    } else {
+      const order = await loadOpenOrder(tx, data.soId)
+      dcId = (await writeChallan(tx, order, data, null, req.user!.id)).id
+    }
+    if (data.dispatch) await dispatchChallan(tx, dcId, req.user!.id)
+    return challanPrintData(tx, dcId)
+  }, 30_000)
+  res.json({ success: true, data: sheet && { ...sheet, challan: { ...sheet.challan, dcNumber: id ? sheet.challan.dcNumber : null } } })
 })
 
 // POST /api/sales/challans/:id/dispatch — send a saved draft.

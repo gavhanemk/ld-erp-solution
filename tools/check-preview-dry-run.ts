@@ -107,6 +107,24 @@ async function main() {
   const print = last ? await call('GET', `/sales/challans/${last.id}/print`) : null
   check('the print page still answers', !!print && print.status === 200 && print.body?.data?.challan?.dcNumber === last.dcNumber, { status: print?.status })
 
+  // ── Credit note: an amount-only credit on a recent invoice ──
+  const invoices = ((await call('GET', '/sales/invoices?limit=40')).body?.data ?? []) as any[]
+  const inv = invoices.find((i) => i.status !== 'CANCELLED' && !/VHAGAR|ZZTEST/i.test(i.customer?.name ?? ''))
+  const invLine = (await call('GET', `/sales/credit-notes/prepare?invoiceId=${inv.id}`)).body?.data?.lines?.[0]
+  const noteState = async () =>
+    JSON.stringify({
+      notes: await prisma.creditNote.count(),
+      series: await prisma.numberSeries.findMany({ where: { docType: 'CN' }, select: { id: true, lastNumber: true } }),
+      invoice: await prisma.salesInvoice.findUnique({ where: { id: inv.id }, select: { creditedAmount: true, balanceAmount: true, status: true } }),
+    })
+  const cnBefore = await noteState()
+  const cn = await call('POST', '/sales/credit-notes/preview', { invoiceId: inv.id, type: 'ADJUSTMENT', reason: 'ZZTEST dry run', lines: [{ invoiceLineId: invLine?.invoiceLineId, amount: 10 }] })
+  const n = cn.body?.data?.note
+  check('a credit note preview returns its sheet: against the invoice, its number left to the save', cn.status === 200 && n?.noteNumber === null && n?.invoice?.invoiceNumber === inv.invoiceNumber && Number(n?.totalAmount) > 0 && n?.reason === 'ZZTEST dry run', { status: cn.status, msg: cn.body?.message, no: n?.noteNumber, total: n?.totalAmount })
+  check('nothing is kept: no note, no number, the invoice owes what it did', (await noteState()) === cnBefore, { before: cnBefore, after: await noteState() })
+  const cnRefused = await call('POST', '/sales/credit-notes/preview', { invoiceId: inv.id, type: 'ADJUSTMENT', reason: 'ZZTEST dry run', lines: [{ invoiceLineId: invLine?.invoiceLineId, amount: 100_000_000 }] })
+  check('a credit the save would refuse (more than the line) is refused, and keeps nothing', cnRefused.status >= 400 && cnRefused.status < 500 && !!cnRefused.body?.message && (await noteState()) === cnBefore, { status: cnRefused.status, msg: cnRefused.body?.message })
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 
