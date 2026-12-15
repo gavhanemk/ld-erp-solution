@@ -11,6 +11,7 @@ export interface CustomerOption {
   name: string
   type: string
   gstin: string | null
+  phone?: string | null
   billingAddress: string | null
   billingCity: string | null
   billingState: string | null
