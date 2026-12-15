@@ -453,9 +453,11 @@ export interface RegisterOptions {
   /**
    * Every field in a column of its own, on screen and on paper: an item's code
    * beside its name and a quantity's unit beside it, nothing printed under
-   * anything (owner, 14 Dec 2026: the purchase reports). Used when `print` is
-   * not given. The person hides what they do not need with Columns; a register
-   * too wide for an A4 prints on an A3.
+   * anything. The default for every report since 15 Dec 2026 (owner: the
+   * purchase reports on 14 Dec, then inventory, sales and production); `false`
+   * brings back the code under the name and the unit in the figure. Used when
+   * `print` is not given. The person hides what they do not need with Columns;
+   * a register too wide for an A4 prints on an A3.
    */
   separateColumns?: boolean
   /** A text column printed as a note under a document's lines, when it has one. */
@@ -480,6 +482,8 @@ export interface RegisterSpec {
   noun: { one: string; many: string }
   lineKeys: string[]
   print: RegisterColumn[]
+  /** True when the report chose its own columns for the page (`print`); the workbook still carries every one. */
+  ownPrint: boolean
   noteKey?: string
   void?: { key: string; value: string; word: string }
   /** Empty when the register has no month totals. */

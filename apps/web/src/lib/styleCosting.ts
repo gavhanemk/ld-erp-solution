@@ -5,6 +5,8 @@
  * printed copy both make of it, so the two can never disagree.
  */
 
+import type { WhyPart } from '@ld-erp/shared'
+
 /** A style to pick, as GET /production/style-costing/styles gives it. */
 export interface StyleChoice {
   id: string
@@ -49,6 +51,8 @@ export interface RegisterFigures {
   variance: number | null
   /** A fraction: 0.021 is 2.1%. */
   variancePct: number | null
+  /** Where a finished MO's variance comes from, part by part; null for an open one. */
+  why: Array<{ part: WhyPart; amount: number }> | null
 }
 
 /** One MO. */
@@ -93,8 +97,12 @@ export function registerTotal(rows: RegisterRow[]): RegisterFigures {
   const cActual = closed.reduce((s, r) => s + r.actual, 0)
   const cProduced = closed.reduce((s, r) => s + r.producedQty, 0)
   const cEst = closed.reduce((s, r) => s + r.estimate, 0)
+  // The parts of every finished MO's difference, added up part by part.
+  const parts = new Map<WhyPart, number>()
+  for (const r of closed) for (const p of r.why ?? []) parts.set(p.part, (parts.get(p.part) ?? 0) + p.amount)
   return {
     ...t,
+    why: closed.length ? [...parts.entries()].map(([part, amount]) => ({ part, amount: Math.round(amount * 100) / 100 })).filter((p) => Math.abs(p.amount) >= 1) : null,
     costPerPc: cProduced > 0 ? cActual / cProduced : null,
     variance: closed.length ? cActual - cEst : null,
     variancePct: cEst > 0 ? (cActual - cEst) / cEst : null,
@@ -182,6 +190,7 @@ export const REGISTER_GROUPS: Array<{ label: string; tone: string; cols: Array<{
       { key: 'costPerPc', head: 'Cost per Pc ₹', kind: 'money' },
       { key: 'variance', head: 'Cost Variance ₹', kind: 'money' },
       { key: 'variancePct', head: 'Variance %', kind: 'money' },
+      { key: 'why', head: 'Why Different', kind: 'text' },
     ],
   },
 ]

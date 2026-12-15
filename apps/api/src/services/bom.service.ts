@@ -140,7 +140,7 @@ export async function priceBomLines(db: Db, lines: IncomingBomLine[]) {
 }
 
 export type IncomingCostLine = {
-  kind: 'LABOUR' | 'OVERHEAD'
+  kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'
   name: string
   departmentId?: string | null
   basis: 'PER_PIECE' | 'PERCENT'
@@ -149,20 +149,21 @@ export type IncomingCostLine = {
 
 /**
  * The cost of one garment, built up the way a costing sheet is: material, then
- * labour, then overhead — which may be a percentage of the two before it, as
- * "factory overhead 10%" usually is. Rounded to the paisa at every step, so the
- * build-up on screen adds up on a calculator.
+ * labour, then job work (outside processes at their rate per piece, owner 14
+ * Dec 2026), then overhead — which may be a percentage of the three before it,
+ * as "factory overhead 10%" usually is. Rounded to the paisa at every step, so
+ * the build-up on screen adds up on a calculator.
  */
 export function costBom(material: number, rows: IncomingCostLine[]) {
-  const labourRows = rows
-    .filter((r) => r.kind === 'LABOUR')
-    .map((r) => ({ ...r, amount: round(r.value, 2) }))
-  const labourCost = round(
-    labourRows.reduce((sum, r) => sum + r.amount, 0),
-    2,
-  )
+  const perPiece = (kind: 'LABOUR' | 'JOB_WORK') => {
+    const priced = rows.filter((r) => r.kind === kind).map((r) => ({ ...r, basis: 'PER_PIECE' as const, amount: round(r.value, 2) }))
+    return { priced, total: round(priced.reduce((sum, r) => sum + r.amount, 0), 2) }
+  }
+  const { priced: labourRows, total: labourCost } = perPiece('LABOUR')
+  const { priced: jobWorkRows, total: jobWorkCost } = perPiece('JOB_WORK')
 
-  const base = round(material + labourCost, 2)
+  // Overhead as a percentage is of material, labour and job work: everything it takes to make the piece.
+  const base = round(material + labourCost + jobWorkCost, 2)
   const overheadRows = rows
     .filter((r) => r.kind === 'OVERHEAD')
     .map((r) => ({
@@ -174,9 +175,9 @@ export function costBom(material: number, rows: IncomingCostLine[]) {
     2,
   )
 
-  // Kept in the order they were typed, labour first, so the list reads the
-  // same way the form does.
-  const priced = [...labourRows, ...overheadRows].map((r, index) => ({
+  // Kept in the order they were typed, labour first, then job work, so the
+  // list reads the same way the form does.
+  const priced = [...labourRows, ...jobWorkRows, ...overheadRows].map((r, index) => ({
     kind: r.kind,
     name: r.name,
     departmentId: r.departmentId || null,
@@ -189,8 +190,9 @@ export function costBom(material: number, rows: IncomingCostLine[]) {
   return {
     rows: priced,
     labourCost,
+    jobWorkCost,
     overheadCost,
-    costPerPiece: round(material + labourCost + overheadCost, 2),
+    costPerPiece: round(material + labourCost + jobWorkCost + overheadCost, 2),
   }
 }
 

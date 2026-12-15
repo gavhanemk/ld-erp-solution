@@ -7,6 +7,27 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 15 Dec 2026 — Job Work as its own line of a BOM's costing
+
+**Migration:** `20261215100000_bom_job_work`
+**Branch:** `feat/bom-job-work` (on `feat/style-costing-why-different`, on `fix/style-costing-filter-row`), released as
+`feat/style-costing-extras-and-report-columns`.
+
+**What it changes:** additive only; no existing row changes.
+- `BOMCostKind` gets `JOB_WORK`: an outside process (kaj button, embroidery, washing) at its rate per piece.
+- `bom` gets `jobWorkCost` (nullable): the BOM's job work rows for one piece, as `labourCost` is of its labour rows.
+- Existing BOMs keep what they have: an outside process entered as labour stays labour until the BOM is next revised.
+  Overhead as a % is now of material + labour + job work, so a BOM that moves its outside work from labour to job
+  work keeps the same overhead.
+
+**On live:** applied 15 Dec 2026, before the merge, with a backup first
+(`LD ERP Backups/live-before-bom-job-work-2026-12-15.json`, 217 tables). It was the only pending migration; after it
+live has 214 of 214, `bom.jobWorkCost` and the `JOB_WORK` value, no BOM changed. Safe against the running code: the
+old code never writes `JOB_WORK` and ignores the new column. Nothing to do after pulling but
+`pnpm --filter @ld-erp/database exec prisma generate`.
+
+---
+
 ## 14 Dec 2026 — Sample job work laid out like Job Work Out
 
 **Migrations:** `20261212180000_sample_job_work_dispatch` and `20261212180100_sample_job_return_paperwork`

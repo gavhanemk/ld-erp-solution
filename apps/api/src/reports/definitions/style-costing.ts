@@ -1,7 +1,7 @@
 import type { ReportColumn, ReportDefinition, ReportFilter, ReportParams } from '../types'
 import { round2 } from './shared'
 import { rupees } from './inventory-shared'
-import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { STYLE_COSTING_NOTES, whyText } from '@ld-erp/shared'
 import { costingRegister } from '../../services/styleCosting.service'
 import { buildStyleCostingWorkbook, dmy } from '../workbook/styleCosting'
 
@@ -92,17 +92,22 @@ export const styleCostingReport: ReportDefinition = {
     money('costPerPc', 'Cost per Pc ₹', 'none'),
     money('variance', 'Cost Variance ₹'),
     { key: 'variancePct', label: 'Variance %', type: 'percent', total: 'none' },
+    { key: 'whyText', label: 'Why Different', type: 'text', width: 60 },
   ],
   grids: false,
   register: {
     noun: { one: 'MO', many: 'MOs' },
     print: [
       { key: 'sr', label: 'Sr.' },
-      { key: 'styleCode', sub: ['styleName'], label: 'Style', wrap: true, wide: true },
-      { key: 'moNumber', sub: ['soText'], label: 'MO No.', subLabel: 'SO No.' },
+      // Each field in its own column (15 Dec 2026): name beside code, SO No. beside MO No., produced beside ordered.
+      { key: 'styleCode', label: 'Style Code' },
+      { key: 'styleName', label: 'Style Name', wrap: true, wide: true },
+      { key: 'soText', label: 'SO No.' },
+      { key: 'moNumber', label: 'MO No.' },
       { key: 'customer', wrap: true, wide: true },
       { key: 'status' },
-      { key: 'orderQty', sub: ['producedQty'], label: 'Order Qty', subLabel: 'Produced' },
+      { key: 'orderQty', label: 'Order Qty' },
+      { key: 'producedQty', label: 'Produced' },
       { key: 'fabric' },
       { key: 'trims' },
       { key: 'accessories' },
@@ -126,6 +131,7 @@ export const styleCostingReport: ReportDefinition = {
       day: istDay(r.date),
       soText: r.soNumber ?? '—',
       activeBom: bomOf.get(r.styleId) ?? '',
+      whyText: whyText(r.why),
     }))
     const sum = (k: 'actual' | 'estimate') => round2(rows.reduce((t, r) => t + r[k], 0))
     const closed = rows.filter((r) => r.closed)

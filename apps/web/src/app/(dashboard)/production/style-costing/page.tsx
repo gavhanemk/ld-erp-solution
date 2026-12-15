@@ -7,7 +7,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import { describeReport, downloadReport } from '@/lib/reportDownload'
-import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { STYLE_COSTING_NOTES, WHY_PART_LABELS, signedRupees, whyText } from '@ld-erp/shared'
 import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
@@ -36,9 +36,22 @@ const STATUS_PILL: Record<string, string> = {
 /** Over the BOM in red, under it in green. */
 const varianceTone = (n: number | null) => (n == null || Math.abs(n) <= 0.004 ? undefined : n > 0 ? 'text-destructive' : 'text-emerald-500')
 
+/** Why a finished MO's cost differs from its BOM: each part, over in red, under in green. */
+function whyCell(parts: RegisterFigures['why']): React.ReactNode {
+  if (!parts) return ''
+  if (!parts.length) return <span className="text-muted-foreground">As per BOM</span>
+  return parts.map((p, i) => (
+    <span key={p.part}>
+      {i > 0 && <span className="text-muted-foreground"> · </span>}
+      {WHY_PART_LABELS[p.part]} <span className={varianceTone(p.amount)}>{signedRupees(p.amount)}</span>
+    </span>
+  ))
+}
+
 /** A figure of a row or of the Grand Total, as its column shows it. */
 function figure(key: string, f: RegisterFigures): React.ReactNode {
-  const v = f[key as keyof RegisterFigures]
+  if (key === 'why') return whyCell(f.why)
+  const v = f[key as keyof Omit<RegisterFigures, 'why'>]
   if (key === 'costPerPc') return v == null ? '' : two(v)
   if (key === 'variance') return v == null ? '' : <span className={varianceTone(v)}>{signed(v)}</span>
   if (key === 'variancePct') return v == null ? '' : <span className={varianceTone(v)}>{signedPct(v)}</span>
@@ -182,6 +195,7 @@ export default function StyleCostingPage() {
           value: (r: RegisterRow) => {
             if (c.key === 'date') return new Date(r.date)
             if (c.key === 'soNumber') return r.soNumber ?? '—'
+            if (c.key === 'why') return whyText(r.why)
             const v = r[c.key as keyof RegisterRow]
             return v == null ? '' : (v as string | number)
           },
@@ -229,13 +243,13 @@ export default function StyleCostingPage() {
         </div>
       </div>
 
-      {/* The filters: every style, or one; then colour, customer, SO, MO and dates. */}
-      <div className="glass-card space-y-3 p-4">
+      {/* The filters, in one row (owner, 14 Dec 2026): style, colour, customer, SO, MO and dates, each labelled, all one height; on a narrow screen they wrap. */}
+      <div className="glass-card p-4">
         <div className="flex flex-wrap items-end gap-3">
-          <label className="block w-full sm:w-96">
+          <label className="block w-full sm:w-auto sm:flex-[2_1_14rem]">
             <span className="form-label">Style</span>
             <SmartSelect
-              className="form-input"
+              className="form-input h-9"
               value={styleId}
               onChange={(e) => {
                 setStyleId(e.target.value)
@@ -251,9 +265,9 @@ export default function StyleCostingPage() {
               ))}
             </SmartSelect>
           </label>
-          <label className="block w-full sm:w-52">
+          <label className="block w-full sm:w-auto sm:flex-[1_1_8rem]">
             <span className="form-label">Colour</span>
-            <SmartSelect className="form-input" value={colour} onChange={(e) => setColour(e.target.value)} aria-label="Colour">
+            <SmartSelect className="form-input h-9" value={colour} onChange={(e) => setColour(e.target.value)} aria-label="Colour">
               <option value="">All colours</option>
               {(picked?.colours.length ? picked.colours : choices.colours).map((c) => (
                 <option key={c} value={c}>
@@ -262,37 +276,47 @@ export default function StyleCostingPage() {
               ))}
             </SmartSelect>
           </label>
-        </div>
-        <div className="border-border flex w-full flex-wrap items-center gap-2 border-t pt-3">
-          <SmartSelect className="form-input h-9 w-full sm:w-56" value={customerId} onChange={(e) => setCustomerId(e.target.value)} aria-label="Customer">
-            <option value="">Every customer</option>
-            {choices.customers.map(([id, name]) => (
-              <option key={id} value={id}>
-                {name}
-              </option>
-            ))}
-          </SmartSelect>
-          <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-36">
-            <Search size={14} className="text-muted-foreground shrink-0" />
-            <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="SO no." value={soQuery} onChange={(e) => setSoQuery(e.target.value)} aria-label="SO number" />
-          </div>
-          <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-36">
-            <Search size={14} className="text-muted-foreground shrink-0" />
-            <input className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none" placeholder="MO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO number" />
-          </div>
-          <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
-            From
-            <input type="date" className="form-input h-9 w-36" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" />
+          <label className="block w-full sm:w-auto sm:flex-[1.4_1_10rem]">
+            <span className="form-label">Customer</span>
+            <SmartSelect className="form-input h-9" value={customerId} onChange={(e) => setCustomerId(e.target.value)} aria-label="Customer">
+              <option value="">Every customer</option>
+              {choices.customers.map(([id, name]) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </SmartSelect>
           </label>
-          <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
-            To
-            <input type="date" className="form-input h-9 w-36" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="To date" />
+          <label className="block w-full sm:w-auto sm:flex-[1_1_6.5rem]">
+            <span className="form-label">SO No.</span>
+            <span className="bg-field border-field-edge flex h-9 items-center gap-2 rounded-lg border px-3">
+              <Search size={14} className="text-muted-foreground shrink-0" />
+              <input className="text-foreground placeholder:text-muted-foreground w-full min-w-0 border-0 bg-transparent text-sm outline-none" placeholder="SO no." value={soQuery} onChange={(e) => setSoQuery(e.target.value)} aria-label="SO number" />
+            </span>
           </label>
-          {filtered && (
-            <button type="button" className="text-primary text-xs hover:underline" onClick={clear}>
-              Clear
-            </button>
-          )}
+          <label className="block w-full sm:w-auto sm:flex-[1_1_6.5rem]">
+            <span className="form-label">MO No.</span>
+            <span className="bg-field border-field-edge flex h-9 items-center gap-2 rounded-lg border px-3">
+              <Search size={14} className="text-muted-foreground shrink-0" />
+              <input className="text-foreground placeholder:text-muted-foreground w-full min-w-0 border-0 bg-transparent text-sm outline-none" placeholder="MO no." value={moQuery} onChange={(e) => setMoQuery(e.target.value)} aria-label="MO number" />
+            </span>
+          </label>
+          <label className="block w-full sm:w-auto sm:flex-[1_1_8.75rem]">
+            <span className="form-label">From</span>
+            <input type="date" className="form-input h-9 w-full" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="From date" />
+          </label>
+          {/* Clear sits in To's label line, so it never takes a place of its own in the row. */}
+          <div className="block w-full sm:w-auto sm:flex-[1_1_8.75rem]">
+            <span className="form-label flex items-center justify-between gap-2">
+              <label htmlFor="style-costing-to">To</label>
+              {filtered && (
+                <button type="button" className="text-primary text-xs font-normal hover:underline" onClick={clear}>
+                  Clear
+                </button>
+              )}
+            </span>
+            <input id="style-costing-to" type="date" className="form-input h-9 w-full" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="To date" />
+          </div>
         </div>
       </div>
 
@@ -404,6 +428,12 @@ export default function StyleCostingPage() {
                             return (
                               <td key={c.key} className="whitespace-nowrap">
                                 {r[c.key]}
+                              </td>
+                            )
+                          case 'why':
+                            return (
+                              <td key={c.key} className="min-w-[260px]">
+                                {whyCell(r.why)}
                               </td>
                             )
                           case 'status':

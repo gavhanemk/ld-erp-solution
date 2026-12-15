@@ -5,7 +5,7 @@ import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { StoreSheet, Note, longDate, INK, type SheetColumn } from '@/components/print/StoreSheet'
 import type { DocRow } from '@/components/print/doc'
-import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { STYLE_COSTING_NOTES, whyText } from '@ld-erp/shared'
 import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
@@ -18,20 +18,21 @@ const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${two(Math.abs
  * A3 page on its side.
  */
 const WEIGHT: Record<string, number> = {
-  sr: 4, styleCode: 10, styleName: 11, customer: 10.5, soNumber: 11, moNumber: 11.5, date: 10, colours: 8, bomVersion: 5.5, status: 9,
+  sr: 4, styleCode: 10, styleName: 8.5, customer: 9, soNumber: 11, moNumber: 11.5, date: 10, colours: 7, bomVersion: 5.5, status: 9,
   orderQty: 6, producedQty: 7.5, pendingQty: 6.5,
   fabricIssuedMtr: 7, fabricConsumedMtr: 7.5, materialIssued: 9.5, materialConsumed: 9.5,
   fabric: 9.5, trims: 8, accessories: 10, labour: 9.5, jobWork: 8, overhead: 8,
   wastageMtr: 6.5, wastageCost: 8, damagedQty: 6.5, damagedCost: 8, rejectedQty: 7.5, rejectedCost: 8, shortageMtr: 7.5, shortageCost: 8,
-  estimate: 10, actual: 10.5, costPerPc: 8, variance: 9, variancePct: 7.5,
+  estimate: 10, actual: 10.5, costPerPc: 8, variance: 9, variancePct: 7.5, why: 13,
 }
 
 /** The headings as the sample types them ("Order Qty"), smaller, broken only between words. */
-const HEAD: React.CSSProperties = { textTransform: 'none', letterSpacing: 0, fontSize: '6.5px', overflowWrap: 'normal', wordBreak: 'normal', padding: '3px 2px' }
+const HEAD: React.CSSProperties = { textTransform: 'none', letterSpacing: 0, fontSize: '6.3px', overflowWrap: 'normal', wordBreak: 'normal', padding: '3px 2px' }
 
 /** A figure of a row or of the Grand Total, as its column prints it. */
 function figure(key: string, kind: string, f: RegisterFigures): React.ReactNode {
-  const v = f[key as keyof RegisterFigures]
+  if (key === 'why') return whyText(f.why)
+  const v = f[key as keyof Omit<RegisterFigures, 'why'>]
   if (key === 'costPerPc') return v == null ? '' : two(v)
   if (key === 'variance') return v == null ? '' : signed(v)
   if (key === 'variancePct') return v == null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}%`
@@ -151,7 +152,7 @@ function StyleCostingPrint() {
       backHref="/production/style-costing"
       backLabel="Style Costing"
       bands={[{ label: 'Covers', body: covers.join('   |   ') }]}
-      fontSize={6.5}
+      fontSize={6.3}
       groups={REGISTER_GROUPS.map((g) => ({ label: g.label, span: g.cols.length }))}
       headStyle={HEAD}
       columns={columns}

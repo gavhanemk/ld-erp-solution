@@ -23,6 +23,7 @@ interface Bom {
   copiedFrom?: { version: string; color: string | null; style: { code: string } } | null
   totalCost: string | number | null
   labourCost?: string | number | null
+  jobWorkCost?: string | number | null
   overheadCost?: string | number | null
   costPerPiece?: string | number | null
   marginPercent?: string | number | null
@@ -49,7 +50,7 @@ interface Bom {
     }
     sizes: Array<{ effectiveQty: string | number; size: { code: string; label: string; sequence: number } }>
   }>
-  costLines?: Array<{ id: string; kind: 'LABOUR' | 'OVERHEAD'; name: string; basis: 'PER_PIECE' | 'PERCENT'; value: string | number; amount: string | number; department?: { name: string } | null }>
+  costLines?: Array<{ id: string; kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; name: string; basis: 'PER_PIECE' | 'PERCENT'; value: string | number; amount: string | number; department?: { name: string } | null }>
 }
 
 const STATUS_WORD = { APPROVED: 'Approved', DRAFT: 'Draft', OBSOLETE: 'Obsolete' } as const
@@ -86,8 +87,9 @@ export default function PrintBom() {
   const costs = bom.costPerPiece !== undefined
   const material = num(bom.totalCost) ?? 0
   const labour = num(bom.labourCost) ?? 0
+  const jobWork = num(bom.jobWorkCost) ?? 0
   const overhead = num(bom.overheadCost) ?? 0
-  const cost = num(bom.costPerPiece) ?? material + labour + overhead
+  const cost = num(bom.costPerPiece) ?? material + labour + jobWork + overhead
   const price = num(bom.sellingPrice)
   const margin = num(bom.marginPercent) ?? (price && price > 0 ? ((price - cost) / price) * 100 : null)
 
@@ -129,7 +131,7 @@ export default function PrintBom() {
     }
   })
   if (costs && bom.costLines?.length) {
-    rows.push({ key: 'lo', cells: { sn: '', item: <strong>Labour and overhead</strong>, process: '', whose: '', qty: '', rate: '', amount: '' } })
+    rows.push({ key: 'lo', cells: { sn: '', item: <strong>Labour, job work and overhead</strong>, process: '', whose: '', qty: '', rate: '', amount: '' } })
     bom.costLines.forEach((c, i) =>
       rows.push({
         key: c.id,
@@ -138,7 +140,7 @@ export default function PrintBom() {
           item: (
             <>
               <div style={{ fontWeight: 700 }}>{c.name}</div>
-              <SubLine>{c.kind === 'LABOUR' ? 'Labour' : 'Overhead'}{c.basis === 'PERCENT' ? ` · ${Number(c.value)}% of material and labour` : ''}</SubLine>
+              <SubLine>{c.kind === 'LABOUR' ? 'Labour' : c.kind === 'JOB_WORK' ? 'Job work' : 'Overhead'}{c.basis === 'PERCENT' ? ` · ${Number(c.value)}% of material, labour and job work` : ''}</SubLine>
             </>
           ),
           process: c.department?.name ?? '—',
@@ -228,6 +230,7 @@ export default function PrintBom() {
                     rows={[
                       { label: 'Material', value: money(material) },
                       { label: 'Labour', value: money(labour) },
+                      { label: 'Job Work', value: money(jobWork) },
                       { label: 'Overhead', value: money(overhead) },
                     ]}
                     totalLabel="Cost per piece"

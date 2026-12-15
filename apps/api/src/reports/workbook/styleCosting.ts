@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { STYLE_COSTING_HEAD_NOTES, STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { STYLE_COSTING_HEAD_NOTES, STYLE_COSTING_NOTES, whyText, type WhyPart } from '@ld-erp/shared'
 
 /**
  * The Style Costing register as a workbook, laid out as the owner's own
@@ -68,6 +68,8 @@ export const REGISTER_COLUMNS: Col[] = [
   { key: 'costPerPc', head: 'Cost per Pc ₹', width: 10, kind: 'money', group: 5 },
   { key: 'variance', head: 'Cost Variance ₹', width: 12, kind: 'signed', group: 5 },
   { key: 'variancePct', head: 'Variance %', width: 9, kind: 'pct', group: 5 },
+  // Where a finished MO's variance comes from, in one line (owner, 14 Dec 2026).
+  { key: 'why', head: 'Why Different', width: 60, kind: 'text', group: 5 },
   // Hidden: what the Grand Total's cost per piece and variance % are worked out from.
   { key: 'closedActual', head: 'Closed Actual ₹', width: 13, kind: 'helper' },
   { key: 'closedProduced', head: 'Closed Produced', width: 13, kind: 'helper' },
@@ -236,6 +238,9 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
           break
         case 'variancePct':
           cell.value = { formula: `IF(AND(${isClosed},${L.estimate}${at}>0),${L.variance}${at}/${L.estimate}${at},"")`, result: closed && estimate > 0 ? (actual - estimate) / estimate : '' }
+          break
+        case 'why':
+          cell.value = whyText(v as Array<{ part: WhyPart; amount: number }> | null)
           break
         case 'closedActual':
           cell.value = { formula: `IF(${isClosed},${L.actual}${at},0)`, result: closed ? actual : 0 }

@@ -3,7 +3,7 @@ import { AppError } from '../middleware/errorHandler'
 import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
 import { cuttingByMo, jobWorkByMo, materialFlowByMo, materialIssuedByMo, materialIssuedByMoItem, materialIssuedByMoKind } from '../lib/moCost'
 import { stepFigures } from './floor.service'
-import { qtyPlaces } from '@ld-erp/shared'
+import { qtyPlaces, type WhyPart } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { materialPlan } from './manufacturing.service'
 
@@ -78,6 +78,7 @@ export async function styleBomCosting(styleId: string, colour?: string | null) {
       status: true,
       totalCost: true,
       labourCost: true,
+      jobWorkCost: true,
       overheadCost: true,
       costPerPiece: true,
       sellingPrice: true,
@@ -95,10 +96,11 @@ export async function styleBomCosting(styleId: string, colour?: string | null) {
   const figures = (b: (typeof boms)[number]) => {
     const material = num(b.totalCost) ?? 0
     const labour = num(b.labourCost) ?? 0
+    const jobWork = num(b.jobWorkCost) ?? 0
     const overhead = num(b.overheadCost) ?? 0
-    const cost = num(b.costPerPiece) ?? round2(material + labour + overhead)
+    const cost = num(b.costPerPiece) ?? round2(material + labour + jobWork + overhead)
     const price = num(b.sellingPrice)
-    return { material, labour, overhead, cost, price, margin: price && price > 0 ? round2(((price - cost) / price) * 100) : null }
+    return { material, labour, jobWork, overhead, cost, price, margin: price && price > 0 ? round2(((price - cost) / price) * 100) : null }
   }
 
   const wanted = colour?.trim() || null
@@ -198,6 +200,7 @@ async function styleOrders(
           costPerPiece: true,
           totalCost: true,
           labourCost: true,
+          jobWorkCost: true,
           overheadCost: true,
           // The BOM's labour, process by process: the rate for an in-house step with none of its own.
           costLines: { where: { kind: 'LABOUR' }, select: { departmentId: true, amount: true } },
@@ -286,6 +289,8 @@ async function styleOrders(
     estTrims: number
     estPacking: number
     estLabour: number
+    /** The BOM's job work (outside processes) for the pieces planned. */
+    estJobWork: number
     estOverhead: number
     costed: boolean
     /** This style's share of the MO's pieces (1 when the MO makes only it). */
@@ -322,6 +327,8 @@ async function styleOrders(
      */
     matQtyVar: number
     matRateVar: number
+    /** The material estimate came from the plan, size by size: its difference splits into quantity and price. */
+    sizeWise: boolean
   }
   const byMo = new Map<string, Row>()
   // Per MO, the BOM's labour and overhead per piece planned: for labour and overhead on the pieces made.
@@ -353,6 +360,7 @@ async function styleOrders(
         estTrims: 0,
         estPacking: 0,
         estLabour: 0,
+        estJobWork: 0,
         estOverhead: 0,
         costed: true,
         share: 1,
@@ -376,6 +384,7 @@ async function styleOrders(
         scrappedValue: 0,
         matQtyVar: 0,
         matRateVar: 0,
+        sizeWise: false,
       } satisfies Row)
     if (l.color && !row.colours.includes(l.color)) row.colours.push(l.color)
     if (l.bom && !row.versions.includes(l.bom.version)) row.versions.push(l.bom.version)
@@ -394,6 +403,7 @@ async function styleOrders(
       else row.estTrims += v
     }
     row.estLabour += qty * labourPc
+    row.estJobWork += qty * Number(l.bom?.jobWorkCost ?? 0)
     row.estOverhead += qty * overheadPc
     const pp = perPiece.get(mo.id) ?? { labour: 0, overhead: 0, qty: 0 }
     pp.labour += qty * labourPc
@@ -449,7 +459,7 @@ async function styleOrders(
       row.labourBasis = 'BOM'
     }
     row.overhead = pp.qty > 0 ? (pp.overhead / pp.qty) * madeAll : 0
-    for (const k of ['labour', 'overhead', 'estMaterial', 'estFabric', 'estTrims', 'estPacking', 'estLabour', 'estOverhead', 'damagedValue', 'rejectedValue', 'scrappedValue'] as const) row[k] = round2(row[k])
+    for (const k of ['labour', 'overhead', 'estMaterial', 'estFabric', 'estTrims', 'estPacking', 'estLabour', 'estJobWork', 'estOverhead', 'damagedValue', 'rejectedValue', 'scrappedValue'] as const) row[k] = round2(row[k])
     row.labourOverhead = round2(row.labour + row.overhead)
     row.actual = round2(row.actualMaterial + row.jobWorkBilled + row.labour + row.overhead)
   }
@@ -496,9 +506,10 @@ async function styleOrders(
       o.estTrims = round2(trims)
       o.estPacking = round2(packing)
       o.estMaterial = round2(fabric + trims + packing)
-      o.estimate = round2(o.estMaterial + o.estLabour + o.estOverhead)
+      o.estimate = round2(o.estMaterial + o.estLabour + o.estJobWork + o.estOverhead)
       o.matQtyVar = round2(qtyVar)
       o.matRateVar = round2(rateVar)
+      o.sizeWise = true
     }
   }
 
@@ -785,6 +796,37 @@ export interface MasterFilter {
   to?: string
 }
 
+/**
+ * Why a finished MO cost more or less than its BOM (the owner, 14 Dec 2026:
+ * "we issue as per the BOM, so why is actual different?"): the difference
+ * in parts that add up to it — material bought at another price (Price),
+ * more or less material used (Quantity: wastage, extra issues, returns),
+ * labour, job work and overhead. Where the material was not estimated size
+ * by size it stays one part (Material). Parts under ₹1 are left out.
+ */
+function whyDifferent(
+  o: { estMaterial: number; estLabour: number; estJobWork: number; estOverhead: number; estimate: number; labour: number; jobWorkBilled: number; overhead: number; matRateVar: number; sizeWise: boolean },
+  material: number,
+  actual: number,
+): Array<{ part: WhyPart; amount: number }> {
+  const parts: Array<{ part: WhyPart; amount: number }> = []
+  const materialDiff = round2(material - o.estMaterial)
+  if (o.sizeWise) {
+    const price = round2(o.matRateVar)
+    parts.push({ part: 'PRICE', amount: price }, { part: 'QUANTITY', amount: round2(materialDiff - price) })
+  } else parts.push({ part: 'MATERIAL', amount: materialDiff })
+  parts.push(
+    { part: 'LABOUR', amount: round2(o.labour - o.estLabour) },
+    // Against the BOM's own job work lines; a BOM costed before them carries outside work as labour.
+    { part: 'JOB_WORK', amount: round2(o.jobWorkBilled - o.estJobWork) },
+    { part: 'OVERHEAD', amount: round2(o.overhead - o.estOverhead) },
+  )
+  // Whatever the parts leave of the whole difference (a BOM's own rounding).
+  const rest = round2(actual - o.estimate - parts.reduce((t, p) => t + p.amount, 0))
+  parts.push({ part: 'OTHER', amount: rest })
+  return parts.filter((p) => Math.abs(p.amount) >= 1)
+}
+
 /** An MO's status as the register names it. */
 const REGISTER_STATUS: Record<string, string> = {
   DRAFT: 'Planned',
@@ -906,6 +948,7 @@ export async function costingRegister(f: MasterFilter) {
       costPerPc: closed && produced > 0 ? round2(actual / produced) : null,
       variance,
       variancePct: variance != null && o.estimate > 0 ? variance / o.estimate : null,
+      why: closed ? whyDifferent(o, material, actual) : null,
     }
   })
 

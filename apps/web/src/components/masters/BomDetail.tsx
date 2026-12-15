@@ -41,8 +41,9 @@ export function BomDetail({ bom }: { bom: Bom }) {
   const canCost = can('masters', 'approve')
   const material = num(bom.totalCost)
   const labour = num(bom.labourCost)
+  const jobWork = num(bom.jobWorkCost)
   const overhead = num(bom.overheadCost)
-  const cost = bom.costPerPiece != null ? num(bom.costPerPiece) : material + labour + overhead
+  const cost = bom.costPerPiece != null ? num(bom.costPerPiece) : material + labour + jobWork + overhead
   const price = bom.sellingPrice != null ? num(bom.sellingPrice) : null
   const lines = bom.lines ?? []
   const costLines = bom.costLines ?? []
@@ -150,6 +151,14 @@ export function BomDetail({ bom }: { bom: Bom }) {
                         ? `${Math.round((labour / cost) * 100)}% of the cost`
                         : 'None entered'
                     }
+                  />
+                  <span className="flex items-center justify-center text-muted-foreground" aria-hidden>
+                    <Plus size={16} />
+                  </span>
+                  <CostBox
+                    label="Job Work"
+                    amount={jobWork}
+                    note={cost > 0 && jobWork > 0 ? `${Math.round((jobWork / cost) * 100)}% of the cost` : 'None entered'}
                   />
                   <span className="flex items-center justify-center text-muted-foreground" aria-hidden>
                     <Plus size={16} />
@@ -363,7 +372,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
           {canCost && (
             <section className="space-y-2">
               <div>
-                <h3 className={sectionTitle}>Labour and overheads ({costLines.length})</h3>
+                <h3 className={sectionTitle}>Labour, job work and overheads ({costLines.length})</h3>
                 <p className="mt-0.5 text-xs text-muted-foreground">
                   What one piece costs beyond its material. A percentage overhead is worked out on
                   material and labour together.
@@ -402,14 +411,14 @@ export function BomDetail({ bom }: { bom: Bom }) {
                             {c.name}
                           </td>
                           <td className={cn(td, 'text-xs text-muted-foreground')}>
-                            {c.kind === 'LABOUR' ? 'Labour' : 'Overhead'}
+                            {c.kind === 'LABOUR' ? 'Labour' : c.kind === 'JOB_WORK' ? 'Job work' : 'Overhead'}
                           </td>
                           <td className={cn(td, 'truncate text-xs text-muted-foreground')}>
                             {c.department?.name ?? '—'}
                           </td>
                           <td className={cn(td, 'text-right text-xs text-muted-foreground')}>
                             {c.basis === 'PERCENT'
-                              ? `${percent(c.value)} of material + labour`
+                              ? `${percent(c.value)} of material + labour + job work`
                               : 'Rupees per piece'}
                           </td>
                           <td className={cn(td, 'text-right font-mono font-semibold text-foreground')}>
@@ -421,10 +430,10 @@ export function BomDetail({ bom }: { bom: Bom }) {
                     <tfoot>
                       <tr className="bg-secondary/40">
                         <td colSpan={4} className={cn(td, 'text-right font-semibold text-foreground')}>
-                          Labour and overheads for one piece
+                          Labour, job work and overheads for one piece
                         </td>
                         <td className={cn(td, 'text-right font-mono font-bold text-foreground')}>
-                          {formatRupees(labour + overhead)}
+                          {formatRupees(labour + jobWork + overhead)}
                         </td>
                       </tr>
                     </tfoot>
