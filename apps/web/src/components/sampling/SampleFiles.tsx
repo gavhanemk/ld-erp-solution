@@ -1,5 +1,5 @@
 'use client'
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { FileText, Loader2, Paperclip } from 'lucide-react'
 import { SAMPLE_MAX_FILES, type SampleAttachment } from '@ld-erp/shared'
 import { currentUser } from '@/lib/api'
@@ -9,7 +9,7 @@ import { FilePreview, FileThumb, isPicture, pictureForPdf, type PreviewFile } fr
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Section } from '@/components/purchase/Section'
 import { filesFullText } from './samplingFlow'
-import { buildTechPackPdf, techPackFileName, techPackOutdated } from './techPack'
+import { buildTechPackPdf, techPackFileName, techPackFingerprint, techPackOutdated } from './techPack'
 import type { Lookups, SampleRequest } from './types'
 
 const LINKS = '/sampling/attachments'
@@ -34,6 +34,7 @@ export function SampleFiles({
   closedReason,
   post,
   onBusyChange,
+  held = '',
 }: {
   request: SampleRequest
   /** The page's lists: the tech pack names sizes, materials and processes from them. */
@@ -44,17 +45,25 @@ export function SampleFiles({
   closedReason: string
   post: (action: string, data: unknown) => Promise<SampleRequest>
   onBusyChange: (busy: boolean) => void
+  /** Why Make tech pack waits: unsaved specification changes, which it would leave out. */
+  held?: string
 }) {
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<SampleAttachment | null>(null)
   const [busy, setBusy] = useState(false)
   const [previewing, setPreviewing] = useState<PreviewFile | null>(null)
   const [making, setMaking] = useState(false)
+  const [note, setNote] = useState('')
   const box = useRef<AttachmentsBoxHandle>(null)
   const files = request.attachments ?? []
   const open = canEdit && !closedReason
   const full = filesFullText(files)
-  const outdated = techPackOutdated(request)
+  // What a tech pack made now would say; the box compares it with the newest one filed.
+  const fingerprint = useMemo(
+    () => techPackFingerprint({ request, round: request.rounds[0], lookups }),
+    [request, lookups]
+  )
+  const outdated = open && techPackOutdated(files, fingerprint)
   /**
    * Our own tech pack, from the latest round's specification and up to four
    * pictures from the Files, filed here like an upload (owner, 15 Dec 2026).
@@ -62,24 +71,31 @@ export function SampleFiles({
   const makeTechPack = async () => {
     setMaking(true)
     setError('')
+    setNote('')
     try {
       const round = request.rounds[0]
-      const pictures = []
-      for (const f of files.filter((x) => isPicture(x)).slice(0, 4)) {
-        // A picture that cannot be read is left out, not a reason to fail.
-        pictures.push(await pictureForPdf(LINKS, f).catch(() => null))
+      // The first four pictures that can be read; one that cannot is left out and said so.
+      const pictures: Awaited<ReturnType<typeof pictureForPdf>>[] = []
+      const unread: string[] = []
+      for (const f of files.filter((x) => isPicture(x))) {
+        if (pictures.length === 4) break
+        const p = await pictureForPdf(LINKS, f).catch(() => null)
+        if (p) pictures.push(p)
+        else unread.push(f.fileName)
       }
       const madeOn = new Date()
       const bytes = await buildTechPackPdf({
         request,
         round,
         lookups,
-        pictures: pictures.filter((p): p is NonNullable<typeof p> => p !== null),
+        pictures,
         madeBy: (currentUser() as { name?: string } | null)?.name ?? 'Sampling',
         madeOn,
       })
-      const name = techPackFileName(request.number, round.revision, madeOn)
+      const name = techPackFileName(request.number, round.revision, madeOn, fingerprint)
       await box.current?.upload([new File([bytes], name, { type: 'application/pdf' })])
+      if (unread.length)
+        setNote(`${unread.join(', ')} could not be read as ${unread.length === 1 ? 'a picture' : 'pictures'}, so the tech pack was made without ${unread.length === 1 ? 'it' : 'them'}.`)
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not make the tech pack. Try again.')
     } finally {
@@ -110,8 +126,8 @@ export function SampleFiles({
           <button
             type="button"
             className="btn-secondary h-8 px-3 text-xs"
-            disabled={making || !!full}
-            title={full || 'Make a tech pack PDF from this sample and file it here'}
+            disabled={making || !!full || !!held}
+            title={held || full || 'Make a tech pack PDF from this sample and file it here'}
             onClick={() => void makeTechPack()}
           >
             {making ? <Loader2 size={14} className="animate-spin" /> : <FileText size={14} />}
@@ -127,6 +143,8 @@ export function SampleFiles({
           </p>
         )}
         <p className="text-muted-foreground text-xs">{FILES_NEEDED}</p>
+        {open && held && <p className="text-muted-foreground text-xs">{held}</p>}
+        {note && <p className="warn-text text-xs">{note}</p>}
         {outdated && (
           <p className="warn-text text-xs">
             The specification has changed since the tech pack was made. Make it again to bring it up to date.

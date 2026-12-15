@@ -711,6 +711,7 @@ export function SampleWorkspace({
                     }
                     post={(action, data) => post(action, data)}
                     onBusyChange={setFiling}
+                    held={dirty ? 'Save the technical draft first: the tech pack is made from the saved specification.' : ''}
                   />
                   <SampleStyleCard
                     request={request}

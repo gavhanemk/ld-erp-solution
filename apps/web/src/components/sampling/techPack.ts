@@ -63,26 +63,69 @@ const longDay = (d: Date) => {
 const figure = (n: number) => String(Math.round(n * 1000) / 1000)
 const orDash = (s: string | null | undefined) => (s && s.trim() ? s.trim() : '—')
 
-/** The file's name: "Tech pack SMP-2627-0009 R1 15-Dec-2026.pdf" — letters, digits and dashes only, as storage keeps names. */
-export function techPackFileName(number: string, revision: number, on: Date) {
-  const x = indianDay(on)
-  return `${TECH_PACK_PREFIX}${number} R${revision} ${x.day}-${x.month}-${x.year}.pdf`
+/**
+ * What a tech pack says, in six characters: the same sample and
+ * specification give the same ones, whoever makes it and whenever. Carried in
+ * its file name, so the Files box can tell when the sample has moved on.
+ */
+export function techPackFingerprint(input: Pick<TechPackInput, 'request' | 'round' | 'lookups'>) {
+  const { facts, notes, tables } = techPackContent({ ...input, madeBy: '', madeOn: new Date(0) })
+  const text = JSON.stringify({ facts, notes, tables })
+  // FNV-1a: small, steady, and the same in every browser.
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h.toString(16).toUpperCase().padStart(8, '0').slice(0, 6)
 }
 
-/** What changes the specification a tech pack is made from. */
-const SPEC_CHANGES = new Set(['SAVE_DRAFT', 'RELEASE', 'CREATE_STYLE', 'UPDATE_STYLE', 'LINK_STYLE', 'NEW_ROUND', 'UPDATE_REQUEST'])
+/** The file's name: "Tech pack SMP-2627-0009 R1 15-Dec-2026 3F9A2C.pdf", ending with what it was made from. */
+export function techPackFileName(number: string, revision: number, on: Date, fingerprint: string) {
+  const x = indianDay(on)
+  return `${TECH_PACK_PREFIX}${number} R${revision} ${x.day}-${x.month}-${x.year} ${fingerprint}.pdf`
+}
 
-/** Whether the specification has changed since the last tech pack was made (none made: no). */
-export function techPackOutdated(request: {
-  attachments?: Array<{ fileName: string; createdAt: string }>
-  events?: Array<{ action: string; createdAt: string }>
-}) {
-  const made = (request.attachments ?? [])
-    .filter((a) => a.fileName.startsWith(TECH_PACK_PREFIX))
-    .map((a) => Date.parse(a.createdAt))
-  if (!made.length) return false
-  const last = Math.max(...made)
-  return (request.events ?? []).some((e) => SPEC_CHANGES.has(e.action) && Date.parse(e.createdAt) > last)
+/** One of ours, and what it was made from: a file named so by hand is not. */
+const OURS = /^Tech pack \S+ R\d+ \d{1,2}-[A-Z][a-z]{2}-\d{4} ([0-9A-F]{6})\.pdf$/
+
+/** Whether the newest tech pack made here says something other than the sample says now (none made: no). */
+export function techPackOutdated(files: Array<{ fileName: string; createdAt: string }>, fingerprint: string) {
+  const newest = files
+    .map((f) => ({ match: OURS.exec(f.fileName), at: Date.parse(f.createdAt) }))
+    .filter((f) => f.match)
+    .sort((a, b) => b.at - a.at)[0]
+  return newest ? newest.match![1] !== fingerprint : false
+}
+
+/** Stand-ins for what the PDF's font cannot print; anything else it cannot is a "?". */
+const STAND_INS: Record<string, string> = {
+  '₹': 'Rs',
+  '″': '"',
+  '′': "'",
+  '→': '->',
+  '←': '<-',
+  '≤': '<=',
+  '≥': '>=',
+  '✓': 'Yes',
+  '✔': 'Yes',
+  ' ': ' ',
+}
+/** The characters the PDF's own font prints beyond Latin-1 (Windows-1252's extra ones). */
+const EXTRA = new Set('€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ')
+/**
+ * Words as the PDF's font can print them. One character it cannot (₹, a
+ * Hindi word) would otherwise turn its whole line to gibberish.
+ */
+export function pdfText(s: string) {
+  let out = ''
+  for (const ch of s) {
+    const code = ch.codePointAt(0) ?? 0
+    if (ch in STAND_INS) out += STAND_INS[ch]
+    else if ((code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff) || ch === '\n' || EXTRA.has(ch)) out += ch
+    else out += '?'
+  }
+  return out
 }
 
 /** The tech pack's words and tables, from the request and the round's specification. */
@@ -179,35 +222,43 @@ export function techPackContent(input: TechPackInput) {
   return { title: 'TECH PACK', facts, notes, tables }
 }
 
+
 /**
- * The tech pack as a PDF (A4, black and white), drawn with jsPDF, loaded only
- * when one is made so no page carries it otherwise.
+ * The tech pack as a PDF (A4, black and white), drawn with jsPDF and its
+ * table plug-in, loaded only when one is made so no page carries them
+ * otherwise. Tables repeat their headings on every page they run onto and
+ * wrap long cells; every word goes through pdfText first.
  */
 export async function buildTechPackPdf(input: TechPackInput): Promise<ArrayBuffer> {
   const { jsPDF } = await import('jspdf')
+  const { default: autoTable } = await import('jspdf-autotable')
   const c = techPackContent(input)
   // Not compressed: a tech pack is a few pages, and its words stay searchable.
   const doc = new jsPDF({ unit: 'mm', format: 'a4', compress: false })
   const M = 12
   const W = 210 - 2 * M
-  const BOTTOM = 284
+  const BOTTOM = 280
   let y = M
-  const ensure = (h: number) => {
-    if (y + h <= BOTTOM) return false
-    doc.addPage()
-    y = M
-    return true
+  const after = () => (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY
+  const base = {
+    theme: 'plain' as const,
+    margin: { left: M, right: M, top: M, bottom: 297 - BOTTOM },
+    styles: { font: 'helvetica', fontSize: 8, cellPadding: 1.2, textColor: 0, lineColor: 0, overflow: 'linebreak' as const },
   }
+  // A heading never sits alone at a page's foot: it needs room for itself and a row.
   const heading = (text: string) => {
-    ensure(10)
+    if (y + 18 > BOTTOM) {
+      doc.addPage()
+      y = M
+    }
     y += 3
     doc.setFont('helvetica', 'bold')
     doc.setFontSize(10)
-    doc.text(text.toUpperCase(), M, y + 3.5)
+    doc.text(pdfText(text.toUpperCase()), M, y + 3.5)
     y += 5
     doc.setLineWidth(0.3)
     doc.line(M, y, M + W, y)
-    y += 2
+    y += 1.5
   }
 
   // Title block.
@@ -215,29 +266,34 @@ export async function buildTechPackPdf(input: TechPackInput): Promise<ArrayBuffe
   doc.setFontSize(20)
   doc.text(c.title, M, y + 7)
   doc.setFontSize(11)
-  doc.text(input.request.number, M + W, y + 3, { align: 'right' })
+  doc.text(pdfText(input.request.number), M + W, y + 3, { align: 'right' })
   doc.setFont('helvetica', 'normal')
   doc.setFontSize(8.5)
-  doc.text(`Made ${longDay(input.madeOn)} by ${input.madeBy}`, M + W, y + 8, { align: 'right' })
+  doc.text(pdfText(`Made ${longDay(input.madeOn)} by ${input.madeBy}`), M + W, y + 8, { align: 'right' })
   y += 11
   doc.setLineWidth(0.6)
   doc.line(M, y, M + W, y)
-  y += 4
+  y += 2
 
-  // The sample's details, two to a row.
-  doc.setFontSize(8.5)
-  const half = W / 2
+  // The sample's details, two to a row; long ones wrap.
+  const pairs: string[][] = []
   for (let i = 0; i < c.facts.length; i += 2) {
-    ensure(5)
-    for (const [k, [label, value]] of c.facts.slice(i, i + 2).entries()) {
-      const x = M + k * half
-      doc.setFont('helvetica', 'bold')
-      doc.text(label, x, y + 3)
-      doc.setFont('helvetica', 'normal')
-      doc.text(doc.splitTextToSize(value, half - 32)[0] ?? '', x + 30, y + 3)
-    }
-    y += 5
+    const [a, b] = [c.facts[i], c.facts[i + 1]]
+    pairs.push([a[0], a[1], b?.[0] ?? '', b?.[1] ?? ''].map(pdfText))
   }
+  autoTable(doc, {
+    ...base,
+    startY: y,
+    body: pairs,
+    styles: { ...base.styles, fontSize: 8.5 },
+    columnStyles: {
+      0: { fontStyle: 'bold', cellWidth: 28 },
+      1: { cellWidth: W / 2 - 28 },
+      2: { fontStyle: 'bold', cellWidth: 28 },
+      3: { cellWidth: W / 2 - 28 },
+    },
+  })
+  y = after() + 1
 
   // Sketches and photos from the sample's Files, up to four, two to a row.
   const pictures = (input.pictures ?? []).slice(0, 4)
@@ -246,7 +302,10 @@ export async function buildTechPackPdf(input: TechPackInput): Promise<ArrayBuffe
     const boxW = (W - 6) / 2
     const boxH = 72
     for (let i = 0; i < pictures.length; i += 2) {
-      ensure(boxH + 6)
+      if (y + boxH + 6 > BOTTOM) {
+        doc.addPage()
+        y = M
+      }
       for (const [k, p] of pictures.slice(i, i + 2).entries()) {
         const x = M + k * (boxW + 6)
         const scale = Math.min(boxW / p.width, boxH / p.height)
@@ -257,57 +316,49 @@ export async function buildTechPackPdf(input: TechPackInput): Promise<ArrayBuffe
         doc.rect(x, y, boxW, boxH)
         doc.setFont('helvetica', 'normal')
         doc.setFontSize(7.5)
-        doc.text(doc.splitTextToSize(p.name, boxW)[0] ?? '', x, y + boxH + 3.5)
+        doc.text(doc.splitTextToSize(pdfText(p.name), boxW)[0] ?? '', x, y + boxH + 3.5)
       }
       y += boxH + 6
     }
   }
 
-  // Construction and references.
+  // Construction and references; a long note wraps and runs on to the next page.
   heading('Construction and references')
-  doc.setFontSize(8.5)
-  for (const [label, value] of c.notes) {
-    const lines = doc.splitTextToSize(value, W - 32) as string[]
-    ensure(lines.length * 4 + 1.5)
-    doc.setFont('helvetica', 'bold')
-    doc.text(label, M, y + 3)
-    doc.setFont('helvetica', 'normal')
-    doc.text(lines, M + 30, y + 3)
-    y += lines.length * 4 + 1.5
-  }
+  autoTable(doc, {
+    ...base,
+    startY: y,
+    body: c.notes.map(([label, value]) => [pdfText(label), pdfText(value)]),
+    styles: { ...base.styles, fontSize: 8.5 },
+    columnStyles: { 0: { fontStyle: 'bold', cellWidth: 28 }, 1: { cellWidth: W - 28 } },
+  })
+  y = after() + 1
 
-  // The four tables, each header repeated on a new page.
+  // The four tables.
   for (const t of c.tables) {
     heading(t.title)
-    const total = t.widths.reduce((a, b) => a + b, 0)
-    const widths = t.widths.map((w) => (w / total) * W)
-    const drawRow = (cells: string[], bold: boolean) => {
-      doc.setFont('helvetica', bold ? 'bold' : 'normal')
-      doc.setFontSize(8)
-      const wrapped = cells.map((cell, i) => doc.splitTextToSize(cell, widths[i] - 2) as string[])
-      const h = Math.max(...wrapped.map((l) => l.length)) * 3.6 + 2
-      const broke = ensure(h)
-      let x = M
-      wrapped.forEach((lines, i) => {
-        doc.text(lines, x + 1, y + 3.6)
-        x += widths[i]
-      })
-      y += h
-      doc.setLineWidth(bold ? 0.3 : 0.1)
-      doc.line(M, y, M + W, y)
-      return broke
-    }
     if (!t.rows.length) {
-      ensure(6)
       doc.setFont('helvetica', 'normal')
       doc.setFontSize(8.5)
-      doc.text(t.empty, M, y + 3.5)
+      doc.text(pdfText(t.empty), M, y + 3.5)
       y += 6
       continue
     }
-    drawRow(t.head, true)
-    for (const row of t.rows) if (drawRow(row, false)) drawRow(t.head, true)
-    if (t.foot) drawRow(t.foot, true)
+    const total = t.widths.reduce((a, b) => a + b, 0)
+    autoTable(doc, {
+      ...base,
+      theme: 'grid',
+      startY: y,
+      head: [t.head.map(pdfText)],
+      body: t.rows.map((r) => r.map(pdfText)),
+      foot: t.foot ? [t.foot.map(pdfText)] : undefined,
+      showHead: 'everyPage',
+      showFoot: 'lastPage',
+      styles: { ...base.styles, lineWidth: 0.1, fillColor: false },
+      headStyles: { fontStyle: 'bold', fillColor: false, textColor: 0, lineWidth: 0.1 },
+      footStyles: { fontStyle: 'bold', fillColor: false, textColor: 0, lineWidth: 0.1 },
+      columnStyles: Object.fromEntries(t.widths.map((w, i) => [i, { cellWidth: (w / total) * W }])),
+    })
+    y = after() + 1
   }
 
   // Each page says where it came from.
@@ -317,9 +368,9 @@ export async function buildTechPackPdf(input: TechPackInput): Promise<ArrayBuffe
     doc.setFont('helvetica', 'normal')
     doc.setFontSize(7.5)
     doc.text(
-      `Made in LD ERP from ${input.request.number} round ${input.round.revision} on ${longDay(input.madeOn)} by ${input.madeBy} · page ${i} of ${pages}`,
+      pdfText(`Made in LD ERP from ${input.request.number} round ${input.round.revision} on ${longDay(input.madeOn)} by ${input.madeBy} · page ${i} of ${pages}`),
       M,
-      292
+      290
     )
   }
   return doc.output('arraybuffer')

@@ -3073,14 +3073,51 @@ check('the tech pack names its sample and holds every part of the specification'
   const none = techPack.techPackContent({ ...packInput(), request: { ...packInput().request, style: null } })
   assert.equal(Object.fromEntries(none.facts)['Style No'], 'Not made yet')
 })
-check('a tech pack is filed under a plain name, and the box says when the specification has moved on', () => {
-  assert.equal(techPack.techPackFileName('SMP-2627-0009', 1, new Date('2026-12-15T06:30:00.000Z')), 'Tech pack SMP-2627-0009 R1 15-Dec-2026.pdf')
-  const at = (h) => `2026-12-15T${h}:00:00.000Z`
-  const withPack = (events) => ({ attachments: [{ fileName: 'Tech pack SMP-2627-0009 R1 15-Dec-2026.pdf', createdAt: at('10') }], events })
-  assert.equal(techPack.techPackOutdated(withPack([{ action: 'SAVE_DRAFT', createdAt: at('11') }])), true)
-  assert.equal(techPack.techPackOutdated(withPack([{ action: 'SAVE_DRAFT', createdAt: at('09') }])), false)
-  assert.equal(techPack.techPackOutdated(withPack([{ action: 'ATTACH', createdAt: at('11') }])), false)
-  assert.equal(techPack.techPackOutdated({ attachments: [], events: [{ action: 'SAVE_DRAFT', createdAt: at('11') }] }), false)
+check('a tech pack is filed under a plain name with what it was made from, and says when that has moved on', () => {
+  const print = techPack.techPackFingerprint(packInput())
+  assert.match(print, /^[0-9A-F]{6}$/)
+  // Who made it, when, and its pictures are not what it says.
+  assert.equal(techPack.techPackFingerprint({ ...packInput(), madeBy: 'Someone else', madeOn: new Date('2027-01-01') }), print)
+  const changed = packInput()
+  changed.round.specification.construction = 'Twin-needle side seams'
+  assert.notEqual(techPack.techPackFingerprint(changed), print)
+  assert.equal(
+    techPack.techPackFileName('SMP-2627-0009', 1, new Date('2026-12-15T06:30:00.000Z'), print),
+    `Tech pack SMP-2627-0009 R1 15-Dec-2026 ${print}.pdf`
+  )
+  const file = (fileName, h) => ({ fileName, createdAt: `2026-12-15T${h}:00:00.000Z` })
+  const ours = file(`Tech pack SMP-2627-0009 R1 15-Dec-2026 ${print}.pdf`, '10')
+  assert.equal(techPack.techPackOutdated([ours], print), false)
+  assert.equal(techPack.techPackOutdated([ours], 'ABC123'), true)
+  // The newest of ours decides; a file named so by hand is not ours.
+  assert.equal(techPack.techPackOutdated([file('Tech pack SMP-2627-0009 R1 14-Dec-2026 ABC123.pdf', '09'), ours], print), false)
+  assert.equal(techPack.techPackOutdated([file('Tech pack from the buyer.pdf', '11')], print), false)
+  assert.equal(techPack.techPackOutdated([], print), false)
+})
+check('the tech pack’s words are ones its font can print: no line turns to gibberish', () => {
+  assert.equal(techPack.pdfText('Price ₹ 1,200 → 52″ ≤ 54′ ✓'), 'Price Rs 1,200 -> 52" <= 54\' Yes')
+  assert.equal(techPack.pdfText('Chest ± 1 cm · White — “soft” × 2'), 'Chest ± 1 cm · White — “soft” × 2')
+  assert.equal(techPack.pdfText('नमस्ते shirt'), '?????? shirt')
+})
+check('only pictures and PDFs are shown inside the ERP; any other file opens from storage as before', () => {
+  const kinds = require('../apps/web/src/components/ui/fileKinds.ts')
+  const k = (fileName, mimeType) => kinds.previewKind({ fileName, mimeType })
+  assert.equal(k('front.png', 'image/png'), 'picture')
+  assert.equal(k('front.JPG', null), 'picture')
+  assert.equal(k('brief.pdf', 'application/octet-stream'), 'pdf')
+  for (const [n, m] of [['logo.svg', 'image/svg+xml'], ['page.html', 'text/html'], ['scan.tif', 'image/tiff'], ['photo.heic', 'image/heic'], ['art.psd', 'image/vnd.adobe.photoshop'], ['sheet.xlsx', null], ['page.png', 'text/html']])
+    assert.equal(k(n, m), n === 'page.png' ? 'picture' : null, n)
+  // What is shown is always given a type that cannot run: never the type the uploader sent.
+  assert.equal(kinds.safeType({ fileName: 'page.png', mimeType: 'text/html' }), 'image/png')
+  assert.equal(kinds.safeType({ fileName: 'brief.pdf', mimeType: 'text/html' }), 'application/pdf')
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const preview = read('apps/web/src/components/ui/FilePreview.tsx')
+  // The app's own dialog keys: Escape and focus.
+  assert.match(preview, /useEscape\(/)
+  assert.match(preview, /useDialogFocus\(/)
+  assert.match(preview, /revokeObjectURL/)
+  // The tech pack waits for unsaved specification changes.
+  assert.match(read('apps/web/src/components/sampling/SampleFiles.tsx'), /disabled=\{making \|\| !!full \|\| !!held\}/)
 })
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {
@@ -3092,6 +3129,21 @@ check('a tech pack is filed under a plain name, and the box says when the specif
     assert.match(text, /\(TECH PACK\)/)
     assert.match(text, /SMP-2627-0009/)
     assert.match(text, /Single-needle side seams/)
+  })
+  // A measurement chart longer than a page: its headings start every page it is on, before its rows.
+  const long = packInput()
+  long.round.specification.measurements = Array.from({ length: 70 }, (_, i) => ({ name: `Point ${i + 1}`, sizeId: 'm', target: 50 + i, tolerance: 1, unit: 'cm' }))
+  const longPdf = Buffer.from(await techPack.buildTechPackPdf(long)).toString('latin1')
+  check('a long table repeats its headings at the top of each page it runs onto', () => {
+    const pages = longPdf.split('/Type /Page\n').length - 1
+    assert.ok(pages >= 2, `pages ${pages}`)
+    const heads = longPdf.match(/\(Tolerance\) Tj/g) ?? []
+    assert.ok(heads.length >= 2, `headings drawn ${heads.length} times`)
+    // On the second page the headings come before that page's first row.
+    const second = longPdf.indexOf('(Tolerance) Tj', longPdf.indexOf('(Tolerance) Tj') + 1)
+    const nextRow = longPdf.slice(second).match(/\(Point (\d+)\) Tj/)
+    const before = longPdf.slice(0, second).match(/\(Point (\d+)\) Tj/g) ?? []
+    assert.ok(nextRow && Number(nextRow[1]) === before.length + 1, 'the row after the headings is the next one')
   })
   let reads = 0
   let fail = false
