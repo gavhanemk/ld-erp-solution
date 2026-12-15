@@ -115,6 +115,9 @@ export const purchaseRegister: ReportDefinition = {
     { key: 'sr', label: 'Sr. No.', type: 'integer', width: 7 },
     { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 15 },
     { key: 'billDate', label: 'Purchase Bill Date', type: 'date', width: 11 },
+    // The PO and GRN the bill is for, straight after it (owner, 15 Dec 2026).
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
+    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 15 },
     { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 17 },
     { key: 'supplierInvoiceDate', label: 'Supplier Bill Date', type: 'date', width: 11 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 30 },
@@ -123,8 +126,6 @@ export const purchaseRegister: ReportDefinition = {
     { key: 'supplierState', label: 'Supplier State', type: 'text', width: 20 },
     { key: 'placeOfSupply', label: 'Place of Supply', type: 'text', width: 20 },
     { key: 'taxType', label: 'Tax Type', type: 'text', width: 22 },
-    { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
-    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 15 },
     { key: 'itemCode', label: 'Item Code', type: 'text', width: 13 },
     { key: 'item', label: 'Item / Quality', type: 'text', width: 28 },
     ...shadeColumns,
@@ -370,13 +371,8 @@ export const purchaseRegister: ReportDefinition = {
         gstin: b.supplier?.gstin ?? '',
         supplierState: stateOf(b.supplier?.stateCode ?? fromGstin(b.supplier?.gstin)?.stateCode),
         placeOfSupply: stateOf(b.po?.placeOfSupplyCode ?? ownState),
-        taxType: cancelled
-          ? ''
-          : Number(b.igst) > 0
-            ? 'Inter-state (IGST)'
-            : Number(b.cgst) + Number(b.sgst) > 0
-              ? 'Intra-state (CGST + SGST)'
-              : 'No GST',
+        // Short, so the column stays one line: CGST + SGST within the state, IGST across.
+        taxType: cancelled ? '' : Number(b.igst) > 0 ? 'IGST' : Number(b.cgst) + Number(b.sgst) > 0 ? 'CGST + SGST' : 'No GST',
         // Every PO the bill draws on; each line row then names its own.
         poNumber: [...new Set(b.lines.map((l) => poOf(b, l)).filter(Boolean))].join(', ') || (b.po?.poNumber ?? ''),
         status: b.status,

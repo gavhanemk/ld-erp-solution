@@ -594,6 +594,12 @@ async function main() {
       if (lack.length) missing[id] = lack
     }
     check('Every purchase report prints every field in a column of its own (nothing under anything, nothing left out)', Object.keys(stacked).length === 0, stacked)
+    // PO No. and GRN No. straight after the purchase bill's number and date (owner, 15 Dec 2026).
+    const orderOf = async (id: string) => ((await call('GET', `/reports/${id}/run`)).body?.data?.columns ?? []).map((c: { key: string }) => c.key) as string[]
+    const pr = await orderOf('purchase-register')
+    const pbiCols = await orderOf('purchases-by-item')
+    const after = (cols: string[], k: string) => cols.slice(cols.indexOf(k) + 1, cols.indexOf(k) + 3).join(',')
+    check('Purchase Register and Purchases by Item: PO No. and GRN No. come straight after the purchase bill', after(pr, 'billDate') === 'poNumber,grnNumber' && after(pbiCols, 'billNumber') === 'poNumber,grnNumber', { pr: pr.slice(0, 7), pbi: pbiCols.slice(0, 6) })
     check('Every purchase report names its numbers as the screens do — Purchase Bill No., Supplier Bill No., PO No., GRN No.', Object.keys(missing).length === 0, missing)
 
     // Purchase Register: the supplier's state, the place of supply and the tax type on every bill.
@@ -605,7 +611,7 @@ async function main() {
       const company = await prisma.company.findFirst({ select: { stateCode: true, gstin: true } })
       const supCode = sup?.stateCode ?? sup?.gstin?.slice(0, 2) ?? ''
       const posCode = company?.stateCode ?? company?.gstin?.slice(0, 2) ?? ''
-      check(`Purchase Register: Supplier State ${supCode}, Place of Supply ${posCode} and Tax Type on each bill (B1 within the state)`, !!b1row && String(b1row.supplierState).startsWith(supCode) && String(b1row.placeOfSupply).startsWith(posCode) && b1row.taxType === 'Intra-state (CGST + SGST)', b1row && { supplierState: b1row.supplierState, placeOfSupply: b1row.placeOfSupply, taxType: b1row.taxType })
+      check(`Purchase Register: Supplier State ${supCode}, Place of Supply ${posCode} and Tax Type on each bill (B1 within the state)`, !!b1row && String(b1row.supplierState).startsWith(supCode) && String(b1row.placeOfSupply).startsWith(posCode) && b1row.taxType === 'CGST + SGST', b1row && { supplierState: b1row.supplierState, placeOfSupply: b1row.placeOfSupply, taxType: b1row.taxType })
 
       // HSN Summary: the register's own lines, grouped by HSN, GST rate and unit — every group's figures the same.
       const hsn = await call('GET', `/reports/purchase-register/run?${new URLSearchParams({ section: 'hsn', from: today, to: today, supplierId })}`)

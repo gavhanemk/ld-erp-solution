@@ -61,6 +61,9 @@ export const purchasesByItem: ReportDefinition = {
   columns: [
     { key: 'billDate', label: 'Purchase Bill Date', type: 'date', width: 14 },
     { key: 'billNumber', label: 'Purchase Bill No.', type: 'text', width: 16 },
+    // The PO and GRN the line is for, straight after the bill (owner, 15 Dec 2026).
+    { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
+    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 16 },
     { key: 'supplierInvoiceNo', label: 'Supplier Bill No.', type: 'text', width: 18 },
     { key: 'supplier', label: 'Supplier', type: 'text', width: 28 },
     { key: 'kind', label: 'Kind', type: 'text', width: 10 },
@@ -77,8 +80,6 @@ export const purchasesByItem: ReportDefinition = {
     { key: 'gstRate', label: 'GST %', type: 'percent', total: 'none' },
     { key: 'gst', label: 'GST', type: 'money', total: 'sum' },
     { key: 'amount', label: 'Line Total', type: 'money', total: 'sum' },
-    { key: 'poNumber', label: 'PO No.', type: 'text', width: 15 },
-    { key: 'grnNumber', label: 'GRN No.', type: 'text', width: 16 },
   ],
 
   summary: {
