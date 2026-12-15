@@ -1,6 +1,4 @@
 import { prisma } from '@ld-erp/database'
-import { AppError } from '../middleware/errorHandler'
-import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
 import { cuttingByMo, jobWorkByMo, materialFlowByMo, materialIssuedByMo, materialIssuedByMoItem, materialIssuedByMoKind } from '../lib/moCost'
 import { stepFigures } from './floor.service'
 import { qtyPlaces, type WhyPart } from '@ld-erp/shared'
@@ -8,12 +6,12 @@ import { ITEM_SHADE } from '../lib/fabric'
 import { materialPlan } from './manufacturing.service'
 
 /**
- * Production → Style Costing (12 Dec 2026, the owner): one style's costing in
- * one place. Read from the BOMs as they are — nothing is copied or worked out
- * twice. Step 1: the approved costing of each colour, and every version's.
+ * Production → Style Costing: the register (14 Dec 2026, laid out as the
+ * owner's sample) — one row per MO of every style the filters leave, read from
+ * the BOMs, the store and the production floor as they are; nothing is copied
+ * or worked out twice. The screen, its Excel and its PDF all read
+ * costingRegister below.
  */
-
-const num = (v: unknown) => (v == null ? null : Number(v))
 
 /**
  * Fabric, trims or packing, as lib/moCost's materialIssuedByMoKind sorts what
@@ -45,134 +43,11 @@ export async function costingStyles(q: string) {
   return styles.map((s) => ({ id: s.id, code: s.code, name: s.name, colours: s.colors, brand: s.brand?.name ?? null, boms: s._count.boms }))
 }
 
-/** One style's costing: each colour's approved BOM and every version's figures, then its MOs. */
-export async function styleCosting(styleId: string, colour?: string | null) {
-  const boms = await styleBomCosting(styleId, colour)
-  return { ...(await styleOrders(styleId, boms.style.code, colour?.trim() || null)), ...boms }
-}
-
-/** A style's BOMs: each colour's approved one now, and every version's figures. */
-export async function styleBomCosting(styleId: string, colour?: string | null) {
-  const style = await prisma.style.findUnique({
-    where: { id: styleId },
-    select: {
-      id: true,
-      code: true,
-      name: true,
-      category: true,
-      colors: true,
-      stage: true,
-      brand: { select: { name: true } },
-      sizeGroup: { select: { name: true } },
-    },
-  })
-  if (!style) throw new AppError('Style not found', 404, 'NOT_FOUND')
-
-  const boms = await prisma.bOM.findMany({
-    where: { styleId },
-    select: {
-      id: true,
-      version: true,
-      color: true,
-      colors: true,
-      status: true,
-      totalCost: true,
-      labourCost: true,
-      jobWorkCost: true,
-      overheadCost: true,
-      costPerPiece: true,
-      sellingPrice: true,
-      marginPercent: true,
-      createdAt: true,
-      approvedAt: true,
-      approvedBy: { select: { name: true } },
-      copiedFrom: { select: { version: true } },
-      baseSize: { select: { code: true } },
-      _count: { select: { lines: true } },
-    },
-    orderBy: [{ createdAt: 'asc' }],
-  })
-
-  const figures = (b: (typeof boms)[number]) => {
-    const material = num(b.totalCost) ?? 0
-    const labour = num(b.labourCost) ?? 0
-    const jobWork = num(b.jobWorkCost) ?? 0
-    const overhead = num(b.overheadCost) ?? 0
-    const cost = num(b.costPerPiece) ?? round2(material + labour + jobWork + overhead)
-    const price = num(b.sellingPrice)
-    return { material, labour, jobWork, overhead, cost, price, margin: price && price > 0 ? round2(((price - cost) / price) * 100) : null }
-  }
-
-  const wanted = colour?.trim() || null
-  const shown = wanted ? boms.filter((b) => bomCovers(b, wanted) || bomColourless(b)) : boms
-
-  // Each colour of the style, with the BOM approved for it now (else "all colours"), and any draft on the way.
-  const colours = (wanted ? [wanted] : style.colors.length ? style.colors : ['']).map((c) => {
-    const forColour = (b: (typeof boms)[number]) => (c ? bomCovers(b, c) : bomColourless(b))
-    const approved =
-      [...boms].reverse().find((b) => b.status === 'APPROVED' && forColour(b)) ??
-      (c ? [...boms].reverse().find((b) => b.status === 'APPROVED' && bomColourless(b)) : undefined)
-    const draft = [...boms].reverse().find((b) => b.status === 'DRAFT' && forColour(b))
-    return {
-      colour: c || null,
-      bom: approved
-        ? {
-            id: approved.id,
-            version: approved.version,
-            forAllColours: bomColourless(approved),
-            components: approved._count.lines,
-            baseSize: approved.baseSize?.code ?? null,
-            approvedAt: approved.approvedAt,
-            approvedBy: approved.approvedBy?.name ?? null,
-            ...figures(approved),
-          }
-        : null,
-      draft: draft ? { id: draft.id, version: draft.version } : null,
-    }
-  })
-
-  // Every version, oldest first, with what its cost per piece moved by from the one before for the same colours.
-  const versions = shown.map((b, i) => {
-    const f = figures(b)
-    const cols = bomColoursOf(b)
-    const before = [...shown.slice(0, i)].reverse().find((p) => (cols.length ? bomColoursOf(p).some((c) => cols.includes(c)) : bomColourless(p)))
-    const prev = before ? figures(before) : null
-    return {
-      id: b.id,
-      version: b.version,
-      colours: cols,
-      status: b.status,
-      createdAt: b.createdAt,
-      approvedAt: b.approvedAt,
-      approvedBy: b.approvedBy?.name ?? null,
-      copiedFrom: b.copiedFrom?.version ?? null,
-      ...f,
-      previousVersion: before?.version ?? null,
-      costChange: prev ? round2(f.cost - prev.cost) : null,
-    }
-  })
-
-  return {
-    style: {
-      id: style.id,
-      code: style.code,
-      name: style.name,
-      garment: style.category,
-      brand: style.brand?.name ?? null,
-      sizeRun: style.sizeGroup?.name ?? null,
-      colours: style.colors,
-    },
-    colours,
-    versions,
-  }
-}
-
 /**
- * Step 2: the style's manufacturing orders — who each is for, its colours,
- * pieces planned and made, and its estimated cost (pieces planned × the cost
- * per piece of the BOM version each line is made to) — and the same summed
- * by customer. Made is what came into finished goods against the MO, less
- * cancelled receipts. Read as it is; nothing stored.
+ * A style's manufacturing orders — who each is for, its colours, pieces
+ * planned and made, its estimated cost (the BOM version each line is made to)
+ * and its actual cost head by head. Made is what came into finished goods
+ * against the MO, less cancelled receipts. Read as it is; nothing stored.
  */
 async function styleOrders(
   styleId: string,
@@ -180,11 +55,7 @@ async function styleOrders(
   colour: string | null,
   opts: {
     keep?: (o: { customerId: string | null; customer: string; date: Date; moNumber: string; soNumber: string | null }) => boolean
-    /** For the sales, where they are kept apart from the MOs: given the MOs kept, so an MO asked for keeps only its order. */
-    keepSale?: (r: SaleKeep, orders: Array<{ soId: string | null }>) => boolean
     materials?: boolean
-    /** False: no sales read (the register shows none). */
-    sales?: boolean
   } = {},
 ) {
   const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
@@ -513,188 +384,14 @@ async function styleOrders(
     }
   }
 
-  // The same, summed by customer (stock and samples as their own rows).
-  const byCustomer = new Map<string, { key: string; customer: string; orders: number; planned: number; made: number; estimate: number }>()
-  for (const o of orders) {
-    const key = o.customerId ?? o.customer
-    const c = byCustomer.get(key) ?? { key, customer: o.customer, orders: 0, planned: 0, made: 0, estimate: 0 }
-    c.orders += 1
-    c.planned += o.planned
-    c.made += o.made + o.madeB
-    c.estimate = round2(c.estimate + o.estimate)
-    byCustomer.set(key, c)
-  }
-  return {
-    orders,
-    customers: [...byCustomer.values()].sort((a, b) => b.planned - a.planned),
-    materials,
-    sales: opts.sales === false ? [] : await styleSales(styleId, colour, opts.keepSale ? (r) => opts.keepSale!(r, orders) : opts.keep),
-  }
-}
-
-/**
- * The style's sales, sales order by sales order: pieces and value ordered
- * (rate less the line's discount, before GST, as an invoice's taxable value
- * is), and what has been invoiced against it, less credit notes. Invoices
- * raised without a sales order are one row of their own. Cancelled orders,
- * invoices and notes are left out.
- */
-/** What a sales row is filtered by. */
-type SaleKeep = { soId: string | null; customerId: string | null; customer: string; date: Date; moNumber: string; soNumber: string | null }
-
-async function styleSales(styleId: string, colour: string | null, keep?: (o: SaleKeep) => boolean) {
-  const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
-  const colourOk = (itemColour: string | null | undefined, lineColour?: string | null) => !colour || ck(itemColour ?? lineColour) === ck(colour)
-  const [soLines, invLines, noteLines] = await Promise.all([
-    prisma.salesOrderLine.findMany({
-      where: { item: { styleId }, so: { status: { not: 'CANCELLED' } } },
-      select: {
-        soId: true,
-        color: true,
-        totalQty: true,
-        unitPrice: true,
-        discount: true,
-        item: { select: { color: true } },
-        so: { select: { soNumber: true, orderDate: true, status: true, isJobWork: true, customer: { select: { id: true, name: true } } } },
-      },
-    }),
-    prisma.salesInvoiceLine.findMany({
-      where: { item: { styleId }, invoice: { status: { not: 'CANCELLED' }, cancelledAt: null } },
-      select: {
-        id: true,
-        qty: true,
-        taxableValue: true,
-        item: { select: { color: true } },
-        soLine: { select: { soId: true } },
-        invoice: { select: { soId: true, invoiceDate: true, customer: { select: { id: true, name: true } } } },
-      },
-    }),
-    prisma.creditNoteLine.findMany({
-      where: { item: { styleId }, note: { status: { not: 'CANCELLED' }, cancelledAt: null } },
-      select: { qty: true, taxableValue: true, item: { select: { color: true } }, invoiceLine: { select: { id: true } } },
-    }),
-  ])
-  type SaleRow = {
-    soId: string | null
-    soNumber: string | null
-    date: Date
-    status: string | null
-    customerId: string | null
-    customer: string
-    jobWork: boolean
-    ordered: number
-    orderValue: number
-    invoicedQty: number
-    invoiced: number
-  }
-  const rows = new Map<string, SaleRow>()
-  const blank = (key: string, init: Omit<SaleRow, 'ordered' | 'orderValue' | 'invoicedQty' | 'invoiced'>) =>
-    rows.get(key) ?? (rows.set(key, { ...init, ordered: 0, orderValue: 0, invoicedQty: 0, invoiced: 0 }), rows.get(key)!)
-  for (const l of soLines) {
-    if (!colourOk(l.item.color, l.color)) continue
-    const r = blank(l.soId, {
-      soId: l.soId,
-      soNumber: l.so.soNumber,
-      date: l.so.orderDate,
-      status: l.so.status,
-      customerId: l.so.customer.id,
-      customer: l.so.customer.name,
-      jobWork: l.so.isJobWork,
-    })
-    const qty = Number(l.totalQty)
-    r.ordered += qty
-    r.orderValue += qty * Number(l.unitPrice) * (1 - Number(l.discount) / 100)
-  }
-  // Each invoice line's sales order: its own line's, else the invoice's.
-  const soOfLine = new Map<string, string | null>()
-  for (const l of invLines) {
-    if (!colourOk(l.item.color)) continue
-    const soId = l.soLine?.soId ?? l.invoice.soId ?? null
-    soOfLine.set(l.id, soId)
-    const r = blank(soId ?? 'none', {
-      soId,
-      soNumber: null,
-      date: l.invoice.invoiceDate,
-      status: null,
-      customerId: soId ? null : l.invoice.customer.id,
-      customer: soId ? '' : l.invoice.customer.name,
-      jobWork: false,
-    })
-    r.invoicedQty += Number(l.qty)
-    r.invoiced += Number(l.taxableValue)
-  }
-  for (const n of noteLines) {
-    if (!colourOk(n.item.color) || !n.invoiceLine) continue
-    const soId = soOfLine.get(n.invoiceLine.id)
-    if (soId === undefined) continue
-    const r = rows.get(soId ?? 'none')
-    if (!r) continue
-    r.invoicedQty -= Number(n.qty)
-    r.invoiced -= Number(n.taxableValue)
-  }
-  return [...rows.values()]
-    // An order invoiced but with none of this style's lines left (its line taken off) still names its customer.
-    .filter((r) => r.soNumber || !r.soId)
-    .map((r) => ({ ...r, orderValue: round2(r.orderValue), invoiced: round2(r.invoiced) }))
-    .filter((r) => !keep || keep({ soId: r.soId, customerId: r.customerId, customer: r.customer, date: r.date, moNumber: '', soNumber: r.soNumber }))
-    .sort((a, b) => b.date.getTime() - a.date.getTime())
-}
-
-/** What the Style Costing report asks for: one style or every style made, and the MO filters. */
-export interface CostingFilter {
-  styleId?: string
-  colour?: string
-  /** A customer's id; their MOs only. */
-  customerId?: string
-  /** The day an MO was made between, yyyy-mm-dd, as the day reads in India. */
-  from?: string
-  to?: string
-  /** Part of an MO or SO number. */
-  mo?: string
-  /** Material use too: each MO's material plan is read, so only when the tab shows it. */
-  materials?: boolean
+  return { orders, materials }
 }
 
 /** The day a moment falls on in India (IST, no daylight saving), yyyy-mm-dd. */
 const istDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
 
 /**
- * The Style Costing report (Reports → Production): the same figures as the
- * screen, for one style or for every style with an MO, filtered as the
- * screen filters its MOs. A style none of whose MOs pass is left out.
- */
-export async function costingAcrossStyles(f: CostingFilter) {
-  const colour = f.colour?.trim() || null
-  const ids = f.styleId
-    ? [f.styleId]
-    : (
-        await prisma.mOLine.findMany({
-          where: colour ? { color: { equals: colour, mode: 'insensitive' } } : {},
-          select: { styleId: true },
-          distinct: ['styleId'],
-        })
-      ).map((l) => l.styleId)
-  const styles = await prisma.style.findMany({
-    where: { id: { in: ids } },
-    select: { id: true, code: true, name: true, brand: { select: { name: true } } },
-    orderBy: { code: 'asc' },
-  })
-  const words = f.mo?.trim().toLowerCase() || ''
-  const keep = (o: { customerId: string | null; date: Date; moNumber: string; soNumber: string | null }) =>
-    (!f.customerId || o.customerId === f.customerId) &&
-    (!f.from || istDay(o.date) >= f.from) &&
-    (!f.to || istDay(o.date) <= f.to) &&
-    (!words || o.moNumber.toLowerCase().includes(words) || (o.soNumber ?? '').toLowerCase().includes(words))
-  const out = []
-  for (const st of styles) {
-    const r = await styleOrders(st.id, st.code, colour, { keep, materials: f.materials })
-    if (r.orders.length) out.push({ style: { id: st.id, code: st.code, name: st.name, brand: st.brand?.name ?? null }, ...r })
-  }
-  return out
-}
-
-/**
- * Step 4: each MO's material, item by item. Planned is the MO's material plan
+ * Each MO's material, item by item. Planned is the MO's material plan
  * — the one its requisitions are raised from: the BOM by size, after any size
  * jumps — and issued is what the store handed over less what came back from
  * the floor, with its value at stock cost (lib/moCost, as Estimated vs actual
@@ -880,7 +577,7 @@ export async function costingRegister(f: MasterFilter) {
   type Order = Awaited<ReturnType<typeof styleOrders>>['orders'][number]
   const found: Array<{ st: (typeof styles)[number]; o: Order }> = []
   for (const st of styles) {
-    const r = await styleOrders(st.id, st.code, colour, { keep: keepMo, materials: true, sales: false })
+    const r = await styleOrders(st.id, st.code, colour, { keep: keepMo, materials: true })
     for (const o of [...r.orders].sort((a, b) => a.date.getTime() - b.date.getTime())) found.push({ st, o })
   }
   const moIds = [...new Set(found.map((x) => x.o.id))]
