@@ -365,6 +365,30 @@ async function main() {
   const reEntered = await call('POST', '/inventory/opening-stock/entry', { ...handBody, lines: tbLines })
   check('the same rows may be entered again after', rowsOf(reEntered).length === 2 && rowsOf(reEntered).every((r) => !r.problems.length && r.goesTo === `New production order (opening) · ref ${R5}`), rowsOf(reEntered))
 
+  // A bundle sent on through a transfer card: taking the entry back is refused when asked for, naming it, and
+  // nothing is left waiting; the other row is still taken back on its own.
+  const R7 = `ZZ-ORD7-${stamp}`
+  const mvLines = [
+    { ...handLine, order: R7, bundle: `OLD-${stamp}-M1`, size: S.code, qty: 4 },
+    { ...handLine, order: R7, bundle: `OLD-${stamp}-M2`, size: M.code, qty: 2 },
+  ]
+  const mv = await call('POST', '/inventory/opening-stock/entry', { ...handBody, lines: mvLines, confirm: true, requestKey: `zz-ofi-mv-${stamp}` })
+  const mvId: string = mv.body?.data?.id ?? ''
+  const mvRows = await prisma.openingStockLine.findMany({ where: { openingStockId: mvId }, orderBy: { rowNo: 'asc' }, select: { id: true, moId: true, bundleId: true, bundle: { select: { code: true } } } })
+  const [m1, m2] = mvRows
+  const fromStitch = await prisma.mOStep.findFirst({ where: { moId: m1?.moId ?? '', departmentId: sewOp.departmentId }, select: { id: true } })
+  const sent = await call('POST', `/production/orders/${m1?.moId}/transfers`, { fromStepId: fromStitch?.id, lines: [{ bundleId: m1?.bundleId, qty: 4 }] })
+  const pendingMv = () => prisma.openingStockChange.count({ where: { openingStockId: mvId, status: 'PENDING' } })
+  const mvWhole = await call('POST', `/inventory/opening-stock/${mvId}/changes`, { kind: 'REVERSAL', reason: 'Whole entry wrong' })
+  check(
+    'a bundle sent on: taking the entry back is refused when asked for, naming the bundle, and nothing is left waiting',
+    mv.status === 201 && sent.status === 201 && mvWhole.status === 409 && mvWhole.body?.code === 'MOVED_ON' && String(mvWhole.body?.message ?? '').includes(m1?.bundle?.code ?? '§') && (await pendingMv()) === 0,
+    { mv: mv.status, sent: sent.body?.message ?? sent.body, mvWhole: mvWhole.body },
+  )
+  const mvRow2 = await call('POST', `/inventory/opening-stock/${mvId}/changes`, { kind: 'REVERSAL', reason: 'Second row only', lines: [{ lineId: m2?.id }] })
+  const mvRow2Ok = await approve(mvRow2.body?.data?.id)
+  check('… the other row is still taken back on its own', mvRow2.status === 201 && mvRow2Ok.status === 200 && (await piecesOf(m2?.bundleId ?? null)) === 0 && (await piecesOf(m1?.bundleId ?? null)) === 4, { mvRow2: mvRow2.body, mvRow2Ok: mvRow2Ok.body })
+
   // The sheet entry, whole: the MO made before stays with its cut total back; the MO from the sales order and the
   // new opening MO it made are removed (the sales order confirmed again); the opening MO it grew stays, smaller.
   const grownBefore = await prisma.manufacturingOrder.findUnique({ where: { id: openingMo?.id ?? '' }, select: { totalPlannedQty: true, totalCutQty: true } })

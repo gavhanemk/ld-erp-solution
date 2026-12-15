@@ -766,7 +766,17 @@ async function main() {
         const mLines = await linesOf(entryM, [rowA, rowB], placedM.placed)
         const [lA, lB] = [mLines.get(rowA.key)!, mLines.get(rowB.key)!]
         const moM = await moOf(lA.moId)
+        const pendingOn = (entryId: string) => tx.openingStockChange.count({ where: { openingStockId: entryId, status: 'PENDING' } })
+        // Asked while nothing had moved: accepted. Row A's bundle is then sent on, so the approval refuses it.
+        const askEarly = await ask(entryM.id, 'REVERSAL')
         await dispatch(tx, moM.id, dispatchSchema.parse({ fromStepId: stepNamed(moM, stitch.name).id, lines: [{ bundleId: lA.bundleId, qty: 4 }] }), user.id)
+        const early = await refused(() => approve(askEarly.id))
+        check(
+          'pieces moved on between the request and its approval: the approval refuses it, naming the bundle',
+          early.code === 'MOVED_ON' && early.message.includes(lA.code) && (await piecesOf(lA.bundleId)) === 4 && (await piecesOf(lB.bundleId)) === 6,
+          early,
+        )
+        await withdrawn(askEarly.id)
         const askB = await ask(entryM.id, 'REVERSAL', [{ lineId: lB.id }])
         const doneB = await refused(() => approve(askB.id))
         const mAfter = await moOf(moM.id)
@@ -785,18 +795,77 @@ async function main() {
         )
         const again = await refused(() => ask(entryM.id, 'REVERSAL', [{ lineId: lB.id }]))
         check('… a row taken back is not asked for again', again.code === 'TAKEN_BACK', again)
-        const askWhole = await ask(entryM.id, 'REVERSAL')
-        const whole = await refused(() => approve(askWhole.id))
+        // Asked now, after the move: refused at the request itself, so nothing is left waiting (coordinator, 15 Dec).
+        const whole = await refused(() => ask(entryM.id, 'REVERSAL'))
         check(
-          '… taking back the whole entry is refused, naming the bundle that moved and where its pieces are',
-          whole.code === 'MOVED_ON' && whole.message.includes(lA.code) && whole.message.includes(washing.name) && (await piecesOf(lA.bundleId)) === 4,
+          '… taking back the whole entry is refused when asked for, naming the bundle that moved and where its pieces are; nothing is left waiting',
+          whole.code === 'MOVED_ON' && whole.message.includes(lA.code) && whole.message.includes(washing.name) && (await piecesOf(lA.bundleId)) === 4 && (await pendingOn(entryM.id)) === 0,
           whole,
         )
-        await withdrawn(askWhole.id)
-        const askA = await ask(entryM.id, 'REVERSAL', [{ lineId: lA.id }])
-        const rowAOnly = await refused(() => approve(askA.id))
-        check('… and so is taking back that row alone', rowAOnly.code === 'MOVED_ON' && rowAOnly.message.includes(lA.code), rowAOnly)
-        await withdrawn(askA.id)
+        const rowAOnly = await refused(() => ask(entryM.id, 'REVERSAL', [{ lineId: lA.id }]))
+        check('… and so is taking back that row alone', rowAOnly.code === 'MOVED_ON' && rowAOnly.message.includes(lA.code) && (await pendingOn(entryM.id)) === 0, rowAOnly)
+
+        // Removal widened (coordinator, 15 Dec 2026): an MO made by an opening entry is removed when its last opening
+        // pieces are taken back, whichever entry made it. Entry A makes an opening MO and B grows it; A is taken back
+        // first (the MO stays, with B's pieces), then B — and the MO goes.
+        const takeBack = async (entryId: string) => refused(async () => approve((await ask(entryId, 'REVERSAL')).id))
+        const [entryGA, entryGB] = [
+          await tx.openingStock.create({ data: { number: `ZZ-OPSGA-${stamp}`, createdById: user.id } }),
+          await tx.openingStock.create({ data: { number: `ZZ-OPSGB-${stamp}`, createdById: user.id } }),
+        ]
+        const gRef = `ZZGR-${stamp}`
+        const [rowGA, rowGB] = [opening({ orderRef: gRef, qty: 3 }), opening({ orderRef: gRef, sizeId: S2.id, qty: 2 })]
+        const placedGA = await placeOpeningFloor(tx, [rowGA], entryGA, user.id)
+        await linesOf(entryGA, [rowGA], placedGA.placed)
+        const placedGB = await placeOpeningFloor(tx, [rowGB], entryGB, user.id)
+        await linesOf(entryGB, [rowGB], placedGB.placed)
+        const moG = placedGA.mos[0]
+        const gaBack = await takeBack(entryGA.id)
+        const gAfterA = await moOf(moG.id)
+        check(
+          'an opening MO grown by a later entry stays when the entry that made it is taken back first',
+          placedGB.mos[0].id === moG.id && !placedGB.mos[0].made && gaBack.code === null && gAfterA.totalPlannedQty === 2 && gAfterA.totalCutQty === 2 &&
+            (await piecesOf(placedGB.placed.get(rowGB.key)!.bundleId)) === 2,
+          { gaBack, planned: gAfterA.totalPlannedQty, cut: gAfterA.totalCutQty },
+        )
+        const gbBack = await takeBack(entryGB.id)
+        check('… and is removed when the later entry is taken back too', gbBack.code === null && !(await exists(moG.id)), gbBack)
+        // The same for an MO made from a sales order by entry A, which entry B then places pieces on by its number.
+        const soGNew = await prepareOrder(tx, createSalesOrderSchema.parse({ customerId: cust.id, brandId, lines: [{ itemId: fg.id, color, totalQty: 10, unitPrice: 300, sizes: [{ sizeId: S.id, qty: 10 }] }] }))
+        const soG = await tx.salesOrder.create({ data: { ...soGNew.header, soNumber: `ZZ-SOGR-${stamp}`, status: 'CONFIRMED', createdById: user.id, lines: { create: soGNew.lines } } })
+        const [entrySA, entrySB] = [
+          await tx.openingStock.create({ data: { number: `ZZ-OPSSA-${stamp}`, createdById: user.id } }),
+          await tx.openingStock.create({ data: { number: `ZZ-OPSSB-${stamp}`, createdById: user.id } }),
+        ]
+        const rowSA = opening({ orderRef: soG.soNumber, qty: 3 })
+        const placedSA = await placeOpeningFloor(tx, [rowSA], entrySA, user.id)
+        await linesOf(entrySA, [rowSA], placedSA.placed)
+        const moS = placedSA.mos[0]
+        const rowSB = opening({ orderRef: moS.moNumber, qty: 2 })
+        const placedSB = await placeOpeningFloor(tx, [rowSB], entrySB, user.id)
+        await linesOf(entrySB, [rowSB], placedSB.placed)
+        const soStatus = async () => (await tx.salesOrder.findUniqueOrThrow({ where: { id: soG.id }, select: { status: true } })).status
+        const saBack = await takeBack(entrySA.id)
+        const sAfterA = { exists: await exists(moS.id), so: await soStatus() }
+        const sbBack = await takeBack(entrySB.id)
+        check(
+          "… and an MO made from a sales order: kept while the later entry's pieces are on it, then removed, the sales order confirmed again",
+          moS.made && placedSB.mos[0].id === moS.id && !placedSB.mos[0].made && saBack.code === null && sAfterA.exists && sAfterA.so === 'IN_PRODUCTION' &&
+            sbBack.code === null && !(await exists(moS.id)) && (await soStatus()) === 'CONFIRMED',
+          { saBack, sAfterA, sbBack, so: await soStatus() },
+        )
+        // An MO made before, in the ERP, is never removed, however empty.
+        const moE = (await releasedMo('E', 10)).mo
+        const entryE = await tx.openingStock.create({ data: { number: `ZZ-OPSE-${stamp}`, createdById: user.id } })
+        const rowE = opening({ orderRef: moE.moNumber, qty: 4 })
+        await linesOf(entryE, [rowE], (await placeOpeningFloor(tx, [rowE], entryE, user.id)).placed)
+        const eBack = await takeBack(entryE.id)
+        const mE = await tx.manufacturingOrder.findUnique({ where: { id: moE.id }, select: { status: true, totalCutQty: true, actualStartDate: true } })
+        check(
+          'an MO made before in the ERP, left with nothing, is kept',
+          eBack.code === null && mE?.status === 'RELEASED' && mE.totalCutQty === 0 && mE.actualStartDate === null,
+          { eBack, mE },
+        )
 
         // Corrections of a floor row: the quantity is not changed in place; the rate is the line's alone.
         const entryR = await tx.openingStock.create({ data: { number: `ZZ-OPSR-${stamp}`, createdById: user.id } })

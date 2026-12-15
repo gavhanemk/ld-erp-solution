@@ -695,7 +695,7 @@ async function onlyOpening(tx: Tx, moId: string) {
 let savepoints = 0
 
 /**
- * An MO made for opening pieces alone, all of them taken back: removed, with
+ * An MO made by an opening entry, all its opening pieces taken back and nothing else on it: removed, with
  * its floor ledger, job cards and opening cut records (its number is not used
  * again). Should anything unforeseen still refer to it, it is closed instead,
  * saying why, so the take-back never fails half way. Its sales order, with
@@ -729,6 +729,57 @@ async function removeMo(tx: Tx, mo: { id: string; moNumber: string; soId: string
 }
 
 /**
+ * The lines' OPENING events, each still holding its pieces where it put them:
+ * refused otherwise, naming the bundle and where its pieces are now
+ * (MOVED_ON). Writes nothing. Asked when a take-back is requested — so a
+ * request that could never be approved is not left waiting — and again, under
+ * the orders' locks, when it is approved, as pieces may move in between.
+ */
+async function stillPlaced(tx: Tx, lineIds: string[], whole: boolean) {
+  const lines = await tx.openingStockLine.findMany({
+    where: { id: { in: uniq(lineIds) } },
+    orderBy: { rowNo: 'asc' },
+    select: { id: true, rowNo: true, openingStockId: true, openingStock: { select: { number: true } }, bundle: { select: { id: true, code: true, moId: true } } },
+  })
+  for (const l of lines) if (!l.bundle) throw new AppError(`Row ${l.rowNo} is not on the production floor.`, 400, 'NOT_ON_FLOOR')
+  const bundleOf = new Map(lines.map((l) => [l.bundle!.id, l]))
+  const moIds = uniq(lines.map((l) => l.bundle!.moId)).sort()
+  const events = lines.length
+    ? await tx.wipEvent.findMany({
+        where: { type: 'OPENING', reversedAt: null, entries: { some: { bundleId: { in: [...bundleOf.keys()] } } } },
+        select: { id: true, moId: true, eventDate: true, cuttingOrderId: true, entries: { select: { bundleId: true, stepId: true, vendorId: true, bucket: true, reworkStepId: true, moLineId: true, sizeId: true, qty: true } } },
+      })
+    : []
+  for (const e of events) {
+    if (e.entries.some((x) => !bundleOf.has(x.bundleId))) throw new AppError('An opening entry on the floor holds other rows too, so it cannot be taken back on its own.', 500, 'OPENING_SHARED')
+  }
+  for (const l of lines) {
+    if (!events.some((e) => e.entries.some((x) => x.bundleId === l.bundle!.id))) throw new AppError(`Row ${l.rowNo} is taken back already.`, 400, 'TAKEN_BACK')
+  }
+  // Still where they were placed? Every bundle checked before anything is written.
+  for (const moId of moIds) {
+    const held = new Map((await balancesOf(tx, moId)).map((b) => [placeKey(b), b.qty]))
+    for (const e of events.filter((x) => x.moId === moId)) {
+      for (const x of e.entries.filter((y) => y.qty > 0)) {
+        if ((held.get(placeKey(x)) ?? 0) >= x.qty) continue
+        const line = bundleOf.get(x.bundleId)!
+        throw movedOn(line.rowNo, line.bundle!.code, await whereNow(tx, moId, x.bundleId), whole)
+      }
+    }
+  }
+  return { lines, bundleOf, moIds, events }
+}
+
+/**
+ * Refuses a take-back that could not be approved now: rows not on the floor,
+ * taken back already, or whose pieces have moved on (MOVED_ON, naming the
+ * bundle and where its pieces are). Read only; for the request.
+ */
+export async function assertCanTakeBack(tx: Tx, lineIds: string[], opts: { whole?: boolean } = {}) {
+  await stillPlaced(tx, lineIds, !!opts.whole)
+}
+
+/**
  * Takes opening rows back off the floor (spec §9), inside the caller's
  * transaction: each line's OPENING event is reversed while its pieces are
  * still where it put them — otherwise refused, naming the bundle and where its
@@ -740,8 +791,10 @@ async function removeMo(tx: Tx, mo: { id: string; moNumber: string; soId: string
  *    (exactly its opening pieces) with it;
  *  - a start date that came from an opening now taken back is worked out
  *    again from what remains, or cleared;
- *  - an MO made by the lines' entry with nothing else on it is removed; any
- *    other stays, with the opening pieces taken off.
+ *  - an MO made by an opening entry — this one or any other (coordinator,
+ *    15 Dec 2026) — with nothing else left on it is removed; any other stays,
+ *    with the opening pieces taken off. An MO made before, in the ERP, is
+ *    never removed, however empty.
  *
  * No stock movement either way: floor lines never had one (§8).
  */
@@ -752,39 +805,11 @@ export async function takeBackOpening(
   userId: string,
   opts: { whole?: boolean } = {},
 ): Promise<{ removedMos: string[]; closedMos: string[] }> {
-  const lines = await tx.openingStockLine.findMany({
-    where: { id: { in: uniq(lineIds) } },
-    orderBy: { rowNo: 'asc' },
-    select: { id: true, rowNo: true, openingStockId: true, openingStock: { select: { number: true } }, bundle: { select: { id: true, code: true, moId: true } } },
-  })
+  // The orders locked first, then everything checked again under the locks.
+  const onOrders = await tx.openingStockLine.findMany({ where: { id: { in: uniq(lineIds) } }, select: { bundle: { select: { moId: true } } } })
+  for (const id of uniq(onOrders.flatMap((l) => (l.bundle ? [l.bundle.moId] : []))).sort()) await lockMo(tx, id)
+  const { lines, bundleOf, moIds, events } = await stillPlaced(tx, lineIds, !!opts.whole)
   if (!lines.length) return { removedMos: [], closedMos: [] }
-  for (const l of lines) if (!l.bundle) throw new AppError(`Row ${l.rowNo} is not on the production floor.`, 400, 'NOT_ON_FLOOR')
-  const bundleOf = new Map(lines.map((l) => [l.bundle!.id, l]))
-  const moIds = uniq(lines.map((l) => l.bundle!.moId)).sort()
-  for (const id of moIds) await lockMo(tx, id)
-
-  const events = await tx.wipEvent.findMany({
-    where: { type: 'OPENING', reversedAt: null, entries: { some: { bundleId: { in: [...bundleOf.keys()] } } } },
-    select: { id: true, moId: true, eventDate: true, cuttingOrderId: true, entries: { select: { bundleId: true, stepId: true, vendorId: true, bucket: true, reworkStepId: true, moLineId: true, sizeId: true, qty: true } } },
-  })
-  for (const e of events) {
-    if (e.entries.some((x) => !bundleOf.has(x.bundleId))) throw new AppError('An opening entry on the floor holds other rows too, so it cannot be taken back on its own.', 500, 'OPENING_SHARED')
-  }
-  for (const l of lines) {
-    if (!events.some((e) => e.entries.some((x) => x.bundleId === l.bundle!.id))) throw new AppError(`Row ${l.rowNo} is taken back already.`, 400, 'TAKEN_BACK')
-  }
-
-  // Still where they were placed? Every bundle checked before anything is written.
-  for (const moId of moIds) {
-    const held = new Map((await balancesOf(tx, moId)).map((b) => [placeKey(b), b.qty]))
-    for (const e of events.filter((x) => x.moId === moId)) {
-      for (const x of e.entries.filter((y) => y.qty > 0)) {
-        if ((held.get(placeKey(x)) ?? 0) >= x.qty) continue
-        const line = bundleOf.get(x.bundleId)!
-        throw movedOn(line.rowNo, line.bundle!.code, await whereNow(tx, moId, x.bundleId), !!opts.whole)
-      }
-    }
-  }
   for (const e of events) {
     const line = bundleOf.get(e.entries[0].bundleId)!
     try {
@@ -797,7 +822,6 @@ export async function takeBackOpening(
   // Their bundles hold nothing now: their links to the opening cut are kept, marked undone (as a cancelled cutting's).
   await reverseLinks(tx, 'BUNDLE', [...bundleOf.keys()])
 
-  const entries = new Set(lines.map((l) => l.openingStockId))
   const numbers = uniq(lines.map((l) => l.openingStock.number))
   const removedMos: string[] = []
   const closedMos: string[] = []
@@ -856,9 +880,10 @@ export async function takeBackOpening(
     })
     await syncProgress(tx, moId)
 
-    // Made by this entry, for these pieces alone: removed. Anything else on it keeps it.
-    if (mo.openingEntryId && entries.has(mo.openingEntryId) && (await onlyOpening(tx, moId))) {
-      const outcome = await removeMo(tx, mo, `Made for opening stock ${numbers.join(', ')}, which was taken back: ${reason}`, userId)
+    // Made by an opening entry — this one, or an earlier one taken back before — and nothing else left on it:
+    // removed. Anything else on it keeps it; an MO made before in the ERP (no opening entry) is always kept.
+    if (mo.openingEntryId && (await onlyOpening(tx, moId))) {
+      const outcome = await removeMo(tx, mo, `Made for opening stock; its last opening pieces were taken back with ${numbers.join(', ')}: ${reason}`, userId)
       ;(outcome === 'REMOVED' ? removedMos : closedMos).push(mo.moNumber)
     }
   }

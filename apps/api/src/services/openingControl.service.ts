@@ -4,7 +4,7 @@ import { AppError } from '../middleware/errorHandler'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { lockedBalanceOf, recordMovement, stockLockedUpTo } from './stock.service'
 import { withdrawStickers } from './stickers.service'
-import { takeBackOpening } from './openingFloor.service'
+import { assertCanTakeBack, takeBackOpening } from './openingFloor.service'
 
 /*
  * Opening stock put right after it is in, never by deleting it:
@@ -271,6 +271,12 @@ export async function requestChangeIn(
       return { lineId: l.id, row: l.rowNo, bundle: l.bundle?.code ?? null, qty: Number(l.qty) }
     })
     lines.sort((a, b) => a.row - b.row)
+  }
+  if (input.kind === 'REVERSAL') {
+    // Pieces on the floor that have moved on can never be taken back: refused now, naming the bundle, rather
+    // than left waiting for an approval that would refuse it (checked again when it is approved).
+    const floor = asked.length ? asked.map((a) => a.lineId) : doc.lines.filter((l) => onFloor(l) && !takenBack(l)).map((l) => l.id)
+    if (floor.length) await assertCanTakeBack(tx, floor, { whole: !asked.length })
   }
   if (input.kind === 'CORRECTION') {
     const corrections: Array<{ lineId: string; qty: number; rate: number; was: { qty: number; rate: number }; row: number }> = []

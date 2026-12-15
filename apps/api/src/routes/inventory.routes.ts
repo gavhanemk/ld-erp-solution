@@ -8366,7 +8366,7 @@ router.post('/opening-stock/changes/:id/approve', requirePermission(MODULE, 'app
         ? `${rowWords(done.rows)} taken back off the production floor`
         : `taken back — ${[stockRows || !done.floor ? 'its stock out again, its stickers voided' : null, done.floor ? 'its pieces off the production floor' : null].filter(Boolean).join('; ')}`
   const orders = [
-    done.removedMos.length ? ` ${done.removedMos.join(', ')} removed: made for these pieces only.` : '',
+    done.removedMos.length ? ` ${done.removedMos.join(', ')} removed: made for opening pieces only, and none are left on ${done.removedMos.length === 1 ? 'it' : 'them'}.` : '',
     done.closedMos.length ? ` ${done.closedMos.join(', ')} closed instead: something else still refers to ${done.closedMos.length === 1 ? 'it' : 'them'}.` : '',
   ].join('')
   res.json({
