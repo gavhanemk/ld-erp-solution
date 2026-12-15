@@ -103,8 +103,8 @@ export const ACCESS_CATALOG: AccessModule[] = [
       s('masters.units', 'Units of Measure', MASTER, ['/masters/units'], ['/api/masters/uoms']),
       s('masters.expense-heads', 'Expense Heads', MASTER, ['/masters/expense-heads']),
       s('masters.styles', 'Styles & SKU', MASTER, ['/masters/styles'], ['/api/masters/styles', '/api/masters/style-orders', '/api/masters/style-tracking']),
-      // One set of brand records: the mill's own (In House Brands) and customers' (Brands).
-      s('masters.brands', 'Brands', MASTER, ['/masters/brands', '/masters/in-house-brands'], ['/api/masters/brands'], "Customers' brands, and In House Brands"),
+      // One set of brand records: the mill's own (In House Brands) and customers' (Outside Brands).
+      s('masters.brands', 'In House & Outside Brands', MASTER, ['/masters/brands', '/masters/in-house-brands'], ['/api/masters/brands'], "In House Brands, and customers' brands under Outside Brands"),
       s('masters.bom', 'Bill of Materials', DOC, ['/masters/bom'], ['/api/masters/bom']),
       // Who sees what a garment costs to make (12 Dec 2026, the owner): a tick of its own.
       {

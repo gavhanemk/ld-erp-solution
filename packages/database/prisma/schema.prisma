@@ -1075,7 +1075,9 @@ model Brand {
   updatedAt   DateTime  @updatedAt
 
   salesOrders         SalesOrder[]
-  manufacturingOrders ManufacturingOrder[]
+  manufacturingOrders ManufacturingOrder[] @relation("MOBrand")
+  /// Manufacturing orders made under this customer's brand (an Outside Brand).
+  outsideBrandMOs     ManufacturingOrder[] @relation("MOOutsideBrand")
   quotations          SalesQuotation[] @relation("QuoteBrand")
   styles              Style[]
   costCentre          CostCentre?
@@ -5227,7 +5229,11 @@ model ManufacturingOrder {
   soId             String?
   so               SalesOrder? @relation(fields: [soId], references: [id])
   brandId          String
-  brand            Brand       @relation(fields: [brandId], references: [id])
+  brand            Brand       @relation("MOBrand", fields: [brandId], references: [id])
+  /// A customer's brand the garments are made under (Masters → Outside Brands),
+  /// when there is one: whose label they carry. Optional; our own brand stays brandId.
+  outsideBrandId   String?
+  outsideBrand     Brand?      @relation("MOOutsideBrand", fields: [outsideBrandId], references: [id])
   /// ORDER when raised from a sales order; STOCK, SAMPLE or CUSTOMER for a
   /// direct one. A direct order linked to a sales order later keeps what it
   /// was raised for.

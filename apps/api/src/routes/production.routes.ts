@@ -77,6 +77,8 @@ const moFields = {
   notes: z.string().max(1000).optional().nullable(),
   /** The routing whose steps the order takes. Needed before it is released. */
   routingId: z.string().optional().nullable(),
+  /** A customer's brand the garments are made under (Masters → Outside Brands); none clears it, left out keeps it. */
+  outsideBrandId: z.string().min(1).optional().nullable(),
   lines: z.array(moLineSchema).min(1, 'Put at least one line on it'),
 }
 
@@ -261,6 +263,15 @@ async function ownBrand(tx: Prisma.TransactionClient, brandId: string) {
   return brand
 }
 
+/** A customer's brand an order is made under (Masters → Outside Brands): there, switched on, and not one of ours. */
+async function outsideBrand(tx: Prisma.TransactionClient, brandId: string) {
+  const brand = await tx.brand.findUnique({ where: { id: brandId }, select: { id: true, name: true, isActive: true, type: true } })
+  if (!brand) throw new AppError('That outside brand does not exist', 400, 'BAD_BRAND')
+  if (brand.type !== 'CUSTOM') throw new AppError(`${brand.name} is one of your own brands: pick it as the In house brand, and an outside brand from Masters → Outside Brands.`, 400, 'NOT_OUTSIDE_BRAND')
+  if (!brand.isActive) throw new AppError(`The outside brand ${brand.name} is switched off in Masters → Outside Brands`, 400, 'INACTIVE')
+  return brand
+}
+
 /** A customer a direct order is made for: there, and switched on. */
 async function directCustomer(tx: Prisma.TransactionClient, customerId: string) {
   const c = await tx.customer.findUnique({ where: { id: customerId }, select: { id: true, name: true, isActive: true } })
@@ -320,6 +331,8 @@ async function release(tx: Prisma.TransactionClient, moId: string) {
 
 const moInclude = {
   brand: { select: { id: true, name: true, type: true } },
+  // The customer's brand it is made under, when there is one.
+  outsideBrand: { select: { id: true, name: true } },
   // A direct order made for a customer: who.
   customer: { select: { id: true, name: true } },
   so: {
@@ -442,6 +455,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       where,
       include: {
         brand: { select: { id: true, name: true, type: true } },
+        outsideBrand: { select: { id: true, name: true } },
         so: { select: { id: true, soNumber: true, status: true, shortClosedAt: true, deliveryDate: true, customerId: true, customer: { select: { name: true } } } },
         // A direct order made for a customer: who.
         customer: { select: { name: true } },
@@ -496,6 +510,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       editable: blockOf(mo) === null,
       editBlock: blockOf(mo),
       brand: mo.brand,
+      outsideBrand: mo.outsideBrand,
       soId: mo.so?.id ?? null,
       customer: mo.so?.customer.name ?? mo.customer?.name ?? null,
       // Whose material it is made from, for pickers that offer the customer's (Job Work Out).
@@ -609,6 +624,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   const customerId = purpose === 'CUSTOMER' ? (await directCustomer(tx, data.customerId!)).id : null
   // Job work: the sales order's, or on a direct order for a customer, as picked.
   const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && data.isJobWork === true
+  const outsideBrandId = data.outsideBrandId ? (await outsideBrand(tx, data.outsideBrandId)).id : null
   // Every check first: a refused order takes no number.
   // The brand's prefix on the one MO count (lib/brandNumber).
   const moNumber = await nextBrandDocumentNumber(tx, 'MO', brandId, new Date())
@@ -617,6 +633,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       moNumber,
       soId: so?.id ?? null,
       brandId,
+      outsideBrandId,
       purpose,
       customerId,
       isJobWork,
@@ -774,6 +791,8 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
           plannedEndDate: data.plannedEndDate ?? null,
           notes: data.notes ?? null,
           totalPlannedQty: total,
+          // The outside brand as sent: none clears it; left out, kept.
+          ...(data.outsideBrandId !== undefined ? { outsideBrandId: data.outsideBrandId ? (await outsideBrand(tx, data.outsideBrandId)).id : null } : {}),
           ...direct,
           lines: { create },
         },

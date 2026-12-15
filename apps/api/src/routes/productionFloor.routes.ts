@@ -909,7 +909,9 @@ router.get('/job-cards/:id/print', requirePermission(MODULE, 'view'), async (req
   // The department's challan run on this order, e.g. CUT/2627-0002: its challans are /01, /02 under it.
   const op = step ? await prisma.operation.findUnique({ where: { id: step.operationId }, select: { code: true } }) : null
   const series = step ? `${processCode(op?.code, processCode(step.name, 'GEN'))}/${runningPart(detail.mo.moNumber)}` : null
-  res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: card?.moId }), detail, series } })
+  // The customer's brand the order is made under, when it has one (Masters → Outside Brands).
+  const outside = card ? await prisma.manufacturingOrder.findUnique({ where: { id: card.moId }, select: { outsideBrand: { select: { name: true } } } }) : null
+  res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: card?.moId }), outsideBrand: outside?.outsideBrand ?? null, detail, series } })
 })
 
 router.patch('/job-cards/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {

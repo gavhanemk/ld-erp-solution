@@ -26,6 +26,8 @@ import { moCustomer } from '@/components/production/moCustomer'
 interface Payload {
   /** The own brand the order is made under, carried from start to end. */
   brand?: { name: string; type: string } | null
+  /** The customer's brand the order is made under, when it has one. */
+  outsideBrand?: { name: string } | null
   company: Record<string, string | null>
   template: { title: string; footerNote: string | null }
   detail: JobCardDetail
@@ -125,6 +127,7 @@ export default function PrintJobCard() {
             <PartyLine label="Colour" value={d.line?.color ?? null} />
             <PartyLine label="Print / design" value={c.designNo} mono />
             <PartyLine label="Brand" value={data.brand?.name ?? null} />
+            {data.outsideBrand && <PartyLine label="Outside brand" value={data.outsideBrand.name} />}
           </>
         ),
         meta: [

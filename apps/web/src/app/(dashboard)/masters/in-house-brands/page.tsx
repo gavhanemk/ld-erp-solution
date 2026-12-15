@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '@/lib/api'
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
-import type { FormField } from '@/components/masters/MasterFormDialog'
+import { inHouseBrandFormFields, OWN_KIND_LABEL } from '@/components/masters/brandFormFields'
 
 type OwnKind = 'LD_COTTON_MILLS' | 'VHAGAR'
 
@@ -27,11 +27,7 @@ interface Brand {
   _count?: { salesOrders?: number; manufacturingOrders?: number }
 }
 
-// The mill's own brands, under the company or under VHAGAR — the same words the Styles master uses.
-const KIND_LABEL: Record<OwnKind, string> = {
-  LD_COTTON_MILLS: 'LD Cotton Mills',
-  VHAGAR: 'VHAGAR',
-}
+const KIND_LABEL = OWN_KIND_LABEL
 
 /** A count, or a quiet dash for none, so the eye goes to what is in use. */
 const used = (n: number | undefined) =>
@@ -86,7 +82,7 @@ const columns: Column<Brand>[] = [
   { key: 'isActive', header: 'Status', render: (b) => <ActiveBadge isActive={b.isActive} /> },
 ]
 
-/** The mill's own brands. Customers' brands made to their order are under Brands. */
+/** The mill's own brands. Customers' brands made to their order are under Outside Brands. */
 export default function InHouseBrandsPage() {
   // The parent company: the one legal company every brand is under.
   const [company, setCompany] = useState('')
@@ -98,80 +94,7 @@ export default function InHouseBrandsPage() {
   }, [])
 
   // The company is filled in by the API: there is only ever one.
-  const formFields: FormField[] = useMemo(
-    () => [
-      {
-        name: 'name',
-        label: 'Brand Name',
-        required: true,
-        placeholder: 'Stich Code',
-        help: 'As it prints on labels and orders',
-      },
-      {
-        name: 'code',
-        label: 'Brand Code',
-        placeholder: 'ST',
-        help: 'Up to 8 letters or digits, made from the name when left blank. New style codes of the brand start with it.',
-      },
-      {
-        name: 'docPrefix',
-        label: 'Document prefix',
-        placeholder: 'LDC',
-        help: 'Its sales orders, quotations and MOs are numbered under it: LDC-2627-0001. Up to 6 letters or digits; the brand code when left blank. Every brand shares one running count, so no number repeats.',
-      },
-      {
-        name: 'company',
-        label: 'Parent company',
-        type: 'readout',
-        readout: () => company || 'The company in Settings',
-        help: 'Every brand is under the one company: one GSTIN, one set of books, one stock ledger',
-      },
-      {
-        name: 'type',
-        label: 'Comes under',
-        type: 'select',
-        required: true,
-        options: Object.entries(KIND_LABEL).map(([value, label]) => ({ value, label })),
-        valueForNew: 'LD_COTTON_MILLS',
-        help: "VHAGAR's own lines go under VHAGAR, every other brand under LD Cotton Mills. Each brand keeps its own profit centre either way.",
-      },
-      {
-        name: 'profitCentreName',
-        label: 'Profit centre',
-        placeholder: 'LD Cotton Mills — B2B & Job Work',
-        initial: (r) => (r.costCentre as { name?: string } | null | undefined)?.name ?? '',
-        help: 'What its profit is called in Accounts. Left blank, the brand name. Its code is the brand code.',
-      },
-      {
-        name: 'defaultWarehouseId',
-        label: 'Default FG store',
-        type: 'select',
-        optionsFrom: {
-          resource: 'warehouses',
-          // A store finished goods are kept in: not a process floor, not a sample store.
-          filter: (row) => !row.departmentId && row.purpose !== 'SAMPLING' && row.isActive !== false,
-        },
-        emptyLabel: 'No default store',
-        help: 'Where its finished goods come in, unless the receipt says otherwise',
-      },
-      {
-        name: 'isDefault',
-        label: 'Default brand',
-        type: 'checkbox',
-        placeholder: 'B2B and job work are booked under it, and an order whose styles do not say falls back to it',
-        help: 'Only one brand is the default. Ticking it here moves it from the brand that has it.',
-      },
-      { name: 'description', label: 'Description', type: 'textarea', span: 2 },
-      {
-        name: 'isActive',
-        label: 'Active',
-        type: 'checkbox',
-        checkedForNew: true,
-        placeholder: 'Offered on new styles, sales and production orders',
-      },
-    ],
-    [company],
-  )
+  const formFields = useMemo(() => inHouseBrandFormFields(company), [company])
 
   return (
     <MasterTable<Brand>
