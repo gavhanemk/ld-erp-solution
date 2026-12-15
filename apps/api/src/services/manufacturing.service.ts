@@ -5,7 +5,7 @@ import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
 import { bomColourless, bomCovers } from '../lib/bomColours'
 import { netSizeChanges } from './sizeChanges.service'
-import { openingPiecesOf } from './openingFloor.service'
+import { openingPiecesAt } from './openingFloor.service'
 
 type Db = PrismaClient | Prisma.TransactionClient
 
@@ -227,12 +227,16 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
  * plan's "ours / customer's" switch — keyed by item and department.
  *
  * Opening pieces placed on the order (docs/superpowers/specs/2026-12-15-
- * opening-wip-on-floor-design.md §7) are left out, size by size: their
- * materials were used before go-live. An order made for opening needs
- * nothing; one made before needs only the pieces still to cut.
+ * opening-wip-on-floor-design.md §7) went through every stage before their
+ * own before go-live (ruling, 15 Dec 2026): a BOM line's material is left out
+ * for the opening pieces of each size placed past the step its department
+ * works at. A line with no department is cutting's, and pieces at cutting are
+ * cut, so they have used cutting's materials too; a department not on the
+ * route counts as used. Their own stage's materials and later ones (labels,
+ * trims, packing) are still needed, and pieces still to cut need everything.
  */
 export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<string> } = {}) {
-  const [jumped, opened] = await Promise.all([netSizeChanges(db, { moId }), openingPiecesOf(db, moId)])
+  const [jumped, opened] = await Promise.all([netSizeChanges(db, { moId }), openingPiecesAt(db, moId)])
   const mo = await db.manufacturingOrder.findUnique({
     where: { id: moId },
     select: {
@@ -243,7 +247,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       customerId: true,
       customer: { select: { name: true } },
       so: { select: { id: true, soNumber: true, customerId: true, isJobWork: true, customer: { select: { name: true } } } },
-      steps: { select: { departmentId: true, sequence: true, sizeChanges: { where: { undoneAt: null }, select: { id: true }, take: 1 } } },
+      steps: { select: { id: true, kind: true, departmentId: true, sequence: true, sizeChanges: { where: { undoneAt: null }, select: { id: true }, take: 1 } } },
       lines: {
         select: {
           id: true,
@@ -290,6 +294,21 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
   const jumpAt = Math.min(Infinity, ...mo.steps.filter((s) => s.sizeChanges.length).map((s) => s.sequence))
   const firstStepOf = new Map<string, number>()
   for (const s of mo.steps) firstStepOf.set(s.departmentId, Math.min(firstStepOf.get(s.departmentId) ?? Infinity, s.sequence))
+  // Opening pieces of a line (and size) that have already used a BOM line's material: placed past the
+  // step its department works at, or at cutting for cutting's (and a line with no department, which is
+  // cutting's). A department not on the route: used by them all. None on an order without opening pieces.
+  const stepById = new Map(mo.steps.map((s) => [s.id, s]))
+  const cutAt = Math.min(Infinity, ...mo.steps.filter((s) => s.kind === 'CUTTING').map((s) => s.sequence))
+  const usedBy = (lineId: string, sizeId: string | undefined, department: { id: string } | null) => {
+    const at = department ? firstStepOf.get(department.id) : cutAt
+    return opened
+      .filter((o) => o.moLineId === lineId && (sizeId === undefined || o.sizeId === sizeId))
+      .reduce((t, o) => {
+        const s = stepById.get(o.stepId)
+        const used = !!s && (at === undefined || s.sequence > at || (s.sequence === at && s.kind === 'CUTTING'))
+        return used ? t + o.qty : t
+      }, 0)
+  }
 
   // Job work from its sales order or the MO itself: whose material it is made from.
   const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
@@ -340,18 +359,13 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
   const missing: Array<{ style: string; color: string; pieces: number }> = []
 
   for (const line of mo.lines) {
-    // Less the opening pieces: what the floor still makes of each size, and in all.
-    const openedOf = (sizeId: string | null) => opened.get(`${line.id}|${sizeId ?? ''}`) ?? 0
-    const toMake = line.sizes.map((sz) => ({ sizeId: sz.sizeId, qty: Math.max(0, sz.qty - openedOf(sz.sizeId)) }))
-    const openedOnLine = [...opened.entries()].filter(([k]) => k.startsWith(`${line.id}|`)).reduce((t, [, n]) => t + n, 0)
-    const totalToMake = Math.max(0, line.totalQty - openedOnLine)
     if (!line.bom) {
-      missing.push({ style: line.style.code, color: line.color, pieces: totalToMake })
+      missing.push({ style: line.style.code, color: line.color, pieces: line.totalQty })
       continue
     }
     // Each size as it is now made: the plan moved by size jumps at stitching
     // (20 cut as M made as L: M 180, L 170). The line's total is the same.
-    const revised = toMake.map((sz) => ({ sizeId: sz.sizeId, qty: Math.max(0, sz.qty + jumped(line.id, sz.sizeId)) }))
+    const revised = line.sizes.map((sz) => ({ sizeId: sz.sizeId, qty: Math.max(0, sz.qty + jumped(line.id, sz.sizeId)) }))
     for (const b of line.bom.lines) {
       const cat = b.componentItem.category
       const isFabric = /fabric/i.test(cat?.name ?? '') || /fabric/i.test(cat?.parent?.name ?? '')
@@ -362,10 +376,11 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       // sizes planned, so it stays on the plan. A material the same for every
       // size comes to the same total either way.
       const cutBefore = isFabric || /cutting/i.test(b.department?.name ?? '') || (!!b.department && (firstStepOf.get(b.department.id) ?? Infinity) < jumpAt)
-      const counts = b.sizes.length && !cutBefore ? revised : toMake
+      const counts = b.sizes.length && !cutBefore ? revised : line.sizes
+      // Less the opening pieces that have used this material already.
       const required = line.sizes.length
-        ? counts.reduce((s, sz) => s + sz.qty * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
-        : totalToMake * Number(b.effectiveQty)
+        ? counts.reduce((s, sz) => s + Math.max(0, sz.qty - usedBy(line.id, sz.sizeId, b.department)) * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
+        : Math.max(0, line.totalQty - usedBy(line.id, undefined, b.department)) * Number(b.effectiveQty)
       const baseKey = `${b.componentItem.id}|${b.department?.id ?? ''}`
       const byDefault = !!orderCustomer && (b.customerSupplied || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
       const theirs = !!orderCustomer && (opts.swap?.has(baseKey) ? !byDefault : byDefault)

@@ -5,6 +5,7 @@ import { runningPart } from '../lib/brandNumber'
 import { createMo, createMoSchema } from '../routes/production.routes'
 import { findBom, orderForPlanning, PLANNABLE_ORDER_STATUSES } from './manufacturing.service'
 import { trackedRoutings } from './styleTrack.service'
+import { routingProblem } from './route.service'
 import { ensureJobCards } from './jobCard.service'
 import { lockMo, postEvent } from './wip.service'
 import { syncProgress } from './floor.service'
@@ -20,7 +21,8 @@ import { writeLinks, type LinkInput } from './sticker/traceLinks.service'
  * number (way b, within the line's room), then a sales order number (its one
  * MO for the colour, or a new MO from the order line), then the old reference
  * of an opening MO made earlier for the same brand and customer (it grows).
- * Anything else, or nothing, makes a direct MO for opening (way a).
+ * An opening MO's own number is taken as its old reference would be (ruling,
+ * 15 Dec 2026). Anything else, or nothing, makes a direct MO for opening (way a).
  *
  * Placing never posts to the stock ledger (owner, 15 Dec 2026): each MO line
  * gets an opening cut record (cutting in name only, so bundles keep their
@@ -70,13 +72,18 @@ const moSelect = {
   customerId: true,
   isJobWork: true,
   openingRef: true,
+  openingEntryId: true,
   routingId: true,
+  routing: { select: { id: true, code: true, styleId: true, category: true, style: { select: { code: true } } } },
   so: { select: { customerId: true } },
   steps: { orderBy: { sequence: 'asc' as const }, select: { id: true, sequence: true, name: true, kind: true, execution: true, skippedAt: true, departmentId: true } },
   lines: { select: { id: true, styleId: true, color: true, totalQty: true, sizes: { select: { sizeId: true, qty: true } } } },
   cuttingOrders: { where: { status: { not: 'CANCELLED' as const } }, select: { moLineId: true, status: true, sizeBreakup: true, plannedBreakup: true } },
 } satisfies Prisma.ManufacturingOrderSelect
 type MoFacts = Prisma.ManufacturingOrderGetPayload<{ select: typeof moSelect }>
+
+/** Made for opening pieces, not from a sales order: its plan is its opening pieces, and it grows. */
+const isOpeningMo = (m: MoFacts) => !m.soId && (!!m.openingEntryId || !!m.openingRef)
 
 type Step = { departmentId: string; name: string; kind: ProcessKind; execution: StepExecution; skippedAt?: Date | null }
 
@@ -107,25 +114,29 @@ const STATUS_WORD: Record<OpeningFloorRow['status'], string> = { OK: '', HOLD: '
 
 const noBom = (style: string, colour: string) => `${style} in ${colour} has no approved BOM. Approve one in Masters → Bill of Materials.`
 const notOnRoute = (process: string, whose: string, steps: Array<{ name: string }>) => `${process} is not on ${whose}'s route (${steps.map((s) => s.name).join(' → ')}).`
-const outside = (stage: string) => `${stage} is done outside: give the unit's store as Location, or enter the pieces at the stage before if they have not gone out yet.`
+/**
+ * Pieces at a unit are not entered as opening stock (ruling, 15 Dec 2026; spec §15): their return
+ * would set against no challan of ours (ITC-04). One message for a stage done outside with no unit
+ * named and for a row whose Location is a unit's store.
+ */
+const outside = (stage: string) =>
+  `${stage} is done outside. Pieces at a unit are not entered as opening stock: enter them at the stage after it once they are back, or at the stage before if they have not gone out yet.`
 
 /** Every row's way and stage, or why not — read only. */
 async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
-  const [styles, sizes, departments, units, brands, customers] = await Promise.all([
+  const [styles, sizes, departments, brands, customers] = await Promise.all([
     db.style.findMany({
       where: { id: { in: uniq(rows.map((r) => r.styleId)) } },
-      select: { id: true, code: true, category: true, colors: true, isActive: true, stage: true, sizeGroupId: true, brandId: true, brand: { select: { name: true, type: true, isActive: true } } },
+      select: { id: true, code: true, category: true, assignedRoutingId: true, colors: true, isActive: true, stage: true, sizeGroupId: true, brandId: true, brand: { select: { name: true, type: true, isActive: true } } },
     }),
     db.size.findMany({ where: { id: { in: uniq(rows.map((r) => r.sizeId)) } }, select: { id: true, code: true, sizeGroupId: true } }),
     db.department.findMany({ where: { id: { in: uniq(rows.map((r) => r.departmentId)) } }, select: { id: true, name: true } }),
-    db.warehouse.findMany({ where: { id: { in: uniq(rows.map((r) => r.unitWarehouseId).filter((x): x is string => !!x)) } }, select: { id: true, name: true, jobWorker: { select: { name: true } } } }),
     db.brand.findMany({ where: { id: { in: uniq(rows.map((r) => r.brandId).filter((x): x is string => !!x)) } }, select: { id: true, name: true, type: true, isActive: true } }),
     db.customer.findMany({ where: { id: { in: uniq(rows.map((r) => r.ownerCustomerId).filter((x): x is string => !!x)) } }, select: { id: true, name: true, isActive: true } }),
   ])
   const styleOf = new Map(styles.map((s) => [s.id, s]))
   const sizeOf = new Map(sizes.map((s) => [s.id, s]))
   const deptOf = new Map(departments.map((d) => [d.id, d]))
-  const unitOf = new Map(units.map((u) => [u.id, u]))
   const brandOf = new Map(brands.map((b) => [b.id, b]))
   const customerOf = new Map(customers.map((c) => [c.id, c]))
   const tracked = await trackedRoutings(db, styles.map((s) => ({ id: s.id, category: s.category })))
@@ -142,8 +153,10 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
       })
     : []
   const soByRef = new Map(sos.map((s) => [squash(s.soNumber), s]))
-  const openingIds = refs.length
-    ? await (db as Tx).$queryRaw<Array<{ id: string }>>`SELECT id FROM ld_erp.manufacturing_orders WHERE "openingRef" IS NOT NULL AND status NOT IN ('CLOSED', 'COMPLETED') AND lower(regexp_replace("openingRef", '\\s', '', 'g')) = ANY(${refs})`
+  // An opening MO named by its number goes as its old reference would: that reference is looked up too.
+  const oldRefs = uniq([...refs, ...byNumber.filter(isOpeningMo).map((m) => squash(m.openingRef)).filter(Boolean)])
+  const openingIds = oldRefs.length
+    ? await (db as Tx).$queryRaw<Array<{ id: string }>>`SELECT id FROM ld_erp.manufacturing_orders WHERE "openingRef" IS NOT NULL AND status NOT IN ('CLOSED', 'COMPLETED') AND lower(regexp_replace("openingRef", '\\s', '', 'g')) = ANY(${oldRefs})`
     : []
   const openingMos = openingIds.length ? await db.manufacturingOrder.findMany({ where: { id: { in: openingIds.map((o) => o.id) } }, select: moSelect, orderBy: { createdAt: 'asc' } }) : []
 
@@ -187,11 +200,6 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
     if (colour === null) problems.push(`${style.code} does not come in ${row.colour}. Its colours: ${style.colors.join(', ')}.`)
     else d.colour = colour
     if (size.sizeGroupId !== style.sizeGroupId) problems.push(`Size ${size.code} is not in ${style.code}'s size run.`)
-    if (row.unitWarehouseId) {
-      // Spec §15: not placed with the unit — its return would have no challan of ours (ITC-04).
-      const unit = unitOf.get(row.unitWarehouseId)
-      problems.push(`Pieces at ${unit?.jobWorker?.name ?? unit?.name ?? 'the unit'}, an outside unit, are not entered on the floor as opening: enter them once they are back, at the process they go to next.`)
-    }
     if (problems.length) continue
     const pieces = row.qty
 
@@ -203,7 +211,8 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
     const stageAt = <T extends Step>(steps: T[], whose: string) => {
       const step = stageOn(steps, row.departmentId)
       if (!step) problems.push(notOnRoute(dept.name, whose, steps.filter((s) => !s.skippedAt)))
-      else if (step.execution === 'OUTSOURCED') problems.push(outside(step.name))
+      // Every way places through here, so a row at a unit's store is never placed.
+      else if (step.execution === 'OUTSOURCED' || row.unitWarehouseId) problems.push(outside(step.name))
       else d.stepName = step.name
       return step
     }
@@ -259,11 +268,13 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
           ? `New production order for ${ref}`
           : `New production order (opening)${ref ? ` · ref ${ref}` : ''}`
 
-    const ref = (row.orderRef ?? '').trim()
-    const key = squash(ref)
+    let ref = (row.orderRef ?? '').trim()
+    let key = squash(ref)
     const mo = key ? moByRef.get(key) : undefined
     const so = key && !mo ? soByRef.get(key) : undefined
-    if (mo) {
+    // An opening MO's own number: taken as its old reference would be (way a, below).
+    const named = mo && isOpeningMo(mo) ? mo : undefined
+    if (mo && !named) {
       onMo(mo, 'EXISTING_MO')
       if (!problems.length) d.label = label('EXISTING_MO')
       continue
@@ -319,16 +330,29 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
     const customerId = customer?.id ?? null
     const isJobWork = row.ownership === 'CUSTOMER'
     const routing = tracked.get(style.id)?.routing ?? null
+    const sameOwner = (m: MoFacts) => m.brandId === brand.id && (m.customerId ?? null) === customerId && m.isJobWork === isJobWork
+    // An opening MO named by its number grows when its brand and customer are the row's; otherwise
+    // the row goes as that MO's old reference would — to that brand's order of it, or a new one.
+    if (named && !sameOwner(named)) {
+      ref = named.openingRef ?? ''
+      key = squash(ref)
+    }
     // The opening MO made earlier with this reference, brand and customer: the one with this line,
     // else this style, else this style's route. Another route makes a separate order.
-    const mine = key ? openingMos.filter((m) => same(m.openingRef, key) && m.brandId === brand.id && (m.customerId ?? null) === customerId && m.isJobWork === isJobWork) : []
+    const mine = key ? openingMos.filter((m) => same(m.openingRef, key) && sameOwner(m)) : []
     const grow =
+      (named && sameOwner(named) ? named : undefined) ??
       mine.find((m) => m.lines.some((l) => l.styleId === style.id && same(l.color, d.colour))) ??
       mine.find((m) => m.lines.some((l) => l.styleId === style.id)) ??
       mine.find((m) => !!routing && m.routingId === routing.id)
     if (grow) {
       const at = onMo(grow, 'GROW_OPENING_MO')
-      if (at && !at.line) await newLineFits()
+      if (at && !at.line) {
+        await newLineFits()
+        // A new style on it must suit its route, as on any order.
+        const misfit = grow.routing ? routingProblem(grow.routing, [{ id: style.id, code: style.code, category: style.category, assignedRoutingId: style.assignedRoutingId }]) : null
+        if (misfit) problems.push(`${grow.routing!.code}, the route of ${grow.moNumber}, does not suit ${style.code}. ${misfit}`)
+      }
       if (!problems.length) d.label = label('GROW_OPENING_MO')
       continue
     }
@@ -572,11 +596,19 @@ export async function placeOpeningFloor(
 }
 
 /**
- * Pieces placed on the MO as opening, by line and size (`moLineId|sizeId`):
- * their materials were used before go-live, so the material plan leaves them
- * out. Read from the floor ledger, so a taken-back opening no longer counts.
+ * Pieces placed on the MO as opening, by line and size (`moLineId|sizeId`).
+ * Read from the floor ledger, so a taken-back opening no longer counts.
  */
 export async function openingPiecesOf(db: Db, moId: string): Promise<Map<string, number>> {
   const rows = await db.wipEntry.groupBy({ by: ['moLineId', 'sizeId'], where: { moId, eventType: 'OPENING', qty: { gt: 0 }, event: { reversedAt: null } }, _sum: { qty: true } })
   return new Map(rows.map((r) => [`${r.moLineId}|${r.sizeId ?? ''}`, r._sum.qty ?? 0]))
+}
+
+/**
+ * The same, with the stage each was placed at: the material plan counts the
+ * materials of the stages before it as used (ruling, 15 Dec 2026).
+ */
+export async function openingPiecesAt(db: Db, moId: string): Promise<Array<{ moLineId: string; sizeId: string | null; stepId: string; qty: number }>> {
+  const rows = await db.wipEntry.groupBy({ by: ['moLineId', 'sizeId', 'stepId'], where: { moId, eventType: 'OPENING', qty: { gt: 0 }, event: { reversedAt: null } }, _sum: { qty: true } })
+  return rows.map((r) => ({ moLineId: r.moLineId, sizeId: r.sizeId, stepId: r.stepId, qty: r._sum.qty ?? 0 }))
 }
