@@ -7,16 +7,22 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
-import { BundleQtyTable, overRows, rowTotal, type QtyColumn, type QtyValues } from './BundleQtyTable'
+import { allScanned, BundleQtyTable, capturedNow, overRows, rowTotal, type QtyColumn, type QtyValues } from './BundleQtyTable'
+import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
+import { ProcessFieldsForm } from './ProcessFieldsForm'
+import { StageSumCell } from './StageSumCell'
 import { bundleRows } from './useFlow'
 import { isCheck, newClientKey, pcs, type Flow } from './types'
+import { fieldData, fieldProblem, fieldsAt, type FieldValues } from '@/lib/processFields'
 
 /**
  * Work done at a step on pieces in hand there, bundle by bundle. At a check:
  * passed, failed, sent for rework, damaged, or set aside as B-grade. At any
- * other step: done, damaged, sent for rework, or B-grade. Whatever is not
- * entered stays in hand. Damaged and failed pieces need a reason, and then
- * wait for a decision.
+ * other step: done, damaged, sent for rework, or B-grade. Pieces not there
+ * when counted are short at the step. Whatever is not entered stays in hand.
+ * Damaged, failed and short pieces need a reason, and then wait for a
+ * decision. The process's own fields (washing's recipe, shrinkage) are asked
+ * with the work, and each bundle shows its stage sum as it is entered (R31, R32).
  */
 export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; stepId: string; onClose: () => void; onSaved: (message: string) => void }) {
   const step = flow.steps.find((s) => s.id === stepId)!
@@ -29,12 +35,14 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
         { key: 'rejected', label: 'Failed', bad: true },
         { key: 'damaged', label: 'Damaged', bad: true },
         { key: 'bGrade', label: 'B-grade' },
+        { key: 'short', label: 'Short', bad: true },
       ]
     : [
         { key: 'done', label: 'Done' },
         { key: 'rework', label: 'Rework' },
         { key: 'damaged', label: 'Damaged', bad: true },
         { key: 'bGrade', label: 'B-grade' },
+        { key: 'short', label: 'Short', bad: true },
       ]
   // Rework from a check usually goes back to the work before it.
   const earlier = flow.steps.filter((s) => s.sequence <= step.sequence)
@@ -68,6 +76,15 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
+  // Who did it (R37), the bundles scanned (R20–R23), and why each lot is damaged or failed (§4.4).
+  const [contractorId, setContractorId] = useState('')
+  const [scanned, setScanned] = useState<Set<string>>(new Set())
+  const loss = useLossReasons()
+  const [why, setWhy] = useState<Record<string, { damaged?: string; rejected?: string; short?: string }>>({})
+  // The process's own fields, asked with the work (docs/16 R31).
+  const workFields = fieldsAt(step.captureFields, 'work')
+  const [fieldValues, setFieldValues] = useState<FieldValues>({})
+  const stagesOf = useMemo(() => new Map(flow.bundles.map((b) => [b.id, b.stages?.find((x) => x.stepId === stepId)])), [flow, stepId])
 
   const sum = (k: string) => rows.reduce((s, r) => s + (Number(values[r.id]?.[k]) || 0), 0)
   const lines = rows
@@ -78,17 +95,33 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       rejected: Number(values[r.id]?.rejected) || 0,
       rework: Number(values[r.id]?.rework) || 0,
       bGrade: Number(values[r.id]?.bGrade) || 0,
+      short: Number(values[r.id]?.short) || 0,
+      damagedReasonId: why[r.id]?.damaged || null,
+      rejectedReasonId: why[r.id]?.rejected || null,
+      shortReasonId: why[r.id]?.short || null,
     }))
     .filter((l) => rowTotal(values, l.bundleId, columns) > 0)
-  const bad = sum('damaged') + sum('rejected')
+  const bad = sum('damaged') + sum('rejected') + sum('short')
   const over = overRows(rows, values, columns)
+  const codeOf = (id: string) => rows.find((r) => r.id === id)?.code ?? 'A bundle'
+  const unexplained = loss.required ? lines.find((l) => (l.damaged && !l.damagedReasonId) || (l.rejected && !l.rejectedReasonId) || (l.short && !l.shortReasonId)) : undefined
+  // Asked in full when pieces were worked; a save of losses alone may leave them.
+  const fieldsWrong = fieldProblem(workFields, fieldValues, sum('done') > 0)
   const blocker = !lines.length
     ? 'Enter the pieces worked on.'
     : over.length
       ? `${over[0].code} has only ${over[0].available} in hand.`
-      : bad && reason.trim().length < 3
-        ? `Say what was wrong with the ${check ? 'failed' : 'damaged'} pieces.`
-        : null
+      : unexplained
+        ? `${codeOf(unexplained.bundleId)}: say why the ${
+            unexplained.damaged && !unexplained.damagedReasonId
+              ? `${unexplained.damaged} ${unexplained.damaged === 1 ? 'piece is' : 'pieces are'} damaged`
+              : unexplained.rejected && !unexplained.rejectedReasonId
+                ? `${unexplained.rejected} ${unexplained.rejected === 1 ? 'piece' : 'pieces'} ${check ? 'failed' : unexplained.rejected === 1 ? 'was rejected' : 'were rejected'}`
+                : `${unexplained.short} ${unexplained.short === 1 ? 'piece is' : 'pieces are'} short`
+          }.`
+        : bad && !loss.required && reason.trim().length < 3
+          ? `Say what was wrong with the ${check ? 'failed' : 'damaged'} pieces${sum('short') ? ', or why pieces are short' : ''}.`
+          : fieldsWrong
 
   const save = async () => {
     if (blocker) return
@@ -98,11 +131,15 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       const res = await api.post<{ message?: string }>(`/production/orders/${flow.mo.id}/steps/${stepId}/work`, {
         lines,
         reworkStepId: sum('rework') ? reworkStepId : null,
+        data: fieldData(workFields, fieldValues),
         reason: reason.trim() || null,
         personName: personName.trim() || null,
         eventDate: date,
         notes: notes.trim() || null,
         clientKey,
+        contractorId: contractorId || undefined,
+        scanned: allScanned(lines, scanned),
+        capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Recorded.')
     } catch (err) {
@@ -142,16 +179,22 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
             <span className="form-label">Done by</span>
             <SuggestInput className="form-input" value={personName} maxLength={120} placeholder={check ? 'Checker' : 'Line, operator or contractor'} onValueChange={setPersonName} suggestions={people} aria-label="Done by" />
           </label>
+          <ContractorField operationId={step.operationId} planned={step.contractor} value={contractorId} onChange={setContractorId} />
           <label className="block">
             <span className="form-label">On</span>
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
-          <label className="block sm:col-span-2">
+          <label className="block">
             <span className="form-label">Note</span>
             <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
           </label>
         </div>
       </Section>
+      {workFields.length > 0 && (
+        <Section icon={ClipboardList} title={`${step.name} records`}>
+          <ProcessFieldsForm fields={workFields} values={fieldValues} onChange={(k, v) => setFieldValues((x) => ({ ...x, [k]: v }))} requireFilled={sum('done') > 0} idPrefix="work" />
+        </Section>
+      )}
       <Section icon={Boxes} title="Bundles in hand">
         <BundleQtyTable
           rows={rows}
@@ -161,6 +204,73 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
           availableLabel="In hand"
           fill={{ label: check ? 'All passed' : 'All done', column: 'done' }}
           empty={`Nothing is in hand at ${step.name}. Count in what has been sent here first.`}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this entry' }}
+          extraColumns={[
+            // The stage sum, live (docs/16 R32): received = done + damaged + rejected + rework + short + in hand.
+            {
+              key: 'sum',
+              label: 'Stage sum',
+              width: 'w-56',
+              cell: (r) => {
+                const v = values[r.id] ?? {}
+                return (
+                  <StageSumCell
+                    sum={stagesOf.get(r.id)}
+                    stepId={stepId}
+                    inHand={r.available}
+                    check={check}
+                    entered={{ done: Number(v.done) || 0, damaged: Number(v.damaged) || 0, rejected: Number(v.rejected) || 0, rework: Number(v.rework) || 0, bGrade: Number(v.bGrade) || 0, short: Number(v.short) || 0 }}
+                  />
+                )
+              },
+            },
+            ...(loss.reasons.length
+              ? [
+                  {
+                    key: 'why',
+                    label: check ? 'Why failed / damaged / short' : 'Why damaged / short',
+                    width: 'w-48',
+                    cell: (r: (typeof rows)[number]) => {
+                      const dmg = Number(values[r.id]?.damaged) || 0
+                      const rej = Number(values[r.id]?.rejected) || 0
+                      const sht = Number(values[r.id]?.short) || 0
+                      if (!dmg && !rej && !sht) return <span className="text-muted-foreground text-xs">—</span>
+                      return (
+                        <div className="space-y-1">
+                          {rej > 0 && (
+                            <ReasonPick
+                              reasons={loss.reasons}
+                              value={why[r.id]?.rejected ?? ''}
+                              onChange={(id) => setWhy((w) => ({ ...w, [r.id]: { ...w[r.id], rejected: id } }))}
+                              label={`${r.code} ${check ? 'failed' : 'rejected'}: why`}
+                              missing={loss.required && !why[r.id]?.rejected}
+                            />
+                          )}
+                          {dmg > 0 && (
+                            <ReasonPick
+                              reasons={loss.reasons}
+                              value={why[r.id]?.damaged ?? ''}
+                              onChange={(id) => setWhy((w) => ({ ...w, [r.id]: { ...w[r.id], damaged: id } }))}
+                              label={`${r.code} damaged: why`}
+                              missing={loss.required && !why[r.id]?.damaged}
+                            />
+                          )}
+                          {sht > 0 && (
+                            <ReasonPick
+                              reasons={loss.reasons}
+                              value={why[r.id]?.short ?? ''}
+                              onChange={(id) => setWhy((w) => ({ ...w, [r.id]: { ...w[r.id], short: id } }))}
+                              label={`${r.code} short: why`}
+                              missing={loss.required && !why[r.id]?.short}
+                            />
+                          )}
+                        </div>
+                      )
+                    },
+                  },
+                ]
+              : []),
+          ]}
         />
         {/* What the rework and damaged pieces just entered need: where they are put right, and what was wrong. */}
         {(sum('rework') > 0 || bad > 0) && (
@@ -180,7 +290,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
             )}
             {bad > 0 && (
               <label className="block sm:col-span-2">
-                <span className="form-label">What was wrong{check ? ', and where it went wrong' : ''}</span>
+                <span className="form-label">{loss.required ? 'A note on what was wrong (optional)' : `What was wrong${check ? ', and where it went wrong' : ''}`}</span>
                 <input className="form-input" value={reason} maxLength={500} placeholder={check ? 'Open side seam — stitching' : 'Needle holes on the collar'} onChange={(e) => setReason(e.target.value)} />
               </label>
             )}
@@ -190,7 +300,8 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       <p className="text-muted-foreground text-xs">
         {check
           ? 'Passed pieces can go on. Rework goes to the step you pick and comes back here to be checked again. Failed and damaged pieces wait for a decision: rework, B-grade, or written off.'
-          : 'Done pieces can go on. Rework is put right and counted done then — not twice. Damaged pieces wait for a decision: rework, B-grade, or written off.'}
+          : 'Done pieces can go on. Rework is put right and counted done then — not twice. Damaged pieces wait for a decision: rework, B-grade, or written off.'}{' '}
+        Short pieces wait to be found or written off.
       </p>
     </FormFrame>
   )

@@ -407,6 +407,8 @@ export async function seedCore(prisma: PrismaClient) {
     // A Job Work In receipt's own lot (5 Dec 2026): JWLOT-2627-00001, its
     // materials -01, -02 under it. A new run each year; not purchase's LOT.
     { docType: 'JWLOT', prefix: 'JWLOT', padding: 5 },
+    // A wash lot (docs/16 R25): bundles of one order washed together, WL-2627-0001.
+    { docType: 'WL', prefix: 'WL', padding: 4 },
     // A job work order made from a store (docs/15): the agreement the challans
     // go out on. The floor's orders keep their MO-…-JW1 numbers.
     { docType: 'JWO', prefix: 'JWO' },

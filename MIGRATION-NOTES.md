@@ -145,12 +145,191 @@ Design: `docs/15-job-work-out.md` §15.
 
 ---
 
+## 14 Dec 2026 — Sticker tracking: migrations renamed (Phases 3–9)
+
+The twelve sticker tracking migrations were renamed to sort after `main`'s newest, `20261214140000_grn_drafts`, in the same order. The SQL is unchanged. None of the old names reached `main` or live. Design: `docs/16-sticker-tracking.md` §21.
+
+| Phase | Old name | New name |
+|---|---|---|
+| 3 | `20261213100000_users_email_optional` | `20261214150000_users_email_optional` |
+| 3 | `20261213100100_sticker_contractor_login` | `20261214150100_sticker_contractor_login` |
+| 3 | `20261213100200_floor_contractor_source` | `20261214150200_floor_contractor_source` |
+| 3 | `20261213100300_wip_entry_loss_reason` | `20261214150300_wip_entry_loss_reason` |
+| 4 | `20261213100400_sticker_process_fields` | `20261214150400_sticker_process_fields` |
+| 5 | `20261213100500_sticker_regroup_enums` | `20261214150500_sticker_regroup_enums` |
+| 5 | `20261213100600_sticker_wash_lots` | `20261214150600_sticker_wash_lots` |
+| 6 | `20261213100700_process_normal_turnaround` | `20261214150700_process_normal_turnaround` |
+| 8 | `20261213100800_paper_card_enums` | `20261214150800_paper_card_enums` |
+| 8 | `20261213100900_paper_cards` | `20261214150900_paper_cards` |
+| 8 | `20261213100950_card_contractor_time_zone` | `20261214151000_card_contractor_time_zone` |
+| 9 | `20261213101000_multi_colour_lay` | `20261214151100_multi_colour_lay` |
+
+**What you have to do:** nothing, unless a database of yours applied the old names (only the four local databases of the sticker build did, and they are renamed). For such a database, rename each row before `migrate deploy`, so nothing is applied twice:
+
+```sql
+UPDATE ld_erp."_prisma_migrations" SET migration_name = '<new name>' WHERE migration_name = '<old name>';
+```
+
+---
+
+## 14 Dec 2026 — Sticker tracking, Phase 9: a lay of several colours
+
+**Migration**, on branch `feat/sticker-tracking-phase-9` (stacked on Phases 3–8). Local only; not on live. It goes on live after Phase 8's two, and only after "APPROVED FOR LIVE".
+
+- `20261214151100_multi_colour_lay`: `cutting_orders.layGroup` (text, nullable) and its index. Every colour's cut of a lay where several colours of one order were laid together carries the lay's number (its first colour's cut number).
+
+Design: `docs/16-sticker-tracking.md` §23.
+
+**What it changes.** Additive: one nullable column, no existing row changed. A cut with a `layGroup` is undone only with the whole lay (`IN_LAY_GROUP` from `undoLay` and the cutting cancel).
+
+**What you have to do:** on your own database, `pnpm db:migrate`. On live, only with "APPROVED FOR LIVE", in the §13.5 order.
+
+---
+
+## 13 Dec 2026 — Sticker tracking, Phase 8: paper cards and office entry
+
+**Migrations**, on branch `feat/sticker-tracking-phase-8` (stacked on Phases 3–7). Local only; not on live. They go on live after Phase 6's one, and only after "APPROVED FOR LIVE".
+
+- `20261214150800_paper_card_enums`: `ContractorSource` gains `PAPER`; `WipEventType` gains `RECUT`; the new enums `FloorCardKind` and `CardEntryStatus`. In a migration of their own, as Postgres needs.
+- `20261214150900_paper_cards`: the `floor_cards` table (each print of a work card, a version), the `card_entries` table (each paper card entered by the office), and `wip_events.cardEntryId`.
+- `20261214151000_card_contractor_time_zone` (the owner's answers of 14 Dec 2026): `company.timeZone`, the time zone the floor's days are counted in, empty until set in Settings → Company; and `process_transfers.contractorId`, who the bundles were given to when sent, with its index and foreign key, empty on every transfer sent before.
+
+Design: `docs/16-sticker-tracking.md` §22.
+
+**What it changes.** Additive: two new tables and three nullable columns, no existing row changed. Until Settings → Company has a time zone, paper cards are not entered (`NO_TIME_ZONE`). A floor event's `contractorSource` can now read `PAPER`: code that lists the confirmed sources should take `PAPER` as confirmed (`CONFIRMED_SOURCES` in `services/sticker/floorCapture.ts`). A phone save made before a card was entered, for the same bundles at the same step, is refused (`ALREADY_ON_CARD`).
+
+**What you have to do:** on your own database, `pnpm db:migrate`. On live, only with "APPROVED FOR LIVE", in the §13.5 order. Then set the time zone in Settings → Company and check Settings → Preferences → Paper cards.
+
+---
+
+## 12 Dec 2026 — Sticker tracking, Phase 6: a process's normal turnaround
+
+**Migration**, on branch `feat/sticker-tracking-phase-6` (stacked on Phases 3–5). Local only; not on live. It goes on live after Phase 5's two, and only after "APPROVED FOR LIVE".
+
+- `20261214150700_process_normal_turnaround`: `operations.normalTurnaroundDays` (whole days, nullable). The Turnaround report calls in-house work late after it; blank keeps the days-held setting. Work at a unit stays late against its job work order's due date.
+
+Design: `docs/16-sticker-tracking.md` §19.5.
+
+**What it changes.** Additive: one nullable column, no existing row changed.
+
+**What you have to do:** on your own database, `pnpm db:migrate`. On live, only with "APPROVED FOR LIVE", in the §13.5 order. Then, if wanted, set Normal turnaround (days) on each in-house process in Masters → Processes.
+
+---
+
+## 12 Dec 2026 — Sticker tracking, Phase 5: wash lots
+
+**Migrations**, on branch `feat/sticker-tracking-phase-5` (stacked on Phases 3 and 4). Local only; not on live. They go on live after Phases 3 and 4's five, and only after "APPROVED FOR LIVE".
+
+- `20261214150500_sticker_regroup_enums`: `WipEventType` gains `REGROUP`; the new enum `WashLotStatus`. In a migration of their own, as Postgres needs.
+- `20261214150600_sticker_wash_lots`:
+  - the `wash_lots` table;
+  - `production_bundles.washLotId` and `wip_events.washLotId` (nullable, indexed, restrict);
+  - `operations.worksInLots` (default false);
+  - the `WL` number series for every company that has none.
+
+Design: `docs/16-sticker-tracking.md` §4.0, §18.
+
+**What they change.** Additive: no existing row changes, apart from one new `number_series` row per company. Old code never writes them.
+
+**What you have to do:**
+
+1. On your own database: `pnpm db:migrate`.
+2. On live, only with "APPROVED FOR LIVE": the docs/16 §13.5 order, after Phases 3 and 4.
+3. To use wash lots, tick "Bundles go through it in lots" on the washing process in Masters → Processes.
+
+**For other sessions:** `floor.service.ts` now exports `openMo` and `stepOf` (the `export` keyword only), and `WipEventType` has `REGROUP`. A `Record<WipEventType, …>` in your code needs it added.
+
+---
+
+## 12 Dec 2026 — Sticker tracking, Phase 4: process fields
+
+**Migration**, on branch `feat/sticker-tracking-phase-4` (stacked on Phase 3). Local only; not on live. It goes on live after Phase 3's four, and only after "APPROVED FOR LIVE".
+
+- `20261214150400_sticker_process_fields`:
+  - `operations.captureFields` (JSON, nullable): the fields recorded at a process (washing's recipe, load no., shrinkage), set in Masters → Processes;
+  - `wip_events.data` (JSON, nullable): the values a floor save recorded, each with the label and unit it had then.
+
+Design: `docs/16-sticker-tracking.md` §2.7 and §17.
+
+**What it changes.** Additive: two nullable columns, no existing row changed. Old code never writes them. A process with no fields works as before.
+
+**What you have to do:**
+
+1. On your own database: `pnpm db:migrate`.
+2. On live, only with "APPROVED FOR LIVE": the docs/16 §13.5 order (back up, `migrate status`, `migrate deploy`), after Phase 3's four.
+3. Nothing to set. The owner adds fields to a process when wanted; a required field then has to be filled in when work is recorded there.
+
+---
+
+## 12 Dec 2026 — For every session: `users.email` can be blank — check your code after rebasing
+
+When sticker tracking Phase 3 is merged, **a user may have no email**. A contractor signs in by phone and PIN, and their login has none. Prisma's type becomes `string | null`, so after you rebase:
+
+1. **Run the type check.** It finds every typed read of a user's email.
+2. **Look for what it cannot see:**
+   - raw SQL that reads `users.email`;
+   - values cast to `any`;
+   - exports and CSVs;
+   - audit or notification text built from an email;
+   - anything that sends email;
+   - test scripts (for example `u.email.toLowerCase()` in a shared e2e helper).
+3. **Show a blank email as nothing.** Not "null", not "Name ()". Sign-in by email and the email field on a person stay as they are.
+
+On the shared demo, the test contractor logins get a stand-in `@example.com` address when the tests finish, so your tests keep working there until you rebase.
+
+---
+
+## 12 Dec 2026 — For the Job Work Out session: your check can fail by 1–2 paise on the shared demo
+
+`tools/check-job-work-out.ts`, "the 2 damaged leave stock at their value, ₹38.19 each", failed on two of three runs on the shared demo (`lderp_demo`): it got ₹38.21, then ₹38.20, and passed (265/0) on the third.
+
+Later the same day (Phase 4's run, 264/1), the same line expected ₹62.50 and got ₹61.20: the gap grows as leftovers pile up in the hold. Job Work Out's code and check are unchanged on the sticker branches.
+
+**Why:** the inspection takes damaged goods out of the hold at the hold's average rate. Each run of the check leaves goods in that hold, and the leftovers move the average a little from run to run. The check expects the hold to hold only its own receipt. It is not a database change and not caused by sticker tracking, which writes no stock.
+
+**What to do (your call):** have the check empty its hold first, or use a hold of its own; or compare to the paise with a tolerance. If damaged goods should leave at the line's frozen value instead of the hold's average, that is a change to the inspection, not to the check.
+
+---
+
+## 12 Dec 2026 — Sticker tracking, Phase 3: contractor logins, floor capture, loss reasons per row
+
+**Migrations**, on branch `feat/sticker-tracking-phase-3`. All four are local only; none is on live. They go on live together, with the whole of Phase 3, and only after "APPROVED FOR LIVE".
+
+- `20261214150000_users_email_optional`, in a migration of its own as approved: `users.email` stops being required, and every user keeps their address.
+- `20261214150100_sticker_contractor_login`, which adds:
+  - `users`: `contractorId` (unique), `pinPhone` (E.164, unique), `pinHash`, `pinFailedCount`, `pinLockedUntil`;
+  - `company.phoneCountryCode`: empty, a person sets it;
+  - `wip_events`: `contractorId`, `scanned`, `capturedAt`;
+  - `production_bundles`: `printCount`, `lastPrintedAt`.
+- `20261214150200_floor_contractor_source`: `wip_events.contractorSource`, saying how the contractor was set:
+  - `SIGNED_IN`: on their own login;
+  - `PICKED`: by a supervisor;
+  - `PLANNED`: the step's default, with nobody named. Reports show this as "planned, not confirmed".
+- `20261214150300_wip_entry_loss_reason`: `wip_entries.lossReasonId` (FK to `loss_reasons`, restrict, indexed): why pieces on a floor row are damaged, rejected or short. Only on those buckets; rows saved before it keep their event's free-text reason.
+
+Design: `docs/16-sticker-tracking.md` §2.7, §4.4, §5.2, §15 and §16.
+
+**What they change.** They are additive. New columns are nullable or have defaults, and no existing row is changed. Old code keeps working: it never writes the new columns, and the email column only became optional.
+
+**Order on live:** after Job Work Out Phase 3's six migrations (`20261212120000` … `20261212170000`), which are on live (the owner, 12 Dec 2026); then these four in name order. `migrate status` first, as always.
+
+**What you have to do:**
+
+1. On your own database: `pnpm db:migrate`.
+2. On live, only with "APPROVED FOR LIVE": the docs/16 §13.5 order (back up, `migrate status`, `migrate deploy`).
+3. After the deploy, set Settings → Company → Default country code to `+91`. Contractors can be given a PIN only after that.
+4. Loss reasons: once Masters → Loss Reasons has an active reason for pieces, every damaged, rejected or written-off lot on the floor must name one (docs/16 §16). With none, the floor works as before, with words. The owner adds them.
+
+---
+
 ## 11 Dec 2026 — Sticker tracking, Phase 2: rolls through cutting
 
 **Migrations:**
 
-- `20261212110000_sticker_custody_enums` and `20261212110100_sticker_custody`: on `main` since #156, **not yet on live**.
-- `20261212110200_sticker_lay_rejects`: on branch `feat/sticker-tracking-phase-2`.
+- `20261212110000_sticker_custody_enums` and `20261212110100_sticker_custody`: on `main` since #156.
+- `20261212110200_sticker_lay_rejects`: on `main` since #157.
+
+All three have been on live since 12 Dec 2026, about 09:15 IST, applied with APPROVED FOR LIVE.
 
 Design: `docs/16-sticker-tracking.md` §2 and §14.
 

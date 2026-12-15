@@ -11,6 +11,7 @@ import { addToChallan, dispatchScanned, moveGarments, removeFromChallan, request
 import { barcodesFor, skuKey } from '../services/barcode.service'
 import { piecesWhere } from '../services/trace.service'
 import { buyerLabelsOf, saveBuyerLabels, saveSchema } from '../services/buyerLabels.service'
+import { CONTRACTOR_SELECT, contractorLabel } from '../services/sticker/floorCapture'
 
 /*
  * Garment tags: one QR label per finished piece.
@@ -416,6 +417,7 @@ async function journeysOf(bundleIds: string[], moIds: string[]): Promise<Map<str
             eventDate: true,
             createdAt: true,
             personName: true,
+            ...CONTRACTOR_SELECT,
             vendor: { select: { name: true } },
             transfer: { select: { transferNumber: true } },
             cuttingOrder: { select: { cutOrderNumber: true, cutterName: true, cutDate: true } },
@@ -468,7 +470,9 @@ async function journeysOf(bundleIds: string[], moIds: string[]): Promise<Map<str
           outside,
           done: Boolean(done) || (s.kind === 'CUTTING' && Boolean(cutE)),
           date: done?.eventDate ?? (s.kind === 'CUTTING' ? (cutE?.eventDate ?? null) : null),
-          by: outside ? (done?.vendor?.name ?? sent?.vendor?.name ?? done?.personName ?? null) : (done?.personName ?? (s.kind === 'CUTTING' ? (cutE?.cuttingOrder?.cutterName ?? null) : null)),
+          by: outside
+            ? (done?.vendor?.name ?? sent?.vendor?.name ?? done?.personName ?? null)
+            : ((done ? contractorLabel(done) : null) ?? done?.personName ?? (s.kind === 'CUTTING' ? ((cutE ? contractorLabel(cutE) : null) ?? cutE?.cuttingOrder?.cutterName ?? null) : null)),
           challan: outside ? (sent?.transfer?.transferNumber ?? null) : null,
         }
       }),
@@ -971,6 +975,7 @@ export async function garmentDetail(id: string) {
                 eventDate: true,
                 createdAt: true,
                 personName: true,
+                ...CONTRACTOR_SELECT,
                 reversedAt: true,
                 vendor: { select: { name: true } },
                 transfer: { select: { transferNumber: true } },
@@ -1047,7 +1052,7 @@ export async function garmentDetail(id: string) {
       check: false,
       changes: [],
       ref: e.event.transfer?.transferNumber ?? e.event.fgReceipt?.fgrNumber ?? null,
-      by: e.event.vendor?.name ?? e.event.personName ?? e.event.createdBy?.name ?? null,
+      by: e.event.vendor?.name ?? contractorLabel(e.event) ?? e.event.personName ?? e.event.createdBy?.name ?? null,
       vendor: e.event.vendor?.name ?? null,
       person: e.event.personName ?? e.event.createdBy?.name ?? null,
       reversed: Boolean(e.event.reversedAt),

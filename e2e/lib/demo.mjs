@@ -125,7 +125,8 @@ export async function staffLogins(adminToken) {
     console.log(`setup: made the test role ${name}`)
   }
   const users = await call('GET', '/settings/users?q=zztest')
-  const have = new Set((users.body?.data ?? []).map((u) => u.email.toLowerCase()))
+  // A contractor's own login has no email (docs/16 §5.2).
+  const have = new Set((users.body?.data ?? []).map((u) => (u.email ?? '').toLowerCase()))
   const tokens = {}
   for (const [key, u] of Object.entries(STAFF)) {
     if (!have.has(u.email)) {

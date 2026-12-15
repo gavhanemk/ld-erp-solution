@@ -36,6 +36,7 @@ import { applyRouting } from '../apps/api/src/services/route.service'
 import { generateGarments } from '../apps/api/src/services/garment.service'
 import { packCarton } from '../apps/api/src/services/fgCarton.service'
 import { floorScenarios } from './sticker-floor-scenarios'
+import { approvedBom } from './testBom'
 
 type Db = Prisma.TransactionClient | typeof prisma
 let pass = 0, fail = 0, skip = 0
@@ -103,8 +104,9 @@ function linksAgree(planned: Array<{ eventType: string; eventId: string; parentC
   })
   check(`${label}: a link is undone exactly when its record was undone`, wrongUndo.length === 0, wrongUndo.slice(0, 5))
   const wanted = new Set([...planned.map(key), ...extra])
-  // A piece sent out and later taken back on a credit note keeps its challan link; nothing else may stand alone.
-  const stray = links.filter((l) => !l.reversedAt && !wanted.has(key(l)) && l.eventType !== 'DISPATCH')
+  // A piece sent out and later taken back on a credit note keeps its challan link; a bundle's link into a
+  // wash lot is the lot's own record of what went in (docs/16 §4.0). Nothing else may stand alone.
+  const stray = links.filter((l) => !l.reversedAt && !wanted.has(key(l)) && l.eventType !== 'DISPATCH' && l.eventType !== 'WASH_LOT')
   check(`${label}: no link disagrees with a typed link`, stray.length === 0, stray.slice(0, 5).map(key))
 }
 
@@ -179,6 +181,7 @@ async function chain() {
           brand.id || (await tx.brand.create({ data: { companyId: company!.id, name: `ZZ Trace test ${stamp}`, code: `ZZ${stamp.slice(-4)}`, docPrefix: `ZZ${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })).id
         const color = `ZZ Trace ${stamp}`
         await tx.style.update({ where: { id: style!.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style!.id, color)
         const taxRateId = fgTemplate!.taxRateId ?? (await tx.taxRate.findFirstOrThrow({ where: { rate: 5 } })).id
         const fg = await tx.item.create({
           data: { code: `ZZ-FG-${stamp}`, name: 'Trace test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate!.categoryId, uomId: fgTemplate!.uomId, styleId: style!.id, color, standardRate: 250, hsnCode: fgTemplate!.hsnCode ?? '6205', taxRateId },

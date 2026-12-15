@@ -14,7 +14,7 @@ import { holderNames } from './custody.service'
 
 type Db = Prisma.TransactionClient | PrismaClient
 
-export type StickerKind = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'BUNDLE' | 'LAY' | 'DOCUMENT' | 'RETAIL'
+export type StickerKind = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'BUNDLE' | 'LAY' | 'WASH_LOT' | 'DOCUMENT' | 'RETAIL'
 export type Tone = 'success' | 'info' | 'warning' | 'neutral' | 'danger'
 
 export interface Sticker {
@@ -63,7 +63,7 @@ export async function findSticker(db: Db, input: string): Promise<Sticker | null
   if (r.shape === 'CARTON') return cartonOf(db, r.code)
   if (r.shape === 'RETAIL') return retailOf(db, r.code)
   // Not one of the fixed shapes: a bundle, a lay, a document — or a supplier's barcode or a roll's key on a package.
-  return (await bundleOf(db, r.code)) ?? (await layOf(db, r.code)) ?? (await documentOf(db, r.code)) ?? (await packageOf(db, r))
+  return (await bundleOf(db, r.code)) ?? (await layOf(db, r.code)) ?? (await washLotOf(db, r.code)) ?? (await documentOf(db, r.code)) ?? (await packageOf(db, r))
 }
 
 async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {
@@ -89,11 +89,15 @@ async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {
       heldSince: true,
       heldForMo: { select: { id: true, moNumber: true } },
       openHandover: { select: { toKind: true, toId: true, sentAt: true } },
+      // Sent to an outside unit on a job-work challan (E35): the unit holds it from the challan.
+      handovers: { where: { status: 'IN_TRANSIT', toKind: 'VENDOR' }, orderBy: { sentAt: 'desc' }, take: 1, select: { toId: true, sentAt: true, referenceNumber: true } },
     },
     orderBy: { code: 'asc' },
   })
   if (!p) return null
-  const inStore = p.status === 'IN_STOCK'
+  const atUnit = p.status === 'IN_STOCK' ? p.handovers[0] : undefined
+  const unitName = atUnit ? await holderNames(db as Prisma.TransactionClient, [{ kind: 'VENDOR', id: atUnit.toId }]) : null
+  const inStore = p.status === 'IN_STOCK' && !atUnit
   // On the floor (docs/16 Phase 2): who has it, or whom it is on its way to.
   const onFloor = p.status === 'ON_FLOOR'
   const name = onFloor
@@ -121,10 +125,20 @@ async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {
       p.ownership === 'CUSTOMER_OWNED' && p.ownerCustomer ? `${p.ownerCustomer.name}'s` : null,
     ].filter((x): x is string => !!x),
     status:
-      p.status === 'MERGED' && p.mergedInto ? `Put into ${p.mergedInto.code}` : onFloor && p.openHandover ? 'In transit' : (PACKAGE_STATUS[p.status] ?? words(p.status)),
-    tone: onFloor && p.openHandover ? 'warning' : (PACKAGE_TONE[p.status] ?? 'neutral'),
+      p.status === 'MERGED' && p.mergedInto
+        ? `Put into ${p.mergedInto.code}`
+        : onFloor && p.openHandover
+          ? 'In transit'
+          : atUnit
+            ? 'At an outside unit'
+            : (PACKAGE_STATUS[p.status] ?? words(p.status)),
+    tone: onFloor && p.openHandover ? 'warning' : atUnit ? 'info' : (PACKAGE_TONE[p.status] ?? 'neutral'),
     left: { qty: n(p.qty), unit: p.item.uom.symbol },
-    holder: inStore ? { name: `${p.warehouse.name}${p.rack ? `, rack ${p.rack}` : ''}`, since: p.moves[0]?.createdAt ?? p.createdAt } : floorHolder,
+    holder: atUnit
+      ? { name: `${unitName!({ kind: 'VENDOR', id: atUnit.toId })}, sent on ${atUnit.referenceNumber ?? 'a job-work challan'}`, since: atUnit.sentAt }
+      : inStore
+        ? { name: `${p.warehouse.name}${p.rack ? `, rack ${p.rack}` : ''}`, since: p.moves[0]?.createdAt ?? p.createdAt }
+        : floorHolder,
     order: onFloor && p.heldForMo ? { kind: 'mo', id: p.heldForMo.id, number: p.heldForMo.moNumber } : null,
     module: 'inventory',
     trace: `p=${p.id}`,
@@ -279,6 +293,61 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
     trace: `b=${encodeURIComponent(b.code)}`,
     screen: null,
     printable: false,
+  }
+}
+
+const LOT_STATUS: Record<string, [string, Tone]> = {
+  OPEN: ['In the wash', 'info'],
+  WASHED: ['Washed, to count out', 'warning'],
+  CLOSED: ['Counted out', 'success'],
+  CANCELLED: ['Cancelled', 'neutral'],
+}
+
+/** A wash lot (docs/16 R25, R26): one order's bundles washed together, and where they are. */
+async function washLotOf(db: Db, code: string): Promise<Sticker | null> {
+  const l = await db.washLot.findFirst({
+    where: { code: { equals: code, mode: 'insensitive' } },
+    select: {
+      id: true,
+      code: true,
+      status: true,
+      recipe: true,
+      startedAt: true,
+      regroupReason: true,
+      step: { select: { name: true } },
+      vendor: { select: { name: true } },
+      contractor: { select: { code: true, name: true } },
+      mo: { select: { id: true, moNumber: true } },
+    },
+  })
+  if (!l) return null
+  const [into, made] = await Promise.all([
+    db.traceLink.findMany({ where: { parentKind: 'BUNDLE', childKind: 'WASH_LOT', childCode: l.code, reversedAt: null }, select: { qty: true } }),
+    db.traceLink.count({ where: { parentKind: 'WASH_LOT', parentCode: l.code, reversedAt: null } }),
+  ])
+  const pieces = into.reduce((s, x) => s + Number(x.qty), 0)
+  const [status, tone] = LOT_STATUS[l.status] ?? [words(l.status), 'neutral' as Tone]
+  return {
+    kind: 'WASH_LOT',
+    traceKind: 'WASH_LOT',
+    id: l.id,
+    code: l.code,
+    title: `Wash lot at ${l.step.name}`,
+    details: [
+      `${into.length} ${into.length === 1 ? 'bundle' : 'bundles'}, ${pieces} pcs`,
+      l.recipe ? `Recipe: ${l.recipe}` : null,
+      l.vendor ? `Washed at ${l.vendor.name}` : null,
+      made ? `Re-bundled into ${made} ${made === 1 ? 'bundle' : 'bundles'}: the washer mixed them${l.regroupReason ? ` (${l.regroupReason})` : ''}` : null,
+    ].filter((x): x is string => !!x),
+    status,
+    tone,
+    left: l.status === 'OPEN' || l.status === 'WASHED' ? { qty: pieces, unit: 'pcs' } : null,
+    holder: l.vendor ? { name: l.vendor.name, since: l.startedAt } : l.contractor ? { name: `${l.contractor.code} ${l.contractor.name}`, since: l.startedAt } : null,
+    order: { kind: 'mo', id: l.mo.id, number: l.mo.moNumber },
+    module: 'production',
+    trace: `mo=${l.mo.id}`,
+    screen: null,
+    printable: l.status !== 'CANCELLED',
   }
 }
 

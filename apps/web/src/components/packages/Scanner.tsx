@@ -52,6 +52,9 @@ export function Scanner({
   focusKey,
   onKeyDown,
   searchBox = false,
+  compact = false,
+  ariaLabel = 'Package code',
+  submitLabel = 'Add',
 }: {
   onCode: (code: string) => void
   busy?: boolean
@@ -69,11 +72,22 @@ export function Scanner({
   onKeyDown?: (e: React.KeyboardEvent<HTMLInputElement>) => boolean
   /** The screen's search: "/" goes to it and ↓ goes from it into the list. */
   searchBox?: boolean
+  /**
+   * One slim row for a window (docs/16 Phase 3: the floor windows, My Work): the camera button
+   * only on a phone or tablet, and the scanner-mode switch left to the full scan screens.
+   */
+  compact?: boolean
+  ariaLabel?: string
+  /** The compact box's button once something is typed. */
+  submitLabel?: string
 }) {
   const [typed, setTyped] = useState('')
   const [camera, setCamera] = useState(false)
   const [camError, setCamError] = useState<string | null>(null)
   const [scannerMode, setScannerMode] = useState(false)
+  // A phone or tablet: a touch screen, which is where the camera is used.
+  const [touch, setTouch] = useState(false)
+  useEffect(() => setTouch(typeof window !== 'undefined' && (!!window.matchMedia?.('(pointer: coarse)').matches || (navigator.maxTouchPoints ?? 0) > 0)), [])
   const videoRef = useRef<HTMLVideoElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   // What reaches the screen is a code: a sticker's link is read back to the code it carries.
@@ -179,7 +193,8 @@ export function Scanner({
       cancelled = true
       stop?.()
     }
-  }, [camera, onCode])
+    // The code goes out through sendRef, so a new onCode each render does not restart the camera.
+  }, [camera])
 
   const submit = () => {
     const code = typed.trim()
@@ -189,6 +204,72 @@ export function Scanner({
       onType?.('')
     }
     send(code)
+  }
+
+  if (compact) {
+    return (
+      <div className="space-y-2">
+        <div className="flex items-stretch gap-2">
+          <div className="flex h-11 min-w-0 flex-1 items-center gap-2 rounded-lg border-2 border-primary/40 bg-secondary px-3 focus-within:border-primary">
+            <ScanLine size={18} className="shrink-0 text-primary" aria-hidden />
+            <input
+              ref={inputRef}
+              className="min-w-0 flex-1 border-0 bg-transparent text-sm font-medium text-foreground outline-none placeholder:text-muted-foreground"
+              placeholder={placeholder}
+              value={typed}
+              onChange={(e) => {
+                setTyped(e.target.value)
+                onType?.(e.target.value)
+              }}
+              onKeyDown={(e) => {
+                if (onKeyDown?.(e)) return
+                if (e.key === 'Enter') {
+                  // A scan is not the window's "next box": it is sent from here.
+                  e.preventDefault()
+                  e.stopPropagation()
+                  submit()
+                }
+              }}
+              disabled={busy}
+              inputMode={scannerMode ? 'none' : undefined}
+              autoComplete="off"
+              autoCapitalize="characters"
+              spellCheck={false}
+              aria-label={ariaLabel}
+              data-scan-box
+            />
+            {typed && (
+              <button type="button" className="btn-primary h-8 px-2.5 text-xs" onClick={submit} disabled={busy}>
+                {submitLabel}
+              </button>
+            )}
+          </div>
+          {touch && (
+            <button
+              type="button"
+              className={`h-11 w-11 shrink-0 justify-center p-0 ${camera ? 'btn-secondary' : 'btn-primary'}`}
+              onClick={() => {
+                setCamError(null)
+                setCamera((c) => !c)
+              }}
+              disabled={busy}
+              aria-label={camera ? 'Stop camera' : 'Use camera'}
+              title={camera ? 'Stop camera' : 'Use camera'}
+            >
+              {camera ? <CameraOff size={18} /> : <Camera size={18} />}
+            </button>
+          )}
+        </div>
+        {camError && <p className="text-xs text-red-400">{camError}</p>}
+        {camera && (
+          <div className="relative mx-auto aspect-square w-full max-w-xs overflow-hidden rounded-xl bg-black">
+            <video ref={videoRef} className="h-full w-full object-cover" muted playsInline />
+            <div className="pointer-events-none absolute inset-[18%] rounded-lg border-4 border-white/80" />
+            <p className="absolute inset-x-0 bottom-2 text-center text-xs font-medium text-white drop-shadow">Hold the QR inside the square</p>
+          </div>
+        )}
+      </div>
+    )
   }
 
   return (
@@ -217,7 +298,7 @@ export function Scanner({
             autoComplete="off"
             autoCapitalize="characters"
             spellCheck={false}
-            aria-label="Package code"
+            aria-label={ariaLabel}
             data-hotkey={searchBox ? 'search' : undefined}
           />
           {typed && (

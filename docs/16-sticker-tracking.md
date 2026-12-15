@@ -548,6 +548,18 @@ The prompt's §14 step 1 puts every enum and column in one migration. They are s
 
 ## 4. How `REGROUP` fits `postEvent`'s rules
 
+### 4.0 Decision, 12 Dec 2026: a bundle keeps its sticker through washing
+
+The owner's decision for Phase 5. It changes what §4.2 and §4.3 assumed:
+
+- **One sticker from cutting to the end.** The bundle sticker made at cutting stays the same through every step to final production, washing included.
+- **Each bundle washes in its own net bag**, with its sticker on a synthetic label that survives the wash (§10, Q10).
+- **A wash lot only groups bundles.** It says which bundles went into one wash. They are counted out under their own codes, bundle by bundle, with what was done, damaged, rejected or short on each.
+- **Re-bundling (`REGROUP`) happens only when the washer has mixed bundles**, and it needs a reason. It is then as §4.2 describes: the pieces leave the mixed bundles and go into new ones at the same place, and every place, line and size nets to zero.
+- **Garment tags (`G-`) stay optional, per order**, as today (`tagGarments` on the order).
+
+So §4.3's "Close wash lot" changes. By default it writes no `REGROUP`. It records each bundle's own result through the existing services, and a loss stays on the bundle it happened to, because each bundle is known. A `REGROUP` and new bundle codes come only from the "the washer mixed them" path, with its reason. S4 becomes the mixed case; the default case is tested as each bundle washed and counted out under its own code.
+
 ### 4.1 What `postEvent` enforces today
 
 - **Always:** whole pieces; every bundle on the event's MO; nothing taken from a place that does not hold it, checked before anything is written; bundles holding two sizes counted size by size.
@@ -692,8 +704,8 @@ It also adds fields to `Operation`, `Supplier`, `Warehouse` and `Item`, and new 
 | 1 | No: resolver, trace, sticker page, prints |
 | 2 | No: packages, requisition issue, `cutting.service.ts`, floor returns in `inventory.routes.ts` |
 | 3 | Yes: two lines in each floor function for contractor, scanned, phone time |
-| 4 | Yes: `data` and `short` on `recordWork` |
-| 5 | No direct change: the new `washLot.service.ts` calls `dispatch`, `recordWork` and `vendorReturn`; `REGROUP` lives in `wip.service.ts` |
+| 4 | Yes: `data` and `short` on `recordWork`; as built (§17.2) also the fields on `dispatch` and `vendorReturn` (two lines each), `SHORT` on `decide`, and a guard on `undoEvent` |
+| 5 | As built (§18): `openMo` and `stepOf` exported; `washLot.service.ts` calls `recordWork`, `vendorReturn` and `syncChallans`; `REGROUP` lives in `wip.service.ts` |
 
 **Rules, so neither build overwrites the other:**
 
@@ -718,7 +730,23 @@ It also adds fields to `Operation`, `Supplier`, `Warehouse` and `Item`, and new 
      - `afterChallanRollsSent(tx, { challanId, challanNumber, jobWorkerId, packageIds, userId })`. Job Work Out calls it at the end of `dispatchJobWorkChallan` (next to `markOrderSent`) and at the end of `sendForRework`.
      - `afterChallanRollsBack(tx, { challanId, userId })`, called in the challan cancel route.
      - Both write hand-overs and trace links only, never stock.
-     - Job Work Out adds the two calls once the functions are on `main`, with the owner's OK.
+     - Job Work Out adds the two calls once the functions are on `main`, with the owner's OK. (In the event, this build wired them, in Phase 3: §16.)
+   - **Phase 3, a third function: rolls back from an outside unit (the owner's decision, 12 Dec 2026).** Written by this build in `custody.service.ts`; Job Work Out calls it from Receive back.
+     - `afterChallanRollsReturned(tx, { returnId, returnNumber, challanId, jobWorkerId, userId, rolls })`, once per receipt (a Receive back writes one receipt per challan), at the end, after its own stock moves, in the same transaction. Each roll: `{ packageId, usedQty, losses: [{ qty, lossReasonId }], backQty, warehouseId, rack?, scanned? }`.
+     - **Used** is a `CONSUMED` move on the roll.
+     - **Each loss** (process loss, damaged not returned) is a `LOSS` move with its reason from Masters → Loss Reasons, checked as Job Work's own reasons are (active, for fabric or pieces as the item is). Refused without one.
+     - **Unworked back** returns the **same** sticker to the store named, holding the measured quantity. A difference from what should have been left (held − used − lost) is held against the unit on the hand-over back, as for an end-bit (R15, E9), unless it is within the count-in tolerance.
+     - **Nothing back:** the sticker is used up, and all of it must be accounted for (used + lost = held, within the count-in tolerance), as on a lay (R11). Otherwise refused with the figures.
+     - **The hand-over to the unit closes** (counted: they had all of it). Rolls that went out without one (their category is not kept tracking, decision 3) still come back under their code, with no hand-overs.
+     - A trace link goes from the roll to the receipt, for what was used.
+     - A roll that did not go out on that challan, or is no longer at the unit, is refused. Stock is never written.
+   - **And its undo: `undoChallanRollsReturned(tx, { returnId, returnNumber, userId })`**, called by Job Work Out's receipt cancel, once per receipt cancelled, in the same transaction. Each roll goes back to the unit as it was; the hand-over to the unit opens again; the hand-over back is cancelled; the receipt's links are marked reversed (R41). Refused once a roll has moved since it came back.
+   - **What Job Work Out adds on its side:**
+     1. **Receive back, per roll.** On a line whose challan line carried rolls (`job_work_challan_rolls` with a sticker), list those rolls; for each, scan or pick the sticker and enter used, unworked back (measured) with the store and rack, and each loss with its reason. The line's own figures are the sums over its rolls (input used, unworked back, process loss, damaged not returned); refused when they differ.
+     2. **Process loss names a reason** on a roll (today the line's process loss has none), from the agreed loss list.
+     3. **The unworked rolls' stock** moves with `stickers: 'caller'`, so the stock ledger does not move or relabel the stickers itself.
+     4. **The calls:** `afterChallanRollsReturned` at the end of `receiveBack` (and of the older receive-by-challan route), and `undoChallanRollsReturned` in the receipt cancel. A refusal from either stops their save.
+     5. **Its check:** a roll out on a challan, back partly used with a process loss, the same sticker in store with the measured metres; the receipt cancelled and the roll back at the unit.
    - **Loss reasons are one list** (the owner's instruction, 11 Dec 2026). Job Work Out's inspection rejects and damage use `loss_reasons`, recording the reason and its `paidBy` on each line. `paidBy` means:
      - `VENDOR`: the outside unit (the job worker).
      - `CONTRACTOR`: a person from the Contractors master working on our floor.
@@ -776,7 +804,7 @@ None has been answered by the business yet. The default holds until it is, and t
 | Q1 | Contractor's own phone, or supervisor scans for them? | **Both: supervisor mode first**, contractor logins as phones are ready | Live has 0 contractors in the master, so supervisor mode is the only possible start, and rolls are held by the Cutting department meanwhile (§5.1) |
 | Q2 | Does a roll stay ours, in the cutter's custody, until laid? | **Yes; accounts unchanged** | The stock ledger still books the roll out at the store issue |
 | Q3 | Bundle by ply range from one roll? | **Yes** ("Bundles keep to one roll" on) | |
-| Q4 | Washing: re-bundle, or a washable QR per garment? | **Re-bundle (wash lots)** | §4 |
+| Q4 | Washing: re-bundle, or a washable QR per garment? | **Neither, by default: each bundle keeps its sticker, washed in its own net bag with a synthetic label** (owner, 12 Dec 2026). Re-bundle only when the washer mixed bundles, with a reason | §4.0 |
 | Q5 | Loss norms per process, and who sets them | **None until set**; differences are still recorded | Uses Job Work Out's `Operation.defaultLossNormPct` (§7 rule 7) |
 | Q6 | Who may settle and write off, up to what value? | **`inventory.stickers` / `production.floor` approve, never the raiser**; no value limit | A value limit needs a rupee figure on fabric, which is a money question: ask before adding one |
 | Q7 | Which categories stay tracked after issue? | **Fabric only** | 9 fabric categories on live, 175 packages in stock (§3.3) |
@@ -1019,3 +1047,843 @@ Live has nine fabric categories (read-only, 11 Dec 2026):
 - Its eight sub-categories, all switched off and with no items: Cotton, Denim, Linen, Other Fabric, Poly Cotton, Silk Blend, Viscose, Yarn Dyed.
 
 Switching it on for **Fabric** covers them all, because the setting is read up the parent chain. Loss reasons are added in Masters → Loss Reasons before the first lay with rolls.
+
+---
+
+## 15. Phase 3, first part (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-3`, from `main` after Phase 2 (#157). Commits are local only, with no push and no pull request until the owner says "create PR". This part leaves out the floor dialogs' scan boxes until Job Work Out Phase 3 is merged (§15.4).
+
+### 15.1 What is built
+
+**Contractors sign in by phone and PIN (§5.2, R35).**
+- `POST /api/auth/pin-login { phone, pin }` returns the same tokens as `/login`. The phone is read in any form ("098765 43210", "+91 98765 43210") through `lib/phone.ts` `toE164`, with the company's default country code (Settings → Company, empty until set; no default in code).
+- After the set number of wrong PINs in a row (Settings → Preferences, default 5), the login is locked for the set minutes (default 15). A wrong PIN says "Wrong phone number or PIN." and never which part was wrong.
+- A per-phone limit on failed sign-ins sits on top, beside the existing per-address one.
+- The sign-in page has "Contractor? Sign in with your phone and PIN", remembered per device. A contractor lands on My Work.
+
+**Contractor logins (Settings → People).**
+- "Contractor login" gives a contractor from the master a login, or a new phone or PIN: the user is named after the contractor, has no email, has a password nobody knows, and has the Contractor role.
+- The PIN must be exactly the set length (default 6), with no repeated or running numbers.
+- A new PIN unlocks a locked login, and so does "Unlock".
+- The Contractor role is made the first time it is needed, with My Work only (`production.my-work`, a new screen key).
+
+**`users.email` is optional**, in a migration of its own. The places that read a user's email handle a blank one: purchase history and the People search. The type check found no others.
+
+**Scope, enforced in the API (R36–R38).**
+- A contractor's login reaches only an allow-list of addresses (`services/sticker/scope.ts`), checked in `authMiddleware` before any route: its own account, My Work, the scan of its own stickers, the count-in of its own rolls, and its notifications. Everything else answers 403 with "This is for the office…".
+- On a scan, it opens only:
+  - a roll it holds or that is on its way to it;
+  - a bundle with pieces at, or on their way to, a step it is named on.
+- It counts in only a hand-over addressed to it.
+- No address it reaches returns a rate, a value or a cost (R38).
+- On screen, its menu is My Work only. Any other page sends it back there, and a sticker page offers only the way back to My Work.
+
+**My Work (`/my-work`, §8.3).**
+- Coming to me: rolls, with Count in on each, and bundles.
+- With me: rolls and bundles, with the days held. Those held longer than the set days (default 7) are marked old.
+- Done today, and a scan box.
+- On the production floor's own login it shows any contractor's work, picked from a list (R37).
+
+**Floor events record who, how and when (R23).**
+- `WipEvent` gains `contractorId`, `scanned` and `capturedAt`.
+- `services/sticker/floorCapture.ts` holds the fragment. Each floor schema spreads it, and each `postEvent` call spreads `captureOf(d)`: two lines per function, as §7 rule 1 says. That covers send, count in, settle, work, decide, rework done, size change and the cut.
+- With nobody named, `postEvent` records the step's own contractor. A picked one (R37) and the saving user are both kept.
+- **Not yet in `vendorReturn` and `sendBack`**, which Job Work Out Phase 3 changes (§7 rule 4).
+
+**Bundle stickers (R19, E20).**
+- A QR with the sticker link sits beside the existing Code 128. The sticker also shows its plies and roll.
+- Opening the print box counts a print (`printCount`, `lastPrintedAt`). A reprint keeps the same code and goes in the audit log.
+
+### 15.2 Migrations (local only)
+
+- `20261214150000_users_email_optional`: on its own, as approved.
+- `20261214150100_sticker_contractor_login`:
+  - the user's contractor link, sign-in phone, PIN and lockout;
+  - the company's country code;
+  - the three capture fields on floor events;
+  - the bundle's print count.
+
+Both are additive, checked against the schema with `migrate diff` (only the old drift is left, §14.2), and applied to the demo, clean and live-copy databases. For live, after "APPROVED FOR LIVE", use the §13.5 order. Then set Settings → Company → Default country code to `+91`.
+
+### 15.3 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-phone.ts` (new): the phone normaliser | 17 / 0 |
+| `tools/check-floor-capture.ts` (new): contractor, scanned and phone time on cut, send and count-in; the step's contractor by default | 6 / 0 |
+| `e2e/api/contractor-login-test.mjs` (new): PIN rules, sign-in, lockout and unlock, scope, own rolls, no money, the supervisor's lay for a contractor, bundle print count and audited reprint | 43 / 0 |
+| `e2e/browser/contractor-screens.mjs` (new): phone sign-in, My Work, count in, sticker page, office page refused; People and Company, dark and light, 360 px | 17 / 0 |
+| Every earlier check: sticker resolve 43, lay figures 28, sticker tracking (demo 103, copy of live 99), production floor 91, packet FIFO 30, cartons 28, garment tags 17, Job Work Out 162, job work 31, API scan 36, browser sticker pages 26, browser floor 14 | all passed |
+| Type checks, API and web | clean |
+
+The test contractor logins get a stand-in demo address when the tests end, because other sessions' tests and screens on the shared demo expect every user to have an email.
+
+### 15.4 Left for after Job Work Out Phase 3 is merged
+
+All of it is built: see §16.
+
+- **Scan boxes** in `NewTransferDialog`, `CountInDialog`, `WorkDialog`, `DecideDialog`, `VendorReturnDialog` and FG In (R20, R22), each with the **contractor pick** (R37) and **scanned** set from the scan.
+- **Refusing a scan at the wrong place**, with where the bundle is (R21, E16), and adding a bundle scanned twice only once (E17).
+- **Capture fields on `vendorReturn` and `sendBack`** (§7 rule 4), and the **per-row loss reasons** on `WipEntry` (§4.4).
+- **A contractor working its own bundles from its login:**
+  - count in a bundle on a transfer to its step;
+  - record work.
+
+  The routes are then added to the contractor allow-list, each checked against the step's contractor (S5's bundle count-in, E28 for bundles).
+- **Rolls on job-work challans** (E35): `afterChallanRollsSent` and `afterChallanRollsBack`, as agreed in §7.
+- **Camera button** on phones (§6).
+
+### 15.5 Changes asked for on 12 Dec 2026
+
+**How the contractor was set (`wip_events.contractorSource`, migration `20261214150200`).**
+
+| Value | Set when |
+|---|---|
+| `SIGNED_IN` | The contractor's own login recorded the event. The request context carries the login, so `postEvent` records that contractor and nobody else, whatever the request names. |
+| `PICKED` | A supervisor named the contractor (R37). |
+| `PLANNED` | Nobody was named, so the step's planned contractor is recorded. Nobody confirmed it. |
+
+- `contractorLabel()` in `services/sticker/floorCapture.ts` gives the name, plus "(planned, not confirmed)" for `PLANNED`.
+- These use it:
+  - the job card log and the stage sheets' sign column;
+  - the stage report's "by";
+  - Track & trace;
+  - the garment trace;
+  - a bundle's story;
+  - My Work's "Done today".
+- **Rule for the contractor scorecard (Phase 6):** it counts `SIGNED_IN` and `PICKED` work as the contractor's. `PLANNED` work is shown apart as "planned, not confirmed" and is never added into their figures as confirmed.
+
+**A blank email, beyond the type check.** Searched for:
+- raw SQL reading `users.email`;
+- `any` casts;
+- exports and CSVs;
+- audit and notification text;
+- code that sends email;
+- the screens;
+- tools and test scripts.
+
+Found, and each now handles a blank email:
+
+| Where | What it did with a blank email | Now |
+|---|---|---|
+| Purchase history: who did what, by login (`services/purchaseHistory.service.ts`) | typed as always present | the login reads blank |
+| Goods-receipt history print (`print/goods-receipt-history/[id]`) | "Name ()" | the name alone |
+| Settings → People, search box | crashed on the blank | searches it as empty, and also by sign-in phone and contractor code |
+| Settings → People, the person line | blank | "Signs in on +91…", and a "Contractor login" badge |
+| Reset-password window title | "Name · null" | the name alone |
+| Activity log type (`ActivityEntry.user.email`) | typed as always present | typed as possibly blank (the screen shows the name only) |
+| Shared e2e helper `staffLogins` (`e2e/lib/demo.mjs`) | `u.email.toLowerCase()` crashed | handles the blank |
+
+Checked and fine as they were:
+- The audit writer stores no email.
+- No notification text uses one.
+- No code sends email: `nodemailer` is a dependency, but nothing uses it.
+- No `any` cast touches a user.
+- The only raw SQL on users' emails is in the e2e helpers (`lower(email) = lower($1)`), which handle a blank.
+
+`e2e/api/email-optional-test.mjs` opens, with an active email-less contractor login present that has done something:
+- the user list and its searches, and the person's records;
+- the activity log and its filter by that person;
+- system status, and both people's notifications;
+- the roll's card and its Track & trace story;
+- an order's history and a purchase order's history.
+
+It passes 16/0.
+
+**Daily rebase.** Each working day starts with a fetch of `main`, a rebase if it has moved, and the checks again. On 12 Dec 2026 `main` had not moved since #157, so there was nothing to rebase.
+
+## 16. Phase 3, the rest (12 Dec 2026)
+
+Built after Job Work Out Phase 3 (#158) was merged. The branch was rebased onto `main` at `a0aa0224` with **no conflicts**; Job Work Out's six migrations were applied to the local copies, and every check was run again before anything new (all passed; Job Work Out's own check had 265 then).
+
+### 16.1 What is built
+
+**A scan box in every floor window (R20–R22).** Count in, Record work, Decide, Back from a unit, the transfer card (and New transfer), and Finished Goods In.
+- It is `BundleScanBox`, put in once in the shared bundle table (`BundleQtyTable`'s `scan`), so each window adds two lines.
+- A bundle that is in the window's rows is added: all it has goes in the window's main column (unless something is already typed for it), the cursor goes to its box, and the row is marked "Scanned".
+- Scanned again, it is added once, and the box says so: "B004 is already on this card: added once." (R22, E17)
+- One that is not there is refused with where it is, from `GET /production/bundles/scan` (`services/sticker/bundleScan.ts`): "B004 is at Embroidery with Ambika Embroidery, sent 3 Dec. It has not come back yet." Another order's bundle is named as such. (R21, E16)
+- **New transfer** takes a scanned bundle: its job card and the department where it is ready are picked, and the card opens with it on.
+- **FG In** books by item and size, not by bundle, so a scanned bundle adds what it has ready at the last step to its item's line, size by size, and picks the order. Its bundles go with the save (`bundleIds`), and `packForReceipt` packs them first, so the pieces booked are the ones scanned.
+- The save says `scanned` when every bundle on it was scanned (FG In: when any was), and sends the phone's clock (`capturedAt`).
+
+**The contractor pick (R37)** in each of those windows (`ContractorField`), from the Contractors master for the step's process. It starts at "Not said (routing: …, not confirmed)": left there, the routing's contractor is recorded as `PLANNED`; picked, the work is recorded as theirs (`PICKED`). It never preselects the routing's contractor, so nothing reads as confirmed that nobody looked at. `GET /production/contractors` takes `stepId` as well as `operationId`, and then also returns the routing's own.
+
+**Capture fields on `vendorReturn` and `sendBack`** (§7 rule 4): two lines each, as for the other floor functions.
+
+**Loss reasons on each floor row (§4.4)**, migration `20261214150300_wip_entry_loss_reason`.
+- `WipEntry.lossReasonId`; `postEvent` writes it, refuses it on any bucket but damaged, rejected and short, keeps one row per reason, and checks a place's balance against all its rows together. An undo copies each row's reason.
+- Record work and Back from a unit: a reason per line for damaged and for rejected (failed) pieces; one bundle may be on two lines with two reasons.
+- Decide: a reason when done pieces are found faulty after all. Deciding on damaged or rejected pieces needs none.
+- Count in: a reason for a short when it is known (optional), and for pieces that arrived damaged.
+- Settle: written off needs a reason, on the `−SHORT` row.
+- Reasons come from Masters → Loss Reasons, through Job Work Out's own helpers (`lossReasonsFor`, `namedReasons`): active, for pieces or both. The master refuses to delete a reason a floor row names.
+- The windows show a "Why" pick beside each damaged or failed lot; the words box stays, as an optional note.
+
+**Contractors work their own bundles (S5, E28).**
+- My Work lists each bundle on its way to their step with its card and Count in, and each bundle in hand there with Record work (done and damaged, or passed and failed at a check, with the reason).
+- Its scan box (with the camera on a phone) opens a scanned bundle's count-in or Record work there; any other sticker opens its page, which refuses one that is not theirs.
+- The API lets a contractor's login count in a transfer (`POST /production/transfers/:id/receive`) and record work (`POST /production/orders/:id/steps/:stepId/work`) only at a step the order names them on (403 otherwise), and read the loss reasons. A count-in answers with the words only.
+- On the floor's own login, My Work acts for the contractor picked (R37).
+
+**Rolls on job-work challans (E35)**, through the two functions agreed with Job Work Out (§7 rule 8), in `custody.service.ts`:
+- `afterChallanRollsSent`, called at the end of `dispatchJobWorkChallan` and of `sendForRework`, with the stickers the challan moved (read from its own package moves, `rollsSentOn`). Each roll of a category kept tracking after issue gets a hand-over to the job worker, in transit, from the store it left, and a trace link to the challan. Sent on from one unit to another, the first unit's hand-over is counted as sent (they had it) and the new one is from them. A second call for the same challan writes nothing.
+- `afterChallanRollsBack`, called in the challan cancel route: hand-overs still in transit are cancelled and their links marked reversed.
+- Neither writes stock. The sticker page reads such a roll as "At an outside unit", held by the job worker, sent on the challan.
+
+**The camera button on phones (§6).** `Scanner.tsx` has a compact form for windows and My Work: one row, the camera button on a touch screen, the camera through ZXing as decided. The camera no longer restarts when the page draws again.
+
+**A fix to Phase 3's first part.** A send is filed under the step it goes to, so with nobody named it took the receiving step's contractor. It now takes the sending step's (`plannedStepId`).
+
+### 16.2 Where it departs from this note or the prompt
+
+- **Reasons are required once the master has any.** §4.4 says a damaged, rejected or short line must name its reason. It does, as soon as Masters → Loss Reasons has an active reason for pieces. With none (as live may be until the owner adds them), the floor works as before: the words say why. Otherwise the floor would stop on the day of the deploy.
+- **"Counted in on return" (E35): a third function.** Job Work Out's Receive back does not move roll stickers today. The owner decided (12 Dec 2026) on a third function, called from Receive back, with its undo for the receipt cancel: §7 rule 8. This build's side is written and checked; the calls are Job Work Out's to add. Until they are, a roll's hand-over to a unit stays in transit until it is sent on or its challan is cancelled.
+- **Only rolls kept tracking after issue** get a hand-over at a unit, as at a requisition issue (R2). With "Keep tracking after issue" off everywhere (live today), nothing is written.
+- **`scanned` is all-or-nothing per save**, as the event holds one flag.
+
+**The owner's decisions on these (12 Dec 2026), Phase 3 accepted:**
+1. Loss reasons required only once an active reason for pieces exists: agreed.
+2. Rolls back from an outside unit: a third function with the Job Work Out session, called from their Receive back. Unworked back returns the same sticker to the store with the measured quantity; what the unit used is `CONSUMED`; process loss is a `LOSS` with a reason; the hand-over closes. Built on this side (§7 rule 8), with its undo for the receipt cancel.
+3. Only tracked categories hand over to a unit: agreed.
+4. An unnamed transfer goes to the sending step's contractor: agreed.
+
+**Lists read only to their first page.** New transfer took a job card missing from its first 200 to be closed. The same pattern was looked for across the code and fixed where it is this build's or the floor's: §16.5.
+
+### 16.2a Loss reasons: the list (decided by the owner, 12 Dec 2026)
+
+One list in Masters → Loss Reasons, shared by Job Work and the floor. Each reason has one payer, copied onto every row that names it. It is in the demo seed only: `packages/database/prisma/lossReasons.ts` for the floor and rolls, beside Job Work's own `jobWorkLossReasons.ts`, which only the Job Work Out session changes. **Live gets it by hand, from the owner, never from a seed.** The owner's seven are in bold.
+
+| Reason | Who pays | For | Where it is used |
+|---|---|---|---|
+| **Weaving flaw** | Supplier | Both | Lay damage, a flaw found on cut pieces |
+| **Shade variation** | Supplier | Both | Lay, Record work, the wash, inspection |
+| Roll short of its label | Supplier | Fabric | A roll counted in short, claimed |
+| Fabric fault (Job Work's) | Supplier | Both | Job Work inspection |
+| **Cutting error** | Contractor | Both | Lay damage, Record work |
+| **Stitching damage** | Contractor | Pieces | Record work, Decide |
+| Burn, hole or stain on our floor | Contractor | Both | Record work, Decide |
+| Lost on our floor | Contractor | Both | Shorts written off on the floor |
+| **Damage at outside unit** | Outside unit | Both | A unit's return, a wash lot at a unit |
+| Workmanship fault at outside unit (Job Work's; was "Stitching or workmanship fault") | Outside unit | Pieces | Job Work inspection |
+| Embroidery or print wrong or misplaced (Job Work's) | Outside unit | Pieces | Job Work inspection |
+| Damaged in washing (Job Work's) | Outside unit | Both | Job Work, a unit's return |
+| Burn, hole or stain at job worker (Job Work's) | Outside unit | Both | Job Work |
+| Lost or short at job worker (Job Work's) | Outside unit | Both | Job Work receive, a unit's return |
+| **Handling** | Us | Both | Anywhere |
+| Damaged in transit (Job Work's) | Us | Both | Anywhere |
+| Wrong instructions from us (Job Work's) | Us | Both | Anywhere |
+| **End-bit waste** | Us | Fabric | Declare waste on a roll (R15) |
+| Counting or recording mistake | Us | Both | A short settled as never there |
+
+19 reasons: 11 in the floor's list, 8 in Job Work's. `tools/check-floor-reasons.ts` checks the owner's seven are there with their payers, no name twice, and none of the retired ones.
+
+**The three questions, with the answers the owner confirmed:**
+
+1. **One reason for each place, or one reason with the payer worked out from where it was found?** One for each place, each with one payer, as the master and both builds work today. No code change: "Stitching damage" (our floor, the contractor) and "Damage at outside unit" or Job Work's "Workmanship fault at outside unit" (the unit) are separate reasons.
+2. **Rename Job Work's "Stitching or workmanship fault" to say where it happened?** Yes (the owner, 12 Dec 2026, replacing the first answer "not now"). It becomes **"Workmanship fault at outside unit"**, so nobody picks it for work on our own floor, where "Stitching damage" is the reason. The Job Work Out session makes the change in its own file, `jobWorkLossReasons.ts`; this build does not touch that file. A row already in a database is renamed in place, not added again, so the rows that name it keep it.
+3. **Switch off my older demo reasons?** Five of the seven are on the owner's list and stay. The demo seed switches off the other two: "Unit damage", now "Damage at outside unit", and "Workmanship", now Job Work's "Workmanship fault at outside unit". It never deletes them, since rows may name them.
+
+Nothing was run on the shared demo database. The seed brings a demo to this list the next time it is seeded.
+
+**Decided, 12 Dec 2026:** the owner confirmed the list above and its answers, with one change to answer 2: Job Work's workmanship reason is renamed "Workmanship fault at outside unit", by the Job Work Out session. Nothing changes in this build's code. On live the reasons are entered by hand in Masters → Loss Reasons once Phase 3 is live (§21), never from a seed. The first active reason for pieces makes reasons required on the floor.
+
+### 16.3 Migrations (local only)
+
+Phase 3 now has four, all local, none on live: `20261214150000_users_email_optional`, `20261214150100_sticker_contractor_login`, `20261214150200_floor_contractor_source` and `20261214150300_wip_entry_loss_reason`. The new one is additive (one nullable column with its index and key), checked with `migrate diff` (only the old drift left) and applied to the demo, clean and both live-copy databases. On live: after "APPROVED FOR LIVE", in the §13.5 order.
+
+### 16.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-floor-reasons.ts` (new): reasons on count-in, settle, Record work, Decide, a unit's return; one row per reason; refusals (none, fabric-only, switched off, not a loss bucket); undo nets by reason; capture on return and send-back; FG In packs the scanned bundle first; with no reasons, the words as before | 23 / 0 |
+| `tools/check-challan-rolls.ts` (new): E35 through the functions — hand-over, link, tracked only, once only, sticker page, sent on, cancelled, moves read back, nobody to sign; back from the unit — refusals (not on the challan, a loss with no reason, more than held, not accounted for), the same sticker back with the measured metres, used and lost, the hand-over closed, a short held against the unit, the receipt link, the receipt cancelled and refused once the roll moved, an untracked roll used up | 29 / 0 |
+| `e2e/api/contractor-bundles-test.mjs` (new): My Work bundles; S5 count-in own and refused for another's; E28; reasons on own work; another's step refused; Decide and the bundle scan stay the office's; E18; E29; E30; the bundle scan's sentence, a phone link (E27) and a code that is no bundle | 23 / 0 |
+| `e2e/browser/floor-scan.mjs` (new): count-in scan refuses another order's bundle and adds one once; Record work refuses one on its way and fills one in hand, asks why; the contractor pick; New transfer from a scan; on a phone, the camera button, a scanned bundle counted in and worked on from My Work; dark and light, 360 px | 24 / 0 |
+| `tools/check-floor-capture.ts`: + a send with nobody named takes the sending step's contractor | 9 / 0 |
+| `tools/check-production-floor.ts`: runs with the reasons switched off in its own rolled-back transaction, so it keeps checking the floor as before (the reasons are the new check's) | 91 / 0 |
+| Every earlier check: phone 17, sticker resolve 43, lay figures 28, sticker tracking (demo 103, copy of live 99), packet FIFO 30, cartons 28, garment tags 17, job work 31, API scan 36, browser sticker pages 26, browser floor 14, contractor login 43, contractor screens 17, email optional 16 | all passed |
+| `tools/check-job-work-out.ts` (Job Work Out's) | 265 / 0 on the last run. Twice before it was 264 / 1: "the 2 damaged leave stock at their value" expected ₹38.19 and got ₹38.21, then ₹38.20. The inspection takes damaged goods out of the hold at the hold's average rate, and each run of the check leaves goods in the hold on the shared demo, so the average moves from run to run. This build writes no stock. For the Job Work Out session. |
+| Type checks, API and web | clean |
+
+### 16.5 Lists read only to their first page (owner, 12 Dec 2026)
+
+New transfer took a scanned bundle's job card, missing from its list of open cards, to be closed. Its list was the first 200; and a scan before the list had loaded at all did the same. Both now open the card (`f690245f`). The same pattern was looked for across the code: a list read to its first page (a `limit`, or a `take` with no paging), and a record not in it then treated as closed, missing or not allowed.
+
+One fact sits behind several: the masters' list address returns at most 200 rows whatever `limit` asks for (`apps/api/src/lib/crud.ts`, `MAX_PAGE_SIZE = 200`), sorted by name or code, so the records past it are those that sort late.
+
+**Fixed here** (this build's code, or the floor's):
+
+| Where | What went wrong past the cap | Now |
+|---|---|---|
+| `services/jobCard.service.ts` `loadCards` | It read the newest 1,000 cards of orders not closed, then dropped the done ones: an older open card left the job-card list, the board, the stage sheets and the stage tabs' counts. (The demo has 285 such cards, so it was not yet reached.) | Reads every matching card, a thousand at a time. |
+| `production/floor/SendOnDialog.tsx` | The route's own outside unit, past the first 200 suppliers, showed as "Pick the unit…" (it was still saved). | The route's unit is always offered. |
+| `inventory/FinishedGoodsDialog.tsx` | An order past the open orders listed (300): FG In did not know it was job work, so it priced the customer's pieces at our rate and could refuse the save for want of a BOM cost. | The order is read on its own and joins the list. |
+| `settings/ContractorLoginDialog.tsx` | Contractors past the first 200 could not be given a login, and one past it showed blank on its own login. | Every contractor is read. |
+
+**For other sessions** (their code: found by reading it, not run; the two most serious were checked by eye). Each is "a list's first page, then not-in-the-list taken as closed, missing or not allowed":
+
+| # | Area | Where | Past the cap | How serious |
+|---|---|---|---|---|
+| 1 | Job work | `inventory/jobWorkOrders/JobWorkOrderDialog.tsx`: MOs `limit=200`, sales orders `options` (300) | Editing a draft whose MO or SO is past the cap: "whose" is lost, and the save forces every line to `OWNED` — the customer's material saved as ours. | High |
+| 2 | Purchase | `purchase/PurchaseBillDialog.tsx`: suppliers `limit: 500` (gets 200) | The supplier is not found: no payment terms (no due date), tax mode null so CGST+SGST is shown and priced for an unregistered or other-state supplier, TDS default and the PAN check skipped. | Medium-high |
+| 3 | Purchase, masters | PO and bill dialogs: HSN/SAC `limit: 500` (gets 200; SAC 99… sort last); `MasterFormDialog` 200 for suggestions | A charge type's default SAC taken as switched off: the charge falls to manual and its GST is lost. Item and category forms say a code "is not in Masters → HSN / SAC Codes yet". | Medium |
+| 4 | Job work | `routes/jobWorkOrders.routes.ts` (100 open orders per job worker) and `JobWorkDialogs.tsx` | Send out from an order's page: the order is silently unpicked and cannot be picked again. | Medium-low |
+| 5 | Purchase | `purchase/PurchaseOrderDialog.tsx`: styles `limit: 500` (gets 200), suppliers (200) | Lines from a requisition lose their style link ("Not in master") and are saved unlinked; the supplier's tax mode, bill-to and "Kind attention" are lost. | Medium |
+| 6 | Job work | `routes/inventory.routes.ts` (the 500 oldest rolls) and `JobWorkDialogs.tsx` roll scan | A real roll scanned is refused: "not one of these rolls in this store". | Low-medium |
+| 7 | Masters, job work | `masters/JobWorkerStore.tsx`: warehouses `limit=200` | Says a job worker has no store when it has one; creating one is then refused (`HAS_STORE`). | Low |
+| 8 | Job work | `JobWorkDialogs.tsx` receive, `jobWorkOrders/InspectDialog.tsx`: stores capped at 100 | The store goods left from is not found: they are set to come back into another store. | Low |
+| 9 | Inventory | `inventory/CustomerMaterialDialog.tsx`: customers 300 (gets 200), sales orders 300 | Reopening a receipt shows a blank customer and order; the QC hand-over summary prints no customer. | Low |
+| 10 | Purchase | `purchase/PurchaseNoteDialog.tsx`: suppliers | The print preview loses the supplier's state code. | Low |
+
+Near it, not the same pattern (the record is simply not offered): `/production/plannable` takes 300 orders before filtering; the credit note lists 200 invoices; suppliers and customers past 200 cannot be picked in a new PO, bill or customer receipt; "print group" prints at most 500 stickers.
+
+---
+
+## 17. Phase 4 as built: process fields (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-4`, stacked on `feat/sticker-tracking-phase-3` (it builds on Phase 3's Record work). Local only: not pushed, no pull request, nothing on live.
+
+### 17.1 What is built
+
+**Each process keeps the fields recorded at it (R31).** `Operation.captureFields`, a list of `{ key, label, type, unit, options, required, min, max, appliesAt }`:
+- `type` is `number`, `text`, `choice` (pick from a list), `date` or `yesno`;
+- `appliesAt` says when it is asked: `work` (with Record work), `return` (when goods come back from an outside unit) or `close` (when the pieces are sent on from the step).
+
+Process Master's save checks the template (`services/sticker/captureFields.ts`, `templateSchema`):
+- keys unique, lower-case, and kept when the field is renamed;
+- names unique;
+- a count is never a field: a name or key like done, damaged, rejected, rework, short, B-grade, received, pieces or qty is refused, saying the floor keeps it already;
+- a choice needs two options;
+- the lowest is not above the highest;
+- at most 20 fields.
+
+It also tidies the template: a unit, lowest and highest only on a number, options only on a choice.
+
+**The editor (Masters → Processes).** A section "Fields recorded at this process" (`ProcessFieldsEditor`):
+- one card per field: name, kind, when asked, required, and by kind the unit, lowest and highest, or the options;
+- move up or down, remove, add (up to 20);
+- what is wrong with a field shows under it as it is typed;
+- beside the list, the form as a phone shows it, point by point, and it can be filled in to try it;
+- a new field's key follows its name until it is saved, then stays.
+
+The Processes list has a "Fields recorded" column.
+
+**A save checks its values and keeps them as they read (R31).** `WipEvent.data` holds `[{ key, label, unit, value }]`:
+- The values are checked against the step's process for the point the save is at (`services/sticker/processData.ts`). Any other key is refused, including a field asked at another point.
+- Each value is kept in its own form: a number as a number, text trimmed (at most 200 characters), a choice as the option's own spelling, a date as `YYYY-MM-DD`, yes or no as true or false.
+- Each value is kept with the field's label and unit as they are at the save, so renaming or removing a field later never changes how an old entry reads (S8).
+- A refusal names the step and says what is wrong: "Washing: Shrinkage length is 0 to 15 %, not 20."
+
+Where values are asked:
+- **Record work** (`work`). Required fields are asked when pieces were done. A save of damaged, failed or short pieces alone is not asked for them.
+- **Back from a unit** (`return`). Required fields are asked when pieces were accepted.
+- **Send on** (`close`), from the sending step's process, checked before anything is written. They are kept on the send's event, which is filed under the step the pieces go to, as sends are.
+
+The floor (`flowSummary`) gives each step its process's fields, and My Work gives each bundle in hand the fields of its step.
+
+**The forms.** `ProcessFieldsForm` puts one box per field, in the template's order, sized for a phone:
+- a number box (`StepInput`, never capped, so a figure above the highest is said to be out of range rather than quietly lowered);
+- a text box;
+- a pick from the options;
+- a date;
+- Yes and No buttons.
+
+It appears in Record work, Back from a unit, Send on, and My Work's Record work on the phone. The screen says what is missing or wrong in the server's own words (`lib/processFields.ts`) before saving, and the server checks again.
+
+**Where saved fields are read.** In their own words, as saved ("Recipe: Stone · Load no.: L-17 · Shrinkage length: 3 %"):
+- the job card's day-by-day log (beside the document);
+- a bundle's line on the stage;
+- the sticker page's story;
+- the order's event list.
+
+**Short at the step (§4.3).**
+- Record work has a **Short** column, with a reason per line as for damaged (`shortReasonId`), required once the master has reasons for pieces. The pieces go `WIP → SHORT` at the step, with the reason on the row.
+- **Decide** settles them, as a transfer's short is settled:
+  - **found**: back in hand, by anyone who may decide;
+  - **written off**: by a production manager, keeping the reason the short was recorded with.
+- A transfer's short at the same step stays the transfer's. Decide takes only what was recorded short at the step (`houseShort`: short held there, less what is open on transfers counted in there) and says so when asked for more.
+- An undo of Record work is refused once the short it recorded has been found or written off, so it can never take a transfer's short instead.
+- The stage shows "N pcs short when counted here — found, or written off", whose Decide opens on the short.
+- Decide now offers the pieces waiting for a decision first: damaged, failed, short, and then done found faulty after all.
+
+**The stage sum (R32).** Record work has a "Stage sum" column, live per bundle as numbers are typed: "Received 10 = 6 done + 1 short + 3 in hand".
+- It is read off the floor ledger (`services/sticker/stageSum.ts`, `bundleStageSums`):
+  - received: counted in, an excess, a short found on its transfer, or straight into a unit's hands;
+  - against it, what work and a unit's return made of it: done, damaged, rejected, rework, B-grade, short;
+  - plus what went on or was packed straight from hand.
+- Pieces put back in hand to be worked again (rework done at a check, a short found) show as "+ N back again" beside received, so nothing is counted twice.
+- When more is typed than is in hand, the sum shows in the warning tone and the save is refused, so a bundle closes at a step only when the sum holds.
+
+### 17.2 Where it departs from the prompt or this note
+
+- **Required fields are asked when pieces were worked**, not on every save: a save of losses alone is not asked the recipe. Otherwise a damaged piece found before any washing could not be recorded.
+- **`close` is "when sent on".** There is no other moment a bundle closes at a step. The values go on the send's event. At the last step the pieces go into finished goods instead, which asks no fields, so "when sent on" fields of a last step's process are not asked.
+- **The stage sum shows on Record work**, the stage's own form. Count in, Back from a unit and Send on keep their own totals. R32's "will not close a bundle until it holds" is the ledger's rule already: nothing leaves hand that is not there.
+- **B-grade is in the sum.** R32's list leaves it out, but B-grade pieces are an outcome at the step in this ERP.
+- **`floor.service.ts`** (§7): `recordWork` has `data`, `short` and `shortReasonId`, as §7 planned. Beyond that:
+  - two lines each in `dispatch` and `vendorReturn` for the fields (the schema spread and the `postEvent` spread, as §7 rule 1);
+  - `decide` takes `SHORT`, with `houseShort`;
+  - `undoEvent` has the short guard.
+  
+  Job Work Out's follow-up PR may touch `dispatch` and `vendorReturn`, so these are small and in the same shape as Phase 3's.
+
+### 17.3 Migration (local only)
+
+`20261214150400_sticker_process_fields`: `operations.captureFields` and `wip_events.data`, both nullable JSON. Additive: no existing row changes, and old code never writes them. Applied with `migrate deploy` to the demo, clean and both live-copy databases. `migrate diff` shows only the old drift. On live: after Phase 3's four, with "APPROVED FOR LIVE", in the §13.5 order.
+
+### 17.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-process-fields.ts` (new). Without a database: the template rules (keys, names, counts refused by name or key, choices, ranges, 20 fields); values (shrinkage 20 refused with the range, required only when work was done, a stray key or one from another point refused, choice in its option's case, numbers from text, yes or no, dates); how a saved entry reads; Process Master's schema. On the demo, rolled back: S8 at washing, refused and saved; the rename leaves the old entry reading "Load no."; a short with no reason refused, then saved with it; a decision cannot take a transfer's short; found, and written off by a manager only; an undo refused once its short was settled; the transfer's own short still settled on the transfer; Send on asks "Dried"; Back from a unit asks the unit's lot no. and refuses a work field; the floor's steps carry their fields | 56 / 0 |
+| `e2e/browser/process-fields.mjs` (new), data from `tools/e2e-process-fields-setup.ts` (ZZTEST, demo only). Process Master: list column, editor, phone preview, a count refused. Record work: fields asked, the live stage sum, a short asks why, the recipe asked, shrinkage 20 refused and Record waiting, saved with labels and units; the API refuses 20 too. The rename saved with its key; the log still reads "Load no.". The short decided as found. Send on asks "Dried". A contractor's phone: My Work asks the fields, records them as theirs under the new name. Dark and light, 360 px, nothing spills sideways | 33 / 0 |
+| Every earlier check: phone 17, floor capture 9, floor reasons 23, challan rolls 29, lay figures 28, sticker resolve 43, production floor 91, packet FIFO 30, cartons 28, garment tags 17, sticker tracking (demo 103, copy of live 99), job work 31, API scan 36, browser sticker pages 26, contractor login 43, contractor screens 17, browser floor 14, email optional 16, contractor bundles 23, floor scan 24 | all passed |
+| Browser sticker pages, in the full run | 18 / 1 once: the scanner-mode burst (C5) timed out waiting for the page to open. Run again on its own: 26 / 0. Nothing it covers was changed in Phase 4. |
+| `tools/check-job-work-out.ts` (Job Work Out's) | 264 / 1: "the 2 damaged leave stock at their value" expected ₹62.50, got ₹61.20. The shared demo's hold-average drift noted in MIGRATION-NOTES, now larger as leftovers pile up. Job Work Out's code and check are unchanged here. |
+| Type checks, API and web | clean |
+| `migrate diff` against the clean copy | only the five old drift lines |
+
+
+---
+
+## 18. Phase 5 as built: wash lots and bundle split (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-5`, stacked on Phase 4. Local only: not pushed, no pull request, nothing on live. Before it, Phases 3 and 4 were rebased onto `main` (#159 moved the API's app out of `index.ts` into `app.ts`): the one conflict, `index.ts`, was resolved by keeping main's file and putting Phase 3's three additions (the My Work routes, the PIN rate limit, `/api/my-work`) into `app.ts`. Type check clean; contractor login 43 / 0 after it.
+
+### 18.1 What is built
+
+**Built to the owner's decision of 12 Dec 2026 (§4.0): a bundle keeps its sticker through the wash.**
+
+**A process says whether bundles go through it in lots.** Masters → Processes has "Bundles go through it in lots (wash lots)" (`Operation.worksInLots`). Its stage then shows a **Wash lots** panel.
+
+**Start wash lot (R25).** Scan or tick the bundles in hand at the washing step (`StartWashLotDialog`):
+- all of one order (E22: another order's bundle is refused, naming it);
+- each whole;
+- none already in a lot not yet closed;
+- all on our floor, or all with one wash unit.
+
+A bundle not there is refused with where it is, in the scan box's own sentence. The lot gets its code from the new `WL` series (WL-2627-0001), a link from each bundle with its pieces, the step's contractor or the one picked, the recipe and a note. Nothing moves on the floor. Its tag opens to print.
+
+**Washed**: the lot is out of the machine and waits to be counted out.
+
+**Count out (R26), the usual way: bundle by bundle, under their own stickers.**
+- Every piece of each bundle comes out, or is damaged, rejected (a shade-off) or short, each loss with its reason. Refused otherwise, naming the bundle: "B002: 11 pieces in the wash, but 10 accounted for (10 out)".
+- On our floor it is one Record work; at a wash unit, the unit's return on its open job work order. A piece lost at the unit is damaged at the unit (chargeable to it), on a line of its own with its reason.
+- The process's fields are asked as Phase 4 set: with the work on our floor, when goods come back at a unit.
+- The event carries the lot's id.
+
+**When the washer mixed the bundles** (a box on the same window, with how they were mixed, required): counted out size by size instead.
+- Per size: in = out + damaged + rejected + short. More out than in is refused (E23), as is a size not in the lot.
+- One `REGROUP` event moves every piece in the lot into new bundles made out of the lot, numbered on from the order's last (`ProductionBundle.washLotId`).
+  - The new bundles are made by what comes out, in the cutting's bundle size, and a size's losses go on its last new bundle.
+  - A new bundle's own count (its sticker) is the pieces that come out in it.
+- The work is then recorded on the new bundles, with links from the lot to each. Their stickers open to print; the window shows them before the save.
+
+**The ledger's rule for `REGROUP` (§4.2)**, in `postEvent`:
+- it names its lot;
+- every place, colour line and size nets to nothing;
+- pieces come only from bundles linked into the lot and go only into brand-new bundles made out of it, never a bundle that does both.
+
+**Undo count-out** (production edit) takes back the work and then the re-bundling, while the pieces are still where they were put. New bundles stay on file, empty, their links undone. The lot is washed again.
+
+**Cancel** (a lot not counted out): its links are undone and its bundles are free for another lot.
+
+**Bundle split (R24, E21).** "Split a bundle" on the stage's bundles tab, for a production manager (`SplitBundleDialog`):
+- It splits a bundle where its pieces lie, in hand or done at the step, on our floor or with a unit.
+- The pieces going ahead get a new bundle numbered on from the order's last, made from it (`parentId`, `splitAtStepId`, its plies). The `SPLIT` event and a link carry them.
+- Both stickers open to print.
+- Refused for a bundle holding pieces made as another size, and for all of it ("send it on whole"). Undone while the pieces are still where they were put.
+
+**Where it shows:**
+- **The wash lot's sticker page** (`/s/WL-…`): what it is, where it stands (In the wash, Washed, Counted out, Cancelled), its bundles and pieces, the unit or contractor, the order, and its history (into the wash, washed, and every floor event on its bundles and on bundles made out of it from then on).
+- **The tag** (`/print/wash-lots`, 75 × 50 mm): its code as a QR with the sticker link and as bars, the order, the step and unit, the recipe, the bundles that went in with their pieces. A reprint keeps the code and is audited.
+- **The stage's day-by-day log and the order's events** name the lot. Pieces handed on by a split or a re-bundling count once in the stage sum (R32): received by the new bundle, not by the one that gave them.
+
+### 18.2 Where it departs from this note or the prompt
+
+- **Start takes bundles already in hand at the washing step.** §4.3 had a bundle still done at the step before sent with the lot, in the same transaction. That would leave it on its way, not countable. It is refused instead, saying where it is, so the transfer card stays the record of the move.
+- **`Operation.worksInLots`** is new (not in §2's diff). Nothing in code may name washing, so a process says it works in lots.
+- **New bundles in a re-bundling follow what comes out**, in the cutting's bundle size, the losses on the last of each size. With S4's figures, a bundle size of 21 or more gives one bundle of 21 out and 1 rejected; the check uses a bundle size of 11, so 22 in becomes 11 + 11.
+- **At a wash unit there is no "short"**: a unit's return has none. Pieces lost there are damaged at the unit, chargeable to it, each with its reason.
+- **Contractors on their own phones** do not start or count out lots yet: the office or a supervisor does (Q1's default: supervisor mode first). Their logins are refused by the existing scope.
+- **Track & trace** opens a wash lot through its sticker page; its own search reaches it through the order.
+
+### 18.3 Migrations (local only)
+
+- `20261214150500_sticker_regroup_enums`: `REGROUP` and `WashLotStatus`, alone, as Postgres needs.
+- `20261214150600_sticker_wash_lots`: the `wash_lots` table; `washLotId` on bundles and floor events; `operations.worksInLots` (default off); the `WL` series for every company. Also in `seed-core.ts` and Settings' series labels.
+
+Both are additive. They were applied with `migrate deploy` to the demo, clean and both live-copy databases, and `migrate diff` shows only the old drift. On live they go after Phases 3 and 4's five, with "APPROVED FOR LIVE".
+
+### 18.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-wash-lots.ts` (new), rolled back. Start: only where the process works in lots; a bundle not there, with where it is; E22; a bundle in another open lot; the WL code and links. Count out: unaccounted and too many refused, a shade-off with no reason refused; bundle by bundle under their own codes; E24 shade-off on its own bundle with its reason and payer; the short; undo; cancel. S4 (mixed): E23, a size not in the lot, new bundles numbered on (11 + 10, 10), nets to nothing size by size, the reject on the last new bundle, links, the lineage up through the lot to the bundles and the lay, the stage sum for a new bundle and the giver; the ledger's own refusals; undo leaves the new bundles empty. A wash unit's lot through its return, a lost piece damaged at the unit with its reason. E21 split: manager only, not all of it, numbered on from where it lay, its link, undo. E34: a garment from a bundle on two rolls traces to both with their plies. The lot's sticker and story | 40 / 0 |
+| `e2e/browser/wash-lots.mjs` (new), data from `tools/e2e-wash-lots-setup.ts` (ZZTEST, demo only). Process Master's box; start by scan and "All of them", the tag printed; washed; counted out bundle by bundle with a reject's reason; undo; mixed, by size, with the preview and how, the new stickers printed; the lot on its sticker page with its history; a manager's split with both stickers printed; the panel on a 360 px phone, dark and light | 24 / 0 |
+| Floor checks after the server part: production floor 91, floor reasons 23, process fields 56, floor capture 9, sticker tracking 102, lay figures 28, sticker resolve 43 | all passed |
+| Type checks, API and web | clean |
+
+
+---
+
+## 19. Phase 6 as built: reports (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-6`, stacked on Phase 5. Local only: not pushed, no pull request, nothing on live. The reports read what is there; one migration came with the owner's turnaround decision (§19.5).
+
+### 19.1 What is built
+
+The §9 reports, through the report registry like every other: each has its filters, analysis, caveats, Excel (Summary + Data, a Pivot where it helps), CSV and print. They sit under Reports → Production. Following the owner's rule of fewer reports with tabs, the eight subjects are four new reports and a second tab on Roll Reconciliation.
+
+| Report (tab) | What it reads | Reconciles to |
+|---|---|---|
+| **Roll Reconciliation — Rolls** (Phase 2) | Hand-overs, lays' roll rows, declared waste | The package moves |
+| **Roll Reconciliation — Consumption against BOM** (new tab) | Lay by lay: (laid + damaged at the lay) ÷ pieces cut, rejects included; a typed lay's used + wasted. Against the order line's BOM for that fabric, size by size where the BOM gives a size its own quantity, with its wastage. Over / under in the fabric's unit, and % | S1: 1.55 m a piece |
+| **Floor Differences** (R33) | Every difference, newest first: fabric short (or over) at count-in, damaged or short on a lay, declared waste; pieces rejected at a lay (by size); pieces damaged, rejected or short at a stage, including in the wash. Each row: where found, who held it (the sender for a count-in short), the reason, who pays (from the reason), where it stands. For a piece: waiting, or what was decided (reworked, B-grade, written off, passed, checked again, found, never sent). For a short: waiting to be settled, or settled. Totals by unit: metres and pieces never added | One row per +DAMAGED, +REJECTED and +SHORT entry not undone, and per lay reject by size |
+| **Floor Performance — Stage yield** | Order by order and stage by stage: in, done, damaged, rejected, rework, B-grade, short now, in hand, at a unit, done to send on; yield = done ÷ in. Through the same figures the stage sheets show | `balancesOf`: in hand, waiting, short |
+| **Floor Performance — Turnaround** | Bundle by bundle at each stage: days on the way (sent → counted in) and at work (counted in → sent on; at a unit, sent → back). Late at an outside unit against its job work order's due date; on our floor against the process's normal turnaround, or the days-held setting where it names none (§19.5). On time, late, still there (late), no due date; and what each due date came from | — |
+| **Floor Performance — Scan rate** | Week by week, stage by stage and person by person: entries whose bundles were all scanned, out of all | — |
+| **Contractor Scorecard** | A month (this month when blank). Each contractor's confirmed work: pieces handled, fabric laid, on time, damaged, rejected, short and rework rates, fabric lost on their lays against the cutting norm, pieces and metres they pay for. **Planned, not confirmed is a column of its own and is scored nowhere** (owner, 12 Dec 2026) | The work entries named to contractors that month, confirmed and planned apart |
+| **Live WIP Map** | Every open sticker and who holds it: each bundle place by place (in hand, done and waiting, on its way, damaged, at a unit…) and each roll on the floor, with days held and those held too long (the days-held setting) | The open balances; the packages on the floor |
+
+### 19.2 Where it departs from this note or the prompt
+
+- **Five report entries, not eight**: Consumption against BOM is Roll Reconciliation's second tab (both are fabric on the floor), and Stage yield, Turnaround and Scan rate are the tabs of Floor Performance.
+- **The time norm** (owner, 12 Dec 2026, §19.5): at a unit, the job work order's due date; on our floor, a new "Normal turnaround (days)" on the process, falling back to the days-held setting.
+- **The scorecard's fabric loss norm** is the cutting process's own loss norm, else the default process loss norm (Settings → Preferences), as job work uses.
+- **A lay's reject has no reason field** (R12 kept it by size), so its row reads "Reason not recorded".
+- **Shares are fractions to the engine** (0.2 prints 20%), as every other report.
+
+### 19.3 Fixes to Phase 5 found here
+
+Running the trace-link backfill check on the demo after the browser tests showed:
+- A manager's split wrote its link as `SPLIT` keyed by the event. The backfill writes `BUNDLE_SPLIT` keyed by the bundle made, so the two disagreed.
+- The backfill did not know bundles made out of a wash lot.
+
+Both are fixed on the Phase 5 branch (its fourth commit): the split writes the backfill's form, the backfill plans lot → bundle links and an undone split, and a bundle's link into a lot (the lot's own record) is not called stray. Two split links my own browser test had written in the old form on the shared demo (ZZTEST, today) were marked undone, and the backfill wrote them again.
+
+### 19.4 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-floor-reports.ts` (new), read only, on the demo: every tab runs with its defaults and builds its workbook; the live WIP map's pieces are the ledger's open balances and its rolls the packages on the floor; stage yield agrees with the balances on 68 stages of 40 open orders; the difference log has a row for every floor loss and lay reject; every row says who pays; the scorecard scores the confirmed pieces (160) and keeps the planned (63) apart | 15 / 0 |
+| S10 in `check-sticker-tracking.ts` (S1's scenario, rolled back): the difference log has the 0.60 m short at count-in (the sender's, the supplier paying), the 1.20 m damaged on the lay (Weaving flaw, the supplier), the 1 rejected size at cutting; consumption 1.55 m a piece; the WIP map's pieces are the ledger's | 107 / 0 (5 new) |
+| S10 in `check-wash-lots.ts`: the shade-off at the wash ("Shade variation", the supplier, waiting a decision); stage yield at the wash against the balances; the WIP map with the new bundles | 43 / 0 (3 new) |
+| `e2e/browser/floor-reports.mjs` (new): Reports → Production lists them; each opens, every tab too; each downloads as Excel; a report fits a 360 px phone, dark and light | 25 / 0 |
+| Type checks, API and web | clean |
+
+### 19.5 Turnaround against each process's own norm (owner, 12 Dec 2026)
+
+- **Work at an outside unit** is late against its job work order's due date. One whose order names no due date is never late; it is listed apart as "No due date", with an exception on the report saying how many.
+- **Work on our floor** is late against the process's **Normal turnaround (days)**, a new box in Masters → Processes (whole days, 0–365). Left blank, the days-held setting decides, as before.
+- The Turnaround tab has a **Due by** column: the job work order, the process, or the days-held setting. The Contractor Scorecard's "On time" follows the same rule.
+- **Migration** `20261214150700_process_normal_turnaround`: `operations.normalTurnaroundDays`, nullable. Additive. Applied with `migrate deploy` to the demo, clean and both live-copy databases; `migrate diff` shows only the old drift.
+
+| Check | Result |
+|---|---|
+| `tools/check-wash-lots.ts`, rolled back. On our floor: 0 days, late by the process; 5 days, due 5 days after the count-in, not late yet; blank, the setting decides; whole days only. At a unit due yesterday: late by the order, its process's own norm unused. No due date: "No due date", never late | 49 / 0 (6 new) |
+| `tools/check-floor-reports.ts`, read only: every bundle-stage on the demo has its due date by the rule (181: 177 by the setting, 4 at a unit; no process on the demo names one yet) | 16 / 0 |
+| `e2e/browser/floor-reports.mjs`: Process Master has the box; the Turnaround tab shows Due by | 27 / 0 |
+| `e2e/browser/process-fields.mjs` (Process Master's form) | 33 / 0 |
+
+---
+
+## 20. Phase 7 as built: saves kept on the phone with no signal (12 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-7`, stacked on Phase 6. Optional in the prompt; built at the owner's word ("complete remaining phases"). Local only: not pushed, no pull request, nothing on live. **No migration**, and no change on the server.
+
+### 20.1 What is built
+
+- **A queue in the phone's browser** (`lib/offlineSaves.ts`, IndexedDB). A save that cannot reach the server waits there with its client key, what it was in words, when it was saved and who saved it:
+  - "cannot reach" means no answer (no signal), or 502, 503 or 504 (the server waking);
+  - a refusal is an answer: it is shown as before and never kept.
+- **My Work** (the contractor's phone) sends its three saves through it: a bundle's count-in, a roll's count-in, and Record work. Kept, the card says "Saved on this phone: waiting for the signal" and its button stops, so it is not saved twice.
+- **Sending them** (`KeptSavesPanel`):
+  - how many wait, in words, with **Send now**;
+  - they go by themselves when the signal returns (`online`), when My Work opens, and every half minute while any wait;
+  - one sent clears; one the server refuses moves to **Could not save**, with the server's reason, until the person taps **Read**.
+- **The server is unchanged.** It checks every save again when it arrives (the pieces, the holder, the order, the contractor's scope) and stores it once by its key. A save that did reach the server before the signal dropped comes back as "already saved" and clears. The phone's clock (`capturedAt`) is when it was saved on the phone; the server's (`createdAt`) is when it arrived.
+- **Only the person who saved them** sees and sends their kept saves. Another person signing in on the same phone never sends them as theirs: they wait for the one who made them.
+
+### 20.2 Where it departs from the prompt
+
+- **Only My Work keeps saves.** The office's windows are on a desk on a wire; a save there that fails says so, as before.
+- **"Each saved scan"**: every My Work save is kept, scanned or typed; `scanned` stays what it was when saved.
+- **Without a browser database** (a private window, a locked-down phone) nothing is kept: the save fails as it always did.
+
+### 20.3 Checks
+
+| Check | Result |
+|---|---|
+| `e2e/browser/offline-saves.mjs` (new), bundles from `tools/e2e-bundle-setup.ts` (ZZTEST, demo only), a contractor's phone at 360 px. With no signal: a count-in and Record work are kept, the phone lists 2 waiting, nothing reaches the server, the page fits. Meanwhile the office records 4 done on the bundle. The signal returns: one sent and one refused, said in words. The count-in is saved once, signed in, with the phone's clock from when it was counted. The work, more than is now in hand, is under "Could not save" with the server's reason until read; nothing is left waiting | 13 / 0 |
+| Type check, web | clean |
+
+
+---
+
+## 21. Shipping, phase by phase (12 Dec 2026)
+
+For the owner, who ships them one at a time, in order. Each branch is stacked on the one before; the stack sits on `main` at `6b07dada` (#173, 14 Dec 2026) and is rebased onto `main` at the start of each working day. Pull requests here are squash-merged, so after each merge I rebase the next branch onto `main`, which drops the commits already merged, and run its checks again before it goes up. Each phase's migrations run on live **before** its pull request is merged (docs/05; `MIGRATION-NOTES.md`): back up, `migrate status`, `migrate deploy`, as §13.5. Nothing below is on live yet.
+
+| Phase | Branch | Migrations, in order | After it is live, a person sets up |
+|---|---|---|---|
+| 3 — contractors scan bundles | `feat/sticker-tracking-phase-3` | `20261214150000_users_email_optional`; `20261214150100_sticker_contractor_login`; `20261214150200_floor_contractor_source`; `20261214150300_wip_entry_loss_reason` | 1. Settings → Company → Default country code: `+91`. No contractor can be given a PIN before it. 2. Settings → People: a phone + PIN login for each contractor who scans. 3. The loss-reason list of §16.2a (decided by the owner, 12 Dec 2026), entered by hand in Masters → Loss Reasons (never from a seed): all 19, leaving out any of Job Work's eight already there. Job Work's workmanship reason is "Workmanship fault at outside unit"; if live still has it as "Stitching or workmanship fault", it is renamed in place, not added again. The first active reason for pieces makes reasons required on the floor. 4. The Job Work Out session adds its two calls for rolls coming back from a unit (§7 rule 8). Until then a roll's hand-over to a unit stays in transit. 5. Still from Phase 2: "Keep tracking after issue" on the fabric categories, and the sticker link address in Settings → Company. |
+| 4 — process fields | `feat/sticker-tracking-phase-4` | `20261214150400_sticker_process_fields` | Nothing required. Masters → Processes: add the fields each process records (washing's recipe, load no., shrinkage). A required field then has to be filled in when work is recorded there. |
+| 5 — wash lots and bundle split | `feat/sticker-tracking-phase-5` | `20261214150500_sticker_regroup_enums`; `20261214150600_sticker_wash_lots` (it also adds the `WL` number series) | Masters → Processes: tick "Bundles go through it in lots" on the washing process(es). Settings → Number series: check the WL series reads as wanted. The print settings' notes: bundle and wash-lot tags on synthetic label stock for the wash. |
+| 6 — reports | `feat/sticker-tracking-phase-6` | `20261214150700_process_normal_turnaround` | Optional: Masters → Processes → Normal turnaround (days) for each in-house process. Where blank, the days-held setting (Settings → Preferences, 7 days) decides. Job work orders need their due dates for work at a unit to be judged. |
+| 7 — saves kept on the phone | `feat/sticker-tracking-phase-7` | none | Nothing. Contractors' phones need an ordinary browser window (not private browsing) for saves to be kept with no signal. |
+| 8 — paper cards and office entry | `feat/sticker-tracking-phase-8` | `20261214150800_paper_card_enums`; `20261214150900_paper_cards`; `20261214151000_card_contractor_time_zone` | Settings → Company: set the time zone; the floor's days are counted in it, and cards cannot be entered until it is set. Settings → Preferences → Paper cards: check the five settings (§22.6); the defaults are the owner's. For the photo of a card, file storage must be set up, as for other attachments. Print the work cards from a transfer's window and the lay sheets from a cutting issue. |
+| 9 — a lay of several colours | `feat/sticker-tracking-phase-9` | `20261214151100_multi_colour_lay` | Nothing. The cutting sheet's "With other colours" is there for any colour issued to a cutter. |
+
+**On live, after Phase 8 goes live and before any card is entered** (the owner, 14 Dec 2026): set Settings → Company → Time zone (for us, Asia/Kolkata). Nothing fills it in by itself. Until it is set, Enter from card refuses every card and the Contractor Day List does not open, both saying where to set it.
+
+**Checks, 14 Dec 2026, after the rebase and the renames** (one full run on `feat/sticker-tracking-phase-9`, `main` at `6b07dada`): everything passes on the demo, the Job Work Out check (391) included. On a copy of live every check that can run there passes, the paper-card (80) and lay-group (28) checks included. The floor checks of Phases 3–5 give their test item a GST rate when the database's finished goods have none, so they run there too. The production-floor, packet FIFO, carton and garment-tag checks run on the demo only, by design. The Job Work Out check needs its API, which runs on the demo. Backfill dry runs: nothing left to write (demo 6,804 links, copy of live 532). Type checks for the API, the web and the database package are clean. Every API and browser test passes on the demo. The floor-scan browser test first lost its connection to the test API: it reused a connection the API had closed while the test's setup ran. It now tries such a request once more, and passes. Each branch's checks are run again after it is rebased, before it goes up.
+
+**Order with Job Work Out Phase 5** (the owner, 12 Dec 2026). Job Work Out Phase 5 also changes `floor.service.ts`: send to a unit, floor challans and a unit's return. Sticker Phase 3 goes first, and Job Work Out Phase 5 is rebased onto it afterwards. Phase 4 changes the same file in the same places: `dispatch` (fields asked when sent on), `vendorReturn` (fields asked on a unit's return), `recordWork` and `decide`. Whichever of sticker Phase 4 and Job Work Out Phase 5 goes up second is rebased onto the other and its checks run again; if Job Work Out goes first, I rebase Phases 4–7 onto it. Phase 5 changes one line there (`floorOrderHead`); Phases 6 and 7 do not touch it.
+
+**No pull request that conflicts** (the owner, 12 Dec 2026). Before any of these branches goes up, and at the start of each working day:
+
+1. Fetch `main` and rebase the branch onto it, resolving every conflict on this side, so the pull request merges into `main` with none.
+2. Test it against every other session's open branch with `git merge-tree` (it changes no branch and no files). An open branch is one that `main` does not already hold and that merges into `main` cleanly. A branch that conflicts with `main` itself is out of date and is left out: its own session rebases it first.
+3. For each overlap, the pull request names the other branch, the file and who rebases. Under the agreed order, the branch that goes second rebases.
+4. Run every check again (the table above) on the rebased branch.
+
+Overlaps found on 12 Dec 2026 (`main` at `16869a0d`). Each is one or two places where both sides added lines at the same spot, and both are kept:
+
+| Other branch (session) | With | Files (places) |
+|---|---|---|
+| `feat/jwo-3-receive-inspect`, with `fix/grn-store-past-cap`, `fix/capped-lists-money-stock`, `feat/jwo-4-settle-bill-value` stacked on it (Job Work Out) | Phase 3 | `inspect.service.ts`: one import line each (1) |
+| the same chain | Phase 5 | `tools/backfill-trace-links.ts` (1) and `tools/check-sticker-tracking.ts` (1): Job Work Out tidied these two sticker tools; Phase 5 adds splits and wash lots to them |
+| `feat/jwo-5-floor` (Job Work Out) | Phase 3 | `productionFloor.routes.ts` (1), `SendOnDialog.tsx` (2), `MIGRATION-NOTES.md` (1), and the chain's `inspect.service.ts` line |
+| `feat/bom-fixes-costing` (BOM) | Phase 3 | `accessCatalog.ts` (1) and `Sidebar.tsx` (1): My Work and Style Costing added at the same place |
+| `feat/bom-fixes-costing` (BOM; found 14 Dec 2026) | Phase 6 | `reports/registry.ts` (1): BOM Register and Style Costing added just above the roll report whose comment Phase 6 changed |
+| `feat/book-grn` (purchase; out of date with `main`, so it rebases first anyway) | Phase 3 | `lockRow.ts` (1), `MIGRATION-NOTES.md` (1) |
+
+**Rebased 14 Dec 2026 onto `main` at `41e88a3b`**, and again onto `6b07dada` (#173, job worker stores; no conflict), after #162 (Book GRN), #163, #165 and #169 (Job Work Out), #170 (GRN drafts), #171 (BOM fixes and Style Costing) and #172 (Sampling). Every branch in the table above is now on `main`, and each overlap was resolved on this side:
+
+- Both kept: `accessCatalog.ts`, `Sidebar.tsx`, `reports/registry.ts`, `inspect.service.ts`, a user's relations in `schema.prisma`, and `MIGRATION-NOTES.md` (`main`'s entries first).
+- `productionFloor.routes.ts`: Job Work Out's imports and the sticker ones together.
+- `SendOnDialog.tsx`: `main`'s send to a unit, with its rate from the rate card and the challan's value from the BOM (the rate box is gone); the sticker build's unit fix, process fields and "Given to" on top.
+- `floor.service.ts`: `main` took the rate off the send; Phase 8 adds only who the bundles are given to.
+- `tools/backfill-trace-links.ts`: `main`'s database handle; Phase 5's splits and wash lots read through it.
+- `tools/check-sticker-tracking.ts`: `main` now checks the links of the chain it makes, not every link on file; Phase 5's wash-lot exception is kept there.
+
+Three changes on `main` needed changes here:
+
+- An MO is released only with an approved BOM for every line (#171), and a challan to a unit takes its value per piece from the BOM's lines (#165). Each check now makes an approved BOM for its own test colour (`tools/testBom.ts`, one line at ₹100), in the phase whose checks need it (3, 4, 5, 8 and 9).
+- Bundles go to a unit only once it is marked a job worker: the checks mark their test unit, inside their own transaction.
+- A floor job work order now opens as in progress, and in progress and open both count as live (`FLOOR_LIVE`). A wash lot at a unit looked for an open one only, so its return was refused. Phase 5 now looks for either (a code fix, not only a check).
+
+**Migrations renamed, 14 Dec 2026** (the owner). After the rebase the sticker migrations sorted before `main`'s newer ones, already on live. They are renamed to sort after `main`'s newest, `20261214140000_grn_drafts`, in the same order; the SQL is unchanged. Each phase renames its own, so every branch carries only the new names:
+
+| Phase | Old name | New name |
+|---|---|---|
+| 3 | `20261213100000_users_email_optional` | `20261214150000_users_email_optional` |
+| 3 | `20261213100100_sticker_contractor_login` | `20261214150100_sticker_contractor_login` |
+| 3 | `20261213100200_floor_contractor_source` | `20261214150200_floor_contractor_source` |
+| 3 | `20261213100300_wip_entry_loss_reason` | `20261214150300_wip_entry_loss_reason` |
+| 4 | `20261213100400_sticker_process_fields` | `20261214150400_sticker_process_fields` |
+| 5 | `20261213100500_sticker_regroup_enums` | `20261214150500_sticker_regroup_enums` |
+| 5 | `20261213100600_sticker_wash_lots` | `20261214150600_sticker_wash_lots` |
+| 6 | `20261213100700_process_normal_turnaround` | `20261214150700_process_normal_turnaround` |
+| 8 | `20261213100800_paper_card_enums` | `20261214150800_paper_card_enums` |
+| 8 | `20261213100900_paper_cards` | `20261214150900_paper_cards` |
+| 8 | `20261213100950_card_contractor_time_zone` | `20261214151000_card_contractor_time_zone` |
+| 9 | `20261213101000_multi_colour_lay` | `20261214151100_multi_colour_lay` |
+
+The four local databases' `_prisma_migrations` rows were renamed to match, so none is applied twice: `migrate status` says each is up to date. None of the old names ever reached `main` or live.
+
+**A fresh database builds** (14 Dec 2026): an empty scratch database on this machine, `migrate deploy` from zero with `main` (`6b07dada`) and the whole stack: all 213 migrations applied, no error, the sticker ones last and in order; `migrate status` up to date; no difference from `schema.prisma` in any table the stack touches. Seeded with the demo seed, the sticker checks pass on it: phone 17, floor capture 9, floor reasons 27, process fields 56, wash lots 48, floor reports 16, lay figures 28, sticker resolve 43, paper cards 80, lay groups 28, and sticker tracking 101 with 2 skipped (no roll or goods receipt on file). The roll-challan check skips by design (it needs stickered rolls). Sticker tracking needs a "floor return" (`FR`) number series, which the demo seed does not make; with one added it passes. The scratch database was dropped after.
+
+Found on the way, not sticker code: a database built from `main`'s migrations alone differs from `schema.prisma` in three places in purchase tables (the delete rule of `purchase_order_lines.shortClosedById` and `supplier_payments.reversedById`, and the default of `grn_lines.packQtys`), and the demo seed makes no `FR` number series. Both are for the sessions that own them.
+
+Open branches after the rebase (14 Dec 2026): `feat/auto-job-work-stores`, `fix/purchase-reports-audit`, `fix/style-costing-filter-row` and `fix/jw-in-stickers-scroll`. None overlaps any phase.
+
+Earlier, on 12 Dec 2026: no overlap with `feat/sampling-cleanup`, `feat/sampling-materials-tabs`, `feat/ldcm-style-code`, `fix/po-same-item` or `fix/jw-in-stickers-scroll`. `fix/first-page-lookups` overlaps no open branch. Checked again on 14 Dec 2026 with Phase 8: the same branches, in the same places. Phase 8 also changes `tools/backfill-trace-links.ts` where Job Work Out did (the planner reads a given database handle); it uses Job Work Out's own words there, so that spot merges cleanly.
+
+Other branches waiting for "create PR", not part of this chain: `fix/first-page-lookups`. It was rebased onto `main` at `16869a0d` (12 Dec 2026), has no migration and nothing to set up, and its tests passed then: FIFO 31, first-page lookups 16, bill terms 18 and 6. On 14 Dec 2026 it still merges into `main` at `41e88a3b` with no conflict; it is rebased and tested again before it goes up. It touches no sticker code.
+
+**A local safety copy** of every sticker branch and `fix/first-page-lookups` is in `Desktop/LD ERP Backups/ld-erp-sticker-branches-2026-12-12.bundle` (a git bundle: `git clone <file>` or `git fetch <file> <branch>` brings any branch back). It is never pushed anywhere.
+
+---
+
+## 22. Phase 8 as built: paper cards and office entry (13–14 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-8`, stacked on Phase 7. Built from the owner's note of 13 Dec 2026 and the design doc's section "Paper cards and office entry: every step works without a phone". Many contractors have no phone and cannot read, so paper is a full path, not a fallback. Local only: not pushed, no pull request, nothing on live.
+
+Every floor step can now be recorded three ways, and all three write the same floor-ledger entry:
+
+| Way | Who types | Recorded as |
+|---|---|---|
+| Contractor's phone | The contractor | Signed in |
+| Floor scan | A supervisor or the office, on the floor, picking the contractor | Picked |
+| Paper card | The office, from the card the contractor filled | Paper (new) |
+
+### 22.1 What is built
+
+- **Entry source `PAPER`**, beside signed in, picked and planned. A floor event made from a card names its card entry (`wip_events.cardEntryId`). The entry holds:
+  - the card and its version;
+  - the work date written on the card (the event's date; the day it was typed is kept apart);
+  - who typed it.
+
+  A card the contractor signed or thumbed is `PAPER` and counts as confirmed in reports. An unsigned card stays "planned, not confirmed", as an entry with nobody named does today.
+- **How it is done.** The card's saves go through the floor's own functions: count-in (`receive`), Record work (`recordWork`) and rework done (`reworkDone`). They run as the card's entry through the request context (`asPaperEntry`), so `floor.service.ts` is not changed.
+- **The work card print** (`/print/work-card/<transfer>`). It is the transfer card laid out for filling in by hand, A4 across, black and white:
+  - a QR with the card's number and version (`CUT/2627-0630/02#V2`);
+  - a row per bundle with the pieces sent and blank boxes: received, done, alter, damaged, short, reason no., date back;
+  - a totals row;
+  - the numbered reason key (reasons for pieces, in Masters → Loss Reasons order);
+  - the process's own fields as blank boxes (Process Master, §17);
+  - boxes for the contractor's signature or thumb and the supervisor's.
+
+  Each print is a new version (`floor_cards`). A reprint asks why, reads "Duplicate n", and shows only what is still out (P2). From then on the version before it is refused, on screen and in print (P8).
+- **The alteration card**: the same card for pieces back to the same contractor to be put right. It refers to the work card (`#A1`) and carries no new pay (P11).
+- **The lay sheet** (`/print/lay-sheet/<cutting issue>`) for a cutting issue still with the cutter. It lists the rolls the cutter may lay — this order's fabric on the floor, held by that cutter or by cutting — with blank plies, end-bit, damage and reason no. for each, spare rows, and the order's sizes with boxes for the pieces cut. The office enters the lay from it on the lay entry screen, as before.
+- **Enter from card** (`/production/cards`, Production Floor → Enter from card). It is keyboard-first and follows the paper's order:
+  - the card (scan its QR or type its number), the work date and a note at the top;
+  - the contractor printed on the card — the one the bundles were given to — changeable only with a reason (P9);
+  - "Signed or thumbed by the contractor";
+  - then the rows, each checking itself as it is typed: received = done + alter + damaged + short + still in hand;
+  - or totals by size, with the split shown before it is saved (P3), on this card or across every open card at the step (P4);
+  - the process's own fields and an optional photo of the card;
+  - **Save card** (Ctrl+S) is never greyed out: what is missing is said under it.
+
+  A card is entered in parts, and one row takes several entries over time, each one new pieces (P2). What a phone, a floor scan or an earlier card entered shows under the row, with how, by whom and when; the same pieces typed again are more than is there, and the floor ledger refuses them (P1). Below the form are cards waiting for approval (Approve, for a production manager), cards entered lately (Take back), and a recut panel (P12) with Take back for a recut.
+- **Recut** (P12): a damaged panel cut again from a scanned end-bit and put back in hand in its bundle. The fabric comes off the end-bit, and the trace records the end-bit → bundle link. The backfill works the link out too. A recut is taken back while nothing has moved on: the piece goes back among the damaged, the fabric back on the end-bit, and the link is undone.
+- **Who the bundles are given to.** Send on asks for it at the next stage, the step's planned contractor to start with (the owner, 14 Dec 2026). The transfer keeps it (`process_transfers.contractorId`), its window shows "Given to", and the work card prints it. A transfer sent before this was asked prints the step's planned contractor, as before.
+- **The floor's days** are counted in the company's time zone, set in Settings → Company (`company.timeZone`), never one from code: a card's work date, late entries, the contractor day list. Until it is set, a card is not entered, and the screen says where to set it.
+- **The card's second-language words** are in one file, `apps/web/src/lib/card-words.json`, each beside what it means, to be corrected there without a change of code.
+- **Reports**:
+  - Floor Performance's "Scan rate" is replaced by **How entries were made**: phone, floor scan, paper, typed, week by week, stage by stage and person by person.
+  - New: **Open Work Cards** (P17, P13) and the **Contractor Day List** (P23).
+  - Turnaround and the stage times read the work date, not the day it was typed.
+- **Settings → Preferences → Paper cards** (§22.6), with the owner's defaults.
+- **The floor screens**:
+  - "Work card" and "Alteration card" in a transfer's window, and "Work card" beside each card on a stage sheet;
+  - "Lay sheet" on a cutting issue;
+  - "Enter from card" on the Production Floor.
+
+### 22.2 The edge cases
+
+| # | Case | What the ERP does | Tested |
+|---|---|---|---|
+| P1 | Same work entered twice: phone then paper, two copies of a card, an offline phone save arriving later | A row takes several entries, each new pieces, and what was entered shows under it: how, who and when. The same pieces typed again are more than is in hand, and the floor ledger refuses them, naming the entries before ("entered before: 7 done — paper card …, by … on …"); a count-in when all that was sent is counted in is refused the same way. An entry waiting for approval holds back what it counts in, so it still goes in when approved. A phone save kept with no signal that was made before the card was entered is refused, naming the card; one made after it is new work | check P1 ×8, browser |
+| P2 | Partial return | One row takes several entries over time (the owner: 60 back today, 40 tomorrow). Tested as 6 back five days ago and 5 four days later, on the same row of the same card; the 5 typed a second time are refused, and the row then has nothing left to take. A reprint still shows only what is still out | check ×5, browser ×2 |
+| P3 | Tickets lost; pieces back loose by size | Totals by size, shared over the card's bundles of that size, oldest first; the split shown before saving; the entry marked "by size" | check ×3, browser |
+| P4 | Loose pieces across two cards of the same contractor and step | Totals by size across every open card at the step | check |
+| P5 | Contractor writes 100, office counts 98 | Both kept on the entry; the office count goes in the ledger; the 2 are short against the contractor until a supervisor settles them (Decide, as any short at a step) | check ×2 |
+| P6 | More back than sent | Held as excess on the entry, not added to the ledger; the save says so | check |
+| P7 | Card back days late | The work date is required; never after today, never before the bundles' last entry, counted in the company's time zone (Settings → Company). Older than the set days, an operator's entry waits for a production manager; nothing counts until it is approved. A manager's own entry goes straight in | check ×6, the time zone ×2 |
+| P8 | Card lost | Reprinted as a duplicate; the one before is refused if it turns up | check ×3, browser |
+| P9 | A different contractor did the work | The card names the contractor the bundles were given to, picked when they were sent (the step's planned one unless changed); the entry starts with them. Changed on the screen only with a reason, kept on the entry | check ×6, browser ×2 |
+| P10 | Contractor's helper | Recorded under the card's contractor; the helper's name goes in the note | check |
+| P11 | Alteration | The Alter column; the alteration card prints, refers to the work card and pays nothing new; entered, the pieces are put right | check ×2 |
+| P12 | A panel damaged at stitching can be recut | The end-bit is scanned: the bundle's own roll, or another of the same fabric and lot. The piece goes back in hand in its bundle, the fabric comes off the end-bit, the trace records the recut. Another shade is refused, pointing to rejecting the piece for shade. Take back, while nothing has moved on: the piece back among the damaged, the fabric back on the end-bit, the link undone; refused once the piece was worked on, or the end-bit used since (a later recut taken back first frees it) | check ×10 |
+| P13 | A piece missing a part | It stays in hand, keeping the card open on the open-cards report | check |
+| P14 | Wrong size found | Size change, as before | existing checks |
+| P15 | One contractor, two steps | One card per step: a card is for the step its transfer went to | check |
+| P16 | Bundles taken to the contractor's own shop | Goods leaving our premises go on a job-work challan (GST): a work card for a transfer to an outside unit is refused, and so is a card entry marked as taken off the premises, both pointing to the challan | check ×2 |
+| P17 | Card open for days | Open Work Cards: by days, contractor and stage, flagged after the set days | check ×2, browser |
+| P18 | Piece-rate pay | Not built: the ERP works out no contractor pay today. When it is built, the pay-period lock is built with it (§22.4) | — |
+| P19 | Typed into the wrong card or bundle | Take back, while nothing it recorded has moved on: its work undone, then its count-in; audited. Once its pieces were worked on, it stands | check ×4, browser |
+| P20 | Network down at the office | Paper carries on; entered later under the late-entry rule (P7) | through P7 |
+| P21 | Cutter lays a roll not on the lay sheet | Added on the lay entry by scanning its sticker; it must be held by that cutter or by cutting (the lay entry's own rule) | check ×3 |
+| P22 | End-bit's sticker torn off | Found again by its PK number, the same code, and reprinted | check |
+| P23 | End of day | Contractor Day List: sent, done, damaged or short, still out, open cards, cards not entered | check, browser |
+
+### 22.3 Decisions, as the owner answered them (14 Dec 2026)
+
+Put to the owner on 13 Dec 2026; answered on 14 Dec 2026, and built as answered.
+
+1. **A row takes several entries over time** (answer: agreed, if partial returns still work). One row can take an entry today and another tomorrow (P2: 60 back today, 40 tomorrow), each one new pieces. What is entered once is not entered again: those pieces have left "in hand", so the same figures typed again are more than is there and are refused, naming the entries before. The screen shows a row's earlier entries under it instead of locking it. P2 passes under this rule (§22.2; `tools/check-paper-cards.ts`, "P2 …").
+2. **An offline phone save against a card** (agreed): refused when it was made before the card was entered (the same work), taken when made after (new work). The floor ledger's balance stays the final guard against double counting.
+3. **The contractor's figure (P5)** (agreed): a difference needs the row's reason number once Masters → Loss Reasons has reasons for pieces, as any short does.
+4. **Late entries (P7)** (agreed, with a change): counted in days from the work date, in the time zone set in Settings → Company, not one from code. They are approved by a production manager (production "approve"); one entered by a manager goes straight in.
+5. **The contractor printed on a card** (changed): the contractor the bundles were given to, picked by the office when sending them, with the step's planned contractor to start with. Entering the work for another contractor (P9) stays the exception, with a reason.
+6. **Same shade for a recut (P12)** (agreed): the bundle's own roll, else a roll of the same fabric and lot number. A recut can be taken back while nothing has moved on, tested.
+7. **The open-card alert (P17)** (agreed for now): a flag on the report, not a message to anybody.
+8. **The second language** (agreed): it covers the card's own words — column heads, signature boxes, totals; reason names print as they are in Masters → Loss Reasons. The setting stays at None until a native speaker has checked each language. The words are in one file, `apps/web/src/lib/card-words.json`, to be corrected there without a change of code; each language there has a `checkedBy` for the name of whoever checked it.
+
+### 22.4 Piece-rate pay (P18)
+
+No contractor pay is worked out anywhere in the ERP today. Rates are kept on the Contractor master, on a routing step and on the process. Only an outside unit's job work order uses a rate, for its bill. HR & Payroll answers "not built". So nothing locks entries in a closed pay period; P18 waits until pay is worked out in the ERP.
+
+**When contractor pay is built, the pay-period lock must be built with it** (the owner, 14 Dec 2026): once a pay period is closed and paid, no floor entry, card entry, Take back or recut dated in it may be made, changed or undone, as the books' lock does for vouchers.
+
+### 22.5 Migrations (local only)
+
+Applied with `migrate deploy` to the demo, the clean copy and both copies of live, never to live:
+
+- `20261214150800_paper_card_enums`: `ContractorSource` gains `PAPER`, `WipEventType` gains `RECUT`, and the new enums `FloorCardKind` and `CardEntryStatus`. In a migration of their own, as Postgres needs.
+- `20261214150900_paper_cards`: the `floor_cards` table (one row a print), the `card_entries` table (one row a card entered), and `wip_events.cardEntryId`.
+- `20261214151000_card_contractor_time_zone` (the owner's answers, 14 Dec 2026): `company.timeZone` (empty until set in Settings → Company), and `process_transfers.contractorId` with its index and key (empty on every transfer sent before).
+
+Additive only: two new tables and three nullable columns; no existing row changes.
+
+### 22.6 Settings (Settings → Preferences → Paper cards)
+
+| Setting | Default (the owner's) |
+|---|---|
+| Second language on work cards | None (Hindi, Marathi or Gujarati). Stays None until a native speaker has checked the language's words in `card-words.json` |
+| Show the piece rate on work cards | No |
+| Days before a card entry needs approval | 3 |
+| Photo required when a card shows a difference | Off |
+| Days before an open card is flagged | 3 |
+
+### 22.7 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-paper-cards.ts` (new), in one transaction rolled back: P1–P23 as §22.2; with the owner's answers (14 Dec 2026), the time zone from Settings → Company, the contractor given to when sent, a row taking several entries (P2), and a recut taken back | demo 80 / 0, copy of live 80 / 0 |
+| `e2e/browser/paper-cards.mjs` (new), data from `tools/e2e-paper-cards-setup.ts` (ZZTEST, demo only): the work card and its duplicate from a transfer's window, which says who the bundles were given to; Enter from card (old version refused, what is missing said, a row from paper shown under it and confirmed in the ledger, the rest of the row entered later (P2), totals by size with the split, taken back); the lay sheet; the three reports; the settings, and the time zone in Settings → Company; the screen on a phone | 26 / 0 |
+| `e2e/browser/process-fields.mjs`: Send on also asks who the bundles are given to at the next stage | 34 / 0 |
+| Type checks, API and web | clean |
+
+---
+
+## 23. Phase 9 as built: a lay of several colours (14 Dec 2026)
+
+Branch `feat/sticker-tracking-phase-9`, stacked on Phase 8. The owner asked to keep the option of several colours laid together on one marker, as many factories do for small colour quantities. The owner's answers (14 Dec 2026): only **one order's colours** share a lay; **each colour keeps its own ratio**; built as Phase 9 on the sticker stack. Local only: not pushed, no pull request, nothing on live.
+
+### 23.1 How it works
+
+- **Each colour stays its own.** Every colour on the lay is received against its own issue to the cutter, through the same save as a lay of one colour (`saveLay`). So each colour has its own:
+  - cut number (its issue's);
+  - job card, bundles and stickers;
+  - roll moves, end-bits and links;
+  - fabric used, wasted and left over.
+
+  Bundles are tied colour by colour and size by size. They never mix.
+- **The lay as a whole** is shown under one number: its first colour's cut number (`cutting_orders.layGroup` on every colour's cut). The cutting sheet says "laid with other colours, lay …" on each colour's cut.
+- **Each colour's own ratio**: how many of each size one ply of that colour gives. It has its own marker length too, when it differs; otherwise it takes the lay's.
+- **A colour added starts with the first colour's ratio and marker length** (the owner, 14 Dec 2026). If its ratio or its marker length is then changed from the first colour's, the window says beside it **"Different marker: only possible as a step lay on a longer table"**, and that colour keeps its own figures. The preview says the same for each colour (`differentMarker`, with the same words).
+- **One save** for the whole lay, in one transaction: every colour is saved, or none. The same lay sent twice is saved once.
+- **Refused**:
+  - one colour alone (that is an ordinary lay);
+  - a colour on the lay twice;
+  - two styles;
+  - a roll on two colours;
+  - a roll of another colour's fabric (when the issue names its fabric);
+  - and everything a lay of one colour refuses, colour by colour, with the colour named.
+- **Undo**: a colour of such a lay is undone only with the whole lay. Every colour's bundles are cancelled and every roll gets back what it held, while nothing of it has moved on. The cutting sheet's Cancel on such a cut undoes the whole lay.
+- **On screen**: the cutting sheet's **With other colours** (beside With rolls) opens **Lay of several colours**:
+  - at the top, the lay's date, cutter (the issue's own picked to start with), marker length and pieces to a bundle;
+  - the order's other colours with the cutter, ticked to join;
+  - for each colour, its ratio, its own marker length if it differs, and its rolls scanned with plies, end-bit, damage and short;
+  - the server's figures colour by colour, and what stops the save;
+  - after the save, every colour's stickers open in one print.
+- **The lay sheet** (`/print/lay-sheet/<first issue>?with=<others>`, from the window's "Lay sheet, all colours") prints every colour in its own box: its fabric, its rolls with blank plies, end-bit and damage, "a ply gives" and the pieces cut by size, and a line for its own marker.
+
+### 23.2 Migration (local only)
+
+- `20261214151100_multi_colour_lay`: `cutting_orders.layGroup` (nullable) and its index. Additive; no existing row changes. Applied with `migrate deploy` to the demo, the clean copy and both copies of live, never to live.
+
+### 23.3 Checks
+
+| Check | Result |
+|---|---|
+| `tools/check-lay-groups.ts` (new), in one transaction rolled back: an order of one style in two colours, each issued to one cutter from its own fabric. The colours offered; the lay sheet of both; the preview, each colour by its own ratio and marker; the refusals (one colour, a colour twice, a roll on two colours, a roll of the other colour's cloth, and a refused save writes nothing); the save (both cuts under the lay's number, pieces, bundles on each colour's own line, end-bits, links); the same lay sent twice; one colour not undone alone; the whole lay undone, every roll back; the same marker (the first colour's ratio, with or without the lay's marker length stated again) and a different one (another ratio, another marker length), each colour keeping its own figures | demo 28 / 0, copy of live 28 / 0 |
+| `e2e/browser/lay-groups.mjs` (new), data from `tools/e2e-lay-group-setup.ts` (ZZTEST, demo only): With other colours, a second colour ticked, the lay sheet of both, each colour's ratio and roll, a roll under the wrong colour refused, the figures, the save with both colours' stickers, the cut saying it was laid with others; a colour added starting with the first colour's ratio and marker and no note (the same), and the note beside it for another ratio or another marker length alone (different), never beside the first colour | 18 / 0 |
+| Type checks, API and web | clean |

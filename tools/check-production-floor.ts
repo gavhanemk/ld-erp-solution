@@ -123,6 +123,9 @@ async function main() {
             check(label, err.code === code, `${err.code}: ${err.message}`)
           }
         }
+        // The floor as it is with no loss reasons in the master: damaged and rejected pieces say why in
+        // words (docs/16 §4.4). The reasons, once the master has some, are tools/check-floor-reasons.ts's.
+        await tx.lossReason.updateMany({ data: { isActive: false } })
         // ── Fixtures: a garment item of the style, and fabric issued to orders ──
         const color = 'ZZ Test Grey'
         await tx.style.update({ where: { id: style.id }, data: { category: 'Shirt', colors: { push: color } } })

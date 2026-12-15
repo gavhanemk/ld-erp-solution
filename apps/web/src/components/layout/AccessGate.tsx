@@ -2,7 +2,8 @@
 
 import { useEffect } from 'react'
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
+import { contractorMayOpen, isContractorLogin } from '@/lib/contractorLogin'
 import { Lock } from 'lucide-react'
 import { canOpen, loadAccess, useAccess } from '@/lib/access'
 
@@ -19,7 +20,13 @@ import { canOpen, loadAccess, useAccess } from '@/lib/access'
  */
 export function AccessGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
+  const router = useRouter()
   const access = useAccess()
+  // A contractor's own login reaches only its work and its stickers (docs/16 R36); the API refuses the rest anyway.
+  const offLimits = isContractorLogin() && !contractorMayOpen(pathname)
+  useEffect(() => {
+    if (offLimits) router.replace('/my-work')
+  }, [offLimits, router])
 
   useEffect(() => {
     void loadAccess()
@@ -27,6 +34,7 @@ export function AccessGate({ children }: { children: React.ReactNode }) {
     return () => clearInterval(timer)
   }, [])
 
+  if (offLimits) return null
   if (!access.loaded || canOpen(pathname)) return <>{children}</>
 
   return (

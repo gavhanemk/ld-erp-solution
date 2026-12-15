@@ -598,7 +598,7 @@ export function TransfersPanel({
         />
       )}
       {counting && (
-        <CountInDialog transfer={counting as unknown as FlowTransfer} moNumber={counting.mo.moNumber} sizes={countSizes} onClose={() => setCounting(null)} onSaved={saved} />
+        <CountInDialog transfer={counting as unknown as FlowTransfer} moNumber={counting.mo.moNumber} moId={counting.mo.id} sizes={countSizes} onClose={() => setCounting(null)} onSaved={saved} />
       )}
       {settling && <SettleDialog transfer={settling as unknown as FlowTransfer} onClose={() => setSettling(null)} onSaved={saved} />}
       {takingBack && (

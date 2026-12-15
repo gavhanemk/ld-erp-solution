@@ -748,7 +748,8 @@ model User {
   openingChangesDecided OpeningStockChange[] @relation("OpeningChangeDecidedBy")
   employeeCode String?    @unique
   name         String
-  email        String     @unique
+  /// Optional (docs/16 §5.2): a contractor's login needs no email. Office users still sign in by it.
+  email        String?    @unique
   phone        String?
   passwordHash String
   avatarUrl    String?
@@ -758,6 +759,16 @@ model User {
   lastLoginAt  DateTime?
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
+  /// A contractor's own login: the user sees and acts on that contractor's work only (docs/16 R35, R36).
+  contractorId   String?     @unique
+  contractor     Contractor? @relation("ContractorLogin", fields: [contractorId], references: [id], onDelete: Restrict)
+  /// The sign-in phone in E.164 (+919876543210), set with the PIN; `phone` stays as typed.
+  pinPhone       String?     @unique
+  /// Phone + PIN sign-in, hashed like a password.
+  pinHash        String?
+  /// Wrong PINs in a row, and until when the login is locked after too many.
+  pinFailedCount Int         @default(0)
+  pinLockedUntil DateTime?
 
   auditLogs            AuditLog[]
   notifications        Notification[]
@@ -895,6 +906,7 @@ model User {
   handoversReceived PackageHandover[] @relation("HandoversReceived")
   grnDraftsMade     GrnDraft[]        @relation("GrnDraftCreatedBy")
   grnDraftsUpdated  GrnDraft[]        @relation("GrnDraftUpdatedBy")
+  washLotsCreated   WashLot[]         @relation("WashLotsCreated")
 }
 
 model Role {
@@ -997,6 +1009,13 @@ model Company {
   /// `<this>/s/<code>`. Empty: they carry the bare code, as before. Never filled
   /// from the address the app is served from — a sticker lasts for years.
   stickerLinkAddress String?
+  /// The country code for a phone typed without one (+91), for contractors' sign-in
+  /// phones (docs/16 §5.2). No default in code: setting a PIN waits for it.
+  phoneCountryCode   String?
+  /// The time zone the floor's days are counted in (an IANA name, "Asia/Kolkata"):
+  /// a paper card's work date, late entries, the day list (docs/16 §22.3). No
+  /// default in code: entering a card waits for it.
+  timeZone           String?
   /// Printed above the signature line.
   signatureUrl   String?
   /// The account a customer is asked to pay into, printed on the invoice.
@@ -1909,6 +1928,8 @@ model Supplier {
   jobWorkBillRequests JobWorkBillRequest[] @relation("JobWorkBillRequests")
   pendingTds          PendingTds[]        @relation("PendingTds")
   @@index([code])
+  washLots WashLot[] @relation("WashLotVendor")
+
   @@map("suppliers")
   jobWorkChallans JobWorkChallan[] @relation("JobWorkChallans")
   wipEvents        WipEvent[]        @relation("WipEventVendor")
@@ -2059,6 +2080,13 @@ model Operation {
   defaultExecution StepExecution @default(IN_HOUSE)
   /// Standing instructions for the floor, copied onto each routing step.
   instructions     String?
+  /// The fields recorded at this process (docs/16 R31): [{ key, label, type, unit?, options?, required, min?, max?, appliesAt }].
+  captureFields    Json?
+  /// Bundles go through it in lots, a wash lot each (docs/16 R25): its stage offers Start wash lot.
+  worksInLots      Boolean           @default(false)
+  /// Days a bundle normally spends at it on our floor (docs/16 §9, owner 12 Dec 2026): the Turnaround
+  /// report calls in-house work late after it. Blank: the days-held setting.
+  normalTurnaroundDays Int?
 
   // ── Job work defaults: what a new job work order for this process starts with ──
   jobWorkMode          JobWorkMode @default(SAME_ITEM)
@@ -5275,6 +5303,7 @@ model ManufacturingOrder {
   garments    Garment[] @relation("GarmentMO")
   packagesHeldFor  StockPackage[]    @relation("PackagesHeldFor")
   packageHandovers PackageHandover[] @relation("PackageHandoversFor")
+  washLots         WashLot[]         @relation("WashLots")
 }
 
 model MOLine {
@@ -5365,10 +5394,15 @@ model CuttingOrder {
   /// Pieces cut but rejected at the lay, by size ({ sizeId: pieces }): not in
   /// any bundle and not counted as cut for the order (docs/16 R12).
   rejectedBreakup Json?
+  /// Several colours of one order laid together on one table (docs/16 §23): every colour's cut of
+  /// that lay carries the lay's number, its first colour's cut number. Empty for a lay of one colour.
+  layGroup        String?
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
   layRolls  CuttingLayRoll[]
+
+  @@index([layGroup])
   @@map("cutting_orders")
 }
 
@@ -5512,6 +5546,18 @@ enum WipBucket {
   PACKED_B
 }
 
+/// How a floor event's contractor was set (docs/16 R23).
+enum ContractorSource {
+  /// The contractor's own login recorded it.
+  SIGNED_IN
+  /// A supervisor picked the contractor (R37).
+  PICKED
+  /// Nobody was named: the step's planned contractor. Not confirmed by anybody.
+  PLANNED
+  /// Entered by the office from a paper card the contractor signed or thumbed (docs/16 §22): confirmed.
+  PAPER
+}
+
 enum WipEventType {
   CUT
   DISPATCH
@@ -5529,6 +5575,10 @@ enum WipEventType {
   /// (out of the cut size, into the new one); before, carried on in a new bundle made from it.
   SIZE_CHANGE
   REVERSAL
+  /// A wash lot's pieces relabelled into new bundles, when the washer mixed the bundles (docs/16 §4.0, §4.2).
+  REGROUP
+  /// A damaged panel cut again from a same-shade end-bit and put back in its bundle (docs/16 §22, P12).
+  RECUT
 }
 
 /// How a stock transfer travels: straight there, or on the road first.
@@ -5655,6 +5705,7 @@ model MOStep {
   jobWorkOrders JobWorkOrder[]
   /// Bundles made here from another bundle, and the size changes made here.
   bundlesMadeHere ProductionBundle[] @relation("BundleSplitStep")
+  washLots        WashLot[]          @relation("WashLotStep")
   sizeChanges     SizeChange[]
 
   challanValues FloorChallanValue[]
@@ -5692,6 +5743,12 @@ model ProductionBundle {
   /// "Bundles keep to one roll" is on. Empty on a lay whose rolls were not recorded.
   plyFrom        Int?
   plyTo          Int?
+  /// How often its sticker has been printed. A lost one is printed again under the same code (R19).
+  printCount     Int                @default(0)
+  lastPrintedAt  DateTime?
+  /// The wash lot it was made out of, when the washer mixed the bundles (docs/16 §4.0, R26).
+  washLotId      String?
+  washLot        WashLot?           @relation("WashLotBundles", fields: [washLotId], references: [id], onDelete: Restrict)
   createdAt      DateTime           @default(now())
 
   wipEntries     WipEntry[]
@@ -5702,6 +5759,7 @@ model ProductionBundle {
 
   @@unique([moId, bundleNo])
   @@index([cuttingOrderId])
+  @@index([washLotId])
   @@map("production_bundles")
   garments Garment[] @relation("GarmentBundle")
 }
@@ -5762,9 +5820,32 @@ model WipEvent {
   jobWorkProposals JobWorkProposal[] @relation("JobWorkProposalFloorReturn")
   sizeChanges    SizeChange[]
 
+  /// Who did the work: the signed-in contractor, or the one picked; by default the step's contractor (docs/16 R23).
+  contractorId   String?
+  contractor     Contractor?           @relation("WipEventContractor", fields: [contractorId], references: [id], onDelete: Restrict)
+  /// How the contractor came to be named (docs/16 R23, owner 12 Dec 2026): their own login,
+  /// picked by a supervisor, or the step's planned contractor with nobody named. Reports show
+  /// PLANNED as "planned, not confirmed". Empty when no contractor is named.
+  contractorSource ContractorSource?
+  /// The process's own fields, each saved with the label and unit it had: [{ key, label, unit, value }] (docs/16 R31).
+  data           Json?
+  /// The wash lot it was recorded for: its start, close or re-bundling (docs/16 §4).
+  washLotId      String?
+  washLot        WashLot?              @relation(fields: [washLotId], references: [id], onDelete: Restrict)
+  /// The bundle was scanned, not picked or typed.
+  scanned        Boolean               @default(false)
+  /// The phone's clock when it was recorded; createdAt is the server's.
+  capturedAt     DateTime?
+  /// Entered from a paper card (docs/16 §22): the entry names the card and its version, the work date and who typed it.
+  cardEntryId    String?
+  cardEntry      CardEntry?            @relation(fields: [cardEntryId], references: [id], onDelete: Restrict)
+
   @@index([moId, createdAt])
   @@index([stepId])
   @@index([jobWorkOrderId])
+  @@index([contractorId, eventDate])
+  @@index([washLotId])
+  @@index([cardEntryId])
   @@map("wip_events")
 }
 
@@ -5791,12 +5872,16 @@ model WipEntry {
   qty          Int
   /// For rework: the step whose people are putting it right.
   reworkStepId String?
+  /// Why the pieces are damaged, rejected or short (docs/16 §4.4): only on those buckets.
+  lossReasonId String?
+  lossReason   LossReason?      @relation(fields: [lossReasonId], references: [id], onDelete: Restrict)
   createdAt    DateTime         @default(now())
 
   @@index([moId, stepId, bucket])
   @@index([bundleId])
   @@index([eventId])
   @@index([vendorId, bucket])
+  @@index([lossReasonId])
   @@map("wip_entries")
 }
 
@@ -5869,6 +5954,11 @@ model ProcessTransfer {
   /// Set when it goes to an outside unit, under a job work order.
   vendorId       String?
   vendor         Supplier?          @relation("TransferVendor", fields: [vendorId], references: [id])
+  /// On our floor: the contractor the bundles were given to, picked when they were
+  /// sent (the step's planned contractor unless changed). Printed on the work card
+  /// (docs/16 §22.3).
+  contractorId   String?
+  contractor     Contractor?        @relation("TransferContractor", fields: [contractorId], references: [id])
   jobWorkOrderId String?
   jobWorkOrder   JobWorkOrder?      @relation(fields: [jobWorkOrderId], references: [id])
   /// The job card it moves work of.
@@ -5907,10 +5997,13 @@ model ProcessTransfer {
 
   lines          ProcessTransferLine[]
   wipEvents      WipEvent[]
+  /// Its work cards, each print a new version (docs/16 §22).
+  floorCards     FloorCard[]
 
   @@index([moId])
   @@index([toStepId, status])
   @@index([jobCardId])
+  @@index([contractorId])
   @@map("process_transfers")
 }
 
@@ -7021,6 +7114,11 @@ model Contractor {
   ledger       Ledger?
   sampleStages SampleStage[]
   handoversFor PackageHandover[] @relation("HandoversReceivedFor")
+  login        User?             @relation("ContractorLogin")
+  wipEvents    WipEvent[]        @relation("WipEventContractor")
+  washLots     WashLot[]         @relation("WashLotContractor")
+  cardEntries  CardEntry[]       @relation("CardEntryContractor")
+  transfers    ProcessTransfer[] @relation("TransferContractor")
 
   @@index([operationIds], type: Gin)
   @@map("contractors")
@@ -8426,6 +8524,143 @@ enum LossAppliesTo {
   BOTH
 }
 
+/// Where a wash lot stands (docs/16 R25, R26).
+enum WashLotStatus {
+  OPEN
+  WASHED
+  CLOSED
+  CANCELLED
+}
+
+/// Bundles of one order washed together (docs/16 R25, R26, §4.0). Its code
+/// comes from the WL number series. Each bundle keeps its own sticker through
+/// the wash: the lot groups them, and each is counted out under its own code.
+/// Only when the washer mixed the bundles are its pieces re-bundled (REGROUP)
+/// into new bundles made from the lot. Pieces are never stored here: they are
+/// the floor ledger's entries, with this lot's id on their events.
+model WashLot {
+  id            String             @id @default(cuid())
+  code          String             @unique
+  moId          String
+  mo            ManufacturingOrder @relation("WashLots", fields: [moId], references: [id], onDelete: Restrict)
+  /// The washing step on the order's route.
+  stepId        String
+  step          MOStep             @relation("WashLotStep", fields: [stepId], references: [id], onDelete: Restrict)
+  /// The wash unit, when the bundles are washed outside.
+  vendorId      String?
+  vendor        Supplier?          @relation("WashLotVendor", fields: [vendorId], references: [id], onDelete: Restrict)
+  contractorId  String?
+  contractor    Contractor?        @relation("WashLotContractor", fields: [contractorId], references: [id], onDelete: Restrict)
+  recipe        String?
+  status        WashLotStatus      @default(OPEN)
+  startedAt     DateTime           @default(now())
+  washedAt      DateTime?
+  closedAt      DateTime?
+  /// Why the washer's mixed bundles were re-bundled, when they were.
+  regroupReason String?
+  notes         String?
+  printCount    Int                @default(0)
+  lastPrintedAt DateTime?
+  createdById   String
+  createdBy     User               @relation("WashLotsCreated", fields: [createdById], references: [id], onDelete: Restrict)
+  clientKey     String?            @unique
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+
+  /// Bundles made out of it, when the washer mixed the bundles.
+  bundles   ProductionBundle[] @relation("WashLotBundles")
+  wipEvents WipEvent[]
+
+  @@index([moId, status])
+  @@index([stepId, status])
+  @@map("wash_lots")
+}
+
+/// What a printed floor card is for (docs/16 §22).
+enum FloorCardKind {
+  /// The transfer card laid out for filling in by hand.
+  WORK
+  /// Faulty pieces back to the same contractor to put right (P11): refers to the work card, no new pay.
+  ALTERATION
+}
+
+/// Where a paper card's entry stands (docs/16 §22).
+enum CardEntryStatus {
+  /// In the floor ledger.
+  POSTED
+  /// Entered later than the set days: waits for a supervisor's approval before it counts (P7).
+  PENDING
+  /// Taken back while nothing had moved on (P19).
+  UNDONE
+}
+
+/// One print of a floor card (docs/16 §22). Every print is a new version and only the newest is
+/// entered, so a lost card that turns up later is refused (P8).
+model FloorCard {
+  id          String          @id @default(cuid())
+  transferId  String
+  transfer    ProcessTransfer @relation(fields: [transferId], references: [id], onDelete: Restrict)
+  kind        FloorCardKind   @default(WORK)
+  /// 1 for the first print; a reprint reads "Duplicate n".
+  version     Int
+  /// The bundles printed on it with the pieces each had out: [{ bundleId, qty }]. A reprint shows only what is still out (P2).
+  rows        Json
+  /// Why it was printed again.
+  reason      String?
+  /// Who printed it: a user's id.
+  printedById String
+  createdAt   DateTime        @default(now())
+
+  entries     CardEntry[]
+
+  @@unique([transferId, kind, version])
+  @@map("floor_cards")
+}
+
+/// A paper card entered by the office (docs/16 §22): the work date written on it, who typed it, the
+/// contractor's own figures beside the office count, and the floor events it made.
+model CardEntry {
+  id                     String          @id @default(cuid())
+  cardId                 String
+  card                   FloorCard       @relation(fields: [cardId], references: [id], onDelete: Restrict)
+  moId                   String
+  stepId                 String
+  /// The date written on the card; the day it was typed is createdAt.
+  workDate               DateTime
+  contractorId           String?
+  contractor             Contractor?     @relation("CardEntryContractor", fields: [contractorId], references: [id], onDelete: Restrict)
+  /// Why the contractor printed on the card was changed (P9).
+  contractorChangeReason String?
+  /// Signed or thumbed by the contractor: confirmed in reports.
+  signed                 Boolean         @default(false)
+  /// Entered as totals per size and shared over the bundles (P3, P4): traced to the card, not the bundle.
+  bySize                 Boolean         @default(false)
+  /// What was entered, row by row, with the contractor's own figures and pieces held as excess (P5, P6);
+  /// a pending entry keeps here all it needs to be posted on approval.
+  figures                Json
+  notes                  String?
+  /// A photo of the filled card, in file storage.
+  photoPath              String?
+  status                 CardEntryStatus @default(POSTED)
+  /// Who typed it: a user's id.
+  enteredById            String
+  /// A late entry waits for a supervisor (P7): who approved it, and when.
+  approvedById           String?
+  approvedAt             DateTime?
+  undoneAt               DateTime?
+  undoneById             String?
+  undoReason             String?
+  clientKey              String?         @unique
+  createdAt              DateTime        @default(now())
+
+  events                 WipEvent[]
+
+  @@index([cardId])
+  @@index([stepId, status])
+  @@index([contractorId, workDate])
+  @@map("card_entries")
+}
+
 /// One physical package of stock — a roll, a box, a carton — with the QR
 /// sticker on it.
 ///
@@ -8718,6 +8953,8 @@ model LossReason {
   jobWorkDamages JobWorkInspectionLine[] @relation("JobWorkDamageReason")
   /// Receive back lines damaged at the job worker and not returned, for this reason.
   jobWorkReturnDamages JobWorkReturnLine[] @relation("JobWorkReturnDamageReason")
+  /// Floor ledger rows of pieces damaged, rejected or short for this reason (docs/16 §4.4).
+  wipEntries           WipEntry[]
 
   jobWorkLostLines JobWorkReturnLine[] @relation("JobWorkReturnLostReason")
   jobWorkProposals JobWorkProposal[]   @relation("JobWorkProposalReason")

@@ -22,6 +22,8 @@ interface Process {
   jobWorkRate: string | number | null
   sortOrder: number
   instructions: string | null
+  /** What the floor records here besides the counts (docs/16 R31). */
+  captureFields?: Array<{ key: string; label: string }> | null
   isActive: boolean
   _count?: { routingSteps: number; moSteps: number }
 }
@@ -48,6 +50,18 @@ const columns: Column<Process>[] = [
   },
   { key: 'smv', header: 'SMV', align: 'right', sortable: true, render: (p) => (p.smv == null ? dash : Number(p.smv)) },
   { key: 'jobWorkRate', header: 'Outside rate / pc', align: 'right', render: (p) => money(p.jobWorkRate) },
+  {
+    key: 'captureFields',
+    header: 'Fields recorded',
+    render: (p) =>
+      p.captureFields?.length ? (
+        <span className="text-xs" title={p.captureFields.map((f) => f.label).join(', ')}>
+          {p.captureFields.length === 1 ? p.captureFields[0].label : `${p.captureFields.length} fields`}
+        </span>
+      ) : (
+        dash
+      ),
+  },
   {
     key: 'used',
     header: 'In use',

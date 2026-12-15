@@ -187,7 +187,9 @@ async function priceQuote(tx: Prisma.TransactionClient, data: QuoteInput, opts: 
     }),
     { piecesOnly: true, ...opts },
   )
-  const costs = await Promise.all(data.lines.map((l) => bomPrice(tx, l.itemId, l.styleCode, l.color)))
+  // Job work bills a job charge on the customer's own fabric: the BOM's cost,
+  // fabric and all, is not what it costs us, so no margin is kept against it.
+  const costs = data.isJobWork ? data.lines.map(() => null) : await Promise.all(data.lines.map((l) => bomPrice(tx, l.itemId, l.styleCode, l.color)))
   return {
     header: {
       customerId: data.customerId,
@@ -401,7 +403,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req: AuthRequest, res)
   res.json({
     success: true,
     data: rows.map(({ lines, ...r }) => {
-      const costed = lines.filter((l) => l.bomCost != null)
+      // A job-work quotation has no margin over the BOM (one saved before 14 Dec 2026 may still carry its cost).
+      const costed = r.isJobWork ? [] : lines.filter((l) => l.bomCost != null)
       const cost = costed.reduce((s, l) => s + Number(l.bomCost) * Number(l.qty), 0)
       const value = costed.reduce((s, l) => s + Number(l.amount), 0)
       return {

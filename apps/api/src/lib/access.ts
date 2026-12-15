@@ -22,6 +22,8 @@ export interface Access {
   superAdmin: boolean
   /** "key:action" grants exactly as stored: module-wide or for one screen. */
   grants: string[]
+  /** A contractor's own login (docs/16 R35): it reaches only that contractor's work. */
+  contractorId: string | null
 }
 
 const TTL_MS = 30_000
@@ -37,6 +39,7 @@ export async function accessFor(userId: string): Promise<Access | null> {
       id: true,
       status: true,
       roleId: true,
+      contractorId: true,
       role: { select: { name: true, permissions: { select: { permission: { select: { module: true, action: true } } } } } },
     },
   })
@@ -47,6 +50,7 @@ export async function accessFor(userId: string): Promise<Access | null> {
         roleId: user.roleId,
         role: user.role.name,
         superAdmin: user.role.name === SUPER_ROLE,
+        contractorId: user.contractorId,
         grants: user.role.permissions.map((rp) => `${rp.permission.module}:${rp.permission.action}`),
       }
     : null

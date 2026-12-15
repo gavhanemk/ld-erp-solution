@@ -7,6 +7,8 @@ import { figuresFrom, type FigureStep, type Flows } from './floor.service'
 import { flowSummary } from './floorView.service'
 import { sizeChangeHistory } from './sizeChanges.service'
 import { isCheck, nextStepAfter, passedBy } from './route.service'
+import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
+import { dataWords } from './sticker/captureFields'
 
 /**
  * Job cards: one per line of a manufacturing order — a style in one colour or
@@ -322,7 +324,14 @@ const layFabricSelect = {
 
 /** Job cards with each stage's figures for their own line, what is with cutting contractors, and the fabric record of their cutting. */
 async function loadCards(db: Db, where: Prisma.JobCardWhereInput) {
-  const cards = await db.jobCard.findMany({ where, orderBy: { createdAt: 'desc' }, select: cardSelect, take: 1000 })
+  // Every card that matches, a thousand at a time (12 Dec 2026): whether a card is done is worked
+  // out below, so a cap here left old open cards off the list, the board and the stage sheets.
+  const cards: Array<Prisma.JobCardGetPayload<{ select: typeof cardSelect }>> = []
+  for (let skip = 0; ; skip += 1000) {
+    const page = await db.jobCard.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], select: cardSelect, take: 1000, skip })
+    cards.push(...page)
+    if (page.length < 1000) break
+  }
   if (!cards.length) return []
   const lineIds = cards.map((c) => c.moLine.id)
   const [ledger, withCutters, lays] = await Promise.all([
@@ -692,6 +701,9 @@ export async function jobCardDetail(db: Db, id: string) {
       select: {
         id: true,
         cutOrderNumber: true,
+        // Laid with other colours of the order (docs/16 §23): the lay's number.
+        layGroup: true,
+        rollsRecorded: true,
         cutDate: true,
         updatedAt: true,
         status: true,
@@ -730,7 +742,10 @@ export async function jobCardDetail(db: Db, id: string) {
             id: true,
             eventDate: true,
             personName: true,
+            ...CONTRACTOR_SELECT,
             reason: true,
+            data: true,
+            washLot: { select: { code: true } },
             transfer: { select: { transferNumber: true } },
             cuttingOrder: { select: { cutOrderNumber: true } },
             jobWorkOrder: { select: { orderNumber: true } },
@@ -812,9 +827,13 @@ export async function jobCardDetail(db: Db, id: string) {
       type: e.eventType,
       date: e.event.eventDate,
       person: e.event.personName,
+      // The contractor, "planned, not confirmed" when nobody named them (docs/16 R23).
+      contractor: contractorLabel(e.event),
       by: e.event.createdBy.name,
       reason: e.event.reason,
-      document: e.event.transfer?.transferNumber ?? e.event.cuttingOrder?.cutOrderNumber ?? e.event.jobWorkOrder?.orderNumber ?? e.event.fgReceipt?.fgrNumber ?? null,
+      // The process's fields as they read when saved (docs/16 R31).
+      fields: dataWords(e.event.data),
+      document: e.event.transfer?.transferNumber ?? e.event.washLot?.code ?? e.event.cuttingOrder?.cutOrderNumber ?? e.event.jobWorkOrder?.orderNumber ?? e.event.fgReceipt?.fgrNumber ?? null,
       stepId: e.stepId,
       bundleId: e.bundleId,
       sizeId: e.sizeId,

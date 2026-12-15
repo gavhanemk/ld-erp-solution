@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
+import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
 
 type Db = PrismaClient | Prisma.TransactionClient
 
@@ -50,6 +51,7 @@ export async function stageReport(db: Db, q: StageReportQuery) {
           reason: true,
           notes: true,
           personName: true,
+          ...CONTRACTOR_SELECT,
           theirChallanNo: true,
           createdBy: { select: { name: true } },
           vendor: { select: { name: true } },
@@ -127,7 +129,8 @@ export async function stageReport(db: Db, q: StageReportQuery) {
       isRework: Boolean(t?.isRework),
       reason: ev.reason,
       notes: ev.notes,
-      by: ev.personName ?? ev.createdBy?.name ?? null,
+      // The contractor first, "planned, not confirmed" when nobody named them (docs/16 R23).
+      by: contractorLabel(ev) ?? ev.personName ?? ev.createdBy?.name ?? null,
       document: t?.transferNumber ?? ev.fgReceipt?.fgrNumber ?? ev.cuttingOrder?.cutOrderNumber ?? ev.theirChallanNo ?? null,
       /** A size change's moves, bundle by bundle; null for every other entry. */
       sizeChange,

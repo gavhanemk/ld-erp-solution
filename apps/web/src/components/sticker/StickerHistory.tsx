@@ -20,7 +20,7 @@ export function StickerHistory({ s }: { s: Sticker }) {
       ? `/trace/package/${s.id}`
       : s.kind === 'GARMENT'
         ? `/trace/garment/${encodeURIComponent(s.code)}`
-        : s.kind === 'BUNDLE' || s.kind === 'LAY'
+        : s.kind === 'BUNDLE' || s.kind === 'LAY' || s.kind === 'WASH_LOT'
           ? `/scan/${encodeURIComponent(s.code)}/story`
           : null
 

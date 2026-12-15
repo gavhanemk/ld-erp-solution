@@ -8,6 +8,7 @@ import { Section } from '@/components/purchase/Section'
 import { transferStatus } from './transferStatus'
 import { pcs, sheetHref, type FlowTransfer } from './types'
 import { moCustomer } from '@/components/production/moCustomer'
+import { WorkCardButton } from './WorkCardButton'
 
 /**
  * One process transfer, in full: what was sent, from which department to
@@ -60,6 +61,7 @@ export function TransferDetailDialog({
     ['From', `${t.fromStep.name}${t.fromStep.department ? ` (${t.fromStep.department.name})` : ''}`],
     ['To', t.vendor ? `${t.toStep.name} at ${t.vendor.name} (outside unit)` : `${t.toStep.name}${t.toStep.department ? ` (${t.toStep.department.name})` : ''}`],
     ['Sent on', formatDate(t.dispatchDate)],
+    ...(t.vendor ? [] : [['Given to', t.contractor ? `${t.contractor.code} ${t.contractor.name}` : '—'] as [string, React.ReactNode]]),
     ['Issued by', t.issuedBy ?? t.createdBy?.name ?? '—'],
     [t.vendor ? 'Back' : 'Received by', t.vendor ? `${pcs(got)} of ${pcs(sent)} pcs` : t.receivedBy ? `${t.receivedBy}${t.receivedAt ? `, ${formatDate(t.receivedAt)}` : ''}` : '—'],
     ['Vehicle no.', t.vehicleNo ?? '—'],
@@ -95,6 +97,13 @@ export function TransferDetailDialog({
           <button type="button" className="btn-secondary" onClick={() => window.open(`/print/transfer/${t.id}`, '_blank', 'noopener')}>
             <Printer size={15} /> Print card
           </button>
+          {/* For filling in by hand (docs/16 §22): only for work on our premises. */}
+          {!t.vendor && t.status !== 'CANCELLED' && can('production', 'create') && (
+            <>
+              <WorkCardButton transferId={t.id} transferNumber={t.transferNumber} />
+              <WorkCardButton transferId={t.id} transferNumber={t.transferNumber} kind="ALTERATION" />
+            </>
+          )}
           {t.jobCard && (
             <a className="btn-secondary" href={sheetHref(t.jobCard.id, t.toStep.id)}>
               <ExternalLink size={15} /> {t.toStep.name} sheet

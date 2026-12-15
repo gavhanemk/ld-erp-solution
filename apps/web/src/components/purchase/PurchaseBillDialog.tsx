@@ -583,6 +583,29 @@ export function PurchaseBillDialog({
   const [companyState, setCompanyState] = useState<string | null>(null)
 
   const [supplierId, setSupplierId] = useState('')
+  /*
+   * The chosen supplier, read by its own id (12 Dec 2026). The list of
+   * suppliers is the first 200 active ones by name, and a supplier past it —
+   * set by a ticked receipt, an order, a job-work challan or a saved bill —
+   * was not found there: no tax mode (CGST + SGST shown for every bill), no
+   * payment terms, no TDS default and no PAN check. The list now only offers
+   * choices; the bill reads the supplier it is for.
+   */
+  const [chosenSupplier, setChosenSupplier] = useState<Option | null>(null)
+  useEffect(() => {
+    if (!open || !supplierId) {
+      setChosenSupplier(null)
+      return
+    }
+    let cancelled = false
+    masterResource<Option>('suppliers')
+      .get(supplierId)
+      .then((r) => !cancelled && setChosenSupplier(r.data))
+      .catch(() => !cancelled && setChosenSupplier(null))
+    return () => {
+      cancelled = true
+    }
+  }, [open, supplierId])
   const [poId, setPoId] = useState<string | null>(null)
   const [supplierInvoiceNo, setSupplierInvoiceNo] = useState('')
   const [supplierInvoiceDate, setSupplierInvoiceDate] = useState('')
@@ -1208,17 +1231,20 @@ export function PurchaseBillDialog({
       </div>
     )
   }
-  const supplier = suppliers.find((s) => s.id === supplierId)
+  // The supplier the bill is for: read by its id; the list's copy only until that read is back.
+  const supplier = chosenSupplier?.id === supplierId ? chosenSupplier : suppliers.find((s) => s.id === supplierId)
+  // The box offers the chosen supplier too, when the list (its first 200) does not reach it.
+  const offered = supplier && !suppliers.some((s) => s.id === supplier.id) ? [...suppliers, supplier] : suppliers
   /*
    * Who the supplier box offers. An expense bill lists only service, transport
    * and other suppliers, kept apart from the material ones; a bill already
    * made out to some other supplier keeps that one listed.
    */
   const supplierChoices = expenseMode
-    ? suppliers.filter(
+    ? offered.filter(
         (s) => EXPENSE_SUPPLIER_CATEGORIES.has(supplierCategory(s)) || s.id === supplierId
       )
-    : suppliers
+    : offered
 
   /*
    * The payment due date: the date on the supplier's bill plus the days in
@@ -1255,7 +1281,8 @@ export function PurchaseBillDialog({
    */
   useEffect(() => {
     if (!open) return
-    const s = suppliers.find((x) => x.id === supplierId)
+    // Read by its id (see chosenSupplier): a supplier past the list's first 200 has terms too.
+    const s = chosenSupplier?.id === supplierId ? chosenSupplier : suppliers.find((x) => x.id === supplierId)
     if (!supplierId || !s) {
       setPaymentTerm('')
       if (!supplierId) termsFor.current = null
@@ -1269,7 +1296,7 @@ export function PurchaseBillDialog({
     termsFor.current = supplierId
     changeTerm(term)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, supplierId, suppliers])
+  }, [open, supplierId, suppliers, chosenSupplier])
 
   /** "+ Add new terms": saved as the supplier's Payment Terms in Supplier Master, then put on this bill. */
   const saveTerms = async (term: string) => {
@@ -1282,6 +1309,8 @@ export function PurchaseBillDialog({
       )
       const saved = res.data.paymentTerms
       setSuppliers((prev) => prev.map((x) => (x.id === supplierId ? { ...x, paymentTerms: saved } : x)))
+      // The supplier the bill reads (by its id) takes the new terms too, or it would put the old ones back.
+      setChosenSupplier((prev) => (prev && prev.id === supplierId ? { ...prev, paymentTerms: saved } : prev))
       changeTerm(saved)
       setAddingTerms(null)
     } catch (err) {

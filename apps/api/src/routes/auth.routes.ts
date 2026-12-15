@@ -6,6 +6,8 @@ import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
 import { authMiddleware, type AuthRequest } from '../middleware/auth'
 import { SCREENS, SUPER_ROLE } from '../lib/accessCatalog'
+import { toE164 } from '../lib/phone'
+import { getNumericPreference } from '../lib/preferences'
 
 const router = Router()
 
@@ -75,6 +77,68 @@ router.post('/login', async (req, res) => {
       superAdmin: user.role.name === SUPER_ROLE,
       permissions,
       avatarUrl: user.avatarUrl,
+      contractorId: user.contractorId,
+    },
+  })
+})
+
+const pinLoginSchema = z.object({
+  phone: z.string().trim().min(4, 'Enter your phone number').max(30),
+  pin: z.string().trim().regex(/^\d{4,8}$/, 'Enter your PIN: numbers only'),
+})
+
+/** When a locked login opens again, in the mill's time. */
+const lockedUntilWords = (d: Date) => d.toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit' })
+
+/**
+ * POST /api/auth/pin-login — a contractor signs in on a phone with the phone
+ * number and a PIN (docs/16 §5.2, R35). The same tokens as /login. After the
+ * settings' number of wrong PINs in a row the login is locked for the
+ * settings' minutes, on top of the per-address limit on failed sign-ins.
+ */
+router.post('/pin-login', async (req, res) => {
+  const { phone, pin } = pinLoginSchema.parse(req.body)
+  const wrong = () => new AppError('Wrong phone number or PIN.', 401, 'WRONG_PIN')
+  const company = await prisma.company.findFirst({ select: { phoneCountryCode: true } })
+  const e164 = toE164(phone, company?.phoneCountryCode)
+  if (!e164.ok) throw wrong()
+  const user = await prisma.user.findUnique({
+    where: { pinPhone: e164.phone },
+    include: { role: { include: { permissions: { include: { permission: true } } } } },
+  })
+  if (!user || user.status !== 'ACTIVE' || !user.pinHash) throw wrong()
+  if (user.pinLockedUntil && user.pinLockedUntil > new Date()) {
+    throw new AppError(`Too many wrong PINs. Try again after ${lockedUntilWords(user.pinLockedUntil)}, or ask the office to reset your PIN.`, 429, 'PIN_LOCKED')
+  }
+  if (!(await bcrypt.compare(pin, user.pinHash))) {
+    const [tries, minutes] = await Promise.all([getNumericPreference('contractorPinTries', 5), getNumericPreference('contractorPinLockMinutes', 15)])
+    const count = user.pinFailedCount + 1
+    if (count >= tries) {
+      const until = new Date(Date.now() + minutes * 60_000)
+      await prisma.user.update({ where: { id: user.id }, data: { pinFailedCount: 0, pinLockedUntil: until } })
+      throw new AppError(`Too many wrong PINs. Try again after ${lockedUntilWords(until)}, or ask the office to reset your PIN.`, 429, 'PIN_LOCKED')
+    }
+    await prisma.user.update({ where: { id: user.id }, data: { pinFailedCount: count } })
+    throw wrong()
+  }
+  const permissions = user.role.permissions.map((rp) => `${rp.permission.module}:${rp.permission.action}`)
+  const payload = { id: user.id, email: user.email, name: user.name, roleId: user.roleId, role: user.role.name }
+  const accessToken = jwt.sign(payload, process.env.JWT_SECRET!, { expiresIn: process.env.JWT_EXPIRES_IN || '15m' } as jwt.SignOptions)
+  const refreshToken = jwt.sign({ id: user.id }, process.env.JWT_REFRESH_SECRET!, { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d' } as jwt.SignOptions)
+  await prisma.user.update({ where: { id: user.id }, data: { lastLoginAt: new Date(), pinFailedCount: 0, pinLockedUntil: null } })
+  res.json({
+    success: true,
+    accessToken,
+    refreshToken,
+    user: {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role.name,
+      superAdmin: user.role.name === SUPER_ROLE,
+      permissions,
+      avatarUrl: user.avatarUrl,
+      contractorId: user.contractorId,
     },
   })
 })
@@ -136,6 +200,9 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res) => {
       employeeCode: true,
       lastLoginAt: true,
       createdAt: true,
+      // A contractor's own login (docs/16 R35): the screen opens on My Work.
+      contractorId: true,
+      contractor: { select: { code: true, name: true } },
     },
   })
   if (!user) throw new AppError('User not found', 404)

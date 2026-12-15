@@ -35,6 +35,10 @@ import {
 } from '../apps/api/src/services/sticker/custody.service'
 import { laySchema, previewLay, saveLay, undoLay, type LayInput } from '../apps/api/src/services/sticker/lay.service'
 import { rollReconciliation } from '../apps/api/src/reports/definitions/roll-reconciliation'
+import { approvedBom } from './testBom'
+import { fabricConsumption } from '../apps/api/src/reports/definitions/fabric-consumption'
+import { floorDifferences } from '../apps/api/src/reports/definitions/floor-differences'
+import { liveWipMap } from '../apps/api/src/reports/definitions/live-wip-map'
 
 type Tx = Prisma.TransactionClient
 type Check = (name: string, ok: boolean, extra?: unknown) => void
@@ -101,6 +105,7 @@ export async function floorScenarios(check: Check, skipped: Skip) {
         // ── An order: one style in one colour, S30 M60 L60 XL30, one cutting step ──
         const color = `ZZ Floor ${stamp}`
         await tx.style.update({ where: { id: style!.id }, data: { colors: { push: color } } })
+        await approvedBom(tx, style!.id, color)
         const taxRateId = fgTemplate!.taxRateId ?? (await tx.taxRate.findFirstOrThrow({ where: { rate: 5 } })).id
         const fg = await tx.item.create({
           data: { code: `ZZ-FGF-${stamp}`, name: 'Floor test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate!.categoryId, uomId: fgTemplate!.uomId, styleId: style!.id, color, standardRate: 250, hsnCode: fgTemplate!.hsnCode ?? '6205', taxRateId },
@@ -272,6 +277,29 @@ export async function floorScenarios(check: Check, skipped: Skip) {
           const settled = await tx.packageHandover.findUniqueOrThrow({ where: { id: h1 } })
           check('R6 settled by another as a supplier claim: 0.60 settled, with the reason', close(settled.settledQty, 0.6) && settled.lossReasonId === flaw.id, settled)
         } else skipped('R6 a settle by another person', 'the database has one user')
+
+        // S10 (Phase 6): the difference log, consumption against the BOM and the live WIP map, on S1.
+        const diffs = (await floorDifferences.run({ tx, params: { q: pk0812.code }, rowCap: 500 } as never)).rows as Array<Record<string, unknown>>
+        const shortRow = diffs.find((d) => d.difference === 'Short at count-in')
+        check(
+          'S10 the difference log has the 0.60 m short at count-in, the sender’s' + (B ? ', the supplier paying' : ''),
+          !!shortRow && close(shortRow.qty, 0.6) && String(shortRow.holder).startsWith('Sent by') && (!B || shortRow.paidBy === 'The supplier'),
+          shortRow,
+        )
+        const damageRow = diffs.find((d) => d.difference === 'Damaged on a lay')
+        check('S10 …and the 1.20 m damaged on the lay, the supplier paying (Weaving flaw)', !!damageRow && close(damageRow.qty, 1.2) && damageRow.paidBy === 'The supplier' && damageRow.unit === 'mtr' || (!!damageRow && close(damageRow.qty, 1.2) && damageRow.paidBy === 'The supplier'), damageRow)
+        const pieceDiffs = (await floorDifferences.run({ tx, params: { q: cut.cutOrderNumber }, rowCap: 500 } as never)).rows as Array<Record<string, unknown>>
+        const reject = pieceDiffs.find((d) => String(d.difference).startsWith('Rejected at the lay'))
+        check(`S10 …and the 1 rejected ${L.code} at cutting`, !!reject && reject.qty === 1 && String(reject.difference).endsWith(`size ${L.code}`), pieceDiffs)
+        const use = (await fabricConsumption.run({ tx, params: { q: cut.cutOrderNumber }, rowCap: 50 } as never)).rows as Array<Record<string, unknown>>
+        check('S10 consumption against the BOM, lay by lay: (110.40 + 1.20) ÷ 72 = 1.55 m a piece', use.length === 1 && Number(use[0].actualPerPiece) === 1.55 && use[0].pieces === 72, use[0])
+        const map = (await liveWipMap.run({ tx, params: { q: mo.moNumber }, rowCap: 500 } as never)).rows as Array<Record<string, unknown>>
+        const held = await tx.wipEntry.aggregate({ where: { moId: mo.id, bucket: { notIn: ['SCRAPPED', 'PACKED', 'PACKED_B'] } }, _sum: { qty: true } })
+        check(
+          'S10 the live WIP map lists exactly the open bundles: their pieces are the ledger’s',
+          map.filter((r) => r.kind === 'BUNDLE').reduce((s, r) => s + Number(r.qty), 0) === (held._sum.qty ?? 0) && map.filter((r) => r.kind === 'BUNDLE').length > 0,
+          [map.length, held._sum.qty],
+        )
 
         // ── S3: two rolls on one lay, held by the cutting department (docs/16 §5.1) ──
         await issue(rollA.id, 60)

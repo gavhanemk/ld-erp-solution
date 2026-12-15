@@ -41,6 +41,7 @@ import {
   receiverFor,
   settleHandover,
 } from '../services/sticker/custody.service'
+import { NOT_YOURS } from '../services/sticker/scope'
 import {
   changedSincePrint,
   checkFifo,
@@ -1624,7 +1625,21 @@ router.post('/:id/hand-over', allowedOnAnyOf(['inventory.stickers', 'production.
 })
 
 /** POST /handovers/:id/count-in — the receiver's count (R4): the roll is theirs from now. */
-router.post('/handovers/:id/count-in', allowedOnAnyOf(['production.floor'], 'create', 'count in a roll'), async (req: AuthRequest, res) => {
+/**
+ * Who may count a roll in: the production floor, or the contractor it is on its
+ * way to, on their own login (docs/16 R36) — nobody else's.
+ */
+const mayCountIn = (req: AuthRequest, res: Response, next: NextFunction) => {
+  if (userCan(req.user, 'production.floor', 'create')) return next()
+  const mine = req.user?.contractorId
+  if (!mine) return allowedOnAnyOf(['production.floor'], 'create', 'count in a roll')(req, res, next)
+  prisma.packageHandover
+    .findUnique({ where: { id: req.params.id }, select: { toKind: true, toId: true } })
+    .then((h) => (h?.toKind === 'CONTRACTOR' && h.toId === mine ? next() : res.status(403).json({ success: false, message: NOT_YOURS, code: 'NOT_YOURS' })))
+    .catch(next)
+}
+
+router.post('/handovers/:id/count-in', mayCountIn, async (req: AuthRequest, res) => {
   const data = countInSchema.parse(req.body ?? {})
   const result = await prisma.$transaction(
     (tx) => countIn(tx, req.params.id, { receivedQty: data.receivedQty, scanned: data.scanned, notes: data.notes, clientKey: data.requestId ?? null }, req.user!.id),

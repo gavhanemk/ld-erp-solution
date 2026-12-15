@@ -1,14 +1,18 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { code128Bars } from '@/lib/code128'
 import { moCustomer } from '@/components/production/moCustomer'
+import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 
 interface Payload {
   company: string
+  /** Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code. */
+  linkAddress: string | null
   mo: { moNumber: string; so: { soNumber: string; customerPORef: string | null; customer: { name: string } } | null }
   bundles: Array<{
     id: string
@@ -27,6 +31,12 @@ interface Payload {
     parent: { code: string; bundleNo: number; size: { code: string } | null } | null
     moLine: { color: string; style: { code: string; name: string } }
     cuttingOrder: { cutOrderNumber: string; cutDate: string; lotNo: string | null }
+    /** Its plies across the lay, and the rolls they came from, on a lay recorded roll by roll (docs/16 R13). */
+    plyFrom: number | null
+    plyTo: number | null
+    rolls: Array<{ code: string; plies: number }>
+    /** Printed before: this is a reprint under the same code (R19). */
+    printCount: number
   }>
 }
 
@@ -55,8 +65,15 @@ function Sticker({ b, data, layout }: { b: Payload['bundles'][number]; data: Pay
         <span style={{ fontSize: big ? '7.5pt' : '6pt', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{data.company}</span>
         <span style={{ fontSize: big ? '15pt' : '12pt', fontWeight: 800, letterSpacing: '.02em' }}>{bNo(b.bundleNo)}</span>
       </div>
-      <Barcode text={b.code} height={big ? '13mm' : '8.5mm'} />
-      <div style={{ fontSize: big ? '7.5pt' : '6pt', textAlign: 'center', fontFamily: 'ui-monospace, monospace', letterSpacing: '.04em' }}>{b.code}</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '1.5mm' }}>
+        <div style={{ flex: 'none' }}>
+          <QrCode text={stickerLink(data.linkAddress, b.code)} size={big ? '15mm' : '10mm'} />
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <Barcode text={b.code} height={big ? '11mm' : '7mm'} />
+          <div style={{ fontSize: big ? '7.5pt' : '6pt', textAlign: 'center', fontFamily: 'ui-monospace, monospace', letterSpacing: '.04em' }}>{b.code}</div>
+        </div>
+      </div>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '2mm', marginTop: '.6mm' }}>
         <span style={{ fontSize: big ? '16pt' : '12pt', fontWeight: 800, whiteSpace: 'nowrap' }}>{b.size ? `Size ${b.size.code}` : 'No size'}</span>
         {/* What it holds now; beside it what was cut (or moved into it), when that is different. */}
@@ -85,6 +102,13 @@ function Sticker({ b, data, layout }: { b: Payload['bundles'][number]; data: Pay
       <div style={{ fontSize: big ? '8pt' : '6.5pt', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {b.moLine.style.code} · {b.moLine.color}
       </div>
+      {/* Its plies and the roll they came from (docs/16 R13): one shade per roll. */}
+      {b.plyFrom != null && (
+        <div style={{ fontSize: big ? '7pt' : '5.8pt', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          Plies {b.plyFrom}–{b.plyTo}
+          {b.rolls.length ? ` · ${b.rolls.map((r) => (b.rolls.length > 1 ? `${r.code} (${r.plies})` : r.code)).join(', ')}` : ''}
+        </div>
+      )}
       <div style={{ fontSize: big ? '7pt' : '5.8pt', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {data.mo.moNumber} · {b.cuttingOrder.cutOrderNumber.split('-').pop()} {day(b.cuttingOrder.cutDate)}
         {b.cuttingOrder.lotNo ? ` · lot ${b.cuttingOrder.lotNo}` : ''}
@@ -113,6 +137,7 @@ function Stickers() {
   const [error, setError] = useState<string | null>(null)
   const [layout, setLayout] = useState<Layout>('sheet')
   const [copies, setCopies] = useState(1)
+  const marked = useRef(false)
 
   useEffect(() => {
     if (!moId) {
@@ -128,6 +153,19 @@ function Stickers() {
       .then((res) => setData(res.data))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the bundles.'))
   }, [moId, cutting, ids, line])
+
+  // Counted once, when the print box opens: that is a print, opening the page is not.
+  // A sticker printed before is a reprint under the same code, kept in the audit log (R19).
+  useEffect(() => {
+    if (!data?.bundles.length) return
+    const mark = () => {
+      if (marked.current) return
+      marked.current = true
+      void api.post('/production/bundles/printed', { ids: data.bundles.map((b) => b.id) }).catch(() => {})
+    }
+    window.addEventListener('beforeprint', mark)
+    return () => window.removeEventListener('beforeprint', mark)
+  }, [data])
 
   if (error) return <p style={{ padding: 48, color: '#fff' }}>{error}</p>
   if (!data) return <p style={{ padding: 48, color: '#ddd' }}>Opening the bundles…</p>

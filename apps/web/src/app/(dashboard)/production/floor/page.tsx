@@ -2,7 +2,8 @@
 
 import { Suspense, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
-import { ArrowLeftRight, Layers, LayoutGrid, Plus, RefreshCw } from 'lucide-react'
+import { ArrowLeftRight, FileSpreadsheet, Layers, LayoutGrid, Plus, RefreshCw } from 'lucide-react'
+import Link from 'next/link'
 import { api, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { NewTransferDialog } from '@/components/production/floor/NewTransferDialog'
@@ -97,6 +98,11 @@ function Floor() {
           <button className="btn-ghost" onClick={() => setRefreshKey((k) => k + 1)} aria-label="Refresh" title="Refresh">
             <RefreshCw size={15} />
           </button>
+          {can('production', 'create') && (
+            <Link href="/production/cards" className="btn-secondary" title="Type in a paper work card">
+              <FileSpreadsheet size={15} /> Enter from card
+            </Link>
+          )}
           {can('production', 'create') && (
             <button className="btn-primary" onClick={() => setCreating(true)} data-hotkey="new" aria-keyshortcuts="Alt+N">
               <Plus size={15} /> New transfer

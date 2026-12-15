@@ -14,6 +14,7 @@ import {
   Printer,
   Receipt,
   Scale,
+  Scissors,
   Send,
   Undo2,
   Wrench,
@@ -34,6 +35,9 @@ import { VendorReturnDialog } from './VendorReturnDialog'
 import { SendBackDialog } from './SendBackDialog'
 import { ReturnBillDialog } from './ReturnBillDialog'
 import { SizeChangeDialog } from './SizeChangeDialog'
+import { WashLotsPanel } from './WashLotsPanel'
+import { SplitBundleDialog } from './SplitBundleDialog'
+import { WorkCardButton } from './WorkCardButton'
 import { sendsFromHand } from './useFlow'
 import { transferStatus } from './transferStatus'
 import { bundleShort, isCheck, pcs, revisedQty, sizeMovesText, type FlowStep, type FlowTransfer, type JobCardDetail, type JobWorkReturn, type LogEntry } from './types'
@@ -55,7 +59,7 @@ type Open =
   | { kind: 'settle'; transfer: FlowTransfer }
   | { kind: 'work' }
   | { kind: 'send' }
-  | { kind: 'decide' }
+  | { kind: 'decide'; from?: 'SHORT' }
   | { kind: 'rework' }
   | { kind: 'return'; jwoId: string }
   | { kind: 'sendBack'; jwoId: string }
@@ -64,6 +68,7 @@ type Open =
   | { kind: 'cancelTransfer'; transfer: FlowTransfer }
   | { kind: 'sizes' }
   | { kind: 'undoSize'; eventId: string; label: string }
+  | { kind: 'split' }
 
 const openWindow = (url: string) => window.open(url, '_blank', 'noopener')
 const TERMINAL = ['SCRAPPED', 'PACKED', 'PACKED_B']
@@ -83,6 +88,10 @@ export interface SheetRow {
   damaged: number
   rejected: number
   rework: number
+  /** Short when counted at the stage (Record work), docs/16 §4.3. */
+  short: number
+  /** The process's fields as they read when saved (docs/16 R31). */
+  fields: string | null
   /** Pieces made as another size here (out of this bundle) or arriving as this bundle's size (in), with a note saying from or to which bundle. */
   sizeIn: number
   sizeOut: number
@@ -110,19 +119,20 @@ export function sheetRows(d: JobCardDetail, step: FlowStep): SheetRow[] {
     const sum = (f: (e: LogEntry) => boolean) => list.filter(f).reduce((s, e) => s + Math.abs(e.qty), 0)
     const sent = (e: LogEntry) => (e.type === 'DISPATCH' || e.type === 'EXCESS') && e.qty < 0 && (e.bucket === 'DONE' || e.bucket === 'WIP') && !e.vendorId
     const row = {
-      in: sum((e) => e.qty > 0 && e.bucket === 'WIP' && (['RECEIVE', 'EXCESS', 'SETTLE'].includes(e.type) || (e.type === 'DISPATCH' && !!e.vendorId))),
+      in: sum((e) => e.qty > 0 && (e.bucket === 'WIP' || e.bucket === 'DONE') && (['RECEIVE', 'EXCESS', 'SETTLE', 'SPLIT', 'REGROUP'].includes(e.type) || (e.type === 'DISPATCH' && !!e.vendorId)) && !(e.bucket === 'DONE' && ['RECEIVE', 'EXCESS', 'SETTLE'].includes(e.type))),
       processed: sum((e) => (e.qty > 0 && e.bucket === 'DONE' && ['PROCESS', 'REWORK_DONE', 'VENDOR_RETURN', 'DECIDE'].includes(e.type)) || (e.qty < 0 && e.bucket === 'WIP' && ['DISPATCH', 'EXCESS', 'PACK'].includes(e.type) && !e.vendorId)),
-      out: sum((e) => sent(e) || (e.type === 'PACK' && e.qty < 0)),
+      out: sum((e) => sent(e) || (e.type === 'PACK' && e.qty < 0) || (['SPLIT', 'REGROUP'].includes(e.type) && e.qty < 0)),
       damaged: sum((e) => e.qty > 0 && e.bucket === 'DAMAGED'),
       rejected: sum((e) => e.qty > 0 && e.bucket === 'REJECTED'),
       rework: sum((e) => e.qty > 0 && e.bucket === 'REWORK'),
+      short: sum((e) => e.qty > 0 && e.bucket === 'SHORT' && e.type === 'PROCESS'),
       sizeIn: sum((e) => e.type === 'SIZE_CHANGE' && e.qty > 0),
       sizeOut: sum((e) => e.type === 'SIZE_CHANGE' && e.qty < 0),
     }
     const change = list.filter((e) => !TERMINAL.includes(e.bucket)).reduce((s, e) => s + e.qty, 0)
     const bal = (balance.get(e0.bundleId) ?? 0) + change
     balance.set(e0.bundleId, bal)
-    if (!row.in && !row.processed && !row.out && !row.damaged && !row.rejected && !row.rework && !row.sizeIn && !row.sizeOut) continue
+    if (!row.in && !row.processed && !row.out && !row.damaged && !row.rejected && !row.rework && !row.short && !row.sizeIn && !row.sizeOut) continue
     const b = bundleOf.get(e0.bundleId)
     // A size change: its pieces made as another size in this bundle (since 12 Nov 2026), which new
     // bundles took this one's pieces, or which bundle this one was made from.
@@ -149,9 +159,11 @@ export function sheetRows(d: JobCardDetail, step: FlowStep): SheetRow[] {
       size: b?.size?.code ?? null,
       sizeId: e0.sizeId,
       ...row,
+      fields: e0.fields ?? null,
       sizeNote,
       balance: bal,
-      sign: e0.person ?? e0.by,
+      // The contractor first: "planned, not confirmed" when nobody named them (docs/16 R23).
+      sign: e0.contractor ?? e0.person ?? e0.by,
       document: e0.document,
       type: e0.type,
     })
@@ -171,6 +183,9 @@ const EVENT_LABEL: Record<string, string> = {
   DISPATCH: 'Transferred',
   PACK: 'Into finished goods',
   SIZE_CHANGE: 'Size change',
+  SPLIT: 'Split',
+  REGROUP: 'Re-bundled after the wash',
+  RECUT: 'Recut from an end-bit',
 }
 
 export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void }) {
@@ -233,6 +248,8 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
   const outgoing = d.transfers.filter((t) => t.fromStep.id === step.id && t.status !== 'CANCELLED' && !t.isRework)
   const jwos = d.jobWorkOrders.filter((j) => j.step.id === step.id)
   const toDecide = (f?.damagedNow ?? 0) + (f?.rejectedNow ?? 0)
+  // Short when counted here at Record work (docs/16 §4.3): a transfer's short is settled on the transfer.
+  const houseShort = Math.max(0, (f?.short ?? 0) - short.flatMap((t) => t.lines).reduce((s, l) => s + Math.max(0, l.shortQty - l.settledQty), 0))
   const canSend = (f?.waiting ?? 0) + (fromHand ? f?.inHand ?? 0 : 0) > 0
   // Size jumps: only at stitching on our own floor, on pieces in hand or done here.
   const sizeStep = step.kind === 'STITCHING' && !outside
@@ -369,6 +386,14 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
       ],
     })
   }
+  if (houseShort > 0) {
+    steps.push({
+      key: 'short-here',
+      tone: 'warn',
+      text: `${pcs(houseShort)} pcs short when counted here — found, or written off`,
+      actions: mayEdit ? [{ label: 'Decide', icon: Gavel, onClick: () => setOpen({ kind: 'decide', from: 'SHORT' }) }] : [],
+    })
+  }
   if ((f?.inRework ?? 0) > 0) {
     steps.push({
       key: 'rework',
@@ -396,6 +421,9 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
       <SheetHeader d={d} step={step} />
 
       <NextSteps items={steps} idle={idle} />
+
+      {/* A washing stage's wash lots (docs/16 R25, R26). */}
+      <WashLotsPanel d={d} step={step} onChanged={onChanged} />
 
       <Section
         icon={ClipboardCheck}
@@ -504,6 +532,11 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
               {label}
             </button>
           ))}
+          {tab === 'bundles' && can('production', 'approve') && workable && (
+            <button type="button" className="btn-ghost mb-1 h-7 px-2 text-xs" onClick={() => setOpen({ kind: 'split' })} title="Part of a bundle goes ahead: a production manager splits it">
+              <Scissors size={13} /> Split a bundle
+            </button>
+          )}
           {sizes.length > 1 && (tab === 'bundles' || tab === 'pieces' || tab === 'log') && (
             <div className="ml-auto flex flex-wrap items-center gap-1 pb-1">
               <button type="button" className={`h-7 rounded-md px-2 text-xs ${!sizeId ? 'bg-primary/10 text-primary font-semibold' : 'btn-ghost'}`} onClick={() => setSizeId('')}>
@@ -568,11 +601,14 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                     <td className="text-right text-xs tabular-nums">{r.in ? pcs(r.in) : ''}</td>
                     <td className="text-right text-xs tabular-nums">{r.processed ? pcs(r.processed) : ''}</td>
                     <td className="text-right text-xs tabular-nums">{r.out ? pcs(r.out) : ''}</td>
-                    <td className="warn-text text-right text-xs tabular-nums">{r.damaged + r.rejected ? pcs(r.damaged + r.rejected) : ''}{r.rework ? <span className="text-muted-foreground"> ({pcs(r.rework)} rework)</span> : null}</td>
+                    <td className="warn-text text-right text-xs tabular-nums">{r.damaged + r.rejected ? pcs(r.damaged + r.rejected) : ''}{r.rework ? <span className="text-muted-foreground"> ({pcs(r.rework)} rework)</span> : null}{r.short ? <span> ({pcs(r.short)} short)</span> : null}</td>
                     {sizeStep && <td className="text-primary text-xs">{r.sizeNote ?? ''}</td>}
                     <td className="text-right text-xs font-medium tabular-nums">{pcs(r.balance)}</td>
                     <td className="text-muted-foreground text-xs">{r.sign}</td>
-                    <td className="text-muted-foreground font-mono text-[11px]">{r.document ?? ''}</td>
+                    <td className="text-muted-foreground text-[11px]">
+                      <span className="font-mono">{r.document ?? ''}</span>
+                      {r.fields && <div className="text-foreground text-xs">{r.fields}</div>}
+                    </td>
                     <td className="w-8">
                       {mayEdit && UNDOABLE.includes(r.type) && (
                         <button
@@ -709,6 +745,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
                     <button type="button" className="btn-ghost p-1" title="Print" aria-label={`Print ${t.transferNumber}`} onClick={() => openWindow(`/print/transfer/${t.id}`)}>
                       <Printer size={13} />
                     </button>
+                    {!t.vendor && t.status !== 'CANCELLED' && mayCreate && <WorkCardButton transferId={t.id} transferNumber={t.transferNumber} compact />}
                     {mayEdit && t.status === 'DISPATCHED' && !t.lines.some((l) => l.receivedQty > 0) && (
                       <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1" aria-label={`Take back ${t.transferNumber}`} title="Take back" onClick={() => setOpen({ kind: 'cancelTransfer', transfer: t })}>
                         <Ban size={13} />
@@ -727,6 +764,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
         <CountInDialog
           transfer={open.transfer}
           moNumber={d.mo.moNumber}
+          moId={d.mo.id}
           // Counting in at stitching on our own floor: pieces made as another size can be recorded with the count.
           sizes={sizeStep && mayCreate && sizes.length > 1 ? sizes : null}
           onClose={() => setOpen(null)}
@@ -746,7 +784,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
           }}
         />
       )}
-      {open?.kind === 'decide' && <DecideDialog flow={d} stepId={step.id} onClose={() => setOpen(null)} onSaved={done} />}
+      {open?.kind === 'decide' && <DecideDialog flow={d} stepId={step.id} start={open.from} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'rework' && <ReworkDoneDialog flow={d} stepId={step.id} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'return' && <VendorReturnDialog flow={d} jobWorkOrderId={open.jwoId} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'sendBack' && (
@@ -780,6 +818,17 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
           onSaved={(m, bundleIds) => {
             done(m)
             if (bundleIds.length) openWindow(`/print/bundles?mo=${d.mo.id}&ids=${bundleIds.join(',')}`)
+          }}
+        />
+      )}
+      {open?.kind === 'split' && (
+        <SplitBundleDialog
+          flow={d}
+          step={step}
+          onClose={() => setOpen(null)}
+          onSaved={(m, ids) => {
+            done(m)
+            openWindow(`/print/bundles?mo=${d.mo.id}&ids=${ids.join(',')}`)
           }}
         />
       )}

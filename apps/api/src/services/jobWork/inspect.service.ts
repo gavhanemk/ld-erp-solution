@@ -13,6 +13,7 @@ import { assertOurStore } from './ourStore'
 import { ensureScrapStore } from './stores'
 import { chargeFor, chargeTerms, earnsCharge, propose, recordCharge, undoChargesOf, type ChargeTerms } from './charges.service'
 import { partsForValue } from '../stock.service'
+import { afterChallanRollsSent, rollsSentOn } from '../sticker/custody.service'
 
 /**
  * Inspection of what came back, and rework (docs/15 Phase 3, R27–R33).
@@ -647,5 +648,7 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
     const line = challan.lines.find((l) => l.itemId === p.line.itemId && Number(l.qty) === p.qty)
     if (line) await tx.jobWorkChallanLine.update({ where: { id: line.id }, data: { unitRate: t.unitRate } })
   }
+  // Sticker tracking (docs/16 §7 rule 8, E35): the tracked rolls that went back are the job worker's again.
+  await afterChallanRollsSent(tx, { challanId: challan.id, challanNumber, jobWorkerId: r.challan.jobWorkerId, packageIds: await rollsSentOn(tx, challan.id), userId: user.id })
   return { id: challan.id, challanNumber, eWayRequired: eWay.required, eWayReason: eWay.reason, eWayBillNo: eWayNo }
 }

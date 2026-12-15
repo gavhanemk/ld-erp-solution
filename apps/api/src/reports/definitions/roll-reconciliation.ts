@@ -4,6 +4,8 @@ import { ITEM_SHADE } from '../../lib/fabric'
 import { shadeColumns, shadeOf } from './shared'
 import { holderNames, ISSUE_REF, RETURN_REF, SETTLE_REF, WASTE_REF } from '../../services/sticker/custody.service'
 import { LAY_REF } from '../../services/sticker/lay.service'
+import { withSections } from '../sections'
+import { fabricConsumption } from './fabric-consumption'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -17,7 +19,7 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
  * Worked out from the hand-overs, the lays' roll rows and the declared waste;
  * the package's own moves give the same answer (tools/check-sticker-tracking.ts).
  */
-export const rollReconciliation: ReportDefinition = {
+const rolls: ReportDefinition = {
   id: 'roll-reconciliation',
   module: 'production',
   title: 'Roll Reconciliation',
@@ -219,3 +221,18 @@ export const rollReconciliation: ReportDefinition = {
     }
   },
 }
+
+/** Fabric on the floor (docs/16 §9): each roll metre by metre, and each lay's fabric a piece against its BOM. */
+export const rollReconciliation = withSections(
+  {
+    id: 'roll-reconciliation',
+    module: 'production',
+    title: 'Roll Reconciliation',
+    description:
+      'Fabric on the floor: each roll issued, metre by metre, with anything unaccounted; and each lay’s fabric a piece against what its BOM allows.',
+  },
+  [
+    { key: 'rolls', label: 'Rolls', report: rolls },
+    { key: 'consumption', label: 'Consumption against BOM', report: fabricConsumption },
+  ],
+)
