@@ -97,6 +97,15 @@ async function main() {
   check('a unit, tolerance or name out of range is refused', () => {
     assert.deepEqual([badUnit.status, badTolerance.status, badName.status], [400, 400, 400])
   })
+  // Two decimals are two decimals, whatever the computer's sums make of 1.1 or 2.3 (review, 15 Dec 2026).
+  const tolerances = []
+  for (const [i, tolerance] of [1.1, 2.3, 0.29, 4.35].entries())
+    tolerances.push((await call('POST', master, { name: zz(`Tolerance ${i}`), tolerance })).status)
+  const threeDecimals = await call('POST', master, { name: zz('Tolerance x'), tolerance: 1.234 })
+  check('a tolerance to two decimals is taken, and one to three is refused', () => {
+    assert.deepEqual(tolerances, [201, 201, 201, 201])
+    assert.equal(threeDecimals.status, 400)
+  })
   const tidy = await call('POST', master, {
     name: zz('Length'),
     garmentTypes: [' Shirt ', '', 'shirt', 'Trouser'],
@@ -150,6 +159,17 @@ async function main() {
   })
   const viewer = await call('POST', '/sampling/measurement-points', { name: zz('Hem') }, 'sampling:view')
   check('only sample makers add a point from a sample', () => assert.equal(viewer.status, 403))
+  // A switched-off point is given back as switched off, not as one offered on every sample (review, 15 Dec 2026).
+  const offBefore = await db.measurementParameter.count()
+  const off = await call('POST', '/sampling/measurement-points', { name: zz('length') }, sampler)
+  const offAfter = await db.measurementParameter.count()
+  check('+ New point on a switched-off name says it is switched off, and adds nothing', () => {
+    assert.equal(off.status, 200, JSON.stringify(off.body))
+    assert.equal(off.body.data.name, zz('Length'))
+    assert.equal(off.body.isActive, false)
+    assert.equal(waistAgain.body.isActive, true)
+    assert.equal(offAfter, offBefore)
+  })
   const audit = await db.auditLog.findFirst({ where: { entityType: 'MeasurementParameter', entityId: waist.body.data.id } })
   check('a point added from a sample is in the audit trail', () => {
     assert.ok(audit)

@@ -225,7 +225,8 @@ router.post(
  * Masters → Measurement Parameters yet (owner, 15 Dec 2026): added there, for
  * the sample's garment type, by whoever may make or edit a sample. A name the
  * master already has, in any capitals, is the master's point: given back, not
- * added twice.
+ * added twice — with whether it is switched on, so a switched-off one is not
+ * called one every sample is offered.
  */
 router.post(
   '/measurement-points',
@@ -266,7 +267,9 @@ router.post(
         entityId: point.id,
         after: { ...point, from: 'sample measurements' },
       })
-    res.status(made ? 201 : 200).json({ success: true, data: measurementPointOption(point) })
+    res
+      .status(made ? 201 : 200)
+      .json({ success: true, data: measurementPointOption(point), isActive: point.isActive })
   }
 )
 router.post('/items', requirePermission('sampling', 'edit'), async (req: AuthRequest, res) => {

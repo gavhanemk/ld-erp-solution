@@ -903,7 +903,8 @@ export const measurementTolerance = z.preprocess(
     .number()
     .min(0, 'The tolerance cannot be below 0')
     .max(100, 'Keep the tolerance to 100 or less')
-    .refine((v) => Math.round(v * 100) === v * 100, 'Give the tolerance to 2 decimals at most')
+    // Near enough to a whole number of hundredths: 1.1 × 100 is 110.00000000000001 to a computer.
+    .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'Give the tolerance to 2 decimals at most')
     .nullable()
     .optional()
 )

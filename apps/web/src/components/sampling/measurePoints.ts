@@ -30,6 +30,19 @@ export function fromMaster(p: MeasurementPointOption): Pick<MeasurePoint, 'name'
 }
 
 /**
+ * A point picked on a row that may already hold figures (review, 15 Dec
+ * 2026): an empty row takes the master's tolerance and unit; a row with a
+ * tolerance or targets keeps its unit and the tolerance typed, and only an
+ * empty tolerance takes the master's, when it is in the same unit.
+ */
+export function pickInto(row: MeasurePoint, p: MeasurementPointOption): Partial<MeasurePoint> {
+  const targets = Object.values(row.targets).some((v) => v.trim() !== '')
+  if (!targets && !row.tolerance.trim()) return fromMaster(p)
+  const fill = !row.tolerance.trim() && p.tolerance != null && p.unit === row.unit
+  return fill ? { name: p.name, tolerance: String(p.tolerance) } : { name: p.name }
+}
+
+/**
  * "Add all": the garment's points (and the all-garment ones) the round does
  * not have yet, in the master's order, as new rows — no more than the round
  * still has room for. `leftOut` is how many did not fit.

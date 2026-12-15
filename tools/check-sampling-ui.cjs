@@ -3183,6 +3183,27 @@ check('picking a point fills its name, tolerance and unit; its note is found by 
   assert.equal(measure.inMaster('chest ½', measureMaster), true)
   assert.equal(measure.inMaster('Typed before', measureMaster), false)
 })
+check('picking a point never changes the unit or a typed tolerance under figures already there', () => {
+  const row = (unit, tolerance, targets = {}) => ({ key: 'x', name: 'Chest', tolerance, unit, targets })
+  const chestCm = measureMaster[0]
+  // An empty row takes everything the master gives.
+  assert.deepEqual(measure.pickInto(row('in', ''), chestCm), { name: 'Chest ½', tolerance: '1', unit: 'cm' })
+  // Targets typed in inches stay inches, and the typed tolerance stays.
+  assert.deepEqual(measure.pickInto(row('in', '0.5', { M: '40' }), chestCm), { name: 'Chest ½' })
+  // No tolerance yet, same unit: the master's fills it.
+  assert.deepEqual(measure.pickInto(row('cm', '', { M: '52' }), chestCm), { name: 'Chest ½', tolerance: '1' })
+  // No tolerance yet, other unit: a cm tolerance is not put on an inch row.
+  assert.deepEqual(measure.pickInto(row('in', '', { M: '40' }), chestCm), { name: 'Chest ½' })
+  // A tolerance typed with no targets yet stays, in its own unit.
+  assert.deepEqual(measure.pickInto(row('cm', '2'), chestCm), { name: 'Chest ½' })
+  // A master point with no tolerance never blanks one typed.
+  assert.deepEqual(measure.pickInto(row('cm', '2'), measureMaster[1]), { name: 'Length' })
+  const tab = require('node:fs').readFileSync(require('node:path').join(__dirname, '../apps/web/src/components/sampling/spec/MeasurementsTab.tsx'), 'utf8')
+  assert.match(tab, /setPoint\(p\.key, point \? pickInto\(p, point\) : \{ name \}\)/)
+  // A switched-off point found by + New point is used here and said to be switched off.
+  assert.match(tab, /res\.isActive === false/)
+  assert.match(tab, /is switched off in Measurement Parameters/)
+})
 check('the Add all button names the garment, or says any garment without one', () => {
   assert.equal(measure.addAllLabel('Shirt'), 'Add all Shirt points')
   assert.equal(measure.addAllLabel(null), 'Add the points for any garment')

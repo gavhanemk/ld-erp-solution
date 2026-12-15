@@ -19,7 +19,7 @@ import {
   type MeasurePoint,
   type SpecDraft,
 } from '../specRules'
-import { addAllLabel, fromMaster, howToOf, inMaster, pointChoices, pointsToAdd } from '../measurePoints'
+import { addAllLabel, howToOf, inMaster, pickInto, pointChoices, pointsToAdd } from '../measurePoints'
 import { CELL, RowTools, sameBoxOnLine, TabGaps, TH, useConfirm } from './parts'
 
 type Update = (change: (d: SpecDraft) => SpecDraft) => void
@@ -64,23 +64,32 @@ export function MeasurementsTab({
   }, [lookups.measurementPoints, added])
   const choices = useMemo(() => pointChoices(master, garment), [master, garment])
   const adding = pointsToAdd(draft.points, master, garment)
+  // A pick never changes the unit, or a tolerance typed, under figures already on the row.
   const pick = (p: MeasurePoint, name: string) => {
     const point = master.find((m) => m.name === name)
-    setPoint(p.key, point ? fromMaster(point) : { name })
+    setPoint(p.key, point ? pickInto(p, point) : { name })
   }
   const newMasterPoint = async (p: MeasurePoint, typed: string) => {
     setNote(null)
     try {
-      const res = await api.post<{ data: MeasurementPointOption }>('/sampling/measurement-points', {
+      const res = await api.post<{ data: MeasurementPointOption; isActive: boolean }>('/sampling/measurement-points', {
         name: typed,
         tolerance: p.tolerance.trim() ? Number(p.tolerance) : null,
         unit: p.unit,
         garmentType: garment?.trim() || null,
       })
       const point = res.data
+      if (res.isActive === false) {
+        // Used here as the master spells it, but not offered on other samples.
+        setPoint(p.key, { name: point.name })
+        setNote({
+          ok: false,
+          text: `${point.name} is switched off in Measurement Parameters: it is used here, but not offered on other samples until it is switched on there.`,
+        })
+        return
+      }
       setAdded((list) => [...list, point])
-      // The row keeps a tolerance already typed on it; an empty one takes the master's.
-      setPoint(p.key, p.tolerance.trim() ? { name: point.name } : fromMaster(point))
+      setPoint(p.key, pickInto(p, point))
       setNote({ ok: true, text: `${point.name} is in Measurement Parameters now, for the next sample too.` })
     } catch (err) {
       setNote({ ok: false, text: apiErrorMessage(err, `${typed} could not be added to Measurement Parameters.`) })
