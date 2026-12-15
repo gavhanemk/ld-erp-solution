@@ -18,6 +18,9 @@
  *   nothing for them; fabric at the cutting floor still goes to stock.
  * - The hand entry does the same; the same row twice is refused; "Before you
  *   start" lists a colour without an approved BOM.
+ * - Task 7: the old order reference on the MO list, window, floor and sticker;
+ *   style costing's cut; Track & Trace's opening and take-back steps; the
+ *   stickers of an order removed by a take-back, and of a bundle taken back.
  */
 import ExcelJS from 'exceljs'
 import { prisma } from '../packages/database/src/index'
@@ -282,6 +285,60 @@ async function main() {
   const fallback = stickerLinks({ id: 'cmo0000000000000000000000' }, many)
   check('without the cut records, a long list of bundles is split so no link passes 4 KB', fallback.length === 6 && fallback.every((l) => l.length < 4096) && fallback.flatMap((l) => new URL(l, 'http://x').searchParams.get('ids')!.split(',')).length === 550, fallback.map((l) => l.length))
 
+  // ── Screens (Task 7, spec §6, §7): the old order reference beside the MO number, the MO list's words, the
+  // sticker's opening cut and old references, style costing's cut, and Track & Trace's opening steps. ──
+  const [sewName, finName] = [await stepName(openingMo?.id ?? '', sewOp.departmentId), await stepName(openingMo?.id ?? '', finOp.departmentId)]
+  const [handEntry, sheetEntry] = [
+    await prisma.openingStock.findUnique({ where: { id: handData?.id ?? '' }, select: { number: true } }),
+    await prisma.openingStock.findUnique({ where: { id: data?.id ?? '' }, select: { number: true } }),
+  ]
+  const listedMos = await call('GET', `/production/orders?q=${encodeURIComponent(R1)}`)
+  const listedMo = ((listedMos.body?.data ?? []) as Array<{ id: string; openingRef?: string | null; editBlock?: string | null }>).find((m) => m.id === openingMo?.id)
+  check(
+    'the MO list finds an opening order by its old reference, shows it, and says opening stock is on the floor for it',
+    listedMo?.openingRef === R1 && listedMo?.editBlock === 'Opening stock is on the floor for it',
+    listedMo ?? listedMos.body,
+  )
+  const moDetail = await call('GET', `/production/orders/${openingMo?.id}`)
+  const moFlow = await call('GET', `/production/orders/${openingMo?.id}/flow`)
+  check(
+    'the MO window and the Production Floor carry the old reference; the MO window lists no opening cut among its cuttings',
+    moDetail.body?.data?.openingRef === R1 && moFlow.body?.data?.mo?.openingRef === R1 && (moDetail.body?.data?.cuttingOrders ?? []).length === 0,
+    { detail: moDetail.body?.data?.openingRef, cuttings: moDetail.body?.data?.cuttingOrders, flow: moFlow.body?.data?.mo },
+  )
+  const handCuts = ((handData?.mos?.[0]?.cuttings ?? []) as string[]).join(',')
+  const handStickers = await call('GET', `/production/orders/${openingMo?.id}/stickers?cutting=${handCuts}`)
+  const handSticker = handStickers.body?.data?.bundles?.[0]
+  check(
+    "the bundle sticker: the order's old reference, the opening cut and the bundle's old reference",
+    handStickers.body?.data?.mo?.openingRef === R1 && handSticker?.cuttingOrder?.isOpening === true && handSticker?.oldRef === `OLD-${stamp}-1`,
+    handStickers.body?.data,
+  )
+  const costing = await call('GET', `/production/style-costing/${style.id}`)
+  const costRow = ((costing.body?.data?.orders ?? []) as Array<{ id: string; cut: number }>).find((o) => o.id === openingMo?.id)
+  const register = await call('GET', `/production/style-costing/register?style=${style.id}&mo=${encodeURIComponent(openingMo?.moNumber ?? '')}`)
+  const regRow = ((register.body?.data?.rows ?? []) as Array<{ moId: string; status: string }>).find((r) => r.moId === openingMo?.id)
+  check(
+    'style costing: an order with only opening pieces has none cut, and the register still reads it as in production',
+    costing.status === 200 && costRow?.cut === 0 && regRow?.status === 'In Production',
+    { costing: costing.status, costRow: costRow && { cut: costRow.cut }, regRow },
+  )
+  const traced = await call('GET', `/trace/order/MO/${openingMo?.id}`)
+  const timeline = (traced.body?.data?.timeline ?? []) as Array<{ title: string; ref: string | null; undone?: boolean }>
+  check(
+    'Track & Trace: each opening as "Opening: N at <stage>" with its opening stock number, no cutting for it, no second "Opening stock" line',
+    timeline.some((t) => t.title === `Opening: 5 at ${sewName}` && t.ref === handEntry?.number && !t.undone) &&
+      timeline.some((t) => t.title === `Opening: 4 at ${finName}` && t.ref === sheetEntry?.number) &&
+      !timeline.some((t) => (t.ref ?? '').startsWith('OPEN/') || t.title.startsWith('Opening stock')),
+    timeline,
+  )
+  const hits = await call('GET', `/trace/search?q=${encodeURIComponent(R1)}`)
+  check(
+    '… the order found by its old reference, and shown beside its number',
+    traced.body?.data?.mos?.[0]?.openingRef === R1 && ((hits.body?.data ?? []) as Array<{ kind: string; id: string; sub: string }>).some((h) => h.kind === 'MO' && h.id === openingMo?.id && h.sub.includes(R1)),
+    { mos: traced.body?.data?.mos, hits: hits.body?.data },
+  )
+
   // ── The 19-column sheet: fabric at the cutting floor still goes to stock; a garment there goes on the floor. ──
   const base = { 'Opening Date': today, 'Stock Status': 'OK' }
   const mixed = [
@@ -414,6 +471,47 @@ async function main() {
     '… the opening MO it grew stays, its plan and cut down by the 4 pieces it added',
     grownAfter?.totalPlannedQty === (grownBefore?.totalPlannedQty ?? 0) - 4 && grownAfter?.totalCutQty === (grownBefore?.totalCutQty ?? 0) - 4,
     { grownBefore, grownAfter },
+  )
+
+  // ── After taking back (Task 7, carried items 4 and 5): Track & Trace shows the take-back and survives the orders
+  // it removed; the stickers of a removed order say so in words; a bundle taken back is not printed. ──
+  const sheetChange = await prisma.openingStockChange.findUnique({ where: { id: sheetAsked.body?.data?.id ?? '' }, select: { number: true } })
+  const tracedBefore = await call('GET', `/trace/order/MO/${before?.id}`)
+  const tlBefore = (tracedBefore.body?.data?.timeline ?? []) as Array<{ title: string; ref: string | null; undone?: boolean }>
+  check(
+    'Track & Trace: an opening taken back is shown undone, with "Opening taken back" and the change that took it back',
+    tracedBefore.status === 200 && tlBefore.some((t) => t.title === `Opening: 10 at ${mStitch}` && t.undone) &&
+      tlBefore.some((t) => t.title === `Opening taken back: 10 at ${mStitch}` && t.ref === sheetChange?.number) && !tlBefore.some((t) => t.title.startsWith('Opening stock')),
+    tlBefore,
+  )
+  const tracedSo = await call('GET', `/trace/order/SO/${so.id}`)
+  const tlSo = (tracedSo.body?.data?.timeline ?? []) as Array<{ title: string; ref: string | null; undone?: boolean }>
+  check(
+    '… a sales order whose opening production order was removed still opens, its opening shown taken back',
+    tracedSo.status === 200 && tlSo.some((t) => t.title.startsWith('Opening stock taken back: 8 ') && t.undone && t.ref === sheetEntry?.number),
+    { status: tracedSo.status, tlSo },
+  )
+  const tracedGone = await call('GET', `/trace/order/MO/${tbMo?.id}`)
+  check('… and the removed order itself answers in words', tracedGone.status === 404 && typeof tracedGone.body?.message === 'string', tracedGone.body)
+  const goneStickers = await call('GET', `/production/orders/${tbMo?.id}/stickers?cutting=${((tb.body?.data?.mos?.[0]?.cuttings ?? []) as string[]).join(',')}`)
+  check(
+    'the stickers of an order removed by a take-back: plain words, nothing to print',
+    goneStickers.status === 404 && /is no longer there/.test(goneStickers.body?.message ?? ''),
+    goneStickers.body,
+  )
+  const mvCuts = ((mv.body?.data?.mos?.[0]?.cuttings ?? []) as string[]).join(',')
+  const mvStickers = await call('GET', `/production/orders/${m1?.moId}/stickers?cutting=${mvCuts}`)
+  const mvPrinted = (mvStickers.body?.data?.bundles ?? []) as Array<{ id: string }>
+  check(
+    'a bundle taken back is not printed and is counted as gone; the one still on the floor prints',
+    mvStickers.status === 200 && mvPrinted.length === 1 && mvPrinted[0].id === m1?.bundleId && mvStickers.body?.data?.missing?.takenBack === 1,
+    { bundles: mvPrinted, missing: mvStickers.body?.data?.missing },
+  )
+  const askedGone = await call('GET', `/production/orders/${m1?.moId}/stickers?ids=${m1?.bundleId},zzgone${stamp}`)
+  check(
+    '… and a bundle asked for that is no longer there is counted, not an error',
+    askedGone.status === 200 && (askedGone.body?.data?.bundles ?? []).length === 1 && askedGone.body?.data?.missing?.bundles === 1,
+    askedGone.body?.data?.missing ?? askedGone.body,
   )
 
   console.log(`\n${pass} passed, ${fail} failed — ZZTEST data stays on the demo (run ${stamp})`)

@@ -21,6 +21,8 @@ import { useMoCancelled } from '@/components/production/useMoCancelled'
 interface MoRow {
   id: string
   moNumber: string
+  /** The old order reference an opening gave it, shown beside its number. */
+  openingRef?: string | null
   status: string
   /** Where the work stands: materials not asked, asked, issued, in production, packing… (MO_STAGE). */
   stage: string
@@ -382,6 +384,7 @@ export default function ManufacturingOrdersPage() {
                           <button type="button" className={`text-primary font-mono text-xs font-semibold hover:underline ${struck}`} onClick={() => setViewId(mo.id)}>
                             {mo.moNumber}
                           </button>
+                          {mo.openingRef && <span className="text-muted-foreground font-mono text-[11px]">old ref {mo.openingRef}</span>}
                           <span className={s.cls} title={mo.closeReason ?? s.hint}>
                             {s.label}
                           </span>
@@ -435,6 +438,7 @@ export default function ManufacturingOrdersPage() {
                             {mo.moNumber}
                           </button>
                           <BrandTag brand={mo.brand} className="ml-1.5" />
+                          {mo.openingRef && <div className="text-muted-foreground font-mono text-[11px]">old ref {mo.openingRef}</div>}
                           {mo.plannedStartDate && (
                             <div className="text-muted-foreground flex items-center gap-1 text-[11px]">
                               <CalendarDays size={11} className="shrink-0" />

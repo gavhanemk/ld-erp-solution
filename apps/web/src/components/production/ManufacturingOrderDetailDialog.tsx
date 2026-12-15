@@ -27,6 +27,8 @@ import { directFor } from '@/components/production/moCustomer'
 interface MoDetail {
   id: string
   moNumber: string
+  /** The old order reference an opening gave it, shown beside its number. */
+  openingRef?: string | null
   status: string
   /** Where the work stands: materials not asked, asked, issued, in production, packing… (MO_STAGE). */
   stage?: string
@@ -577,6 +579,7 @@ export function ManufacturingOrderDetailDialog({
                 <h2 id="mo-detail-title" className="text-foreground font-mono text-xl font-semibold tracking-tight">
                   {mo?.moNumber ?? 'Manufacturing order'}
                 </h2>
+                {mo?.openingRef && <span className="text-muted-foreground font-mono text-sm">old ref {mo.openingRef}</span>}
                 {s && (
                   <span className={s.cls} title={s.hint}>
                     {s.label}

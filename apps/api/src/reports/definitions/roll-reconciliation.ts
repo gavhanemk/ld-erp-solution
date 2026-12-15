@@ -96,7 +96,8 @@ const rolls: ReportDefinition = {
         item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
         handovers: { select: { status: true, referenceType: true, sentQty: true, receivedQty: true, shortQty: true, excessQty: true, mo: { select: { moNumber: true } } }, orderBy: { sentAt: 'asc' } },
         layRolls: {
-          where: { cuttingOrder: { status: { not: 'CANCELLED' } } },
+          // Lays standing: not cancelled, and never an opening cut record (no lay was made).
+          where: { cuttingOrder: { status: { not: 'CANCELLED' }, isOpening: false } },
           select: {
             usedQty: true,
             damageQty: true,

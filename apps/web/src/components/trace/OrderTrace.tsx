@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { Boxes, ChevronRight, ClipboardList, Factory, Layers } from 'lucide-react'
 import { Timeline } from './Timeline'
 import { BrandTag } from '@/components/sales/brand'
+import { moWithRef } from '@/components/production/moRef'
 import { Fact, Go, MaterialsUsed, PiecesBySize, PiecesList, Section } from './TraceBits'
 import { MO_STATUS, SO_STATUS, badge, fmtDay, qty, type MaterialLine, type Pieces, type Step, type Target } from './traceTypes'
 
@@ -40,6 +41,8 @@ export interface OrderStory {
   mos: Array<{
     id: string
     moNumber: string
+    /** The old order reference an opening gave it (spec 2026-12-15 §6), shown beside its number. */
+    openingRef?: string | null
     /** ORDER from a sales order; STOCK or SAMPLE for a direct one. */
     purpose?: string
     brand?: { name: string; type: string } | null
@@ -270,6 +273,7 @@ export function OrderTrace({ o, open }: { o: OrderStory; open: (t: Target) => vo
       <div className="glass-card p-4 sm:p-5">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-mono text-2xl font-bold tracking-wide text-primary">{head}</span>
+          {o.kind === 'MO' && o.mos[0]?.openingRef && <span className="text-muted-foreground font-mono text-sm">old ref {o.mos[0].openingRef}</span>}
           <span className={`badge ${status.cls}`}>{status.label}</span>
           {late && <span className="badge badge-danger">Past its delivery date</span>}
         </div>
@@ -306,7 +310,7 @@ export function OrderTrace({ o, open }: { o: OrderStory; open: (t: Target) => vo
               {o.mos.length
                 ? o.mos.map((m) => (
                     <Go key={m.id} to={o.kind === 'MO' ? null : { kind: 'mo', id: m.id }} open={open} mono>
-                      {m.moNumber}
+                      {moWithRef(m)}
                     </Go>
                   ))
                 : 'None yet'}

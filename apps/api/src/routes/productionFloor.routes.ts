@@ -1059,6 +1059,10 @@ router.patch('/cutting/:id/fabric', requirePermission(MODULE, 'edit'), async (re
  * from another by a size change at stitching names the bundle and size it was made from, and every
  * bundle says what it holds now beside what was tied into it. `cutting` gives the bundles cut in
  * that lay only, not those made from them later as another size (`line` and `ids` give those too).
+ * An opening bundle (spec 2026-12-15 §7) says its order's old reference, "Opening" and its own old
+ * reference. What was asked for and is no longer there — bundles or cut records removed with their
+ * order by a take-back, opening bundles taken back — is counted in `missing`, never an error; an
+ * order no longer there is said so in words.
  */
 router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req, res) => {
   const cuttingId = text(req.query.cutting)
@@ -1067,16 +1071,19 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
+  const cuts = (cuttingId ?? '').split(',').filter(Boolean)
   const mo = await prisma.manufacturingOrder.findUnique({
     where: { id: req.params.id },
-    select: { moNumber: true, customer: { select: { name: true } }, so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } } },
+    select: { moNumber: true, openingRef: true, customer: { select: { name: true } }, so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } } },
   })
-  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  if (!mo) {
+    throw new AppError('That production order is no longer there, so there is nothing to print: taking back an opening entry removes the order it made, with its bundles.', 404, 'NOT_FOUND')
+  }
   const bundles = await prisma.productionBundle.findMany({
     where: {
       moId: req.params.id,
       // Several cuts at once, comma-separated: the colours of a lay laid together (docs/16 §23).
-      ...(cuttingId ? { cuttingOrderId: { in: cuttingId.split(',').filter(Boolean) }, parentId: null } : {}),
+      ...(cuts.length ? { cuttingOrderId: { in: cuts }, parentId: null } : {}),
       ...(moLineId ? { moLineId } : {}),
       ...(ids.length ? { id: { in: ids } } : {}),
     },
@@ -1091,7 +1098,10 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
       parent: { select: { code: true, bundleNo: true, size: { select: { code: true } } } },
       sizeChangeIn: { select: { undoneAt: true } },
       moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
-      cuttingOrder: { select: { cutOrderNumber: true, cutDate: true, lotNo: true, status: true } },
+      // An opening cut record ties opening pieces to the order: the sticker says "Opening" and the date.
+      cuttingOrder: { select: { cutOrderNumber: true, cutDate: true, lotNo: true, status: true, isOpening: true } },
+      // The batch or bundle reference the opening row came with.
+      oldRef: true,
       // Its plies across the lay, and how often its sticker has been printed (docs/16 R13, R19).
       plyFrom: true,
       plyTo: true,
@@ -1133,6 +1143,17 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
     if (others.length === 1 && !cutLeft) return { size: { code: others[0].size }, cutAs: b.size?.code ?? null, madeAs: [] }
     return { size: b.size, cutAs: null, madeAs: others }
   }
+  // Opening bundles taken back: their pieces are off the floor, so no sticker (spec §9).
+  const opened = bundles.filter((b) => b.cuttingOrder.isOpening).map((b) => b.id)
+  const stillOpen = new Set(
+    opened.length
+      ? (await prisma.wipEntry.groupBy({ by: ['bundleId'], where: { bundleId: { in: opened }, eventType: 'OPENING', qty: { gt: 0 }, event: { reversedAt: null } } })).map((r) => r.bundleId)
+      : [],
+  )
+  const takenBack = new Set(opened.filter((id) => !stillOpen.has(id)))
+  // Asked for, and no longer there: removed with their order's take-back, or never this order's.
+  const found = new Set(bundles.map((b) => b.id))
+  const cutsThere = cuts.length ? new Set((await prisma.cuttingOrder.findMany({ where: { id: { in: cuts }, moId: req.params.id }, select: { id: true } })).map((c) => c.id)) : new Set<string>()
   const company = await prisma.company.findFirst({ select: { name: true, stickerLinkAddress: true } })
   res.json({
     success: true,
@@ -1141,7 +1162,9 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
       // Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code.
       linkAddress: company?.stickerLinkAddress ?? null,
       mo,
+      missing: { bundles: ids.filter((id) => !found.has(id)).length, cuttings: cuts.filter((id) => !cutsThere.has(id)).length, takenBack: takenBack.size },
       bundles: bundles
+        .filter((b) => !takenBack.has(b.id))
         .map((b) => ({
           id: b.id,
           code: b.code,
@@ -1153,6 +1176,7 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
           undone: !!b.sizeChangeIn?.undoneAt,
           moLine: b.moLine,
           cuttingOrder: b.cuttingOrder,
+          oldRef: b.oldRef,
           plyFrom: b.plyFrom,
           plyTo: b.plyTo,
           rolls: rollsOf.get(b.code) ?? [],

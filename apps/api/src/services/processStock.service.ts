@@ -1,5 +1,6 @@
 import type { Prisma, WipBucket } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
+import { PLACE, TERMINAL } from './wip.service'
 
 /*
  * Inventory → Process Stock (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md §5):
@@ -16,8 +17,12 @@ import { prisma } from '@ld-erp/database'
 
 type Db = Prisma.TransactionClient | typeof prisma
 
-/** Pieces at a stage now: on the way there, in hand, done, in rework, waiting for a decision, short, set aside as B-grade. */
-const AT_STAGE: WipBucket[] = ['TRANSIT', 'WIP', 'DONE', 'REWORK', 'DAMAGED', 'REJECTED', 'SHORT', 'B_GRADE']
+/**
+ * Pieces at a stage now: every bucket the floor has not finished with (not TERMINAL) — on the way there,
+ * in hand, done, in rework, waiting for a decision, short, set aside as B-grade. Derived from the floor's
+ * own list, so Process Stock and the Production Floor keep counting the same pieces.
+ */
+const AT_STAGE = (Object.keys(PLACE) as WipBucket[]).filter((b) => !TERMINAL.includes(b))
 /** Packed into finished goods: off the floor. Written-off pieces (SCRAPPED) are neither. */
 const PACKED: WipBucket[] = ['PACKED', 'PACKED_B']
 
@@ -32,6 +37,8 @@ export interface ProcessStockFilters {
 }
 
 export interface ProcessStockRow {
+  /** The order line the row is: an order can have two lines of one style and colour (two sales order lines). */
+  moLineId: string
   moId: string
   moNumber: string
   /** The old order reference an opening gave this order. */
@@ -171,6 +178,7 @@ export async function processStock(filters: ProcessStockFilters, db: Db = prisma
       const line = byLine.get(l.id)!
       const byStage = nonZero(line.byStage)
       return {
+        moLineId: l.id,
         moId: l.moId,
         moNumber: l.mo.moNumber,
         openingRef: l.mo.openingRef,

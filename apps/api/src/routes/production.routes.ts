@@ -322,7 +322,8 @@ async function release(tx: Prisma.TransactionClient, moId: string) {
   await ensureJobCards(tx, moId)
 }
 
-const moInclude = {
+/** The order as its window reads it. Exported for the checks that roll it back. */
+export const moInclude = {
   brand: { select: { id: true, name: true, type: true } },
   // The customer's brand it is made under, when there is one.
   outsideBrand: { select: { id: true, name: true } },
@@ -369,7 +370,9 @@ const moInclude = {
     select: { id: true, fgrNumber: true, receiptDate: true, cancelledAt: true, lines: { select: { qty: true } } },
     orderBy: { receiptDate: 'asc' },
   },
+  // Its lays: not an opening cut record, which only ties opening pieces to the order (no lay was made).
   cuttingOrders: {
+    where: { isOpening: false },
     select: {
       id: true,
       cutOrderNumber: true,
@@ -428,6 +431,8 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
     and.push({
       OR: [
         { moNumber: { contains: q, mode: 'insensitive' } },
+        // An opening order by the old order reference it came in with.
+        { openingRef: { contains: q, mode: 'insensitive' } },
         { so: { soNumber: { contains: q, mode: 'insensitive' } } },
         { so: { customer: { name: { contains: q, mode: 'insensitive' } } } },
         { customer: { name: { contains: q, mode: 'insensitive' } } },
@@ -465,30 +470,8 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma.manufacturingOrder.count({ where }),
   ])
   // Which of them work has started on (material issued, cutting recorded, packed): not to be edited.
-  const ids = orders.map((o) => o.id)
-  const [issuedTo, cutOn, packedOn] = ids.length
-    ? await Promise.all([
-        prisma.materialRequisition.findMany({ where: { moId: { in: ids }, lines: { some: { issuedQty: { gt: 0 } } } }, select: { moId: true }, distinct: ['moId'] }),
-        prisma.cuttingOrder.findMany({ where: { moId: { in: ids }, status: { not: 'CANCELLED' } }, select: { moId: true }, distinct: ['moId'] }),
-        prisma.manufacturingOrder.findMany({ where: { id: { in: ids }, fgReceipts: { some: { cancelledAt: null } } }, select: { id: true } }),
-      ])
-    : [[], [], []]
-  const issued = new Set(issuedTo.map((m) => m.moId))
-  const cut = new Set(cutOn.map((c) => c.moId))
-  const packed = new Set(packedOn.map((m) => m.id))
-  /** Why a row's plan can no longer be changed, in a few words; null while it can. */
-  const blockOf = (mo: (typeof orders)[number]) =>
-    mo.status === 'COMPLETED' || mo.status === 'CLOSED'
-      ? `${mo.moNumber} is ${mo.status.toLowerCase()}`
-      : mo.so && !(PLANNABLE_ORDER_STATUSES as readonly string[]).includes(mo.so.status)
-        ? `${mo.so.soNumber} is ${mo.so.shortClosedAt ? 'short-closed' : mo.so.status.toLowerCase().replace(/_/g, ' ')}, so nothing more is planned for it`
-        : issued.has(mo.id)
-          ? 'The store has issued material to it'
-          : cut.has(mo.id)
-            ? 'Cutting is recorded on it'
-            : packed.has(mo.id)
-              ? 'Pieces of it are packed'
-              : null
+  const blocks = await moListBlocks(prisma, orders)
+  const blockOf = (mo: (typeof orders)[number]) => blocks.get(mo.id) ?? null
   const stages = await moStages(prisma, orders.map((o) => ({ ...o, soStatus: o.so?.status ?? null })))
 
   res.json({
@@ -496,6 +479,8 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
     data: orders.map((mo) => ({
       id: mo.id,
       moNumber: mo.moNumber,
+      // The old order reference an opening gave it, shown beside its number.
+      openingRef: mo.openingRef,
       status: mo.status,
       // Where the work stands (materials asked, issued, in production, packing): its status says only "released".
       stage: stages.get(mo.id)?.stage ?? mo.status,
@@ -538,6 +523,50 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   })
 })
+
+/**
+ * Why each order's plan can no longer be changed, in a few words — null while
+ * it can: it is completed or closed, its sales order is over, the store has
+ * issued material to it, cutting is recorded on it, opening stock is on the
+ * floor for it (opening cut records only), or pieces of it are packed. The
+ * MO list's lock, read four ways whatever the number of orders. Exported for
+ * the checks that roll it back.
+ */
+export async function moListBlocks(
+  db: Prisma.TransactionClient | typeof prisma,
+  orders: Array<{ id: string; moNumber: string; status: MOStatus; so: { soNumber: string; status: string; shortClosedAt: Date | null } | null }>,
+): Promise<Map<string, string | null>> {
+  const ids = orders.map((o) => o.id)
+  const [issuedTo, cutOn, packedOn] = ids.length
+    ? await Promise.all([
+        db.materialRequisition.findMany({ where: { moId: { in: ids }, lines: { some: { issuedQty: { gt: 0 } } } }, select: { moId: true }, distinct: ['moId'] }),
+        db.cuttingOrder.findMany({ where: { moId: { in: ids }, status: { not: 'CANCELLED' } }, select: { moId: true, isOpening: true }, distinct: ['moId', 'isOpening'] }),
+        db.manufacturingOrder.findMany({ where: { id: { in: ids }, fgReceipts: { some: { cancelledAt: null } } }, select: { id: true } }),
+      ])
+    : [[], [], []]
+  const issued = new Set(issuedTo.map((m) => m.moId))
+  const cut = new Set(cutOn.filter((c) => !c.isOpening).map((c) => c.moId))
+  const opened = new Set(cutOn.filter((c) => c.isOpening).map((c) => c.moId))
+  const packed = new Set(packedOn.map((m) => m.id))
+  return new Map(
+    orders.map((mo) => [
+      mo.id,
+      mo.status === 'COMPLETED' || mo.status === 'CLOSED'
+        ? `${mo.moNumber} is ${mo.status.toLowerCase()}`
+        : mo.so && !(PLANNABLE_ORDER_STATUSES as readonly string[]).includes(mo.so.status)
+          ? `${mo.so.soNumber} is ${mo.so.shortClosedAt ? 'short-closed' : mo.so.status.toLowerCase().replace(/_/g, ' ')}, so nothing more is planned for it`
+          : issued.has(mo.id)
+            ? 'The store has issued material to it'
+            : cut.has(mo.id)
+              ? 'Cutting is recorded on it'
+              : opened.has(mo.id)
+                ? 'Opening stock is on the floor for it'
+                : packed.has(mo.id)
+                  ? 'Pieces of it are packed'
+                  : null,
+    ]),
+  )
+}
 
 /**
  * GET /api/production/plan?soId=&moId=
@@ -1847,13 +1876,21 @@ router.get('/entries', requirePermission(MODULE, 'view'), async (req, res) => {
   res.json({ success: true, data: entries })
 })
 
-// GET /api/production/cutting
-// GET /api/production/cutting — the cutting documents, newest first: q, status, moId, page, limit.
-router.get('/cutting', requirePermission(MODULE, 'view'), async (req, res) => {
-  const page = Math.max(1, Number(req.query.page) || 1)
-  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50))
-  const and: Prisma.CuttingOrderWhereInput[] = []
-  const q = text(req.query.q)
+/**
+ * The cutting documents, newest first: by a search (lay, lot, cutter, order,
+ * style), live or cancelled, one order's. Real lays only: an opening cut
+ * record (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md
+ * §7) only ties opening pieces to their order — no lay was made — so it is
+ * never listed. Exported for the checks that roll it back.
+ */
+export async function cuttingList(
+  db: Prisma.TransactionClient | typeof prisma,
+  f: { q?: string; status?: string; moId?: string; page?: number; limit?: number },
+) {
+  const page = Math.max(1, f.page ?? 1)
+  const limit = Math.min(200, Math.max(1, f.limit ?? 50))
+  const and: Prisma.CuttingOrderWhereInput[] = [{ isOpening: false }]
+  const q = f.q?.trim()
   if (q) {
     and.push({
       OR: [
@@ -1865,15 +1902,13 @@ router.get('/cutting', requirePermission(MODULE, 'view'), async (req, res) => {
       ],
     })
   }
-  const status = text(req.query.status)
-  if (status === 'CANCELLED') and.push({ status: 'CANCELLED' })
-  else if (status === 'LIVE') and.push({ status: { not: 'CANCELLED' } })
-  const moId = text(req.query.moId)
-  if (moId) and.push({ moId })
-  const where: Prisma.CuttingOrderWhereInput = and.length ? { AND: and } : {}
+  if (f.status === 'CANCELLED') and.push({ status: 'CANCELLED' })
+  else if (f.status === 'LIVE') and.push({ status: { not: 'CANCELLED' } })
+  if (f.moId) and.push({ moId: f.moId })
+  const where: Prisma.CuttingOrderWhereInput = { AND: and }
 
-  const [cutting, total] = await Promise.all([
-    prisma.cuttingOrder.findMany({
+  const [data, total] = await Promise.all([
+    db.cuttingOrder.findMany({
       where,
       orderBy: [{ cutDate: 'desc' }, { createdAt: 'desc' }],
       skip: (page - 1) * limit,
@@ -1886,10 +1921,21 @@ router.get('/cutting', requirePermission(MODULE, 'view'), async (req, res) => {
         _count: { select: { bundles: true } },
       },
     }),
-    prisma.cuttingOrder.count({ where }),
+    db.cuttingOrder.count({ where }),
   ])
+  return { data, total, page, limit }
+}
 
-  res.json({ success: true, data: cutting, pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 } })
+// GET /api/production/cutting — the cutting documents, newest first: q, status, moId, page, limit.
+router.get('/cutting', requirePermission(MODULE, 'view'), async (req, res) => {
+  const { data, total, page, limit } = await cuttingList(prisma, {
+    q: text(req.query.q),
+    status: text(req.query.status),
+    moId: text(req.query.moId),
+    page: Number(req.query.page) || 1,
+    limit: Number(req.query.limit) || 50,
+  })
+  res.json({ success: true, data, pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 } })
 })
 
 // GET /api/production/qc

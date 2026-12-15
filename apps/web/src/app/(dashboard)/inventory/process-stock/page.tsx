@@ -26,6 +26,8 @@ interface Pieces {
   packed: number
 }
 interface Row extends Pieces {
+  /** The order line the row is: one order can have two lines of one style and colour. */
+  moLineId: string
   moId: string
   moNumber: string
   openingRef: string | null
@@ -46,7 +48,7 @@ interface Data {
 
 /** A figure, blank for nought. */
 const num = (n: number | undefined) => (n ? n.toLocaleString('en-IN') : '')
-const rowKey = (r: Row) => `${r.moId}|${r.style}|${r.colour}`
+const rowKey = (r: Row) => r.moLineId
 /** The order's job card on the Production Floor, at the furthest stage holding its pieces. */
 const floorLink = (r: Row) => `/production/floor?tab=stages&card=${encodeURIComponent(r.jobCardId ?? '')}&step=${encodeURIComponent(r.stepId)}`
 
@@ -212,12 +214,15 @@ export default function ProcessStockPage() {
           )}
         </div>
 
-        {loading && !data ? (
-          <div className="space-y-2 p-4">
-            {[0, 1, 2].map((i) => (
-              <div key={i} className="skeleton h-12 w-full rounded-lg" />
-            ))}
-          </div>
+        {!data ? (
+          // Not loaded yet, or the load failed (said above): no "nothing here" note before anything is known.
+          loading ? (
+            <div className="space-y-2 p-4">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="skeleton h-12 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : null
         ) : !rows.length ? (
           <div className="px-4 py-12 text-center">
             <Layers size={28} className="text-muted-foreground mx-auto" />

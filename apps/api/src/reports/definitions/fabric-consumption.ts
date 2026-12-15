@@ -42,6 +42,8 @@ export const fabricConsumption: ReportDefinition = {
     const lays = await tx.cuttingOrder.findMany({
       where: {
         status: { not: 'CANCELLED' },
+        // A lay: not an opening cut record, which only ties opening pieces to their order.
+        isOpening: false,
         fabricItemId: { not: null },
         cutDate: { gte: from, lte: to },
         ...(q ? { OR: [{ cutOrderNumber: { contains: q, mode: 'insensitive' } }, { mo: { moNumber: { contains: q, mode: 'insensitive' } } }] } : {}),

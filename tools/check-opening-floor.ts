@@ -32,24 +32,37 @@
  * pieces shows both at their stages, packed apart, written-off pieces
  * nowhere; its sizes, sales order, job card and the stage its link opens;
  * an opening order found by its old reference; the stage, brand and "only
- * with pieces" filters; released orders only.
+ * with pieces" filters; released orders only; a row per order line.
+ *
+ * Section `screens` (Task 7, spec §6, §7): the opening cut hidden from the
+ * cutting list, the cutting sheet's lays, the order's cuttings, fabric
+ * consumption and lay rejects; the MO list and "work started" words for an
+ * order with only opening pieces; Floor Performance, the contractor
+ * scorecard and Style-wise Costing leaving opening pieces (and a take-back)
+ * out; Track & Trace's "Opening: N at <stage>" and "Opening taken back"
+ * steps on the order and the bundle, and an order removed by a take-back.
  */
 import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
-import { createMo, createMoSchema, moEditBlock, releaseMo } from '../apps/api/src/routes/production.routes'
+import { createMo, createMoSchema, cuttingList, moEditBlock, moInclude, moListBlocks, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
-import { changeSizes, destinationsOf, dispatch, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress } from '../apps/api/src/services/floor.service'
+import { changeSizes, destinationsOf, dispatch, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress, workFigures } from '../apps/api/src/services/floor.service'
 import { approveChangeIn, requestChangeIn, setOpeningRateIn } from '../apps/api/src/services/openingControl.service'
-import { postEvent } from '../apps/api/src/services/wip.service'
+import { postEvent, reverseEvent } from '../apps/api/src/services/wip.service'
 import { planOpeningFloor, placeOpeningFloor, type OpeningFloorRow } from '../apps/api/src/services/openingFloor.service'
-import { materialPlan } from '../apps/api/src/services/manufacturing.service'
+import { materialPlan, workStarted } from '../apps/api/src/services/manufacturing.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
-import { boardCards } from '../apps/api/src/services/jobCard.service'
+import { boardCards, jobCardDetail } from '../apps/api/src/services/jobCard.service'
 import { processStock } from '../apps/api/src/services/processStock.service'
 import { defaultBrand } from '../apps/api/src/lib/brandRules'
 import { runningPart } from '../apps/api/src/lib/brandNumber'
 import { resolveSection } from '../apps/api/src/reports/sections'
 import { floorPerformance } from '../apps/api/src/reports/definitions/floor-performance'
+import { contractorScorecard } from '../apps/api/src/reports/definitions/contractor-scorecard'
+import { fabricConsumption } from '../apps/api/src/reports/definitions/fabric-consumption'
+import { floorDifferences } from '../apps/api/src/reports/definitions/floor-differences'
+import { openingSteps } from '../apps/api/src/services/trace.service'
+import { bundleStory } from '../apps/api/src/services/sticker/stories'
 import { wipReconciliation } from '../apps/api/src/reports/definitions/wip-reconciliation'
 import { istDayEnd, istDayStart } from '../apps/api/src/reports/definitions/shared'
 import { ROW_CAP } from '../apps/api/src/reports/types'
@@ -1028,6 +1041,152 @@ async function main() {
           { valued, line: { rate: lPAfter.unitRate, value: lPAfter.value, pending: lPAfter.valuationPending } },
         )
         check('… and no stock movement for either', (await tx.stockLedger.count({ where: { OR: [{ itemId: fg.id }, { referenceId: { in: [entryR.id, rateAsked.id] } }] } })) === 0)
+
+        // ── section screens (Task 7, spec §6, §7) ──
+        // The opening cut is hidden wherever a real lay would mislead: the cutting list, the cutting sheet's lays,
+        // the order's own list of cuttings, fabric consumption and lay rejects. Review focus 5: on an order with both,
+        // only the real lay shows.
+        const psCuts = await tx.cuttingOrder.findMany({ where: { moId: moPS.id }, select: { id: true, cutOrderNumber: true, isOpening: true } })
+        const psReal = JSON.stringify(psCuts.filter((c) => !c.isOpening).map((c) => c.id).sort())
+        const psOpen = psCuts.find((c) => c.isOpening)
+        const listed = await cuttingList(tx, { moId: moPS.id })
+        const listedByNumber = await cuttingList(tx, { q: psOpen?.cutOrderNumber ?? '§' })
+        check(
+          'cutting list hides the opening cut',
+          !!psOpen && psCuts.length === 2 && listed.total === 1 && JSON.stringify(listed.data.map((c) => c.id).sort()) === psReal && listedByNumber.total === 0,
+          { psCuts, listed: listed.data.map((c) => c.cutOrderNumber), byNumber: listedByNumber.total },
+        )
+        const psSheet = await jobCardDetail(tx, psCard!.id)
+        check("the cutting sheet's lays hide it too", JSON.stringify(psSheet.cuttings.map((c) => c.id).sort()) === psReal, psSheet.cuttings.map((c) => c.cutOrderNumber))
+        const psDetail = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moPS.id }, include: moInclude })
+        check("… and the order's own list of cuttings", JSON.stringify(psDetail.cuttingOrders.map((c) => c.id).sort()) === psReal, psDetail.cuttingOrders.map((c) => c.cutOrderNumber))
+        // Even with a fabric and lay rejects written on it, the opening cut is no lay: not in the lay reports.
+        await tx.$executeRawUnsafe('SAVEPOINT screens_lay')
+        await tx.cuttingOrder.update({ where: { id: psOpen!.id }, data: { fabricItemId: raw.id, fabricUsed: 3, rejectedBreakup: { [S.id]: 1 } } })
+        const laysShown = (await fabricConsumption.run({ prisma, tx, params: { q: moPS.moNumber }, rowCap: ROW_CAP })).rows.map((r) => r.lay)
+        check('fabric consumption ignores the opening cut', laysShown.length === 1 && !laysShown.includes(psOpen!.cutOrderNumber), laysShown)
+        const layDiffs = (await floorDifferences.run({ prisma, tx, params: { q: psOpen!.cutOrderNumber, kind: 'PIECES' }, rowCap: ROW_CAP })).rows
+        check("floor differences ignore the opening cut's lay rejects", !layDiffs.some((r) => r.sticker === psOpen!.cutOrderNumber), layDiffs)
+        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT screens_lay')
+
+        // The MO list and what work has started: an order with only opening pieces says so, not "cutting"; real
+        // cutting keeps its words (coordinator's carried item 3).
+        const moW = (await releasedMo('W', 5)).mo
+        await tx.cuttingOrder.create({ data: { cutOrderNumber: `ZZ-CTW-${stamp}`, moId: moW.id, moLineId: moW.lines[0].id, plannedPieces: 5, status: 'IN_PROGRESS', cutterName: 'ZZ cutter' } })
+        const listRows = await tx.manufacturingOrder.findMany({
+          where: { id: { in: [m1.id, moW.id] } },
+          select: { id: true, moNumber: true, status: true, so: { select: { soNumber: true, status: true, shortClosedAt: true } } },
+        })
+        const blocks = await moListBlocks(tx, listRows)
+        check(
+          'the MO list says an order with only opening pieces has opening stock on the floor; real cutting keeps its words',
+          blocks.get(m1.id) === 'Opening stock is on the floor for it' && blocks.get(moW.id) === 'Cutting is recorded on it',
+          Object.fromEntries(blocks),
+        )
+        const startedOn = await workStarted(tx, [m1.id, moW.id, moK.id])
+        check(
+          '… and so does what work has started on it',
+          startedOn.get(m1.id) === 'opening stock placed' && startedOn.get(moW.id) === `cutting on ZZ-CTW-${stamp}` && startedOn.get(moK.id) === 'pieces cut',
+          Object.fromEntries(startedOn),
+        )
+
+        // Floor performance (spec §7) leaves opening pieces out — not in, cut, done, rejected or B-grade where they
+        // were placed or before — and an opening taken back leaves no trace; work done on them since still counts.
+        const yieldDef = resolveSection(floorPerformance, { section: 'yield' }).def
+        const yieldOf = async (mo: { moNumber: string }) =>
+          (await yieldDef.run({ prisma, tx, params: { q: mo.moNumber, which: 'all' }, rowCap: ROW_CAP })).rows.filter((r) => r.mo === mo.moNumber)
+        const quiet = (rows: Array<Record<string, unknown>>) => rows.length === 3 && rows.every((r) => r.received === 0 && r.done === 0 && r.rejected === 0 && r.bGrade === 0)
+        const [y1, yMix] = [await yieldOf(m1), await yieldOf(mMix)]
+        check('floor performance leaves opening pieces out: nothing in, done, rejected or B-grade for them', quiet(y1) && quiet(yMix), { y1, yMix })
+        const yM = await yieldOf(moM)
+        check('… work done on them since is counted: the pieces sent on from Stitching', yM.find((r) => r.stage === stitch.name)?.done === 4 && yM.find((r) => r.stage === stitch.name)?.received === 0, yM)
+        const yT = await yieldOf(moT)
+        check(
+          '… and an opening taken back leaves no trace: the order made before reads as its own cutting',
+          yT.find((r) => r.stage === cutOp.name)?.received === 5 && yT.filter((r) => r.stage !== cutOp.name).every((r) => r.received === 0 && r.done === 0),
+          yT,
+        )
+        const scored = async () =>
+          JSON.stringify((await contractorScorecard.run({ prisma, tx, params: { from: today, to: today }, rowCap: ROW_CAP })).rows.map((r) => [r.contractor, r.pieces, r.planned, r.metres]))
+        const madeHow = async () =>
+          (await entries.run({ prisma, tx, params: { from: today, to: today }, rowCap: ROW_CAP })).rows.filter((r) => r.stage === stitch.name).reduce((t, r) => t + Number(r.entries), 0)
+        const [scoreBefore, howBefore] = [await scored(), await madeHow()]
+        const entryS = await tx.openingStock.create({ data: { number: `ZZ-OPSS-${stamp}`, createdById: user.id } })
+        const placedS = await placeOpeningFloor(tx, [opening({ orderRef: `ZZSC-${stamp}`, qty: 3 })], entryS, user.id)
+        const scorePlaced = await scored()
+        const evS = await tx.wipEvent.findFirstOrThrow({ where: { moId: placedS.mos[0].id, type: 'OPENING' }, select: { id: true } })
+        await reverseEvent(tx, evS.id, 'ZZ taken back', user.id)
+        check(
+          'the contractor scorecard and "how entries were made" count neither an opening nor its take-back',
+          scoreBefore === scorePlaced && scoreBefore === (await scored()) && howBefore === (await madeHow()) && quiet(await yieldOf(placedS.mos[0])),
+          { scoreBefore, scorePlaced, howBefore, howAfter: await madeHow() },
+        )
+
+        // Style-wise costing reads the floor's own work (carried item 2): only pieces cut in the ERP count as cut.
+        const [mo1, moKNow] = [await moOf(m1.id), await moOf(moK.id)]
+        const [w1, wK, s1] = [
+          await workFigures(tx, mo1.id, mo1.steps, mo1.totalPlannedQty),
+          await workFigures(tx, moKNow.id, moKNow.steps, moKNow.totalPlannedQty),
+          await stepFigures(tx, mo1.id, mo1.steps, mo1.totalPlannedQty),
+        ]
+        check(
+          'style costing counts only pieces cut in the ERP as cut: none on an opening order, its own on an order cut in the ERP',
+          s1[0].received === 15 && w1.figures[0].received === 0 && w1.figures.every((f) => f.completed === 0) && w1.opened === 15 && wK.figures[0].received === 10 && wK.opened === 15,
+          { s1: s1[0], w1, wK: wK.figures[0] },
+        )
+
+        // Track & Trace (spec §7): "Opening: N at <stage>" with its opening stock number; the take-back too, with
+        // the change that took it back (carried item 4). Row A of entry M still on the floor, row B taken back.
+        const changeB = await tx.openingStockChange.findUniqueOrThrow({ where: { id: askB.id }, select: { number: true } })
+        const tM = await openingSteps(tx, { moIds: [moM.id] })
+        check('trace shows the opening step', tM.some((s) => s.title === `Opening: 4 at ${stitch.name}` && s.ref === entryM.number && !s.undone), tM)
+        check(
+          '… and the take-back, with the change that took it back',
+          tM.some((s) => s.title === `Opening: 6 at ${stitch.name}` && s.ref === entryM.number && s.undone) &&
+            tM.some((s) => s.title === `Opening taken back: 6 at ${stitch.name}` && s.ref === changeB.number && !s.undone),
+          tM,
+        )
+        const storyB = await bundleStory(tx, lB.bundleId)
+        check(
+          "… on the bundle's own story too",
+          storyB.some((s) => s.title === `Opening: 6 at ${stitch.name}` && s.ref === entryM.number) &&
+            storyB.some((s) => s.title === `Opening taken back: 6 at ${stitch.name}` && s.ref === changeB.number) &&
+            !storyB.some((s) => s.title === 'Opening stock' || s.title === 'Undone'),
+          storyB,
+        )
+        const t1 = await openingSteps(tx, { moIds: [m1.id] })
+        check(
+          '… an opening with no line on record is named by the entry that placed it',
+          t1.some((s) => s.title === `Opening: 10 at ${stitch.name}` && s.ref === entry1.number) && t1.some((s) => s.title === `Opening: 5 at ${stitch.name}` && s.ref === entry2.number),
+          t1,
+        )
+        const goneTrace = await refused(() => openingSteps(tx, { moIds: [mNew.id], bundleIds: [placedT.placed.get(tRows[0].key)!.bundleId] }))
+        check('trace survives an opening order removed by a take-back', goneTrace.code === null && !(await exists(mNew.id)), goneTrace)
+
+        // Process Stock (carried item 6b): a row per order line, keyed by its line — two lines of one style and colour
+        // (two sales order lines) are two rows.
+        const twoNew = await prepareOrder(
+          tx,
+          createSalesOrderSchema.parse({
+            customerId: cust.id,
+            brandId,
+            lines: [
+              { itemId: fg.id, color, totalQty: 4, unitPrice: 300, sizes: [{ sizeId: S.id, qty: 4 }] },
+              { itemId: fg.id, color, totalQty: 6, unitPrice: 310, sizes: [{ sizeId: S.id, qty: 6 }] },
+            ],
+          }),
+        )
+        const so2 = await tx.salesOrder.create({ data: { ...twoNew.header, soNumber: `ZZ-SO2L-${stamp}`, status: 'CONFIRMED', createdById: user.id, lines: { create: twoNew.lines } }, include: { lines: true } })
+        const mo2 = await createMo(tx, createMoSchema.parse({ soId: so2.id, lines: so2.lines.map((l) => ({ soLineId: l.id, sizes: [{ sizeId: S.id, qty: Number(l.totalQty) }] })) }), user.id)
+        await applyRouting(tx, mo2.id, routing.id)
+        await releaseMo(tx, mo2.id)
+        const twoRows = (await psOf({ q: mo2.moNumber })).rows ?? []
+        const twoLines = JSON.stringify((await tx.mOLine.findMany({ where: { moId: mo2.id }, select: { id: true } })).map((l) => l.id).sort())
+        check(
+          'Process Stock: a row per order line, keyed by the line — two lines of one style and colour are two rows',
+          twoRows.length === 2 && JSON.stringify(twoRows.map((r) => r.moLineId).sort()) === twoLines,
+          twoRows.map((r) => ({ moLineId: r.moLineId, style: r.style, colour: r.colour })),
+        )
 
         // A removal that something unforeseen refers to (a table made for this check, rolled back) leaves the
         // order closed, with why, rather than failing the take-back. Last: it holds a lock on the orders table.

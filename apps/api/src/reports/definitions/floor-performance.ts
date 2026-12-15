@@ -1,7 +1,7 @@
 import type { Panel, ReportDefinition } from '../types'
 import { withSections } from '../sections'
 import { dateRangeFilters, istDayEnd, istDayStart, periodLabel } from './shared'
-import { stepFigures, type FigureStep } from '../../services/floor.service'
+import { workFigures, type FigureStep } from '../../services/floor.service'
 import { contractorLabel, CONTRACTOR_SELECT } from '../../services/sticker/floorCapture'
 import { entryMethod } from '../../services/sticker/paperCards.service'
 import { stageTimes, weekOf } from './floor-shared'
@@ -14,7 +14,10 @@ const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 10000) / 100
  * and what became of it — done, damaged, rejected, rework, B-grade, short —
  * with what is still there. Yield is done ÷ in. Read off the floor ledger
  * through the same figures the stage sheets show, so in hand, waiting and
- * short agree with the balances.
+ * short agree with the balances — less opening stock put on the floor
+ * (spec 2026-12-15 §7), which is not the floor's work: its pieces are not
+ * in, done, rejected or B-grade where they were placed or before; work done
+ * on them since is.
  */
 const stageYield: ReportDefinition = {
   id: 'floor-performance',
@@ -72,7 +75,7 @@ const stageYield: ReportDefinition = {
     })
     const rows: Array<Record<string, unknown> & { received: number; done: number; damaged: number; rejected: number }> = []
     for (const mo of mos) {
-      const figs = await stepFigures(tx, mo.id, mo.steps as FigureStep[], mo.totalPlannedQty)
+      const figs = (await workFigures(tx, mo.id, mo.steps as FigureStep[], mo.totalPlannedQty)).figures
       for (const f of figs) {
         const s = mo.steps.find((x) => x.id === f.stepId)!
         const g = f
@@ -124,7 +127,12 @@ const stageYield: ReportDefinition = {
         ],
         panels: panels.filter((p) => p.points.length),
         insights: worst.slice(0, 5).map((r) => `${r.mo} at ${r.stage}: ${r.damaged + r.rejected} of ${r.received} damaged or rejected.`),
-        caveats: ['A piece is counted in at each stage it reaches: the in column of an order adds up its stages, not its pieces.', 'Rework put right is counted done then — not twice.', 'Cutting’s "in" is what was cut.'],
+        caveats: [
+          'A piece is counted in at each stage it reaches: the in column of an order adds up its stages, not its pieces.',
+          'Rework put right is counted done then — not twice.',
+          'Cutting’s "in" is what was cut.',
+          'Opening stock put on the floor at go-live is left out where it was placed and at the stages before; work done on it since is counted, so a stage holding opening pieces can show more done than in.',
+        ],
       },
     }
   },

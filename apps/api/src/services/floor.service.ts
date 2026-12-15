@@ -1711,6 +1711,25 @@ export async function stepFigures(db: Db, moId: string, steps: FigureStep[], pla
   return figuresFrom(steps, planned, held, flows)
 }
 
+/**
+ * The work done on the floor in the ERP, for the reports that measure it —
+ * Floor Performance's stage yield and Style-wise Costing — which leave opening
+ * pieces out (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md
+ * §7): the same figures without the OPENING events, so opening pieces are not
+ * cut, received, done, rejected or B-grade where they were placed or at the
+ * stages before. Work done on them since (sent on, stitched, packed) still
+ * counts. An opening taken back is gone either way: its event is undone and
+ * the undoing is never a flow. `opened`: the opening pieces left out.
+ */
+export async function workFigures(db: Db, moId: string, steps: FigureStep[], planned: number, moLineId?: string) {
+  const [held, flows] = await Promise.all([balancesOf(db as Tx, moId, moLineId), flowsOf(db as Tx, moId, moLineId)])
+  const own = (rows: FlowRow[]) => rows.filter((r) => r.eventType !== 'OPENING')
+  return {
+    figures: figuresFrom(steps, planned, held, { ins: own(flows.ins), outs: own(flows.outs) }),
+    opened: sum(flows.ins.filter((r) => r.eventType === 'OPENING'), (r) => r.qty),
+  }
+}
+
 /** The same figures, from balances and flows already read — for many job cards at once. */
 export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pick<BalanceRow, 'stepId' | 'bucket' | 'vendorId' | 'qty'>>, flows: Flows) {
   const sorted = [...steps].sort((a, b) => a.sequence - b.sequence)

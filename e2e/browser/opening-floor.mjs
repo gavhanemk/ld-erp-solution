@@ -3,6 +3,10 @@
 // from the Production Floor: its title and subtitle, no "Move pieces", a row opens its sizes and "Open on
 // Production Floor", which lands on that order's job card at the stage holding its pieces; a phone has no
 // sideways scroll (the table scrolls in its own box); the old "Move pieces" route is gone (404).
+// Task 7: the bundle sticker of an opening bundle prints with "Opening" and the old references; a bundle no longer
+// there gets a plain line; the MO list, the MO window and the job card's sheet show the old order reference; a
+// failed first load of Process Stock shows the error, not "no pieces"; once the entry is taken back (which removes
+// the order it made — and cleans up this run), its stickers page says so in words.
 //
 // Writes one ZZTEST opening entry by hand (5 of one size and 2 of another, at Stitching, on a new opening
 // order) on the ZZTEST-SH-OFI style that tools/check-opening-floor-import.ts makes: run that check once first.
@@ -96,7 +100,59 @@ try {
         (await visible(sheet.getByText(new RegExp(`${card.jobCardNumber}.*${mo.moNumber}`)))),
       page.url(),
     )
+    check("the job card's sheet shows the order's old reference beside its number", await visible(sheet.getByText(new RegExp(`${mo.moNumber} · old ref ${ref}`)), 30_000))
     await shot(page, 'process-stock-landing')
+    await page.context().close()
+  }
+
+  // ── The bundle sticker of an opening bundle (Task 7, spec §7): it prints, saying "Opening" and its date, the
+  // order's old reference and the bundle's own; a bundle asked for that is no longer there gets a plain line. ──
+  const cuts = saved.body?.data?.mos?.[0]?.cuttings ?? []
+  const bundles = saved.body?.data?.bundles ?? []
+  {
+    const page = await office({ theme: 'light' })
+    await page.goto(`${WEB}/print/bundles?mo=${moId}&cutting=${cuts.join(',')}`)
+    const printed = await visible(page.locator('.sticker'), 60_000)
+    const text = printed ? await page.locator('.sticker').first().innerText() : await page.locator('body').innerText()
+    check(
+      'the bundle sticker of an opening bundle prints, with "Opening" and the old references',
+      printed && /Opening \d{2} \w{3}/.test(text) && text.includes(`OLD-${stamp}-1`) && text.includes(ref) && !/Could not load/.test(text),
+      text,
+    )
+    await shot(page, 'opening-sticker')
+    await page.goto(`${WEB}/print/bundles?mo=${moId}&ids=${bundles[0]?.id},zzgone${stamp}`)
+    check(
+      'a bundle asked for that is no longer there: the others print, with a plain line for it',
+      (await visible(page.locator('.sticker'), 60_000)) && (await page.locator('.sticker').count()) === 1 && (await visible(page.getByText(/1 bundle asked for is no longer there/), 30_000)),
+    )
+    await shot(page, 'opening-sticker-gone')
+    await page.context().close()
+  }
+
+  // ── The MO list and the MO window show the old order reference beside the number (spec §6). ──
+  {
+    const page = await office()
+    await page.goto(`${WEB}/production/orders`)
+    await page.getByRole('textbox', { name: 'Search manufacturing orders' }).fill(ref)
+    const listed = page.getByRole('row', { name: new RegExp(`${mo.moNumber}.*${ref}`) })
+    check('the MO list finds the order by its old reference and shows it beside the number', await visible(listed, 60_000))
+    await shot(page, 'mo-list')
+    await page.goto(`${WEB}/production/orders?open=${moId}`)
+    const header = page.locator('#mo-detail-title').locator('..')
+    check('the MO window shows the old reference beside the number', await visible(header.getByText(`old ref ${ref}`, { exact: true }), 60_000))
+    await shot(page, 'mo-window')
+    await page.context().close()
+  }
+
+  // ── Process Stock: a failed first load shows the error, not "no pieces on the floor". ──
+  {
+    const page = await office()
+    // The API's own address only (the page's address has the same path).
+    await page.route((url) => url.href.startsWith(`${API}/inventory/process-stock`), (r) => r.abort())
+    await page.goto(`${WEB}/inventory/process-stock`)
+    const failed = await visible(page.getByText(/Could not load process stock/), 60_000)
+    check('a failed first load of Process Stock shows the error and no "nothing here" note', failed && (await page.getByText(/No pieces on the production floor now|No production order is on the floor now/).count()) === 0)
+    await shot(page, 'process-stock-failed')
     await page.context().close()
   }
 
@@ -119,6 +175,21 @@ try {
   // ── The old "Move pieces" route is gone: pieces move only on the Production Floor. ──
   const moved = await call('POST', '/inventory/process-stock/move', {})
   check('the move route is gone', moved.status === 404 && moved.body?.error === 'Route not found', moved)
+
+  // ── Taken back: the order the entry made is removed, and its stickers page says so in words (no crash). ──
+  const asked = await call('POST', `/inventory/opening-stock/${saved.body?.data?.id}/changes`, { kind: 'REVERSAL', reason: 'ZZTEST browser check done' })
+  const approved = await call('POST', `/inventory/opening-stock/changes/${asked.body?.data?.id}/approve`, {})
+  {
+    const page = await office()
+    await page.goto(`${WEB}/print/bundles?mo=${moId}&cutting=${cuts.join(',')}`)
+    check(
+      "once taken back, the removed order's stickers page says in words there is nothing to print",
+      approved.status === 200 && (await visible(page.getByText(/no longer there/), 60_000)) && (await page.locator('.sticker').count()) === 0,
+      { asked: asked.body?.message, approved: approved.body?.message },
+    )
+    await shot(page, 'opening-sticker-removed')
+    await page.context().close()
+  }
 } catch (e) {
   check('the run finished', false, String(e?.message ?? e).split(/\r?\n/)[0])
 } finally {
