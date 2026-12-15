@@ -1330,3 +1330,13 @@ Owner: three ways to start job work confused users; then "remove plan order opti
 - **A process that makes something else** (jobWorkMode CONVERTS, fabric into cut sets) needs what comes back, which only a planned order carried: Send out refuses it with "Send out does not handle yet. Ask your ERP administrator." Live had no such process on 15 Dec 2026.
 - **Send out shows our challan number** before saving: a read-only Challan No. box (`GET /inventory/job-work/next-number`, the read-only preview Sales Orders use); the number is still given on save.
 - **The Orders tab is laid out as Job Work In:** the same filter bar (search, dates and period, Status / Job worker / Process / Store or floor), three tiles (Orders, At job worker, Past due date), one row per order with Planned, Sent, Received and Still out by unit, and "What goes out" line by line when opened (R17 figures).
+
+## 21. Job workers listed by the process they do (owner, 15 Dec 2026)
+
+Owner's review asked for a Job Worker Master, selectable by the processes each one handles. Job workers stay suppliers with **Job worker** ticked (Masters → Suppliers); the processes they handle are already on the rate card (Masters → Job Work Rates), so no new master is made:
+
+- `GET /api/inventory/job-work/orders/worker-processes`: one row per job worker and process with a rate card line in force today (active, from ≤ today ≤ to, the process active). A line for any job worker names nobody and is not listed. Job Work or Production view is enough (floor users read it); the rate shows only to those who see purchase money, and only when the card has one rate for the pair (`varies` when it has one per style or item category).
+- **Send out:** each job worker in the list shows the processes on their card; once one is picked, the Process list shows their processes first ("<name> does", with the agreed rate), then "Other processes".
+- **Production Floor, Send on to an outside unit:** job workers with a card for the next step's process come first, with their rate, then the units set up for that department, then "Other job workers".
+
+Nothing is refused: the order is only a help, and anyone can still be picked. Checks: `tools/check-job-work-out.ts` (Unit A listed for Embroidery at its ₹4.50; the any-job-worker line lists nobody; a clerk with no purchase access sees the pair without the rate).

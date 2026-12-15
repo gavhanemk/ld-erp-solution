@@ -841,6 +841,16 @@ async function phaseOne(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
   const plainRate = await call('POST', '/masters/job-work-rates', { operationId: emb.id, jobWorkerId: plain.id, basis: 'PER_PIECE', rate: 4, effectiveFrom: from })
   check('a rate for a supplier who is not a job worker is refused', plainRate.status === 400 && plainRate.body?.code === 'NOT_JOB_WORKER', [plainRate.status, plainRate.body?.code])
 
+  // Who does which process: the pickers on Send out and the floor's Send on list these first.
+  const pairs = await call('GET', '/inventory/job-work/orders/worker-processes')
+  const embPairs = ((pairs.body?.data ?? []) as Array<{ jobWorkerId: string; operationId: string; rate: number | null; basis: string | null; varies: boolean }>).filter((p) => p.operationId === emb.id)
+  const aPair = embPairs.find((p) => p.jobWorkerId === A.supplier.id)
+  check("who does which process: Unit A does ZZTEST Embroidery, at its card's ₹4.50 a piece", okay(pairs) && aPair?.rate === 4.5 && aPair?.basis === 'PER_PIECE' && aPair?.varies === false, [pairs.status, aPair])
+  check('…the line for any job worker names nobody, so Unit B is not listed for it', embPairs.length === 1 && !embPairs.some((p) => p.jobWorkerId === B.supplier.id), embPairs)
+  const clerkPairs = await clerkCall('GET', '/inventory/job-work/orders/worker-processes')
+  const clerkA = (clerkPairs.body?.data ?? []).find((p: { jobWorkerId: string; operationId: string }) => p.jobWorkerId === A.supplier.id && p.operationId === emb.id)
+  check('…a clerk with no purchase access sees who does it, but no rate', okay(clerkPairs) && !!clerkA && clerkA.rate === null, [clerkPairs.status, clerkA])
+
   // ── The order ─────────────────────────────────────────────────────────────
   console.log('\nJob work orders — R1 to R7')
   const ORD = '/inventory/job-work/orders'

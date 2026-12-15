@@ -2,7 +2,7 @@ import { Router } from 'express'
 import type { JobWorkOrderStatus, Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
-import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
@@ -273,6 +273,41 @@ router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthR
       dueBack: resolved.turnaroundDays != null ? new Date(on.getTime() + resolved.turnaroundDays * 86_400_000) : null,
     },
   })
+})
+
+/**
+ * GET /worker-processes — which process each job worker does for us, read off
+ * the rate card (Masters → Job Work Rates): one row per job worker and process
+ * with a rate in force today. The pickers on Send out and on the Production
+ * Floor's Send on list a process's job workers first (owner, 15 Dec 2026).
+ * Floor users read it too, so Job Work or Production view is enough; the rate
+ * shows only to those who see purchase money, and only when the card has one
+ * rate for the pair (not one per style or category).
+ */
+router.get('/worker-processes', requireAnyPermission([[MODULE, 'view'], ['production', 'view']]), async (req: AuthRequest, res) => {
+  const now = new Date()
+  const cards = await prisma.jobWorkRate.findMany({
+    where: {
+      isActive: true,
+      jobWorkerId: { not: null },
+      effectiveFrom: { lte: now },
+      OR: [{ effectiveTo: null }, { effectiveTo: { gte: now } }],
+      operation: { isActive: true },
+    },
+    select: { jobWorkerId: true, operationId: true, operation: { select: { name: true } }, basis: true, rate: true, styleId: true, itemCategoryId: true },
+  })
+  const money = seesMoney(req)
+  const pairs = new Map<string, { jobWorkerId: string; operationId: string; process: string; rates: Set<string>; basis: string; rate: number }>()
+  for (const c of cards) {
+    const key = `${c.jobWorkerId}|${c.operationId}`
+    const pair = pairs.get(key) ?? { jobWorkerId: c.jobWorkerId!, operationId: c.operationId, process: c.operation.name, rates: new Set<string>(), basis: c.basis, rate: Number(c.rate) }
+    pair.rates.add(`${c.basis}|${c.rate}|${c.styleId ?? ''}|${c.itemCategoryId ?? ''}`)
+    pairs.set(key, pair)
+  }
+  const data = [...pairs.values()]
+    .map(({ rates, rate, basis, ...p }) => ({ ...p, rate: money && rates.size === 1 ? rate : null, basis: rates.size === 1 ? basis : null, varies: rates.size > 1 }))
+    .sort((a, b) => a.process.localeCompare(b.process))
+  res.json({ success: true, data })
 })
 
 /**

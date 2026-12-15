@@ -12,7 +12,18 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import type { OutwardRef } from '@/components/packages/packageTypes'
-import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type LossReason, type PendingLine, type Sending } from './jobWorkOrders/orderTypes'
+import {
+  ORDER_STATUS,
+  WORKER_PROCESSES_URL,
+  itemLabel,
+  workerRateWords,
+  type JobWorkMode,
+  type JobWorkOrder,
+  type LossReason,
+  type PendingLine,
+  type Sending,
+  type WorkerProcess,
+} from './jobWorkOrders/orderTypes'
 import { settleFigures } from './jobWorkOrders/settle'
 import { InspectDialog, ReasonSelect } from './jobWorkOrders/InspectDialog'
 import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
@@ -412,6 +423,7 @@ export function SendJobWorkDialog({
   const [items, setItems] = useState<ItemOption[]>([])
   const [warehouses, setWarehouses] = useState<Option[]>([])
   const [processes, setProcesses] = useState<ProcessOption[]>([])
+  const [cards, setCards] = useState<WorkerProcess[]>([])
   const [mos, setMos] = useState<MoOption[]>([])
   const [sos, setSos] = useState<OrderOption[]>([])
   const [held, setHeld] = useState<Held[]>([])
@@ -486,7 +498,7 @@ export function SendJobWorkDialog({
     let cancelled = false
     void (async () => {
       try {
-        const [s, i, w, p, m, o, opening] = await Promise.all([
+        const [s, i, w, p, m, o, opening, c] = await Promise.all([
           // Job workers only, and active: a switched-off unit, item or store is not offered for anything new.
           api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
           // Every item, not the first 200: one fabric item a design and colour reaches that soon.
@@ -497,6 +509,8 @@ export function SendJobWorkDialog({
           api.get<{ data: MoOption[] }>('/production/orders?open=1&limit=200').catch(() => ({ data: [] as MoOption[] })),
           api.get<{ data: OrderOption[] }>('/sales/orders/options?open=1').catch(() => ({ data: [] as OrderOption[] })),
           openedOn ? api.get<{ data: JobWorkOrder }>(`/inventory/job-work/orders/${openedOn}`, { fresh: true }).catch(() => null) : null,
+          // Who does which process, off the rate card: only orders the lists, so it never stops the form.
+          api.get<{ data: WorkerProcess[] }>(WORKER_PROCESSES_URL).catch(() => ({ data: [] as WorkerProcess[] })),
         ])
         if (cancelled) return
         const own = opening?.data ?? null
@@ -506,6 +520,7 @@ export function SendJobWorkDialog({
         setItems(i.filter((it) => !isExpenseItem(it)))
         setWarehouses(w.data)
         setProcesses(p.data)
+        setCards(c.data)
         // A finished or closed MO takes no more work.
         setMos(m.data.filter((x) => !['COMPLETED', 'CLOSED'].includes(x.status)))
         setSos(o.data)
@@ -611,6 +626,22 @@ export function SendJobWorkDialog({
   const store = sending?.stores[0] ?? null
   const toWarehouseId = store?.id ?? ''
   const workerName = workers.find((w) => w.id === jobWorkerId)?.name ?? 'The job worker'
+  // The rate card says who does which process (owner, 15 Dec 2026): shown under each job
+  // worker, and the picked one's processes come first in the Process list.
+  const cardsOf = (id: string) => cards.filter((c) => c.jobWorkerId === id)
+  const processesOf = (id: string) => {
+    const names = cardsOf(id).map((c) => c.process)
+    return names.length > 3 ? `${names.slice(0, 3).join(' · ')} +${names.length - 3} more` : names.join(' · ') || undefined
+  }
+  const workerCards = new Map(cardsOf(jobWorkerId).map((c) => [c.operationId, c]))
+  const processOption = (p: ProcessOption) => {
+    const card = workerCards.get(p.id)
+    return (
+      <option key={p.id} value={p.id} data-sub={card ? `${p.code} · ${workerRateWords(card)}` : p.code}>
+        {p.name}
+      </option>
+    )
+  }
 
   // It never leaves from the store it is going to.
   useEffect(() => {
@@ -1107,7 +1138,7 @@ export function SendJobWorkDialog({
             >
               <option value="">{loadingLists ? 'Loading...' : 'Choose a job worker...'}</option>
               {workers.map((w) => (
-                <option key={w.id} value={w.id}>
+                <option key={w.id} value={w.id} data-sub={processesOf(w.id)}>
                   {w.name}
                 </option>
               ))}
@@ -1216,13 +1247,18 @@ export function SendJobWorkDialog({
                 <Req>Process</Req>
                 <SmartSelect className="form-input" value={operationId} onChange={(e) => setOperationId(e.target.value)} disabled={loadingLists} aria-label="Process">
                   <option value="">{loadingLists ? 'Loading...' : 'Pick the process'}</option>
-                  {processes.map((p) => (
-                    <option key={p.id} value={p.id} data-sub={p.code}>
-                      {p.name}
-                    </option>
-                  ))}
+                  {workerCards.size > 0 && processes.some((p) => !workerCards.has(p.id)) ? (
+                    <>
+                      <optgroup label={`${workerName} does`}>{processes.filter((p) => workerCards.has(p.id)).map(processOption)}</optgroup>
+                      <optgroup label="Other processes">{processes.filter((p) => !workerCards.has(p.id)).map(processOption)}</optgroup>
+                    </>
+                  ) : (
+                    processes.map(processOption)
+                  )}
                 </SmartSelect>
-                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From Masters → Processes</span>
+                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                  {workerCards.size ? `${workerName}'s processes first, from Masters → Job Work Rates` : 'From Masters → Processes'}
+                </span>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">For</span>

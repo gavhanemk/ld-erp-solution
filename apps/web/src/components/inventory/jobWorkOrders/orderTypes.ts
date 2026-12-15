@@ -280,6 +280,23 @@ export const BASIS_WORDS: Record<RateBasis, string> = {
 export const rateText = (rate: number | null, basis: RateBasis) =>
   rate == null ? null : `₹${rate.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${BASIS_WORDS[basis]}`
 
+/** A process a job worker does for us, off the rate card (GET /orders/worker-processes). */
+export interface WorkerProcess {
+  jobWorkerId: string
+  operationId: string
+  process: string
+  /** Null when it is not shown (no purchase view) or the card has several. */
+  rate: number | null
+  basis: RateBasis | null
+  /** The card has a rate per style or item category, not one for the pair. */
+  varies: boolean
+}
+
+export const WORKER_PROCESSES_URL = '/inventory/job-work/orders/worker-processes'
+
+/** "₹4.50 a piece", "rate by style", or "on the rate card" when the rate is hidden. */
+export const workerRateWords = (w: WorkerProcess) => (w.varies ? 'rate by style' : (w.basis && rateText(w.rate, w.basis)) || 'on the rate card')
+
 /** A quantity as the mill writes it: no trailing zeros, Indian grouping. */
 export const qty = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 
