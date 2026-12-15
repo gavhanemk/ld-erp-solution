@@ -173,8 +173,8 @@ const gstLabels = (warn: number): Record<string, string> => ({
 })
 
 /** The settings the dashboard bands and flags by, until the server's arrive. */
-type Thresholds = { ageing: [number, number, number]; gstWarnDays: number }
-const DEFAULT_THRESHOLDS: Thresholds = { ageing: [30, 60, 90], gstWarnDays: 60 }
+type Thresholds = { ageing: [number, number, number]; gstWarnDays: number; inspectWaitDays: number }
+const DEFAULT_THRESHOLDS: Thresholds = { ageing: [30, 60, 90], gstWarnDays: 60, inspectWaitDays: 3 }
 
 /** Today's job work alerts (docs/15 §17). */
 type JobWorkAlert = { key: string; tone: 'bad' | 'warn'; title: string; message: string; count: number; href: string }
@@ -240,7 +240,7 @@ function JobWorkScreen() {
     let alive = true
     api
       .get<{ data: Thresholds }>('/inventory/job-work/orders/thresholds')
-      .then((r) => alive && setThr({ ageing: r.data.ageing, gstWarnDays: r.data.gstWarnDays }))
+      .then((r) => alive && setThr({ ageing: r.data.ageing, gstWarnDays: r.data.gstWarnDays, inspectWaitDays: r.data.inspectWaitDays }))
       .catch(() => undefined)
     api
       .get<{ data: JobWorkAlert[] }>('/inventory/job-work/orders/alerts')
@@ -1165,6 +1165,7 @@ function JobWorkScreen() {
           data={inspect}
           loading={inspectLoading}
           error={inspectError}
+          waitDays={thr.inspectWaitDays}
           onSaved={(m) => {
             setMessage(m)
             reloadAll()
