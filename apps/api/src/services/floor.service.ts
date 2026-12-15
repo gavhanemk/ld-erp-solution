@@ -1715,17 +1715,28 @@ export async function stepFigures(db: Db, moId: string, steps: FigureStep[], pla
  * The work done on the floor in the ERP, for the reports that measure it —
  * Floor Performance's stage yield and Style-wise Costing — which leave opening
  * pieces out (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md
- * §7): the same figures without the OPENING events, so opening pieces are not
- * cut, received, done, rejected or B-grade where they were placed or at the
- * stages before. Work done on them since (sent on, stitched, packed) still
- * counts. An opening taken back is gone either way: its event is undone and
- * the undoing is never a flow. `opened`: the opening pieces left out.
+ * §7): the same figures without the OPENING events, so opening pieces are
+ * never cut, done, rejected or B-grade, and not passed at the stages before
+ * their own. One thing is kept (ruling, 15 Dec 2026): pieces placed in hand
+ * at a stage other than cutting are work still to do there, which the floor
+ * does after go-live — they count as received at that stage, so its yield
+ * (done ÷ in) stays true; `openedIn` is that count per step. Placed done (at
+ * cutting), rejected or B-grade, they count nowhere. Work done on them since
+ * (sent on, stitched, packed) counts as any. An opening taken back is gone
+ * either way: its event is undone and the undoing is never a flow. `opened`:
+ * every opening piece on the order (or line).
  */
 export async function workFigures(db: Db, moId: string, steps: FigureStep[], planned: number, moLineId?: string) {
   const [held, flows] = await Promise.all([balancesOf(db as Tx, moId, moLineId), flowsOf(db as Tx, moId, moLineId)])
   const own = (rows: FlowRow[]) => rows.filter((r) => r.eventType !== 'OPENING')
+  const placedInHand = (s: FigureStep) =>
+    s.kind === 'CUTTING' ? 0 : sum(flows.ins.filter((r) => r.eventType === 'OPENING' && r.stepId === s.id && r.bucket === 'WIP'), (r) => r.qty)
+  const stepById = new Map(steps.map((s) => [s.id, s]))
   return {
-    figures: figuresFrom(steps, planned, held, { ins: own(flows.ins), outs: own(flows.outs) }),
+    figures: figuresFrom(steps, planned, held, { ins: own(flows.ins), outs: own(flows.outs) }).map((f) => {
+      const openedIn = placedInHand(stepById.get(f.stepId)!)
+      return { ...f, received: f.received + openedIn, openedIn }
+    }),
     opened: sum(flows.ins.filter((r) => r.eventType === 'OPENING'), (r) => r.qty),
   }
 }

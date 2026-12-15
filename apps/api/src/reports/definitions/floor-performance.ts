@@ -15,9 +15,11 @@ const pct = (a: number, b: number) => (b > 0 ? Math.round((a / b) * 10000) / 100
  * with what is still there. Yield is done ÷ in. Read off the floor ledger
  * through the same figures the stage sheets show, so in hand, waiting and
  * short agree with the balances — less opening stock put on the floor
- * (spec 2026-12-15 §7), which is not the floor's work: its pieces are not
- * in, done, rejected or B-grade where they were placed or before; work done
- * on them since is.
+ * (spec 2026-12-15 §7), which is not the floor's work: opening pieces are
+ * never cut, done, rejected or B-grade, nor passed at the stages before their
+ * own. Those placed in hand at a stage (not cutting) are work still to do
+ * there, done after go-live: they count as in at that stage (ruling, 15 Dec
+ * 2026), so done never runs ahead of in. Work done on them since counts.
  */
 const stageYield: ReportDefinition = {
   id: 'floor-performance',
@@ -74,8 +76,11 @@ const stageYield: ReportDefinition = {
       },
     })
     const rows: Array<Record<string, unknown> & { received: number; done: number; damaged: number; rejected: number }> = []
+    // Opening pieces placed in hand at go-live, counted in "in" where they were placed.
+    let openingIn = 0
     for (const mo of mos) {
       const figs = (await workFigures(tx, mo.id, mo.steps as FigureStep[], mo.totalPlannedQty)).figures
+      openingIn += figs.reduce((t, f) => t + f.openedIn, 0)
       for (const f of figs) {
         const s = mo.steps.find((x) => x.id === f.stepId)!
         const g = f
@@ -120,7 +125,12 @@ const stageYield: ReportDefinition = {
       analysis: {
         headline: rows.length ? `${mos.length} orders, ${rows.length} stages: ${sum('done')} pieces done of ${sum('received')} in.` : 'No order with a route matches.',
         kpis: [
-          { label: 'Pieces in', value: sum('received'), format: 'integer', basis: 'across every stage of these orders' },
+          {
+            label: 'Pieces in',
+            value: sum('received'),
+            format: 'integer',
+            basis: `across every stage of these orders${openingIn ? `; includes ${openingIn} opening ${openingIn === 1 ? 'piece' : 'pieces'} placed in hand at go-live` : ''}`,
+          },
           { label: 'Done', value: sum('done'), format: 'integer', basis: 'pieces' },
           { label: 'Damaged and rejected', value: sum('damaged') + sum('rejected'), format: 'integer', basis: 'pieces', tone: sum('damaged') + sum('rejected') ? 'warn' : 'good' },
           { label: 'Yield', value: pct(sum('done'), sum('received')), format: 'percent', basis: 'done ÷ in, every stage together' },
@@ -131,7 +141,7 @@ const stageYield: ReportDefinition = {
           'A piece is counted in at each stage it reaches: the in column of an order adds up its stages, not its pieces.',
           'Rework put right is counted done then — not twice.',
           'Cutting’s "in" is what was cut.',
-          'Opening stock put on the floor at go-live is left out where it was placed and at the stages before; work done on it since is counted, so a stage holding opening pieces can show more done than in.',
+          'Opening pieces placed in hand at a stage at go-live count as in there: the floor does that work after go-live. Opening pieces are never counted as cut, done, rejected or B-grade.',
         ],
       },
     }

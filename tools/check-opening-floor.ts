@@ -1090,16 +1090,47 @@ async function main() {
           Object.fromEntries(startedOn),
         )
 
-        // Floor performance (spec §7) leaves opening pieces out — not in, cut, done, rejected or B-grade where they
-        // were placed or before — and an opening taken back leaves no trace; work done on them since still counts.
+        // Floor performance (spec §7) leaves opening pieces out: never cut, done, rejected or B-grade, and not passed at
+        // the stages before their own. Ruling, 15 Dec 2026: pieces placed in hand at a stage (not cutting) are work still
+        // to do there, done after go-live, so they are "in" at that stage — placed done (at cutting), rejected or B-grade,
+        // nowhere. An opening taken back leaves no trace; work done on them since counts.
         const yieldDef = resolveSection(floorPerformance, { section: 'yield' }).def
         const yieldOf = async (mo: { moNumber: string }) =>
           (await yieldDef.run({ prisma, tx, params: { q: mo.moNumber, which: 'all' }, rowCap: ROW_CAP })).rows.filter((r) => r.mo === mo.moNumber)
-        const quiet = (rows: Array<Record<string, unknown>>) => rows.length === 3 && rows.every((r) => r.received === 0 && r.done === 0 && r.rejected === 0 && r.bGrade === 0)
+        /** Three stages, "in" as given by stage name (else none), and nothing done, rejected or B-grade. */
+        const readsAs = (rows: Array<Record<string, unknown>>, inAt: Record<string, number> = {}) =>
+          rows.length === 3 && rows.every((r) => r.received === (inAt[r.stage as string] ?? 0) && r.done === 0 && r.rejected === 0 && r.bGrade === 0)
+        const quiet = (rows: Array<Record<string, unknown>>) => readsAs(rows)
         const [y1, yMix] = [await yieldOf(m1), await yieldOf(mMix)]
-        check('floor performance leaves opening pieces out: nothing in, done, rejected or B-grade for them', quiet(y1) && quiet(yMix), { y1, yMix })
+        check(
+          'floor performance: opening pieces placed in hand count as in at their stage; none is cut, done, rejected or B-grade, and placed done, rejected or B-grade they count nowhere',
+          readsAs(y1, { [stitch.name]: 15 }) && readsAs(yMix, { [washing.name]: 6 }),
+          { y1, yMix },
+        )
         const yM = await yieldOf(moM)
-        check('… work done on them since is counted: the pieces sent on from Stitching', yM.find((r) => r.stage === stitch.name)?.done === 4 && yM.find((r) => r.stage === stitch.name)?.received === 0, yM)
+        check('… work done on them since is counted: the pieces sent on from Stitching', yM.find((r) => r.stage === stitch.name)?.done === 4 && yM.find((r) => r.stage === stitch.name)?.received === 4, yM)
+        // 10 opening pieces in hand at Stitching (two rows), 6 of them done and sent on: in 10, done 6. The untouched
+        // row taken back through the approval: its 4 leave "in".
+        const entryY = await tx.openingStock.create({ data: { number: `ZZ-OPSY-${stamp}`, createdById: user.id } })
+        const [rowY1, rowY2] = [opening({ orderRef: `ZZYL-${stamp}`, qty: 6 }), opening({ orderRef: `ZZYL-${stamp}`, sizeId: S2.id, qty: 4 })]
+        const placedY = await placeOpeningFloor(tx, [rowY1, rowY2], entryY, user.id)
+        const yLines = await linesOf(entryY, [rowY1, rowY2], placedY.placed)
+        const moY = await moOf(placedY.mos[0].id)
+        await dispatch(tx, moY.id, dispatchSchema.parse({ fromStepId: stepNamed(moY, stitch.name).id, lines: [{ bundleId: yLines.get(rowY1.key)!.bundleId, qty: 6 }] }), user.id)
+        const yieldAtSew = async () => (await yieldOf(moY)).find((r) => r.stage === stitch.name)
+        const ySent = await yieldAtSew()
+        check(
+          '10 opening pieces placed in hand at a stage, 6 done and sent on: in 10, done 6, yield within 100%',
+          placedY.mos.length === 1 && ySent?.received === 10 && ySent.done === 6 && ySent.yield === 0.6,
+          ySent,
+        )
+        const yBack = await refused(async () => approve((await ask(entryY.id, 'REVERSAL', [{ lineId: yLines.get(rowY2.key)!.id }])).id))
+        const yTaken = await yieldAtSew()
+        check(
+          '… an untouched opening row there taken back: its pieces leave "in"',
+          yBack.code === null && yTaken?.received === 6 && yTaken.done === 6 && yTaken.yield === 1,
+          { yBack, yTaken },
+        )
         const yT = await yieldOf(moT)
         check(
           '… and an opening taken back leaves no trace: the order made before reads as its own cutting',
