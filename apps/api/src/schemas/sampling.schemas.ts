@@ -15,6 +15,8 @@ import {
   SAMPLE_DISPATCH_MODES,
   SAMPLE_CHARGE_KINDS,
   SKETCH_VIEWS,
+  ARTWORK_TECHNIQUES,
+  TECH_PACK_MAX_ARTWORK,
   TECH_PACK_MAX_CALLOUTS,
   TECH_PACK_MAX_SKETCHES,
   TECH_PACK_SECTIONS,
@@ -634,6 +636,9 @@ export const sampleItemSearchSchema = z.object({
 // specification's and never sent. Blank boxes are allowed in a draft.
 const tpText = (max = 500) => z.string().trim().max(max, `Keep this to ${max} characters`).default('')
 const tpKey = z.string().trim().min(1).max(60)
+/** A size on a garment, in cm: none, or above 0 and at most 500. */
+const tpCm = z.number().positive('A size is above 0').max(500, 'A size is 500 cm at most').nullable()
+const tpLabel = z.object({ placement: tpText(200), notes: tpText() }).strict()
 export const techPackContentSchema = z
   .object({
     include: z.object(Object.fromEntries(TECH_PACK_SECTIONS.map((s) => [s, z.boolean().optional()]))).strict().default({}),
@@ -700,6 +705,77 @@ export const techPackContentSchema = z
           .strict()
       )
       .max(40, 'Up to 40 colourway rows'),
+    // Stage 2 (15 Dec 2026). Left out by an older form: empty, as a new tech pack starts.
+    artwork: z
+      .array(
+        z
+          .object({
+            key: tpKey,
+            placement: tpText(120),
+            technique: z.enum(ARTWORK_TECHNIQUES),
+            widthCm: tpCm,
+            heightCm: tpCm,
+            colours: tpText(200),
+            attachmentId: z.string().trim().min(1).max(100).nullable(),
+            notes: tpText(),
+          })
+          .strict()
+      )
+      .max(TECH_PACK_MAX_ARTWORK, `A tech pack takes up to ${TECH_PACK_MAX_ARTWORK} artwork rows`)
+      .default([]),
+    labels: z
+      .object({
+        countryOfOrigin: tpText(60),
+        mainLabel: tpLabel,
+        sizeLabel: tpLabel,
+        hangtag: tpLabel,
+        priceTicket: tpLabel,
+        folding: tpText(200),
+        polybag: tpText(200),
+        piecesPerPolybag: z.number().int('Pieces per polybag is a whole number').min(1).max(500, 'Up to 500 pieces per polybag').nullable(),
+        cartonMarking: tpText(),
+        ratio: z
+          .record(z.string().max(100), z.number().int('A ratio is a whole number').min(0, 'A ratio cannot be below 0').max(999))
+          .refine((r) => Object.keys(r).length <= 40, 'Up to 40 sizes in a ratio'),
+      })
+      .strict()
+      .default(() => ({
+        countryOfOrigin: 'India',
+        mainLabel: { placement: '', notes: '' },
+        sizeLabel: { placement: '', notes: '' },
+        hangtag: { placement: '', notes: '' },
+        priceTicket: { placement: '', notes: '' },
+        folding: '',
+        polybag: '',
+        piecesPerPolybag: null,
+        cartonMarking: '',
+        ratio: {},
+      })),
+    revision: z.object({ changed: tpText(1000) }).strict().default({ changed: '' }),
+    log: z
+      .array(
+        z
+          .object({
+            version: z.number().int().min(1),
+            date: z.string().trim().max(10),
+            revision: z.number().int().min(1),
+            changed: tpText(1000),
+            by: tpText(120),
+          })
+          .strict()
+      )
+      .max(200)
+      .default([]),
+    quality: z
+      .object({
+        shrinkagePct: z.number().min(0).max(100, 'Shrinkage is 100% at most').nullable(),
+        colourFastness: tpText(60),
+        aql: tpText(20),
+        otherTests: tpText(),
+        notes: tpText(),
+      })
+      .strict()
+      .default({ shrinkagePct: null, colourFastness: '', aql: '2.5', otherTests: '', notes: '' }),
   })
   .strict()
 /** Saving the tech pack's draft: `base` is when the draft was last read (null when there was none). */

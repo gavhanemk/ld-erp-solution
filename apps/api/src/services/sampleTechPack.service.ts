@@ -61,6 +61,8 @@ export async function techPackView(db: Tx, requestId: string) {
     draft: draft ? draftView(draft) : null,
     versions,
     lastContent: made[0] ? normaliseTechPackContent(made[0].content) : null,
+    // What the newest version printed from the specification, for "changed since vN" (stage 2).
+    lastPrinted: (made[0]?.printed as Record<string, unknown> | null | undefined) ?? null,
   }
 }
 

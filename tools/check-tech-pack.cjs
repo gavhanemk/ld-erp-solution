@@ -85,7 +85,7 @@ async function main() {
   let r = await call('GET', `/${doc.id}/tech-packs`)
   check('a new sample has no tech pack yet', () => {
     assert.equal(r.status, 200, JSON.stringify(r.body))
-    assert.deepEqual(r.body.data, { draft: null, versions: [], lastContent: null })
+    assert.deepEqual(r.body.data, { draft: null, versions: [], lastContent: null, lastPrinted: null })
   })
   const content = {
     include: { cover: true, sketches: true, construction: true, materials: true, colourways: true, measurements: true },
@@ -143,6 +143,53 @@ async function main() {
     assert.ok(header.body.data.company.name)
   })
 
+  // ── Stage 2: artwork, labels and packing, revisions, quality ────────────────
+  const fullContent = {
+    ...content,
+    include: { ...content.include, artwork: true, labels: true, revisions: true, quality: true },
+    artwork: [{ key: 'a1', placement: 'Left chest', technique: 'EMBROIDERY', widthCm: 6, heightCm: 4.5, colours: 'Navy thread', attachmentId: null, notes: 'Logo' }],
+    labels: {
+      countryOfOrigin: 'India',
+      mainLabel: { placement: 'Centre back neck', notes: '' },
+      sizeLabel: { placement: 'Under main label', notes: '' },
+      hangtag: { placement: 'Left sleeve', notes: 'With safety pin' },
+      priceTicket: { placement: 'On hangtag', notes: '' },
+      folding: 'Folded with board',
+      polybag: 'Self-seal, warning printed',
+      piecesPerPolybag: 1,
+      cartonMarking: 'Buyer, style, colour, ratio',
+      ratio: { 'sample-size-M': 2, 'sample-size-L': 1 },
+    },
+    revision: { changed: 'Sleeve shortened 1 cm' },
+    log: [{ version: 1, date: '2026-12-15', revision: 1, changed: 'First version', by: 'Priya' }],
+    quality: { shrinkagePct: 3, colourFastness: '4', aql: '2.5', otherTests: 'Seam strength', notes: '' },
+  }
+  const savedFull = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, content: fullContent, base: again.body.data.draft.updatedAt })
+  const readFull = (await call('GET', `/${doc.id}/tech-packs`)).body.data.draft.content
+  check('a draft keeps its artwork, labels and packing, revisions and quality', () => {
+    assert.equal(savedFull.status, 200, JSON.stringify(savedFull.body))
+    assert.deepEqual(readFull.artwork, fullContent.artwork)
+    assert.deepEqual(readFull.labels, fullContent.labels)
+    assert.deepEqual([readFull.revision, readFull.log, readFull.quality], [fullContent.revision, fullContent.log, fullContent.quality])
+  })
+  const fullBase = savedFull.body.data?.draft?.updatedAt ?? null
+  const tryFull = (over) => call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, base: fullBase, content: { ...fullContent, ...over } })
+  const tooManyArt = await tryFull({ artwork: Array.from({ length: 13 }, (_, i) => ({ ...fullContent.artwork[0], key: `a${i}` })) })
+  const tooWide = await tryFull({ artwork: [{ ...fullContent.artwork[0], widthCm: 501 }] })
+  const tooManyPieces = await tryFull({ labels: { ...fullContent.labels, piecesPerPolybag: 501 } })
+  const badRatio = await tryFull({ labels: { ...fullContent.labels, ratio: { 'sample-size-M': -1 } } })
+  const badShrink = await tryFull({ quality: { ...fullContent.quality, shrinkagePct: 101 } })
+  check('the new sections’ limits are kept', () => {
+    assert.deepEqual([tooManyArt.status, tooWide.status, tooManyPieces.status, badRatio.status, badShrink.status], [400, 400, 400, 400, 400])
+  })
+  const stageOne = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, content, base: fullBase })
+  check('a tech pack saved without the new sections still saves, with them empty', () => {
+    assert.equal(stageOne.status, 200, JSON.stringify(stageOne.body))
+    assert.deepEqual(stageOne.body.data.draft.content.artwork, [])
+    assert.equal(stageOne.body.data.draft.content.labels.countryOfOrigin, 'India')
+    assert.equal(stageOne.body.data.draft.content.quality.aql, '2.5')
+  })
+
   // ── Making a version ────────────────────────────────────────────────────────
   const uploadPdf = async (fileName, extra = {}, perms) => {
     const bytes = '%PDF-1.4 tech pack ' + fileName
@@ -172,6 +219,7 @@ async function main() {
     assert.equal(r.body.data.draft, null)
     assert.equal(r.body.data.versions[0].version, 1)
     assert.equal(r.body.data.lastContent.cover.madeBy, 'Priya')
+    assert.deepEqual(r.body.data.lastPrinted, { colours: [] })
     assert.equal(v1File.kind, 'TECH_PACK')
     assert.equal(v1File.roundId, round.id)
   })

@@ -54,6 +54,25 @@ export const COLOURWAY_COMPONENTS = ['Body fabric', 'Thread', 'Buttons', 'Labels
 
 export const TECH_PACK_MAX_SKETCHES = 12
 export const TECH_PACK_MAX_CALLOUTS = 20
+export const TECH_PACK_MAX_ARTWORK = 12
+
+export const ARTWORK_TECHNIQUES = ['PRINT', 'EMBROIDERY', 'APPLIQUE', 'HEAT_TRANSFER', 'OTHER'] as const
+export type ArtworkTechnique = (typeof ARTWORK_TECHNIQUES)[number]
+export const ARTWORK_TECHNIQUE_LABEL: Record<ArtworkTechnique, string> = {
+  PRINT: 'Print',
+  EMBROIDERY: 'Embroidery',
+  APPLIQUE: 'Applique',
+  HEAT_TRANSFER: 'Heat transfer',
+  OTHER: 'Other',
+}
+/** The labels a garment carries, in the order the tech pack lists them. */
+export const TECH_PACK_LABELS = [
+  ['mainLabel', 'Main label'],
+  ['sizeLabel', 'Size label'],
+  ['hangtag', 'Hangtag'],
+  ['priceTicket', 'Price ticket'],
+] as const
+export type TechPackLabelKey = (typeof TECH_PACK_LABELS)[number][0]
 
 export interface TechPackSketch {
   key: string
@@ -88,6 +107,45 @@ export interface TechPackColourwayRow {
   /** Typed per colour (by colourKey), for a cell no material line fills. */
   cells: Record<string, string>
 }
+export interface TechPackArtwork {
+  key: string
+  placement: string
+  technique: ArtworkTechnique
+  widthCm: number | null
+  heightCm: number | null
+  colours: string
+  /** A picture of the artwork in the sample's Files; none is allowed. */
+  attachmentId: string | null
+  notes: string
+}
+export interface TechPackLabelNote {
+  placement: string
+  notes: string
+}
+export interface TechPackLabels extends Record<TechPackLabelKey, TechPackLabelNote> {
+  countryOfOrigin: string
+  folding: string
+  polybag: string
+  piecesPerPolybag: number | null
+  cartonMarking: string
+  /** Pieces of each size in a carton, by size id. */
+  ratio: Record<string, number>
+}
+export interface TechPackLogLine {
+  version: number
+  /** The day it was made, yyyy-mm-dd. */
+  date: string
+  revision: number
+  changed: string
+  by: string
+}
+export interface TechPackQuality {
+  shrinkagePct: number | null
+  colourFastness: string
+  aql: string
+  otherTests: string
+  notes: string
+}
 export interface TechPackContent {
   /** Each section in the PDF or left out; a section not named is in. */
   include: Partial<Record<TechPackSection, boolean>>
@@ -103,8 +161,30 @@ export interface TechPackContent {
   construction: TechPackConstructionRow[]
   materials: TechPackMaterialNote[]
   colourways: TechPackColourwayRow[]
+  artwork: TechPackArtwork[]
+  labels: TechPackLabels
+  /** This version's "what changed", typed before Make PDF; the log gets it when the version is made. */
+  revision: { changed: string }
+  /** One line per made version, oldest first. */
+  log: TechPackLogLine[]
+  quality: TechPackQuality
 }
 
+const emptyLabel = (): TechPackLabelNote => ({ placement: '', notes: '' })
+export function emptyTechPackLabels(): TechPackLabels {
+  return {
+    countryOfOrigin: 'India',
+    mainLabel: emptyLabel(),
+    sizeLabel: emptyLabel(),
+    hangtag: emptyLabel(),
+    priceTicket: emptyLabel(),
+    folding: '',
+    polybag: '',
+    piecesPerPolybag: null,
+    cartonMarking: '',
+    ratio: {},
+  }
+}
 export function emptyTechPackContent(): TechPackContent {
   return {
     include: {},
@@ -113,6 +193,11 @@ export function emptyTechPackContent(): TechPackContent {
     construction: [],
     materials: [],
     colourways: [],
+    artwork: [],
+    labels: emptyTechPackLabels(),
+    revision: { changed: '' },
+    log: [],
+    quality: { shrinkagePct: null, colourFastness: '', aql: '2.5', otherTests: '', notes: '' },
   }
 }
 
@@ -171,5 +256,57 @@ export function normaliseTechPackContent(raw: unknown): TechPackContent {
           ? Object.fromEntries(Object.entries(c.cells as Record<string, unknown>).map(([k, v]) => [k, str(v)]))
           : {},
     })),
+    artwork: list(r.artwork).map((a) => ({
+      key: str(a.key),
+      placement: str(a.placement),
+      technique: (ARTWORK_TECHNIQUES as readonly string[]).includes(str(a.technique)) ? (a.technique as ArtworkTechnique) : 'OTHER',
+      widthCm: num(a.widthCm),
+      heightCm: num(a.heightCm),
+      colours: str(a.colours),
+      attachmentId: strOrNull(a.attachmentId),
+      notes: str(a.notes),
+    })),
+    labels: labelsOf(r.labels),
+    revision: { changed: str(obj(r.revision).changed) },
+    log: list(r.log).map((l) => ({
+      version: num(l.version) ?? 0,
+      date: str(l.date),
+      revision: num(l.revision) ?? 0,
+      changed: str(l.changed),
+      by: str(l.by),
+    })),
+    quality: (() => {
+      const q = obj(r.quality)
+      const blank = emptyTechPackContent().quality
+      return {
+        shrinkagePct: num(q.shrinkagePct),
+        colourFastness: str(q.colourFastness),
+        aql: typeof q.aql === 'string' ? q.aql : blank.aql,
+        otherTests: str(q.otherTests),
+        notes: str(q.notes),
+      }
+    })(),
+  }
+}
+
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? (v as Record<string, unknown>) : {})
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : null)
+function labelsOf(raw: unknown): TechPackLabels {
+  const l = obj(raw)
+  const blank = emptyTechPackLabels()
+  const note = (v: unknown): TechPackLabelNote => ({ placement: str(obj(v).placement), notes: str(obj(v).notes) })
+  const ratio: Record<string, number> = {}
+  for (const [k, v] of Object.entries(obj(l.ratio))) if (typeof v === 'number' && Number.isFinite(v)) ratio[k] = v
+  return {
+    countryOfOrigin: typeof l.countryOfOrigin === 'string' ? l.countryOfOrigin : blank.countryOfOrigin,
+    mainLabel: note(l.mainLabel),
+    sizeLabel: note(l.sizeLabel),
+    hangtag: note(l.hangtag),
+    priceTicket: note(l.priceTicket),
+    folding: str(l.folding),
+    polybag: str(l.polybag),
+    piecesPerPolybag: num(l.piecesPerPolybag),
+    cartonMarking: str(l.cartonMarking),
+    ratio,
   }
 }
