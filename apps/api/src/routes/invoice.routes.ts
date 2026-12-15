@@ -152,6 +152,7 @@ const billableInclude = {
           id: true,
           name: true,
           gstin: true,
+          phone: true,
           creditDays: true,
           billingAddress: true,
           billingCity: true,
@@ -415,9 +416,12 @@ router.get('/prepare', requirePermission(MODULE, 'create'), async (req, res) => 
   const order = dc.so
   const c = order.customer
   let isIntraState: boolean | null = null
+  let placeOfSupplyCode: string | null = null
   let placeOfSupplyProblem: string | null = null
   try {
-    isIntraState = (await resolvePlaceOfSupply(prisma, order.customerId, order.placeOfSupplyCode)).isIntraState
+    const pos = await resolvePlaceOfSupply(prisma, order.customerId, order.placeOfSupplyCode)
+    isIntraState = pos.isIntraState
+    placeOfSupplyCode = pos.placeOfSupplyCode
   } catch (err) {
     if (!(err instanceof AppError)) throw err
     placeOfSupplyProblem = err.message
@@ -429,6 +433,7 @@ router.get('/prepare', requirePermission(MODULE, 'create'), async (req, res) => 
     order.isJobWork && order.ownMaterialBilling === 'BILLED'
       ? (await prisma.$transaction((tx) => orderReconciliation(tx, order.id))).ownMaterial
       : null
+  const broker = order.brokerId ? await prisma.broker.findUnique({ where: { id: order.brokerId }, select: { name: true } }) : null
 
   res.json({
     success: true,
@@ -471,6 +476,25 @@ router.get('/prepare', requirePermission(MODULE, 'create'), async (req, res) => 
       },
       isIntraState,
       placeOfSupplyProblem,
+      /**
+       * What the invoice prints beyond the form, for the preview before it is
+       * saved (15 Dec 2026): where it is supplied, the brand, the agent, and the
+       * buyer's contact and states — as the print endpoint reads them.
+       */
+      print: {
+        placeOfSupplyCode,
+        placeOfSupplyState: stateName(placeOfSupplyCode),
+        brand: await orderBrand(prisma, { soId: order.id }),
+        broker: broker?.name ?? null,
+        customer: {
+          phone: c.phone,
+          billingState: c.billingState,
+          billingStateCode: c.billingStateCode,
+          shippingGstin: c.shippingGstin,
+          shippingState: c.shippingState,
+          shippingStateCode: c.shippingStateCode,
+        },
+      },
       // Filled in on the form, and changeable there (28 Nov 2026).
       consignee: consigneeOf(c),
       packages: { cartons: challanCartons(dc) },

@@ -854,6 +854,7 @@ export function savedChargeConfig(c: { taxSnapshot?: unknown; amount: unknown; g
 // Quantity precision per unit / item.
 export * from './quantity'
 export * from './amountInWords'
+export * from './hsnSummary'
 export * from './bomComparison'
 export * from './routingComparison'
 export * from './garment'
