@@ -8,11 +8,17 @@
  * Section `ledger`: the OPENING floor event — it only adds pieces at a stage,
  * is left out of Floor Performance's "how entries were made", and counts as
  * cut in WIP Reconciliation.
+ *
+ * Section `figures`: opening pieces count as having passed every stage before
+ * their own — as cut, as received, done and sent on there, and as through
+ * those stages for sending to the last one — and the order starts on the
+ * opening date.
  */
 import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
 import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
+import { destinationsOf, figuresFrom, stepFigures, syncProgress } from '../apps/api/src/services/floor.service'
 import { postEvent } from '../apps/api/src/services/wip.service'
 import { resolveSection } from '../apps/api/src/reports/sections'
 import { floorPerformance } from '../apps/api/src/reports/definitions/floor-performance'
@@ -95,8 +101,6 @@ async function main() {
         const fg = await tx.item.create({
           data: { code: `ZZ-FGO-${stamp}`, name: 'Opening floor test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
         })
-        const { header, lines } = await prepareOrder(tx, createSalesOrderSchema.parse({ customerId: cust.id, brandId, lines: [{ itemId: fg.id, color, totalQty: 30, unitPrice: 300, sizes: [{ sizeId: S.id, qty: 30 }] }] }))
-        const so = await tx.salesOrder.create({ data: { ...header, soNumber: `ZZ-SOO-${stamp}`, status: 'CONFIRMED', createdById: user.id, lines: { create: lines } }, include: { lines: true } })
         const routing = await tx.routing.create({
           data: {
             code: `ZZ-RTO-${stamp}`,
@@ -111,10 +115,16 @@ async function main() {
             },
           },
         })
-        const draft = await createMo(tx, createMoSchema.parse({ soId: so.id, lines: [{ soLineId: so.lines[0].id, sizes: [{ sizeId: S.id, qty: 30 }] }] }), user.id)
-        await applyRouting(tx, draft.id, routing.id)
-        const mo = await releaseMo(tx, draft.id)
-        const [cut, stitching, wash] = await tx.mOStep.findMany({ where: { moId: mo.id }, orderBy: { sequence: 'asc' } })
+        // A confirmed sales order for `qty` pieces of size S, and its production order on the test route, released.
+        const releasedMo = async (tag: string, qty: number) => {
+          const { header, lines } = await prepareOrder(tx, createSalesOrderSchema.parse({ customerId: cust.id, brandId, lines: [{ itemId: fg.id, color, totalQty: qty, unitPrice: 300, sizes: [{ sizeId: S.id, qty }] }] }))
+          const so = await tx.salesOrder.create({ data: { ...header, soNumber: `ZZ-SO${tag}-${stamp}`, status: 'CONFIRMED', createdById: user.id, lines: { create: lines } }, include: { lines: true } })
+          const draft = await createMo(tx, createMoSchema.parse({ soId: so.id, lines: [{ soLineId: so.lines[0].id, sizes: [{ sizeId: S.id, qty }] }] }), user.id)
+          await applyRouting(tx, draft.id, routing.id)
+          const released = await releaseMo(tx, draft.id)
+          return { mo: released, steps: await tx.mOStep.findMany({ where: { moId: released.id }, orderBy: { sequence: 'asc' } }) }
+        }
+        const { mo, steps: [, stitching] } = await releasedMo('O', 30)
         const moLineId = mo.lines[0].id
 
         // ── The opening cut: a cutting order flagged isOpening, completed outright, with one bundle. ──
@@ -170,6 +180,73 @@ async function main() {
         const recon = (await wipReconciliation.run({ prisma, tx, params: { which: 'all' }, rowCap: ROW_CAP })).rows
         const row = recon.find((r) => r.mo === mo.moNumber)
         check('WIP reconciliation counts opening pieces as cut', row?.cut === 10, row)
+
+        // ── section figures ──
+        // An order of 16 with no cutting: B1's 10 placed at Stitching (in hand), B2's 6 at Cutting
+        // (done there, ready to send on), both dated the opening date.
+        const f = await releasedMo('F', 16)
+        const [fCut, fStitch, fWash] = f.steps
+        const fLineId = f.mo.lines[0].id
+        const fOpening = await tx.cuttingOrder.create({
+          data: { cutOrderNumber: `ZZ-OPF-${stamp}`, moId: f.mo.id, moLineId: fLineId, plannedPieces: 16, status: 'COMPLETED', isOpening: true },
+        })
+        const openingBundle = (no: number, qty: number) =>
+          tx.productionBundle.create({ data: { code: `ZZ-OPF-${stamp}-B${no}`, bundleNo: no, moId: f.mo.id, moLineId: fLineId, cuttingOrderId: fOpening.id, sizeId: S.id, qty } })
+        const B1 = await openingBundle(1, 10)
+        const B2 = await openingBundle(2, 6)
+        const openedOn = new Date('2026-04-01T00:00:00.000Z')
+        const place = (stepId: string, bundleId: string, bucket: 'WIP' | 'DONE', qty: number) =>
+          postEvent(tx, {
+            moId: f.mo.id,
+            type: 'OPENING',
+            stepId,
+            eventDate: openedOn,
+            createdById: user.id,
+            contractorId: null,
+            cuttingOrderId: fOpening.id,
+            moves: [{ stepId, bundleId, bucket, qty }],
+          })
+        await place(fStitch.id, B1.id, 'WIP', 10)
+        await place(fCut.id, B2.id, 'DONE', 6)
+        await syncProgress(tx, f.mo.id)
+
+        const figs = await stepFigures(tx, f.mo.id, f.steps, f.mo.totalPlannedQty)
+        const cuttingFig = figs.find((x) => x.stepId === fCut.id)!
+        const stitchingFig = figs.find((x) => x.stepId === fStitch.id)!
+        // A cutting stage's figures carry its cut as `received` (figuresFrom: received = cut there),
+        // and its yet-to-come is the plan less that cut.
+        check('opening pieces count as cut', cuttingFig.received === 16 && cuttingFig.yetToCome === 0, cuttingFig)
+        check('opening at cutting counts once', cuttingFig.received === 16 && cuttingFig.completed === 16, cuttingFig)
+        check('pieces placed past cutting read as sent on from it', cuttingFig.sentOn === 10 && cuttingFig.waiting === 6, cuttingFig)
+        check('earlier stages read as passed', stitchingFig.received === 10 && stitchingFig.yetToCome === 6 /* B2 still to come */, stitchingFig)
+        const started = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: f.mo.id }, select: { actualStartDate: true, progress: true } })
+        check('the MO starts on the opening date', started.actualStartDate?.getTime() === openedOn.getTime() && started.progress !== 'NOT_STARTED', started)
+
+        const route = { id: f.mo.id, steps: f.steps }
+        const toWash = (await destinationsOf(tx, route, fStitch.id)).find((d) => d.step.id === fWash.id)
+        check('an opening bundle at Stitching can be sent to the last stage', toWash?.caps[B1.id] === 10, toWash)
+        const toStitch = (await destinationsOf(tx, route, fCut.id)).find((d) => d.step.id === fStitch.id)
+        check('an opening bundle at Cutting goes to Stitching', toStitch?.caps[B2.id] === 6, toStitch)
+        check('an opening bundle past cutting is not offered from cutting again', toStitch?.caps[B1.id] === 0, toStitch)
+
+        // B-grade opening pieces at a stage are set aside there: later stages do not wait for them.
+        const gradedHeld = [
+          { stepId: fStitch.id, bucket: 'B_GRADE' as const, vendorId: null, qty: 4 },
+          { stepId: fStitch.id, bucket: 'WIP' as const, vendorId: null, qty: 6 },
+        ]
+        const graded = figuresFrom(f.steps, 10, gradedHeld, {
+          ins: [
+            { stepId: fStitch.id, bucket: 'B_GRADE', eventType: 'OPENING', qty: 4 },
+            { stepId: fStitch.id, bucket: 'WIP', eventType: 'OPENING', qty: 6 },
+          ],
+          outs: [],
+        })
+        const gradedAt = (id: string) => graded.find((x) => x.stepId === id)!
+        check(
+          'B-grade opening pieces are not expected at later stages',
+          gradedAt(fStitch.id).bGrade === 4 && gradedAt(fStitch.id).received === 10 && gradedAt(fWash.id).yetToCome === 6,
+          graded,
+        )
 
         throw ROLLBACK
       },
