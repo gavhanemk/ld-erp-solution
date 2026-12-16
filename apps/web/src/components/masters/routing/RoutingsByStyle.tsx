@@ -29,6 +29,7 @@ import type { Routing } from '@/components/masters/RoutingFormDialog'
 import { KpiTile, TONE } from '@/components/dashboard/DashKit'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { RowPanel } from '@/components/tables/RowPanel'
 import { Pagination } from '@/components/tables/Pagination'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { DeletedRoutings } from './DeletedRoutings'
@@ -135,7 +136,6 @@ const MO_STATUS: Record<string, string> = {
 /** Columns: Style, Routing, Status, Steps, Orders, Where the work is, Last changed, Actions. */
 const COLS = 8
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-const sectionTitle = 'text-xs font-semibold uppercase tracking-wide text-muted-foreground'
 
 /** A style's rows: its routings (the one new orders take first), the row saying it has none, then its waiting orders. */
 function linesOf(g: StyleGroup): Line[] {
@@ -485,19 +485,28 @@ export function RoutingsByStyle({
                               )}
                               {open && line.type !== 'none' && (
                                 <tr className={cn(li === lines.length - 1 && '!border-b-border')}>
-                                  <td colSpan={COLS - 1} className="bg-secondary/30 !p-0">
-                                    {line.type === 'routing' ? (
-                                      <RoutingDetail routing={line.routing} orders={line.orders} />
-                                    ) : (
-                                      <div className="px-4 py-4">
-                                        <p className={sectionTitle}>Orders whose stages are not loaded yet</p>
-                                        <p className="text-muted-foreground mt-1 text-xs">
-                                          A routing is a pattern: an order gets its own copy of the steps when someone presses Set up stages on it (open the order, Stages tab), once
-                                          the store has issued its materials. Until then it has no routing.{line.takes ? ` Set up stages offers "${line.takes.name}" first — the one marked In use — and another can be picked there.` : ''}
-                                        </p>
-                                        <OrdersTable orders={line.orders} current={null} />
-                                      </div>
-                                    )}
+                                  <td colSpan={COLS - 1} className="bg-secondary/30 !p-2">
+                                    {/* `100cqw`, not `w-full`: this cell spans a table that
+                                      scrolls sideways, often well past the screen, so a plain
+                                      `w-full` panel stretches with it. `.list-scope` on the
+                                      card is the sized ancestor `cqw` reads from — the row's
+                                      own on-screen width regardless of how far the table
+                                      under it scrolls (the purchase goods-receipt list). */}
+                                    <div className="w-[100cqw]">
+                                      {line.type === 'routing' ? (
+                                        <RoutingDetail routing={line.routing} orders={line.orders} />
+                                      ) : (
+                                        <div className="space-y-2">
+                                          <p className="text-muted-foreground text-xs">
+                                            A routing is a pattern: an order gets its own copy of the steps when someone presses Set up stages on it (open the order, Stages tab), once
+                                            the store has issued its materials. Until then it has no routing.{line.takes ? ` Set up stages offers "${line.takes.name}" first — the one marked In use — and another can be picked there.` : ''}
+                                          </p>
+                                          <RowPanel icon={AlertTriangle} title="Orders whose stages are not loaded yet" note={plural(line.orders.length, 'order')}>
+                                            <OrdersTable orders={line.orders} current={null} />
+                                          </RowPanel>
+                                        </div>
+                                      )}
+                                    </div>
                                   </td>
                                 </tr>
                               )}
@@ -763,94 +772,98 @@ function WaitingRow({
 /** Opened: the steps in order, and every order of the style made with this routing. */
 function RoutingDetail({ routing: r, orders }: { routing: StyleRouting; orders: StyleOrder[] }) {
   return (
-    <div className="grid gap-5 px-4 py-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <div>
-        <p className={sectionTitle}>Steps, in order</p>
-        <ol className="mt-2 flex flex-wrap items-center gap-x-1 gap-y-1.5 text-xs">
-          {r.steps.map((s, i) => (
-            <li key={`${s.sequence}-${i}`} className="flex items-center gap-1">
-              {i > 0 && <ArrowRight size={12} className="text-muted-foreground shrink-0" aria-hidden />}
-              <span className="border-border bg-card text-foreground whitespace-nowrap rounded-md border px-2 py-0.5">
-                <span className="text-muted-foreground tabular-nums">{s.sequence}.</span> {s.name}
-                {s.isQcStep && <span className="text-primary"> (check)</span>}
-                {s.execution === 'OUTSOURCED' && <span className="text-muted-foreground"> (outside unit)</span>}
-                {s.skip !== 'NEVER' && <span className="text-muted-foreground"> (can be skipped)</span>}
-              </span>
-            </li>
-          ))}
-        </ol>
-        <p className="text-muted-foreground mt-3 text-[11px]">
-          Version {r.version}. Changing the steps makes the next version for orders to come; an order keeps the steps it was given.
-          {r.boms ? ` ${plural(r.boms, 'BOM')} point${r.boms === 1 ? 's' : ''} at it.` : ''}
-        </p>
-      </div>
+    <div className="grid gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      <RowPanel icon={Route} title="Steps, in order" note={`v${r.version}`}>
+        <div className="p-3">
+          <ol className="flex flex-wrap items-center gap-x-1 gap-y-1.5 text-xs">
+            {r.steps.map((s, i) => (
+              <li key={`${s.sequence}-${i}`} className="flex items-center gap-1">
+                {i > 0 && <ArrowRight size={12} className="text-muted-foreground shrink-0" aria-hidden />}
+                <span className="border-border bg-secondary/60 text-foreground whitespace-nowrap rounded-md border px-2 py-0.5">
+                  <span className="text-muted-foreground tabular-nums">{s.sequence}.</span> {s.name}
+                  {s.isQcStep && <span className="text-primary"> (check)</span>}
+                  {s.execution === 'OUTSOURCED' && <span className="text-muted-foreground"> (outside unit)</span>}
+                  {s.skip !== 'NEVER' && <span className="text-muted-foreground"> (can be skipped)</span>}
+                </span>
+              </li>
+            ))}
+          </ol>
+          <p className="text-muted-foreground mt-3 text-[11px]">
+            Changing the steps makes the next version for orders to come; an order keeps the steps it was given.
+            {r.boms ? ` ${plural(r.boms, 'BOM')} point${r.boms === 1 ? 's' : ''} at it.` : ''}
+          </p>
+        </div>
+      </RowPanel>
 
-      <div className="min-w-0">
-        <p className={sectionTitle}>Orders made with this routing</p>
+      <RowPanel icon={Factory} title="Orders made with this routing" note={orders.length ? plural(orders.length, 'order') : undefined}>
         {orders.length === 0 ? (
-          <p className="text-muted-foreground mt-2 text-xs">
+          <p className="text-muted-foreground p-3 text-xs">
             None yet. An order gets a copy of these steps when Set up stages is pressed on it, once the store has issued its materials
             {r.takesNew ? ' — this one is offered first' : ' — the routing marked "In use" is offered first, and this one can be picked instead'}.
           </p>
         ) : (
           <OrdersTable orders={orders} current={r.version} />
         )}
-      </div>
+      </RowPanel>
     </div>
   )
 }
 
 /** Every order line: MO, sales order and customer, colour, pieces, the routing version it was given, and where it is. */
 function OrdersTable({ orders, current }: { orders: StyleOrder[]; current: number | null }) {
-  const th = 'px-2.5 py-1.5 font-semibold'
-  const td = 'px-2.5 py-1.5'
   return (
-    <div className="border-border mt-2 overflow-x-auto rounded-lg border">
-      <table className="w-full text-xs">
-        <thead>
-          <tr className="bg-secondary text-muted-foreground text-left">
-            <th className={th}>Order</th>
-            <th className={th}>Sales order · customer</th>
-            <th className={th}>Colour</th>
-            <th className={cn(th, 'text-right')}>Pieces</th>
-            {current != null && <th className={th}>Version</th>}
-            <th className={th}>Where it is</th>
-          </tr>
-        </thead>
-        <tbody className="divide-border/60 divide-y">
-          {orders.map((o) => (
-            <tr key={o.lineId}>
-              <td className={cn(td, 'whitespace-nowrap')}>
-                <Link href={`/production/orders?open=${o.moId}`} className="text-primary font-mono hover:underline">
-                  {o.moNumber}
-                </Link>
-                <div className="text-muted-foreground text-[11px]">{MO_STATUS[o.status] ?? o.status}</div>
-              </td>
-              <td className={td}>
-                {o.so ? (
-                  <>
-                    <Link href={`/sales/orders?q=${encodeURIComponent(o.so.soNumber)}`} className="text-primary font-mono hover:underline">
-                      {o.so.soNumber}
-                    </Link>
-                    <div className="text-muted-foreground text-[11px]">{o.so.customer}</div>
-                  </>
-                ) : (
-                  <span className="text-muted-foreground">For stock</span>
-                )}
-              </td>
-              <td className={cn(td, 'whitespace-nowrap')}>{o.color || '—'}</td>
-              <td className={cn(td, 'whitespace-nowrap text-right tabular-nums')}>{o.planned.toLocaleString('en-IN')}</td>
-              {current != null && (
-                <td className={cn(td, 'whitespace-nowrap')}>
-                  {o.routingVersion != null ? `v${o.routingVersion}` : '—'}
-                  {o.routingVersion != null && o.routingVersion < current && <div className="warn-text text-[11px]">older steps</div>}
-                </td>
+    <table className="subtable w-full table-fixed">
+      <colgroup>
+        <col style={{ width: '13%' }} />
+        <col style={{ width: '22%' }} />
+        <col style={{ width: '12%' }} />
+        <col style={{ width: '9%' }} />
+        {current != null && <col style={{ width: '9%' }} />}
+        <col />
+      </colgroup>
+      <thead className="sticky top-0 z-10">
+        <tr>
+          <th>Order</th>
+          <th>Sales order · customer</th>
+          <th>Colour</th>
+          <th className="text-right">Pieces</th>
+          {current != null && <th>Version</th>}
+          <th>Where it is</th>
+        </tr>
+      </thead>
+      <tbody>
+        {orders.map((o) => (
+          <tr key={o.lineId}>
+            <td className="whitespace-nowrap">
+              <Link href={`/production/orders?open=${o.moId}`} className="text-primary font-mono hover:underline">
+                {o.moNumber}
+              </Link>
+              <div className="text-muted-foreground text-[10px]">{MO_STATUS[o.status] ?? o.status}</div>
+            </td>
+            <td>
+              {o.so ? (
+                <>
+                  <Link href={`/sales/orders?q=${encodeURIComponent(o.so.soNumber)}`} className="text-primary font-mono hover:underline">
+                    {o.so.soNumber}
+                  </Link>
+                  <div className="text-muted-foreground truncate text-[10px]">{o.so.customer}</div>
+                </>
+              ) : (
+                <span className="text-muted-foreground">For stock</span>
               )}
-              <td className={td}>{whereText(o)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+            </td>
+            <td className="whitespace-nowrap">{o.color || '—'}</td>
+            <td className="whitespace-nowrap text-right tabular-nums">{o.planned.toLocaleString('en-IN')}</td>
+            {current != null && (
+              <td className="whitespace-nowrap">
+                {o.routingVersion != null ? `v${o.routingVersion}` : '—'}
+                {o.routingVersion != null && o.routingVersion < current && <div className="warn-text text-[10px]">older steps</div>}
+              </td>
+            )}
+            <td>{whereText(o)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
   )
 }
