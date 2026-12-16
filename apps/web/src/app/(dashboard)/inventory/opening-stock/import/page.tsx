@@ -9,6 +9,7 @@ import {
   CalendarDays,
   CheckCircle2,
   Download,
+  Factory,
   FileSpreadsheet,
   Info,
   Layers,
@@ -26,6 +27,7 @@ import { cn, newRequestId } from '@/lib/utils'
 import { KINDS, money, num, todayInIndia, type Kind } from '@/components/inventory/opening/kinds'
 import { Banner, ChoiceCard, DoneCard, PageHead, Panel, StatTile, Stats } from '@/components/inventory/opening/Frame'
 import { Readiness } from '@/components/inventory/opening/Readiness'
+import { FloorPlaced, type FloorDone } from '@/components/inventory/opening/FloorPlaced'
 import { StickersReady } from '@/components/packages/StickersReady'
 import { PackagingDialog, packInputOf, packValueOf, type PackInputBody } from '@/components/packages/PackagingEditor'
 import { useQtyRules } from '@/lib/qtyRules'
@@ -72,6 +74,8 @@ interface RowPlan {
   stickers?: number
   /** The same, to start a change from. */
   pack?: { type: string; qtys: number[]; later: boolean; count: number | null; barcode: string | null } | null
+  /** A garment at a process: the production order its pieces go on, and the stage. */
+  goesTo?: string | null
 }
 interface Summary {
   rows: number
@@ -88,6 +92,8 @@ interface Summary {
   undecided?: number
   /** Lines coming in without a rate. */
   valuationPending?: number
+  /** Garment rows at a process: placed on the Production Floor as bundles, not stock. */
+  onFloor?: number
   /** Customers' material on the sheet, and how many rows. */
   customers?: string[]
   customerLines?: number
@@ -111,7 +117,7 @@ interface Decision {
   decision: 'PENDING' | 'NEW' | 'MATCHED'
   matched: { code: string; name: string } | null
 }
-interface Done {
+interface Done extends FloorDone {
   id: string
   number: string
   lines: number
@@ -336,6 +342,8 @@ function ImportOpeningStock() {
   const listed = rows.filter((r) => !r.skipped && (only === 'all' || (only === 'bad' ? r.problems.length > 0 : r.problems.length === 0)))
   const ready = summary ? summary.lines : 0
   const checkedRows = summary ? summary.rows - summary.skipped : 0
+  // Where each garment row at a process goes on the Production Floor: a column of its own when the sheet has any.
+  const floorCol = choice === 'SFG' || rows.some((r) => r.goesTo)
 
   return (
     <div className="space-y-5">
@@ -490,6 +498,9 @@ function ImportOpeningStock() {
                 <Tip icon={ListChecks}>Row 2 is a grey example and is never brought in. Add your stock from row 3, or delete row 2 first.</Tip>
                 <Tip icon={PackagePlus}>Item Code can stay empty. An item not in Items &amp; Products yet is made on import, with its own code — the check lists it first.</Tip>
                 <Tip icon={ShieldCheck}>Nothing is brought in until every row is right. Rows to correct are shown with what is wrong.</Tip>
+                {(choice === 'SFG' || choice === 'ALL') && (
+                  <Tip icon={Factory}>Semi-finished garments go onto the Production Floor at their process, on a production order. The check shows where each row goes.</Tip>
+                )}
                 <Tip icon={Layers}>Up to 3,000 rows per upload. A bigger stock goes in several uploads.</Tip>
               </ul>
               <Link href={`/inventory/opening-stock/new${choice !== 'ALL' ? `?type=${choice}` : ''}`} className="text-primary border-border mt-5 flex items-center gap-1.5 border-t pt-4 text-xs font-semibold hover:underline">
@@ -569,6 +580,11 @@ function ImportOpeningStock() {
                     {summary.itemsToMake!.length === 1 ? '1 new item made on import, with its own code' : `${summary.itemsToMake!.length} new items made on import, with their own codes`}
                   </span>
                 )}
+                {(summary.onFloor ?? 0) > 0 && (
+                  <span className="badge-info" title="Semi-finished garments go onto the Production Floor at their process, as bundles on a production order: see Goes to">
+                    {summary.onFloor} {summary.onFloor === 1 ? 'row goes' : 'rows go'} onto the production floor
+                  </span>
+                )}
                 {(summary.stickers ?? 0) > 0 && <span className="badge-neutral">{summary.stickers} stickers to print</span>}
                 {(summary.kept ?? 0) > 0 && (
                   <span className="badge-neutral" title="A lot's own barcode stays its package's identity: nothing to print for it">
@@ -631,6 +647,7 @@ function ImportOpeningStock() {
                       <th className="w-12 px-3 py-2">Row</th>
                       <th className="px-3 py-2">Item</th>
                       <th className="px-3 py-2">Where</th>
+                      {floorCol && <th className="px-3 py-2">Goes to</th>}
                       <th className="px-3 py-2">Size</th>
                       <th className="px-3 py-2 text-right">Qty</th>
                       <th className="px-3 py-2 text-right">Rate</th>
@@ -641,11 +658,11 @@ function ImportOpeningStock() {
                   </thead>
                   <tbody>
                     {listed.map((r) => (
-                      <CheckRow key={r.row} r={r} changed={Boolean(packs[String(r.row)])} onPacking={() => setPacking(r)} />
+                      <CheckRow key={r.row} r={r} floorCol={floorCol} changed={Boolean(packs[String(r.row)])} onPacking={() => setPacking(r)} />
                     ))}
                     {listed.length === 0 && (
                       <tr>
-                        <td colSpan={9} className="text-muted-foreground px-3 py-8 text-center">
+                        <td colSpan={floorCol ? 10 : 9} className="text-muted-foreground px-3 py-8 text-center">
                           No rows here.
                         </td>
                       </tr>
@@ -716,7 +733,12 @@ function ImportOpeningStock() {
           }
           message={
             <>
-              {done.lines} {done.lines === 1 ? 'line' : 'lines'} of opening stock{summary ? ` · ${money(summary.value)}` : ''} — in stock now, by item, size and place.
+              {done.lines} {done.lines === 1 ? 'line' : 'lines'} of opening stock{summary ? ` · ${money(summary.value)}` : ''} —{' '}
+              {!done.bundles?.length
+                ? 'in stock now, by item, size and place.'
+                : done.bundles.length === done.lines
+                  ? 'on the production floor now, as bundles at their stages.'
+                  : `${done.bundles.length} on the production floor as bundles, the rest in stock by item, size and place.`}
               {done.floorsMade.length > 0 && ` Made ${done.floorsMade.join(', ')}.`}
               {(done.kept ?? 0) > 0 && ` ${done.kept} ${done.kept === 1 ? 'package keeps its' : 'packages keep their'} own barcode: nothing to print for ${done.kept === 1 ? 'it' : 'them'}.`}
             </>
@@ -724,8 +746,9 @@ function ImportOpeningStock() {
           stats={
             <Stats label="Imported">
               <StatTile label="Lines" value={num(done.lines)} />
-              <StatTile label="Stock value" value={summary ? money(summary.value) : '—'} />
-              <StatTile label="Stickers to print" value={num(done.stickers)} />
+              {/* Pieces on the floor carry no stock value until packed (spec §8): their value is the lines' alone. */}
+              <StatTile label={done.bundles?.length ? 'Value on the lines' : 'Stock value'} value={summary ? money(summary.value) : '—'} />
+              {done.bundles?.length ? <StatTile label="Bundles on the floor" value={num(done.bundles.length)} /> : <StatTile label="Stickers to print" value={num(done.stickers)} />}
               <StatTile label="New items" value={num(done.itemsMade?.length ?? 0)} />
             </Stats>
           }
@@ -745,6 +768,7 @@ function ImportOpeningStock() {
             </>
           }
         >
+          <FloorPlaced done={done} />
           {(done.itemsMade?.length ?? 0) > 0 && (
             <div className="border-border rounded-lg border">
               <p className="text-muted-foreground border-border border-b px-4 py-2 text-[11px] font-semibold uppercase tracking-wide">New in Items &amp; Products</p>
@@ -793,8 +817,12 @@ function Tip({ icon: Icon, children }: { icon: typeof Info; children: ReactNode 
   )
 }
 
-/** A checked row: what it is, where it goes and its figures — and under it, what to correct. */
-function CheckRow({ r, changed, onPacking }: { r: RowPlan; changed: boolean; onPacking: () => void }) {
+/**
+ * A checked row: what it is, where it goes and its figures — and under it,
+ * what to correct. A garment at a process says the production order its
+ * pieces go on and the stage; a refusal of it is said with the other problems.
+ */
+function CheckRow({ r, floorCol, changed, onPacking }: { r: RowPlan; floorCol: boolean; changed: boolean; onPacking: () => void }) {
   const bad = r.problems.length > 0
   return (
     <>
@@ -835,6 +863,7 @@ function CheckRow({ r, changed, onPacking }: { r: RowPlan; changed: boolean; onP
             {r.newFloor && !bad && <span className="text-primary"> · made on import</span>}
           </div>
         </td>
+        {floorCol && <td className={cn('px-3 py-2', r.goesTo ? 'text-foreground' : 'text-muted-foreground')}>{r.goesTo ?? '—'}</td>}
         <td className="text-foreground px-3 py-2 font-semibold">{r.size ?? ''}</td>
         <td className="whitespace-nowrap px-3 py-2 text-right tabular-nums">
           {r.qty !== null ? `${num(r.qty)} ${r.unit ?? ''}` : '—'}
@@ -858,7 +887,7 @@ function CheckRow({ r, changed, onPacking }: { r: RowPlan; changed: boolean; onP
       {bad && (
         <tr className="border-border border-b bg-red-500/5">
           <td />
-          <td colSpan={8} className="px-3 pb-2.5 pt-0">
+          <td colSpan={floorCol ? 9 : 8} className="px-3 pb-2.5 pt-0">
             <ul className="space-y-0.5 border-l-2 border-red-500/60 pl-2.5 text-red-400">
               {r.problems.map((p) => (
                 <li key={p}>{p}</li>

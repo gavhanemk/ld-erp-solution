@@ -15,6 +15,9 @@ interface ReadinessData {
   incomplete: string[]
   incompleteCount: number
   brands: string[]
+  /** Colours of styles in production with no approved BOM (the first few), and how many in all. */
+  unbomed?: Array<{ style: string; colour: string }>
+  unbomedCount?: number
 }
 
 type State = 'done' | 'todo' | 'optional' | 'warn'
@@ -23,8 +26,9 @@ const list = (codes: string[], count: number) => `${codes.join(', ')}${count > c
 
 /**
  * "Before you start" for semi-finished and finished goods: the styles, their
- * routes and our own brands, each with what is there now and where to set it
- * up. Shown above the template and the hand entry, so nobody fills a sheet
+ * routes, approved BOMs for their colours (semi-finished pieces go on a
+ * production order) and our own brands, each with what is there now and
+ * where to set it up. Shown above the template and the hand entry, so nobody fills a sheet
  * whose every row would be refused for a master that is not there yet.
  */
 export function Readiness({ kind, other }: { kind: 'FG' | 'SFG'; other?: { href: string; label: string } }) {
@@ -70,6 +74,21 @@ export function Readiness({ kind, other }: { kind: 'FG' | 'SFG'; other?: { href:
               : `${data.routed} of ${data.styles} styles are ready. ${list(data.unrouted, data.unroutedCount)} ${data.unroutedCount === 1 ? 'has' : 'have'} no route yet: their pieces cannot be entered until one is set.`,
         href: '/masters/routings',
         action: 'Open Routings',
+      })
+      // The pieces go on a production order, and an order is made only from an approved BOM (owner, 12 Dec 2026).
+      const unbomed = data.unbomedCount ?? 0
+      const named = (data.unbomed ?? []).map((u) => `${u.style} in ${u.colour}`)
+      steps.push({
+        state: data.styles === 0 ? 'todo' : unbomed === 0 ? 'done' : 'warn',
+        title: 'Approved BOMs',
+        text:
+          data.styles === 0
+            ? 'After the routes: approve a BOM for each colour. The pieces go on a production order, and an order is made only from an approved BOM.'
+            : unbomed === 0
+              ? 'Every colour of every style has an approved BOM, so its pieces can go on a production order.'
+              : `${unbomed} ${unbomed === 1 ? 'colour has' : 'colours have'} no approved BOM yet: ${list(named, unbomed)}. Rows for ${unbomed === 1 ? 'it' : 'them'} are refused until one is approved.`,
+        href: '/masters/bom',
+        action: 'Open Bill of Materials',
       })
     }
     steps.push({
@@ -127,6 +146,13 @@ export function Readiness({ kind, other }: { kind: 'FG' | 'SFG'; other?: { href:
             </li>
           ))}
         </ol>
+      )}
+      {kind === 'SFG' && (
+        <div className="border-border text-muted-foreground space-y-1 border-t px-5 py-3 text-xs" aria-label="Order reference">
+          <p className="text-foreground font-semibold">The pieces go onto the Production Floor, on a production order</p>
+          <p>Order reference empty, or an old order number the ERP does not know: the opening makes a production order for these pieces.</p>
+          <p>Order reference a sales order or production order number in the ERP: the pieces join that order.</p>
+        </div>
       )}
       {other && (
         <div className="border-border text-muted-foreground border-t px-5 py-3 text-xs">

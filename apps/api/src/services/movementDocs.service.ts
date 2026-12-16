@@ -108,9 +108,11 @@ export const MOVEMENT_DOC_JOIN = Prisma.sql`
       LEFT JOIN ld_erp.customers cu ON cu.id = sr."customerId"
       WHERE s."referenceType" = 'SAMPLING' AND rd.id = s."referenceId"
     UNION ALL
+    -- Opening stock, and opening work in progress moved off a process floor onto the Production Floor
+    -- (tools/move-opening-wip-to-floor.ts): both name their opening entry.
     SELECT os.number, NULL, NULL, NULL
       FROM ld_erp.opening_stocks os
-      WHERE s."referenceType" = 'OPENING_IMPORT' AND os.id = s."referenceId"
+      WHERE s."referenceType" IN ('OPENING_IMPORT', 'OPENING_TO_FLOOR') AND os.id = s."referenceId"
     UNION ALL
     -- Brand stock (multi-brand phase 5): an earmark, a move between brands, a release, an MO's automatic move.
     SELECT ra.number, NULL, NULL, NULL
@@ -123,6 +125,7 @@ export const MOVEMENT_DOC_JOIN = Prisma.sql`
 export const DOCUMENT_LABEL: Record<string, string> = {
   OPENING_STOCK: 'Opening stock',
   OPENING_IMPORT: 'Opening stock',
+  OPENING_TO_FLOOR: 'Opening moved to the production floor',
   GRN: 'Goods receipt',
   GRN_EDITED: 'Goods receipt corrected',
   GRN_CANCELLED: 'Goods receipt cancelled',

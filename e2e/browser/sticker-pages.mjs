@@ -29,7 +29,8 @@ const keeper = await sessionOf('zztest.keeper@ldcottonmills.com', process.env.E2
 
 const one = async (sql) => (await q(sql))[0]
 const pkg = await one(`SELECT l."childCode" code, l."parentCode" grn FROM trace_links l WHERE l."eventType" = 'GRN' AND l."reversedAt" IS NULL LIMIT 1`)
-const bundle = await one(`SELECT b.code, c."cutOrderNumber" lay FROM production_bundles b JOIN cutting_orders c ON c.id = b."cuttingOrderId" WHERE c.status <> 'CANCELLED' ORDER BY b."createdAt" DESC LIMIT 1`)
+// A bundle cut in a lay: not one put on the floor as opening stock, whose story has no cutting.
+const bundle = await one(`SELECT b.code, c."cutOrderNumber" lay FROM production_bundles b JOIN cutting_orders c ON c.id = b."cuttingOrderId" WHERE c.status <> 'CANCELLED' AND NOT c."isOpening" ORDER BY b."createdAt" DESC LIMIT 1`)
 const garment = await one(`SELECT code FROM garments LIMIT 1`)
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true })

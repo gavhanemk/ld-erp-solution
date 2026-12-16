@@ -148,7 +148,8 @@ export async function materialFlowByMo(
  * Fabric through cutting on each order, in metres: what the lays used, what
  * was lost on them (a lay of scanned rolls counts its damage and shortage
  * there), the rolls' shortage on its own, and the pieces cut. Cancelled
- * cuttings and fabric kept in another unit are left out.
+ * cuttings, opening cut records (no lay was made) and fabric kept in another
+ * unit are left out.
  */
 export async function cuttingByMo(tx: Db, moIds: string[]): Promise<Array<{ moId: string; used: number; wastage: number; short: number; pieces: number }>> {
   if (!moIds.length) return []
@@ -162,7 +163,7 @@ export async function cuttingByMo(tx: Db, moIds: string[]): Promise<Array<{ moId
     LEFT JOIN (SELECT "cuttingOrderId", SUM("shortQty") AS short FROM ld_erp.cutting_lay_rolls GROUP BY 1) r ON r."cuttingOrderId" = co.id
     LEFT JOIN ld_erp.items i ON i.id = co."fabricItemId"
     LEFT JOIN ld_erp.uom u ON u.id = i."uomId"
-    WHERE co."moId" IN (${Prisma.join(moIds)}) AND co.status::text <> 'CANCELLED'
+    WHERE co."moId" IN (${Prisma.join(moIds)}) AND co.status::text <> 'CANCELLED' AND NOT co."isOpening"
       AND (co."fabricItemId" IS NULL OR u.symbol ILIKE 'm' OR u.symbol ILIKE 'mtr%' OR u.name ILIKE 'met%')
     GROUP BY co."moId"`
 }

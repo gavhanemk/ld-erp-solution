@@ -575,6 +575,22 @@ export async function updateCutterIssue(
   })
 }
 
+/**
+ * The opening cut record of an order (spec 2026-12-15 §7: `isOpening`, OPEN/<order>/<nn>) is no lay: it only
+ * gives opening bundles the cutting link every bundle needs. It is never cancelled, received or given fabric
+ * here — its pieces come off the floor by taking the opening rows back.
+ */
+async function refuseOpeningCut(tx: Db, cut: { isOpening: boolean; cutOrderNumber: string; moId: string }, what: 'cancel' | 'lay') {
+  if (!cut.isOpening) return
+  const mo = await tx.manufacturingOrder.findUnique({ where: { id: cut.moId }, select: { moNumber: true } })
+  const record = `${cut.cutOrderNumber} is the opening stock record of ${mo?.moNumber ?? 'its order'}.`
+  throw new AppError(
+    what === 'cancel' ? `${record} Take the opening rows back on the Opening Stock page instead.` : `${record} Opening stock is not cut or given fabric.`,
+    409,
+    'OPENING_CUT',
+  )
+}
+
 /** A received lay's fabric, put right: what was given, used and wasted. */
 export const layFabricSchema = z.object({
   fabricGiven: z.number().min(0, 'Fabric given cannot be negative').max(9_999_999).nullable(),
@@ -595,6 +611,7 @@ export async function correctLayFabric(tx: Db, id: string, d: z.infer<typeof lay
   if (!head) throw new AppError('That cutting was not found', 404, 'NOT_FOUND')
   await lockMo(tx, head.moId)
   const before = await tx.cuttingOrder.findUniqueOrThrow({ where: { id } })
+  await refuseOpeningCut(tx, before, 'lay')
   if (before.status === 'CANCELLED') throw new AppError(`${before.cutOrderNumber} is cancelled.`, 409, 'CANCELLED')
   // Its fabric figures come from its rolls (docs/16 R14): undo the lay to change them.
   if (before.rollsRecorded) throw new AppError(`${before.cutOrderNumber} was recorded roll by roll: its fabric comes from the rolls. Undo the lay to change it.`, 409, 'ROLLS_RECORDED')
@@ -653,6 +670,7 @@ export async function createCutting(
   // rather than a new cutting made.
   const issue = opts.issueId ? await tx.cuttingOrder.findUnique({ where: { id: opts.issueId } }) : null
   if (opts.issueId && (!issue || issue.moId !== moId)) throw new AppError('That issue to a cutting contractor was not found', 404, 'NOT_FOUND')
+  if (issue) await refuseOpeningCut(tx, issue, 'lay')
   if (issue && issue.status !== 'IN_PROGRESS') {
     throw new AppError(`${issue.cutOrderNumber} is ${issue.status === 'CANCELLED' ? 'cancelled' : 'already received'}.`, 409, 'NOT_WITH_CUTTER')
   }
@@ -892,6 +910,7 @@ export async function cancelCutting(tx: Db, id: string, reason: string, userId: 
   if (!head) throw new AppError('Cutting not found', 404, 'NOT_FOUND')
   await lockMo(tx, head.moId)
   const before = await tx.cuttingOrder.findUniqueOrThrow({ where: { id } })
+  await refuseOpeningCut(tx, before, 'cancel')
   if (before.status === 'CANCELLED') throw new AppError(`${before.cutOrderNumber} is already cancelled`, 409, 'ALREADY_CANCELLED')
 
   // Its bundles off the floor — refused if any piece has moved on.

@@ -154,7 +154,8 @@ function Sheet() {
     const all = (get: (sizeId: string) => number) => sizes.reduce((s, z) => s + get(z.id), 0)
 
     const entries = d.log.filter((e) => e.stepId === step.id)
-    const ins = entries.filter((e) => e.type === 'CUT' && e.qty > 0)
+    // Opening stock placed at cutting came in cut, before the ERP: "in" on its opening date, as on the screen's sheet.
+    const ins = entries.filter((e) => (e.type === 'CUT' || e.type === 'OPENING') && e.qty > 0)
     const outs = entries.filter((e) => (e.type === 'DISPATCH' || e.type === 'EXCESS') && e.bucket === 'DONE' && e.qty < 0)
     const days = [...new Set([...ins, ...outs].map((e) => day(e.date)))].sort()
     // Room for the days still to come, as on the paper sheet. Six days to a
@@ -283,7 +284,7 @@ function Sheet() {
                     <td style={{ ...td, textAlign: 'left', fontWeight: 600, height: '24px' }}>Sign</td>
                     {part.map((dt, i) => (
                       <td key={i} colSpan={2} style={{ ...td, fontSize: '8px', height: '24px', letterSpacing: 0 }}>
-                        {dt ? [...new Set([...ins, ...outs].filter((e) => day(e.date) === dt).map((e) => e.person ?? e.by))].join(', ') : ''}
+                        {dt ? [...new Set([...ins, ...outs].filter((e) => day(e.date) === dt).map((e) => (e.type === 'OPENING' ? 'Opening stock' : (e.person ?? e.by))))].join(', ') : ''}
                       </td>
                     ))}
                   </tr>

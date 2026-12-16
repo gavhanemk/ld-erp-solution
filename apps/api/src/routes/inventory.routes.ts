@@ -24,7 +24,7 @@ import * as customerMaterialImport from '../services/customerMaterialImport.serv
 import * as openingStock from '../services/openingStock.service'
 import * as openingControl from '../services/openingControl.service'
 import * as processStock from '../services/processStock.service'
-import { floorFor, processLadder } from '../services/processFloor.service'
+import { processLadder } from '../services/processFloor.service'
 import { trackedRoutings } from '../services/styleTrack.service'
 import { z as zod } from 'zod'
 import { inventoryDashboard } from '../services/inventoryDashboard.service'
@@ -7624,6 +7624,13 @@ const openingImportBody = customerMaterialImport.importBody.extend({
   /** An HSN code typed on the review for a new item, by its key. */
   hsn: zod.record(zod.string().max(300), zod.string().trim().max(12)).optional(),
 })
+/** What a save put on the Production Floor, in a few words for its message (spec §5). */
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const onTheFloor = (done: { mos?: unknown[]; bundles?: unknown[]; stages?: number }) =>
+  done.bundles?.length
+    ? `. On the production floor: ${plural(done.mos?.length ?? 0, 'production order', 'production orders')}, ${plural(done.bundles.length, 'bundle', 'bundles')} at ${plural(done.stages ?? 0, 'stage', 'stages')}`
+    : ''
+
 async function readOpeningSheet(body: zod.infer<typeof openingImportBody>) {
   await sheetIsFor(body)
   const rows = await openingStock.readSheet(Buffer.from(body.file, 'base64'), body.fileName, body.kind)
@@ -7658,13 +7665,13 @@ router.post('/opening-stock/import', requirePermission(MODULE, 'create'), async 
     action: 'CREATE',
     entityType: 'OpeningStock',
     entityId: done.id,
-    after: { number: done.number, fileName, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, itemsMade: done.itemsMade },
+    after: { number: done.number, fileName, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, itemsMade: done.itemsMade, onFloor: done.mos.map((m) => m.moNumber), bundles: done.bundles.length },
   })
   res.status(201).json({
     success: true,
     message: `${done.number}: ${done.lines} ${done.lines === 1 ? 'line' : 'lines'} of opening stock brought in${
       done.stickers ? `, ${done.stickers} ${done.stickers === 1 ? 'sticker' : 'stickers'} ready to print` : ''
-    }${done.itemsMade.length ? `. ${done.itemsMade.length} new ${done.itemsMade.length === 1 ? 'item' : 'items'} made: ${done.itemsMade.map((i) => i.code).join(', ')}` : ''}${
+    }${onTheFloor(done)}${done.itemsMade.length ? `. ${done.itemsMade.length} new ${done.itemsMade.length === 1 ? 'item' : 'items'} made: ${done.itemsMade.map((i) => i.code).join(', ')}` : ''}${
       done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''
     }.`,
     data: { ...done, summary },
@@ -7982,13 +7989,13 @@ router.post('/opening-stock/entry', requirePermission(MODULE, 'create'), async (
     action: 'CREATE',
     entityType: 'OpeningStock',
     entityId: done.id,
-    after: { number: done.number, byHand: true, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade },
+    after: { number: done.number, byHand: true, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, onFloor: done.mos.map((m) => m.moNumber), bundles: done.bundles.length },
   })
   res.status(201).json({
     success: true,
     message: `${done.number}: ${done.lines} ${done.lines === 1 ? 'line' : 'lines'} of opening stock saved${
       done.stickers ? `, ${done.stickers} ${done.stickers === 1 ? 'sticker' : 'stickers'} ready to print` : ''
-    }${done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''}.`,
+    }${onTheFloor(done)}${done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''}.`,
     data: { ...done, summary },
   })
 })
@@ -8246,7 +8253,8 @@ router.get('/opening-stock/lines', requirePermission(MODULE, 'view'), async (req
     },
   })
   const packing = await openingStock.linesPacking(full)
-  const byId = new Map(full.map((l) => [l.id, { ...l, stickers: packing.get(l.id) ?? null }]))
+  // Taken back (spec §9), on its own row or with its entry: shown so, and no longer valued.
+  const byId = new Map(full.map((l) => [l.id, { ...l, takenBack: l.dedupeKey.includes('|reversed:'), stickers: packing.get(l.id) ?? null }]))
   res.json({
     success: true,
     data: {
@@ -8299,12 +8307,18 @@ router.post('/opening-stock/lines/:id/rate', requirePermission(MODULE, 'approve'
   const { rate } = openingRateBody.parse(req.body)
   const done = await openingControl.setOpeningRate(req.params.id, rate, req.user?.id ?? null)
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'OpeningStockLine', entityId: req.params.id, before: { valuationPending: true }, after: { rate: done.rate, value: done.value, repriced: done.repriced } })
+  const valued = `${done.number} row ${done.row} (${done.item}) valued at ₹${done.rate}: ₹${done.value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
   res.json({
     success: true,
-    message: `${done.number} row ${done.row} (${done.item}) valued at ₹${done.rate}: ₹${done.value.toLocaleString('en-IN', { minimumFractionDigits: 2 })} from the opening date.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
+    message: done.onFloor
+      ? `${valued}. Its pieces are on the production floor, so the value stays on the line: they carry no stock value until they are packed.`
+      : `${valued} from the opening date.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
     data: done,
   })
 })
+
+/** "row 3" or "rows 3, 5". */
+const rowWords = (rows: number[]) => `${rows.length === 1 ? 'row' : 'rows'} ${rows.join(', ')}`
 
 const openingChangeBody = zod.object({
   kind: zod.enum(['CORRECTION', 'REVERSAL']),
@@ -8318,9 +8332,11 @@ router.post('/opening-stock/:id/changes', requirePermission(MODULE, 'create'), a
   const body = openingChangeBody.parse(req.body)
   const made = await openingControl.requestChange({ openingStockId: req.params.id, ...body }, req.user?.id ?? null)
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'OpeningStockChange', entityId: made.id, after: { number: made.number, kind: body.kind, reason: body.reason, lines: body.lines?.length ?? 0 } })
+  // Rows taken back on their own (spec §9) are named; a whole entry's reversal and a correction read as before.
+  const rows = body.kind === 'REVERSAL' && Array.isArray(made.lines) ? (made.lines as Array<{ row: number }>).map((l) => l.row) : []
   res.status(201).json({
     success: true,
-    message: `${made.number}: ${body.kind === 'REVERSAL' ? 'reversal' : 'correction'} asked for. It is posted once someone with Inventory → approve approves it.`,
+    message: `${made.number}: ${rows.length ? `taking back ${rowWords(rows)}` : body.kind === 'REVERSAL' ? 'reversal' : 'correction'} asked for. It is posted once someone with Inventory → approve approves it.`,
     data: made,
   })
 })
@@ -8334,10 +8350,28 @@ const openingDecisionBody = zod.object({ note: zod.string().trim().max(500).opti
 router.post('/opening-stock/changes/:id/approve', requirePermission(MODULE, 'approve'), async (req: AuthRequest, res) => {
   const { note } = openingDecisionBody.parse(req.body ?? {})
   const done = await openingControl.approveChange(req.params.id, { id: req.user!.id, isAdmin: isAdmin(req.user) }, note)
-  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'OpeningStockChange', entityId: done.id, after: { number: done.number, kind: done.kind, entry: done.entry, repriced: done.repriced } })
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'APPROVE',
+    entityType: 'OpeningStockChange',
+    entityId: done.id,
+    after: { number: done.number, kind: done.kind, entry: done.entry, repriced: done.repriced, rows: done.rows, removedMos: done.removedMos, closedMos: done.closedMos },
+  })
+  // What a take-back did: stock out of its stores, pieces off the floor (spec §9), and the orders it made removed.
+  const stockRows = done.rows.length - done.floor
+  const what =
+    done.kind !== 'REVERSAL'
+      ? 'corrected'
+      : !done.whole
+        ? `${rowWords(done.rows)} taken back off the production floor`
+        : `taken back — ${[stockRows || !done.floor ? 'its stock out again, its stickers voided' : null, done.floor ? 'its pieces off the production floor' : null].filter(Boolean).join('; ')}`
+  const orders = [
+    done.removedMos.length ? ` ${done.removedMos.join(', ')} removed: made for opening pieces only, and none are left on ${done.removedMos.length === 1 ? 'it' : 'them'}.` : '',
+    done.closedMos.length ? ` ${done.closedMos.join(', ')} closed instead: something else still refers to ${done.closedMos.length === 1 ? 'it' : 'them'}.` : '',
+  ].join('')
   res.json({
     success: true,
-    message: `${done.number} approved: ${done.entry} ${done.kind === 'REVERSAL' ? 'taken back — its stock out again, its stickers voided' : 'corrected'}.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
+    message: `${done.number} approved: ${done.entry} ${what}.${orders}${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
     data: done,
   })
 })
@@ -8383,57 +8417,32 @@ router.get('/opening-stock/:id', requirePermission(MODULE, 'view'), async (req, 
           warehouse: { select: { name: true } },
           department: { select: { name: true } },
           size: { select: { code: true } },
+          // Placed on the Production Floor (spec §6, §7): the order and bundle it became.
+          mo: { select: { moNumber: true } },
+          bundle: { select: { code: true } },
         },
       },
     },
   })
   if (!doc) throw new AppError('That opening stock upload does not exist.', 404, 'NOT_FOUND')
-  res.json({ success: true, data: doc })
+  res.json({ success: true, data: { ...doc, lines: doc.lines.map((l) => ({ ...l, takenBack: l.dedupeKey.includes('|reversed:') })) } })
 })
 
 /*
- * Work in progress and finished goods by process and size, and moving pieces
- * from one process to the next.
+ * Inventory → Process Stock: where every order's pieces are on the production
+ * floor now, read from the floor ledger (docs/superpowers/specs/
+ * 2026-12-15-opening-wip-on-floor-design.md §5). Read-only: pieces move only
+ * on the Production Floor, so there is no move here.
  */
 router.get('/process-stock', requirePermission(MODULE, 'view'), async (req, res) => {
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
-  const data = await processStock.processStock({ orderNo: text(req.query.orderNo), itemId: text(req.query.itemId), q: text(req.query.q) })
-  res.json({ success: true, data })
-})
-
-router.post('/process-stock/move', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const data = moveSchema.parse(req.body)
-  await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: data.itemId, qty: l.qty, what: 'Move' })))
-  if (!data.toWarehouseId && !data.toProcessId) throw new AppError('Pick where the pieces go.', 400, 'NO_DESTINATION')
-  const done = await prisma.$transaction(
-    async (tx) => {
-      const toWarehouseId = data.toWarehouseId ?? (await floorFor(tx, data.toProcessId!)).id
-      return processStock.moveStock(tx, { ...data, toWarehouseId }, req.user?.id ?? null)
-    },
-    { timeout: 60_000, maxWait: 20_000 },
-  )
-  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'StockTransfer', entityId: done.id, after: done })
-  res.status(201).json({
-    success: true,
-    message: `${done.transferNumber}: ${done.pieces} moved from ${done.from} to ${done.to}.`,
-    data: done,
+  const data = await processStock.processStock({
+    q: text(req.query.q),
+    stageId: text(req.query.stageId),
+    brandId: text(req.query.brandId),
+    withPieces: ['1', 'true'].includes(text(req.query.withPieces) ?? ''),
   })
-})
-
-const moveSchema = zod.object({
-  itemId: zod.string().min(1, 'Pick the item'),
-  fromWarehouseId: zod.string().min(1, 'Pick where the pieces are'),
-  // Where they go: a place, or a process whose floor is made if it has none yet.
-  toWarehouseId: zod.string().min(1).optional(),
-  toProcessId: zod.string().min(1).optional(),
-  orderNo: zod.string().max(60).optional().nullable(),
-  lotNo: zod.string().max(60).optional().nullable(),
-  bundleNo: zod.string().max(60).optional().nullable(),
-  date: zod.coerce.date().optional(),
-  notes: zod.string().max(500).optional().nullable(),
-  lines: zod
-    .array(zod.object({ sizeId: zod.string().min(1).nullable(), qty: zod.number().nonnegative() }))
-    .min(1, 'Enter the pieces of at least one size'),
+  res.json({ success: true, data })
 })
 
 export default router

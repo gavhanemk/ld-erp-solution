@@ -5,6 +5,7 @@ import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
 import { bomColourless, bomCovers } from '../lib/bomColours'
 import { netSizeChanges } from './sizeChanges.service'
+import { openingPiecesAt } from './openingFloor.service'
 
 type Db = PrismaClient | Prisma.TransactionClient
 
@@ -224,9 +225,19 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
  * under a Fabric category). Thread, interlining, trims and packing are ours
  * unless the customer sent them. `swap` turns a row the other way — the
  * plan's "ours / customer's" switch — keyed by item and department.
+ *
+ * Opening pieces placed on the order (docs/superpowers/specs/2026-12-15-
+ * opening-wip-on-floor-design.md §7) went through every stage before their
+ * own before go-live (ruling, 15 Dec 2026): a BOM line's material is left out
+ * for the opening pieces of each size placed past the step its department
+ * works at. A line with no department is cutting's, and pieces at cutting are
+ * cut, so they have used cutting's materials too. A department not on the
+ * route comes after every step, as for size jumps below, so it is still
+ * needed. Their own stage's materials and later ones (labels, trims,
+ * packing) are still needed, and pieces still to cut need everything.
  */
 export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<string> } = {}) {
-  const jumped = await netSizeChanges(db, { moId })
+  const [jumped, opened] = await Promise.all([netSizeChanges(db, { moId }), openingPiecesAt(db, moId)])
   const mo = await db.manufacturingOrder.findUnique({
     where: { id: moId },
     select: {
@@ -237,7 +248,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       customerId: true,
       customer: { select: { name: true } },
       so: { select: { id: true, soNumber: true, customerId: true, isJobWork: true, customer: { select: { name: true } } } },
-      steps: { select: { departmentId: true, sequence: true, sizeChanges: { where: { undoneAt: null }, select: { id: true }, take: 1 } } },
+      steps: { select: { id: true, kind: true, departmentId: true, sequence: true, sizeChanges: { where: { undoneAt: null }, select: { id: true }, take: 1 } } },
       lines: {
         select: {
           id: true,
@@ -284,6 +295,22 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
   const jumpAt = Math.min(Infinity, ...mo.steps.filter((s) => s.sizeChanges.length).map((s) => s.sequence))
   const firstStepOf = new Map<string, number>()
   for (const s of mo.steps) firstStepOf.set(s.departmentId, Math.min(firstStepOf.get(s.departmentId) ?? Infinity, s.sequence))
+  // Opening pieces of a line (and size) that have already used a BOM line's material: placed past the
+  // step its department works at, or at cutting for cutting's (and a line with no department, which is
+  // cutting's). A department not on the route comes after every step, as in cutBefore below: still
+  // needed by them all. None on an order without opening pieces.
+  const stepById = new Map(mo.steps.map((s) => [s.id, s]))
+  const cutAt = Math.min(Infinity, ...mo.steps.filter((s) => s.kind === 'CUTTING').map((s) => s.sequence))
+  const usedBy = (lineId: string, sizeId: string | undefined, department: { id: string } | null) => {
+    const at = department ? (firstStepOf.get(department.id) ?? Infinity) : cutAt
+    return opened
+      .filter((o) => o.moLineId === lineId && (sizeId === undefined || o.sizeId === sizeId))
+      .reduce((t, o) => {
+        const s = stepById.get(o.stepId)
+        const used = !!s && (s.sequence > at || (s.sequence === at && s.kind === 'CUTTING'))
+        return used ? t + o.qty : t
+      }, 0)
+  }
 
   // Job work from its sales order or the MO itself: whose material it is made from.
   const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null
@@ -352,9 +379,10 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       // size comes to the same total either way.
       const cutBefore = isFabric || /cutting/i.test(b.department?.name ?? '') || (!!b.department && (firstStepOf.get(b.department.id) ?? Infinity) < jumpAt)
       const counts = b.sizes.length && !cutBefore ? revised : line.sizes
+      // Less the opening pieces that have used this material already.
       const required = line.sizes.length
-        ? counts.reduce((s, sz) => s + sz.qty * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
-        : line.totalQty * Number(b.effectiveQty)
+        ? counts.reduce((s, sz) => s + Math.max(0, sz.qty - usedBy(line.id, sz.sizeId, b.department)) * (bySize.get(sz.sizeId) ?? Number(b.effectiveQty)), 0)
+        : Math.max(0, line.totalQty - usedBy(line.id, undefined, b.department)) * Number(b.effectiveQty)
       const baseKey = `${b.componentItem.id}|${b.department?.id ?? ''}`
       const byDefault = !!orderCustomer && (b.customerSupplied || (!!jobWorkFor && (supplied.has(b.componentItem.id) || isFabric)))
       const theirs = !!orderCustomer && (opts.swap?.has(baseKey) ? !byDefault : byDefault)
@@ -621,7 +649,9 @@ const soOpen: Prisma.ManufacturingOrderWhereInput = { OR: [{ soId: null }, { so:
  * Which of these manufacturing orders work has started on, and what: material
  * issued to it, cutting recorded, or pieces packed, the first found, in a few
  * words. One with none of these has made nothing, and closes with its sales
- * order when that is cancelled or short-closed.
+ * order when that is cancelled or short-closed. An order whose only cut
+ * records are opening ones (spec 2026-12-15 §7) was not cut in the ERP: its
+ * opening stock was placed on the floor, and it says so.
  */
 export async function workStarted(db: Db, moIds: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()
@@ -631,11 +661,14 @@ export async function workStarted(db: Db, moIds: string[]): Promise<Map<string, 
       where: { id: { in: moIds }, OR: [{ totalPackedQty: { gt: 0 } }, { totalCutQty: { gt: 0 } }, { fgReceipts: { some: { cancelledAt: null } } }] },
       select: { id: true, totalPackedQty: true },
     }),
-    db.cuttingOrder.findMany({ where: { moId: { in: moIds }, ...liveCutting }, select: { moId: true, cutOrderNumber: true } }),
+    db.cuttingOrder.findMany({ where: { moId: { in: moIds }, ...liveCutting }, select: { moId: true, cutOrderNumber: true, isOpening: true }, orderBy: { isOpening: 'asc' } }),
     db.materialRequisition.findMany({ where: { moId: { in: moIds }, ...issuedMr }, select: { moId: true, mrNumber: true } }),
   ])
-  for (const m of made) out.set(m.id, m.totalPackedQty > 0 ? 'pieces packed' : 'pieces cut')
-  for (const c of cut) if (!out.has(c.moId)) out.set(c.moId, `cutting on ${c.cutOrderNumber}`)
+  const realCut = new Set(cut.filter((c) => !c.isOpening).map((c) => c.moId))
+  const openingOnly = (moId: string) => !realCut.has(moId) && cut.some((c) => c.moId === moId && c.isOpening)
+  for (const m of made) out.set(m.id, m.totalPackedQty > 0 ? 'pieces packed' : openingOnly(m.id) ? 'opening stock placed' : 'pieces cut')
+  // Real cutting first (ordered so), then an opening cut record.
+  for (const c of cut) if (!out.has(c.moId)) out.set(c.moId, c.isOpening ? 'opening stock placed' : `cutting on ${c.cutOrderNumber}`)
   for (const r of issued) if (r.moId && !out.has(r.moId)) out.set(r.moId, `material issued on ${r.mrNumber}`)
   return out
 }

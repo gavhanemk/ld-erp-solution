@@ -13,7 +13,13 @@ interface Payload {
   company: string
   /** Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code. */
   linkAddress: string | null
-  mo: { moNumber: string; so: { soNumber: string; customerPORef: string | null; customer: { name: string } } | null }
+  /** openingRef: the old order reference an opening gave the order (spec 2026-12-15 §6). */
+  mo: { moNumber: string; openingRef?: string | null; so: { soNumber: string; customerPORef: string | null; customer: { name: string } } | null }
+  /**
+   * Asked for and not printed: bundles or cut records no longer there (removed with their order by a
+   * take-back), and opening bundles taken back off the floor.
+   */
+  missing?: { bundles: number; cuttings: number; takenBack: number }
   bundles: Array<{
     id: string
     code: string
@@ -30,7 +36,10 @@ interface Payload {
     /** The bundle it was made from, by a size change at stitching. */
     parent: { code: string; bundleNo: number; size: { code: string } | null } | null
     moLine: { color: string; style: { code: string; name: string } }
-    cuttingOrder: { cutOrderNumber: string; cutDate: string; lotNo: string | null }
+    /** isOpening: an opening cut record — the pieces were put on the floor as opening stock, not cut in a lay. */
+    cuttingOrder: { cutOrderNumber: string; cutDate: string; lotNo: string | null; isOpening?: boolean }
+    /** The batch or bundle reference an opening row came with. */
+    oldRef?: string | null
     /** Its plies across the lay, and the rolls they came from, on a lay recorded roll by roll (docs/16 R13). */
     plyFrom: number | null
     plyTo: number | null
@@ -56,6 +65,17 @@ function Barcode({ text, height }: { text: string; height: string }) {
 
 const day = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
 const bNo = (n: number) => `B${String(n).padStart(3, '0')}`
+const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`
+
+/** What was asked for and is not printed, in plain words; empty when everything asked for prints. */
+function notPrinted(m: Payload['missing']): string[] {
+  if (!m) return []
+  return [
+    m.bundles ? `${many(m.bundles, 'bundle', 'bundles')} asked for ${m.bundles === 1 ? 'is' : 'are'} no longer there (taking back an opening entry removes them), so not printed.` : null,
+    m.cuttings ? `${many(m.cuttings, 'cutting record', 'cutting records')} asked for ${m.cuttings === 1 ? 'is' : 'are'} no longer there.` : null,
+    m.takenBack ? `${many(m.takenBack, 'opening bundle was', 'opening bundles were')} taken back off the floor, so not printed.` : null,
+  ].filter((x): x is string => !!x)
+}
 
 function Sticker({ b, data, layout }: { b: Payload['bundles'][number]; data: Payload; layout: Layout }) {
   const big = layout === 'roll'
@@ -102,6 +122,10 @@ function Sticker({ b, data, layout }: { b: Payload['bundles'][number]; data: Pay
       <div style={{ fontSize: big ? '8pt' : '6.5pt', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
         {b.moLine.style.code} · {b.moLine.color}
       </div>
+      {/* An opening bundle's own old reference, as its row came with it: small. */}
+      {b.oldRef && (
+        <div style={{ fontSize: big ? '7pt' : '5.8pt', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>Old ref {b.oldRef}</div>
+      )}
       {/* Its plies and the roll they came from (docs/16 R13): one shade per roll. */}
       {b.plyFrom != null && (
         <div style={{ fontSize: big ? '7pt' : '5.8pt', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -110,7 +134,10 @@ function Sticker({ b, data, layout }: { b: Payload['bundles'][number]; data: Pay
         </div>
       )}
       <div style={{ fontSize: big ? '7pt' : '5.8pt', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-        {data.mo.moNumber} · {b.cuttingOrder.cutOrderNumber.split('-').pop()} {day(b.cuttingOrder.cutDate)}
+        {data.mo.moNumber}
+        {data.mo.openingRef ? ` · ${data.mo.openingRef}` : ''} ·{' '}
+        {/* Opening stock was put on the floor, not cut in a lay: "Opening" and its date. */}
+        {b.cuttingOrder.isOpening ? `Opening ${day(b.cuttingOrder.cutDate)}` : `${b.cuttingOrder.cutOrderNumber.split('-').pop()} ${day(b.cuttingOrder.cutDate)}`}
         {b.cuttingOrder.lotNo ? ` · lot ${b.cuttingOrder.lotNo}` : ''}
         {moCustomer(data.mo) ? ` · ${moCustomer(data.mo)}` : ''}
       </div>
@@ -124,8 +151,10 @@ function Sticker({ b, data, layout }: { b: Payload['bundles'][number]; data: Pay
  * it: size, pieces, style and colour, the order and the cutting it came from.
  * Pieces are what it holds now, with what was cut beside them when that has
  * changed; a bundle made at stitching as another size names the bundle and
- * size it was made from. On an A4 sticker sheet of 24 (3 × 8, 70 × 37 mm)
- * or on a label printer, one 75 × 50 mm label a page.
+ * size it was made from. An opening bundle says "Opening" and its date, its
+ * order's old reference and its own. On an A4 sticker sheet of 24 (3 × 8,
+ * 70 × 37 mm) or on a label printer, one 75 × 50 mm label a page. What was
+ * asked for and is no longer there gets a plain line, never an error.
  */
 function Stickers() {
   const params = useSearchParams()
@@ -169,7 +198,17 @@ function Stickers() {
 
   if (error) return <p style={{ padding: 48, color: '#fff' }}>{error}</p>
   if (!data) return <p style={{ padding: 48, color: '#ddd' }}>Opening the bundles…</p>
-  if (!data.bundles.length) return <p style={{ padding: 48, color: '#fff' }}>No bundles to print.</p>
+  const gone = notPrinted(data.missing)
+  if (!data.bundles.length) {
+    return (
+      <div style={{ padding: 48, color: '#fff' }}>
+        <p>No bundles to print.</p>
+        {gone.map((g) => (
+          <p key={g}>{g}</p>
+        ))}
+      </div>
+    )
+  }
 
   const all = data.bundles.flatMap((b) => Array.from({ length: copies }, (_, i) => ({ b, key: `${b.id}-${i}` })))
   const sheets: Array<typeof all> = []
@@ -227,8 +266,14 @@ function Stickers() {
           </select>
         </label>
         <span style={{ color: '#5a6880', fontSize: 12 }}>
-          {data.bundles.length} bundles of {data.mo.moNumber} · {all.length} stickers
+          {many(data.bundles.length, 'bundle', 'bundles')} of {data.mo.moNumber}
+          {data.mo.openingRef ? ` (old ref ${data.mo.openingRef})` : ''} · {many(all.length, 'sticker', 'stickers')}
         </span>
+        {gone.map((g) => (
+          <span key={g} style={{ color: '#173a6c', fontSize: 12, flexBasis: '100%' }}>
+            {g}
+          </span>
+        ))}
       </div>
       {layout === 'sheet' ? (
         sheets.map((page, i) => (

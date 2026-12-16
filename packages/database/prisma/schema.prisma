@@ -4036,6 +4036,9 @@ model OpeningStock {
 
   lines   OpeningStockLine[]
   changes OpeningStockChange[]
+  /// The production orders it made for pieces at a process (docs/superpowers/specs/
+  /// 2026-12-15-opening-wip-on-floor-design.md §6): one per old reference, brand and customer.
+  mos     ManufacturingOrder[] @relation("OpeningEntryMO")
 
   @@map("opening_stocks")
 }
@@ -4135,10 +4138,18 @@ model OpeningStockLine {
   ownership       StockOwnership @default(OWNED)
   ownerCustomerId String?
   ownerCustomer   Customer?      @relation("OpeningLineOwner", fields: [ownerCustomerId], references: [id])
+  /// A garment row at a process (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md
+  /// §6, §7): the production order it was placed on, and the bundle it became on the floor. No
+  /// stock-ledger row is posted for it — its rate and value stay on this line alone.
+  moId            String?
+  mo              ManufacturingOrder? @relation("OpeningLineMO", fields: [moId], references: [id])
+  bundleId        String?             @unique
+  bundle          ProductionBundle?   @relation("OpeningLineBundle", fields: [bundleId], references: [id])
 
   @@index([openingStockId])
   @@index([itemId, warehouseId])
   @@index([orderNo])
+  @@index([moId])
   @@index([ownerCustomerId])
   @@map("opening_stock_lines")
 }
@@ -5351,6 +5362,15 @@ model ManufacturingOrder {
   heldById       String?
   heldBy         User?     @relation("MOHeldBy", fields: [heldById], references: [id])
   holdReason     String?
+  /// The old order reference the opening sheet gave for this order (docs/superpowers/specs/
+  /// 2026-12-15-opening-wip-on-floor-design.md §6): the same reference with a different brand or
+  /// customer makes a separate opening order, never joins this one.
+  openingRef      String?
+  /// The opening-stock entry that made this order, when it was made for opening pieces rather
+  /// than raised from a sales order. Set null if that entry is ever deleted.
+  openingEntryId  String?
+  openingEntry    OpeningStock? @relation("OpeningEntryMO", fields: [openingEntryId], references: [id], onDelete: SetNull)
+  openingLines    OpeningStockLine[] @relation("OpeningLineMO")
 
   steps          MOStep[]
   bundles        ProductionBundle[]
@@ -5361,6 +5381,7 @@ model ManufacturingOrder {
   jobCards       JobCard[]
   @@index([moNumber])
   @@index([status])
+  @@index([openingEntryId])
   @@map("manufacturing_orders")
   /// This order's finished garments get a QR label each, piece by piece.
   tagGarments Boolean @default(false)
@@ -5461,6 +5482,10 @@ model CuttingOrder {
   /// Several colours of one order laid together on one table (docs/16 §23): every colour's cut of
   /// that lay carries the lay's number, its first colour's cut number. Empty for a lay of one colour.
   layGroup        String?
+  /// Opening semi-finished garments put onto the floor at their stage (docs/superpowers/specs/
+  /// 2026-12-15-opening-wip-on-floor-design.md §7): a cutting order in name only, so its bundles
+  /// keep the required cutting link; it cuts nothing and its pieces are never costed as fabric.
+  isOpening       Boolean            @default(false)
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
@@ -5624,6 +5649,9 @@ enum ContractorSource {
 
 enum WipEventType {
   CUT
+  /// Opening semi-finished garments added to the floor at their stage (docs/superpowers/specs/
+  /// 2026-12-15-opening-wip-on-floor-design.md §7): like CUT, it only ever adds pieces.
+  OPENING
   DISPATCH
   RECEIVE
   SHORT
@@ -5813,6 +5841,9 @@ model ProductionBundle {
   /// The wash lot it was made out of, when the washer mixed the bundles (docs/16 §4.0, R26).
   washLotId      String?
   washLot        WashLot?           @relation("WashLotBundles", fields: [washLotId], references: [id], onDelete: Restrict)
+  /// An opening bundle's own reference as the opening line said it (an old lot, bundle or roll
+  /// number): kept for the floor and the sticker, never used to find it — its code does that.
+  oldRef         String?
   createdAt      DateTime           @default(now())
 
   wipEntries     WipEntry[]
@@ -5820,6 +5851,8 @@ model ProductionBundle {
   /// Size changes of its pieces (inside it since 12 Nov 2026), and the one that made it (before).
   sizeChangesOut SizeChange[]       @relation("SizeChangeFrom")
   sizeChangeIn   SizeChange?        @relation("SizeChangeTo")
+  /// The opening line that placed it on the floor, when it is an opening bundle.
+  openingLine    OpeningStockLine?  @relation("OpeningLineBundle")
 
   @@unique([moId, bundleNo])
   @@index([cuttingOrderId])

@@ -11,6 +11,7 @@
  */
 import ExcelJS from 'exceljs'
 import { prisma } from '../packages/database/src/index'
+import { approvedBom } from './testBom'
 
 const API = (process.env.E2E_API || 'http://localhost:5101/api').replace(/\/+$/, '')
 const HEADS = {
@@ -78,6 +79,8 @@ async function main() {
   const style = await prisma.style.findFirstOrThrow({ where: { code: 'ZZTEST-SH-01' }, select: { id: true, code: true, colors: true, sizeGroupId: true } })
   const colour = `Z${stamp}`
   await prisma.style.update({ where: { id: style.id }, data: { colors: [...style.colors, colour] } })
+  // Its semi-finished pieces go onto the production floor on an order (15 Dec 2026): an approved BOM for it.
+  await approvedBom(prisma, style.id, colour)
   const made = await call('POST', '/inventory/opening-stock/colour-item', { styleId: style.id, colour })
   const item = made.body?.data?.item
   check("a colour with no item: made like the style's other colours", made.status === 201 && made.body?.data?.made === true && !!item?.code, made.body)
@@ -170,12 +173,20 @@ async function main() {
     [6, /Stitching Floor is Stitching's floor, not Cutting's/, "another process's floor"],
     [7, /Semi-finished pieces are at a process: give the Process/, 'no process'],
   ]
-  if (onFloorMo) sfgExpect.push([8, /is already on the Production Floor/, 'an order whose pieces are on the Production Floor'])
+  // An MO number joins that order when it can (15 Dec 2026); this one has no line for the run's colour, or is closed: refused, naming it.
+  if (onFloorMo) sfgExpect.push([8, new RegExp(`^${onFloorMo.moNumber} `), 'an MO number the pieces cannot go on'])
   for (const [row, re, what] of sfgExpect) check(`SFG row ${row} refused: ${what}`, re.test(problemsOf(sfgCheck, row)), problemsOf(sfgCheck, row))
   const sfgDone = await call('POST', '/inventory/opening-stock/import', { ...(await sheet('SFG', sfgGood, `sfg-${stamp}`)), kind: 'SFG', openingDate: today, requestKey: `zz-sfg-${stamp}-key`, confirm: true })
   check('SFG: imported', sfgDone.status === 201 && sfgDone.body?.data?.lines === 2, sfgDone.body)
-  const sfgLedger = await prisma.stockLedger.findMany({ where: { referenceId: sfgDone.body?.data?.id }, select: { warehouse: { select: { name: true, departmentId: true } }, orderNo: true } })
-  check('SFG ledger: on the Cutting and Stitching floors, for the order', sfgLedger.length === 2 && sfgLedger.every((l) => !!l.warehouse.departmentId && l.orderNo === order) && sfgLedger.some((l) => l.warehouse.name === 'Cutting Floor') && sfgLedger.some((l) => l.warehouse.name === 'Stitching Floor'), sfgLedger)
+  // On the production floor (15 Dec 2026): both lines on one opening order for the reference, as bundles, and nothing in the stock ledger.
+  const sfgDocId = sfgDone.body?.data?.id ?? 'none'
+  const sfgPlaced = await prisma.openingStockLine.findMany({ where: { openingStockId: sfgDocId }, select: { moId: true, bundleId: true, ledgerId: true, warehouse: { select: { name: true } }, mo: { select: { openingRef: true } } } })
+  const sfgLedger = await prisma.stockLedger.count({ where: { referenceId: sfgDocId } })
+  check(
+    'SFG: on the production floor, one order for the reference, the lines kept at the Cutting and Stitching floors, nothing in the stock ledger',
+    sfgPlaced.length === 2 && sfgLedger === 0 && sfgPlaced.every((l) => l.bundleId && !l.ledgerId && l.moId === sfgPlaced[0].moId && l.mo?.openingRef === order) && sfgPlaced.some((l) => l.warehouse.name === 'Cutting Floor') && sfgPlaced.some((l) => l.warehouse.name === 'Stitching Floor'),
+    { sfgPlaced, sfgLedger },
+  )
 
   // Pieces at a process are not packed stock; the store's are.
   const fgStock = (await call('GET', `/finished-goods/stock?itemIds=${shirt.id}`)).body?.data ?? []

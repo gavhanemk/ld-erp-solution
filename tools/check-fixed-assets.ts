@@ -134,8 +134,14 @@ async function main() {
   // 6. Not stock-in-trade: closing stock and work in progress leave it out.
   const valueAfter = await inventoryValue(prisma, today)
   check('closing stock value is unchanged by ₹46,000 of machines', Math.abs(valueAfter - valueBefore) < 0.01, { valueBefore, valueAfter })
+  // Process Stock reads the production floor (15 Dec 2026): stages and order lines, never a machine.
   const wip = await call('GET', '/inventory/process-stock')
-  check('the machines at the department are not work in progress', okay(wip) && !JSON.stringify(wip.body).includes(asset.code), okay(wip))
+  const wipText = JSON.stringify(wip.body?.data ?? {})
+  check(
+    'the machines at the department are not work in progress',
+    okay(wip) && Array.isArray(wip.body?.data?.stages) && Array.isArray(wip.body?.data?.rows) && !wipText.includes(asset.code) && !wipText.includes(`ZZTEST Lockstitch ${stamp}`),
+    { status: wip.status, keys: Object.keys(wip.body?.data ?? {}) },
+  )
 
   // 7. A fixed asset is entered under Fixed Assets only; only a fixed asset sits at a department.
   const rmItem = await prisma.item.findFirst({ where: { isActive: true, type: 'RAW_MATERIAL', NOT: { name: { contains: 'VHAGAR', mode: 'insensitive' } }, category: { itemGroup: 'RAW_MATERIALS' } }, select: { code: true, name: true } })

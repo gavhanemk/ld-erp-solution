@@ -27,6 +27,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
     select: {
       id: true,
       moNumber: true,
+      openingRef: true,
       brand: { select: { name: true, type: true } },
       status: true,
       progress: true,
@@ -350,6 +351,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
     mo: {
       id: mo.id,
       moNumber: mo.moNumber,
+      // The old order reference an opening gave it (spec 2026-12-15 §6), shown beside its number.
+      openingRef: mo.openingRef,
       brand: mo.brand,
       status: mo.status,
       progress: mo.progress,

@@ -1,377 +1,346 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, ArrowRight, Layers, RefreshCw, Search, X } from 'lucide-react'
-import { api, ApiError, can } from '@/lib/api'
-import { cn } from '@/lib/utils'
-import { FormFrame } from '@/components/ui/FormFrame'
-import { StepInput } from '@/components/ui/StepInput'
+import { Fragment, useCallback, useEffect, useState } from 'react'
+import Link from 'next/link'
+import { AlertCircle, ChevronDown, ChevronRight, Factory, Layers, RefreshCw, Search, X } from 'lucide-react'
+import { api, apiErrorMessage } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { loadInHouseBrands, type OwnBrand } from '@/components/sales/brand'
 
 /*
- * Inventory → Process Stock: work in progress and finished goods, size by
- * size at each process, for each order and style-colour — Cutting, Stitching,
- * … to the finished-goods store. Moving pieces on takes the sizes off one
- * process and puts them on the next, part of a lot at a time, never more than
- * is there.
+ * Inventory → Process Stock (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md §5):
+ * where every order's pieces are on the production floor now — a row per
+ * order line (style · colour), a column per stage holding pieces, then what
+ * is packed. Read-only, from the Production Floor's own entries: pieces move
+ * only there, on transfer cards. A row opens its sizes and a link to its job
+ * card on the floor.
  */
 
-interface Column {
-  id: string
-  name: string
-  kind: 'FLOOR' | 'STORE'
-  process: string | null
-}
-interface Block {
+interface Stage {
   key: string
-  item: { id: string; code: string; name: string; type: string; color: string | null; style: string | null; unit: string | null }
-  orderNo: string | null
-  sizes: Array<{ id: string | null; code: string }>
-  cells: Record<string, Record<string, number>>
-  totals: Record<string, number>
+  name: string
+  pieces: number
+}
+interface Pieces {
+  byStage: Record<string, number>
+  packed: number
+}
+interface Row extends Pieces {
+  /** The order line the row is: one order can have two lines of one style and colour. */
+  moLineId: string
+  moId: string
+  moNumber: string
+  openingRef: string | null
+  soNumber: string | null
+  opening: boolean
+  style: string
+  colour: string
+  jobCardId: string | null
+  stepId: string
   total: number
-  held: number
-  bGrade: number
+  sizes: Array<Pieces & { size: string }>
 }
 interface Data {
-  columns: Column[]
-  blocks: Block[]
-  processes: Array<{ id: string; name: string; floorId: string | null }>
+  stages: Stage[]
+  packed: number
+  rows: Row[]
 }
 
-const num = (v: number | undefined) => (v ? v.toLocaleString('en-IN', { maximumFractionDigits: 3 }) : '')
+/** A figure, blank for nought. */
+const num = (n: number | undefined) => (n ? n.toLocaleString('en-IN') : '')
+const rowKey = (r: Row) => r.moLineId
+/** The order's job card on the Production Floor, at the furthest stage holding its pieces. */
+const floorLink = (r: Row) => `/production/floor?tab=stages&card=${encodeURIComponent(r.jobCardId ?? '')}&step=${encodeURIComponent(r.stepId)}`
 
 export default function ProcessStockPage() {
   const [data, setData] = useState<Data | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const [notice, setNotice] = useState<string | null>(null)
   const [search, setSearch] = useState('')
   const [term, setTerm] = useState('')
-  const [moving, setMoving] = useState<Block | null>(null)
-  const mayMove = can('inventory', 'create')
+  const [stageId, setStageId] = useState('')
+  const [brandId, setBrandId] = useState('')
+  const [withPieces, setWithPieces] = useState(true)
+  const [brands, setBrands] = useState<OwnBrand[]>([])
+  const [open, setOpen] = useState<string | null>(null)
 
   useEffect(() => {
     const t = setTimeout(() => setTerm(search.trim()), 300)
     return () => clearTimeout(t)
   }, [search])
+  useEffect(() => {
+    loadInHouseBrands()
+      .then(setBrands)
+      .catch(() => {
+        // The page works without the brand list.
+      })
+  }, [])
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const res = await api.get<{ data: Data }>(`/inventory/process-stock${term ? `?q=${encodeURIComponent(term)}` : ''}`)
+      const qs = new URLSearchParams()
+      if (term) qs.set('q', term)
+      if (stageId) qs.set('stageId', stageId)
+      if (brandId) qs.set('brandId', brandId)
+      if (withPieces) qs.set('withPieces', '1')
+      const res = await api.get<{ data: Data }>(`/inventory/process-stock?${qs}`)
       setData(res.data)
       setError(null)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not load process stock. Is the API running?')
+      setError(apiErrorMessage(err, 'Could not load process stock. Is the API running?'))
     } finally {
       setLoading(false)
     }
-  }, [term])
+  }, [term, stageId, brandId, withPieces])
   useEffect(() => {
     void load()
   }, [load])
 
-  // Only the places holding something, in floor order then the stores.
-  const columns = useMemo(
-    () => (data?.columns ?? []).filter((c) => (data?.blocks ?? []).some((b) => (b.totals[c.id] ?? 0) !== 0)),
-    [data],
-  )
-  const pieces = (data?.blocks ?? []).reduce((n, b) => n + b.total, 0)
+  const rows = data?.rows ?? []
+  // The summary: every stage holding pieces. The table: a column only for a stage its rows hold pieces at, in route order.
+  const holding = (data?.stages ?? []).filter((s) => s.pieces > 0)
+  const columns = holding.filter((s) => rows.some((r) => (r.byStage[s.key] ?? 0) !== 0))
+  const narrowed = term !== '' || stageId !== '' || brandId !== ''
+  const span = columns.length + 5
+  const chip = 'flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-sm'
+  const pill = (active: boolean) => `${chip} transition-colors ${active ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'}`
 
   return (
-    <div className="space-y-6">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Process Stock</h1>
-          <p className="page-subtitle">
-            {loading && !data
-              ? 'Loading...'
-              : `${data?.blocks.length ?? 0} ${data?.blocks.length === 1 ? 'order line' : 'order lines'} · ${pieces.toLocaleString('en-IN')} pieces, size by size at each process`}
+    <div className="space-y-5">
+      <div className="page-header gap-3">
+        <div className="min-w-0">
+          <h1 className="page-title text-xl sm:text-2xl">Process Stock</h1>
+          <p className="page-subtitle">Where every order&apos;s pieces are on the production floor now</p>
+          <p className="text-muted-foreground mt-1 text-xs">
+            Nothing is moved here: pieces move only on the Production Floor, with transfer cards. Click an order to see its sizes and open its job card.
           </p>
         </div>
-        <div className="flex items-center gap-3">
-          <button onClick={() => void load()} className="btn-secondary" title="Refresh">
-            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} /> Refresh
+        <div className="flex shrink-0 items-center gap-2">
+          <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh" title="Refresh">
+            <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
-        </div>
-      </div>
-
-      <div className="glass-card flex flex-wrap items-center gap-2 p-4">
-        <div className="border-border bg-secondary flex h-10 min-w-60 flex-1 items-center gap-2 rounded-lg border px-3">
-          <Search size={15} className="text-muted-foreground" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search order, style, item or colour..."
-            className="text-foreground placeholder:text-muted-foreground flex-1 bg-transparent text-sm focus:outline-none"
-            data-hotkey="search"
-            aria-label="Search process stock"
-          />
-          {search && (
-            <button type="button" onClick={() => setSearch('')} className="text-muted-foreground hover:text-foreground" aria-label="Clear search">
-              <X size={14} />
-            </button>
-          )}
         </div>
       </div>
 
       {error && (
-        <div className="flex items-center gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-sm text-red-400">
-          <AlertCircle size={15} /> {error}
-        </div>
-      )}
-      {notice && (
-        <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-emerald-500">
-          <span>{notice}</span>
-          <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss">
-            <X size={14} />
-          </button>
+        <div className="border-destructive/40 bg-destructive/5 flex items-start gap-3 rounded-lg border p-3">
+          <AlertCircle size={16} className="text-destructive mt-0.5 shrink-0" />
+          <p className="text-destructive text-sm">{error}</p>
         </div>
       )}
 
-      {data && data.blocks.length === 0 && (
-        <div className="glass-card text-muted-foreground flex flex-col items-center gap-2 p-10 text-center text-sm">
-          <Layers size={28} />
-          <p>{term ? `Nothing matches “${term}”.` : 'No work in progress or finished goods yet.'}</p>
-          <p className="text-xs">Opening stock brought in by process shows here, size by size.</p>
+      {/* Pieces at each stage, then packed: a stage picks itself as the filter. */}
+      {data && (holding.length > 0 || data.packed > 0) && (
+        <div className="flex flex-wrap items-center gap-2" aria-label="Pieces by stage">
+          {holding.map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              className={pill(stageId === s.key)}
+              onClick={() => setStageId(stageId === s.key ? '' : s.key)}
+              title={stageId === s.key ? 'Show every stage' : `Show only orders with pieces at ${s.name}`}
+            >
+              {s.name} <span className="text-foreground font-semibold tabular-nums">{s.pieces.toLocaleString('en-IN')}</span>
+            </button>
+          ))}
+          <span className={`${chip} border-border text-muted-foreground`}>
+            Packed <span className="text-foreground font-semibold tabular-nums">{data.packed.toLocaleString('en-IN')}</span>
+          </span>
         </div>
       )}
 
-      {(data?.blocks ?? []).map((b) => (
-        <section key={b.key} className="glass-card overflow-hidden" aria-label={`${b.orderNo ?? 'No order'} ${b.item.code}`}>
-          <div className="border-border flex flex-wrap items-center gap-3 border-b px-4 py-3">
-            <div className="min-w-0 flex-1">
-              <div className="text-foreground text-sm font-semibold">
-                {b.orderNo ?? <span className="text-muted-foreground font-normal">No order</span>}
-                <span className="text-muted-foreground font-normal"> · </span>
-                <span className="font-mono text-teal-400">{b.item.code}</span> {b.item.name}
-              </div>
-              <div className="text-muted-foreground text-xs">
-                {[b.item.style, b.item.color].filter(Boolean).join(' · ') || (b.item.type === 'SEMI_FINISHED' ? 'Semi-finished' : '')}
-              </div>
-            </div>
-            <span className="text-muted-foreground text-sm">
-              <span className="text-foreground font-semibold tabular-nums">{b.total.toLocaleString('en-IN')}</span> {b.item.unit ?? 'pcs'}
-            </span>
-            {b.held > 0 && <span className="badge-warning">{num(b.held)} held</span>}
-            {b.bGrade > 0 && <span className="badge-purple">{num(b.bGrade)} B-grade</span>}
-            {mayMove && (
-              <button type="button" className="btn-secondary h-8 text-xs" onClick={() => setMoving(b)}>
-                <ArrowRight size={14} /> Move pieces
+      <div className="glass-card overflow-hidden p-0">
+        <div className="border-border flex flex-wrap items-center gap-2 border-b px-4 py-3">
+          <div className="bg-field border-field-edge flex w-full items-center gap-2 rounded-lg border px-3 py-1.5 sm:w-72">
+            <Search size={14} className="text-muted-foreground shrink-0" />
+            <input
+              className="text-foreground placeholder:text-muted-foreground w-full border-0 bg-transparent text-sm outline-none"
+              placeholder="Order, style, colour, old ref…"
+              title="Search by production order, sales order, old order reference, style or colour"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              aria-label="Search process stock"
+              data-hotkey="search"
+            />
+            {search && (
+              <button type="button" onClick={() => setSearch('')} className="text-muted-foreground hover:text-foreground" aria-label="Clear search">
+                <X size={14} />
               </button>
             )}
           </div>
+          <SmartSelect
+            className="border-border bg-secondary text-foreground h-8 cursor-pointer rounded-lg border px-2 text-xs outline-none"
+            value={stageId}
+            onChange={(e) => setStageId(e.target.value)}
+            aria-label="Stage"
+          >
+            <option value="">Every stage</option>
+            {(data?.stages ?? []).map((s) => (
+              <option key={s.key} value={s.key}>
+                {s.name}
+              </option>
+            ))}
+          </SmartSelect>
+          <SmartSelect
+            className="border-border bg-secondary text-foreground h-8 cursor-pointer rounded-lg border px-2 text-xs outline-none"
+            value={brandId}
+            onChange={(e) => setBrandId(e.target.value)}
+            aria-label="Brand"
+          >
+            <option value="">Every brand</option>
+            {brands.map((b) => (
+              <option key={b.id} value={b.id}>
+                {b.name}
+              </option>
+            ))}
+          </SmartSelect>
+          <label className="text-muted-foreground flex items-center gap-2 text-xs" title="Leave out orders with no pieces on the floor now">
+            <input type="checkbox" checked={withPieces} onChange={(e) => setWithPieces(e.target.checked)} /> Only with pieces
+          </label>
+          {(narrowed || !withPieces) && (
+            <button
+              type="button"
+              className="text-primary whitespace-nowrap text-xs hover:underline"
+              onClick={() => {
+                setSearch('')
+                setStageId('')
+                setBrandId('')
+                setWithPieces(true)
+              }}
+            >
+              Clear filters
+            </button>
+          )}
+        </div>
+
+        {!data ? (
+          // Not loaded yet, or the load failed (said above): no "nothing here" note before anything is known.
+          loading ? (
+            <div className="space-y-2 p-4">
+              {[0, 1, 2].map((i) => (
+                <div key={i} className="skeleton h-12 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : null
+        ) : !rows.length ? (
+          <div className="px-4 py-12 text-center">
+            <Layers size={28} className="text-muted-foreground mx-auto" />
+            <p className="text-foreground mt-2 text-sm font-medium">
+              {narrowed ? 'Nothing matches these filters.' : withPieces ? 'No pieces on the production floor now.' : 'No production order is on the floor now.'}
+            </p>
+            <p className="text-muted-foreground mx-auto mt-1 max-w-lg text-sm">
+              {narrowed
+                ? 'Try another search, stage or brand, or clear the filters.'
+                : 'Pieces show here once an order is cut, or opening pieces are entered at a process, and stay until they are packed.'}
+            </p>
+          </div>
+        ) : (
+          // On a phone the table scrolls sideways in this box; the page does not.
           <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+            <table className="data-table table-compact w-full">
               <thead>
-                <tr className="text-muted-foreground bg-secondary/40 text-[11px] font-semibold uppercase tracking-wide">
-                  <th className="px-4 py-2 text-left">Size</th>
-                  {columns.map((c) => (
-                    <th key={c.id} className={cn('px-3 py-2 text-right', c.kind === 'STORE' && 'border-border border-l')}>
-                      {c.name}
+                <tr className="bg-secondary">
+                  <th>Order</th>
+                  <th>Style · Colour</th>
+                  {columns.map((s) => (
+                    <th key={s.key} className="whitespace-nowrap text-right">
+                      {s.name}
                     </th>
                   ))}
-                  <th className="border-border border-l px-4 py-2 text-right">Total</th>
+                  <th className="text-right">Packed</th>
+                  <th className="text-right">Total</th>
+                  <th aria-label="Sizes" />
                 </tr>
               </thead>
               <tbody>
-                {b.sizes.map((s) => {
-                  const row = b.cells[s.id ?? 'none'] ?? {}
-                  const total = Object.values(row).reduce((n, q) => n + q, 0)
+                {rows.map((r) => {
+                  const k = rowKey(r)
+                  const shown = open === k
                   return (
-                    <tr key={s.id ?? 'none'} className="border-border border-t">
-                      <td className="text-foreground px-4 py-1.5 font-semibold">{s.code}</td>
-                      {columns.map((c) => (
-                        <td key={c.id} className={cn('px-3 py-1.5 text-right tabular-nums', c.kind === 'STORE' && 'border-border border-l')}>
-                          {num(row[c.id]) || <span className="text-muted-foreground">·</span>}
+                    <Fragment key={k}>
+                      <tr className="cursor-pointer" onClick={() => setOpen(shown ? null : k)} aria-expanded={shown}>
+                        {/* On a phone the order and style wrap, so the stage figures stay in view. */}
+                        <td className="text-xs sm:whitespace-nowrap">
+                          <span className="text-primary whitespace-nowrap font-mono">{r.moNumber}</span>
+                          {r.openingRef && <span className="text-foreground whitespace-nowrap"> · {r.openingRef}</span>}
+                          {r.opening && <span className="badge-neutral ml-1.5">opening</span>}
+                          {r.soNumber && <span className="text-muted-foreground block whitespace-nowrap text-[11px]">Sales order {r.soNumber}</span>}
                         </td>
-                      ))}
-                      <td className="border-border border-l px-4 py-1.5 text-right font-semibold tabular-nums">{num(total)}</td>
-                    </tr>
+                        <td className="text-xs sm:whitespace-nowrap">
+                          <span className="whitespace-nowrap">{r.style}</span> <span className="text-muted-foreground whitespace-nowrap">· {r.colour}</span>
+                        </td>
+                        {columns.map((s) => (
+                          <td key={s.key} className="text-right tabular-nums">
+                            {num(r.byStage[s.key])}
+                          </td>
+                        ))}
+                        <td className="text-right tabular-nums">{num(r.packed)}</td>
+                        <td className="text-right font-semibold tabular-nums">{num(r.total)}</td>
+                        <td className="w-8">
+                          <button
+                            type="button"
+                            className="text-muted-foreground hover:text-foreground"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setOpen(shown ? null : k)
+                            }}
+                            aria-label={shown ? `Hide the sizes of ${r.moNumber}` : `Show the sizes of ${r.moNumber}`}
+                          >
+                            {shown ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                          </button>
+                        </td>
+                      </tr>
+                      {shown && (
+                        <>
+                          {r.sizes.map((z) => (
+                            <tr key={`${k}|${z.size}`} className="bg-secondary/40">
+                              <td colSpan={2} className="text-muted-foreground pl-6 text-xs">
+                                Size <span className="text-foreground font-semibold">{z.size}</span>
+                              </td>
+                              {columns.map((s) => (
+                                <td key={s.key} className="text-right text-xs tabular-nums">
+                                  {num(z.byStage[s.key])}
+                                </td>
+                              ))}
+                              <td className="text-right text-xs tabular-nums">{num(z.packed)}</td>
+                              <td className="text-right text-xs font-semibold tabular-nums">
+                                {num(Object.values(z.byStage).reduce((n, v) => n + v, 0) + z.packed)}
+                              </td>
+                              <td />
+                            </tr>
+                          ))}
+                          <tr className="bg-secondary/40">
+                            <td colSpan={span} className="pl-6 text-xs">
+                              {r.jobCardId ? (
+                                <Link href={floorLink(r)} className="text-primary inline-flex items-center gap-1.5 font-medium hover:underline">
+                                  <Factory size={14} /> Open on Production Floor
+                                </Link>
+                              ) : (
+                                <span className="text-muted-foreground">This order has no job card yet.</span>
+                              )}
+                              <span className="text-muted-foreground"> · its job card, where the pieces are counted in and sent on</span>
+                            </td>
+                          </tr>
+                        </>
+                      )}
+                    </Fragment>
                   )
                 })}
-                <tr className="border-border bg-secondary/30 border-t font-semibold">
-                  <td className="text-foreground px-4 py-1.5">Total</td>
-                  {columns.map((c) => (
-                    <td key={c.id} className={cn('px-3 py-1.5 text-right tabular-nums', c.kind === 'STORE' && 'border-border border-l')}>
-                      {num(b.totals[c.id]) || <span className="text-muted-foreground">·</span>}
-                    </td>
-                  ))}
-                  <td className="border-border border-l px-4 py-1.5 text-right tabular-nums">{num(b.total)}</td>
-                </tr>
               </tbody>
             </table>
           </div>
-        </section>
-      ))}
+        )}
 
-      {moving && data && (
-        <MoveDialog
-          block={moving}
-          data={data}
-          onClose={() => setMoving(null)}
-          onMoved={(message) => {
-            setMoving(null)
-            setNotice(message)
-            void load()
-          }}
-        />
-      )}
-    </div>
-  )
-}
-
-/**
- * Pieces of one order and style-colour moved on: from a process (or store)
- * to the next, size by size. Never more of a size than is there.
- */
-function MoveDialog({ block, data, onClose, onMoved }: { block: Block; data: Data; onClose: () => void; onMoved: (message: string) => void }) {
-  // Where this order's pieces are, in floor order then the stores.
-  const sources = data.columns.filter((c) => (block.totals[c.id] ?? 0) > 0)
-  const [from, setFrom] = useState(sources[0]?.id ?? '')
-  // Where they can go: every process (its floor made if it has none yet), then the stores.
-  const destinations = useMemo(() => {
-    const floors = data.processes.map((p) => ({ value: p.floorId ? `w:${p.floorId}` : `p:${p.id}`, label: p.name, floorId: p.floorId }))
-    const stores = data.columns.filter((c) => c.kind === 'STORE').map((c) => ({ value: `w:${c.id}`, label: c.name, floorId: c.id }))
-    return [...floors, ...stores].filter((d) => d.floorId !== from)
-  }, [data, from])
-  // The next process after the one it is at.
-  const nextAfter = (fromId: string) => {
-    const at = data.processes.findIndex((p) => p.floorId === fromId)
-    const next = at >= 0 ? data.processes[at + 1] : undefined
-    return next ? (next.floorId ? `w:${next.floorId}` : `p:${next.id}`) : (destinations.find((d) => d.value.startsWith('w:'))?.value ?? '')
-  }
-  const [to, setTo] = useState(() => nextAfter(sources[0]?.id ?? ''))
-  const [qty, setQty] = useState<Record<string, string>>({})
-  const [lot, setLot] = useState('')
-  const [bundle, setBundle] = useState('')
-  const [notes, setNotes] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const available = (sizeKey: string) => block.cells[sizeKey]?.[from] ?? 0
-  const over = block.sizes.filter((s) => Number(qty[s.id ?? 'none'] || 0) > available(s.id ?? 'none'))
-  const moving = block.sizes.reduce((n, s) => n + Number(qty[s.id ?? 'none'] || 0), 0)
-
-  const submit = async () => {
-    if (!from || !to) return setError('Pick where the pieces are and where they go.')
-    if (over.length) return setError(`More than is there for size ${over.map((s) => s.code).join(', ')}.`)
-    if (!moving) return setError('Enter how many pieces of at least one size move.')
-    setBusy(true)
-    setError(null)
-    try {
-      const res = await api.post<{ message: string }>('/inventory/process-stock/move', {
-        itemId: block.item.id,
-        fromWarehouseId: from,
-        ...(to.startsWith('w:') ? { toWarehouseId: to.slice(2) } : { toProcessId: to.slice(2) }),
-        orderNo: block.orderNo,
-        lotNo: lot || null,
-        bundleNo: bundle || null,
-        notes: notes || null,
-        lines: block.sizes.filter((s) => Number(qty[s.id ?? 'none'] || 0) > 0).map((s) => ({ sizeId: s.id, qty: Number(qty[s.id ?? 'none']) })),
-      })
-      onMoved(res.message)
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not move the pieces.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <FormFrame
-      icon={ArrowRight}
-      title="Move pieces"
-      subtitle={`${block.orderNo ?? 'No order'} · ${block.item.code} ${block.item.name}`}
-      onClose={onClose}
-      busy={busy}
-      error={error}
-      width="max-w-2xl"
-      primary={
-        <button type="button" className="btn-primary" onClick={() => void submit()} disabled={busy}>
-          Move {moving ? moving.toLocaleString('en-IN') : ''} pieces
-        </button>
-      }
-    >
-      <div className="glass-card space-y-4 p-4">
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1 text-sm">
-            <span className="text-foreground font-medium">From</span>
-            <SmartSelect
-              className="form-input"
-              value={from}
-              aria-label="From"
-              onChange={(e) => {
-                setFrom(e.target.value)
-                setTo(nextAfter(e.target.value))
-                setQty({})
-              }}
-            >
-              {sources.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({(block.totals[s.id] ?? 0).toLocaleString('en-IN')})
-                </option>
-              ))}
-            </SmartSelect>
-          </label>
-          <label className="space-y-1 text-sm">
-            <span className="text-foreground font-medium">To</span>
-            <SmartSelect className="form-input" value={to} aria-label="To" onChange={(e) => setTo(e.target.value)}>
-              {destinations.map((d) => (
-                <option key={d.value} value={d.value}>
-                  {d.label}
-                </option>
-              ))}
-            </SmartSelect>
-          </label>
-          <label className="space-y-1 text-sm">
-            <span className="text-foreground font-medium">Lot</span>
-            <input className="form-input" value={lot} onChange={(e) => setLot(e.target.value)} placeholder="Optional" aria-label="Lot" />
-          </label>
-          <label className="space-y-1 text-sm">
-            <span className="text-foreground font-medium">Bundle</span>
-            <input className="form-input" value={bundle} onChange={(e) => setBundle(e.target.value)} placeholder="Optional" aria-label="Bundle" />
-          </label>
+        <div className="border-border text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-2.5 text-[11px]">
+          <span>
+            Pieces at a stage: on the way there, in hand, done, in rework, found short on arrival, waiting for a decision, or set aside as B-grade. Packed: gone to finished goods. Pieces written off are not counted.
+          </span>
+          <span className="ml-auto whitespace-nowrap tabular-nums">
+            {rows.length} {rows.length === 1 ? 'order line' : 'order lines'}
+          </span>
         </div>
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="text-muted-foreground text-left text-[11px] font-semibold uppercase tracking-wide">
-              <th className="py-1.5">Size</th>
-              <th className="py-1.5 text-right">There</th>
-              <th className="w-40 py-1.5 text-right">Move</th>
-            </tr>
-          </thead>
-          <tbody>
-            {block.sizes.map((s) => {
-              const k = s.id ?? 'none'
-              const there = available(k)
-              const tooMany = Number(qty[k] || 0) > there
-              return (
-                <tr key={k} className="border-border border-t">
-                  <td className="text-foreground py-1.5 font-semibold">{s.code}</td>
-                  <td className="text-muted-foreground py-1.5 text-right tabular-nums">{there.toLocaleString('en-IN')}</td>
-                  <td className="py-1.5 pl-6">
-                    <StepInput
-                      className={cn('form-input text-right', tooMany && 'border-red-500')}
-                      value={qty[k] ?? ''}
-                      onValueChange={(v) => setQty((q) => ({ ...q, [k]: v }))}
-                      max={there}
-                      disabled={!there}
-                      aria-label={`Pieces of size ${s.code} to move`}
-                    />
-                    {tooMany && <p className="mt-0.5 text-right text-[11px] text-red-400">Only {there} there</p>}
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-        <label className="block space-y-1 text-sm">
-          <span className="text-foreground font-medium">Note</span>
-          <input className="form-input" value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Optional" aria-label="Note" />
-        </label>
       </div>
-    </FormFrame>
+    </div>
   )
 }
