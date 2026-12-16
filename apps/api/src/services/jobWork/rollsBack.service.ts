@@ -163,6 +163,24 @@ export interface StickerLine {
 export const lineLabel = (l: { challanNumber: string; lineNo: number }) => `${l.challanNumber}/${l.lineNo}`
 
 /**
+ * Which challans a document holding or clearing a short belongs to: a receipt, its own
+ * challan; a challan sent on by count, the challans it settled (their lines it took from).
+ * A sticker may be short on two challans at once (sent again after coming back short), so a
+ * short is held and cleared per challan, never per sticker.
+ */
+async function challansOfDocs(db: Tx, refIds: string[]): Promise<Map<string, Set<string>>> {
+  const ids = [...new Set(refIds)]
+  const out = new Map<string, Set<string>>()
+  if (!ids.length) return out
+  const add = (ref: string, challanId: string) => out.set(ref, (out.get(ref) ?? new Set()).add(challanId))
+  for (const r of await db.jobWorkReturn.findMany({ where: { id: { in: ids } }, select: { id: true, challanId: true } })) add(r.id, r.challanId)
+  for (const x of await db.jobWorkChallanSource.findMany({ where: { line: { challanId: { in: ids } } }, select: { line: { select: { challanId: true } }, parentLine: { select: { challanId: true } } } })) {
+    add(x.line.challanId, x.parentLine.challanId)
+  }
+  return out
+}
+
+/**
  * The lines asked for, with their stickers at the job worker, the short held
  * against them and what is still out — the balance rule's three figures.
  */
@@ -178,7 +196,7 @@ export async function stickerLines(db: Tx, challanLineIds: string[]): Promise<Ma
       itemId: true,
       orderLineId: true,
       challanId: true,
-      challan: { select: { challanNumber: true, toWarehouseId: true, jobWorkerId: true, lines: { orderBy: { id: 'asc' }, select: { id: true } } } },
+      challan: { select: { challanNumber: true, toWarehouseId: true, jobWorkerId: true, status: true, lines: { orderBy: { id: 'asc' }, select: { id: true } } } },
       rolls: { where: { packageId: { not: null } }, select: { packageId: true, lotNo: true, customerGrnId: true, grade: true } },
     },
   })
@@ -220,14 +238,16 @@ export async function stickerLines(db: Tx, challanLineIds: string[]): Promise<Ma
         select: { packageId: true, referenceType: true, referenceId: true, shortQty: true, settledQty: true },
       })
     : []
-  const receiptIds = [...new Set(handovers.map((h) => h.referenceId).filter((x): x is string => !!x))]
-  const challanOfReceipt = new Map(
-    (receiptIds.length ? await db.jobWorkReturn.findMany({ where: { id: { in: receiptIds } }, select: { id: true, challanId: true } }) : []).map((r) => [r.id, r.challanId]),
-  )
-  // What is still out, per challan.
+  const docChallans = await challansOfDocs(db, handovers.map((h) => h.referenceId).filter((x): x is string => !!x))
+  // What is still out, per challan — a cancelled challan has nothing out: its goods were never
+  // kept, or came straight back, so its lines' own quantity is never the fallback here.
   const pending = new Map<string, number>()
   const { stillOut } = await import('../../routes/inventory.routes')
-  for (const challanId of [...new Set(lines.map((l) => l.challanId))]) for (const o of await stillOut(db, challanId)) pending.set(o.line.id, o.outstanding)
+  const cancelledChallans = new Set(lines.filter((l) => l.challan.status === 'CANCELLED').map((l) => l.challanId))
+  for (const l of lines) if (cancelledChallans.has(l.challanId)) pending.set(l.id, 0)
+  for (const challanId of [...new Set(lines.map((l) => l.challanId))].filter((id) => !cancelledChallans.has(id))) {
+    for (const o of await stillOut(db, challanId)) pending.set(o.line.id, o.outstanding)
+  }
 
   const out = new Map<string, StickerLine>()
   for (const l of lines) {
@@ -248,7 +268,7 @@ export async function stickerLines(db: Tx, challanLineIds: string[]): Promise<Ma
       })
     const mineIds = new Set(mine.map((p) => p.id))
     const held = handovers
-      .filter((h) => mineIds.has(h.packageId) && (!h.referenceId || (challanOfReceipt.get(h.referenceId) ?? l.challanId) === l.challanId))
+      .filter((h) => mineIds.has(h.packageId) && (!h.referenceId || docChallans.get(h.referenceId)?.has(l.challanId) === true))
       .reduce((t, h) => t + (h.referenceType === SHORT_CLEARED_REF ? -Number(h.settledQty) : Number(h.shortQty) - Number(h.settledQty)), 0)
     out.set(l.id, {
       challanLineId: l.id,
@@ -519,7 +539,8 @@ export async function planStickersBack(
     if (!r.wholeRoll && accounted >= held - TOL) throw new AppError(`${s.code}: all of it is accounted for — say the whole roll is back.`, 400, 'ROLL_IS_WHOLE')
     if (accounted <= TOL) throw new AppError(`${s.code}: say what came back on it.`, 400, 'NOTHING_ON_ROLL')
     taken.set(s.id, round3((taken.get(s.id) ?? 0) + accounted))
-    if (r.wholeRoll && r.as !== 'MADE_INTO' && back > 0 && Math.abs(held - back) > (held * Math.max(0, a.lossNormPct)) / 100 + TOL) {
+    // Only when the difference is not declared (short, process loss, damaged): a declared difference is what happened.
+    if (r.wholeRoll && r.as !== 'MADE_INTO' && back > 0 && short + loss + damaged <= TOL && Math.abs(held - back) > (held * Math.max(0, a.lossNormPct)) / 100 + TOL) {
       flags.push(`${s.code} measures ${back} against ${held} it went out with — more than the ${a.lossNormPct}% the process allows: check it is not another roll's sticker`)
     }
     const lossRef = loss > 0 ? { qty: loss, reasonId: a.reasonFor(r.lossReasonId!, `${s.code}: process loss`).id } : null
@@ -1172,11 +1193,17 @@ async function clearShortHeld(tx: Tx, ctx: ApplyCtx, sc: { qty: number; as: 'BY_
     orderBy: { createdAt: 'asc' },
     select: { id: true, packageId: true, shortQty: true, settledQty: true, referenceId: true },
   })
-  // Only shorts this line's own challan held: a roll sent again (rework) carries another challan's.
-  const ownReceipts = new Set((await tx.jobWorkReturn.findMany({ where: { id: { in: [...new Set(held0.map((h) => h.referenceId).filter((x): x is string => !!x))] }, challanId: ctx.line.challanId }, select: { id: true } })).map((r) => r.id))
-  const held = held0.filter((h) => !h.referenceId || ownReceipts.has(h.referenceId))
-  const cleared = await tx.packageHandover.groupBy({ by: ['packageId'], where: { packageId: { in: held.map((h) => h.packageId) }, status: 'COUNTED', referenceType: SHORT_CLEARED_REF }, _sum: { settledQty: true } })
-  const clearedOf = new Map(cleared.map((c) => [c.packageId, Number(c._sum.settledQty ?? 0)]))
+  // Only shorts this line's own challan held, less what was cleared for this challan: the same roll
+  // sent again (rework, or to another job worker) may be short on another challan too.
+  const clears = await tx.packageHandover.findMany({
+    where: { packageId: { in: held0.map((h) => h.packageId) }, status: 'COUNTED', referenceType: SHORT_CLEARED_REF },
+    select: { packageId: true, referenceId: true, settledQty: true },
+  })
+  const owner = await challansOfDocs(tx, [...held0, ...clears].map((h) => h.referenceId).filter((x): x is string => !!x))
+  const ours = (ref: string | null) => !ref || owner.get(ref)?.has(ctx.line.challanId) === true
+  const held = held0.filter((h) => ours(h.referenceId))
+  const clearedOf = new Map<string, number>()
+  for (const c of clears.filter((x) => ours(x.referenceId))) clearedOf.set(c.packageId, round3((clearedOf.get(c.packageId) ?? 0) + Number(c.settledQty)))
   for (const h of held) {
     if (left <= TOL) break
     const open = round3(Number(h.shortQty) - Number(h.settledQty) - (clearedOf.get(h.packageId) ?? 0))
