@@ -1,12 +1,12 @@
 import { Router } from 'express'
 import { maySeeCosts, requirePermission, type AuthRequest } from '../middleware/auth'
 import { AppError } from '../middleware/errorHandler'
-import { costingRegister, costingStyles, styleCosting } from '../services/styleCosting.service'
+import { costingRegister, costingStyles } from '../services/styleCosting.service'
 
 /**
- * Production → Style Costing: a style's BOM costing, its manufacturing orders
- * and what they cost. A costing report, so it is for those with "See costs &
- * margins" (Role access) as well as the screen itself.
+ * Production → Style Costing: the register, one row per MO of every style the
+ * filters leave, and the styles to pick from. A costing report, so it is for
+ * those with "See costs & margins" (Role access) as well as the screen itself.
  */
 const router = Router()
 const MODULE = 'production'
@@ -32,13 +32,6 @@ router.get('/register', requirePermission(MODULE, 'view'), async (req: AuthReque
     success: true,
     data: await costingRegister({ styleId: q('style'), styleQuery: q('q'), colour: q('colour'), customerId: q('customer'), so: q('so'), mo: q('mo'), from: q('from'), to: q('to') }),
   })
-})
-
-/** GET /api/production/style-costing/:styleId?colour= — one style's costing. */
-router.get('/:styleId', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
-  assertMaySeeCosts(req)
-  const colour = typeof req.query.colour === 'string' ? req.query.colour : null
-  res.json({ success: true, data: await styleCosting(req.params.styleId, colour) })
 })
 
 export default router
