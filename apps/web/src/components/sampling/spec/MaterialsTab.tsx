@@ -62,7 +62,14 @@ export function MaterialsTab({
   onItemsFound,
   hasBuyer,
   gaps,
+  fromBom = false,
 }: {
+  /**
+   * The rows come from the round's Masters BOMs (16 Dec 2026, part 2): what a
+   * piece takes is the BOM's, so only what is set for this sample is typed
+   * here — a quantity by hand, where it comes from, the rate expected, remarks.
+   */
+  fromBom?: boolean
   draft: SpecDraft
   update: Update
   /** The specification as it would be saved: what the quantities are worked out from. */
@@ -136,9 +143,15 @@ export function MaterialsTab({
     <div className="space-y-4">
       <Section
         icon={Layers}
-        title={spec.materials.length ? `Sample BOM (${spec.materials.length})` : 'Sample BOM'}
+        title={
+          fromBom
+            ? `For this sample${spec.materials.length ? ` (${spec.materials.length})` : ''}`
+            : spec.materials.length
+              ? `Sample BOM (${spec.materials.length})`
+              : 'Sample BOM'
+        }
         actions={
-          <button
+          fromBom ? undefined : <button
             type="button"
             className="btn-secondary h-8 px-3 text-xs"
             data-grid-add
@@ -227,6 +240,7 @@ export function MaterialsTab({
                         placeholder="e.g. Body"
                         value={l.component}
                         onChange={(e) => setLine(l.key, { component: e.target.value })}
+                        disabled={fromBom}
                         aria-label={`Line ${i + 1} part`}
                       />
                     </td>
@@ -239,6 +253,7 @@ export function MaterialsTab({
                         )}
                         value={l.itemId}
                         title={dup ?? (item ? [`${item.code} — ${item.name}`, itemShade(item)].filter(Boolean).join(' · ') : undefined)}
+                        disabled={fromBom}
                         aria-label={`Line ${i + 1} material`}
                         createNoun="material"
                         onCreate={(typed) => void createFor(l, typed)}
@@ -275,6 +290,7 @@ export function MaterialsTab({
                       <SmartSelect
                         className={cn(CELL, 'w-full', stale && 'border-accent')}
                         value={l.colour ?? ''}
+                        disabled={fromBom}
                         aria-label={`Line ${i + 1} colour`}
                         onChange={(e) => setLine(l.key, { colour: e.target.value || null })}
                       >
@@ -291,6 +307,7 @@ export function MaterialsTab({
                       <SmartSelect
                         className={cn(CELL, 'w-full', deptGone && 'border-accent')}
                         value={l.departmentId ?? ''}
+                        disabled={fromBom}
                         aria-label={`Line ${i + 1} department`}
                         title={
                           deptGone
@@ -328,6 +345,7 @@ export function MaterialsTab({
                         placeholder="0"
                         value={l.qtyPerPiece}
                         onValueChange={(v) => setLine(l.key, { qtyPerPiece: limitDecimals(v, 4) })}
+                        disabled={fromBom}
                         aria-label={`Line ${i + 1} quantity per piece${unit ? `, in ${unit}` : ''}`}
                       />
                     </td>
@@ -342,6 +360,7 @@ export function MaterialsTab({
                         placeholder="0"
                         value={l.wastagePct}
                         onValueChange={(v) => setLine(l.key, { wastagePct: limitDecimals(v, 2) })}
+                        disabled={fromBom}
                         aria-label={`Line ${i + 1} wastage percent`}
                       />
                     </td>
@@ -484,13 +503,15 @@ export function MaterialsTab({
                       />
                     </td>
                     <td className="py-1.5 pl-1 pr-3">
-                      <RowTools
-                        index={i}
-                        count={draft.lines.length}
-                        noun="material line"
-                        onMove={(dir) => update((d) => ({ ...d, lines: moveRow(d.lines, i, dir) }))}
-                        onRemove={() => removeLine(l, i)}
-                      />
+                      {!fromBom && (
+                        <RowTools
+                          index={i}
+                          count={draft.lines.length}
+                          noun="material line"
+                          onMove={(dir) => update((d) => ({ ...d, lines: moveRow(d.lines, i, dir) }))}
+                          onRemove={() => removeLine(l, i)}
+                        />
+                      )}
                     </td>
                   </tr>
                 )

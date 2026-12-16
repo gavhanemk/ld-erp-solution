@@ -682,6 +682,8 @@ const sample = () => ({
     { area: 'Cuff', seam: '', spi: null, finish: '', notes: '' },
   ],
   routeFrom: 'routing-1',
+  // The Masters BOMs it is made from (16 Dec 2026, part 2): none for typed lines.
+  boms: [],
 })
 const ctxOf = (hasBuyer = true) => ({
   style: { colors: ['White', 'Navy', 'Sky'], sizeIds: run },
@@ -3784,6 +3786,13 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     for (const prop of ['presetStyle?:', 'lockStyle?:', 'presetColours?:', 'onSavedBom?:', 'forSample?:']) assert.ok(form.includes(prop), prop)
     assert.match(form, /const revising = current\?\.status === 'APPROVED' \|\| !!current\?\.sampleRecord/)
     assert.match(form, /disabled=\{isEdit \|\| lockStyle\}/)
+  })
+  check('the editor keeps the round’s BOMs, and a change to them marks Materials', () => {
+    const boms = [{ bomId: 'b1', version: '1.0', colours: [] }]
+    const d = spec2.fromSpec({ ...sample(), boms }, { runSizeIds: run })
+    assert.deepEqual(spec2.toSpec(d).boms, boms)
+    const moved = spec2.toSpec({ ...d, boms: [{ bomId: 'b2', version: '1.1', colours: [] }] })
+    assert.equal(spec2.changedTabs(moved, spec2.toSpec(d)).materials, true)
   })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {

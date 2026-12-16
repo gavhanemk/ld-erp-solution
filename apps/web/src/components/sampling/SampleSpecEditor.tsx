@@ -10,11 +10,12 @@ import type {
 import { keyLabel, matches } from '@/lib/keys'
 import { cn } from '@/lib/utils'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
-import type { Lookups } from './types'
+import type { Lookups, SampleBomInfo } from './types'
 import {
   changedTabs,
   fromSpec,
   gapsByTab,
+  lineHasData,
   mergeItems,
   openAdd,
   openParts,
@@ -28,6 +29,7 @@ import {
 import { StyleColoursTab } from './spec/StyleColoursTab'
 import { MeasurementsTab } from './spec/MeasurementsTab'
 import { MaterialsTab } from './spec/MaterialsTab'
+import { SampleBoms } from './spec/SampleBoms'
 import { RouteTab } from './spec/RouteTab'
 
 // The labelled box the sampling screens share; it lives with the editor's parts.
@@ -60,7 +62,10 @@ export function SampleSpecEditor({
   roundItems,
   onItemsFound,
   techPackShown = '',
+  bomsById = {},
 }: {
+  /** The Masters BOMs the request's rounds are made from (16 Dec 2026, part 2). */
+  bomsById?: Record<string, SampleBomInfo>
   /** The newest tech pack made or uploaded (techPackRefFrom), shown in Round details. */
   techPackShown?: string
   initial: SampleSpecification
@@ -169,6 +174,12 @@ export function SampleSpecEditor({
     const result = await save(spec)
     if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
   }
+  // Saved with a change made elsewhere: the round's BOMs (16 Dec 2026, part 2).
+  const saveWith = async (next: SpecDraft) => {
+    setDraft(next)
+    const result = await save(toSpec(next))
+    if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
+  }
 
   /*
    * Alt+A on a tab with lines, from a box outside the lines (the keyboard
@@ -225,16 +236,31 @@ export function SampleSpecEditor({
         )
       case 'materials':
         return (
-          <MaterialsTab
-            draft={draft}
-            update={update}
-            spec={spec}
-            lookups={lookups}
-            items={items}
-            onItemsFound={onItemsFound}
-            hasBuyer={hasBuyer}
-            gaps={byTab.materials}
-          />
+          <div className="space-y-4">
+            {/* A round with typed lines and no BOM keeps its table; any other is made from BOMs (16 Dec 2026). */}
+            {(draft.boms.length > 0 || !draft.lines.some(lineHasData)) && (
+              <SampleBoms
+                draft={draft}
+                saveWith={saveWith}
+                requestStyle={requestStyle}
+                bomsById={bomsById}
+                madeColours={draft.colours.filter((r) => Object.values(r.qty).some((q) => Number(q) > 0)).map((r) => r.colour)}
+              />
+            )}
+            {(draft.boms.length > 0 || draft.lines.some(lineHasData)) && (
+              <MaterialsTab
+                draft={draft}
+                update={update}
+                spec={spec}
+                lookups={lookups}
+                items={items}
+                onItemsFound={onItemsFound}
+                hasBuyer={hasBuyer}
+                gaps={byTab.materials}
+                fromBom={draft.boms.length > 0}
+              />
+            )}
+          </div>
         )
       case 'route':
         return (

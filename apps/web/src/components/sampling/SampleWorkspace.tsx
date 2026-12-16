@@ -801,6 +801,7 @@ export function SampleWorkspace({
                     initial={round.specification}
                     lookups={lookups}
                     techPackShown={techPackRefFrom(request.attachments ?? [], round.specification.techPackRef)}
+                    bomsById={request.bomsById ?? {}}
                     requestStyle={request.style}
                     onChooseStyle={() => setTab('Brief')}
                     requestId={request.id}

@@ -27,6 +27,7 @@ import {
   type SampleSpecSection,
   type SampleSpecification,
   type SampleConstructionRow,
+  type SampleRoundBom,
 } from '@ld-erp/shared'
 import type { Lookups, LookupOperation } from './types'
 
@@ -122,6 +123,8 @@ export interface SpecDraft {
   routeFrom: string | null
   /** The construction table, each row keyed for the screen. */
   constructionRows: ConstructionEditRow[]
+  /** The Masters BOMs the round's materials come from (16 Dec 2026, part 2); none for typed lines. */
+  boms: SampleRoundBom[]
 }
 export type ConstructionEditRow = SampleConstructionRow & { key: string }
 export type SpecDetail = 'milestone' | 'construction' | 'techPackRef' | 'patternRef' | 'notes'
@@ -305,6 +308,7 @@ export function toSpec(d: SpecDraft): SampleSpecification {
     notes: d.notes,
     constructionRows: d.constructionRows.map(({ key: _key, ...r }) => r),
     routeFrom: d.routeFrom,
+    boms: d.boms,
   }
 }
 
@@ -374,6 +378,7 @@ export function fromSpec(
     lines: keyed(lines, prev?.lines),
     route: keyed(stepsOf(processDepartments(spec.route, opts.operations)), prev?.route),
     routeFrom: spec.routeFrom ?? null,
+    boms: spec.boms ?? [],
     constructionRows: keyed(
       (spec.constructionRows ?? []).map((r) => ({ ...r, key: nextKey('c') })),
       prev?.constructionRows
@@ -409,7 +414,7 @@ export function changedTabs(now: SampleSpecification, saved: SampleSpecification
   return {
     style: !same(details(now), details(saved)),
     measurements: !same(now.measurements, saved.measurements),
-    materials: !same(now.materials, saved.materials),
+    materials: !same(now.materials, saved.materials) || !same(now.boms ?? [], saved.boms ?? []),
     route: !same(now.route, saved.route) || (now.routeFrom ?? null) !== (saved.routeFrom ?? null),
   } satisfies Record<SpecTab, boolean>
 }

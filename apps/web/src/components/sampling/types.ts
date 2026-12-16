@@ -344,7 +344,20 @@ export interface SampleRound {
     routingVersion?: number
   } | null
 }
+/** A Masters BOM a round is made from, as the sample reads it (16 Dec 2026, part 2). */
+export interface SampleBomInfo {
+  id: string
+  version: string
+  status: string
+  isActive: boolean
+  colors: string[]
+  color: string | null
+  sampleRecord: boolean
+  lines: Array<{ componentItemId: string; itemName: string; component: string | null; qtyPerUnit: number; wastagePercent: number }>
+}
 export interface SampleRequest {
+  /** The Masters BOMs its rounds are made from, by id (16 Dec 2026, part 2). */
+  bomsById?: Record<string, SampleBomInfo>
   id: string
   number: string
   title: string
