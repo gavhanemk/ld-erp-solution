@@ -997,8 +997,21 @@ export function SalesOrderDialog({
   }
 
   // ── Finding a line's item: every box tied to the others ───────────────
-  const topCategories = useMemo(() => categories.filter((c) => !c.parentId), [categories])
-  const subCategoriesOf = (categoryId: string) => (categoryId ? categories.filter((c) => c.parentId === categoryId) : [])
+  /**
+   * The categories the order's items are filed under, with the groups above
+   * them (16 Dec 2026, the owner): a sales order sells finished goods, so
+   * Expenses, Fixed Assets and empty categories are not offered.
+   */
+  const filed = useMemo(() => {
+    const byId = new Map(categories.map((c) => [c.id, c]))
+    const ids = new Set<string>()
+    for (const it of items) {
+      for (let c = it.categoryId ? byId.get(it.categoryId) : undefined; c && !ids.has(c.id); c = c.parentId ? byId.get(c.parentId) : undefined) ids.add(c.id)
+    }
+    return ids
+  }, [categories, items])
+  const topCategories = useMemo(() => categories.filter((c) => !c.parentId && filed.has(c.id)), [categories, filed])
+  const subCategoriesOf = (categoryId: string) => (categoryId ? categories.filter((c) => c.parentId === categoryId && filed.has(c.id)) : [])
 
   /** The items a row's category and sub-category allow, before its style narrows them. */
   const itemsInFiling = (line: Pick<LineDraft, 'categoryId' | 'subcategoryId'>) => {

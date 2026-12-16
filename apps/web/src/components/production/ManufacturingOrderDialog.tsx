@@ -52,7 +52,7 @@ interface Plan {
     isJobWork: boolean
     deliveryDate: string | null
     customer: { name: string }
-    brand: { name: string }
+    brand: { id: string; name: string }
     /** The customer's brand the order is for, a reference the MO takes by default. */
     outsideBrand?: { id: string; name: string } | null
   }
@@ -198,6 +198,27 @@ export function ManufacturingOrderDialog({
   const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
   const [outsideBrandId, setOutsideBrandId] = useState('')
   const [outsidePicked, setOutsidePicked] = useState(false)
+
+  // A new MO: the number it will take under its brand, shown before saving as the
+  // sales order and quotation show theirs (16 Dec 2026, the owner). Read again when
+  // the brand changes; the number itself is given on save.
+  const [nextNumber, setNextNumber] = useState('')
+  const numberBrand = mode === 'direct' ? brandId : (plan?.order.brand.id ?? '')
+  useEffect(() => {
+    if (!open || moId || saved || !numberBrand) {
+      setNextNumber('')
+      return
+    }
+    let alive = true
+    api
+      .get<{ data: { number: string | null } }>(`/production/orders/next-number?brandId=${encodeURIComponent(numberBrand)}`)
+      .then((r) => alive && setNextNumber(r.data.number ?? ''))
+      // Without it the box keeps its "given when saved" hint.
+      .catch(() => alive && setNextNumber(''))
+    return () => {
+      alive = false
+    }
+  }, [open, moId, saved, numberBrand])
   /** A master's form over this one, from "+ Add new" in a box: which, and what was typed. */
   const [quick, setQuick] = useState<{ kind: 'own' | 'outside' | 'customer'; typed: string } | null>(null)
   // A line's BOM opened over the order: made, changed or approved here.
@@ -640,7 +661,12 @@ export function ManufacturingOrderDialog({
                 */}
                 <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                   <Field label="MO no." icon={Hash}>
-                    <div className="form-input text-muted-foreground truncate pl-9 font-mono">{saved?.moNumber ?? numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name))}</div>
+                    <div
+                      className={`form-input truncate pl-9 font-mono ${saved?.moNumber || nextNumber ? 'text-foreground' : 'text-muted-foreground'}`}
+                      title={saved ? undefined : 'The next MO number. It is given when the MO is saved: if another MO is saved first, this one takes the next.'}
+                    >
+                      {saved?.moNumber ?? (nextNumber || numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name)))}
+                    </div>
                   </Field>
                   {direct ? (
                     <>
