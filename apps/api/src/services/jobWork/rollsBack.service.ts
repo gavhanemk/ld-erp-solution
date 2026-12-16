@@ -190,10 +190,17 @@ export async function stickerLines(db: Tx, challanLineIds: string[]): Promise<Ma
   // Closed by count: the last receipt move on it says so, and its receipt is not cancelled.
   const closedIds = pkgs.filter((p) => p.status === 'EMPTY').map((p) => p.id)
   const lastMoves = closedIds.length
-    ? await db.stockPackageMove.findMany({ where: { packageId: { in: closedIds } }, orderBy: { createdAt: 'desc' }, select: { packageId: true, referenceType: true, qty: true } })
+    ? await db.stockPackageMove.findMany({ where: { packageId: { in: closedIds } }, orderBy: { createdAt: 'desc' }, select: { packageId: true, referenceType: true, referenceId: true, qty: true } })
     : []
+  // A receipt cancelled since, and its undo, are passed over: what closed it is what still stands.
+  const cancelled = new Set(
+    (await db.jobWorkReturn.findMany({ where: { id: { in: [...new Set(lastMoves.map((m) => m.referenceId).filter((x): x is string => !!x))] }, cancelledAt: { not: null } }, select: { id: true } })).map((r) => r.id),
+  )
   const lastOf = new Map<string, { referenceType: string | null; qty: number }>()
-  for (const m of lastMoves) if (!lastOf.has(m.packageId)) lastOf.set(m.packageId, { referenceType: m.referenceType, qty: Number(m.qty) })
+  for (const m of lastMoves) {
+    if (lastOf.has(m.packageId) || m.referenceType === CANCELLED_REF || (m.referenceId && cancelled.has(m.referenceId))) continue
+    lastOf.set(m.packageId, { referenceType: m.referenceType, qty: Number(m.qty) })
+  }
   // Short held: whole rolls back short (their receipt's hand-overs back), less what was cleared since.
   const allIds = pkgs.map((p) => p.id)
   const handovers = allIds.length
@@ -305,6 +312,8 @@ export interface SwapOp {
 }
 export interface NewRollOp {
   qty: number
+  /** Joined from more than one challan line: made after every receipt of the Receive back is written. */
+  later?: boolean
   /** The challan line(s) it came back on, by count: DOCUMENT → PACKAGE. */
   lineLinks: Array<{ label: string; qty: number }>
   /** The roll(s) it was made from: PACKAGE → PACKAGE. */
@@ -430,8 +439,13 @@ export async function planStickersBack(
       }
     }
     if (!line) {
-      // Closed by count on one of these lines, and here it is after all (B11-2).
-      const closedOn = [...lines.values()].find((l) => l.closedByCount.some((c) => c.id === r.packageId || c.parentId === r.packageId))
+      // Its own challan line, whatever that challan's state: a line settled by count still knows its rolls.
+      let closedOn = [...lines.values()].find((l) => l.closedByCount.some((c) => c.id === r.packageId || c.parentId === r.packageId))
+      if (!closedOn && ![...lines.values()].some((l) => l.rolls.has(r.packageId))) {
+        const own = await otherChallanLine(tx, a.jobWorkerId, a.jobWorkerName, r.packageId)
+        lines.set(own.challanLineId, own)
+        if (own.closedByCount.some((c) => c.id === r.packageId || c.parentId === r.packageId)) closedOn = own
+      }
       if (closedOn) {
         reopened = await reopenPlan(tx, closedOn, r.packageId, taken)
         line = closedOn
@@ -611,13 +625,13 @@ export async function planStickersBack(
       p.consumed = round3(p.consumed + q + lossHere)
       p.byCountQty = round3(p.byCountQty + q)
       p.plan.byCount = { qty: p.byCountQty, reason: bc.reason }
-      p.plan.lotNo = lotKnown ? lotNo : null
+      p.plan.lotNo = lotNo
     }
     // One new sticker per roll typed, on the receipt of its (first) line, linked to every line it came back on.
     for (const r of bc.rolls) {
       const partsOf = r.parts?.length ? r.parts : [{ challanLineId: pick!.challanLineId, qty: r.qty }]
       const home = partOf(lines.get(partsOf[0].challanLineId)!)
-      home.plan.newRolls.push({ qty: r.qty, lineLinks: partsOf.map((x) => ({ label: lineLabel(lines.get(x.challanLineId)!), qty: x.qty })), rollLinks: [] })
+      home.plan.newRolls.push({ qty: r.qty, later: partsOf.length > 1, lineLinks: partsOf.map((x) => ({ label: lineLabel(lines.get(x.challanLineId)!), qty: x.qty })), rollLinks: [] })
     }
   }
 
@@ -709,11 +723,11 @@ async function otherChallanLine(tx: Tx, jobWorkerId: string, jobWorkerName: stri
   const pkg = await tx.stockPackage.findUnique({ where: { id: packageId }, select: { id: true, code: true, parentId: true } })
   if (!pkg) throw new AppError('That roll does not exist.', 404, 'NOT_FOUND')
   const roll = await tx.jobWorkChallanRoll.findFirst({
-    where: { packageId: { in: [pkg.id, ...(pkg.parentId ? [pkg.parentId] : [])] }, line: { challan: { status: { in: ['SENT', 'PARTLY_BACK'] } } } },
+    where: { packageId: { in: [pkg.id, ...(pkg.parentId ? [pkg.parentId] : [])] }, line: { challan: { status: { not: 'CANCELLED' } } } },
     orderBy: { id: 'desc' },
     select: { lineId: true, line: { select: { challan: { select: { challanNumber: true, jobWorkerId: true, jobWorker: { select: { name: true } } } } } } },
   })
-  if (!roll) throw new AppError(`${pkg.code} is not out at a job worker on any open challan.`, 409, 'NOT_OUT')
+  if (!roll) throw new AppError(`${pkg.code} did not go out to a job worker on any challan.`, 409, 'NOT_OUT')
   if (roll.line.challan.jobWorkerId !== jobWorkerId) {
     throw new AppError(`${pkg.code} went out on ${roll.line.challan.challanNumber} to ${roll.line.challan.jobWorker.name}, not ${jobWorkerName}: it cannot come back on this receipt.`, 409, 'OTHER_JOB_WORKER')
   }
@@ -874,6 +888,34 @@ async function closeOutward(tx: Tx, ctx: ApplyCtx, packageId: string) {
   return outward
 }
 
+/** New stickers for rolls received by count or made into, linked to their challan lines or rolls. */
+export async function makeNewRolls(tx: Tx, ctx: ApplyCtx, rolls: NewRollOp[], plan: Pick<StickerPlan, 'byCount' | 'lotNo'>) {
+  const item = await tx.item.findUniqueOrThrow({ where: { id: ctx.spot.itemId }, select: { name: true, categoryId: true, packType: true, packUnit: true, packQty: true, uom: { select: { symbol: true, name: true } } } })
+  const d = await stickerDefaults(tx, item)
+  const made = await createPackages(tx, {
+    spot: { itemId: ctx.spot.itemId, warehouseId: ctx.storeId, ownership: ctx.spot.ownership, ownerCustomerId: ctx.spot.ownerCustomerId, brandId: ctx.spot.brandId },
+    packType: d.packType,
+    packUnit: d.packUnit,
+    qtys: rolls.map((n) => n.qty),
+    lotNo: plan.lotNo,
+    notes: plan.byCount ? `Received by count on ${ctx.returnNumber} (${BY_COUNT_WORDS[plan.byCount.reason]})` : `Made at ${ctx.jobWorkerName}, back on ${ctx.returnNumber}`,
+    sourceType: 'JOB_WORK_RETURN',
+    sourceId: ctx.returnId,
+    sourceRef: ctx.returnNumber,
+    sourceLineId: ctx.returnLineId,
+    userId: ctx.userId,
+    unit: ctx.unit,
+    itemName: item.name,
+    grade: ctx.grade,
+  })
+  const links = made.flatMap((pkg, i) => [
+    ...rolls[i].lineLinks.map((x) => ({ parentKind: 'DOCUMENT' as const, parentCode: x.label, childKind: 'PACKAGE' as const, childCode: pkg.code, qty: x.qty, uom: ctx.unit, eventType: BY_COUNT_EVENT, eventId: `${ctx.returnId}:${pkg.id}:${x.label}` })),
+    ...rolls[i].rollLinks.map((x) => ({ parentKind: 'PACKAGE' as const, parentCode: x.code, childKind: 'PACKAGE' as const, childCode: pkg.code, qty: x.qty, uom: ctx.unit, eventType: MADE_INTO_EVENT, eventId: `${ctx.returnId}:${pkg.id}:${x.code}` })),
+  ])
+  await writeLinks(tx, links)
+  return `${made.length} new ${made.length === 1 ? 'sticker' : 'stickers'} (${made.map((m) => m.code).join(', ')})`
+}
+
 /**
  * The plan for one receipt line, carried out after the receipt wrote its stock
  * (with stickers: 'caller'): stickers opened again, rolls back as themselves or
@@ -1031,8 +1073,8 @@ export async function applyStickersBack(tx: Tx, ctx: ApplyCtx, plan: StickerPlan
           await recordPackageMove(tx, { ...base, packageId: pkg.id, type: 'CORRECTED', qty: -balance, balanceAfter: 0, ...moveRef(ctx, ref), notes: `${balance} ${ctx.unit} short, held against ${ctx.jobWorkerName} with no sticker` })
         }
       }
-      // The way back: what was measured, and the short held against the job worker (B2).
-      if (outward || r.short > 0) {
+      // The way back: what was measured, scanned or picked (B12-3), and the short held against the job worker (B2).
+      {
         await tx.packageHandover.create({
           data: {
             packageId: pkg.id,
@@ -1070,6 +1112,10 @@ export async function applyStickersBack(tx: Tx, ctx: ApplyCtx, plan: StickerPlan
         ...moveRef(ctx, ref),
         notes: `Back from ${ctx.jobWorkerName} into ${store.name}, part of ${pkg.code}${r.as === 'UNUSED' ? ', unused' : grade === 'Q' ? ', to inspect' : ''}: ${child.qty} ${ctx.unit}`,
       })
+      // Scanned or picked from the list (B12-3), on the part that came back.
+      await tx.packageHandover.create({
+        data: { packageId: child.id, fromKind: 'VENDOR', fromId: ctx.line.jobWorkerId, toKind: 'STORE', toId: ctx.storeId, sentQty: child.qty, receivedQty: child.qty, shortQty: 0, excessQty: 0, settledQty: 0, status: 'COUNTED', ...moveRef(ctx, ref), sentById: ctx.userId, receivedAt: new Date(), receivedById: ctx.userId, scanned: r.scanned },
+      })
     } else {
       await tx.stockPackage.update({ where: { id: pkg.id }, data: { qty: balance } })
     }
@@ -1079,33 +1125,9 @@ export async function applyStickersBack(tx: Tx, ctx: ApplyCtx, plan: StickerPlan
   // ── Stickers closed: by count, or what happened (B11-2, B11-6) ──
   for (const c of plan.closures) await closeSticker(tx, ctx, c)
 
-  // ── New stickers: by count, and what rolls were made into (B11-5, B1) ──
-  if (plan.newRolls.length) {
-    const item = await tx.item.findUniqueOrThrow({ where: { id: ctx.spot.itemId }, select: { name: true, categoryId: true, packType: true, packUnit: true, packQty: true, uom: { select: { symbol: true, name: true } } } })
-    const d = await stickerDefaults(tx, item)
-    const made = await createPackages(tx, {
-      spot: { itemId: ctx.spot.itemId, warehouseId: ctx.storeId, ownership: ctx.spot.ownership, ownerCustomerId: ctx.spot.ownerCustomerId, brandId: ctx.spot.brandId },
-      packType: d.packType,
-      packUnit: d.packUnit,
-      qtys: plan.newRolls.map((n) => n.qty),
-      lotNo: plan.lotNo,
-      notes: plan.byCount ? `Received by count on ${ctx.returnNumber} (${BY_COUNT_WORDS[plan.byCount.reason]})` : `Made at ${ctx.jobWorkerName}, back on ${ctx.returnNumber}`,
-      sourceType: 'JOB_WORK_RETURN',
-      sourceId: ctx.returnId,
-      sourceRef: ctx.returnNumber,
-      sourceLineId: ctx.returnLineId,
-      userId: ctx.userId,
-      unit: ctx.unit,
-      itemName: item.name,
-      grade: ctx.grade,
-    })
-    const links = made.flatMap((pkg, i) => [
-      ...plan.newRolls[i].lineLinks.map((x) => ({ parentKind: 'DOCUMENT' as const, parentCode: x.label, childKind: 'PACKAGE' as const, childCode: pkg.code, qty: x.qty, uom: ctx.unit, eventType: BY_COUNT_EVENT, eventId: `${ctx.returnId}:${pkg.id}:${x.label}` })),
-      ...plan.newRolls[i].rollLinks.map((x) => ({ parentKind: 'PACKAGE' as const, parentCode: x.code, childKind: 'PACKAGE' as const, childCode: pkg.code, qty: x.qty, uom: ctx.unit, eventType: MADE_INTO_EVENT, eventId: `${ctx.returnId}:${pkg.id}:${x.code}` })),
-    ])
-    await writeLinks(tx, links)
-    said.push(`${made.length} new ${made.length === 1 ? 'sticker' : 'stickers'} (${made.map((m) => m.code).join(', ')})`)
-  }
+  // ── New stickers: by count, and what rolls were made into (B11-5, B1); joined rolls once every receipt is in ──
+  const now = plan.newRolls.filter((n) => !n.later)
+  if (now.length) said.push(await makeNewRolls(tx, ctx, now, plan))
 
   // ── Short held, cleared: a later receipt, process loss or a write-off (B12-2) ──
   for (const sc of plan.shortCleared) {

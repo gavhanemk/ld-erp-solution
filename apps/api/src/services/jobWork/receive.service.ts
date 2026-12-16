@@ -9,7 +9,7 @@ import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
-import { assertBalanceKept, planStickersBack, stickerLines, stickersBackSchema } from './rollsBack.service'
+import { assertBalanceKept, makeNewRolls, planStickersBack, stickerLines, stickersBackSchema } from './rollsBack.service'
 
 /**
  * Receive back, by job worker (docs/15 Phase 3, R20–R26).
@@ -405,7 +405,35 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         { itemId: x.challanLine.itemId, warehouseId: x.warehouseId, ownership: x.challanLine.ownership, ownerCustomerId: x.challanLine.ownerCustomerId, qty: Number(x.unworkedQty) },
       ])
       .filter((x) => x.qty > 0)
-    receipts.push({ id: r.returnId, returnNumber: r.returnNumber, challanNumber: r.challan.challanNumber, challanStatus: r.challan.status, byRolls: byRolls.size > 0, autoLines })
+    receipts.push({ id: r.returnId, returnNumber: r.returnNumber, challanId, challanNumber: r.challan.challanNumber, challanStatus: r.challan.status, byRolls: byRolls.size > 0, autoLines })
+  }
+  // Rolls joined from two challan lines: their stickers now every receipt is written (docs/15 §24 B11-5).
+  for (const rows of byChallan.values()) {
+    for (const row of rows) {
+      const later = row.stickerPlan?.plan.newRolls.filter((n) => n.later) ?? []
+      if (!later.length) continue
+      const receipt = receipts.find((x) => x.challanId === row.stickerPlan!.line.challanId)!
+      const rl = await tx.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: receipt.id, challanLineId: row.challanLineId }, select: { id: true, itemId: true, warehouseId: true } })
+      const inRow = await tx.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: receipt.id, itemId: rl.itemId, inQty: { gt: 0 } }, select: { brandId: true, grade: true, ownership: true, ownerCustomerId: true } })
+      const unit = (await tx.item.findUnique({ where: { id: rl.itemId }, select: { uom: { select: { symbol: true } } } }))?.uom?.symbol ?? ''
+      await makeNewRolls(
+        tx,
+        {
+          returnId: receipt.id,
+          returnNumber: receipt.returnNumber,
+          returnLineId: rl.id,
+          line: row.stickerPlan!.line,
+          jobWorkerName: worker.name,
+          storeId: rl.warehouseId,
+          grade: inRow?.grade === 'Q' ? 'Q' : 'A',
+          spot: { itemId: rl.itemId, ownership: inRow?.ownership ?? 'OWNED', ownerCustomerId: inRow?.ownerCustomerId ?? null, brandId: inRow?.brandId ?? null },
+          unit,
+          userId: userId ?? '',
+        },
+        later,
+        row.stickerPlan!.plan,
+      )
+    }
   }
   // The balance rule kept on every line sent with stickers (docs/15 §24).
   await assertBalanceKept(tx, before, worker.name)
