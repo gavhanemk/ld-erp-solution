@@ -18,6 +18,8 @@ import { InspectDialog, ReasonSelect } from './jobWorkOrders/InspectDialog'
 import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { transporterFormFields } from '@/components/masters/transporterFormFields'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { JobWorkChallanDocument, type JobWorkChallanPrint } from '@/components/print/docs/JobWorkChallanDocument'
 
 /**
  * Sending material out to a job worker, and receiving it back.
@@ -477,6 +479,9 @@ export function SendJobWorkDialog({
   const [eWay, setEWay] = useState<EWayCheck | null>(null)
 
   const [saving, setSaving] = useState(false)
+  /** The challan is being drawn on the server for the preview. */
+  const [previewing, setPreviewing] = useState(false)
+  const preview = usePreviewConfirm<{ sheet: JobWorkChallanPrint; body: ReturnType<typeof bodyOf> }>()
   const [error, setError] = useState<string | null>(null)
   // One id for this form until it saves: a double click or a retry reaches
   // the server as the same request and sends the goods out once.
@@ -829,79 +834,116 @@ export function SendJobWorkDialog({
   const eWayNo = eWayBillNo.replace(/\s+/g, '')
   const eWayNoBad = eWayNo !== '' && !/^\d{12}$/.test(eWayNo)
 
-  const save = async () => {
-    setError(null)
-    if (!jobWorkerId) return setError('Pick the job worker.')
-    if (!sending) return setError(`Still loading ${workerName}'s orders and store. Try again in a moment.`)
-    if (!order && !quick) return setError('Pick the job work order, or leave it as a new order made with this challan.')
+  /** What stops the send, said in words; null when it can go. */
+  const problem = (): string | null => {
+    if (!jobWorkerId) return ('Pick the job worker.')
+    if (!sending) return (`Still loading ${workerName}'s orders and store. Try again in a moment.`)
+    if (!order && !quick) return ('Pick the job work order, or leave it as a new order made with this challan.')
     if (quick) {
-      if (!operation) return setError('Pick the process.')
-      if (converts) return setError(`${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`)
-      if (forKind === 'MO' && !moId) return setError('Pick the manufacturing order it is for.')
-      if (forKind === 'SO' && !soId) return setError('Pick the sales order it is for.')
+      if (!operation) return ('Pick the process.')
+      if (converts) return (`${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`)
+      if (forKind === 'MO' && !moId) return ('Pick the manufacturing order it is for.')
+      if (forKind === 'SO' && !soId) return ('Pick the sales order it is for.')
     }
-    if (!fromWarehouseId) return setError('Which store does it leave?')
+    if (!fromWarehouseId) return ('Which store does it leave?')
     // No store yet: the server makes theirs as it sends (owner, 14 Dec 2026).
-    if (toWarehouseId && fromWarehouseId === toWarehouseId) return setError('It has to leave from a different store from the one it goes to.')
-    if (atStore.length && !fromJobWorkerId) return setError(`${fromName} is a job worker's floor. Say which job worker it is being sent on from.`)
-    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return setError('It is already with that job worker. Pick the one it goes on to.')
-    if (filled.length === 0) return setError(order ? 'Type how much goes now on at least one line.' : 'Add at least one item with a quantity.')
+    if (toWarehouseId && fromWarehouseId === toWarehouseId) return ('It has to leave from a different store from the one it goes to.')
+    if (atStore.length && !fromJobWorkerId) return (`${fromName} is a job worker's floor. Say which job worker it is being sent on from.`)
+    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return ('It is already with that job worker. Pick the one it goes on to.')
+    if (filled.length === 0) return (order ? 'Type how much goes now on at least one line.' : 'Add at least one item with a quantity.')
     const over = filled.find((l) => qtyOf(l) > onHand(l) + 1e-9)
-    if (over) return setError(`${fromName} has only ${fmt(onHand(over))} ${uomOf(over)} of ${nameOf(over)} for that owner.`)
+    if (over) return (`${fromName} has only ${fmt(onHand(over))} ${uomOf(over)} of ${nameOf(over)} for that owner.`)
     // A customer's material goes out only for one of their own orders; an order's lines already say whose.
     if (quick) {
       const wrong = filled.find((l) => theirs(l) && parseWhose(l.whose).ownerCustomerId !== forCustomer?.id)
       if (wrong) {
-        return setError(
+        return (
           forCustomer
             ? `${forCustomer.doc} is ${forCustomer.name}'s order; another customer's material cannot go out against it.`
-            : "A customer's material goes out only for one of their orders. Under For, pick the MO or sales order it is for.",
+            : "A customer's material goes out only for one of their orders. Under For, pick the MO or sales order it is for."
         )
       }
     }
     // A customer's fabric in stickered rolls goes out roll by roll.
     const unpicked = active.find((l) => l.itemId && theirs(l) && rollsOf(l) && !l.rolls.length && num(l.qty) > 0)
-    if (unpicked) return setError(`Pick the rolls of ${nameOf(unpicked)} going out — tick them or scan their barcodes.`)
+    if (unpicked) return (`Pick the rolls of ${nameOf(unpicked)} going out — tick them or scan their barcodes.`)
     // Never sent without a value: type one where none is known.
     const noValue = filled.find((l) => knownValue(l).value == null && num(l.value) <= 0)
-    if (noValue) return setError(`No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`)
-    if (eWayNoBad) return setError(`${eWayNo} is not an e-way bill number: it is 12 digits.`)
-    if (eWay?.required && eWay.blocks && !eWayNo) return setError(`${eWay.reason}. Type the e-way bill number to send it out.`)
+    if (noValue) return (`No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`)
+    if (eWayNoBad) return (`${eWayNo} is not an e-way bill number: it is 12 digits.`)
+    if (eWay?.required && eWay.blocks && !eWayNo) return (`${eWay.reason}. Type the e-way bill number to send it out.`)
 
+    return null
+  }
+
+  /** The challan as the server is sent it: by the preview, and by the save. */
+  const bodyOf = () => ({
+    jobWorkerId,
+    // On an order, or a Quick order made with the challan: its process and what it is for.
+    orderId: order ? order.id : null,
+    operationId: quick ? operationId : null,
+    moId: quick && forKind === 'MO' ? moId : null,
+    soId: quick && forKind === 'SO' ? soId : null,
+    fromWarehouseId,
+    toWarehouseId: toWarehouseId || null,
+    fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
+    fifoReason: fifoReason.trim() || null,
+    expectedBackOn: expectedBackOn || null,
+    vehicleNo: vehicleNo || null,
+    transporter: transporter.trim() || null,
+    lrNumber: lrNumber || null,
+    lrDate: lrDate || null,
+    eWayBillNo: eWayNo || null,
+    eWayBillDate: eWayBillDate || null,
+    notes: notes || null,
+    lines: filled.map((l) => {
+      const known = knownValue(l).value
+      const typed = num(l.value)
+      return {
+        itemId: l.itemId,
+        qty: qtyOf(l),
+        ...parseWhose(l.whose),
+        ...(l.orderLineId ? { orderLineId: l.orderLineId } : {}),
+        // Sent only when typed: where none is known, or to change it — a manager then approves.
+        ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
+        ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
+      }
+    }),
+  })
+
+  /**
+   * Send out / Save for approval: the form's checks, then the challan as it
+   * will print (16 Dec 2026). The server runs this very save and rolls it back
+   * to draw it — nothing is kept, nothing leaves — so what it would refuse is
+   * said here, before any preview. Confirm & Save there sends exactly what
+   * was previewed.
+   */
+  const attempt = async () => {
+    if (saving || previewing) return
+    setError(null)
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    setPreviewing(true)
+    try {
+      const body = bodyOf()
+      const res = await api.post<{ data: JobWorkChallanPrint }>('/inventory/job-work/preview', body)
+      preview.open({ sheet: res.data, body })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  /** Sends it: `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof bodyOf>) => {
+    setError(null)
+    const wrong = previewed ? null : problem()
+    if (wrong) return setError(wrong)
     setSaving(true)
     try {
       const res = await api.post<{ message?: string; data: { id: string; challanNumber: string; status: string } }>('/inventory/job-work', {
-        jobWorkerId,
-        // On an order, or a Quick order made with the challan: its process and what it is for.
-        orderId: order ? order.id : null,
-        operationId: quick ? operationId : null,
-        moId: quick && forKind === 'MO' ? moId : null,
-        soId: quick && forKind === 'SO' ? soId : null,
-        fromWarehouseId,
-        toWarehouseId: toWarehouseId || null,
-        fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
-        fifoReason: fifoReason.trim() || null,
-        expectedBackOn: expectedBackOn || null,
-        vehicleNo: vehicleNo || null,
-        transporter: transporter.trim() || null,
-        lrNumber: lrNumber || null,
-        lrDate: lrDate || null,
-        eWayBillNo: eWayNo || null,
-        eWayBillDate: eWayBillDate || null,
-        notes: notes || null,
-        lines: filled.map((l) => {
-          const known = knownValue(l).value
-          const typed = num(l.value)
-          return {
-            itemId: l.itemId,
-            qty: qtyOf(l),
-            ...parseWhose(l.whose),
-            ...(l.orderLineId ? { orderLineId: l.orderLineId } : {}),
-            // Sent only when typed: where none is known, or to change it — a manager then approves.
-            ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
-            ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
-          }
-        }),
+        ...(previewed ?? bodyOf()),
         requestId: requestId.current,
       })
       requestId.current = newRequestId()
@@ -915,8 +957,8 @@ export function SendJobWorkDialog({
   }
 
   const sendButton = (
-    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
-      {saving ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || previewing || loadingLists}>
+      {saving || previewing ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
       {forApproval ? 'Save for approval' : 'Send out'}
     </button>
   )
@@ -1657,6 +1699,19 @@ export function SendJobWorkDialog({
         title="Transporter"
         stacked
       />
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Job Work Challan"
+        docType="JW"
+        actionNote={
+          forApproval
+            ? 'Saves the challan for a manager to approve; nothing leaves until then.'
+            : 'Saves the challan and sends the goods out to the job worker.'
+        }
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, a) => <JobWorkChallanDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }

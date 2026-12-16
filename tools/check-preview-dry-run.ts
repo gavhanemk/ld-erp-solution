@@ -10,7 +10,8 @@
  *   POST /api/sales/challans/preview
  *
  * Reads the local test copy only (refuses any other database). Writes only a
- * ZZTEST role and user for the permission case, and deletes them after.
+ * ZZTEST role and user for the permission case (deleted after) and, once, a
+ * ZZTEST job worker it keeps.
  *
  *   DATABASE_URL=<test copy> E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
  *     npx tsx ../../tools/check-preview-dry-run.ts
@@ -51,6 +52,18 @@ async function counts(itemId: string) {
     prisma.numberSeries.findMany({ where: { docType: 'DC' }, select: { id: true, lastNumber: true } }),
   ])
   return JSON.stringify({ challans, movements, series })
+}
+
+/**
+ * A job worker of the test copy's own (none there is marked one): made once,
+ * kept, in the mill's state so no e-way bill is asked for a small send.
+ */
+async function zzJobWorker() {
+  const name = 'ZZTEST Preview Job Worker'
+  return (
+    (await prisma.supplier.findFirst({ where: { name }, select: { id: true } })) ??
+    prisma.supplier.create({ data: { code: 'ZZTEST-PJW', name, category: 'FABRIC', isJobWorker: true, state: 'Maharashtra', stateCode: '27' }, select: { id: true } })
+  )
 }
 
 async function main() {
@@ -217,6 +230,40 @@ async function main() {
         if (d.status >= 400) console.log('      (clean-up of the test draft:', d.body?.message, ')')
       }
     }
+  }
+
+  // ── Send out: our own poplin, a whole stickered roll, to a job worker for washing, on a new (Quick) order ──
+  {
+    const [poplin, worker, wash] = await Promise.all([
+      prisma.item.findFirst({ where: { code: 'FAB-COT-001' }, select: { id: true } }),
+      zzJobWorker(),
+      prisma.operation.findFirst({ where: { code: 'OP-WSH' }, select: { id: true } }),
+    ])
+    if (!poplin || !worker || !wash) throw new Error('Test copy is missing FAB-COT-001 or Washing')
+    // The oldest roll, whole: no part of it is cut off, so no new sticker code is taken.
+    const [older, newer] = await prisma.stockPackage.findMany({ where: { itemId: poplin.id, status: 'IN_STOCK', ownership: 'OWNED', brandId: null }, orderBy: { createdAt: 'asc' }, take: 2 })
+    if (!older || !newer || older.warehouseId !== newer.warehouseId) throw new Error('Test copy needs two rolls of FAB-COT-001 in one store')
+    const jwState = async () =>
+      JSON.stringify({
+        challans: await prisma.jobWorkChallan.count(),
+        orders: await prisma.jobWorkOrder.count(),
+        stores: await prisma.warehouse.count(),
+        movements: await prisma.stockLedger.count({ where: { itemId: poplin.id } }),
+        rolls: await prisma.stockPackage.findMany({ where: { id: { in: [older.id, newer.id] } }, select: { status: true, qty: true, warehouseId: true } }),
+        series: await prisma.numberSeries.findMany({ where: { docType: { in: ['JW', 'JWO'] } }, select: { id: true, lastNumber: true } }),
+      })
+    const sendBody = (roll: typeof older, qty = Number(roll.qty)) => ({
+      jobWorkerId: worker.id, operationId: wash.id, fromWarehouseId: roll.warehouseId!, notes: 'ZZTEST dry run',
+      lines: [{ itemId: poplin.id, qty, rolls: [{ packageId: roll.id, qty }] }],
+    })
+    const jwBefore = await jwState()
+    const s = await call('POST', '/inventory/job-work/preview', sendBody(older))
+    const c = s.body?.data?.challan
+    check("a send-out preview returns the challan: its number and its new order's number \"Assigned on save\"", s.status === 200 && c?.challanNumber === 'Assigned on save' && (!c?.order || c.order.orderNumber === 'Assigned on save') && c?.lines?.length === 1 && Number(c.lines[0].qty) === Number(older.qty) && c.lines[0].rolls?.[0]?.barcode === (older.barcode ?? older.code), { status: s.status, msg: s.body?.message, no: c?.challanNumber, order: c?.order?.orderNumber, roll: c?.lines?.[0]?.rolls?.[0]?.barcode })
+    check('…sent, not waiting: the goods would leave on this challan', c?.status === 'SENT', { status: c?.status })
+    check('nothing is kept: no challan, no order, no store, no stock moved, no roll moved, no number', (await jwState()) === jwBefore, { before: jwBefore, after: await jwState() })
+    const over = await call('POST', '/inventory/job-work/preview', sendBody(older, 1_000_000))
+    check('a send-out the save would refuse (more than the roll holds) is refused, and keeps nothing', over.status >= 400 && over.status < 500 && !!over.body?.message && (await jwState()) === jwBefore, { status: over.status, msg: over.body?.message })
   }
 
   console.log(`\n${pass} passed, ${fail} failed`)

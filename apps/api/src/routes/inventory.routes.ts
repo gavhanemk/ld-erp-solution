@@ -6413,8 +6413,18 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
  * one call, letterhead included.
  */
 router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const challan = await prisma.jobWorkChallan.findUnique({
-    where: { id: req.params.id },
+  const data = await jobWorkChallanPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
+})
+
+/**
+ * What a job work challan prints, read through `db`: the print page's, and the
+ * preview's inside the transaction its save runs in. Null when there is none.
+ */
+async function jobWorkChallanPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const challan = await db.jobWorkChallan.findUnique({
+    where: { id },
     include: {
       jobWorker: {
         select: {
@@ -6454,12 +6464,32 @@ router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req,
       },
     },
   })
-  if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  if (!challan) return null
   // A rework challan prints the first challan it is a rework of (docs/15 §9 E).
-  const reworkOf = challan.purpose === 'REWORK' && challan.reworkOfReturnId ? (await firstChallanOf(prisma, challan.id)).challanNumber : null
+  const reworkOf = challan.purpose === 'REWORK' && challan.reworkOfReturnId ? (await firstChallanOf(db, challan.id)).challanNumber : null
 
   const header = await getPrintHeader('JW')
-  res.json({ success: true, data: { ...header, challan: { ...challan, reworkOf } } })
+  return { ...header, challan: { ...challan, reworkOf } }
+}
+
+/**
+ * POST /api/inventory/job-work/preview — the challan as it will print, before
+ * it is saved (16 Dec 2026, preview before save): the form's own save runs and
+ * is rolled back (lib/dryRun), so nothing is kept — no challan, no order, no
+ * job worker's store, no stock moved, no number. What the save would refuse
+ * (stock, an older roll picked without a reason) is refused here, before the
+ * preview. The challan's number reads "Assigned on save", and so does its
+ * order's when the save would make the order. One known trace: a roll only
+ * partly sent takes a new sticker code from a sequence a rollback does not
+ * give back, so a preview of one leaves a gap in sticker codes.
+ */
+router.post('/job-work/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createJobWorkChallanSchema.parse(req.body)
+  await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Sent' })))
+  const sheet = await dryRun(async (tx) => jobWorkChallanPrintData(tx, (await createJobWorkChallan(tx, data, req.user?.id ?? null, req.user)).id))
+  if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
+  const order = sheet.challan.order && !data.orderId ? { ...sheet.challan.order, orderNumber: PREVIEW_NUMBER } : sheet.challan.order
+  res.json({ success: true, data: { ...sheet, challan: { ...sheet.challan, challanNumber: PREVIEW_NUMBER, order } } })
 })
 
 router.get('/job-work/:id', requirePermission(MODULE, 'view'), async (req, res) => {
