@@ -8,17 +8,33 @@ import type { SizeOption } from './SizeQtyGrid'
 
 const hasPieces = (values: Array<Record<string, string>>, id: string) => values.some((v) => (Number(v[id]) || 0) > 0)
 
+/** 2XL (or XXL), however it is spelt: the run's own order past it is sizes most lines never need. */
+const PAST_2XL = /^(2xl|xxl)$/i
+
+/**
+ * A fresh line's sizes, before anything is typed: up to 2XL ticked, bigger
+ * sizes off until picked by hand (16 Dec 2026, the owner — most lines never
+ * use 3XL and up, and a run of ten sizes opened ten wide boxes nobody
+ * wanted). A run with no 2XL in it (sizes by waist, age, and so on) has no
+ * such cut-off, so it still opens with everything shown.
+ */
+const defaultHidden = (run: SizeOption[]): string[] => {
+  const cutoff = run.findIndex((s) => PAST_2XL.test(s.code.trim()))
+  return cutoff < 0 ? [] : run.slice(cutoff + 1).map((s) => s.id)
+}
+
 /**
  * Which of a size run's sizes a line shows (15 Dec 2026, the owner: choose
- * the sizes needed, and the boxes fit the sizes chosen). A new line shows the
- * whole run; a saved one opens at the sizes it has pieces in. A size holding
+ * the sizes needed, and the boxes fit the sizes chosen). A new line shows up
+ * to 2XL; a saved one opens at the sizes it has pieces in. A size holding
  * pieces always shows, so nothing typed is ever hidden. A different run starts
  * afresh.
  */
 export function useSizeChoice(run: SizeOption[] | null, values: Array<Record<string, string>>) {
   const runKey = run?.map((s) => s.id).join(',') ?? ''
   const startHidden = () => {
-    if (!run || !run.some((s) => hasPieces(values, s.id))) return []
+    if (!run) return []
+    if (!run.some((s) => hasPieces(values, s.id))) return defaultHidden(run)
     return run.filter((s) => !hasPieces(values, s.id)).map((s) => s.id)
   }
   const [choice, setChoice] = useState(() => ({ runKey, hidden: startHidden() }))
