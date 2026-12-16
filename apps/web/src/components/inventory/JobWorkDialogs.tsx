@@ -1978,6 +1978,8 @@ export function ReceiveJobWorkDialog({
         setScanNote({ ok: false, text: `${found.sticker.code} is counted already.` })
       } else {
         setRow(p.orderLineId, { st: { ...r.st, rolls: [...r.st.rolls, rollRow(found, true, converts(p))] } })
+        // The line may be far down a long list: brought into view, scan box kept in reach.
+        setTimeout(() => document.getElementById(`back-${p.orderLineId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50)
         setScanNote({ ok: true, text: `${found.sticker.code} on ${found.line.stickers.label} (${p.order.orderNumber})${found.sticker.wasClosed ? ': closed by count earlier, it opens again' : ''}.` })
       }
       setScan('')
@@ -2389,7 +2391,7 @@ export function ReceiveJobWorkDialog({
                       </div>
                     )
                     return (
-                      <div key={p.orderLineId} className={`rounded-lg border p-3 ${bad ? 'border-red-500/40' : 'border-border'}`}>
+                      <div key={p.orderLineId} id={`back-${p.orderLineId}`} className={`rounded-lg border p-3 ${bad ? 'border-red-500/40' : 'border-border'}`}>
                         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
                           <div className="min-w-0 text-sm">
                             <span className="font-medium text-foreground">{itemLabel(p.inputItem)}</span>
