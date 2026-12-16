@@ -700,31 +700,6 @@ export function ManufacturingOrderDialog({
                           ))}
                         </SmartSelect>
                       </Field>
-                      {purpose === 'CUSTOMER' && (
-                        <Field label="Customer" htmlFor="mo-customer" className="sm:col-span-2" required>
-                          <SmartSelect
-                            id="mo-customer"
-                            className="form-input"
-                            value={customerId}
-                            onChange={(e) => setCustomerId(e.target.value)}
-                            onCreate={can('masters.customers', 'create') ? (typed) => setQuick({ kind: 'customer', typed }) : undefined}
-                            createNoun="customer"
-                          >
-                            <option value="">Choose the customer</option>
-                            {customers.map((c) => (
-                              <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
-                                {c.code ? `${c.code} — ${c.name}` : c.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        </Field>
-                      )}
-                      {purpose === 'CUSTOMER' && (
-                        <label className="flex items-center gap-2 text-sm sm:col-span-2">
-                          <input type="checkbox" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
-                          Made from the customer&apos;s own material (job work)
-                        </label>
-                      )}
                     </>
                   ) : (
                   <Field label="Sales order" icon={ClipboardList} htmlFor="mo-so" className="sm:col-span-2" required>
@@ -747,7 +722,34 @@ export function ManufacturingOrderDialog({
                   <Field label="Planned finish" htmlFor="mo-finish">
                     <input id="mo-finish" type="date" className="form-input" value={finish} min={start || undefined} onChange={(e) => setFinish(e.target.value)} />
                   </Field>
-                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2 2xl:col-span-3">
+                  {direct && purpose === 'CUSTOMER' && (
+                    <Field label="Customer" htmlFor="mo-customer" className="sm:col-span-2" required>
+                      <SmartSelect
+                        id="mo-customer"
+                        className="form-input"
+                        value={customerId}
+                        onChange={(e) => setCustomerId(e.target.value)}
+                        onCreate={can('masters.customers', 'create') ? (typed) => setQuick({ kind: 'customer', typed }) : undefined}
+                        createNoun="customer"
+                      >
+                        <option value="">Choose the customer</option>
+                        {customers.map((c) => (
+                          <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
+                            {c.code ? `${c.code} — ${c.name}` : c.name}
+                          </option>
+                        ))}
+                      </SmartSelect>
+                    </Field>
+                  )}
+                  {direct && purpose === 'CUSTOMER' && (
+                    <Field label="Material" htmlFor="mo-jobwork" className="sm:col-span-2">
+                      <label className="form-input flex cursor-pointer items-center gap-2">
+                        <input id="mo-jobwork" type="checkbox" className="accent-primary h-4 w-4" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
+                        <span className="truncate">The customer&apos;s own material (job work)</span>
+                      </label>
+                    </Field>
+                  )}
+                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2">
                     <input id="mo-notes" className="form-input" maxLength={1000} value={notes} placeholder="Cutting priority, special checks" onChange={(e) => setNotes(e.target.value)} />
                   </Field>
                 </div>
