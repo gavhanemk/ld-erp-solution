@@ -86,6 +86,8 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
       customerId: true,
       customer: { select: { id: true, name: true } },
       brand: { select: { id: true, name: true } },
+      // The customer's brand the order is for, a reference the MO takes by default.
+      outsideBrand: { select: { id: true, name: true } },
       lines: {
         orderBy: { sortOrder: 'asc' },
         select: {

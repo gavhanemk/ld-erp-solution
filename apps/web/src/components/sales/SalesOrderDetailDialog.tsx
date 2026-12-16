@@ -91,6 +91,8 @@ export interface OrderDetailFull {
   materialExceptionSnapshot?: { gaps?: Array<{ text: string }> } | null
   customer: { id: string; name: string; gstin: string | null; billingCity: string | null; shippingCity: string | null }
   brand: { name: string; type: string }
+  /** The customer's brand it is made for, a reference only. */
+  outsideBrand?: { id: string; name: string } | null
   broker: { name: string; brokeragePercent: string | number | null } | null
   createdBy: Person | null
   approvedBy: Person | null
@@ -487,7 +489,7 @@ export function SalesOrderDetailDialog({
                 </div>
                 {o && (
                   <p className="text-muted-foreground mt-0.5 truncate text-[13px]">
-                    {o.customer.name} · {o.brand.name} · version {o.version}
+                    {o.customer.name} · {o.brand.name}{o.outsideBrand ? ` · for ${o.outsideBrand.name}` : ''} · version {o.version}
                   </p>
                 )}
               </div>

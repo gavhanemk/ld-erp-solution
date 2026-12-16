@@ -7,6 +7,24 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 16 Dec 2026 — Outside brand on a sales order
+
+**Migration:** `20261216100000_so_outside_brand`
+**Branch:** `feat/mo-form-colour-matrix` (after `20261215160000_mo_outside_brand`)
+
+**What it changes:** additive only; no existing row changes.
+- `sales_orders` gets `outsideBrandId` (nullable), a link to `brands`: the customer's brand (Masters → Outside Brands)
+  the order is made for — a reference only. The order's number still comes from `brandId`, our own brand.
+  `ON DELETE SET NULL`. An MO raised for the order takes it by default.
+- The existing `brandId` is untouched; the schema only names its relation `SOBrand` now, which changes nothing in the
+  database.
+
+**On live:** not applied. Apply it, with `20261215160000_mo_outside_brand`, before the branch's PR is merged (backup,
+`migrate status`, `migrate deploy`). Safe against the running code: the old code never reads or writes the new column.
+Demo (`lderp_demo`) has it since 16 Dec 2026.
+
+---
+
 ## 15 Dec 2026 — Outside brand on a manufacturing order
 
 **Migration:** `20261215160000_mo_outside_brand`

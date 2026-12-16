@@ -53,6 +53,8 @@ interface Plan {
     deliveryDate: string | null
     customer: { name: string }
     brand: { name: string }
+    /** The customer's brand the order is for, a reference the MO takes by default. */
+    outsideBrand?: { id: string; name: string } | null
   }
   lines: PlanLine[]
 }
@@ -327,6 +329,8 @@ export function ManufacturingOrderDialog({
         if (!alive) return
         setPlan(res.data)
         if (!saved) setFinish((f) => f || day(res.data.order.deliveryDate))
+        // A new MO for an order carries the order's outside brand, unless one is picked here.
+        if (!saved && !outsidePicked) setOutsideBrandId(res.data.order.outsideBrand?.id ?? '')
         // A draft opens at its own pieces; a new one at what is left.
         const next: Draft = {}
         for (const l of res.data.lines) {

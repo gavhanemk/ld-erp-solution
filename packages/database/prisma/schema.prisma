@@ -1074,7 +1074,9 @@ model Brand {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  salesOrders         SalesOrder[]
+  salesOrders         SalesOrder[] @relation("SOBrand")
+  /// Sales orders made for this customer's brand (an Outside Brand): a reference only.
+  outsideBrandSOs     SalesOrder[] @relation("SOOutsideBrand")
   manufacturingOrders ManufacturingOrder[] @relation("MOBrand")
   /// Manufacturing orders made under this customer's brand (an Outside Brand).
   outsideBrandMOs     ManufacturingOrder[] @relation("MOOutsideBrand")
@@ -2154,7 +2156,11 @@ model SalesOrder {
   /// Cartons packed for this order: its buyer and number on their stickers.
   fgCartons         FgCarton[]       @relation("FgCartonOrder")
   brandId           String
-  brand             Brand            @relation(fields: [brandId], references: [id])
+  brand             Brand            @relation("SOBrand", fields: [brandId], references: [id])
+  /// A customer's brand the order is made for (Masters → Outside Brands), when
+  /// there is one: a reference only — the number comes from brandId, our own.
+  outsideBrandId    String?
+  outsideBrand      Brand?           @relation("SOOutsideBrand", fields: [outsideBrandId], references: [id])
   customerId        String
   customer          Customer         @relation(fields: [customerId], references: [id])
   customerPORef     String?

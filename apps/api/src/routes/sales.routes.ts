@@ -8,6 +8,7 @@ import { mayOverrideSaleChargeGst } from '../middleware/auth'
 import { overridesMade } from '../services/salesCharges'
 import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
+import { outsideBrand } from '../lib/outsideBrand'
 import { assertJobWorkBrand, assertOneBrand, suggestedBrandId } from '../lib/brandRules'
 import { writeAuditLog } from '../lib/audit'
 import { postWithin } from '../services/accounts/posting.service'
@@ -102,6 +103,8 @@ const salesOrderBaseSchema = z.object({
   customerId: z.string().min(1, 'Pick a customer'),
   /** Not asked on the form: worked out from the garments' styles when left out (brandOf). */
   brandId: z.string().min(1).optional().nullable(),
+  /** A customer's brand it is made for (Masters → Outside Brands): a reference only, never in the number. */
+  outsideBrandId: z.string().min(1).optional().nullable(),
   orderDate: z.coerce.date().optional(),
   deliveryDate: z.coerce.date().optional().nullable(),
   customerPORef: z.string().max(60).optional().nullable(),
@@ -434,6 +437,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req: AuthRequest
       include: {
         customer: { select: { id: true, name: true, type: true, billingCity: true, shippingCity: true } },
         brand: { select: { id: true, name: true, type: true } },
+        outsideBrand: { select: { id: true, name: true } },
         lines: { select: { totalQty: true, deliveredQty: true, pendingQty: true } },
         _count: { select: { lines: true } },
       },
@@ -489,6 +493,7 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
     include: {
       customer: true,
       brand: true,
+      outsideBrand: { select: { id: true, name: true } },
       broker: { select: { id: true, name: true, brokeragePercent: true } },
       createdBy: { select: { id: true, name: true } },
       approvedBy: { select: { id: true, name: true } },
@@ -738,6 +743,8 @@ export async function prepareOrder(
   const what = opts.piecesOnly ? 'quotation' : 'order'
   await assertOneBrand(tx, { id: brandId, name: brand.name }, data.lines.map((_, i) => ({ styleId: styleIds[i], label: `Line ${i + 1}` })), what)
   await assertJobWorkBrand(tx, { id: brandId, name: brand.name }, data.isJobWork, what)
+  // The customer's brand, a reference only: the number stays our own brand's.
+  const outsideBrandId = data.outsideBrandId ? (await outsideBrand(tx, data.outsideBrandId)).id : null
 
   const sizeIds = [...new Set(data.lines.flatMap((l) => l.sizes?.map((s) => s.sizeId) ?? []))]
   const sizes = sizeIds.length
@@ -843,6 +850,7 @@ export async function prepareOrder(
   const header = {
     customerId: data.customerId,
     brandId,
+    outsideBrandId,
     deliveryDate: data.deliveryDate ?? null,
     customerPORef: data.customerPORef ?? null,
     customerPODate: data.customerPODate ?? null,
@@ -906,6 +914,7 @@ export async function prepareOrder(
 const savedOrderInclude = {
   customer: { select: { id: true, name: true, gstin: true } },
   brand: { select: { id: true, name: true } },
+  outsideBrand: { select: { id: true, name: true } },
   broker: { select: { id: true, name: true } },
   lines: { include: { sizes: { include: { size: true } } }, orderBy: { sortOrder: 'asc' } },
   charges: { include: { chargeType: { select: { id: true, name: true } } }, orderBy: { sortOrder: 'asc' } },
@@ -1336,6 +1345,10 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
     // The order's brand is where its invoices' sales are booked; a new brand
     // moves them, and their credit notes, to the new brand's profit — and its
     // manufacturing orders go with it, so every stage shows the one brand.
+    // Its MOs that carried the order's outside brand carry the new one (a reference only).
+    if (after.outsideBrandId !== before.outsideBrandId) {
+      await tx.manufacturingOrder.updateMany({ where: { soId: before.id, outsideBrandId: before.outsideBrandId }, data: { outsideBrandId: after.outsideBrandId } })
+    }
     if (after.brandId !== before.brandId) {
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { brandId: after.brandId } })
       // Its MOs still in draft take the new brand's prefix; released ones keep their numbers.

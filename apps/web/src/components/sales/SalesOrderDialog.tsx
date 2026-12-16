@@ -62,6 +62,7 @@ import { isAdminRole } from '@/lib/access'
 import { CustomerMasterDialog } from './CustomerMasterDialog'
 import { useSalespersonPicker } from './SalespersonSelect'
 import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
+import { outsideBrandFormFields } from '@/components/masters/brandFormFields'
 import { brokerFormFields } from '@/components/masters/brokerFormFields'
 
 interface ItemOption {
@@ -218,6 +219,8 @@ type ChargeDraft = SaleChargeDraft
 /** A saved order as the detail returns it — what the form reopens from. */
 interface SavedOrder {
   id: string
+  /** The customer's brand it is made for, a reference only (Masters → Outside Brands). */
+  outsideBrandId?: string | null
   soNumber: string
   status: string
   version: number
@@ -476,6 +479,16 @@ export function SalesOrderDialog({
   const [brandId, setBrandId] = useState('')
   /** Picked by hand (or from a saved order or quotation): no longer follows the styles. */
   const [brandPicked, setBrandPicked] = useState(false)
+  /**
+   * The customer's brand the order is for (Masters → Outside Brands): a
+   * reference only — the number comes from the in house brand (16 Dec 2026,
+   * the owner). Follows the styles until picked; its MOs take it.
+   */
+  const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
+  const [outsideBrandId, setOutsideBrandId] = useState('')
+  const [outsidePicked, setOutsidePicked] = useState(false)
+  /** "+ Add new" in the Outside brand box: what was typed. */
+  const [outsideForm, setOutsideForm] = useState<string | null>(null)
   const [orderDate, setOrderDate] = useState(today())
   // The number a new order will take, shown before it is saved (9 Dec 2026); given on save.
   const [nextNumber, setNextNumber] = useState('')
@@ -579,6 +592,12 @@ export function SalesOrderDialog({
     const next = suggestedBrand(brands, lineBrandIds, isJobWork)
     if (next && next !== brandId) setBrandId(next)
   }, [brandPicked, brands, lineBrandIds, isJobWork, brandId])
+  useEffect(() => {
+    if (outsidePicked) return
+    const first = lineBrandIds[0] ?? null
+    const theirs = first && lineBrandIds.every((id) => id === first) && outsideBrands.some((b) => b.id === first) ? first : ''
+    if (theirs !== outsideBrandId) setOutsideBrandId(theirs)
+  }, [outsidePicked, lineBrandIds, outsideBrands, outsideBrandId])
   const brand = brands.find((b) => b.id === brandId)
   const otherBrand = otherBrandLines(brand, lineBrandIds, brands)
   const sizesOfGroup = useMemo(
@@ -627,6 +646,9 @@ export function SalesOrderDialog({
     setPoRef('')
     setPoDate('')
     setReference('')
+    setOutsideBrandId('')
+    setOutsidePicked(false)
+    setOutsideForm(null)
     setBrokerId('')
     setBrokerPct('')
     setSalesperson('')
@@ -655,7 +677,7 @@ export function SalesOrderDialog({
 
     void (async () => {
       try {
-        const [c, br, it, cat, st, sg, ct, hsn, order, ownBrands] = await Promise.all([
+        const [c, br, it, cat, st, sg, ct, hsn, order, ownBrands, outside] = await Promise.all([
           fetchEveryPage<CustomerOption>((p) => `/masters/customers?active=true&limit=200&page=${p}`),
           fetchEveryPage<BrokerOption>((p) => `/masters/brokers?active=true&limit=200&page=${p}`),
           fetchEveryPage<ItemOption>(
@@ -674,6 +696,7 @@ export function SalesOrderDialog({
           fetchEveryPage<HsnOption>((p) => `/masters/hsn-codes?limit=200&page=${p}`).catch(() => ({ rows: [] as HsnOption[] })),
           orderId ? api.get<{ data: SavedOrder }>(`/sales/orders/${orderId}`) : Promise.resolve(null),
           loadInHouseBrands().catch(() => [] as OwnBrand[]),
+          fetchEveryPage<{ id: string; name: string }>((p) => `/masters/brands?active=true&type=CUSTOM&limit=200&page=${p}`).catch(() => ({ rows: [] as Array<{ id: string; name: string }> })),
         ])
         const quote =
           !orderId && fromQuoteId
@@ -713,6 +736,7 @@ export function SalesOrderDialog({
         const customerList = [...c.rows].sort((x, y) => x.name.localeCompare(y.name))
         setCustomers(customerList)
         setBrands(ownBrands)
+        setOutsideBrands([...outside.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setBrokers([...br.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setItems(it.rows)
         setCategories([...cat.rows].sort((x, y) => x.name.localeCompare(y.name)))
@@ -729,6 +753,8 @@ export function SalesOrderDialog({
           setSaved(o)
           setBrandId(o.brandId)
           setBrandPicked(true)
+          setOutsideBrandId(o.outsideBrandId ?? '')
+          setOutsidePicked(true)
           setIsJobWork(o.isJobWork)
           setOwnBilling(o.ownMaterialBilling ?? 'IN_JOB_CHARGE')
           setCustomerId(o.customerId)
@@ -1402,6 +1428,7 @@ export function SalesOrderDialog({
     const body = {
       customerId,
       brandId: brandId || null,
+      outsideBrandId: outsideBrandId || null,
       isJobWork,
       ownMaterialBilling: isJobWork ? ownBilling : 'IN_JOB_CHARGE',
       orderDate,
@@ -2180,6 +2207,31 @@ export function SalesOrderDialog({
                     </SmartSelect>
                   </Field>
                   <Field
+                    label="Outside brand"
+                    icon={Tag}
+                    htmlFor="so-outside"
+                    help={!outsidePicked && outsideBrandId ? "The styles' brand: change it if need be" : 'For reference: the number follows the in house brand'}
+                  >
+                    <SmartSelect
+                      id="so-outside"
+                      className="form-input pl-9"
+                      value={outsideBrandId}
+                      onChange={(e) => {
+                        setOutsideBrandId(e.target.value)
+                        setOutsidePicked(true)
+                      }}
+                      createNoun="outside brand"
+                      onCreate={can('masters.brands', 'create') ? (typed) => setOutsideForm(typed) : undefined}
+                    >
+                      <option value="">None — not for a customer&apos;s brand</option>
+                      {outsideBrands.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  </Field>
+                  <Field
                     label="Order type"
                     icon={Package}
                     htmlFor="so-type"
@@ -2881,6 +2933,24 @@ export function SalesOrderDialog({
       </PreviewConfirmDialog>
       {/* A line's BOM over the order: made, changed or approved here; closed, the line reads its BOM price again. */}
       <OrderBomWindow ask={bomAsk?.ask ?? null} onClose={() => setBomAsk(null)} onChanged={() => bomAsk && readBom(bomAsk.line)} />
+      {/* "+ Add new" in the Outside brand box: Masters → Outside Brands' own form over the order; saved, picked here. */}
+      {outsideForm !== null && (
+        <MasterQuickDialog<{ id: string; name: string; isActive?: boolean }>
+          resource="brands"
+          fields={outsideBrandFormFields}
+          title="Outside Brand"
+          columns={3}
+          typed={outsideForm}
+          onClose={() => setOutsideForm(null)}
+          onDone={(row) => {
+            setOutsideForm(null)
+            if (row.isActive === false) return
+            setOutsideBrands((list) => [...list.filter((b) => b.id !== row.id), { id: row.id, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+            setOutsideBrandId(row.id)
+            setOutsidePicked(true)
+          }}
+        />
+      )}
       {customerForm && (
         <CustomerMasterDialog
           editId={customerForm.editId}

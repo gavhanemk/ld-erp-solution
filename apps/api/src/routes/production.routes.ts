@@ -16,6 +16,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { createRequisitionSchema } from '../schemas/inventory.schemas'
 import { createRequisition } from './inventory.routes'
 import { ensureJobCards, jobCardSchema, updateJobCard } from '../services/jobCard.service'
+import { outsideBrand } from '../lib/outsideBrand'
 import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, workStarted, type MoStage } from '../services/manufacturing.service'
 import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, updateCutterIssue } from '../services/cutting.service'
@@ -260,15 +261,6 @@ async function ownBrand(tx: Prisma.TransactionClient, brandId: string) {
   if (!brand) throw new AppError('That brand does not exist', 400, 'BAD_BRAND')
   if (!brand.isActive) throw new AppError(`The brand ${brand.name} is switched off`, 400, 'INACTIVE')
   if (brand.type === 'CUSTOM') throw new AppError(`${brand.name} is a customer's brand. Pick one of your own, from Masters → In House Brands.`, 400, 'NOT_OWN_BRAND')
-  return brand
-}
-
-/** A customer's brand an order is made under (Masters → Outside Brands): there, switched on, and not one of ours. */
-async function outsideBrand(tx: Prisma.TransactionClient, brandId: string) {
-  const brand = await tx.brand.findUnique({ where: { id: brandId }, select: { id: true, name: true, isActive: true, type: true } })
-  if (!brand) throw new AppError('That outside brand does not exist', 400, 'BAD_BRAND')
-  if (brand.type !== 'CUSTOM') throw new AppError(`${brand.name} is one of your own brands: pick it as the In house brand, and an outside brand from Masters → Outside Brands.`, 400, 'NOT_OUTSIDE_BRAND')
-  if (!brand.isActive) throw new AppError(`The outside brand ${brand.name} is switched off in Masters → Outside Brands`, 400, 'INACTIVE')
   return brand
 }
 
@@ -624,7 +616,12 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   const customerId = purpose === 'CUSTOMER' ? (await directCustomer(tx, data.customerId!)).id : null
   // Job work: the sales order's, or on a direct order for a customer, as picked.
   const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && data.isJobWork === true
-  const outsideBrandId = data.outsideBrandId ? (await outsideBrand(tx, data.outsideBrandId)).id : null
+  // The customer's brand, a reference only: as picked, else (from a sales order) the order's.
+  const outsideBrandId = data.outsideBrandId
+    ? (await outsideBrand(tx, data.outsideBrandId)).id
+    : data.outsideBrandId === undefined && so
+      ? ((await tx.salesOrder.findUnique({ where: { id: so.id }, select: { outsideBrandId: true } }))?.outsideBrandId ?? null)
+      : null
   // Every check first: a refused order takes no number.
   // The brand's prefix on the one MO count (lib/brandNumber).
   const moNumber = await nextBrandDocumentNumber(tx, 'MO', brandId, new Date())
