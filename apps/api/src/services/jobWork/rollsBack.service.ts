@@ -201,14 +201,29 @@ export async function stickerLines(db: Tx, challanLineIds: string[]): Promise<Ma
     if (lastOf.has(m.packageId) || m.referenceType === CANCELLED_REF || (m.referenceId && cancelled.has(m.referenceId))) continue
     lastOf.set(m.packageId, { referenceType: m.referenceType, qty: Number(m.qty) })
   }
-  // Short held: whole rolls back short (their receipt's hand-overs back), less what was cleared since.
+  // A sticker sent again (rework to the same job worker, or on to another) is on more than one challan line:
+  // it is out on the latest challan that sent it and is not cancelled — never on two lines at once.
+  const sentOn = rootIds.length
+    ? await db.jobWorkChallanRoll.findMany({
+        where: { packageId: { in: rootIds }, line: { challan: { status: { not: 'CANCELLED' } } } },
+        select: { packageId: true, lineId: true, line: { select: { challan: { select: { createdAt: true } } } } },
+      })
+    : []
+  const latestLineOf = new Map<string, string>()
+  for (const r of [...sentOn].sort((a, b) => a.line.challan.createdAt.getTime() - b.line.challan.createdAt.getTime())) latestLineOf.set(r.packageId!, r.lineId)
+  // Short held: whole rolls back short (their receipt's hand-overs back), less what was cleared since —
+  // each against the challan whose receipt held or cleared it.
   const allIds = pkgs.map((p) => p.id)
   const handovers = allIds.length
     ? await db.packageHandover.findMany({
         where: { packageId: { in: allIds }, status: 'COUNTED', referenceType: { in: [BACK_REF, UNUSED_REF, SHORT_CLEARED_REF] } },
-        select: { packageId: true, referenceType: true, shortQty: true, settledQty: true },
+        select: { packageId: true, referenceType: true, referenceId: true, shortQty: true, settledQty: true },
       })
     : []
+  const receiptIds = [...new Set(handovers.map((h) => h.referenceId).filter((x): x is string => !!x))]
+  const challanOfReceipt = new Map(
+    (receiptIds.length ? await db.jobWorkReturn.findMany({ where: { id: { in: receiptIds } }, select: { id: true, challanId: true } }) : []).map((r) => [r.id, r.challanId]),
+  )
   // What is still out, per challan.
   const pending = new Map<string, number>()
   const { stillOut } = await import('../../routes/inventory.routes')
@@ -219,19 +234,21 @@ export async function stickerLines(db: Tx, challanLineIds: string[]): Promise<Ma
     const rolls = new Map(l.rolls.map((r) => [r.packageId!, { lotNo: r.lotNo, customerGrnId: r.customerGrnId, grade: r.grade }]))
     const rootOf = (p: { id: string; parentId: string | null }) => (rolls.has(p.id) ? p.id : p.parentId && rolls.has(p.parentId) ? p.parentId : null)
     const mine = pkgs.filter((p) => rootOf(p) != null)
+    /** Out on this line, not on a later challan that sent it again. */
+    const ours = (rootId: string) => (latestLineOf.get(rootId) ?? l.id) === l.id
     const open = mine
-      .filter((p) => rolls.has(p.id) && p.status === 'IN_STOCK' && p.warehouseId === l.challan.toWarehouseId)
+      .filter((p) => rolls.has(p.id) && ours(p.id) && p.status === 'IN_STOCK' && p.warehouseId === l.challan.toWarehouseId)
       .map((p) => ({ id: p.id, code: p.code, qty: round3(Number(p.qty)), lotNo: rolls.get(p.id)!.lotNo ?? p.lotNo, customerGrnId: rolls.get(p.id)!.customerGrnId, sentGrade: rolls.get(p.id)!.grade, createdAt: p.createdAt }))
       .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.code.localeCompare(b.code))
     const closedByCount = mine
-      .filter((p) => p.status === 'EMPTY' && lastOf.get(p.id)?.referenceType === BY_COUNT_REF)
+      .filter((p) => p.status === 'EMPTY' && ours(rootOf(p)!) && lastOf.get(p.id)?.referenceType === BY_COUNT_REF)
       .map((p) => {
         const root = rolls.get(rootOf(p)!)!
         return { id: p.id, code: p.code, qty: round3(-(lastOf.get(p.id)?.qty ?? 0)), parentId: p.parentId, lotNo: root.lotNo ?? p.lotNo, customerGrnId: root.customerGrnId }
       })
     const mineIds = new Set(mine.map((p) => p.id))
     const held = handovers
-      .filter((h) => mineIds.has(h.packageId))
+      .filter((h) => mineIds.has(h.packageId) && (!h.referenceId || (challanOfReceipt.get(h.referenceId) ?? l.challanId) === l.challanId))
       .reduce((t, h) => t + (h.referenceType === SHORT_CLEARED_REF ? -Number(h.settledQty) : Number(h.shortQty) - Number(h.settledQty)), 0)
     out.set(l.id, {
       challanLineId: l.id,
@@ -776,8 +793,8 @@ export async function closeSentOnByCount(
   const taken = new Map<string, number>()
   for (const s of a.sources) {
     const l = lines.get(s.parentLineId)
-    if (!l?.withStickers || !l.open.length) continue
-    const { closures } = closeFromOpen(l.open, s.qty, { lotKnown: false }, 'BY_COUNT', `to ${a.toName}: ${a.why}`, null, taken)
+    if (!l?.withStickers || (!l.open.length && l.shortHeld <= TOL)) continue
+    const { closures, left } = closeFromOpen(l.open, s.qty, { lotKnown: false }, 'BY_COUNT', `to ${a.toName}: ${a.why}`, null, taken)
     const unit = (await tx.item.findUnique({ where: { id: l.itemId }, select: { uom: { select: { symbol: true } } } }))?.uom?.symbol ?? ''
     const ctx: ApplyCtx = {
       returnId: a.challanId,
@@ -792,6 +809,9 @@ export async function closeSentOnByCount(
       userId: a.userId,
     }
     for (const c of closures) await closeSticker(tx, ctx, { ...c, ref: SENT_ON_BY_COUNT_REF })
+    // More went on than its stickers hold: the short held there (no sticker) went on too.
+    const fromShort = round3(Math.min(left, l.shortHeld))
+    if (fromShort > TOL) await clearShortHeld(tx, ctx, { qty: fromShort, as: 'SENT_ON', reasonId: null })
   }
   return lines
 }
@@ -1135,46 +1155,57 @@ export async function applyStickersBack(tx: Tx, ctx: ApplyCtx, plan: StickerPlan
 
   // ── Short held, cleared: a later receipt, process loss or a write-off (B12-2) ──
   for (const sc of plan.shortCleared) {
-    let left = sc.qty
-    const held = await tx.packageHandover.findMany({
-      where: { packageId: { in: [...ctx.line.rolls.keys()] }, status: 'COUNTED', referenceType: { in: [BACK_REF, UNUSED_REF] }, shortQty: { gt: 0 } },
-      orderBy: { createdAt: 'asc' },
-      select: { id: true, packageId: true, shortQty: true, settledQty: true },
-    })
-    const cleared = await tx.packageHandover.groupBy({ by: ['packageId'], where: { packageId: { in: held.map((h) => h.packageId) }, status: 'COUNTED', referenceType: SHORT_CLEARED_REF }, _sum: { settledQty: true } })
-    const clearedOf = new Map(cleared.map((c) => [c.packageId, Number(c._sum.settledQty ?? 0)]))
-    for (const h of held) {
-      if (left <= TOL) break
-      const open = round3(Number(h.shortQty) - Number(h.settledQty) - (clearedOf.get(h.packageId) ?? 0))
-      if (open <= TOL) continue
-      const t = round3(Math.min(open, left))
-      clearedOf.set(h.packageId, round3((clearedOf.get(h.packageId) ?? 0) + t))
-      await tx.packageHandover.create({
-        data: {
-          packageId: h.packageId,
-          fromKind: 'VENDOR',
-          fromId: ctx.line.jobWorkerId,
-          toKind: 'STORE',
-          toId: ctx.storeId,
-          sentQty: 0,
-          receivedQty: sc.as === 'BY_COUNT' ? t : 0,
-          settledQty: t,
-          lossReasonId: sc.reasonId,
-          status: 'COUNTED',
-          referenceType: SHORT_CLEARED_REF,
-          referenceId: ctx.returnId,
-          referenceNumber: ctx.returnNumber,
-          sentById: ctx.userId,
-          receivedAt: new Date(),
-          receivedById: ctx.userId,
-        },
-      })
-      left = round3(left - t)
-    }
-    if (left > TOL) throw new AppError(`Only ${round3(sc.qty - left)} was held short on ${lineLabel(ctx.line)}.`, 409, 'OVER_SHORT')
+    await clearShortHeld(tx, ctx, sc)
     said.push(`${sc.qty} ${ctx.unit} short cleared (${sc.as === 'BY_COUNT' ? 'came back' : sc.as === 'LOSS' ? 'process loss' : 'lost'})`)
   }
   return said
+}
+
+/**
+ * Short held with no sticker, cleared (B12-2): came back by count, process loss, lost, or sent on to another
+ * job worker by count — against the hand-overs back that held it, oldest first, on this line's own challan.
+ */
+async function clearShortHeld(tx: Tx, ctx: ApplyCtx, sc: { qty: number; as: 'BY_COUNT' | 'LOSS' | 'LOST' | 'SENT_ON'; reasonId: string | null }) {
+  let left = sc.qty
+  const held0 = await tx.packageHandover.findMany({
+    where: { packageId: { in: [...ctx.line.rolls.keys()] }, status: 'COUNTED', referenceType: { in: [BACK_REF, UNUSED_REF] }, shortQty: { gt: 0 } },
+    orderBy: { createdAt: 'asc' },
+    select: { id: true, packageId: true, shortQty: true, settledQty: true, referenceId: true },
+  })
+  // Only shorts this line's own challan held: a roll sent again (rework) carries another challan's.
+  const ownReceipts = new Set((await tx.jobWorkReturn.findMany({ where: { id: { in: [...new Set(held0.map((h) => h.referenceId).filter((x): x is string => !!x))] }, challanId: ctx.line.challanId }, select: { id: true } })).map((r) => r.id))
+  const held = held0.filter((h) => !h.referenceId || ownReceipts.has(h.referenceId))
+  const cleared = await tx.packageHandover.groupBy({ by: ['packageId'], where: { packageId: { in: held.map((h) => h.packageId) }, status: 'COUNTED', referenceType: SHORT_CLEARED_REF }, _sum: { settledQty: true } })
+  const clearedOf = new Map(cleared.map((c) => [c.packageId, Number(c._sum.settledQty ?? 0)]))
+  for (const h of held) {
+    if (left <= TOL) break
+    const open = round3(Number(h.shortQty) - Number(h.settledQty) - (clearedOf.get(h.packageId) ?? 0))
+    if (open <= TOL) continue
+    const t = round3(Math.min(open, left))
+    clearedOf.set(h.packageId, round3((clearedOf.get(h.packageId) ?? 0) + t))
+    await tx.packageHandover.create({
+      data: {
+        packageId: h.packageId,
+        fromKind: 'VENDOR',
+        fromId: ctx.line.jobWorkerId,
+        toKind: 'STORE',
+        toId: ctx.storeId,
+        sentQty: 0,
+        receivedQty: sc.as === 'BY_COUNT' ? t : 0,
+        settledQty: t,
+        lossReasonId: sc.reasonId,
+        status: 'COUNTED',
+        referenceType: SHORT_CLEARED_REF,
+        referenceId: ctx.returnId,
+        referenceNumber: ctx.returnNumber,
+        sentById: ctx.userId,
+        receivedAt: new Date(),
+        receivedById: ctx.userId,
+      },
+    })
+    left = round3(left - t)
+  }
+  if (left > TOL) throw new AppError(`Only ${round3(sc.qty - left)} was held short on ${lineLabel(ctx.line)}.`, 409, 'OVER_SHORT')
 }
 
 /**
