@@ -51,6 +51,7 @@ import {
 } from '../lib/styleLists'
 import { onStyles, saveWashCareOption, someCodes, stylesWithWashCare } from '../lib/washCare'
 import { ensureJobWorkerStore } from '../services/jobWork/stores'
+import { bomHistory } from '../services/bomHistory.service'
 import { createStyleRecord, newStyleRoutingSchema, prepareStyleInput, styleInclude, type NewStyleRouting } from '../lib/styleSave'
 import { parameterValueClash } from '../lib/parameterValues'
 import {
@@ -3815,6 +3816,8 @@ const bomInclude = {
   baseSize: { select: { id: true, code: true, label: true } },
   approvedBy: { select: { id: true, name: true } },
   pricedBy: { select: { id: true, name: true } },
+  createdBy: { select: { id: true, name: true } },
+  updatedBy: { select: { id: true, name: true } },
   costLines: {
     orderBy: { sortOrder: 'asc' as const },
     include: { department: { select: { id: true, code: true, name: true } } },
@@ -4272,6 +4275,43 @@ router.get('/bom/:id', requirePermission(MODULE, 'view'), async (req: AuthReques
   res.json({ success: true, data: forViewer(req, (await withSampleRecord([bom]))[0]) })
 })
 
+/**
+ * A BOM's version history (the owner, 16 Dec 2026: "bom version history
+ * should get saved, who updated what and when"): its own change log, read
+ * from the audit trail (bomHistory.service), and the other versions of this
+ * style and colour, newest first, so the two can be read side by side —
+ * which version this is among, and what happened on this one.
+ */
+router.get('/bom/:id/history', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const bom = await prisma.bOM.findUnique({ where: { id: req.params.id }, select: { id: true, styleId: true, color: true, colors: true } })
+  if (!bom) throw new AppError('BOM not found', 404, 'NOT_FOUND')
+
+  const colours = bomColoursOf(bom)
+  const siblings = await prisma.bOM.findMany({
+    where: { styleId: bom.styleId, ...(colours.length ? bomForAnyColour(colours) : { color: null }) },
+    select: {
+      id: true,
+      version: true,
+      color: true,
+      colors: true,
+      status: true,
+      createdAt: true,
+      createdBy: { select: { id: true, name: true } },
+      approvedBy: { select: { id: true, name: true } },
+      approvedAt: true,
+    },
+    orderBy: { createdAt: 'desc' },
+  })
+
+  res.json({
+    success: true,
+    data: {
+      versions: siblings.map((s) => ({ ...s, isThis: s.id === bom.id })),
+      history: await bomHistory(prisma, bom.id),
+    },
+  })
+})
+
 router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const { lines, costLines, styleId, color, colors, version, notes, isActive, copiedFromId, routingId, baseSizeId } =
     createBomSchema.parse(req.body)
@@ -4347,6 +4387,8 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
         baseSizeId: copyBaseSize,
         notes: notes ?? null,
         isActive: isActive ?? true,
+        createdById: req.user!.id,
+        updatedById: req.user!.id,
         totalCost,
         labourCost: costing.labourCost,
         jobWorkCost: costing.jobWorkCost,
@@ -4499,6 +4541,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         ...(routingId !== undefined ? { routingId: routingId ?? null } : {}),
         ...(baseSizeId !== undefined ? { baseSizeId: baseSizeId ?? null } : {}),
         ...costs,
+        updatedById: req.user!.id,
       },
       include: bomInclude,
     })
@@ -4614,7 +4657,7 @@ router.patch(
         const theirs = bomColoursOf(o)
         if (mine.length === 0) {
           if (bomColourless(o)) {
-            await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE' } })
+            await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE', updatedById: req.user!.id } })
             madeObsolete.push({ id: o.id, version: o.version, colours: [] })
           }
           continue
@@ -4622,7 +4665,7 @@ router.patch(
         if (!theirs.some((c) => mineKeys.has(ck(c)))) continue
         const left = theirs.filter((c) => !mineKeys.has(ck(c)))
         if (left.length === 0) {
-          await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE' } })
+          await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE', updatedById: req.user!.id } })
           madeObsolete.push({ id: o.id, version: o.version, colours: theirs })
           continue
         }
@@ -4645,12 +4688,12 @@ router.patch(
             'BOM_SPLIT_CLASH',
           )
         }
-        await tx.bOM.update({ where: { id: o.id }, data: { color: primary, colors: [primary, ...left.filter((c) => c !== primary)] } })
+        await tx.bOM.update({ where: { id: o.id }, data: { color: primary, colors: [primary, ...left.filter((c) => c !== primary)], updatedById: req.user!.id } })
         split.push({ id: o.id, version: o.version, was: theirs, left: [primary, ...left.filter((c) => c !== primary)] })
       }
       return tx.bOM.update({
         where: { id: before.id },
-        data: { status: 'APPROVED', approvedById: req.user!.id, approvedAt: new Date() },
+        data: { status: 'APPROVED', approvedById: req.user!.id, approvedAt: new Date(), updatedById: req.user!.id },
         include: bomInclude,
       })
     })
@@ -4748,6 +4791,7 @@ router.patch(
         sellingPrice: price,
         pricedById: req.user!.id,
         pricedAt: new Date(),
+        updatedById: req.user!.id,
       },
       include: bomInclude,
     })
@@ -4823,6 +4867,8 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
         isActive: true,
         status: 'DRAFT',
         copiedFromId: source.id,
+        createdById: req.user!.id,
+        updatedById: req.user!.id,
         totalCost: source.totalCost,
         labourCost: source.labourCost,
         jobWorkCost: source.jobWorkCost,
@@ -4935,7 +4981,7 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
   // the version an order is costed against.
   const after = await prisma.bOM.update({
     where: { id: before.id },
-    data: { isActive: false, status: 'OBSOLETE' },
+    data: { isActive: false, status: 'OBSOLETE', updatedById: req.user!.id },
   })
 
   await writeAuditLog(req, {

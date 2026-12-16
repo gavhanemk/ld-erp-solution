@@ -152,6 +152,11 @@ export interface Bom {
   baseSize?: { id: string; code: string; label: string } | null
   approvedBy?: { id: string; name: string } | null
   approvedAt?: string | null
+  /** Who made it, and who changed it last — empty on BOMs from before 16 Dec 2026 that nobody has touched since. */
+  createdBy?: { id: string; name: string } | null
+  createdAt?: string | null
+  updatedBy?: { id: string; name: string } | null
+  updatedAt?: string | null
   routing?: { id: string; code: string; name: string; steps?: RoutingStepBrief[] } | null
   lines?: BomLine[]
 }
