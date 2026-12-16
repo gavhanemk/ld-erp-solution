@@ -562,7 +562,7 @@ router.get('/plannable', requirePermission(MODULE, 'view'), async (_req, res) =>
       lines: { select: { totalQty: true, moLines: { where: { mo: { status: { not: 'CLOSED' } } }, select: { totalQty: true } } } },
     },
     orderBy: [{ deliveryDate: { sort: 'asc', nulls: 'last' } }, { orderDate: 'asc' }],
-    take: 300,
+    // Every open order (16 Dec 2026): a cap of 300 left the newest off the picker once more were open.
   })
   res.json({
     success: true,

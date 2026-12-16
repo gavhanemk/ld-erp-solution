@@ -29,6 +29,7 @@ import { MaterialExceptionDialog } from './MaterialExceptionDialog'
 import { CancellationDialog } from './CancellationDialog'
 import { OrderLinesView, type OrderLineView } from './OrderLinesView'
 import { OrderReconciliation } from './OrderReconciliation'
+import { OrderProfit } from './OrderProfit'
 import { OPEN_ORDER_STATUSES, salesOrderStatus } from './status'
 import { confirmOrder, dispatchHref, orderCan, postReasonAction, REASON_ACTIONS, type ReasonAction } from './orderActions'
 
@@ -766,6 +767,8 @@ export function SalesOrderDetailDialog({
                         )}
                       </dl>
                     </Section>
+                    {/* What it earns: for those who may see costs & margins (16 Dec 2026). */}
+                    {can('masters.costing', 'view') && o.status !== 'DRAFT' && <OrderProfit orderId={o.id} />}
                   </div>
                 </div>
               </>

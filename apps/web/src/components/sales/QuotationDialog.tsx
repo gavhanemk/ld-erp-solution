@@ -24,6 +24,8 @@ import { JOB_WORK_SAC, orderTotals } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft, type SaleChargeType } from './SaleCharges'
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
 import { CustomerMasterDialog } from './CustomerMasterDialog'
+import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
+import { outsideBrandFormFields } from '@/components/masters/brandFormFields'
 import { ColourPicker } from './ColourPicker'
 import { ColourSizeGrid } from './ColourSizeGrid'
 import { useSalespersonPicker } from './SalespersonSelect'
@@ -122,6 +124,8 @@ const groupColours = (lines: LineDraft[]): LineDraft[] => {
 
 interface SavedQuote {
   id: string
+  /** The customer's brand it is quoted for, a reference only (Masters → Outside Brands). */
+  outsideBrandId?: string | null
   quoteNumber: string
   status: string
   /** Who made it: the name its printout signs with. */
@@ -312,6 +316,16 @@ export function QuotationDialog({
   const [brandId, setBrandId] = useState('')
   /** Picked by hand, or from the saved quotation: no longer follows the styles. */
   const [brandPicked, setBrandPicked] = useState(false)
+  /**
+   * The customer's brand it is quoted for (Masters → Outside Brands): a
+   * reference only, carried to the order — the number follows the in house
+   * brand (16 Dec 2026, the owner). Follows the styles until picked.
+   */
+  const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
+  const [outsideBrandId, setOutsideBrandId] = useState('')
+  const [outsidePicked, setOutsidePicked] = useState(false)
+  /** "+ Add new" in the Outside brand box: what was typed. */
+  const [outsideForm, setOutsideForm] = useState<string | null>(null)
   const [quoteDate, setQuoteDate] = useState(today())
   // The number a new quotation will take, shown before it is saved (9 Dec 2026); given on save.
   const [nextNumber, setNextNumber] = useState('')
@@ -372,6 +386,9 @@ export function QuotationDialog({
     setIsJobWork(false)
     setTypeTouched(false)
     setCustomerRef('')
+    setOutsideBrandId('')
+    setOutsidePicked(false)
+    setOutsideForm(null)
     setSalesperson('')
     setBillDiscount('')
     setTerms('')
@@ -382,7 +399,7 @@ export function QuotationDialog({
     setLoading(true)
     void (async () => {
       try {
-        const [c, it, st, sg, q, ct, hsn, ownBrands] = await Promise.all([
+        const [c, it, st, sg, q, ct, hsn, ownBrands, outside] = await Promise.all([
           fetchEveryPage<CustomerOption>((p) => `/masters/customers?active=true&limit=200&page=${p}`),
           fetchEveryPage<ItemOption>((p) => `/masters/items?type=FINISHED_GOOD&active=true&limit=200&page=${p}&sort=name&order=asc`),
           api.get<{ data: StyleOption[] }>('/sales/quotations/styles'),
@@ -395,10 +412,12 @@ export function QuotationDialog({
             rows: [] as Array<{ code: string; gstRate: string | number; isActive?: boolean }>,
           })),
           loadInHouseBrands().catch(() => [] as OwnBrand[]),
+          fetchEveryPage<{ id: string; name: string }>((p) => `/masters/brands?active=true&type=CUSTOM&limit=200&page=${p}`).catch(() => ({ rows: [] as Array<{ id: string; name: string }> })),
         ])
         if (!alive) return
         setCustomers([...c.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setBrands(ownBrands)
+        setOutsideBrands([...outside.rows].sort((a, b) => a.name.localeCompare(b.name)))
         setItems(it.rows)
         setStyles(st.data)
         setSizeGroups(sg.rows)
@@ -410,6 +429,8 @@ export function QuotationDialog({
           setCustomerId(s.customerId)
           setBrandId(s.brandId)
           setBrandPicked(true)
+          setOutsideBrandId(s.outsideBrandId ?? '')
+          setOutsidePicked(true)
           setQuoteDate(day(s.quoteDate))
           setValidUntil(day(s.validUntil))
           setIsJobWork(s.isJobWork)
@@ -521,6 +542,13 @@ export function QuotationDialog({
     const next = suggestedBrand(brands, lineBrandIds, isJobWork)
     if (next && next !== brandId) setBrandId(next)
   }, [brandPicked, brands, lineBrandIds, isJobWork, brandId])
+  // The outside brand follows the styles until picked: a customer's brand every garment's style is made under.
+  useEffect(() => {
+    if (outsidePicked) return
+    const first = lineBrandIds[0] ?? null
+    const theirs = first && lineBrandIds.every((id) => id === first) && outsideBrands.some((b) => b.id === first) ? first : ''
+    if (theirs !== outsideBrandId) setOutsideBrandId(theirs)
+  }, [outsidePicked, lineBrandIds, outsideBrands, outsideBrandId])
   const brand = brands.find((b) => b.id === brandId)
   const otherBrand = otherBrandLines(brand, lineBrandIds, brands)
   /** The style picker's groups: one per brand, by name, a style with none last. */
@@ -960,6 +988,7 @@ export function QuotationDialog({
     const body = {
       customerId,
       brandId: brandId || null,
+      outsideBrandId: outsideBrandId || null,
       quoteDate,
       validUntil: validUntil || null,
       isJobWork,
@@ -1132,6 +1161,48 @@ export function QuotationDialog({
                       ))}
                     </SmartSelect>
                   </Field>
+                  <Field
+                    label="Outside brand"
+                    icon={Tag}
+                    htmlFor="qt-outside"
+                    help={!outsidePicked && outsideBrandId ? "The styles' brand: change it if need be" : 'For reference: the number follows the in house brand'}
+                  >
+                    <SmartSelect
+                      id="qt-outside"
+                      className="form-input pl-9"
+                      value={outsideBrandId}
+                      onChange={(e) => {
+                        setOutsideBrandId(e.target.value)
+                        setOutsidePicked(true)
+                      }}
+                      createNoun="outside brand"
+                      onCreate={can('masters.brands', 'create') ? (typed) => setOutsideForm(typed) : undefined}
+                    >
+                      <option value="">None — not for a customer&apos;s brand</option>
+                      {outsideBrands.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  </Field>
+                  {outsideForm !== null && (
+                    <MasterQuickDialog<{ id: string; name: string; isActive?: boolean }>
+                      resource="brands"
+                      fields={outsideBrandFormFields}
+                      title="Outside Brand"
+                      columns={3}
+                      typed={outsideForm}
+                      onClose={() => setOutsideForm(null)}
+                      onDone={(row) => {
+                        setOutsideForm(null)
+                        if (row.isActive === false) return
+                        setOutsideBrands((list) => [...list.filter((b) => b.id !== row.id), { id: row.id, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+                        setOutsideBrandId(row.id)
+                        setOutsidePicked(true)
+                      }}
+                    />
+                  )}
                   <Field label="Type" htmlFor="qt-type">
                     <SmartSelect
                       id="qt-type"

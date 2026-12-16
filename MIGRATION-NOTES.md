@@ -7,6 +7,20 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 16 Dec 2026 — Outside brand on a quotation
+
+**Migration:** `20261216110000_quote_outside_brand`
+**Branch:** `feat/mo-form-colour-matrix` (after `20261216100000_so_outside_brand`)
+
+**What it changes:** additive only; no existing row changes.
+- `sales_quotations` gets `outsideBrandId` (nullable), a link to `brands`: the customer's brand it is quoted for — a
+  reference only, carried to the sales order made from it. The number still comes from `brandId`. `ON DELETE SET NULL`.
+
+**On live:** not applied. Apply it with the two outside-brand migrations below, before the branch's PR is merged.
+Safe against the running code. Demo (`lderp_demo`) has it since 16 Dec 2026.
+
+---
+
 ## 16 Dec 2026 — Outside brand on a sales order
 
 **Migration:** `20261216100000_so_outside_brand`

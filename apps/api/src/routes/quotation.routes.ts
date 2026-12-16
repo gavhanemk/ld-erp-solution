@@ -69,6 +69,8 @@ export const quoteSchema = z
     customerId: z.string().min(1, 'Pick a customer'),
     /** Picked on the form (an in-house brand); left out, worked out from the styles, as on an order. */
     brandId: z.string().min(1).optional().nullable(),
+    /** A customer's brand it is quoted for (Masters → Outside Brands): a reference only, carried to the order. */
+    outsideBrandId: z.string().min(1).optional().nullable(),
     quoteDate: z.coerce.date().optional(),
     validUntil: z.coerce.date().optional().nullable(),
     isJobWork: z.boolean().optional(),
@@ -166,6 +168,7 @@ async function priceQuote(tx: Prisma.TransactionClient, data: QuoteInput, opts: 
     createSalesOrderSchema.parse({
       customerId: data.customerId,
       brandId: data.brandId,
+      outsideBrandId: data.outsideBrandId ?? null,
       isJobWork: data.isJobWork,
       placeOfSupplyCode: data.placeOfSupplyCode || null,
       discountAmount: data.discountAmount,
@@ -195,6 +198,7 @@ async function priceQuote(tx: Prisma.TransactionClient, data: QuoteInput, opts: 
     header: {
       customerId: data.customerId,
       brandId: header.brandId,
+      outsideBrandId: header.outsideBrandId,
       isJobWork: data.isJobWork ?? false,
       customerRef: data.customerRef || null,
       salesperson: data.salesperson || null,
@@ -234,6 +238,7 @@ async function priceQuote(tx: Prisma.TransactionClient, data: QuoteInput, opts: 
 const quoteInclude = {
   customer: { select: { id: true, code: true, name: true, gstin: true, billingAddress: true, billingCity: true, billingState: true, billingPincode: true, phone: true } },
   brand: { select: { id: true, name: true } },
+  outsideBrand: { select: { id: true, name: true } },
   createdBy: { select: { id: true, name: true } },
   lines: {
     orderBy: { sortOrder: 'asc' },

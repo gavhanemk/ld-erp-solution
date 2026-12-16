@@ -707,6 +707,7 @@ export function SalesOrderDialog({
                     quoteNumber: string
                     customerId: string
                     brandId: string
+                    outsideBrandId?: string | null
                     isJobWork: boolean
                     customerRef: string | null
                     salesperson: string | null
@@ -837,6 +838,11 @@ export function SalesOrderDialog({
           if (quote.brandId) {
             setBrandId(quote.brandId)
             setBrandPicked(true)
+          }
+          // And its outside brand, a reference, as quoted.
+          if (quote.outsideBrandId) {
+            setOutsideBrandId(quote.outsideBrandId)
+            setOutsidePicked(true)
           }
           setReference(quote.quoteNumber)
           setSalesperson(quote.salesperson ?? '')

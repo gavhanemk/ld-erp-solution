@@ -1081,6 +1081,8 @@ model Brand {
   /// Manufacturing orders made under this customer's brand (an Outside Brand).
   outsideBrandMOs     ManufacturingOrder[] @relation("MOOutsideBrand")
   quotations          SalesQuotation[] @relation("QuoteBrand")
+  /// Quotations made for this customer's brand (an Outside Brand): a reference only.
+  outsideBrandQuotes  SalesQuotation[] @relation("QuoteOutsideBrand")
   styles              Style[]
   costCentre          CostCentre?
   purchaseOrders      PurchaseOrder[]  @relation("PurchaseOrderBrand")
@@ -7589,6 +7591,10 @@ model SalesQuotation {
   customer          Customer  @relation("QuoteCustomer", fields: [customerId], references: [id])
   brandId           String
   brand             Brand     @relation("QuoteBrand", fields: [brandId], references: [id])
+  /// A customer's brand it is quoted for (Masters → Outside Brands), when there
+  /// is one: a reference only, carried to the order — the number is brandId's.
+  outsideBrandId    String?
+  outsideBrand      Brand?    @relation("QuoteOutsideBrand", fields: [outsideBrandId], references: [id])
   quoteDate         DateTime  @default(now())
   validUntil        DateTime?
   /// DRAFT, SENT, WON (a sales order was made from it), LOST.
