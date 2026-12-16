@@ -1,10 +1,9 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { AlertCircle, FileSpreadsheet, ListOrdered, Plus, RefreshCw, Shirt, Users } from 'lucide-react'
+import { AlertCircle, FileSpreadsheet, ListOrdered, Plus, RefreshCw, Shirt } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { ActionMenu } from '@/components/tables/ActionMenu'
-import { RoutingAssignDialog } from '@/components/masters/routing/RoutingAssignDialog'
 import { ImportRoutingsDialog } from '@/components/masters/routing/ImportRoutingsDialog'
 import { cn } from '@/lib/utils'
 import { RoutingFormDialog, type Routing } from '@/components/masters/RoutingFormDialog'
@@ -31,7 +30,6 @@ export default function RoutingsPage() {
   // preset: a new routing begun from a style with none, made for that style;
   // with `from`, a copy of another routing to change for that style alone.
   const [dialog, setDialog] = useState<{ open: boolean; record: Routing | null; preset?: { styleId?: string; from?: Routing | null } | null }>({ open: false, record: null })
-  const [assigning, setAssigning] = useState(false)
   const [importing, setImporting] = useState<'routings' | 'styles' | null>(null)
 
   // "Customise for this style" on the Style form: ?customise=<routing>&style=<style> opens a copy of that routing for the style.
@@ -63,11 +61,6 @@ export default function RoutingsPage() {
           <button className="btn-ghost" onClick={() => setReloadKey((k) => k + 1)} aria-label="Refresh">
             <RefreshCw size={15} />
           </button>
-          {can('masters', 'edit') && (
-            <button className="btn-secondary" onClick={() => setAssigning(true)}>
-              <Users size={15} /> <span className="hidden sm:inline">Assign to styles</span>
-            </button>
-          )}
           <ActionMenu
             label="Excel import and export"
             items={[
@@ -133,15 +126,6 @@ export default function RoutingsPage() {
         Changing a routing makes a new version for orders to come; orders already running keep theirs. A style&apos;s page shows each step and where its orders stand.
       </p>
 
-      {assigning && (
-        <RoutingAssignDialog
-          onClose={() => setAssigning(false)}
-          onSaved={(m) => {
-            setMessage(m)
-            setReloadKey((k) => k + 1)
-          }}
-        />
-      )}
       {importing && <ImportRoutingsDialog kind={importing} onClose={() => setImporting(null)} onImported={() => setReloadKey((k) => k + 1)} />}
 
       <RoutingFormDialog
