@@ -37,7 +37,12 @@ Considered:
 
 - **One window for all modules:** `PreviewConfirmDialog` / `usePreviewConfirm` (`components/print/preview`), generalised from purchase-only naming; its letterhead comes from a shared `GET /api/print-header/:docType` that serves `getPrintHeader(docType)` for the document codes above, each behind the view permission of its own module (purchase keeps working).
 - **Per document:** extract the print page's layout into `components/print/docs/<Name>Document.tsx` taking `{ header, document }`; the print page fetches as today and renders it; the form builds the same `document` shape from its fields (`buildPreview`) and its Save opens the preview, whose Confirm runs the existing save.
+- **Where the sheet's data comes from (added 16 Dec 2026, after phase 1 went live as #181):**
+  - *From the form* (`buildPreview` in the browser) when the form holds everything the printout shows, priced by the same shared code the server saves with — Sales Invoice, Sales Order, Quotation.
+  - *From a server dry run* when the printout needs much more than the form holds (the customer's and order's details, stock, stickers, fabric trace): `POST …/preview` runs the form's own save inside a transaction, reads the print data with the print endpoint's own function, then rolls back (`apps/api/src/lib/dryRun.ts`). Nothing is kept — no document, no stock moved, no number, no entry in the books — and the number comes back empty. What the save would refuse is shown on the form before any preview, and Confirm & Save sends exactly the request the preview was drawn from. Delivery Challan, Credit Note, Payment Receipt, Customer Return.
+  - A save used this way must write only through its transaction: anything else (audit log, sticker printing, files, messages) stays in the route after it. A Postgres sequence is not rolled back, so a dry run that takes one leaves a gap in that series; prefer saves that don't, or say so.
 - **Order:** module by module — Sales first (7 documents), then Job Work In and Out, then Inventory / production, then Sampling and Accounts — each shown on localhost before the next.
+  - Job Work In and Out (owner's "ok", 16 Dec 2026): customer material receipt (CGRN), send-out challan (JW), job work order (JWO), receive note (JWB). Approve, release, cancel, close by hand, inspect / rework, settle, scrap and the job worker's bill entry save directly.
 
 ## Constraints
 
