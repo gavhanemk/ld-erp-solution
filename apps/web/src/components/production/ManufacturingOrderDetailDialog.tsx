@@ -16,6 +16,7 @@ import { useMoCancelled } from './useMoCancelled'
 import { StagesDialog } from './StagesDialog'
 import { MoDetailsDialog } from './MoDetailsDialog'
 import { LinkMoDialog } from './LinkMoDialog'
+import { SalesOrderDialog } from '@/components/sales/SalesOrderDialog'
 import { MoFlowStrip, currentMoTab, type MoFlowFacts, type MoTab } from './MoFlowStrip'
 import { MoProductionPanel } from './floor/MoProductionPanel'
 import { MoExtraMaterial } from './MoExtraMaterial'
@@ -367,6 +368,8 @@ export function ManufacturingOrderDetailDialog({
 
   // A direct order taken over by a sales order, or given back to stock.
   const [linking, setLinking] = useState(false)
+  // No open order fits it yet: a new one, filled in with what it makes.
+  const [creatingSoForMo, setCreatingSoForMo] = useState(false)
   const unlinkIt = async () => {
     if (!mo?.so) return
     if (!window.confirm(`Give ${mo.moNumber} back to ${directFor(mo)}? It is no longer made for ${mo.so.soNumber}.`)) return
@@ -1231,6 +1234,22 @@ export function ManufacturingOrderDetailDialog({
           onCancel={() => setLinking(false)}
           onLinked={(msg) => {
             setLinking(false)
+            void refresh(msg)
+          }}
+          onNewOrder={() => {
+            setLinking(false)
+            setCreatingSoForMo(true)
+          }}
+        />
+      )}
+      {creatingSoForMo && mo && (
+        <SalesOrderDialog
+          open
+          orderId={null}
+          fromMoId={mo.id}
+          onClose={() => setCreatingSoForMo(false)}
+          onSaved={(msg) => {
+            setCreatingSoForMo(false)
             void refresh(msg)
           }}
         />

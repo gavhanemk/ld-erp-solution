@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { ClipboardList, Link2, Loader2 } from 'lucide-react'
+import { ClipboardList, Link2, Loader2, Plus } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -23,7 +23,20 @@ interface Linkable {
  * the same finished item. Only orders with every style and colour it makes
  * are offered.
  */
-export function LinkMoDialog({ moId, moNumber, onCancel, onLinked }: { moId: string; moNumber: string; onCancel: () => void; onLinked: (message: string) => void }) {
+export function LinkMoDialog({
+  moId,
+  moNumber,
+  onCancel,
+  onLinked,
+  onNewOrder,
+}: {
+  moId: string
+  moNumber: string
+  onCancel: () => void
+  onLinked: (message: string) => void
+  /** No order fits yet: opens the Sales Order form filled in with what this MO makes. */
+  onNewOrder: () => void
+}) {
   const [orders, setOrders] = useState<Linkable[] | null>(null)
   const [soId, setSoId] = useState('')
   const [busy, setBusy] = useState(false)
@@ -97,6 +110,14 @@ export function LinkMoDialog({ moId, moNumber, onCancel, onLinked }: { moId: str
           <p className="text-muted-foreground text-sm">No open sales order has every style and colour {moNumber} makes.</p>
         )}
         {picked && <p className="form-help">From then on it shows {picked.customer}, under {picked.brand}.</p>}
+        <div className="border-border mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+          <p className="text-muted-foreground text-xs">
+            {orders && orders.length ? "Not one of these? Make a new order for it." : 'Make one instead, filled in with what it makes.'}
+          </p>
+          <button type="button" className="btn-secondary shrink-0" onClick={onNewOrder} disabled={busy}>
+            <Plus size={15} /> New sales order for this MO
+          </button>
+        </div>
       </Section>
     </FormFrame>
   )
