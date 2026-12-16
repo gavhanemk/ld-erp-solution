@@ -45,6 +45,7 @@ import { jobWorkPending } from '../apps/api/src/reports/definitions/job-work-pen
 import { orderLineFigures } from '../apps/api/src/services/jobWork/lineFigures.service'
 // @ts-expect-error a plain .mjs shared with check-job-work.mjs; tsx runs it as is
 import { makeJobWorkMo } from './zztest-job-work-mo.mjs'
+import { phaseB, resultsB } from './check-job-work-rolls-back'
 
 const API = (process.env.E2E_API || 'http://localhost:5114/api').replace(/\/+$/, '')
 const APPROVER_EMAIL = 'zztest.jw.approver@ldcottonmills.com'
@@ -98,6 +99,20 @@ async function unit(companyId: string, letter: 'A' | 'B', call: Call) {
   if (!okay(tied)) throw new Error(`Could not tie ${storeName} to ${name}: ${tied.status} ${tied.body?.message}`)
   return { supplier, store: await prisma.warehouse.findUniqueOrThrow({ where: { id: store.id } }) }
 }
+
+/**
+ * A challan line that went on stickers comes back by them (docs/15 §24): a rework
+ * challan carries the stickers held for rework (B5). Every one back whole, as
+ * processed; null when the line went without stickers.
+ */
+async function backOnStickers(challanLineId: string) {
+  const rolls = await prisma.jobWorkChallanRoll.findMany({ where: { lineId: challanLineId, packageId: { not: null } }, select: { packageId: true } })
+  if (!rolls.length) return null
+  const pkgs = await prisma.stockPackage.findMany({ where: { id: { in: rolls.map((r) => r.packageId!) } }, select: { id: true, qty: true } })
+  const back = pkgs.map((p) => ({ packageId: p.id, as: 'PROCESSED' as const, backQty: Number(p.qty), wholeRoll: true }))
+  return { receivedQty: 0, stickers: { rolls: back }, total: round3(back.reduce((t, r) => t + r.backQty, 0)) }
+}
+const onStickers = (b: Awaited<ReturnType<typeof backOnStickers>>) => (b ? { receivedQty: b.receivedQty, stickers: b.stickers } : {})
 
 /** ITC-04's filing frequency as it was before the run: put back at the end, whatever happens. */
 let restoreItc04: (() => Promise<unknown>) | null = null
@@ -362,6 +377,9 @@ async function main() {
   await phaseSeven({ call, B, fabric })
   await materialBalance()
   await moMaterialWarnings(call)
+  // Step B, the same sticker comes back (docs/15 §24 B10): counted in its own file, added in at the end.
+  const me = await prisma.user.findFirstOrThrow({ where: { email }, select: { id: true } })
+  await phaseB({ call, approverCall, userId: me.id })
 }
 
 /**
@@ -602,7 +620,9 @@ async function phaseFour(ctx: { call: Call; approverCall: Call; A: Unit; fabric:
   check('S1: the 12 go back for rework, with no new charge', okay(rw) && (await chargesOf(o1.id)).length === 1, [rw.status, rw.body?.message])
   if (!okay(rw)) return
   const rwChallan = await prisma.jobWorkChallan.findUniqueOrThrow({ where: { id: rw.body.data.id }, include: { lines: true } })
-  const rwBack = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store }])
+  const rwSt = await backOnStickers(rwChallan.lines[0].id)
+  if (rwSt) check('S1: the 12 held for rework went back on their own stickers (docs/15 §24 B5)', rwSt.total === 12, rwSt.total)
+  const rwBack = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store, ...onStickers(rwSt) }])
   const rwRec = rwBack.body?.data?.receipts?.[0]?.id as string
   const rwLine = rwRec ? await lineOfReceipt(rwRec) : null
   const rwQ = rwLine ? await inspect(rwRec, { returnLineId: rwLine.id, inspectedQty: 12, passedQty: 12, passedWarehouseId: passStore.id }) : null
@@ -1906,12 +1926,13 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
   const firstOut = async () => (await pendingOf(ol1))?.challanLines?.find((c: any) => c.id === c1.lines[0].id)?.out ?? 0
   const outBefore = await firstOut()
   const unnamed = await receive([{ orderLineId: ol1, receivedQty: 12, warehouseId: store }])
+  // The rework went on its stickers (B5): a receive by quantity alone is refused for that first, else for not naming the challan.
   check(
     `with ${outBefore} of ${c1.challanNumber} still out beside the rework challan, a receive that does not say which is refused`,
-    outBefore === 10 && unnamed.status === 400 && unnamed.body?.code === 'NAME_CHALLAN',
+    outBefore === 10 && unnamed.status === 400 && (unnamed.body?.code === 'NAME_CHALLAN' || unnamed.body?.code === 'STICKERS_EXPECTED'),
     [outBefore, unnamed.status, unnamed.body?.code, unnamed.body?.message],
   )
-  const back = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store }])
+  const back = await receive([{ orderLineId: ol1, challanLineId: rwChallan.lines[0].id, receivedQty: 12, warehouseId: store, ...onStickers(await backOnStickers(rwChallan.lines[0].id)) }])
   check(
     `the 12 come back on the rework challan, into the hold again, and ${c1.challanNumber} still has its 10 out`,
     back.status === 201 && back.body?.data?.receipts?.[0]?.challanNumber === rwChallan.challanNumber && (await firstOut()) === 10,
@@ -1938,7 +1959,7 @@ async function phaseThree(ctx: { call: Call; approverCall: Call; A: Unit; B: Uni
     )
     // Tidy: the 1 comes back and passes.
     if (rw2Challan) {
-      const back2 = await receive([{ orderLineId: ol1, challanLineId: rw2Challan.lines[0].id, receivedQty: 1, warehouseId: store }])
+      const back2 = await receive([{ orderLineId: ol1, challanLineId: rw2Challan.lines[0].id, receivedQty: 1, warehouseId: store, ...onStickers(await backOnStickers(rw2Challan.lines[0].id)) }])
       const back2Line = okay(back2) ? await prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: back2.body.data.receipts[0].id } }) : null
       if (back2Line) {
         // Back from round 2 (rework limit 2): a third rework of the same piece is refused.
@@ -2265,6 +2286,9 @@ main()
   .finally(async () => {
     await restoreItc04?.().catch(() => undefined)
     await prisma.lossReason.updateMany({ where: { name: { startsWith: 'ZZTEST JW ' } }, data: { isActive: false } }).catch(() => undefined)
+    const b = resultsB()
+    pass += b.pass
+    fail += b.fail
     console.log(`\n${pass} passed, ${fail} failed`)
     if (fail) process.exitCode = 1
     await prisma.$disconnect()
