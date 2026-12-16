@@ -47,6 +47,7 @@ import {
   cellCount,
   lineRequiredQty,
   normaliseSpec,
+  startingConstruction,
   repeatedBomLines,
   sampleSpecGaps,
   sizesInUse,
@@ -311,11 +312,14 @@ export async function createSample(tx: Tx, data: z.infer<typeof createSampleSche
     construction: '',
     techPackRef: '',
     patternRef: '',
+    constructionRows: startingConstruction(),
     colours: [],
     measurements: [],
     route: await routeTemplate(tx),
+    routeFrom: null,
     materials: [],
     notes: '',
+    reason: '',
   }
   await tx.sampleRound.create({
     data: { requestId: request.id, revision: 1, specification: json(specification) },
@@ -909,7 +913,9 @@ async function completeSpec(
   raw: unknown,
   owner: { brandId: string; customerId: string | null; styleId: string | null }
 ) {
-  const parsed = sampleSpecificationSchema.parse(raw)
+  // The round's reason is kept by the server (NEW_ROUND), never taken from what is sent.
+  const { reason: _sent, ...sent } = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const parsed = sampleSpecificationSchema.parse(sent)
   await shareStyle(tx, parsed.styleId)
   const s = await validateSpec(tx, parsed, owner)
   const full: SampleSpecification = { ...s, route: await fitRoute(tx, s.route) }
@@ -1345,9 +1351,11 @@ export async function actOnSample(
         fail('Released specifications are frozen. Make a new round to change them.')
       const patch = sampleDraftPatchSchema.parse(cmd.data)
       // A patch without its materials leaves the lines as the rows have them,
-      // and works their quantities out again for the grid as it now is.
+      // and works their quantities out again for the grid as it now is. The
+      // round's reason is the server's (NEW_ROUND), kept as it is.
+      const { reason, ...stored } = spec
       const draft = sampleDraftSchema.parse({
-        ...spec,
+        ...stored,
         ...patch,
         materials: patch.materials ?? currentLines(round),
       })
@@ -1357,7 +1365,7 @@ export async function actOnSample(
         draft: true,
         customerId: request.customerId,
       })
-      const saved: SampleSpecification = { ...s, route, materials }
+      const saved: SampleSpecification = { ...s, route, materials, reason: reason ?? '' }
       await tx.sampleRound.update({ where: { id: round.id }, data: { specification: json(saved) } })
       detail = { specification: saved }
       break
@@ -1365,7 +1373,8 @@ export async function actOnSample(
     case 'SAVE_SPEC': {
       if (round.state !== 'DRAFT')
         fail('Released specifications are frozen. Make a new round to change them.')
-      const { spec: s, warnings } = await completeSpec(tx, round, cmd.data, owner)
+      const { spec: done, warnings } = await completeSpec(tx, round, cmd.data, owner)
+      const s: SampleSpecification = { ...done, reason: spec.reason ?? '' }
       await tx.sampleRound.update({ where: { id: round.id }, data: { specification: json(s) } })
       after.warnings = warnings
       detail = { specification: s }
@@ -1375,12 +1384,13 @@ export async function actOnSample(
       if (round.state !== 'DRAFT') fail('Only a draft round can be released.')
       // The specification sent with the release, or the saved draft with its rows.
       const sent = cmd.data && typeof cmd.data === 'object' && 'styleId' in cmd.data
-      const { spec: s, warnings } = await completeSpec(
+      const { spec: done, warnings } = await completeSpec(
         tx,
         round,
         sent ? cmd.data : { ...spec, materials: currentLines(round) },
         owner
       )
+      const s: SampleSpecification = { ...done, reason: spec.reason ?? '' }
       after.warnings = warnings
       // The route as released: each step's process, department and who does it.
       await tx.sampleStage.createMany({
@@ -1808,6 +1818,8 @@ export async function actOnSample(
         colours,
         // Measured for the sizes it still makes.
         measurements: spec.measurements.filter((m) => sizes.includes(m.sizeId)),
+        // Why it was started: the tech pack's "What changed" starts from it (16 Dec 2026).
+        reason,
       }
       // The next round starts from this one's specification, its BOM lines
       // copied into rows of its own (new ids, nothing issued, the store

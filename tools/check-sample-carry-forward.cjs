@@ -112,7 +112,84 @@ async function main() {
     assert.ok(byName.get('Chest ½').howToMeasure.length > 10)
   })
 
-  // ── Later checks go here (tasks 2–5) ────────────────────────────────────────
+  // A releasable specification for a style, as the screen sends one.
+  const M = 'sample-size-M'
+  const sizeRun = (await db.size.findUniqueOrThrow({ where: { id: M } })).sizeGroupId
+  const opOf = Object.fromEntries(
+    (await db.operation.findMany({ where: { code: { in: ['EX-CUT', 'OP-STI', 'OP-FIN'] } } })).map((o) => [o.code, o])
+  )
+  const step = (op) => ({ operationId: op.id, name: '', kind: op.kind, departmentId: '', execution: 'IN_HOUSE', contractorId: null, vendorId: null, instructions: '' })
+  const line = (itemId, component, qtyPerPiece, colour = null) => ({
+    component, itemId, colour, departmentId: null, qtyPerPiece, wastagePct: 0, requiredQty: 0,
+    requiredOverride: false, overrideReason: '', source: 'PURCHASE', estRate: null, remarks: '',
+  })
+  const releasable = (styleId, over = {}) => ({
+    milestone: 'Fit sample',
+    styleId,
+    construction: 'Straight seam.',
+    techPackRef: '',
+    patternRef: 'ZZ-PATTERN-v1',
+    colours: [{ colour: 'White', sizes: [{ sizeId: M, qty: 2 }] }],
+    measurements: [{ name: 'Chest', sizeId: M, target: 50, tolerance: 0.5, unit: 'cm' }],
+    route: [step(opOf['EX-CUT']), step(opOf['OP-STI']), step(opOf['OP-FIN'])],
+    materials: [line('sample-fabric', 'Body', 2.5)],
+    notes: '',
+    ...over,
+  })
+  const styled = async (colors = ['White', 'Navy'], extra = {}) => {
+    const doc = await newRequest()
+    const made = await act(doc.id, 'CREATE_STYLE', { name: zz('shirt'), category: 'Shirt', sizeGroupId: sizeRun, colors, ...extra })
+    assert.equal(made.status, 200, JSON.stringify(made.body))
+    return made.body.data
+  }
+
+  // ── The specification's new fields ──────────────────────────────────────────
+  const fresh = await newRequest()
+  check('a new request’s round 1 starts with the construction table', () => {
+    const s = fresh.rounds[0].specification
+    assert.deepEqual(s.constructionRows.map((r) => r.area), ['Collar', 'Sleeve', 'Cuff', 'Placket', 'Pocket'])
+    assert.equal(s.reason, '')
+    assert.equal(s.routeFrom, null)
+  })
+  const bare = await styled()
+  const emptyRows = bare.rounds[0].specification.constructionRows
+  const noHow = await act(bare.id, 'RELEASE', releasable(bare.styleId, { construction: '', constructionRows: emptyRows }))
+  const filledRow = [{ area: 'Collar', seam: '301 lockstitch', spi: 12, finish: '', notes: '' }]
+  const saveRows = await act(bare.id, 'SAVE_DRAFT', { constructionRows: filledRow })
+  const withRow = await act(bare.id, 'RELEASE', releasable(bare.styleId, { construction: '', constructionRows: filledRow, materials: [] }))
+  check('release needs a construction row or notes, not the old instructions text', () => {
+    assert.equal(noHow.status, 400, JSON.stringify(noHow.body))
+    assert.equal(noHow.body.code, 'SPEC_INCOMPLETE')
+    assert.match(noHow.body.message, /Fill in how the sample is made: a construction row, or notes\./)
+    assert.doesNotMatch(noHow.body.message, /tech pack reference/i)
+    assert.equal(saveRows.status, 200, JSON.stringify(saveRows.body))
+    assert.equal(newest(saveRows.body.data).specification.constructionRows[0].spi, 12)
+    // Refused for its missing materials only: the construction row answers how it is made.
+    assert.notEqual(withRow.status, 200)
+    assert.doesNotMatch(withRow.body.message, /how the sample is made/)
+  })
+  const { normaliseSpec } = require('../packages/shared/src/sampling.ts')
+  check('an old saved spec reads with the new fields empty', () => {
+    assert.deepEqual(
+      [normaliseSpec({ construction: 'Old text' }).constructionRows, normaliseSpec({}).reason, normaliseSpec({}).routeFrom],
+      [[], '', null]
+    )
+  })
+  // A round released, judged as changes required, then a new round with its reason.
+  const judged = await styled(['White'])
+  const rel = await act(judged.id, 'RELEASE', releasable(judged.styleId))
+  assert.equal(rel.status, 200, JSON.stringify(rel.body))
+  await db.sampleRound.update({ where: { id: judged.rounds[0].id }, data: { state: 'CHANGES_REQUIRED' } })
+  const next = await act(judged.id, 'NEW_ROUND', 'Sleeve shortened 1 cm')
+  const afterSave = next.status === 200 ? await act(judged.id, 'SAVE_DRAFT', { notes: 'x' }) : next
+  check('a new round keeps why it was started', () => {
+    assert.equal(next.status, 200, JSON.stringify(next.body))
+    assert.equal(newest(next.body.data).specification.reason, 'Sleeve shortened 1 cm')
+    assert.equal(afterSave.status, 200, JSON.stringify(afterSave.body))
+    assert.equal(newest(afterSave.body.data).specification.reason, 'Sleeve shortened 1 cm')
+  })
+
+  // ── Later checks go here (tasks 3–5) ────────────────────────────────────────
 
   console.log(`\n${passed} carry-forward checks passed on local lderp_sampling.`)
 }

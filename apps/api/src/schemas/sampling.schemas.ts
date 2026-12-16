@@ -9,6 +9,7 @@ import {
   SAMPLE_MEASURE_MAX_POINTS,
   SAMPLE_ROUTE_MAX_STEPS,
   SAMPLE_ROUTE_MIN_STEPS,
+  SAMPLE_CONSTRUCTION_MAX_ROWS,
   STEP_EXECUTIONS,
   SAMPLE_MONEY_MAX,
   SAMPLE_DECISION_RESULTS,
@@ -141,12 +142,27 @@ const measurementList = z
 const pointsWithin = (list: Array<{ name: string }>) =>
   new Set(list.map((m) => m.name.trim().toLowerCase())).size <= SAMPLE_MEASURE_MAX_POINTS
 const POINTS_LIMIT = `Up to ${SAMPLE_MEASURE_MAX_POINTS} measurement points in one round.`
+// One row of the construction table (16 Dec 2026).
+const constructionRow = z
+  .object({
+    area: draftText(60),
+    seam: draftText(200),
+    spi: z.number().int().min(0).max(30).nullable(),
+    finish: draftText(200),
+    notes: draftText(500),
+  })
+  .strict()
 const specFields = {
   milestone: draftText(80),
   styleId: draftText(100),
   construction: draftText(4000),
   techPackRef: draftText(1000),
   patternRef: draftText(1000),
+  constructionRows: z
+    .array(constructionRow)
+    .max(SAMPLE_CONSTRUCTION_MAX_ROWS, `Up to ${SAMPLE_CONSTRUCTION_MAX_ROWS} construction rows`),
+  // The routing the route was filled from; checked against the masters at handover only.
+  routeFrom: z.string().trim().max(100).nullable(),
   colours: z.array(colourRow).max(30, 'Up to 30 colours in one round'),
   measurements: measurementList.refine(pointsWithin, POINTS_LIMIT),
   route: z
@@ -171,9 +187,13 @@ export const sampleSpecificationSchema = z
     ...specFields,
     milestone: text(80),
     styleId: id,
-    construction: text(4000),
-    techPackRef: text(1000),
+    // How it is made is the table or these notes (sampleSpecGaps); the tech pack
+    // reference is filled from the newest tech pack at release (16 Dec 2026).
+    construction: draftText(4000).default(''),
+    techPackRef: draftText(1000).default(''),
     patternRef: text(1000),
+    constructionRows: specFields.constructionRows.default([]),
+    routeFrom: specFields.routeFrom.default(null),
     colours: specFields.colours.min(1, 'Add at least one colour to make.'),
     measurements: measurementList
       .min(1, 'Add at least one measurement point.')

@@ -123,20 +123,52 @@ export interface SampleBomLine {
   estRate: number | null
   remarks: string
 }
+/**
+ * One row of how a sample is made (owner, 16 Dec 2026): the one construction
+ * table, kept with the specification and read by the tech pack.
+ */
+export interface SampleConstructionRow {
+  area: string
+  seam: string
+  /** Stitches per inch, a whole number. */
+  spi: number | null
+  finish: string
+  notes: string
+}
 export interface SampleSpecification {
   milestone: string
   styleId: string
+  /** Construction notes: what the table does not say (the whole instructions before 16 Dec 2026). */
   construction: string
+  /** Kept as released: filled from the newest tech pack (techPackRefFrom), typed only on older rounds. */
   techPackRef: string
   patternRef: string
+  /** The construction table. */
+  constructionRows: SampleConstructionRow[]
   /** The colour x size grid. */
   colours: SampleColourRow[]
   /** Per size, shared by every colour. */
   measurements: SampleMeasurement[]
   route: SampleRouteStep[]
+  /** The routing the route was filled from, if it was; null for the usual route or one typed. */
+  routeFrom: string | null
   /** A copy of the round's material rows, kept by the server. */
   materials: SampleBomLine[]
   notes: string
+  /** Why the round was started (NEW_ROUND); '' for round 1. Set by the server only, never sent. */
+  reason?: string
+}
+
+/** The areas a new round's construction table starts with. */
+export const STARTING_CONSTRUCTION_AREAS = ['Collar', 'Sleeve', 'Cuff', 'Placket', 'Pocket'] as const
+export const SAMPLE_CONSTRUCTION_MAX_ROWS = 60
+/** A new round's construction table: one empty row per starting area. */
+export function startingConstruction(): SampleConstructionRow[] {
+  return STARTING_CONSTRUCTION_AREAS.map((area) => ({ area, seam: '', spi: null, finish: '', notes: '' }))
+}
+/** Whether a construction row says anything beyond its area. */
+export function constructionFilled(row: SampleConstructionRow): boolean {
+  return !!(row.seam.trim() || row.finish.trim() || row.notes.trim() || (row.spi ?? 0) > 0)
 }
 
 /**
@@ -330,8 +362,10 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
 
   if (!spec.styleId) add('style', 'Make or link the style this request samples.')
   if (!spec.milestone.trim()) add('details', 'Name the milestone, such as Fit sample.')
-  if (!spec.construction.trim()) add('details', 'Describe how the sample is made.')
-  if (!spec.techPackRef.trim()) add('details', 'Give the tech pack reference.')
+  // How it is made: the construction table, or notes (16 Dec 2026). The tech pack
+  // reference is no longer typed: release records the newest tech pack.
+  if (!(spec.constructionRows ?? []).some(constructionFilled) && !spec.construction.trim())
+    add('details', 'Fill in how the sample is made: a construction row, or notes.')
   if (!spec.patternRef.trim()) add('details', 'Give the pattern reference.')
 
   // The grid.
@@ -557,6 +591,17 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
     construction: text(s.construction),
     techPackRef: text(s.techPackRef),
     patternRef: text(s.patternRef),
+    // A round saved before the table (16 Dec 2026) has none: its text says how it is made.
+    constructionRows: list(s.constructionRows).map((r) => {
+      const spi = Number(r.spi)
+      return {
+        area: text(r.area),
+        seam: text(r.seam),
+        spi: r.spi === null || r.spi === undefined || r.spi === '' || !Number.isInteger(spi) || spi < 0 || spi > 30 ? null : spi,
+        finish: text(r.finish),
+        notes: text(r.notes),
+      }
+    }),
     colours,
     measurements: list(s.measurements).map((m) => ({
       name: text(m.name),
@@ -566,8 +611,10 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
       unit: m.unit === 'in' ? 'in' : 'cm',
     })),
     route,
+    routeFrom: text(s.routeFrom) || null,
     materials,
     notes: text(s.notes),
+    reason: text(s.reason),
   }
 }
 
