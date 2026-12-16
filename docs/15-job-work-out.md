@@ -1368,7 +1368,7 @@ Owner's garment job-work review, steps A and F (no migration).
 
 **F. One MO, two ways out.** An MO's material can be issued to its departments on a requisition or sent to a job worker on Send out; the same item going both ways is sent twice. `GET /inventory/job-work/mo-material?moId=&itemIds=` lists, per item, the requisitions that issued it to the MO and the challans (not rework challans, the same pieces again) that sent it for the MO. Send out (a new order for an MO, or an MO's order) warns of the requisitions; the requisition's issue (its window, and the bulk issue) warns of the challans. A warning only: nothing is refused. Checks: an issued requisition named, a challan named, nothing for an item that went neither way.
 
-## 24. Step B design: the same sticker comes back (owner, 15–16 Dec 2026) — DESIGN v2, waiting for the owner's OK
+## 24. Step B design: the same sticker comes back (owner, 15–16 Dec 2026) — APPROVED 16 Dec 2026, being built
 
 **Today.**
 - Send out keeps a roll's or box's sticker: it moves to the job worker's store, and a part sent gets a child sticker (`cutOffForMove`).
@@ -1555,3 +1555,28 @@ The cases:
 Plus `tools/check-challan-rolls.ts` unchanged and passing, and the B8 check on every by-sticker line of the database.
 
 **Database impact:** one additive migration, two columns on `job_work_return_lines` and one new enum. Everything else uses existing tables.
+
+### B12. Five more points (owner, 16 Dec 2026), approved with the build
+
+1. **Sent on to another job worker.** The balance rule is checked on onward challans, on their cancel, and on Send back for rework.
+   - Today `createJobWorkChallan` fills the parent challan lines in turn (take = min(out, need)). So 60 m picked from JW-1 and 60 m from JW-2 can settle 120 m on JW-1 and none on JW-2.
+   - Each parent line is now settled **by the rolls picked from it**, and the material value and GST base date follow the same split.
+   - A parent line with stickers needs its rolls picked, or is sent on **by count with a reason**.
+2. **Short with no sticker** stays with the job worker: it keeps its GST date, and keeps the order open. It is cleared by:
+   - a later receipt (by count);
+   - process loss, with a reason;
+   - or **Write off as lost**.
+
+   Clearing it never touches another roll's sticker.
+3. **A torn sticker, roll known:** picked from the list and reprinted. It counts as *picked, not scanned* (the hand-over's `scanned` = false). It is **not** in the by-count %.
+4. **By-count reason:** the two columns stay. The clerk picks one reason for the line; there is no fixed order (replaces B11-7's order).
+5. **A receipt refused because a sticker is still open** offers three ways out:
+   - *it came back too* (add it);
+   - *it is still there* (correct the quantity received);
+   - or *used / process loss / lost*.
+
+Extra checks:
+- rolls from two challans sent on together, then cancelled;
+- a stickered line sent on with no rolls picked;
+- a short cleared each of the three ways;
+- a torn sticker picked from the list is not in the by-count %.
