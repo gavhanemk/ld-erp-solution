@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import type { z } from 'zod'
 import { prisma, Prisma } from '@ld-erp/database'
-import type { ItemType, LossPaidBy, MOStatus } from '@prisma/client'
+import type { ItemType, JobWorkByCountReason, LossPaidBy, MOStatus } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
@@ -71,6 +71,7 @@ import { assertOwnersFitOrder } from '../services/ownership.service'
 import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { lockChallans } from '../services/jobWork/locks'
+import { applyStickersBack, assertBalanceKept, stickerLines, undoStickersBack, type StickerLine, type StickerPlan } from '../services/jobWork/rollsBack.service'
 import { kindOf as lossKindOf, namedReasons } from '../services/jobWork/lossReasons'
 import { chargeFor, chargeTerms, propose, recordCharge, undoChargesOf, type ChargeTerms } from '../services/jobWork/charges.service'
 import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
@@ -6534,6 +6535,11 @@ type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> 
       lostQty?: number
       lostReasonId?: string | null
       lostPaidBy?: LossPaidBy | null
+      /** Received by count, and why (docs/15 §24 B11). */
+      byCountQty?: number
+      byCountReason?: JobWorkByCountReason | null
+      /** Came back by sticker: what happens to the line's stickers, carried out after the stock is written. */
+      stickerPlan?: { plan: StickerPlan; line: StickerLine }
     }
   >
 }
@@ -6587,7 +6593,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     // The same thing back: every piece settled is good, rejected, damaged,
     // wasted or lost. "600 sent, 597 back" must say where the other 3 went.
     if (line.itemId === o.line.itemId) {
-      const accounted = round3(line.receivedQty + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0) + (line.lostQty ?? 0))
+      const accounted = round3(line.receivedQty + (line.unworkedQty ?? 0) + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0) + (line.lostQty ?? 0))
       if (accounted !== round3(line.consumedQty)) {
         throw new AppError(
           `${nameWithShade(o.line.item)}: ${line.receivedQty} good + ${line.rejectedQty ?? 0} rejected + ${line.damagedQty ?? 0} damaged + ${line.wastedQty ?? 0} wasted${line.lostQty ? ` + ${line.lostQty} lost` : ''} is ${accounted}, but ${line.consumedQty} is being settled. They have to add up.`,
@@ -6646,6 +6652,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
           unworkedQty: l.unworkedQty ?? 0,
           actualUseReason: l.actualUseReason?.trim() || null,
           inspectionStatus: hold && l.receivedQty > 0 ? 'TO_INSPECT' : 'NOT_REQUIRED',
+          byCountQty: l.byCountQty ?? 0,
+          byCountReason: l.byCountReason ?? null,
         })),
       },
     },
@@ -6661,6 +6669,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
   }
   for (const line of created.lines) {
     const o = outstanding.get(line.challanLineId)!
+    // Came back by sticker (docs/15 §24): the stock moves leave the stickers to the plan, which moves exactly the ones named.
+    const byRolls = data.lines.find((x) => x.challanLineId === line.challanLineId && x.stickerPlan)?.stickerPlan ?? null
     const consumed = Number(line.consumedQty)
     const received = Number(line.receivedQty)
     const damaged = Number(line.damagedQty)
@@ -6687,6 +6697,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       referenceId: created.id,
       transactionDate: when,
       notes: `${returnNumber} against ${challan.challanNumber}`,
+      ...(byRolls ? { stickers: 'caller' as const } : {}),
     })
     // What the input used was worth as it left the unit's floor, to the paisa: its parts, when the
     // movement out split (the last piece carrying the remainder), not just the first part's rate.
@@ -6723,8 +6734,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
         notes: `${returnNumber}: back unworked from ${challan.jobWorker.name}`,
       })
     }
-    if (received <= 0 && rejected <= 0 && damaged <= 0) continue
-
+    if (received > 0 || rejected > 0 || damaged > 0) {
     // Whatever arrived comes into our store, carrying the value of the
     // material it was made from. Forty metres at ₹200 returning as three
     // hundred panels makes each panel worth ₹26.6667 (to four places), and
@@ -6785,6 +6795,30 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
         grade: 'R',
         notes: `${returnNumber}: rejected on return from ${challan.jobWorker.name}`,
       })
+    }
+    }
+
+    // The line's stickers, now the stock is written: back as themselves, cut, closed, made new (docs/15 §24).
+    if (byRolls) {
+      const backItem = await tx.item.findUniqueOrThrow({ where: { id: line.itemId }, select: { uom: { select: { symbol: true } } } })
+      const by = userId ?? challan.sentById
+      if (!by) throw new AppError('Say who received it back.', 400, 'NO_USER')
+      await applyStickersBack(
+        tx,
+        {
+          returnId: created.id,
+          returnNumber,
+          returnLineId: line.id,
+          line: byRolls.line,
+          jobWorkerName: challan.jobWorker.name,
+          storeId: line.warehouseId,
+          grade: hold ? 'Q' : 'A',
+          spot: { itemId: line.itemId, ownership: o.line.ownership, ownerCustomerId: o.line.ownerCustomerId, brandId: share },
+          unit: backItem.uom?.symbol ?? '',
+          userId: by,
+        },
+        byRolls.plan,
+      )
     }
   }
 
@@ -7188,6 +7222,10 @@ export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: stri
   const why = `${before.returnNumber} cancelled: ${reason}`
   // Its stickers come off first, so taking the goods out does not take another receipt's down instead.
   await withdrawStickers(tx, { type: 'JOB_WORK_RETURN', id: before.id, ref: before.returnNumber }, why, user.id)
+  // Rolls it took back by sticker go back as they were — at the job worker, closed ones open again,
+  // pieces it cut put back (docs/15 §24 B6) — before the stock comes out, so nothing is taken oldest first.
+  const balanceBefore = await stickerLines(tx, before.lines.map((l) => l.challanLineId))
+  await undoStickersBack(tx, { returnId: before.id, returnNumber: before.returnNumber, userId: user.id })
   const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: before.id }, orderBy: { createdAt: 'asc' } })
   // What came into our store goes out first; then what it settled is back on the unit's floor.
   for (const r of rows.filter((x) => Number(x.inQty) > 0)) {
@@ -7245,6 +7283,8 @@ export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: stri
       ...(reopened ? { closedAt: null, closedById: null, closeReason: null } : {}),
     },
   })
+  // The balance rule kept on its lines sent with stickers (docs/15 §24).
+  await assertBalanceKept(tx, balanceBefore, before.challan.jobWorker.name)
   return { before, cancelled, reopened }
 }
 
