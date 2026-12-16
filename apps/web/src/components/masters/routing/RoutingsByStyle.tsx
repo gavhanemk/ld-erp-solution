@@ -36,19 +36,15 @@ import { DeletedRoutings } from './DeletedRoutings'
 
 /**
  * Masters → Routings, style by style: four small counts on top (each
- * narrows the list), and one table grouped by style — the style named once,
- * in a cell beside all of its rows, and a row for each of its routings:
+ * narrows the list), and one row a style — the routing new orders take,
+ * its status, its steps, and where its orders stand:
  *
  *   Style │ Routing · Status · Steps · Orders · Where the work is · Last changed · Actions
  *
- * A style with no routing has one row saying so, with Make routing. A
- * style's orders that have not been given a routing yet — an order takes its
- * steps once its materials are issued — have a row of their own, naming the
- * routing they will take.
- *
- * Opened (the arrow beside a routing's name), a row shows the steps in order
- * and every order made with it: MO, sales order and customer, colour,
- * pieces, the version it was given and where it is.
+ * Opened, a style's row shows three things underneath: the steps of the
+ * routing in use, every routing the style has ever had (so an old, stopped
+ * one is still there to look at), and every order it has made — on
+ * whichever routing, or waiting for one.
  *
  * Read from GET /masters/routings/by-style. Editing, locking, stopping and
  * deleting are the same calls the "All routings" tab makes.
@@ -107,12 +103,6 @@ interface ListResponse {
   pagination: { total: number; pages: number }
 }
 
-/** One row beside a style: one of its routings, the row saying it has none, or its orders not given one yet. */
-type Line =
-  | { type: 'routing'; key: string; routing: StyleRouting; orders: StyleOrder[] }
-  | { type: 'none'; key: string }
-  | { type: 'waiting'; key: string; orders: StyleOrder[]; takes: StyleRouting | null }
-
 const SHOW_LABEL: Record<Show, string> = {
   ALL: 'All styles',
   OWN: 'With their own routing',
@@ -133,19 +123,15 @@ const MO_STATUS: Record<string, string> = {
   CLOSED: 'Closed',
 }
 
-/** Columns: Style, Routing, Status, Steps, Orders, Where the work is, Last changed, Actions. */
-const COLS = 8
+/** Columns: the toggle, Style, Routing, Status, Steps, Orders, Where the work is, Last changed, Actions. */
+const COLS = 9
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
-/** A style's rows: its routings (the one new orders take first), the row saying it has none, then its waiting orders. */
-function linesOf(g: StyleGroup): Line[] {
-  const out: Line[] = []
-  const routings = [...g.routings].sort((a, b) => Number(b.takesNew) - Number(a.takesNew) || Number(b.isActive) - Number(a.isActive))
-  for (const r of routings) out.push({ type: 'routing', key: `${g.style.id}:${r.id}`, routing: r, orders: g.orders.filter((o) => o.routingId === r.id) })
-  if (!routings.length) out.push({ type: 'none', key: `${g.style.id}:none` })
-  const waiting = g.orders.filter((o) => !o.routingId)
-  if (waiting.length) out.push({ type: 'waiting', key: `${g.style.id}:waiting`, orders: waiting, takes: routings.find((r) => r.takesNew) ?? null })
-  return out
+/** A style's routings, the one new orders take first, then the rest, newest version first. */
+function sortedRoutings(g: StyleGroup): StyleRouting[] {
+  return [...g.routings].sort(
+    (a, b) => Number(b.takesNew) - Number(a.takesNew) || Number(b.isActive) - Number(a.isActive) || b.version - a.version,
+  )
 }
 
 /** "Shared by every Shirt style" — whom a routing is for, when it is not made for the style it sits beside. */
@@ -167,7 +153,7 @@ function whereText(o: StyleOrder) {
 
 /**
  * Each running order once, where its slowest colour is: an order with two
- * colours at Stitching and Fusing is at Fusing. The opened row lists each colour.
+ * colours at Stitching and Fusing is at Fusing.
  */
 function runningOrders(orders: StyleOrder[]) {
   const behind = (o: StyleOrder) => (o.staged ? o.done : -1)
@@ -180,7 +166,7 @@ function runningOrders(orders: StyleOrder[]) {
   return [...by.values()]
 }
 
-/** The orders running on a row, put together: "2 at Stitching, 1 steps not loaded". */
+/** The orders running on a style, put together: "2 at Stitching, 1 steps not loaded". */
 function whereSummary(orders: StyleOrder[]) {
   const running = runningOrders(orders)
   if (!running.length) return null
@@ -202,6 +188,44 @@ function statusOf(r: StyleRouting, orders: StyleOrder[]) {
   if (!r.isActive) return { badge: 'badge-neutral', label: 'Stopped', sub: orders.length ? 'kept for its orders' : 'not offered' }
   if (r.takesNew) return { badge: 'badge-success', label: 'In use', sub: 'new orders take this' }
   return { badge: 'badge-info', label: 'Spare', sub: 'new orders take another' }
+}
+
+/** What a whole style is doing, for the summary row: one badge, from its routings. */
+function styleStatus(routings: StyleRouting[]): { badge: string; label: string; sub: string } {
+  if (!routings.length) return { badge: 'badge-warning', label: 'No routing', sub: 'needs one' }
+  if (routings.some((r) => r.isActive && r.takesNew)) return { badge: 'badge-success', label: 'In use', sub: 'new orders take this' }
+  return { badge: 'badge-warning', label: 'No active routing', sub: 'every routing here is stopped' }
+}
+
+/** What can be done to one routing, wherever it is shown: the summary row's own, or one in the version list. */
+function routingActions(
+  r: StyleRouting,
+  styleId: string,
+  handlers: {
+    onEdit: (id: string) => void
+    onToggleLock: (r: StyleRouting) => void
+    onToggleActive: (r: StyleRouting) => void
+    onDelete: (r: StyleRouting) => void
+  },
+  perms: { mayEdit: boolean; mayDelete: boolean },
+  deleteBlock: string | null,
+): RowAction[] {
+  const shared = sharedText(r)
+  return [
+    ...(perms.mayEdit
+      ? [
+          { key: 'edit', label: shared ? `Edit (${shared.toLowerCase()})` : 'Edit', icon: <Pencil size={14} />, onClick: () => handlers.onEdit(r.id) },
+          { key: 'lock', label: r.isLocked ? 'Unlock' : 'Lock, so nobody changes its steps', icon: r.isLocked ? <Unlock size={14} /> : <Lock size={14} />, onClick: () => handlers.onToggleLock(r) },
+          r.isActive
+            ? { key: 'stop', label: 'Stop using on new orders', icon: <Ban size={14} />, onClick: () => handlers.onToggleActive(r) }
+            : { key: 'again', label: 'Use again', icon: <RotateCcw size={14} />, onClick: () => handlers.onToggleActive(r) },
+        ]
+      : []),
+    { key: 'style', label: 'Open the style page', icon: <ExternalLink size={14} />, href: `/masters/routings/style/${styleId}` },
+    ...(perms.mayDelete && !shared
+      ? [{ key: 'delete', label: 'Delete for good', icon: <Trash2 size={14} />, onClick: () => handlers.onDelete(r), danger: true, disabled: !!deleteBlock, hint: deleteBlock ?? undefined }]
+      : []),
+  ]
 }
 
 export function RoutingsByStyle({
@@ -229,7 +253,7 @@ export function RoutingsByStyle({
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [show, setShow] = useState<Show>('ALL')
-  /** The row opened, by its key. */
+  /** The style opened, by its id. One at a time. */
   const [expanded, setExpanded] = useState<string | null>(null)
   /** The window of deleted routings, to bring one back. */
   const [binOpen, setBinOpen] = useState(false)
@@ -296,10 +320,29 @@ export function RoutingsByStyle({
     }
   }
 
+  const onToggleLock = (r: StyleRouting) =>
+    void act(() => api.patch(`/masters/routings/${r.id}`, { isLocked: !r.isLocked }), r.isLocked ? 'Unlocked.' : 'Locked.')
+
+  const onToggleActive = (r: StyleRouting) => {
+    if (r.isActive) {
+      if (!confirm(`Stop offering "${r.name}" on new orders? Orders that already have its steps keep them.`)) return
+      void act(() => api.patch(`/masters/routings/${r.id}`, { isActive: false }), 'No longer offered.')
+    } else {
+      void act(() => api.patch(`/masters/routings/${r.id}`, { isActive: true }), 'Offered again.')
+    }
+  }
+
+  const onDeleteRouting = (r: StyleRouting) => {
+    if (!confirm(`Delete "${r.name}" for good? Its steps go with it. This cannot be undone.`)) return
+    void act(() => api.delete(`/masters/routings/${r.id}`), 'Deleted.')
+  }
+
   /** A tile narrows the list to its styles; pressed again, back to all. */
   const pick = (v: Show) => setShow((cur) => (cur === v ? 'ALL' : v))
   const narrowed = !!debounced || show !== 'ALL'
   const mayCreate = can('masters', 'create')
+  const mayEdit = can('masters', 'edit')
+  const mayDelete = can('masters', 'delete')
   const tiles: Array<{ key: Show; icon: React.ElementType; tone: string; label: string; sub: string; warn?: boolean }> = [
     { key: 'OWN', icon: Route, tone: TONE.teal, label: 'Own routing', sub: 'a routing made for the style' },
     { key: 'SHARED', icon: Share2, tone: TONE.sky, label: 'Shared routing', sub: "a category's or any style's" },
@@ -391,17 +434,19 @@ export function RoutingsByStyle({
               {/* Each column a set share of the width, so every row lines up and a wider screen spreads the room evenly; the routing's name takes what is left. */}
               <table className="data-table table-compact w-full min-w-[1200px] table-fixed">
                 <colgroup>
-                  <col style={{ width: '17%' }} />
+                  <col style={{ width: 36 }} />
+                  <col style={{ width: '15%' }} />
                   <col />
-                  <col style={{ width: '9.5%' }} />
-                  <col style={{ width: '12%' }} />
                   <col style={{ width: '9%' }} />
-                  <col style={{ width: '14%' }} />
-                  <col style={{ width: '10%' }} />
+                  <col style={{ width: '11%' }} />
+                  <col style={{ width: '8%' }} />
+                  <col style={{ width: '13%' }} />
+                  <col style={{ width: '9%' }} />
                   <col style={{ width: 90 }} />
                 </colgroup>
                 <thead>
                   <tr className="bg-secondary [&>th]:whitespace-nowrap">
+                    <th />
                     <th>Style</th>
                     <th>Routing</th>
                     <th>Status</th>
@@ -414,105 +459,204 @@ export function RoutingsByStyle({
                 </thead>
                 <tbody>
                   {groups.map((g, gi) => {
-                    const lines = linesOf(g)
-                    // The style's cell runs down beside all of its rows, an opened row's details too.
-                    const span = lines.length + (lines.some((l) => l.key === expanded) ? 1 : 0)
+                    const open = expanded === g.style.id
+                    const toggle = () => setExpanded(open ? null : g.style.id)
+                    const routings = sortedRoutings(g)
+                    const primary = routings[0] ?? null
+                    const status = styleStatus(routings)
+                    const chain = primary ? primary.steps.map((s) => s.name) : []
+                    const preview = chain.length > 2 ? `${chain[0]} → … → ${chain[chain.length - 1]}` : chain.join(' → ')
+                    const where = whereSummary(g.orders)
+                    const lastChanged = routings.length ? routings.reduce((a, b) => (new Date(a.updatedAt) > new Date(b.updatedAt) ? a : b)) : null
+                    const hasDetail = routings.length > 0 || g.orders.length > 0
+                    const ordersByRouting = new Map<string, StyleOrder[]>()
+                    for (const o of g.orders) {
+                      if (!o.routingId) continue
+                      const arr = ordersByRouting.get(o.routingId) ?? []
+                      arr.push(o)
+                      ordersByRouting.set(o.routingId, arr)
+                    }
+                    const routingsById = new Map(g.routings.map((r) => [r.id, r]))
+                    const actions: RowAction[] = primary
+                      ? routingActions(
+                          primary,
+                          g.style.id,
+                          { onEdit: (id) => void edit(id), onToggleLock, onToggleActive, onDelete: onDeleteRouting },
+                          { mayEdit, mayDelete },
+                          primary.isLocked ? 'Unlock it first' : (ordersByRouting.get(primary.id)?.length ?? 0) ? 'Orders were made with it: stop using it instead' : primary.boms ? 'A BOM points at it: stop using it instead' : null,
+                        )
+                      : [{ key: 'style', label: 'Open the style page', icon: <ExternalLink size={14} />, href: `/masters/routings/style/${g.style.id}` }]
+
                     return (
                       <Fragment key={g.style.id}>
-                        {lines.map((line, li) => {
-                          const open = expanded === line.key
-                          const toggle = () => setExpanded(open ? null : line.key)
-                          const styleCell = li === 0 ? <StyleCell group={g} rowSpan={span} /> : null
-                          const last = li === lines.length - 1 && !open
-                          const first = gi === 0 && li === 0
-                          return (
-                            <Fragment key={line.key}>
-                              {line.type === 'routing' ? (
-                                <RoutingRow
-                                  styleCell={styleCell}
-                                  styleId={g.style.id}
-                                  routing={line.routing}
-                                  orders={line.orders}
-                                  first={first}
-                                  last={last}
-                                  open={open}
-                                  busy={busy}
-                                  onToggle={toggle}
-                                  onEdit={() => void edit(line.routing.id)}
-                                  onLock={() =>
-                                    void act(
-                                      () => api.patch(`/masters/routings/${line.routing.id}`, { isLocked: !line.routing.isLocked }),
-                                      line.routing.isLocked ? 'Unlocked.' : 'Locked.',
-                                    )
-                                  }
-                                  onStop={() => {
-                                    if (confirm(`Stop offering "${line.routing.name}" on new orders? Orders that already have its steps keep them.`)) {
-                                      void act(() => api.patch(`/masters/routings/${line.routing.id}`, { isActive: false }), 'No longer offered.')
-                                    }
-                                  }}
-                                  onUseAgain={() => void act(() => api.patch(`/masters/routings/${line.routing.id}`, { isActive: true }), 'Offered again.')}
-                                  onDelete={() => {
-                                    if (confirm(`Delete "${line.routing.name}" for good? Its steps go with it. This cannot be undone.`)) {
-                                      void act(() => api.delete(`/masters/routings/${line.routing.id}`), 'Deleted.')
-                                    }
-                                  }}
-                                />
-                              ) : line.type === 'none' ? (
-                                <tr data-row tabIndex={first ? 0 : -1} className={cn(last && '!border-b-border')}>
-                                  {styleCell}
-                                  <td>
-                                    <div className="flex items-center gap-2">
-                                      <span className="text-muted-foreground text-sm">None yet</span>
-                                      {mayCreate && (
-                                        <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => onNew(g.style.id)} disabled={busy}>
-                                          <Plus size={13} /> Make routing
-                                        </button>
-                                      )}
-                                    </div>
-                                  </td>
-                                  <td>
-                                    <span className="badge-warning">No routing</span>
-                                    <div className="text-muted-foreground mt-0.5 truncate text-[11px]">needs one</div>
-                                  </td>
-                                  <td className="text-muted-foreground">—</td>
-                                  <td className="text-muted-foreground text-xs">None yet</td>
-                                  <td className="text-muted-foreground">—</td>
-                                  <td className="text-muted-foreground">—</td>
-                                  <td />
-                                </tr>
-                              ) : (
-                                <WaitingRow styleCell={styleCell} line={line} first={first} last={last} open={open} onToggle={toggle} />
+                        <tr data-row tabIndex={gi === 0 ? 0 : -1} className={cn(!open && '!border-b-border')}>
+                          <td>
+                            <button
+                              className={cn(
+                                'flex h-7 w-7 items-center justify-center rounded-lg transition-colors',
+                                !hasDetail ? 'text-muted-foreground cursor-not-allowed opacity-50' : 'bg-primary/10 text-primary hover:bg-primary/20',
                               )}
-                              {open && line.type !== 'none' && (
-                                <tr className={cn(li === lines.length - 1 && '!border-b-border')}>
-                                  <td colSpan={COLS - 1} className="bg-secondary/30 !p-2">
-                                    {/* `100cqw`, not `w-full`: this cell spans a table that
-                                      scrolls sideways, often well past the screen, so a plain
-                                      `w-full` panel stretches with it. `.list-scope` on the
-                                      card is the sized ancestor `cqw` reads from — the row's
-                                      own on-screen width regardless of how far the table
-                                      under it scrolls (the purchase goods-receipt list). */}
-                                    <div className="w-[100cqw]">
-                                      {line.type === 'routing' ? (
-                                        <RoutingDetail routing={line.routing} orders={line.orders} />
-                                      ) : (
-                                        <div className="space-y-2">
-                                          <p className="text-muted-foreground text-xs">
-                                            A routing is a pattern: an order gets its own copy of the steps when someone presses Set up stages on it (open the order, Stages tab), once
-                                            the store has issued its materials. Until then it has no routing.{line.takes ? ` Set up stages offers "${line.takes.name}" first — the one marked In use — and another can be picked there.` : ''}
-                                          </p>
-                                          <RowPanel icon={AlertTriangle} title="Orders whose stages are not loaded yet" note={plural(line.orders.length, 'order')}>
-                                            <OrdersTable orders={line.orders} current={null} />
-                                          </RowPanel>
-                                        </div>
-                                      )}
-                                    </div>
-                                  </td>
-                                </tr>
+                              onClick={toggle}
+                              disabled={!hasDetail}
+                              title={!hasDetail ? 'Nothing to show yet' : open ? 'Hide details' : 'Show its routings and orders'}
+                              aria-label={`${open ? 'Hide' : 'Show'} routings and orders for ${g.style.code}`}
+                              aria-expanded={open}
+                              data-row-open
+                            >
+                              {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                            </button>
+                          </td>
+                          <StyleCell group={g} />
+                          <td className={cn(primary && !primary.isActive && 'opacity-70')}>
+                            {routings.length === 0 ? (
+                              <div className="flex items-center gap-2">
+                                <span className="text-muted-foreground text-sm">None yet</span>
+                                {mayCreate && (
+                                  <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => onNew(g.style.id)} disabled={busy}>
+                                    <Plus size={13} /> Make routing
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="min-w-0">
+                                <div className="text-foreground truncate text-sm font-medium" title={primary!.name}>
+                                  {primary!.name}
+                                </div>
+                                <div className="text-muted-foreground flex items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[11px]">
+                                  <span className="font-mono">v{primary!.version}</span>
+                                  {primary!.fabric && <span>· {primary!.fabric}</span>}
+                                  {sharedText(primary!) && <span className="text-primary">· {sharedText(primary!)}</span>}
+                                </div>
+                                {routings.length > 1 && (
+                                  <button type="button" onClick={toggle} className="text-primary mt-0.5 text-[11px] hover:underline">
+                                    +{routings.length - 1} more {routings.length - 1 === 1 ? 'version' : 'versions'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td>
+                            <span className={status.badge}>{status.label}</span>
+                            <div className="text-muted-foreground mt-0.5 truncate text-[11px]">{status.sub}</div>
+                          </td>
+                          <td>
+                            {primary ? (
+                              <>
+                                <div className="text-foreground text-sm tabular-nums">{plural(primary.steps.length, 'step')}</div>
+                                <div className="text-muted-foreground truncate text-[11px]" title={chain.join(' → ')}>
+                                  {preview || '—'}
+                                </div>
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <OrdersCell orders={g.orders} />
+                          <td className="text-xs">
+                            {where ? (
+                              <span className="text-foreground line-clamp-2" title={where}>
+                                {where}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="text-xs">
+                            {lastChanged ? (
+                              <>
+                                <div className="text-foreground">{formatDate(lastChanged.updatedAt)}</div>
+                                {lastChanged.updatedBy && (
+                                  <div className="text-muted-foreground truncate" title={`by ${lastChanged.updatedBy}`}>
+                                    by {lastChanged.updatedBy}
+                                  </div>
+                                )}
+                              </>
+                            ) : (
+                              <span className="text-muted-foreground">—</span>
+                            )}
+                          </td>
+                          <td className="text-right">
+                            <div className="flex justify-end gap-1">
+                              {mayEdit && primary && (
+                                <button className="btn-secondary h-7 w-7 shrink-0 p-0" onClick={() => void edit(primary.id)} disabled={busy} title={`Edit ${primary.name}`} aria-label={`Edit ${primary.name}`}>
+                                  <Pencil size={13} />
+                                </button>
                               )}
-                            </Fragment>
-                          )
-                        })}
+                              <ActionMenu compact label={`Actions for ${g.style.code}`} items={actions} />
+                            </div>
+                          </td>
+                        </tr>
+                        {open && (
+                          <tr className={cn(gi === groups.length - 1 && '!border-b-border')}>
+                            <td colSpan={COLS} className="bg-secondary/30 !p-2">
+                              {/* `100cqw`, not `w-full`: this cell spans a table that
+                                scrolls sideways, often well past the screen, so a plain
+                                `w-full` panel stretches with it. `.list-scope` on the
+                                card is the sized ancestor `cqw` reads from — the row's
+                                own on-screen width regardless of how far the table
+                                under it scrolls (the purchase goods-receipt list). */}
+                              <div className="grid w-[100cqw] gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                                <div className="space-y-2">
+                                  {primary && (
+                                    <RowPanel icon={Route} title="Steps, in order" note={`${primary.name} · v${primary.version}`}>
+                                      <div className="p-3">
+                                        <ol className="flex flex-wrap items-center gap-x-1 gap-y-1.5 text-xs">
+                                          {primary.steps.map((s, i) => (
+                                            <li key={`${s.sequence}-${i}`} className="flex items-center gap-1">
+                                              {i > 0 && <ArrowRight size={12} className="text-muted-foreground shrink-0" aria-hidden />}
+                                              <span className="border-border bg-secondary/60 text-foreground whitespace-nowrap rounded-md border px-2 py-0.5">
+                                                <span className="text-muted-foreground tabular-nums">{s.sequence}.</span> {s.name}
+                                                {s.isQcStep && <span className="text-primary"> (check)</span>}
+                                                {s.execution === 'OUTSOURCED' && <span className="text-muted-foreground"> (outside unit)</span>}
+                                                {s.skip !== 'NEVER' && <span className="text-muted-foreground"> (can be skipped)</span>}
+                                              </span>
+                                            </li>
+                                          ))}
+                                        </ol>
+                                        <p className="text-muted-foreground mt-3 text-[11px]">
+                                          Changing the steps makes the next version for orders to come; an order keeps the steps it was given.
+                                          {primary.boms ? ` ${plural(primary.boms, 'BOM')} point${primary.boms === 1 ? 's' : ''} at it.` : ''}
+                                        </p>
+                                      </div>
+                                    </RowPanel>
+                                  )}
+                                  <RowPanel icon={History} title="Every routing of this style" note={routings.length ? plural(routings.length, 'routing') : undefined}>
+                                    {routings.length === 0 ? (
+                                      <div className="flex items-center gap-2 p-3">
+                                        <span className="text-muted-foreground text-sm">No routing yet.</span>
+                                        {mayCreate && (
+                                          <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => onNew(g.style.id)} disabled={busy}>
+                                            <Plus size={13} /> Make routing
+                                          </button>
+                                        )}
+                                      </div>
+                                    ) : (
+                                      <RoutingsSubtable
+                                        routings={routings}
+                                        ordersByRouting={ordersByRouting}
+                                        styleId={g.style.id}
+                                        busy={busy}
+                                        mayEdit={mayEdit}
+                                        mayDelete={mayDelete}
+                                        onEdit={(id) => void edit(id)}
+                                        onToggleLock={onToggleLock}
+                                        onToggleActive={onToggleActive}
+                                        onDelete={onDeleteRouting}
+                                      />
+                                    )}
+                                  </RowPanel>
+                                </div>
+                                <RowPanel icon={Factory} title="Orders" note={g.orders.length ? plural(g.orders.length, 'order') : undefined}>
+                                  {g.orders.length === 0 ? (
+                                    <p className="text-muted-foreground p-3 text-xs">None yet.</p>
+                                  ) : (
+                                    <OrdersTable orders={g.orders} routingsById={routingsById} />
+                                  )}
+                                </RowPanel>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
                       </Fragment>
                     )
                   })}
@@ -535,10 +679,10 @@ export function RoutingsByStyle({
   )
 }
 
-/** The style, once, beside all of its rows: code (opening the style's page) and category over its name. */
-function StyleCell({ group: g, rowSpan }: { group: StyleGroup; rowSpan: number }) {
+/** The style: code (opening the style's page) and category over its name. */
+function StyleCell({ group: g }: { group: StyleGroup }) {
   return (
-    <td rowSpan={rowSpan} className="border-border border-b border-r bg-secondary/40 align-top">
+    <td>
       <div className="flex items-baseline gap-1.5 overflow-hidden whitespace-nowrap">
         <Link
           href={`/masters/routings/style/${g.style.id}`}
@@ -554,22 +698,6 @@ function StyleCell({ group: g, rowSpan }: { group: StyleGroup; rowSpan: number }
         {g.style.name}
       </div>
     </td>
-  )
-}
-
-/** The open / close arrow beside a row's name. */
-function Toggle({ open, label, onToggle }: { open: boolean; label: string; onToggle: () => void }) {
-  return (
-    <button
-      onClick={onToggle}
-      className="bg-primary/10 text-primary hover:bg-primary/20 mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors"
-      aria-label={`${open ? 'Hide' : 'Show'} ${label}`}
-      aria-expanded={open}
-      title={open ? 'Hide details' : `Show ${label}`}
-      data-row-open
-    >
-      {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-    </button>
   )
 }
 
@@ -590,235 +718,121 @@ function OrdersCell({ orders }: { orders: StyleOrder[] }) {
   )
 }
 
-interface RoutingRowProps {
-  /** The style's cell, on the style's first row only. */
-  styleCell: React.ReactNode
-  styleId: string
-  routing: StyleRouting
-  orders: StyleOrder[]
-  first: boolean
-  /** The style's last row: a firmer line under it, between one style and the next. */
-  last: boolean
-  open: boolean
-  busy: boolean
-  onToggle: () => void
-  onEdit: () => void
-  onLock: () => void
-  onStop: () => void
-  onUseAgain: () => void
-  onDelete: () => void
-}
-
-/** One of a style's routings: whom it is for, whether new orders take it, its steps, the orders made with it, and where they are. */
-function RoutingRow({ styleCell, styleId, routing: r, orders, first, last, open, busy, onToggle, onEdit, onLock, onStop, onUseAgain, onDelete }: RoutingRowProps) {
-  const shared = sharedText(r)
-  const status = statusOf(r, orders)
-  const mayEdit = can('masters', 'edit')
-  const mayDelete = can('masters', 'delete')
-  const chain = r.steps.map((s) => s.name)
-  const preview = chain.length > 2 ? `${chain[0]} → … → ${chain[chain.length - 1]}` : chain.join(' → ')
-  const where = whereSummary(orders)
-  // Deleting is for a routing nothing uses; a shared one is looked after on the "All routings" tab.
-  const deleteBlock = r.isLocked ? 'Unlock it first' : orders.length ? 'Orders were made with it: stop using it instead' : r.boms ? 'A BOM points at it: stop using it instead' : null
-
-  const actions: RowAction[] = [
-    ...(mayEdit
-      ? [
-          { key: 'edit', label: shared ? `Edit (${shared.toLowerCase()})` : 'Edit', icon: <Pencil size={14} />, onClick: onEdit },
-          { key: 'lock', label: r.isLocked ? 'Unlock' : 'Lock, so nobody changes its steps', icon: r.isLocked ? <Unlock size={14} /> : <Lock size={14} />, onClick: onLock },
-          r.isActive
-            ? { key: 'stop', label: 'Stop using on new orders', icon: <Ban size={14} />, onClick: onStop }
-            : { key: 'again', label: 'Use again', icon: <RotateCcw size={14} />, onClick: onUseAgain },
-        ]
-      : []),
-    { key: 'style', label: 'Open the style page', icon: <ExternalLink size={14} />, href: `/masters/routings/style/${styleId}` },
-    ...(mayDelete && !shared
-      ? [{ key: 'delete', label: 'Delete for good', icon: <Trash2 size={14} />, onClick: onDelete, danger: true, disabled: !!deleteBlock, hint: deleteBlock ?? undefined }]
-      : []),
-  ]
-
-  return (
-    <tr data-row tabIndex={first ? 0 : -1} className={cn(last && '!border-b-border')}>
-      {styleCell}
-      <td className={cn(!r.isActive && 'opacity-70')}>
-        <div className="flex items-start gap-2">
-          <Toggle open={open} label={`the steps and orders of ${r.name}`} onToggle={onToggle} />
-          <div className="min-w-0">
-            <div className="text-foreground truncate text-sm font-medium" title={r.name}>
-              {r.name}
-            </div>
-            <div className="text-muted-foreground flex items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[11px]">
-              <span className="font-mono">v{r.version}</span>
-              {r.fabric && <span>· {r.fabric}</span>}
-              {shared && <span className="text-primary">· {shared}</span>}
-            </div>
-            {/* The fabric's design and colour on a line of its own, so a narrow column never clips the number. */}
-            {r.fabric && r.fabricShade && (
-              <div className="text-muted-foreground truncate text-[11px]" title={`${r.fabric} · ${r.fabricShade}`}>
-                {r.fabricShade}
-              </div>
-            )}
-          </div>
-        </div>
-      </td>
-      <td>
-        <span className={status.badge}>{status.label}</span>
-        <div className="text-muted-foreground mt-0.5 truncate text-[11px]" title={r.isLocked ? `Locked: nobody can change its steps · ${status.sub}` : status.sub}>
-          {r.isLocked && (
-            <>
-              <Lock size={10} className="-mt-0.5 inline" /> locked ·{' '}
-            </>
-          )}
-          {status.sub}
-        </div>
-      </td>
-      <td>
-        <div className="text-foreground text-sm tabular-nums">{plural(r.steps.length, 'step')}</div>
-        <div className="text-muted-foreground truncate text-[11px]" title={chain.join(' → ')}>
-          {preview || '—'}
-        </div>
-      </td>
-      <OrdersCell orders={orders} />
-      <td className="text-xs">
-        {where ? (
-          <span className="text-foreground line-clamp-2" title={where}>
-            {where}
-          </span>
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        )}
-      </td>
-      <td className="text-xs">
-        <div className="text-foreground">{formatDate(r.updatedAt)}</div>
-        {r.updatedBy && (
-          <div className="text-muted-foreground truncate" title={`by ${r.updatedBy}`}>
-            by {r.updatedBy}
-          </div>
-        )}
-      </td>
-      <td className="text-right">
-        <div className="flex justify-end gap-1">
-          {mayEdit && (
-            <button className="btn-secondary h-7 w-7 shrink-0 p-0" onClick={onEdit} disabled={busy} title={`Edit ${r.name}`} aria-label={`Edit ${r.name}`}>
-              <Pencil size={13} />
-            </button>
-          )}
-          <ActionMenu compact label={`Actions for ${r.name}`} items={actions} />
-        </div>
-      </td>
-    </tr>
-  )
-}
-
-/** A style's orders that have no routing yet: they take one when their steps are loaded. */
-function WaitingRow({
-  styleCell,
-  line,
-  first,
-  last,
-  open,
-  onToggle,
+/** Every routing a style has ever had, newest/in-use first: its status, steps and orders, and what can be done to it. */
+function RoutingsSubtable({
+  routings,
+  ordersByRouting,
+  styleId,
+  busy,
+  mayEdit,
+  mayDelete,
+  onEdit,
+  onToggleLock,
+  onToggleActive,
+  onDelete,
 }: {
-  styleCell: React.ReactNode
-  line: Extract<Line, { type: 'waiting' }>
-  first: boolean
-  last: boolean
-  open: boolean
-  onToggle: () => void
+  routings: StyleRouting[]
+  ordersByRouting: Map<string, StyleOrder[]>
+  styleId: string
+  busy: boolean
+  mayEdit: boolean
+  mayDelete: boolean
+  onEdit: (id: string) => void
+  onToggleLock: (r: StyleRouting) => void
+  onToggleActive: (r: StyleRouting) => void
+  onDelete: (r: StyleRouting) => void
 }) {
-  const running = line.orders.some((o) => o.open)
-  const numbers = moNumbers(line.orders)
-  const opens: RowAction[] = numbers.slice(0, 8).map((n) => {
-    const o = line.orders.find((x) => x.moNumber === n)!
-    return { key: n, label: `Open ${n}`, icon: <ExternalLink size={14} />, href: `/production/orders?open=${o.moId}` }
-  })
-  return (
-    <tr data-row tabIndex={first ? 0 : -1} className={cn(last && '!border-b-border')}>
-      {styleCell}
-      <td>
-        <div className="flex items-start gap-2">
-          <Toggle open={open} label="the orders whose stages are not loaded yet" onToggle={onToggle} />
-          <div className="min-w-0">
-            <div className="text-muted-foreground truncate text-sm italic">{running ? 'Stages not loaded on the order yet' : 'Order made without stages'}</div>
-            {running && line.takes && (
-              <div className="text-muted-foreground truncate text-[11px]" title={`Set up stages on the order offers ${line.takes.name} first`}>
-                Set up stages will offer {line.takes.name}
-              </div>
-            )}
-          </div>
-        </div>
-      </td>
-      <td>
-        {running ? <span className="badge-info">Waiting</span> : <span className="badge-neutral">Without steps</span>}
-        <div className="text-muted-foreground mt-0.5 truncate text-[11px]" title={running ? 'Open the order and press Set up stages, once the store has issued its materials' : undefined}>
-          {running ? 'press Set up stages on it' : 'made without a routing'}
-        </div>
-      </td>
-      <td className="text-muted-foreground">—</td>
-      <OrdersCell orders={line.orders} />
-      <td className="text-xs">
-        <span className="line-clamp-2">{whereSummary(line.orders) ?? <span className="text-muted-foreground">—</span>}</span>
-      </td>
-      <td className="text-muted-foreground">—</td>
-      <td className="text-right">
-        <div className="flex justify-end">
-          <ActionMenu compact label="Open the orders" items={opens} />
-        </div>
-      </td>
-    </tr>
-  )
-}
-
-/** Opened: the steps in order, and every order of the style made with this routing. */
-function RoutingDetail({ routing: r, orders }: { routing: StyleRouting; orders: StyleOrder[] }) {
-  return (
-    <div className="grid gap-2 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
-      <RowPanel icon={Route} title="Steps, in order" note={`v${r.version}`}>
-        <div className="p-3">
-          <ol className="flex flex-wrap items-center gap-x-1 gap-y-1.5 text-xs">
-            {r.steps.map((s, i) => (
-              <li key={`${s.sequence}-${i}`} className="flex items-center gap-1">
-                {i > 0 && <ArrowRight size={12} className="text-muted-foreground shrink-0" aria-hidden />}
-                <span className="border-border bg-secondary/60 text-foreground whitespace-nowrap rounded-md border px-2 py-0.5">
-                  <span className="text-muted-foreground tabular-nums">{s.sequence}.</span> {s.name}
-                  {s.isQcStep && <span className="text-primary"> (check)</span>}
-                  {s.execution === 'OUTSOURCED' && <span className="text-muted-foreground"> (outside unit)</span>}
-                  {s.skip !== 'NEVER' && <span className="text-muted-foreground"> (can be skipped)</span>}
-                </span>
-              </li>
-            ))}
-          </ol>
-          <p className="text-muted-foreground mt-3 text-[11px]">
-            Changing the steps makes the next version for orders to come; an order keeps the steps it was given.
-            {r.boms ? ` ${plural(r.boms, 'BOM')} point${r.boms === 1 ? 's' : ''} at it.` : ''}
-          </p>
-        </div>
-      </RowPanel>
-
-      <RowPanel icon={Factory} title="Orders made with this routing" note={orders.length ? plural(orders.length, 'order') : undefined}>
-        {orders.length === 0 ? (
-          <p className="text-muted-foreground p-3 text-xs">
-            None yet. An order gets a copy of these steps when Set up stages is pressed on it, once the store has issued its materials
-            {r.takesNew ? ' — this one is offered first' : ' — the routing marked "In use" is offered first, and this one can be picked instead'}.
-          </p>
-        ) : (
-          <OrdersTable orders={orders} current={r.version} />
-        )}
-      </RowPanel>
-    </div>
-  )
-}
-
-/** Every order line: MO, sales order and customer, colour, pieces, the routing version it was given, and where it is. */
-function OrdersTable({ orders, current }: { orders: StyleOrder[]; current: number | null }) {
   return (
     <table className="subtable w-full table-fixed">
       <colgroup>
-        <col style={{ width: '13%' }} />
+        <col style={{ width: '32%' }} />
+        <col style={{ width: '16%' }} />
         <col style={{ width: '22%' }} />
+        <col style={{ width: '11%' }} />
+        <col style={{ width: '13%' }} />
+        <col style={{ width: 66 }} />
+      </colgroup>
+      <thead className="sticky top-0 z-10">
+        <tr>
+          <th>Routing</th>
+          <th>Status</th>
+          <th>Steps</th>
+          <th>Orders</th>
+          <th>Last changed</th>
+          <th className="text-right">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {routings.map((r) => {
+          const shared = sharedText(r)
+          const orders = ordersByRouting.get(r.id) ?? []
+          const status = statusOf(r, orders)
+          const chain = r.steps.map((s) => s.name)
+          const preview = chain.length > 2 ? `${chain[0]} → … → ${chain[chain.length - 1]}` : chain.join(' → ')
+          const deleteBlock = r.isLocked ? 'Unlock it first' : orders.length ? 'Orders were made with it: stop using it instead' : r.boms ? 'A BOM points at it: stop using it instead' : null
+          const actions = routingActions(r, styleId, { onEdit, onToggleLock, onToggleActive, onDelete }, { mayEdit, mayDelete }, deleteBlock)
+          return (
+            <tr key={r.id} className={!r.isActive ? 'opacity-70' : undefined}>
+              <td>
+                <div className="text-foreground truncate font-medium" title={r.name}>
+                  {r.name}
+                </div>
+                <div className="text-muted-foreground flex items-center gap-x-1.5 overflow-hidden whitespace-nowrap text-[10px]">
+                  <span className="font-mono">v{r.version}</span>
+                  {r.fabric && <span>· {r.fabric}</span>}
+                  {shared && <span className="text-primary">· {shared}</span>}
+                </div>
+              </td>
+              <td>
+                <span className={status.badge}>{status.label}</span>
+                <div className="text-muted-foreground mt-0.5 truncate text-[10px]" title={r.isLocked ? `Locked · ${status.sub}` : status.sub}>
+                  {r.isLocked && (
+                    <>
+                      <Lock size={9} className="-mt-0.5 inline" /> locked ·{' '}
+                    </>
+                  )}
+                  {status.sub}
+                </div>
+              </td>
+              <td>
+                <div className="text-foreground tabular-nums">{plural(r.steps.length, 'step')}</div>
+                <div className="text-muted-foreground truncate text-[10px]" title={chain.join(' → ')}>
+                  {preview || '—'}
+                </div>
+              </td>
+              <td>{orders.length ? plural(moCount(orders), 'order') : <span className="text-muted-foreground">None</span>}</td>
+              <td className="whitespace-nowrap">
+                {formatDate(r.updatedAt)}
+                {r.updatedBy && <div className="text-muted-foreground truncate">by {r.updatedBy}</div>}
+              </td>
+              <td className="text-right">
+                <div className="flex justify-end gap-1">
+                  {mayEdit && (
+                    <button className="btn-secondary h-7 w-7 shrink-0 p-0" onClick={() => onEdit(r.id)} disabled={busy} title={`Edit ${r.name}`} aria-label={`Edit ${r.name}`}>
+                      <Pencil size={12} />
+                    </button>
+                  )}
+                  <ActionMenu compact label={`Actions for ${r.name}`} items={actions} />
+                </div>
+              </td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
+
+/** Every order of the style: which routing (or none yet) it took, colour, pieces, and where it is. */
+function OrdersTable({ orders, routingsById }: { orders: StyleOrder[]; routingsById: Map<string, StyleRouting> }) {
+  return (
+    <table className="subtable w-full table-fixed">
+      <colgroup>
         <col style={{ width: '12%' }} />
-        <col style={{ width: '9%' }} />
-        {current != null && <col style={{ width: '9%' }} />}
+        <col style={{ width: '19%' }} />
+        <col style={{ width: '10%' }} />
+        <col style={{ width: '8%' }} />
+        <col style={{ width: '16%' }} />
         <col />
       </colgroup>
       <thead className="sticky top-0 z-10">
@@ -827,42 +841,56 @@ function OrdersTable({ orders, current }: { orders: StyleOrder[]; current: numbe
           <th>Sales order · customer</th>
           <th>Colour</th>
           <th className="text-right">Pieces</th>
-          {current != null && <th>Version</th>}
+          <th>Routing</th>
           <th>Where it is</th>
         </tr>
       </thead>
       <tbody>
-        {orders.map((o) => (
-          <tr key={o.lineId}>
-            <td className="whitespace-nowrap">
-              <Link href={`/production/orders?open=${o.moId}`} className="text-primary font-mono hover:underline">
-                {o.moNumber}
-              </Link>
-              <div className="text-muted-foreground text-[10px]">{MO_STATUS[o.status] ?? o.status}</div>
-            </td>
-            <td>
-              {o.so ? (
-                <>
-                  <Link href={`/sales/orders?q=${encodeURIComponent(o.so.soNumber)}`} className="text-primary font-mono hover:underline">
-                    {o.so.soNumber}
-                  </Link>
-                  <div className="text-muted-foreground truncate text-[10px]">{o.so.customer}</div>
-                </>
-              ) : (
-                <span className="text-muted-foreground">For stock</span>
-              )}
-            </td>
-            <td className="whitespace-nowrap">{o.color || '—'}</td>
-            <td className="whitespace-nowrap text-right tabular-nums">{o.planned.toLocaleString('en-IN')}</td>
-            {current != null && (
+        {orders.map((o) => {
+          const r = o.routingId ? routingsById.get(o.routingId) : undefined
+          return (
+            <tr key={o.lineId}>
               <td className="whitespace-nowrap">
-                {o.routingVersion != null ? `v${o.routingVersion}` : '—'}
-                {o.routingVersion != null && o.routingVersion < current && <div className="warn-text text-[10px]">older steps</div>}
+                <Link href={`/production/orders?open=${o.moId}`} className="text-primary font-mono hover:underline">
+                  {o.moNumber}
+                </Link>
+                <div className="text-muted-foreground text-[10px]">{MO_STATUS[o.status] ?? o.status}</div>
               </td>
-            )}
-            <td>{whereText(o)}</td>
-          </tr>
-        ))}
+              <td>
+                {o.so ? (
+                  <>
+                    <Link href={`/sales/orders?q=${encodeURIComponent(o.so.soNumber)}`} className="text-primary font-mono hover:underline">
+                      {o.so.soNumber}
+                    </Link>
+                    <div className="text-muted-foreground truncate text-[10px]">{o.so.customer}</div>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">For stock</span>
+                )}
+              </td>
+              <td className="whitespace-nowrap">{o.color || '—'}</td>
+              <td className="whitespace-nowrap text-right tabular-nums">{o.planned.toLocaleString('en-IN')}</td>
+              <td className="whitespace-nowrap">
+                {o.routingId ? (
+                  <>
+                    {r && (
+                      <div className="truncate" title={r.name}>
+                        {r.name}
+                      </div>
+                    )}
+                    <div className="text-muted-foreground text-[10px]">
+                      {o.routingVersion != null ? `v${o.routingVersion}` : '—'}
+                      {r && o.routingVersion != null && o.routingVersion < r.version && <span className="warn-text"> · older steps</span>}
+                    </div>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">Waiting for stages</span>
+                )}
+              </td>
+              <td>{whereText(o)}</td>
+            </tr>
+          )
+        })}
       </tbody>
     </table>
   )
