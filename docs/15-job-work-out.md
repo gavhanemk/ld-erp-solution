@@ -1368,7 +1368,7 @@ Owner's garment job-work review, steps A and F (no migration).
 
 **F. One MO, two ways out.** An MO's material can be issued to its departments on a requisition or sent to a job worker on Send out; the same item going both ways is sent twice. `GET /inventory/job-work/mo-material?moId=&itemIds=` lists, per item, the requisitions that issued it to the MO and the challans (not rework challans, the same pieces again) that sent it for the MO. Send out (a new order for an MO, or an MO's order) warns of the requisitions; the requisition's issue (its window, and the bulk issue) warns of the challans. A warning only: nothing is refused. Checks: an issued requisition named, a challan named, nothing for an item that went neither way.
 
-## 24. Step B design: the same sticker comes back (owner, 15–16 Dec 2026) — APPROVED 16 Dec 2026, being built
+## 24. Step B design: the same sticker comes back (owner, 15–16 Dec 2026) — APPROVED 16 Dec 2026, BUILT 16 Dec 2026 (local, demo only)
 
 **Today.**
 - Send out keeps a roll's or box's sticker: it moves to the job worker's store, and a part sent gets a child sticker (`cutOffForMove`).
@@ -1580,3 +1580,31 @@ Extra checks:
 - a stickered line sent on with no rolls picked;
 - a short cleared each of the three ways;
 - a torn sticker picked from the list is not in the by-count %.
+
+### B13. As built (16 Dec 2026)
+
+Branch `feat/job-work-stickers-back`, stacked on `fix/job-work-out-readable` (A + F). Committed locally only: no push, no PR, nothing on live.
+
+**Migration:** `20261216130000_job_work_by_count` — the enum `JobWorkByCountReason` and two columns on `job_work_return_lines` (`byCountQty`, `byCountReason`). Applied to the demo (`lderp_demo`) with `migrate deploy`. Live waits for "APPROVED FOR LIVE", and runs before the PR merges.
+
+**Server.** `services/jobWork/rollsBack.service.ts` plans and carries out a receipt by sticker (B1–B12): each roll to its own challan line, the balance rule checked before and after every receipt, cancel, close by hand, onward challan and its cancel. A receipt refused with `STICKER_STILL_OPEN` sends the stickers in `data`, for the screen's three ways out. A roll picked from the list says "reprint its sticker" in the saved message.
+
+**Screens.**
+- Receive back: a line that went on stickers shows the sticker table (Sticker · Lot · Sent · Still There · Back · As · Process Loss · Damaged There · Whole Roll · Short), a scan box over all lines, Pick from the list for a torn label, By count (reason, lot, challan, rolls, a roll joined from two challans split between them, loss), Short held (process loss or write off as lost), and Made into for a process that makes something else. The swapped-sticker warning offers "Not this roll". After saving, picked rolls are offered for reprint (`/print/packages?ids=`).
+- Inspection: "Say which sticker" gives each sticker its outcome; the line's figures follow.
+- Send back for rework: the stickers held for rework, ticked.
+- Send out from a job worker: a line with no rolls picked asks for the by-count reason once the server asks.
+- Track & Trace words job-work moves by their document, greyed once cancelled; "Made from", "Made into", "Came back by count on".
+- Job Work In & Out Reconciliation: a "Received by count" tab (per job worker, process and unit).
+
+**Fixes the checks found** (all in this branch):
+- a receipt cancel re-opened the new stickers it had just withdrawn, so the stock came off older stickers in the store;
+- a receipt could not be cancelled once a later receipt, inspection or challan on its rolls had been cancelled;
+- a rework challan cancelled put its rolls back as usable, not to inspect;
+- a swapped roll going back to the job worker took the wrong grade.
+
+**Checks.** `tools/check-job-work-rolls-back.ts` (137, run on its own or as phase B of `tools/check-job-work-out.ts`, 539 in all with phases 1–7): the 16 cases of B10 and the extra checks of B12, each against a twin received by quantity alone, the balance rule and B8 after each, every receipt cancelled after; two older rolls of the same cloth in the store that no case may touch; B8 on every by-sticker line of the database. `tools/check-challan-rolls.ts` unchanged, 29 passing.
+
+**Changed behaviour to know.** A rework challan carries the stickers held for rework, so it comes back by sticker too: Receive back refuses it by quantity alone (`STICKERS_EXPECTED`). Phase 4 of `check-job-work-out.ts` was changed to match.
+
+**Left for later.** A process that makes something else has one case in the checks (6, a box partly made into panels); by count on such an order has none yet. The screens are type-checked and compile; the owner has not yet clicked through them (try-out on the demo: JW-2627-5011, rolls PK-7821, PK-7822, PK-7823 with ZZTEST JW Unit A).
