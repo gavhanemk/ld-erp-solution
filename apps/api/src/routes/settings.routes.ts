@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { BRAND_NUMBERED, brandNumberForms, ownBrandPrefixes } from '../lib/brandNumber'
+import { BRAND_NUMBERED, brandNumberForms, docInfix, ownBrandPrefixes } from '../lib/brandNumber'
 import { DEFAULT_TERMS, getPurchaseBillTo, PURCHASE_BILL_TO_KEY, staleTitle } from '../lib/printData'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -851,13 +851,14 @@ const DOC_TYPE_LABELS: Record<string, string> = {
  * document is worse than no preview.
  */
 function sampleNumber(s: {
+  docType: string
   prefix: string
   separator: string
   financialYear: string
   lastNumber: number
   padding: number
 }): string {
-  return formatDocumentNumber({ ...s, lastNumber: s.lastNumber + 1 })
+  return formatDocumentNumber({ ...s, lastNumber: s.lastNumber + 1, infix: docInfix(s.docType) })
 }
 
 /**
@@ -873,12 +874,13 @@ async function shownNumbers(s: { docType: string; prefix: string; separator: str
   }
   const brandPrefixes = await ownBrandPrefixes(prisma)
   const shownPrefix = brandPrefixes[0] ?? s.prefix
+  const infix = docInfix(s.docType)
   let lastUsedNumber: string | null = null
   if (s.lastNumber > 0) {
-    const forms = (await brandNumberForms(prisma, s.prefix)).map((prefix) => formatDocumentNumber({ ...s, prefix }))
-    lastUsedNumber = (await numbersInUse(prisma, s.docType, forms))[0] ?? formatDocumentNumber({ ...s, prefix: shownPrefix })
+    const forms = (await brandNumberForms(prisma, s.prefix)).map((prefix) => formatDocumentNumber({ ...s, prefix, infix }))
+    lastUsedNumber = (await numbersInUse(prisma, s.docType, forms))[0] ?? formatDocumentNumber({ ...s, prefix: shownPrefix, infix })
   }
-  return { lastUsedNumber, nextNumber: formatDocumentNumber({ ...s, prefix: shownPrefix, lastNumber: s.lastNumber + 1 }), brandPrefixes }
+  return { lastUsedNumber, nextNumber: formatDocumentNumber({ ...s, prefix: shownPrefix, lastNumber: s.lastNumber + 1, infix }), brandPrefixes }
 }
 
 router.get('/number-series', requirePermission(SETTINGS, 'view'), async (_req, res) => {
@@ -960,8 +962,9 @@ router.patch('/number-series/:id/next', requirePermission(SETTINGS, 'edit'), asy
     }
     // A brand-numbered series is checked under every brand's prefix.
     const prefixes = BRAND_NUMBERED.has(before.docType) ? await brandNumberForms(prisma, before.prefix) : [before.prefix]
+    const infix = docInfix(before.docType)
     const wanted = Array.from({ length: before.lastNumber - nextNumber + 1 }, (_, i) =>
-      prefixes.map((prefix) => formatDocumentNumber({ ...before, prefix, lastNumber: nextNumber + i })),
+      prefixes.map((prefix) => formatDocumentNumber({ ...before, prefix, lastNumber: nextNumber + i, infix })),
     ).flat()
     const used = await numbersInUse(prisma, before.docType, wanted)
     if (used.length) {

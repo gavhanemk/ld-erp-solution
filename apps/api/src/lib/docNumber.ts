@@ -38,7 +38,7 @@ export async function nextDocumentNumber(
   /** The date on the document. A back-dated one belongs to its own year's series. */
   documentDate: Date = new Date(),
   /** A prefix in place of the series' own — a brand's, on the shared count (lib/brandNumber). */
-  opts: { prefix?: string } = {},
+  opts: { prefix?: string; infix?: string } = {},
 ): Promise<string> {
   const series = await seriesFor(tx, docType, documentDate)
 
@@ -48,7 +48,7 @@ export async function nextDocumentNumber(
     select: { prefix: true, separator: true, financialYear: true, lastNumber: true, padding: true },
   })
 
-  return checkedNumber(formatDocumentNumber({ ...updated, prefix: opts.prefix ?? updated.prefix }))
+  return checkedNumber(formatDocumentNumber({ ...updated, prefix: opts.prefix ?? updated.prefix, infix: opts.infix }))
 }
 
 /**
@@ -62,11 +62,11 @@ export async function peekDocumentNumber(
   tx: Prisma.TransactionClient,
   docType: string,
   documentDate: Date = new Date(),
-  opts: { prefix?: string } = {},
+  opts: { prefix?: string; infix?: string } = {},
 ): Promise<string | null> {
   const series = await seriesFor(tx, docType, documentDate, { open: false }).catch(() => null)
   if (!series) return null
-  return formatDocumentNumber({ ...series, prefix: opts.prefix ?? series.prefix, lastNumber: series.lastNumber + 1 })
+  return formatDocumentNumber({ ...series, prefix: opts.prefix ?? series.prefix, lastNumber: series.lastNumber + 1, infix: opts.infix })
 }
 
 /** The series a document dated `documentDate` is numbered from — its own financial year's. */
@@ -171,6 +171,8 @@ export function formatDocumentNumber(series: {
   financialYear: string
   lastNumber: number
   padding: number
+  /** A letter straight before the running number, nothing after it — "M" on a manufacturing order (lib/brandNumber), so LDC-2627-M0170 reads apart from a sales order's LDC-2627-0170 at a glance. */
+  infix?: string
 }): string {
   /*
    * An empty part is left out rather than joined, so a series with no
@@ -184,7 +186,7 @@ export function formatDocumentNumber(series: {
   return [
     series.prefix,
     series.financialYear,
-    String(series.lastNumber).padStart(series.padding, '0'),
+    `${series.infix ?? ''}${String(series.lastNumber).padStart(series.padding, '0')}`,
   ]
     .filter((part) => part !== '')
     .join(series.separator)
