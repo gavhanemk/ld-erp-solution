@@ -1603,7 +1603,15 @@ Branch `feat/job-work-stickers-back`, stacked on `fix/job-work-out-readable` (A 
 - a rework challan cancelled put its rolls back as usable, not to inspect;
 - a swapped roll going back to the job worker took the wrong grade.
 
-**Checks.** `tools/check-job-work-rolls-back.ts` (137, run on its own or as phase B of `tools/check-job-work-out.ts`, 539 in all with phases 1–7): the 16 cases of B10 and the extra checks of B12, each against a twin received by quantity alone, the balance rule and B8 after each, every receipt cancelled after; two older rolls of the same cloth in the store that no case may touch; B8 on every by-sticker line of the database. `tools/check-challan-rolls.ts` unchanged, 29 passing.
+**Found clicking through the screens (16 Dec), fixed:**
+- a roll sent again for rework was counted as out on both the first challan and the rework challan (and its short on both); a sticker is now out on the latest challan that sent it, a short on the challan whose receipt held it;
+- sent on by count from a line with a short held and no sticker left was refused by the balance rule; the short now goes on with it;
+- Track & Trace's "Back from" step showed the change on the sticker, not what came back;
+- Receive back now brings the scanned roll's line into view.
+
+**Rebased on main #184** (16 Dec). The migration was renamed `20261216170000_job_work_by_count` (same timestamp as #183's `20261216130000_mo_cancel_bin`); a fresh database builds from zero with `migrate deploy`.
+
+**Checks.** `tools/check-job-work-rolls-back.ts` (154, run on its own or as phase B of `tools/check-job-work-out.ts`, 561 in all with phases 1–7): the 16 cases of B10 and the extra checks of B12, each against a twin received by quantity alone, the balance rule and B8 after each, every receipt cancelled after; two older rolls of the same cloth in the store that no case may touch; B8 on every by-sticker line of the database. `tools/check-challan-rolls.ts` unchanged, 29 passing.
 
 **Changed behaviour to know.** A rework challan carries the stickers held for rework, so it comes back by sticker too: Receive back refuses it by quantity alone (`STICKERS_EXPECTED`). Phase 4 of `check-job-work-out.ts` was changed to match.
 
