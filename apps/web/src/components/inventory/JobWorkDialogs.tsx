@@ -26,7 +26,7 @@ import {
 } from './jobWorkOrders/orderTypes'
 import { settleFigures } from './jobWorkOrders/settle'
 import { InspectDialog, ReasonSelect } from './jobWorkOrders/InspectDialog'
-import { ScanBox, StickersBackBlock, emptyStickers, findSticker, onStickers, rollRow, stickerPayload, stickerProblem, stickerTotals, type StickerState } from './jobWorkOrders/StickersBack'
+import { BY_COUNT_REASONS, ScanBox, StickersBackBlock, emptyStickers, findSticker, onStickers, rollRow, stickerPayload, stickerProblem, stickerTotals, type StickerState } from './jobWorkOrders/StickersBack'
 import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { transporterFormFields } from '@/components/masters/transporterFormFields'
@@ -214,6 +214,8 @@ interface OutLine {
   changeValue: boolean
   /** The order line it sends; none on a Quick order's lines. */
   orderLineId?: string
+  /** Sent on from a job worker without picking its rolls: why (docs/15 §24 B12-1). */
+  byCountReason?: string
 }
 
 const emptyOut = (): OutLine => ({ categoryId: '', subCategoryId: '', itemId: '', qty: '', whose: OURS, rolls: [], value: '', changeValue: false })
@@ -488,6 +490,8 @@ export function SendJobWorkDialog({
   // A store standing for job workers' floors: the units with material out in it.
   const [atStore, setAtStore] = useState<Array<{ id: string; name: string; challans: number }>>([])
   const [fromJobWorkerId, setFromJobWorkerId] = useState('')
+  // Sent on with no rolls picked from a line that went on stickers: the server asks why (B12-1).
+  const [askByCount, setAskByCount] = useState(false)
   const [eWay, setEWay] = useState<EWayCheck | null>(null)
 
   const [saving, setSaving] = useState(false)
@@ -937,6 +941,7 @@ export function SendJobWorkDialog({
             // Sent only when typed: where none is known, or to change it — a manager then approves.
             ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
             ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
+            ...(!l.rolls.length && l.byCountReason ? { byCountReason: l.byCountReason } : {}),
           }
         }),
         requestId: requestId.current,
@@ -945,6 +950,7 @@ export function SendJobWorkDialog({
       // The picked rolls' stickers moved with the goods on the server.
       onSaved(res.message ?? `${res.data.challanNumber} saved.`, { type: 'JOB_WORK', id: res.data.id })
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'PICK_ROLLS_OR_BY_COUNT') setAskByCount(true)
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
     } finally {
       setSaving(false)
@@ -1048,11 +1054,37 @@ export function SendJobWorkDialog({
   /** The line's rolls in the store, under it: required for a customer's, a choice for ours. */
   const rollRow = (line: OutLine, i: number, uom: string, span: number) => {
     const info = rollsOf(line)
-    if (!info) return null
+    // Sent on from a job worker with no rolls picked: by count, with a reason, once the server asks (B12-1).
+    const why = askByCount && atStore.length > 0 && Boolean(fromJobWorkerId) && !line.rolls.length && num(line.qty) > 0
+    if (!info && !why) return null
+    const reasonBox = why ? (
+      <label className="mt-2 block max-w-sm">
+        <span className="form-label">No rolls picked: sent on by count, because…</span>
+        <SmartSelect className={`form-input h-9 ${!line.byCountReason ? 'border-amber-500/60' : ''}`} value={line.byCountReason ?? ''} onChange={(e) => setLine(i, { byCountReason: e.target.value })} aria-label={`${nameOf(line)}: why sent on by count`}>
+          <option value="">Pick the reason, or pick the rolls…</option>
+          {BY_COUNT_REASONS.map((x) => (
+            <option key={x.value} value={x.value} data-sub={x.sub}>
+              {x.label}
+            </option>
+          ))}
+        </SmartSelect>
+      </label>
+    ) : null
+    if (!info) {
+      return (
+        <tr>
+          <td />
+          <td colSpan={span} className="pb-3 pt-0">
+            {reasonBox}
+          </td>
+        </tr>
+      )
+    }
     return (
       <tr>
         <td />
         <td colSpan={span} className="pb-3 pt-0">
+          {reasonBox}
           <RollPicker
             info={info}
             picked={line.rolls}
