@@ -39,11 +39,10 @@ export type PreviewDocType = string
 export type PurchaseDocType = PreviewDocType
 
 /**
- * What a document not yet saved shows where its number goes. The number is
- * given by the existing series when Confirm & Save writes it, never before:
- * two people previewing at once would otherwise be shown the same one.
+ * What a document not yet saved shows where its number goes — the same words
+ * a preview the server draws uses (@ld-erp/shared).
  */
-export const PREVIEW_NUMBER = 'Assigned on save'
+export { PREVIEW_NUMBER } from '@ld-erp/shared'
 
 // One request a letterhead a session: it changes only in Settings, and a
 // second preview of the same form should open at once.

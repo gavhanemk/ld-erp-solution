@@ -20,6 +20,8 @@ import { withVariantPicker } from '@/components/masters/variantField'
 import { ValuePicker } from '@/components/masters/VariantMatrix'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import { HandOverQcPrompt } from './HandOverQcPrompt'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { CustomerGrnDocument, type CustomerGrnPrint } from '@/components/print/docs/CustomerGrnDocument'
 import { LotLineCard, emptyLot, lotFromSaved, lotProblem, packWord, packsOf, resizeRolls, unkeyed, type LotDraft } from './CustomerLotConfig'
 
 /**
@@ -393,6 +395,9 @@ export function CustomerMaterialDialog({
   /** "Hand over for QC" pressed and the receipt checked: QC now or later is being asked, and which was chosen. */
   const [asking, setAsking] = useState(false)
   const [handing, setHanding] = useState<null | 'now' | 'later'>(null)
+  /** The receipt is being drawn on the server for the preview. */
+  const [previewing, setPreviewing] = useState(false)
+  const preview = usePreviewConfirm<{ action: 'DRAFT' | 'SUBMIT'; qc?: 'now' | 'later'; sheet: CustomerGrnPrint; body: ReturnType<typeof bodyOf> }>()
 
   // QC now, for whoever may do this receipt's QC: the list's "Record QC" rule
   // (and the server's) — QC rights, and someone other than whoever received
@@ -878,10 +883,82 @@ export function CustomerMaterialDialog({
     setAsking(true)
   }
 
-  /** `qc`: handing over, and whether QC is to open straight after ("now"). */
-  const save = async (action: 'DRAFT' | 'SUBMIT', qc?: 'now' | 'later') => {
+  /** The receipt as the server is sent it: by the preview, and by the save. */
+  const bodyOf = (action: 'DRAFT' | 'SUBMIT') => ({
+    customerId,
+    soId: soId || null,
+    warehouseId,
+    receiptDate: receiptDate || undefined,
+    challanNumber: challanNumber || null,
+    challanDate: challanDate || null,
+    gateEntryNumber: gateEntryNumber || null,
+    gateEntryDate: gateEntryDate || null,
+    billNumber: billNumber || null,
+    billDate: billDate || null,
+    vehicleNo: vehicleNo || null,
+    transporter: transporter || null,
+    // Picked from the master: the server saves its name as the transporter too.
+    transporterId: transporterId || null,
+    notes: notes || null,
+    // Each colour row is its own line, on its variant — never on the parent.
+    lines: filled.map(({ e, line: l, itemId }) => ({
+      itemId,
+      challanQty: num(l.challanQty),
+      receivedQty: num(l.receivedQty),
+      // "Lot / marking" on the screen.
+      markings: l.markings.trim() || null,
+      // Empty when their challan gives no value — never sent as zero.
+      declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : num(itemRate(entries[e])) > 0 ? num(itemRate(entries[e])) : null,
+      batchNumber: l.batchNumber || null,
+      // Lot Configuration: what it came packed in, and each package with what it holds (a draft's may be blank).
+      packUomId: packOf(l, itemId) || null,
+      rolls: packsOf(l.lot).map((r) => ({
+        barcode: r.barcode.trim() || null,
+        meters: num(r.meters) > 0 ? num(r.meters) : null,
+        designNo: r.designNo.trim() || null,
+        lotNo: r.lotNo.trim() || null,
+        // The number it was given, so it keeps its key; the key itself is the server's.
+        rollNo: r.rollNo,
+      })),
+    })),
+    action,
+          })
+
+  /**
+   * Save draft, Hand over for QC, Save — waiting for QC: the form's checks (and
+   * for a hand-over, QC now or later, asked first), then the receipt as it will
+   * print (16 Dec 2026). The server runs this very save and rolls it back to
+   * draw it — nothing is kept — so what it would refuse is said here, before
+   * any preview. Confirm & Save there sends exactly what was previewed.
+   */
+  const attempt = async (action: 'DRAFT' | 'SUBMIT', qc?: 'now' | 'later') => {
+    if (saving || previewing) return
     setError(null)
     const wrong = problem(action === 'SUBMIT')
+    if (wrong) {
+      setAsking(false)
+      return setError(wrong)
+    }
+    setPreviewing(true)
+    if (qc) setHanding(qc)
+    try {
+      const body = bodyOf(action)
+      const res = await api.post<{ data: CustomerGrnPrint }>('/inventory/customer-grn/preview', { ...body, ...(saved ? { id: saved.id } : {}) })
+      setAsking(false)
+      preview.open({ action, qc, sheet: res.data, body })
+    } catch (err) {
+      setAsking(false)
+      setError(apiErrorMessage(err, 'Could not prepare the preview.'))
+    } finally {
+      setPreviewing(false)
+      setHanding(null)
+    }
+  }
+
+  /** `qc`: handing over, and whether QC is to open straight after ("now"); `previewed`, exactly what the preview showed. */
+  const save = async (action: 'DRAFT' | 'SUBMIT', qc?: 'now' | 'later', previewed?: ReturnType<typeof bodyOf>) => {
+    setError(null)
+    const wrong = previewed ? null : problem(action === 'SUBMIT')
     if (wrong) {
       setAsking(false)
       return setError(wrong)
@@ -890,45 +967,7 @@ export function CustomerMaterialDialog({
     setSaving(action)
     if (qc) setHanding(qc)
     try {
-      const body = {
-          customerId,
-          soId: soId || null,
-          warehouseId,
-          receiptDate: receiptDate || undefined,
-          challanNumber: challanNumber || null,
-          challanDate: challanDate || null,
-          gateEntryNumber: gateEntryNumber || null,
-          gateEntryDate: gateEntryDate || null,
-          billNumber: billNumber || null,
-          billDate: billDate || null,
-          vehicleNo: vehicleNo || null,
-          transporter: transporter || null,
-          // Picked from the master: the server saves its name as the transporter too.
-          transporterId: transporterId || null,
-          notes: notes || null,
-          // Each colour row is its own line, on its variant — never on the parent.
-          lines: filled.map(({ e, line: l, itemId }) => ({
-            itemId,
-            challanQty: num(l.challanQty),
-            receivedQty: num(l.receivedQty),
-            // "Lot / marking" on the screen.
-            markings: l.markings.trim() || null,
-            // Empty when their challan gives no value — never sent as zero.
-            declaredUnitValue: num(l.declaredUnitValue) > 0 ? num(l.declaredUnitValue) : num(itemRate(entries[e])) > 0 ? num(itemRate(entries[e])) : null,
-            batchNumber: l.batchNumber || null,
-            // Lot Configuration: what it came packed in, and each package with what it holds (a draft's may be blank).
-            packUomId: packOf(l, itemId) || null,
-            rolls: packsOf(l.lot).map((r) => ({
-              barcode: r.barcode.trim() || null,
-              meters: num(r.meters) > 0 ? num(r.meters) : null,
-              designNo: r.designNo.trim() || null,
-              lotNo: r.lotNo.trim() || null,
-              // The number it was given, so it keeps its key; the key itself is the server's.
-              rollNo: r.rollNo,
-            })),
-          })),
-          action,
-        }
+      const body = previewed ?? bodyOf(action)
       const res = saved
         ? await api.patch<{ message?: string; data: { id: string; grnNumber: string; status: string } }>(`/inventory/customer-grn/${saved.id}`, body)
         : await api.post<{ message?: string; data: { id: string; grnNumber: string; status: string } }>('/inventory/customer-grn', body)
@@ -963,9 +1002,9 @@ export function CustomerMaterialDialog({
    * only saved again, with nothing to ask.
    */
   const waiting = saved?.status === 'SUBMITTED'
-  const primaryAction = () => (waiting ? void save('SUBMIT') : handOver())
+  const primaryAction = () => (waiting ? void attempt('SUBMIT') : handOver())
   const saveButton = (
-    <button type="submit" form="customer-material-form" className="btn-primary" disabled={!!saving}>
+    <button type="submit" form="customer-material-form" className="btn-primary" disabled={!!saving || previewing}>
       {spin('SUBMIT', <Send size={15} />)}
       {waiting ? 'Save — waiting for QC' : 'Hand over for QC'}
     </button>
@@ -974,8 +1013,8 @@ export function CustomerMaterialDialog({
     <button
       type="button"
       className="btn-secondary"
-      onClick={() => void save('DRAFT')}
-      disabled={!!saving}
+      onClick={() => void attempt('DRAFT')}
+      disabled={!!saving || previewing}
       data-hotkey="save"
       aria-keyshortcuts="Control+S Meta+S"
       title="Save draft (Ctrl+S)"
@@ -1868,11 +1907,26 @@ export function CustomerMaterialDialog({
           canQcNow={canQcNow}
           whyNot={whyNotQcNow}
           busy={handing}
-          onNow={() => void save('SUBMIT', 'now')}
-          onLater={() => void save('SUBMIT', 'later')}
+          onNow={() => void attempt('SUBMIT', 'now')}
+          onLater={() => void attempt('SUBMIT', 'later')}
           onCancel={() => setAsking(false)}
         />
       )}
+
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Job Work In receipt"
+        docType="CGRN"
+        number={saved?.grnNumber}
+        actionNote={
+          preview.value?.action === 'DRAFT'
+            ? 'Saves the receipt as a draft; nothing goes into stock.'
+            : 'Saves the receipt and hands it over for QC; it goes into stock after QC and approval.'
+        }
+        onConfirm={(a) => save(a.action, a.qc, a.body)}
+      >
+        {(_header, a) => <CustomerGrnDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
 
       {/* A unit not in the list, added to Masters → Units of Measure and picked where it was typed: a line's UOM, or what it came packed in. */}
       <MasterFormDialog<Uom>

@@ -179,6 +179,46 @@ async function main() {
   const crRefused = await call('POST', '/inventory/customer-return/preview', { ...crBody, lines: [{ itemId: held.itemId, qty: 1_000_000 }] })
   check('a return the save would refuse (more than we hold) is refused, and keeps nothing', crRefused.status >= 400 && crRefused.status < 500 && !!crRefused.body?.message && (await returnState()) === crBefore, { status: crRefused.status, msg: crRefused.body?.message })
 
+  // ── Job Work In receipt: a new draft, an edited draft, a hand-over refused ──
+  {
+    const rows = ((await call('GET', '/inventory/customer-grn/lines')).body?.data ?? []) as any[]
+    const row = rows.find((r) => !/VHAGAR|ZZTEST/i.test(r.customerName ?? '') && r.itemId && r.warehouseId && r.customerId)
+    const grnState = async () =>
+      JSON.stringify({
+        receipts: await prisma.customerGRN.count(),
+        lots: await prisma.lot.count(),
+        series: await prisma.numberSeries.findMany({ where: { docType: { in: ['CGRN', 'JWLOT'] } }, select: { id: true, lastNumber: true } }),
+      })
+    const today = new Date().toISOString().slice(0, 10)
+    const grnBody = (qty: number, action: 'DRAFT' | 'SUBMIT') => ({
+      customerId: row.customerId, warehouseId: row.warehouseId, challanNumber: 'ZZTEST-DRY', challanDate: today, notes: 'ZZTEST dry run',
+      lines: [{ itemId: row.itemId, challanQty: qty, receivedQty: qty, rolls: [] }], action,
+    })
+    const grnBefore = await grnState()
+    const g = await call('POST', '/inventory/customer-grn/preview', grnBody(10, 'DRAFT'))
+    const gd = g.body?.data?.doc
+    check('a new receipt preview returns its sheet: its number and lot numbers "Assigned on save"', g.status === 200 && gd?.grnNumber === 'Assigned on save' && (!gd?.lotNo || gd.lotNo === 'Assigned on save') && gd?.lines?.length === 1 && gd.lines.every((l: any) => !l.lot || l.lot.lotNumber === 'Assigned on save'), { status: g.status, msg: g.body?.message, no: gd?.grnNumber, lot: gd?.lotNo, lines: gd?.lines?.map((l: any) => l.lot?.lotNumber) })
+    check('nothing is kept: no receipt, no lot, no number', (await grnState()) === grnBefore, { before: grnBefore, after: await grnState() })
+    const refusedGrn = await call('POST', '/inventory/customer-grn/preview', grnBody(10, 'SUBMIT'))
+    check('a hand-over the save would refuse (Lot Configuration not done) is refused, and keeps nothing', refusedGrn.status >= 400 && refusedGrn.status < 500 && !!refusedGrn.body?.message && (await grnState()) === grnBefore, { status: refusedGrn.status, msg: refusedGrn.body?.message })
+    // An edited draft: its own number, the content as edited, nothing changed on the saved draft.
+    const made = await call('POST', '/inventory/customer-grn', grnBody(10, 'DRAFT'))
+    const draftId = made.body?.data?.id
+    try {
+      const afterMade = await grnState()
+      const e = await call('POST', '/inventory/customer-grn/preview', { id: draftId, ...grnBody(12, 'DRAFT') })
+      const ed = e.body?.data?.doc
+      check("an edited draft's preview shows its own number and the edited figures", e.status === 200 && ed?.grnNumber === made.body?.data?.grnNumber && Number(ed?.lines?.[0]?.receivedQty) === 12, { status: e.status, msg: e.body?.message, no: ed?.grnNumber, qty: ed?.lines?.[0]?.receivedQty })
+      const still = await prisma.customerGRNLine.findFirst({ where: { grnId: draftId }, select: { receivedQty: true } })
+      check('…and the saved draft is as it was', (await grnState()) === afterMade && Number(still?.receivedQty) === 10, { qty: still?.receivedQty })
+    } finally {
+      if (draftId) {
+        const d = await call('DELETE', `/inventory/customer-grn/${draftId}`, { reason: 'ZZTEST dry run' })
+        if (d.status >= 400) console.log('      (clean-up of the test draft:', d.body?.message, ')')
+      }
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 
