@@ -87,6 +87,7 @@ import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
 import { dryRun } from '../lib/dryRun'
+import { receiveOf, unnumbered } from '../services/jobWork/receive.service'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
 
 /**
@@ -6857,6 +6858,28 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
  * created or destroyed by the conversion. What the unit could not return at all
  * is named as waste rather than quietly absorbed.
  */
+/**
+ * POST /api/inventory/job-work/:id/returns/preview — what receiving back on
+ * one challan will print, before it is saved (16 Dec 2026, preview before
+ * save): the save runs and is rolled back (lib/dryRun), so nothing is kept and
+ * no stickers are made; its receipt number reads "Assigned on save".
+ */
+router.post('/job-work/:id/returns/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createJobWorkReturnSchema.parse({ ...req.body, challanId: req.params.id })
+  await assertLineQtyFitsUnits(prisma, 'jobWorkLine', data.lines.map((l) => ({ lineId: l.challanLineId, qty: l.consumedQty, what: 'Used' })))
+  await assertQtyFitsUnits(
+    prisma,
+    data.lines.flatMap((l) => [
+      { itemId: l.itemId, qty: l.receivedQty, what: 'Came back' },
+      { itemId: l.itemId, qty: l.wastedQty, what: 'Wasted' },
+      { itemId: l.itemId, qty: l.damagedQty, what: 'Damaged' },
+    ]),
+  )
+  const receive = await dryRun(async (tx) => receiveOf(tx, (await createJobWorkReturn(tx, data, req.user?.id ?? null)).returnNumber))
+  const header = await getPrintHeader('JWB')
+  res.json({ success: true, data: { ...header, receive: unnumbered(receive) } })
+})
+
 router.post(
   '/job-work/:id/returns',
   requirePermission(MODULE, 'create'),

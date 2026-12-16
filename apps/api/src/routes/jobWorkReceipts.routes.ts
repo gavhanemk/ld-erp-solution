@@ -6,8 +6,9 @@ import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { onceFor, requestIdOf } from '../lib/onceFor'
 import { getPrintHeader } from '../lib/printData'
+import { dryRun } from '../lib/dryRun'
 import { autoStickers } from '../services/stickers.service'
-import { pendingFor, receiveBack, receiveBackSchema, receiveOf } from '../services/jobWork/receive.service'
+import { pendingFor, receiveBack, receiveBackSchema, receiveOf, unnumbered } from '../services/jobWork/receive.service'
 import { cancelInspection, cancelInspectionSchema, inspect, inspectSchema, reworkHeld, reworkSchema, sendForRework, toInspect } from '../services/jobWork/inspect.service'
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
 
@@ -55,6 +56,20 @@ router.get('/receive/:number/print', requirePermission(MODULE, 'view'), async (r
   const receive = await run((tx) => receiveOf(tx, req.params.number))
   const header = await getPrintHeader('JWB')
   res.json({ success: true, data: { ...header, receive } })
+})
+
+/**
+ * POST /preview — what Receive back will print, before it is saved (16 Dec
+ * 2026, preview before save): the form's own save runs and is rolled back
+ * (lib/dryRun), so nothing is kept — no receipt, no stock in, no charge, no
+ * number — and no stickers are made. What the save would refuse is refused
+ * here, before the preview.
+ */
+router.post('/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = receiveBackSchema.parse(req.body)
+  const receive = await dryRun(async (tx) => receiveOf(tx, (await receiveBack(tx, data, req.user?.id ?? null)).receiveNumber), 120_000)
+  const header = await getPrintHeader('JWB')
+  res.json({ success: true, data: { ...header, receive: unnumbered(receive) } })
 })
 
 /** POST / — Receive back: one receipt per challan settled, all under one receive number. */

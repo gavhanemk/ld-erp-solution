@@ -9,6 +9,7 @@ import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
+import { PREVIEW_NUMBER } from '@ld-erp/shared'
 
 /**
  * Receive back, by job worker (docs/15 Phase 3, R20–R26).
@@ -414,3 +415,13 @@ export async function receiveOf(db: Tx, number: string) {
     })),
   }
 }
+
+/**
+ * A receive as a preview shows it: its receive number and every receipt's
+ * read "Assigned on save" — the save gives them (16 Dec 2026).
+ */
+export const unnumbered = <R extends { receiveNumber: string | null; receipts: Array<{ returnNumber: string }> }>(receive: R): R => ({
+  ...receive,
+  receiveNumber: PREVIEW_NUMBER,
+  receipts: receive.receipts.map((x) => ({ ...x, returnNumber: PREVIEW_NUMBER })),
+})

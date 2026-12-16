@@ -294,6 +294,49 @@ async function main() {
     }
   }
 
+  // ── Receive back: a whole roll sent for real, then both receive forms previewed; the send is cancelled after ──
+  {
+    const [worker, wash, poplin] = await Promise.all([
+      zzJobWorker(),
+      prisma.operation.findFirst({ where: { code: 'OP-WSH' }, select: { id: true } }),
+      prisma.item.findFirst({ where: { code: 'FAB-COT-001' }, select: { id: true } }),
+    ])
+    const roll = await prisma.stockPackage.findFirst({ where: { itemId: poplin!.id, status: 'IN_STOCK', ownership: 'OWNED', brandId: null }, orderBy: { createdAt: 'asc' } })
+    const qty = Number(roll!.qty)
+    const order = (await call('POST', '/inventory/job-work/orders', { jobWorkerId: worker.id, operationId: wash!.id, release: true, requestId: `zz-rb-${Date.now()}`, notes: 'ZZTEST dry run', lines: [{ inputItemId: poplin!.id, plannedQty: qty }] })).body?.data
+    const sent = order && (await call('POST', '/inventory/job-work', { jobWorkerId: worker.id, orderId: order.id, fromWarehouseId: roll!.warehouseId, notes: 'ZZTEST dry run', requestId: `zz-rbs-${Date.now()}`, lines: [{ itemId: poplin!.id, qty, rolls: [{ packageId: roll!.id, qty }] }] })).body?.data
+    try {
+      if (!sent?.id) throw new Error('could not send the test roll out')
+      const challan = (await call('GET', `/inventory/job-work/${sent.id}`)).body?.data
+      const line = challan.lines[0]
+      const rbState = async () =>
+        JSON.stringify({
+          receipts: await prisma.jobWorkReturn.count(),
+          movements: await prisma.stockLedger.count({ where: { itemId: poplin!.id } }),
+          challan: await prisma.jobWorkChallan.findUnique({ where: { id: sent.id }, select: { status: true, updatedAt: true } }),
+          series: await prisma.numberSeries.findMany({ where: { docType: { in: ['JWR', 'JWB'] } }, select: { id: true, lastNumber: true } }),
+        })
+      const before = await rbState()
+      const back = (n: number) => ({ jobWorkerId: worker.id, theirChallanNo: 'ZZ-DRY', notes: 'ZZTEST dry run', lines: [{ orderLineId: line.orderLineId, challanLineId: line.id, receivedQty: n, warehouseId: roll!.warehouseId }] })
+      const r = await call('POST', '/inventory/job-work/receipts/preview', back(qty))
+      const rv = r.body?.data?.receive
+      check('a Receive back preview returns its sheet: the receive number and every receipt number "Assigned on save"', r.status === 200 && rv?.receiveNumber === 'Assigned on save' && rv?.receipts?.length >= 1 && rv.receipts.every((x: any) => x.returnNumber === 'Assigned on save') && rv.receipts[0].challan?.challanNumber === challan.challanNumber, { status: r.status, msg: r.body?.message, no: rv?.receiveNumber, receipts: rv?.receipts?.map((x: any) => x.returnNumber) })
+      check('nothing is kept: no receipt, no stock moved, the challan still out, no number', (await rbState()) === before, { before, after: await rbState() })
+      const over = await call('POST', '/inventory/job-work/receipts/preview', back(qty * 100))
+      check('a Receive back the save would refuse (far more than went out) is refused, and keeps nothing', over.status >= 400 && over.status < 500 && !!over.body?.message && (await rbState()) === before, { status: over.status, msg: over.body?.message })
+      const one = await call('POST', `/inventory/job-work/${sent.id}/returns/preview`, {
+        theirChallanNo: 'ZZ-DRY', notes: 'ZZTEST dry run',
+        lines: [{ challanLineId: line.id, consumedQty: qty, itemId: poplin!.id, receivedQty: qty, wastedQty: 0, damagedQty: 0, rejectedQty: 0, warehouseId: roll!.warehouseId }],
+      })
+      const ov = one.body?.data?.receive
+      check("the per-challan receive's preview returns its sheet, its receipt number \"Assigned on save\"", one.status === 200 && ov?.receipts?.length === 1 && ov.receipts[0].returnNumber === 'Assigned on save', { status: one.status, msg: one.body?.message, receipts: ov?.receipts?.map((x: any) => x.returnNumber) })
+      check('…and keeps nothing', (await rbState()) === before, { before, after: await rbState() })
+    } finally {
+      if (sent?.id) await call('PATCH', `/inventory/job-work/${sent.id}/cancel`, { reason: 'ZZTEST dry run' })
+      if (order?.id) await call('POST', `/inventory/job-work/orders/${order.id}/cancel`, { reason: 'ZZTEST dry run' })
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 
