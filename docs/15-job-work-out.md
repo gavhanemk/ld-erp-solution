@@ -1368,100 +1368,190 @@ Owner's garment job-work review, steps A and F (no migration).
 
 **F. One MO, two ways out.** An MO's material can be issued to its departments on a requisition or sent to a job worker on Send out; the same item going both ways is sent twice. `GET /inventory/job-work/mo-material?moId=&itemIds=` lists, per item, the requisitions that issued it to the MO and the challans (not rework challans, the same pieces again) that sent it for the MO. Send out (a new order for an MO, or an MO's order) warns of the requisitions; the requisition's issue (its window, and the bulk issue) warns of the challans. A warning only: nothing is refused. Checks: an issued requisition named, a challan named, nothing for an item that went neither way.
 
-## 24. Step B design: the same sticker comes back (owner, 15 Dec 2026) — DESIGN, waiting for the owner's OK
+## 24. Step B design: the same sticker comes back (owner, 15–16 Dec 2026) — DESIGN v2, waiting for the owner's OK
 
 **Today.**
 - Send out keeps a roll's or box's sticker: it moves to the job worker's store, and a part sent gets a child sticker (`cutOffForMove`).
-- Receive back loses it:
+- Since 16 Dec the challan also prints the sticker that actually went, beside the roll's own barcode (fixed on its own, before B).
+- Receive back loses the sticker:
   - The OUT from the job worker's store takes stickers down oldest first (`keepStickersInStep`), not the ones that came back.
   - What comes in gets new stickers (`autoStickers`).
   - Trace breaks at the job worker.
 - Inspection (`shiftStickers`) also picks the oldest, and does not look at the owner, so it can regrade a customer's roll.
 - `afterChallanRollsReturned` / `undoChallanRollsReturned` (custody.service) exist, but nothing calls them (only `tools/check-challan-rolls.ts`).
 
-**Scope.**
-- Only goods that went out on stickers (a challan line with `JobWorkChallanRoll` rows) come back by sticker.
-- Everything else stays quantity-only, as today (B7).
+**The anchor.**
+- The challan line is the stock: its quantity, value, GST and ITC-04.
+- A sticker only says *which* of that quantity a roll is.
+- Nothing here changes stock quantity or value. A receipt by sticker writes the same ledger as the same receipt by quantity. Only which sticker is where changes.
+
+**The balance rule**, for lines sent with stickers only (others are quantity-only, B7):
+
+> **Still with job worker = quantity on the line's stickers still at the job worker + short held with no sticker.**
+
+- It is checked on every receipt, cancel and close.
+- A difference is a fault, shown on the screen and in the check tool, never closed quietly.
+- *Short held* is what a whole roll came back short by, when the clerk calls it short (B2). It stays counted as still with the job worker until it comes back, is written off, or the order is closed by hand. It is held on the existing hand-over record (`PackageHandover.shortQty`, unsettled).
 
 ### What the clerk does on Receive back
 
 Under each line that went out on stickers, Receive back lists that line's stickers still at the job worker:
-- **Sticker** · **Sent** · **Still there**
-- **Back** (quantity), and **As**: *Processed* / *Unused* / *Made into*
-- **Process loss** · **Damaged there** (with a reason)
-- **Rest**: still there
+- **Sticker** · **Lot** · **Sent** · **Still there**
+- **Back** (measured quantity), and **As**: *Processed* / *Unused* / *Made into*
+- **Process loss** · **Damaged there** (each with a reason)
 
-Scanning a sticker fills its row. The line's quantities (received, unworked, process loss, damaged there) are the sums of its rows and cannot be typed apart (B8).
+Scanning a sticker fills its row.
+
+Below the list is **Received by count**, for what came back that cannot be scanned (B11).
+
+The line's quantities (received, unworked, process loss, damaged there) are the sums of its rows and cannot be typed apart.
 
 **B1. The three cases.**
 - **Processed, same item:** the same sticker comes back to the store picked, at the quantity measured. It is grade **Q** when the order is inspected, else **A**, and it earns the charge as today.
 - **Unused:** the same sticker comes back usable: grade A, no inspection, no job work charge. It counts as *Returned unused* in the balance.
   - This is allowed on same-item orders too. `UNWORKED_SAME_ITEM` goes, in `figures.ts` and its copy in the web's `settle.ts`: on the same item, settled = received + unworked + loss + damaged there.
   - ITC-04 already counts unworked as returned.
-- **Made into another item:** what comes back gets a **new** sticker (`autoStickers`, as today for a conversion). It is linked straight to the roll it was made from: a `TraceLink` of kind PACKAGE → PACKAGE, event `JOB_WORK_BACK`, with the quantity used. The used part of the roll gets a CONSUMED move (as `afterChallanRollsReturned` writes now).
+- **Made into another item:** what comes back gets a **new** sticker, linked straight to the roll it was made from: a `TraceLink` PACKAGE → PACKAGE, event `JOB_WORK_BACK`, with the quantity used. The used part of the roll gets a CONSUMED move.
 
-**B2. Part of a roll back.**
-- The part that comes back is cut off as a **child sticker** (`cutOffForMove` in the job worker's store, then moved). It comes back as one of the cases above.
-- The original sticker stays at the job worker with the rest. That rest counts as *Still with job worker*, **not short**.
-- Nothing is ever called short or wastage by itself. A roll measured lower than expected keeps the difference at the job worker until the clerk types it as process loss or damaged there.
+**B2. A roll back measuring less than its sticker: "Is the whole roll back?"**
+- **Yes:** the sticker comes back with the measured quantity. The clerk says what the difference is:
+  - **process loss**, with its reason (the excess-loss rule applies as today);
+  - or **short**, held against the job worker with no sticker, which is in the balance rule.
+
+  Nothing is called loss or short by itself: the clerk picks.
+- **No:** the part that comes back is cut off as a **child sticker** (`cutOffForMove` in the job worker's store, then moved), as one of the B1 cases. The rest stays at the job worker on the original sticker. It is still with them, not short.
 
 **B3. `afterChallanRollsReturned` is extended, not replaced.**
-- Each roll takes `{ packageId, as: PROCESSED | UNUSED | MADE_INTO, backQty, lossQty + reason, damagedQty + reason, toWarehouseId, grade }` and an option **`restStays`** (B2).
+- Each roll takes:
+  - `{ packageId, as: PROCESSED | UNUSED | MADE_INTO, backQty, wholeRoll, shortQty, lossQty + reason, damagedQty + reason, toWarehouseId, grade }`;
+  - and an option **`restStays`**.
 - Without that option it keeps today's behaviour (the rest within tolerance is settled, beyond it held as short), so `tools/check-challan-rolls.ts` passes unchanged.
 - **New checks:**
-  - the sticker is at this job worker, on this challan line;
+  - the sticker is at this job worker, on this receipt's challans (B11-3);
   - same item and same owner (ownership + owner customer + brand share) as the line;
   - the store picked is one of ours.
-- It sets the grade, closes the outward hand-over for what came back, and writes a RETURNED move with reference `JOB_WORK_RETURN` (processed) or `JOB_WORK_RETURN_UNUSED` (unused). These are reference strings, not a new type.
+- It sets the grade and closes the outward hand-over for what came back. It writes a RETURNED move with reference `JOB_WORK_RETURN` (processed) or `JOB_WORK_RETURN_UNUSED` (unused). These are reference strings, not a new type.
 
 **B4. Stock follows the picked stickers.**
-- For a by-sticker line, `createJobWorkReturn` moves the ledger with `stickers: 'caller'`, both the OUT from the job worker's store and the IN to ours. The custody function moves exactly the stickers picked, so `keepStickersInStep` takes nothing oldest first.
-- `autoStickers` is called with `InwardQuery.lines`, the existing option. That lists only what needs new stickers: quantity-only lines, and *Made into* rows. So a roll that kept its own sticker is never labelled twice, and loose stock already in the store is never labelled as this receipt's.
+- For a by-sticker line, `createJobWorkReturn` moves the ledger with `stickers: 'caller'`, both the OUT from the job worker's store and the IN to ours. The custody code moves exactly the stickers picked, or closed by count (B11), so `keepStickersInStep` takes nothing oldest first.
+- New stickers (Made into, and Received by count) are made for exactly the rolls the clerk typed (B11-5). `autoStickers` is called with `InwardQuery.lines` only for quantity-only lines. So a roll that kept its own sticker is never labelled twice, and loose stock already in the store is never labelled as this receipt's.
 
-**B5. Inspection and Send back for rework work by sticker.**
+**B5. Inspection and Send back for rework work by sticker** (also for goods received by count, on their new stickers).
 - Inspection lists the receipt's Q stickers. Each row has an outcome (Passed / Rework / Rejected / Damaged / B-grade) and a quantity, whole by default. *Split* adds a second outcome for the same sticker, cut off as a child.
 - The line's quantities are the sums.
 - `shiftStickers` takes the **package ids** picked, and always filters by ownership, owner customer and brand share. Called without ids (quantity-only goods), it still filters by owner.
 - Send back for rework lists the held stickers and sends those.
 
-**B6. Cancelling a receipt calls `undoChallanRollsReturned`.** It is extended to:
-- void a child sticker cut on that receipt, and put its quantity back on the original at the job worker;
-- put the grade back;
-- reverse the RETURNED / CONSUMED / LOSS moves, and the TraceLinks.
+**B6. Cancelling a receipt** calls `undoChallanRollsReturned`, extended to:
+- reopen every sticker the receipt returned or closed (by scan or by count);
+- void a child cut on it, and put its quantity back on the original;
+- put grades back;
+- withdraw the stickers it made;
+- release the short it held;
+- reverse its moves and TraceLinks.
 
 It still refuses when a sticker has moved since (`ROLL_MOVED_SINCE`). Cancelling an inspection puts each sticker back to Q, by id.
 
-**B7.** Goods without stickers: unchanged.
+**B7.** Goods that went out without stickers: unchanged, quantity-only.
 
-**B8. No new table.**
-- Package moves already hold everything per sticker, per receipt:
-  - `referenceType` + `referenceId` = the receipt;
-  - `qty` signed;
+**B8. Database.**
+- Per sticker, the package moves already hold what happened on each receipt:
+  - reference = the receipt;
+  - signed quantity;
   - `relatedPackageId` = the original of a child;
   - `lossReasonId`;
-  - grade on the package.
-- `JobWorkChallanRoll` ties a sticker to its challan line, and a receipt line names its challan line, so a move's line is known without a new column.
-- **Check:** for every by-sticker receipt line, received = Σ its processed RETURNED moves, unworked = Σ its unused ones, and process loss and damaged = Σ its LOSS moves.
-- If building shows a fact the moves cannot hold, I come back with it before adding anything.
+  - the grade on the package.
+- `JobWorkChallanRoll` ties a sticker to its challan line, lot and customer receipt.
+- New stickers are tied to their challan line (or lines) by `TraceLink` DOCUMENT → PACKAGE, with the quantity.
+- Short held is on the existing hand-over.
+- **One addition**, so *received by count* is a real figure and not a note (B11-7): two columns on `job_work_return_lines`:
+  - `byCountQty` (decimal, default 0);
+  - `byCountReason` (a new enum `JobWorkByCountReason`: `TORN_OR_MISSING`, `REROLLED_OR_JOINED`, `CANT_TELL`; null when nothing was by count).
+- **One additive migration.** It runs on the demo only. Live only after "APPROVED FOR LIVE", and before that PR merges.
+- **Check:** for every by-sticker receipt line, received = Σ its processed RETURNED moves + Σ new stickers made by count. Likewise unworked, process loss and damaged = Σ their moves.
 
 **B9. Trace, one sticker end to end.**
 - `packageTrace` words job-work moves by their reference:
   - *Sent to <job worker> on JW-…*
-  - *Back from <job worker> on JWR-…* (processed or unused)
+  - *Back from <job worker> on JWR-…* (processed, or unused)
   - *Inspected on JWQ-…: passed / rejected / B-grade*
   - *Sent again for rework on JW-…*
-  - *Used at <job worker>*: CONSUMED on a job-work receipt, not "Laid on a lay".
-- It also reads the PACKAGE→PACKAGE TraceLinks, so a new sticker says *Made from PK-…* and the roll says *Made into PK-…*.
+  - *Used at <job worker>* (CONSUMED on a job-work receipt, not "Laid on a lay")
+  - *Closed by count on JWR-…* (with the reason)
+- It also reads the TraceLinks, so:
+  - a new sticker says *Made from PK-…* (Made into) or *Came back by count on JW-… line 1* (by count);
+  - the roll says *Made into PK-…*.
 
-**B10. Checks** (`tools/check-job-work-out.ts`, phase B):
-1. 3 rolls out, the newest back first: that sticker comes back, and the other two stay at the job worker.
-2. Half a roll back: the child is in our store, the original is at the job worker with the rest, nothing short, and still out = the half.
-3. Two rolls inspected: one passed (grade A), one rejected (grade R), each on its own sticker.
-4. An unused roll back on a same-item order: the same sticker, grade A, no charge, counted as returned unused.
-5. A box of buttons partly used: the used part is consumed, the rest is back unused on a child sticker, and the original box ends empty.
-6. A customer's roll beside ours, of the same item at the same job worker: ours back and inspected, theirs untouched.
-7. A receipt cancelled: the child is voided, the original is restored at the job worker, grades are back, and trace is reversed.
+### B11. When a sticker can't be read
 
-Plus `tools/check-challan-rolls.ts` unchanged and passing, and the B8 check on every by-sticker line.
+1. **The balance rule** above holds after every case below.
 
-**Database impact: none expected.** Reference strings only (`JOB_WORK_RETURN_UNUSED`), no migration.
+2. **Received by count, roll not known.**
+   - The clerk types how many rolls came back and the metres of each (B11-5). One new sticker is made per roll, linked to the challan line (DOCUMENT → PACKAGE), not to one old roll.
+   - The line's open old stickers are closed for the same quantity, oldest first, **only within the same challan line, lot and customer receipt** (the lot and customer receipt are on `JobWorkChallanRoll`).
+   - When the line has more than one lot, the clerk picks the lot, or **Lot not known**. Lot not known closes within the line across its lots, and the new stickers carry no lot.
+   - A sticker partly closed is cut: the closed part is a child, and the rest stays open on the original.
+   - When no sticker is open, by count settles short held instead.
+   - **A sticker closed by count is scanned later:** it is reopened, and another open sticker of the same line (same lot and customer receipt when they are known) is closed in its place. The quantity doesn't change.
+   - If none is open, the scan stops with the fault named. Nothing is closed or reopened.
+   - The same applies when a code was reprinted for the wrong roll and the real roll turns up.
+
+3. **A scan from another challan.**
+   - **Same job worker:** the sticker is put on its own challan line in this receipt (Receive back already makes one receipt per challan under one JWB number), and the screen says so: *"PK-… is on JW-…, not JW-…; taken on its own challan."*
+   - **Different job worker:** refused, naming the challan and the job worker.
+   - **By count**, when the item is open on more than one challan of this job worker: the clerk picks the challan.
+
+4. **Swapped stickers.**
+   - The scan warns, without blocking, when the measured metres are further from the sticker's than the process's allowed loss %, or the lot or design differ.
+   - After the clerk corrects it to the right sticker:
+     - that sticker is reprinted;
+     - the sticker scanned by mistake is flagged *"its label is on another roll — reprint when it comes back"*; it stays at the job worker, unchanged.
+   - **A swap between alike rolls** (same lot, design and near the same metres) **cannot be detected**. It doesn't affect stock: quantity and value are the line's either way.
+
+5. **Re-rolled, cut or joined at the job worker.**
+   - The clerk types the metres of each new roll; they must add up to the quantity received. One sticker is made per roll. Today `autoStickers` makes them by the item's pack size or one per lot, so B makes them per roll typed, at those quantities.
+   - **A roll joined from two challan lines** (or two challans of the same job worker) links to both, with its quantity split as the clerk says. Each challan's receipt takes its part.
+
+6. **Closing leftover stickers when a line is settled.**
+   - A line is settled when nothing is still with the job worker. Its stickers still open are closed with **what happened**: used, process loss, damaged there, or lost (with its reason), as the settling receipt or close by hand recorded it. They are not always closed as "used".
+   - **If every roll of the line was scanned and a sticker is still open,** that is a fault. The receipt names the sticker and cannot be saved until the clerk:
+     - scans it;
+     - receives it by count;
+     - or records it as process loss, damaged or lost.
+
+7. **Received by count needs a reason:** *torn or missing*, *re-rolled or joined*, or *can't tell which*.
+   - It is stored as real fields (B8), one reason per receipt line. When several apply, the first in this order wins: re-rolled or joined, then torn or missing, then can't tell.
+   - **Report:** % received by count per job worker and per process (by-count quantity ÷ received), a tab of the Job Work In & Out Reconciliation report.
+
+8. Inspection and rework of goods received by count use their new stickers (B5).
+
+9. Cancelling the receipt reopens every sticker it closed, and withdraws the new ones it made (B6).
+
+**B10. Checks** (`tools/check-job-work-out.ts`, phase B).
+
+Each case is run on a by-sticker challan and on a twin challan received by quantity alone. After each one:
+- the balance rule holds;
+- stock quantity and value are the same as the twin's;
+- cancelling the receipt puts every sticker back where it was.
+
+The cases:
+1. 3 rolls out, the newest back first: that sticker back, the other two still there.
+2. A whole roll back short, once as process loss and once as short (held, in the balance).
+3. Half a roll back: the child is back, the original is at the job worker with the rest, not short.
+4. Two rolls inspected: one passed (grade A), one rejected (grade R), each on its own sticker.
+5. An unused roll back on a same-item order: the same sticker, grade A, no charge.
+6. A box of buttons partly used: the used part is consumed, the rest back unused on a child, the box empty.
+7. A customer's roll beside ours (same item, same job worker): ours back and inspected, theirs untouched.
+8. A roll closed by count, then scanned later: it is reopened and another is closed; with none open, the fault is shown.
+9. A wrong reprint put right.
+10. Two lots on one line: by count closes only the lot picked; *Lot not known* closes across the line.
+11. A scan from another challan of the same job worker: taken on its own challan. Another job worker's: refused.
+12. 5 rolls back as 3 (re-rolled): 3 new stickers at the metres typed, and the 5 old ones closed.
+13. A roll joined from two challans: one sticker, linked to both, with the quantity split.
+14. A line written off as lost by close by hand: its open stickers closed as lost, with the reason.
+15. A line settled with every roll scanned but a sticker still open: the receipt is refused, naming it.
+16. Swapped stickers: the warning fires, the correction reprints, and the other sticker is flagged.
+
+Plus `tools/check-challan-rolls.ts` unchanged and passing, and the B8 check on every by-sticker line of the database.
+
+**Database impact:** one additive migration, two columns on `job_work_return_lines` and one new enum. Everything else uses existing tables.
