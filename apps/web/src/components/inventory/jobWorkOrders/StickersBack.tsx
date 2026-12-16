@@ -51,6 +51,8 @@ export interface RollRow {
   lossReason: string
   damaged: string
   damagedReason: string
+  /** A whole roll back measuring less: the part declared short, held against the job worker. */
+  short: string
   whole: boolean
 }
 
@@ -126,13 +128,17 @@ export function rollRow(found: NonNullable<ReturnType<typeof findSticker>>, scan
     lossReason: '',
     damaged: '',
     damagedReason: '',
+    short: '',
     whole: true,
   }
 }
 
 /** A whole roll back measuring less than it held: the part not accounted for, held against the job worker. */
-const accountedOf = (r: RollRow) => round3(num(r.back) + num(r.used) + num(r.loss) + num(r.damaged))
-export const shortOf = (r: RollRow) => (r.whole ? round3(r.still - accountedOf(r)) : 0)
+const accountedOf = (r: RollRow) => round3(num(r.back) + num(r.used) + num(r.loss) + num(r.damaged) + (r.whole ? num(r.short) : 0))
+/** The short the clerk declared on a whole roll. */
+export const shortOf = (r: RollRow) => (r.whole ? num(r.short) : 0)
+/** A whole roll's difference nobody has said what it is yet: short, process loss or damaged. */
+export const unaccountedOf = (r: RollRow) => (r.whole ? round3(r.still - accountedOf(r)) : 0)
 
 /** What the stickers say came back, for the line's figures and their challan's count. */
 export function stickerTotals(st: StickerState, converts: boolean) {
@@ -166,6 +172,7 @@ export function stickerProblem(st: StickerState, p: PendingLine, converts: boole
     if (num(r.damaged) > 0 && !r.damagedReason) return `${r.code}: say why ${fmt(num(r.damaged))} was damaged there — pick a loss reason.`
     if (accounted > r.still + TOL) return `${r.code} holds ${fmt(r.still)} there; ${fmt(accounted)} is more than that. Check the measure, or whether it is another roll.`
     if (!r.whole && accounted >= r.still - TOL) return `${r.code}: all of it is accounted for — tick Whole roll.`
+    if (unaccountedOf(r) > TOL) return `${r.code}: the whole roll is back measuring ${fmt(num(r.back))} against ${fmt(r.still)}. Say what the ${fmt(unaccountedOf(r))} difference is — short (still with the job worker) or process loss (with its reason).`
     if (accounted <= TOL && !(r.whole && r.still > 0)) return `${r.code}: say what came back on it.`
   }
   const b = st.byCount
@@ -381,9 +388,11 @@ export function StickersBackBlock({
               </tr>
             )}
             {st.rolls.map((r, i) => {
-              const short = shortOf(r)
               const over = accountedOf(r) > r.still + TOL
-              const far = !converts && r.whole && num(r.back) > 0 && Math.abs(r.still - num(r.back)) > (r.still * Math.max(0, norm)) / 100 + TOL
+              const gap = unaccountedOf(r)
+              // Measuring far from its sticker, with nothing said about the difference: is it another roll's sticker?
+              const declared = num(r.short) + num(r.loss) + num(r.damaged) > TOL
+              const far = !converts && r.whole && num(r.back) > 0 && !declared && Math.abs(r.still - num(r.back)) > (r.still * Math.max(0, norm)) / 100 + TOL
               const others = lines.flatMap((c) => c.stickers.open.filter((s) => s.id !== r.packageId && !taken.has(s.id)))
               return (
                 <Fragment key={r.packageId}>
@@ -430,17 +439,13 @@ export function StickersBackBlock({
                     <td className="pt-2.5 text-center">
                       <input type="checkbox" checked={r.whole} onChange={(e) => setRoll(i, { whole: e.target.checked })} aria-label={`${r.code}: the whole roll is back`} title="Untick when part of the roll is back and the rest stays there on this sticker" />
                     </td>
-                    <td className="whitespace-nowrap pt-2.5 text-right tabular-nums">
-                      {r.whole && short > TOL ? (
-                        <span className="text-amber-600" title={`Held against ${workerName}, with no sticker`}>
-                          {fmt(short)} {inUom}
-                        </span>
-                      ) : !r.whole ? (
-                        <span className="text-muted-foreground text-[11px]" title="The rest stays there on this sticker">
-                          {fmt(round3(r.still - accountedOf(r)))} stays
-                        </span>
+                    <td className="w-[110px]">
+                      {r.whole ? (
+                        <Qty label={`${r.code}: short`} value={r.short} onChange={(v) => setRoll(i, { short: v })} uom={inUom} />
                       ) : (
-                        <span className="text-muted-foreground">—</span>
+                        <div className="text-muted-foreground pt-2.5 text-right text-[11px]" title="The rest stays there on this sticker">
+                          {fmt(round3(r.still - accountedOf(r)))} stays
+                        </div>
                       )}
                     </td>
                     <td className="pt-1.5 text-right">
@@ -449,7 +454,7 @@ export function StickersBackBlock({
                       </button>
                     </td>
                   </tr>
-                  {(num(r.loss) > 0 || num(r.damaged) > 0 || over || far) && (
+                  {(num(r.loss) > 0 || num(r.damaged) > 0 || over || far || gap > TOL) && (
                     <tr className="bg-secondary/30">
                       <td colSpan={heads.length} className="px-3 pb-2.5 pt-1.5">
                         <div className="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -470,6 +475,21 @@ export function StickersBackBlock({
                             </label>
                           )}
                           {over && <p className="self-end pb-2 text-xs text-red-500">More than the {fmt(r.still)} it holds there.</p>}
+                          {gap > TOL && !over && (
+                            <div className="min-w-0 sm:col-span-2">
+                              <p className="text-xs text-red-500">
+                                {fmt(gap)} {inUom} not accounted for: say what it is.
+                              </p>
+                              <div className="mt-1 flex flex-wrap gap-2">
+                                <button type="button" className="btn-secondary h-7 px-2 text-xs" onClick={() => setRoll(i, { short: String(round3(num(r.short) + gap)) })} title={`Still with ${workerName}, with no sticker`}>
+                                  {fmt(gap)} as short
+                                </button>
+                                <button type="button" className="btn-secondary h-7 px-2 text-xs" onClick={() => setRoll(i, { loss: String(round3(num(r.loss) + gap)) })}>
+                                  {fmt(gap)} as process loss
+                                </button>
+                              </div>
+                            </div>
+                          )}
                           {far && (
                             <div className="min-w-0 sm:col-span-2">
                               <p className="text-xs text-amber-600">
