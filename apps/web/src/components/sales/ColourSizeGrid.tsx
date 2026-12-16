@@ -1,5 +1,6 @@
 'use client'
 
+import { X } from 'lucide-react'
 import { StepInput } from '@/components/ui/StepInput'
 import { Dot } from '@/components/purchase/VariantChips'
 import type { SizeOption } from './SizeQtyGrid'
@@ -42,6 +43,9 @@ const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2,
  * fill the line for the sizes shown (15 Dec 2026, the owner). The same grid
  * serves a manufacturing order with `money` off: no rates or amounts, and
  * `extra` for what else each colour needs (its finished item and BOM).
+ *
+ * With `onRemove`, each colour row ends in an × that takes that colour off the
+ * line (16 Dec 2026, the owner: unticking it in the Colours box was not found).
  */
 export function ColourSizeGrid({
   rows,
@@ -59,6 +63,7 @@ export function ColourSizeGrid({
   extra,
   disabled = false,
   empty,
+  onRemove,
 }: {
   rows: ColourRow[]
   /** The size run; none means the pieces are one figure per colour. */
@@ -82,6 +87,8 @@ export function ColourSizeGrid({
   disabled?: boolean
   /** What to say while no colour is picked. */
   empty?: string
+  /** Takes a colour off the line: its row's ×. */
+  onRemove?: (key: string) => void
 }) {
   const choice = useSizeChoice(run, rows.map((r) => r.sizes))
   const shown = choice.shown
@@ -109,7 +116,7 @@ export function ColourSizeGrid({
   // With sizes, the size columns share the row's width evenly (owner, 16 Dec 2026), each at least
   // 3¾ rem: narrower than that the grid scrolls sideways rather than squeezing. Without sizes, the
   // grid is no wider than its boxes need.
-  const fixedRem = 10 + 6 + (rateCol ? 7 : 0) + (money ? 9 : 0) + (extra ? 16 : 0)
+  const fixedRem = 10 + 6 + (rateCol ? 7 : 0) + (money ? 9 : 0) + (extra ? 16 : 0) + (onRemove ? 2.5 : 0)
   const maxRem = 9 + 7 + (rateCol ? 8 : 0) + (money ? 8 : 0) + (extra ? 16 : 0)
 
   if (rows.length === 0) {
@@ -148,6 +155,7 @@ export function ColourSizeGrid({
               {rateCol && <th className={`${th} w-28 text-right`}>{rateLabel} ₹/pc</th>}
               {money && <th className={`${th} w-36 text-right`}>Amount</th>}
               {extra && <th className={`${th} w-64 pl-3 text-left`}>{extra.head}</th>}
+              {onRemove && <th className={`${th} w-10`} aria-label="Remove" />}
             </tr>
           </thead>
           <tbody>
@@ -228,6 +236,26 @@ export function ColourSizeGrid({
                   </td>
                 )}
                 {extra && <td className="py-0.5 pl-3 align-top">{extra.cell(r.key)}</td>}
+                {onRemove && (
+                  <td className="py-0.5 align-top">
+                    <div className="flex h-9 items-center justify-center">
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        disabled={disabled}
+                        className="btn-ghost text-muted-foreground hover:text-destructive p-1.5"
+                        aria-label={`Remove ${r.colour}`}
+                        title={`Take ${r.colour} off this line`}
+                        onClick={() => {
+                          if (r.pieces > 0 && !window.confirm(`Take ${r.colour} off this line? Its ${r.pieces.toLocaleString('en-IN')} pcs go with it.`)) return
+                          onRemove(r.key)
+                        }}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -244,6 +272,7 @@ export function ColourSizeGrid({
                 {rateCol && <td />}
                 {money && <td className="text-foreground px-1 py-1 text-right font-semibold tabular-nums">{amount ? inr(amount) : '—'}</td>}
                 {extra && <td />}
+                {onRemove && <td />}
               </tr>
             </tfoot>
           )}

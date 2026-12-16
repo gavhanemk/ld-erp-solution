@@ -61,10 +61,11 @@ export function BomLinks({
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
       {bom ? (
-        !actionsOnly && <span className="text-primary whitespace-nowrap">
-          BOM v{bom.version}
-          {bom.color ? ` ${bom.color}` : ' (all colours)'}
-        </span>
+        !actionsOnly && (
+          <span className="text-primary whitespace-nowrap" title="The approved BOM this colour is made from">
+            BOM v{bom.version}
+          </span>
+        )
       ) : (
         <span className="warn-text whitespace-nowrap">{noBomText}</span>
       )}

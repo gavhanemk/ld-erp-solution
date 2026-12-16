@@ -402,7 +402,7 @@ function Field({
 function Mini({ label, className = '', children }: { label: string; className?: string; children: React.ReactNode }) {
   return (
     <label className={`block min-w-0 ${className}`}>
-      <span className="text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider">{label}</span>
+      <span className="text-muted-foreground mb-1 block text-xs font-medium">{label}</span>
       {children}
     </label>
   )
@@ -997,8 +997,21 @@ export function SalesOrderDialog({
   }
 
   // ── Finding a line's item: every box tied to the others ───────────────
-  const topCategories = useMemo(() => categories.filter((c) => !c.parentId), [categories])
-  const subCategoriesOf = (categoryId: string) => (categoryId ? categories.filter((c) => c.parentId === categoryId) : [])
+  /**
+   * The categories the order's items are filed under, with the groups above
+   * them (16 Dec 2026, the owner): a sales order sells finished goods, so
+   * Expenses, Fixed Assets and empty categories are not offered.
+   */
+  const filed = useMemo(() => {
+    const byId = new Map(categories.map((c) => [c.id, c]))
+    const ids = new Set<string>()
+    for (const it of items) {
+      for (let c = it.categoryId ? byId.get(it.categoryId) : undefined; c && !ids.has(c.id); c = c.parentId ? byId.get(c.parentId) : undefined) ids.add(c.id)
+    }
+    return ids
+  }, [categories, items])
+  const topCategories = useMemo(() => categories.filter((c) => !c.parentId && filed.has(c.id)), [categories, filed])
+  const subCategoriesOf = (categoryId: string) => (categoryId ? categories.filter((c) => c.parentId === categoryId && filed.has(c.id)) : [])
 
   /** The items a row's category and sub-category allow, before its style narrows them. */
   const itemsInFiling = (line: Pick<LineDraft, 'categoryId' | 'subcategoryId'>) => {
@@ -1010,6 +1023,12 @@ export function SalesOrderDialog({
       if (line.categoryId) return it.categoryId === line.categoryId || children.has(it.categoryId ?? '')
       return true
     })
+  }
+
+  /** The styles a row's Style no. offers: those with an item its category and sub-category allow, A to Z. */
+  const styleChoices = (line: Pick<LineDraft, 'categoryId' | 'subcategoryId'>) => {
+    const have = new Set(itemsInFiling(line).map((it) => it.styleId).filter(Boolean))
+    return styles.filter((st) => have.has(st.id)).sort((a, b) => a.code.localeCompare(b.code))
   }
 
   /** The items one row may choose from: its filing, then its style. */
@@ -1767,22 +1786,27 @@ export function SalesOrderDialog({
           ))}
         </SmartSelect>
       ),
+      // The styles to pick from, searchable (16 Dec 2026, the owner): those with an item the
+      // line's category allows. Picking one narrows the items to it, or picks its only one. A
+      // buyer's style no. that is not in Masters is typed in the search and used as it is.
       style: (
-        <input
+        <SmartSelect
           className={`${c} font-mono`}
           value={line.styleCode}
-          maxLength={50}
-          placeholder="Style no."
           title={line.styleId ? styleById.get(line.styleId)?.name : undefined}
           onChange={(e) => typeStyle(line.key, e.target.value)}
-          // An item that belongs to a style keeps that style's number: an
-          // unknown code typed over it goes back when the box is left.
-          onBlur={() => {
-            const own = style?.code
-            if (own && line.styleCode.trim().toLowerCase() !== own.toLowerCase()) setLine(line.key, { styleCode: own })
-          }}
+          onCreate={(typed) => typed && typeStyle(line.key, typed.slice(0, 50))}
+          createText={(typed) => (typed ? `Use “${typed}”` : 'Type a style no. not in the list')}
           aria-label={`Row ${i + 1} style number`}
-        />
+        >
+          <option value="">Style no.</option>
+          {styleChoices(line).map((st) => (
+            <option key={st.id} value={st.code} data-sub={st.name}>
+              {st.code}
+            </option>
+          ))}
+          {line.styleCode && !styleChoices(line).some((st) => st.code === line.styleCode) && <option value={line.styleCode}>{line.styleCode}</option>}
+        </SmartSelect>
       ),
       // An item that is one colour of a style switches to another colour's
       // item; a garment with no colour of its own takes one typed here.
@@ -1904,6 +1928,10 @@ export function SalesOrderDialog({
           run={p.run}
           sameRate={!own}
           onSameRate={(same) => setSameRate(parent, same)}
+          onRemove={(key) => {
+            const gone = picked.find((x) => x.line.key === key)?.line.itemId
+            pickColours(parent, picked.map((x) => x.line.itemId).filter((id) => id && id !== gone))
+          }}
           rows={picked.map((x) => ({
             key: x.line.key,
             colour: x.item?.color || x.item?.code || '',
@@ -2070,7 +2098,7 @@ export function SalesOrderDialog({
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div
         ref={dialogRef}
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+        className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="so-dialog-title"
@@ -2400,7 +2428,7 @@ export function SalesOrderDialog({
                     />
                   </Field>
                   {isJobWork && salespersonField}
-                  <Field label="Reference" icon={Hash} htmlFor="so-reference" className={isJobWork ? '' : '2xl:col-span-2'}>
+                  <Field label="Reference" icon={Hash} htmlFor="so-reference">
                     <input
                       id="so-reference"
                       className="form-input pl-9"
@@ -2433,7 +2461,7 @@ export function SalesOrderDialog({
                 icon={Package}
                 title="Item Details"
                 actions={
-                  <span className="text-muted-foreground text-xs tabular-nums">
+                  <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">
                     {totals.pieces.toLocaleString('en-IN')} pcs
                   </span>
                 }
@@ -2462,7 +2490,7 @@ export function SalesOrderDialog({
                           ['Disc %', COL.discount, 'right'],
                           ['GST', COL.tax, 'right'],
                           ['Amount', COL.amount, 'right'],
-                          ['', COL.actions, 'right'],
+                          ['Actions', COL.actions, 'right'],
                         ].map(([label, width, align], i) => (
                           <th
                             key={`${label}-${i}`}
@@ -2480,7 +2508,7 @@ export function SalesOrderDialog({
                         const f = boxes(p, i, true)
                         const zebra = i % 2 === 1 ? 'zebra-row' : 'bg-card'
                         const picked = !!(p.line.itemId || p.line.parentItemId)
-                        const label = 'text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider'
+                        const label = 'text-muted-foreground mb-1 block text-xs font-medium'
                         return (
                           // Keyed by the garment on a garment's row, so ticking a colour that comes first does not redraw it.
                           <Fragment key={p.line.parentItemId ? `g-${p.line.parentItemId}` : p.line.key}>
@@ -2565,10 +2593,11 @@ export function SalesOrderDialog({
                                 <td className="sticky left-0 z-10 bg-inherit" />
                                 <td colSpan={9} className="px-2 pb-3 pt-0">
                                   <div className="border-border bg-card rounded-lg border">
-                                    <div className="flex flex-wrap items-end gap-x-4 gap-y-2 px-3 py-2.5">
-                                      <Mini label="Size run" className="w-48 shrink-0">
+                                    <div className="bg-primary/[0.05] flex flex-wrap items-end gap-x-4 gap-y-2 rounded-t-lg px-3 py-2.5">
+                                      <div className="w-48 shrink-0">
+                                        <span className="text-primary mb-1 block text-xs font-semibold">Size Run</span>
                                         {f.runPicker}
-                                      </Mini>
+                                      </div>
                                       {f.colourGrid && <div className="min-w-0 basis-full">{f.colourGrid}</div>}
                                       {!f.colourGrid && p.run && (
                                         <>
@@ -2607,7 +2636,7 @@ export function SalesOrderDialog({
                                       }}
                                     >
                                       <Mini label="Fabric">{f.fabric}</Mini>
-                                      <Mini label="Print / design name">{f.printName}</Mini>
+                                      <Mini label="Print / Design Name">{f.printName}</Mini>
                                       <Mini label="Gender">{f.gender}</Mini>
                                       <Mini label="Description">{f.description}</Mini>
                                       {isJobWork && (
@@ -2616,7 +2645,7 @@ export function SalesOrderDialog({
                                           <Mini label="GST %">{f.jobGst}</Mini>
                                         </>
                                       )}
-                                      <Mini label="B-grade rate">{f.bRate}</Mini>
+                                      <Mini label="B-Grade Rate">{f.bRate}</Mini>
                                       <div className="min-w-0">
                                         <span className={label}>GST</span>
                                         {f.exempt}
@@ -2677,7 +2706,7 @@ export function SalesOrderDialog({
                               {f.colour}
                               {f.gender}
                             </div>
-                            <Mini label="Size run">{f.runPicker}</Mini>
+                            <Mini label="Size Run">{f.runPicker}</Mini>
                             {f.colourGrid ? (
                               f.colourGrid
                             ) : p.run ? (
@@ -2706,13 +2735,13 @@ export function SalesOrderDialog({
                           <>
                             <div className="grid grid-cols-2 gap-2">
                               <Mini label="Fabric">{f.fabric}</Mini>
-                              <Mini label="Print / design name">{f.printName}</Mini>
+                              <Mini label="Print / Design Name">{f.printName}</Mini>
                             </div>
                             <Mini label="Description">{f.description}</Mini>
                             <div className="grid grid-cols-3 gap-2">
                               {isJobWork && <Mini label="SAC / HSN">{f.jobHsn}</Mini>}
                               {isJobWork && <Mini label="GST %">{f.jobGst}</Mini>}
-                              <Mini label="B-grade rate">{f.bRate}</Mini>
+                              <Mini label="B-Grade Rate">{f.bRate}</Mini>
                             </div>
                             {f.exempt}
                           </>

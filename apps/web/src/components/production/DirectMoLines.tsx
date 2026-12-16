@@ -25,7 +25,7 @@ interface RateFrom {
 
 /** The note under Standard Rate: which BOM it is, or why there is none. */
 function rateNote(code: string, rateFrom: RateFrom | null, bom: { version: string; color: string | null } | null) {
-  const which = (v: string, c: string | null) => `${code} BOM v${v} (${c || 'all colours'})`
+  const which = (v: string, _c: string | null) => `${code} BOM v${v}`
   if (rateFrom) {
     return `From ${which(rateFrom.version, rateFrom.color)}${rateFrom.approvedAt ? `, approved ${formatDate(rateFrom.approvedAt)}` : ''}: its cost per piece, ₹${rateFrom.costPerPiece.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
   }
@@ -319,8 +319,8 @@ export function DirectMoLines({
     return (
       <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
         {c?.item ? (
-          <span className="text-foreground min-w-0 truncate" title={`${c.item.code} ${c.item.name}`}>
-            <span className="font-mono text-teal-400">{c.item.code}</span> {c.item.name}
+          <span className="text-primary shrink-0 font-mono" title={`${c.item.code} — ${c.item.name}`}>
+            {c.item.code}
           </span>
         ) : c?.offItem ? (
           // Its item is there but switched off: it still holds the colour, so it is switched on, not made again.
@@ -407,7 +407,7 @@ export function DirectMoLines({
                 ['', 'w-12'],
                 ['Style', 'w-72'],
                 ['Colours', 'w-56'],
-                ['Finished item · BOM', ''],
+                ['Item & BOM', ''],
                 ['Pieces', 'w-24 text-right'],
               ].map(([label, cls], i) => (
                 <th key={i} className={`${cls} ${TH} ${cls.includes('right') ? '' : 'text-left'}`}>
@@ -524,7 +524,14 @@ export function DirectMoLines({
                                 }))}
                                 onSize={(key, sizeId, v) => onChange(lines.map((l) => (l.key === key ? { ...l, sizes: { ...l.sizes, [sizeId]: v } } : l)))}
                                 onQty={(key, v) => setOne(key, { qty: v })}
-                                extra={{ head: 'Finished item · BOM', cell: (key) => itemCell(r.lines.find((l) => l.key === key)!, info) }}
+                                extra={{ head: 'Item & BOM', cell: (key) => itemCell(r.lines.find((l) => l.key === key)!, info) }}
+                                onRemove={(key) =>
+                                  pickColours(
+                                    r.key,
+                                    r.lines,
+                                    r.lines.filter((l) => l.color && l.key !== key).map((l) => l.color),
+                                  )
+                                }
                               />
                             </div>
                           ) : run ? (
@@ -536,7 +543,7 @@ export function DirectMoLines({
                             </>
                           ) : (
                             <label className="block">
-                              <span className="text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider">Pieces</span>
+                              <span className="text-muted-foreground mb-1 block text-xs font-medium">Pieces</span>
                               <StepInput
                                 className="form-input h-9 w-28 px-2 text-right text-sm tabular-nums"
                                 value={first.qty}

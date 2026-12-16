@@ -52,7 +52,7 @@ interface Plan {
     isJobWork: boolean
     deliveryDate: string | null
     customer: { name: string }
-    brand: { name: string }
+    brand: { id: string; name: string }
     /** The customer's brand the order is for, a reference the MO takes by default. */
     outsideBrand?: { id: string; name: string } | null
   }
@@ -198,6 +198,27 @@ export function ManufacturingOrderDialog({
   const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
   const [outsideBrandId, setOutsideBrandId] = useState('')
   const [outsidePicked, setOutsidePicked] = useState(false)
+
+  // A new MO: the number it will take under its brand, shown before saving as the
+  // sales order and quotation show theirs (16 Dec 2026, the owner). Read again when
+  // the brand changes; the number itself is given on save.
+  const [nextNumber, setNextNumber] = useState('')
+  const numberBrand = mode === 'direct' ? brandId : (plan?.order.brand.id ?? '')
+  useEffect(() => {
+    if (!open || moId || saved || !numberBrand) {
+      setNextNumber('')
+      return
+    }
+    let alive = true
+    api
+      .get<{ data: { number: string | null } }>(`/production/orders/next-number?brandId=${encodeURIComponent(numberBrand)}`)
+      .then((r) => alive && setNextNumber(r.data.number ?? ''))
+      // Without it the box keeps its "given when saved" hint.
+      .catch(() => alive && setNextNumber(''))
+    return () => {
+      alive = false
+    }
+  }, [open, moId, saved, numberBrand])
   /** A master's form over this one, from "+ Add new" in a box: which, and what was typed. */
   const [quick, setQuick] = useState<{ kind: 'own' | 'outside' | 'customer'; typed: string } | null>(null)
   // A line's BOM opened over the order: made, changed or approved here.
@@ -555,7 +576,7 @@ export function ManufacturingOrderDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
-      <div ref={dialogRef} className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="mo-title">
+      <div ref={dialogRef} className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="mo-title">
         <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
@@ -640,7 +661,12 @@ export function ManufacturingOrderDialog({
                 */}
                 <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                   <Field label="MO no." icon={Hash}>
-                    <div className="form-input text-muted-foreground truncate pl-9 font-mono">{saved?.moNumber ?? numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name))}</div>
+                    <div
+                      className={`form-input truncate pl-9 font-mono ${saved?.moNumber || nextNumber ? 'text-foreground' : 'text-muted-foreground'}`}
+                      title={saved ? undefined : 'The next MO number. It is given when the MO is saved: if another MO is saved first, this one takes the next.'}
+                    >
+                      {saved?.moNumber ?? (nextNumber || numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name)))}
+                    </div>
                   </Field>
                   {direct ? (
                     <>
@@ -674,31 +700,6 @@ export function ManufacturingOrderDialog({
                           ))}
                         </SmartSelect>
                       </Field>
-                      {purpose === 'CUSTOMER' && (
-                        <Field label="Customer" htmlFor="mo-customer" className="sm:col-span-2" required>
-                          <SmartSelect
-                            id="mo-customer"
-                            className="form-input"
-                            value={customerId}
-                            onChange={(e) => setCustomerId(e.target.value)}
-                            onCreate={can('masters.customers', 'create') ? (typed) => setQuick({ kind: 'customer', typed }) : undefined}
-                            createNoun="customer"
-                          >
-                            <option value="">Choose the customer</option>
-                            {customers.map((c) => (
-                              <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
-                                {c.code ? `${c.code} — ${c.name}` : c.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        </Field>
-                      )}
-                      {purpose === 'CUSTOMER' && (
-                        <label className="flex items-center gap-2 text-sm sm:col-span-2">
-                          <input type="checkbox" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
-                          Made from the customer&apos;s own material (job work)
-                        </label>
-                      )}
                     </>
                   ) : (
                   <Field label="Sales order" icon={ClipboardList} htmlFor="mo-so" className="sm:col-span-2" required>
@@ -721,7 +722,34 @@ export function ManufacturingOrderDialog({
                   <Field label="Planned finish" htmlFor="mo-finish">
                     <input id="mo-finish" type="date" className="form-input" value={finish} min={start || undefined} onChange={(e) => setFinish(e.target.value)} />
                   </Field>
-                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2 2xl:col-span-3">
+                  {direct && purpose === 'CUSTOMER' && (
+                    <Field label="Customer" htmlFor="mo-customer" className="sm:col-span-2" required>
+                      <SmartSelect
+                        id="mo-customer"
+                        className="form-input"
+                        value={customerId}
+                        onChange={(e) => setCustomerId(e.target.value)}
+                        onCreate={can('masters.customers', 'create') ? (typed) => setQuick({ kind: 'customer', typed }) : undefined}
+                        createNoun="customer"
+                      >
+                        <option value="">Choose the customer</option>
+                        {customers.map((c) => (
+                          <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
+                            {c.code ? `${c.code} — ${c.name}` : c.name}
+                          </option>
+                        ))}
+                      </SmartSelect>
+                    </Field>
+                  )}
+                  {direct && purpose === 'CUSTOMER' && (
+                    <Field label="Material" htmlFor="mo-jobwork" className="sm:col-span-2">
+                      <label className="form-input flex cursor-pointer items-center gap-2">
+                        <input id="mo-jobwork" type="checkbox" className="accent-primary h-4 w-4" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
+                        <span className="truncate">The customer&apos;s own material (job work)</span>
+                      </label>
+                    </Field>
+                  )}
+                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2">
                     <input id="mo-notes" className="form-input" maxLength={1000} value={notes} placeholder="Cutting priority, special checks" onChange={(e) => setNotes(e.target.value)} />
                   </Field>
                 </div>
@@ -740,10 +768,10 @@ export function ManufacturingOrderDialog({
                 title="What to make"
                 actions={
                   direct ? (
-                    <span className="text-muted-foreground text-xs tabular-nums">{pcs(total)} pcs</span>
+                    <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{pcs(total)} pcs</span>
                   ) : plan ? (
                     <div className="flex items-center gap-2">
-                      <span className="text-muted-foreground text-xs tabular-nums">{pcs(total)} pcs</span>
+                      <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{pcs(total)} pcs</span>
                       <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={fillLeft}>
                         <Wand2 size={13} /> Fill what&apos;s left
                       </button>
@@ -767,7 +795,7 @@ export function ManufacturingOrderDialog({
                           {[
                             ['Style', 'w-72'],
                             ['Colours', 'w-48'],
-                            ['Finished item · BOM', ''],
+                            ['Item & BOM', ''],
                             ['Ordered · Left', 'w-44 text-right'],
                             ['Make now', 'w-24 text-right'],
                           ].map(([label, cls], i) => (
@@ -789,8 +817,8 @@ export function ManufacturingOrderDialog({
                           const zebra = i % 2 ? 'zebra-row' : 'bg-card'
                           const itemBom = (l: PlanLine) => (
                             <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                              <span className="text-foreground min-w-0 truncate" title={`${l.item.code} ${l.item.name}`}>
-                                <span className="font-mono text-teal-400">{l.item.code}</span> {l.item.name}
+                              <span className="text-primary shrink-0 font-mono" title={`${l.item.code} — ${l.item.name}`}>
+                                {l.item.code}
                               </span>
                               {l.style && <BomLinks bom={l.bom} draft={l.draft} styleId={l.style.id} colour={l.color} onAsk={setBomAsk} />}
                             </div>
@@ -856,7 +884,7 @@ export function ManufacturingOrderDialog({
                                         }))}
                                         onSize={(key, sizeId, v) => setDraft((dr) => ({ ...dr, [key]: { ...(dr[key] ?? { sizes: {}, qty: '' }), sizes: { ...(dr[key]?.sizes ?? {}), [sizeId]: v } } }))}
                                         onQty={(key, v) => setLine(key, { qty: v })}
-                                        extra={g.rows.length > 1 ? { head: 'Finished item · BOM', cell: (key) => itemBom(made.find((r) => r.l.soLineId === key)!.l) } : undefined}
+                                        extra={g.rows.length > 1 ? { head: 'Item & BOM', cell: (key) => itemBom(made.find((r) => r.l.soLineId === key)!.l) } : undefined}
                                       />
                                     )}
                                     {g.rows

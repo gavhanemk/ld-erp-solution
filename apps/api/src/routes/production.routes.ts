@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { nextBrandDocumentNumber, rebrandDraftMos } from '../lib/brandNumber'
+import { nextBrandDocumentNumber, peekBrandDocumentNumber, rebrandDraftMos } from '../lib/brandNumber'
 import type { MOStatus, Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
@@ -577,6 +577,17 @@ router.get('/plannable', requirePermission(MODULE, 'view'), async (_req, res) =>
       })
       .filter((o) => o.toPlan > 0),
   })
+})
+
+/**
+ * GET /orders/next-number?brandId= — the number the next MO under a brand will
+ * take, for the form to show before saving (16 Dec 2026, the owner), as the
+ * sales order and quotation show theirs. Read only: the number is given on
+ * save, so an MO saved in between takes it and this one the next.
+ */
+router.get('/orders/next-number', requirePermission(MODULE, 'view'), async (req, res) => {
+  const brandId = text(req.query.brandId) || null
+  res.json({ success: true, data: { number: await peekBrandDocumentNumber(prisma, 'MO', brandId, new Date()) } })
 })
 
 // ─── Cancelled orders: undo, delete, recycle bin (owner, 16 Dec 2026) ───
