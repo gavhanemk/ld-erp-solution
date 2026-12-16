@@ -125,7 +125,7 @@ Design: `docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md` (appr
    ```bash
    APPROVED_FOR_LIVE=yes node --env-file=<the live settings file> ../../node_modules/tsx/dist/cli.mjs ../../tools/move-opening-wip-to-floor.ts
    ```
-5. **`--apply` only on the owner's own words "APPROVED FOR LIVE"**, at a time when nobody is posting. It runs in one transaction of up to 30 minutes, and holds the order counter and the floor while it runs. Never with `--entry`. Always with `--user <email>` of an existing admin, whom the moves are recorded as:
+5. **`--apply` only on the owner's own words "APPROVED FOR LIVE"**, at a time when nobody is posting. It runs in one transaction of up to 30 minutes, and holds the order counter and the floor while it runs. Never with `--entry`. Always with `--user <email>` of an existing active user, whom the moves are recorded as:
    ```bash
    APPROVED_FOR_LIVE=yes node --env-file=<the live settings file> ../../node_modules/tsx/dist/cli.mjs ../../tools/move-opening-wip-to-floor.ts --apply --user <email>
    ```
@@ -133,9 +133,17 @@ Design: `docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md` (appr
 
 The plan put the tool before the merge. It goes after: until the new code is live, the old opening import and "Move pieces" could still make old-style balances after the move.
 
+**Rolling back.**
+- Before anyone enters opening stock at a process with the new code, and before the tool's `--apply`: plain `main` is safe. Leave the two migrations on; the old code ignores them.
+- Once the new code has placed any opening entry on the floor (by sheet, by hand, or by the tool), `wip_events` and `wip_entries` hold `OPENING` rows. The old code's Prisma client does not know that value, so it fails wherever those rows are read: the Production Floor, job cards, Track & Trace and the floor reports. And "Move pieces" would come back beside pieces already on the floor. So do not deploy plain `main` then.
+- Roll back only with a compatibility build, made the way the multi-brand release made its own (docs/11-multibrand-go-live-checklist.md §9, the "rollback build", branch `rollback/compat-schema`): `main`'s code from before this merge, on this release's `schema.prisma` and migrations, so its client knows `OPENING`. That branch itself is on an older schema: build a new one for this release, and prove it on a copy of live before it is needed. Its "Move pieces" must not be used while it runs.
+- Or take the opening entries back first (Inventory → Opening Stock → Take back), then check that no `OPENING` row is left: `SELECT count(*) FROM ld_erp.wip_events WHERE type = 'OPENING'` and `SELECT count(*) FROM ld_erp.wip_entries WHERE "eventType" = 'OPENING'` must both be 0. A take-back keeps the rows, marked undone, on an order that stays (one made before in the ERP, or one closed rather than removed). Only an order the opening made, removed with its last opening pieces, takes them with it. So this works only when every opening went onto an order it made, with nothing else on it.
+- Never drop the new columns or the enum value.
+
 **Tell the owner before the tool runs:**
 - **A rehearsal on a copy of live** (lderp_restore_sticker) found 0 opening entries to move: that copy has no opening stock at all. Live may have some by now, so the dry run on live is what counts.
 - **Stock value.** Pieces on the production floor carry no stock value until they are packed (the owner's decision, 15 Dec 2026). So on the day the tool runs, closing stock and the semi-finished value on the home and inventory dashboards drop by the value of what it moves. Each moved row leaves the stock ledger as "Opening moved to the production floor"; no voucher is posted. If the books need a work-in-progress value for that day, set one in Accounts → Stock value.
+- **The books' lock date.** A row dated on or before the day the books are locked to (Accounts → Chart of Accounts → Books) is refused, in the same words as any stock movement in a closed period, and listed "not moved"; it stays as stock where it is. So run the tool before locking the period that holds the opening dates, or reopen that period for the run.
 - **Pieces at an outside unit at go-live are refused.** Enter them at the stage after the unit once they are back, or at the stage before if they have not gone out yet. The tool lists such pieces, and pieces at a store, as "not moved"; they stay as stock where they are.
 - **Lines moved together.** When the tool places several lines, or pieces moved by "Move pieces", as one balance, those lines cannot be taken back one by one, and neither can their entry as a whole. "Set rate" on such a line changes only the line. Any of its pieces left in the stock ledger (refused, or at a store) stay at ₹0 if the line was waiting for its rate.
 
