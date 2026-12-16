@@ -95,6 +95,61 @@ old code never writes `JOB_WORK` and ignores the new column. Nothing to do after
 
 ---
 
+## 16 Dec 2026 — Opening work in progress on the Production Floor
+
+**Migrations**, on branch `feat/opening-wip-on-floor` (from `main` at `21e976bf`, rebased onto `main` at `73cb1459f` on 16 Dec 2026). Local only; not on live. Applied with `migrate deploy` on the four local databases (lderp_demo, lderp_clean, lderp_restore_sticker, lderp_restore_guard). Renamed on the rebase to sort after `main`'s newest, `20261216140000_sample_material_bom`.
+
+- `20261216150000_opening_event_type` (was `20261215120000_opening_event_type` before the rebase): `WipEventType` gains `OPENING`. The enum value only, in a migration of its own, as Postgres needs.
+- `20261216150100_opening_on_floor` (was `20261215120100_opening_on_floor`): the columns.
+  - `cutting_orders.isOpening` (default false): the opening cut record (`OPEN/<order>/<nn>`) that gives opening bundles the cutting link every bundle needs.
+  - `production_bundles.oldRef`: the row's old batch or bundle reference.
+  - `manufacturing_orders.openingRef` (the old order reference) and `openingEntryId` (the opening entry that made the order; indexed).
+  - `opening_stock_lines.moId` and `bundleId` (unique): the order and bundle a line was placed as.
+  - Each new link is emptied, not blocked, if what it points at is deleted.
+
+Design: `docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md` (approved by the owner 15 Dec 2026; what was built is in its "As built" section). Plan: `docs/superpowers/plans/2026-12-15-opening-wip-on-floor.md`.
+
+**What they change.** Additive: one enum value and six new columns, all empty or false; no existing row changes. Both are safe for the code now live, which never writes the new columns or an OPENING event.
+
+**What changes for users once the code is live:**
+- Opening semi-finished garments entered at a process, by sheet or by hand, go onto the Production Floor as bundles at their stage. They go on a production order the opening makes, or on one made before. They are no longer posted to the stock ledger.
+- Inventory → Process Stock is read-only, built from the Production Floor. "Move pieces" is gone. Transfers made with it stay in history and in Track & Trace.
+- A one-off tool, `tools/move-opening-wip-to-floor.ts`, moves opening work in progress already at the process floors (entered the old way, or moved by "Move pieces") onto the Production Floor once.
+
+**Order on live** (nothing on live until the owner says so in their own words):
+
+1. **Back up live** with `tools/backup-db.ts` (docs/16 §13.5), into `LD ERP Backups/live-before-opening-on-floor-<date>.json`, and confirm the file and its row counts.
+2. **`migrate status`** (check the target, and that only these two are pending), **then `migrate deploy`**: `20261216150000_opening_event_type` and `20261216150100_opening_on_floor`. Both are additive and safe for the code now live.
+3. **Merge**, and wait for the web (Vercel) and API (Render) deploys.
+4. **The tool's dry run on live, only with the owner's OK.** It reads only. It lists what would move and where, and what would not move and why. Show it to the owner. From apps/api:
+   ```bash
+   APPROVED_FOR_LIVE=yes node --env-file=<the live settings file> ../../node_modules/tsx/dist/cli.mjs ../../tools/move-opening-wip-to-floor.ts
+   ```
+5. **`--apply` only on the owner's own words "APPROVED FOR LIVE"**, at a time when nobody is posting. It runs in one transaction of up to 30 minutes, and holds the order counter and the floor while it runs. Never with `--entry`. Always with `--user <email>` of an existing admin, whom the moves are recorded as:
+   ```bash
+   APPROVED_FOR_LIVE=yes node --env-file=<the live settings file> ../../node_modules/tsx/dist/cli.mjs ../../tools/move-opening-wip-to-floor.ts --apply --user <email>
+   ```
+   It checks its own totals and changes nothing if they differ. A second run must say "Nothing to move".
+
+The plan put the tool before the merge. It goes after: until the new code is live, the old opening import and "Move pieces" could still make old-style balances after the move.
+
+**Tell the owner before the tool runs:**
+- **A rehearsal on a copy of live** (lderp_restore_sticker) found 0 opening entries to move: that copy has no opening stock at all. Live may have some by now, so the dry run on live is what counts.
+- **Stock value.** Pieces on the production floor carry no stock value until they are packed (the owner's decision, 15 Dec 2026). So on the day the tool runs, closing stock and the semi-finished value on the home and inventory dashboards drop by the value of what it moves. Each moved row leaves the stock ledger as "Opening moved to the production floor"; no voucher is posted. If the books need a work-in-progress value for that day, set one in Accounts → Stock value.
+- **Pieces at an outside unit at go-live are refused.** Enter them at the stage after the unit once they are back, or at the stage before if they have not gone out yet. The tool lists such pieces, and pieces at a store, as "not moved"; they stay as stock where they are.
+- **Lines moved together.** When the tool places several lines, or pieces moved by "Move pieces", as one balance, those lines cannot be taken back one by one, and neither can their entry as a whole. "Set rate" on such a line changes only the line. Any of its pieces left in the stock ledger (refused, or at a store) stay at ₹0 if the line was waiting for its rate.
+
+**Also, from the sticker tracking release:** Settings → Company → Time zone (Asia/Kolkata) must be set before any paper card is entered.
+
+**What you have to do:** on your own database, `migrate deploy` only (never `migrate dev`, `db push` or `reset`). Then `pnpm --filter @ld-erp/database exec prisma generate`, with your API stopped.
+
+**For other sessions:**
+- `WipEventType` has `OPENING`. A `Record<WipEventType, …>` in your code needs it added.
+- A cutting order can be an opening one (`isOpening`). A list of real lays should filter `isOpening: false`.
+- `processStock.service`'s `moveStock` and `POST /inventory/process-stock/move` are gone. `GET /inventory/process-stock` returns a new shape: one row per production order line, with pieces by stage.
+
+---
+
 ## 14 Dec 2026 — Sample job work laid out like Job Work Out
 
 **Migrations:** `20261212180000_sample_job_work_dispatch` and `20261212180100_sample_job_return_paperwork`

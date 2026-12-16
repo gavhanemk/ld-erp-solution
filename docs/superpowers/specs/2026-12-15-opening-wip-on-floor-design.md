@@ -209,3 +209,84 @@ Additive only:
 - Where the "Goes to" column sits in the existing check table; the layout of the Process Stock detail.
 - How the figures code counts opening pieces as passed (per bundle, from its OPENING event's stage).
 - How the old "Move pieces" route and page code are removed. Existing transfer records stay in history and in Track & Trace.
+
+## 16. As built (16 Dec 2026)
+
+What the build changed or settled against the text above, from the rulings made while it was built (plan: `docs/superpowers/plans/2026-12-15-opening-wip-on-floor.md`). Where this section and the text above differ, this section is what the code does. The live order is in `MIGRATION-NOTES.md` (16 Dec 2026).
+
+**Which order the pieces go on (§6)**
+- A reference that is the number of both a sales order and a production order (the two share one pattern) is refused: "<ref> is the number of both a sales order and a production order. Write it as MO <ref> or SO <ref>." Writing "MO " or "SO " before a number, in any case, chooses which.
+- The number of an opening production order grows that order, as its old reference does. An order the opening made from a sales order is not grown this way: it stays limited to the sales order line's room.
+- Room on an order also takes off the pieces out with cutting contractors (lays issued and not yet received), so those lays can still be received.
+- An order made by an opening records the entry that made it. An order made before never does.
+
+**How the pieces are placed (§7)**
+- One floor event per row, so one row can be taken back on its own.
+- OK pieces placed at cutting are done, ready to send on. At any other stage they are in hand.
+- **Pieces at an outside unit are refused**, not placed with the unit (§15 left this open). A stage done outside gets one message, whether a unit is named or not: "<Stage> is done outside. Pieces at a unit are not entered as opening stock: enter them at the stage after it once they are back, or at the stage before if they have not gone out yet." This replaces the words in §7.
+- **Counted as passed:**
+  - the earlier stages show opening pieces as received and sent on, up to and including the stage they are placed at;
+  - there is no new "cut" figure: the cutting stage's received count and the order's cut total carry them;
+  - an opening bundle past cutting is not offered from cutting;
+  - rejected and B-grade opening pieces count at their own stage.
+- The order's start date is the earliest opening date on it. After a take-back it is worked out again from what is left.
+- **Materials are planned by stage**, rather than leaving opening pieces out:
+  - an opening piece at a stage still needs the materials of BOM lines whose process comes at that stage or later (labels, packing);
+  - lines with no process, or with a process before that stage, count as used;
+  - a line whose process is not on the route is still needed;
+  - pieces placed at cutting count as having used cutting's materials and fabric.
+- A row dated on or before the books' stock lock is refused, in the same words as any stock movement in a closed period (§12). This holds for the import and the one-off tool alike.
+- A general store named as Location for a garment at a process is replaced by that process's floor.
+- Floor rows are not held back by the "stock already moving here" rule. The same row entered twice is still refused.
+- Bundle stickers print by the opening cut records, so one short link covers any number of bundles.
+
+**Reports (§7)**
+- **Floor Performance:**
+  - opening pieces placed in hand at a stage count as "in" there, because the floor does that work after go-live;
+  - they never count as cut, done, rejected, B-grade or loss there;
+  - the "passed" counts at the earlier stages are left out.
+- **Style-wise Costing** counts only the floor's own work. Opening pieces are not counted as cut there, and their work before go-live is not costed: their value stays on the opening line's rate. An order with only opening pieces still reads "In Production".
+- **The opening cut is also hidden from:**
+  - the order window's list of cuttings;
+  - the job card board's fabric record;
+  - Style-wise Costing's fallback cut count;
+  - Track & Trace's lay search.
+
+**Stock and value (§8):** as written. A floor row posts no stock-ledger row. "Set rate" on a floor line changes the line's rate and value only.
+
+**Corrections and taking back (§9)**
+- A take-back never posts stock out at the floor for a floor line.
+- An order made by any opening entry is removed when the last opening pieces on it are taken back and nothing else is on it, whichever entry is taken back.
+- An order that stays:
+  - keeps an emptied colour line at 0 planned, with its job card;
+  - has its opening cut records trimmed to what is still placed.
+- Pieces that have moved on are refused when the take-back is asked for, not only at approval. So is a bundle whose size has been changed since, with words saying so.
+- A bundle counts as taken back only when its opening was undone and none still stands. Bundles split from an opening bundle, or regrouped out of one in a wash lot, print as usual.
+
+**Process Stock (§5)**
+- One row per order line: two sales order lines of the same style and colour make two rows.
+- Pieces at a unit or in transit count at their stage. Scrapped pieces are left out, as on the Production Floor.
+- Total = on the floor + packed.
+- "Open on Production Floor" lands on that order's job card, at the furthest stage holding its pieces.
+- Parts with no style at a process floor show only in Inventory → Stock.
+
+**The one-off tool (§10)**
+- No new opening entry is made: the original lines are the record.
+- A line whose pieces are all still at its floor goes as its own row, with its own date, references, status, brand and owner. It carries its MO and bundle, so it can be taken back on its own.
+- What is left at a floor goes as a balance: pieces brought by "Move pieces", and lines partly moved away.
+  - A balance is placed by item, order reference, size, status, brand and owner.
+  - It is dated with its earliest line, and placed under that line's entry.
+  - Its lines carry the MO only. They cannot be taken back one by one, and neither can their entry as a whole.
+- Each placed row leaves the stock ledger as "Opening moved to the production floor", at the value the ledger carries. No voucher is posted.
+- **How it runs:**
+  - everything is in one transaction, all or nothing, with its totals checked; a second run moves nothing;
+  - it is a dry run by default;
+  - `--rehearse` makes the move and rolls it back;
+  - `--apply` needs `--user`;
+  - a database not on this machine is refused unless `APPROVED_FOR_LIVE=yes`.
+- **Not moved, and listed with where they are and why:**
+  - rows the floor refuses;
+  - pieces at a store or a unit;
+  - items that are not a style's garment;
+  - garments at a floor that are not plainly opening pieces.
+- On live it runs after the merge, not before. Until the new code is live, the old import and "Move pieces" could still make old-style balances.
