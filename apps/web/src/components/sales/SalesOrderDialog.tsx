@@ -2417,7 +2417,7 @@ export function SalesOrderDialog({
                     />
                   </Field>
                   {isJobWork && salespersonField}
-                  <Field label="Reference" icon={Hash} htmlFor="so-reference" className={isJobWork ? '' : '2xl:col-span-2'}>
+                  <Field label="Reference" icon={Hash} htmlFor="so-reference">
                     <input
                       id="so-reference"
                       className="form-input pl-9"
