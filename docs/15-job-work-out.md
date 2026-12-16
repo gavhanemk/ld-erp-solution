@@ -1585,7 +1585,7 @@ Extra checks:
 
 Branch `feat/job-work-stickers-back`, stacked on `fix/job-work-out-readable` (A + F). Committed locally only: no push, no PR, nothing on live.
 
-**Migration:** `20261216130000_job_work_by_count` — the enum `JobWorkByCountReason` and two columns on `job_work_return_lines` (`byCountQty`, `byCountReason`). Applied to the demo (`lderp_demo`) with `migrate deploy`. Live waits for "APPROVED FOR LIVE", and runs before the PR merges.
+**Migration:** `20261216170000_job_work_by_count` — the enum `JobWorkByCountReason` and two columns on `job_work_return_lines` (`byCountQty`, `byCountReason`). Applied to the demo (`lderp_demo`) with `migrate deploy`. Live waits for "APPROVED FOR LIVE", and runs before the PR merges.
 
 **Server.** `services/jobWork/rollsBack.service.ts` plans and carries out a receipt by sticker (B1–B12): each roll to its own challan line, the balance rule checked before and after every receipt, cancel, close by hand, onward challan and its cancel. A receipt refused with `STICKER_STILL_OPEN` sends the stickers in `data`, for the screen's three ways out. A roll picked from the list says "reprint its sticker" in the saved message.
 
