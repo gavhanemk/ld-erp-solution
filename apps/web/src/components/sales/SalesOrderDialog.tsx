@@ -1025,6 +1025,12 @@ export function SalesOrderDialog({
     })
   }
 
+  /** The styles a row's Style no. offers: those with an item its category and sub-category allow, A to Z. */
+  const styleChoices = (line: Pick<LineDraft, 'categoryId' | 'subcategoryId'>) => {
+    const have = new Set(itemsInFiling(line).map((it) => it.styleId).filter(Boolean))
+    return styles.filter((st) => have.has(st.id)).sort((a, b) => a.code.localeCompare(b.code))
+  }
+
   /** The items one row may choose from: its filing, then its style. */
   const itemsFor = (line: LineDraft) =>
     itemsInFiling(line).filter((it) => !line.styleId || it.styleId === line.styleId)
@@ -1780,22 +1786,27 @@ export function SalesOrderDialog({
           ))}
         </SmartSelect>
       ),
+      // The styles to pick from, searchable (16 Dec 2026, the owner): those with an item the
+      // line's category allows. Picking one narrows the items to it, or picks its only one. A
+      // buyer's style no. that is not in Masters is typed in the search and used as it is.
       style: (
-        <input
+        <SmartSelect
           className={`${c} font-mono`}
           value={line.styleCode}
-          maxLength={50}
-          placeholder="Style no."
           title={line.styleId ? styleById.get(line.styleId)?.name : undefined}
           onChange={(e) => typeStyle(line.key, e.target.value)}
-          // An item that belongs to a style keeps that style's number: an
-          // unknown code typed over it goes back when the box is left.
-          onBlur={() => {
-            const own = style?.code
-            if (own && line.styleCode.trim().toLowerCase() !== own.toLowerCase()) setLine(line.key, { styleCode: own })
-          }}
+          onCreate={(typed) => typed && typeStyle(line.key, typed.slice(0, 50))}
+          createText={(typed) => (typed ? `Use “${typed}”` : 'Type a style no. not in the list')}
           aria-label={`Row ${i + 1} style number`}
-        />
+        >
+          <option value="">Style no.</option>
+          {styleChoices(line).map((st) => (
+            <option key={st.id} value={st.code} data-sub={st.name}>
+              {st.code}
+            </option>
+          ))}
+          {line.styleCode && !styleChoices(line).some((st) => st.code === line.styleCode) && <option value={line.styleCode}>{line.styleCode}</option>}
+        </SmartSelect>
       ),
       // An item that is one colour of a style switches to another colour's
       // item; a garment with no colour of its own takes one typed here.
