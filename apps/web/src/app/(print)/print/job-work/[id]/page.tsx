@@ -40,6 +40,10 @@ interface Owner {
 interface Roll {
   id: string
   barcode: string
+  /** Our sticker (PK-…) that went: a part sent is its cut piece. */
+  packageCode: string | null
+  /** The roll's own barcode: the customer's on their material, else the supplier's when it has one. */
+  ownBarcode: string | null
   qty: string
   lotNo: string | null
   designNo: string | null
@@ -139,14 +143,15 @@ const COLS: SheetColumn[] = [
 
 const ROLL_COLS: DocColumn[] = [
   { key: 'sn', head: 'S.N', width: '5%', align: 'center' },
-  { key: 'barcode', head: 'Roll barcode', width: '16%' },
-  { key: 'lot', head: 'Lot / batch', width: '10%' },
+  { key: 'sticker', head: 'Our sticker', width: '12%' },
+  { key: 'barcode', head: 'Roll barcode', width: '13%' },
+  { key: 'lot', head: 'Lot / batch', width: '9%' },
   { key: 'design', head: 'Design', width: '9%' },
   { key: 'grade', head: 'Grade', width: '7%', align: 'center' },
   { key: 'bale', head: 'Bale No', width: '8%', align: 'center' },
   { key: 'qty', head: 'Quantity', width: '11%', align: 'right' },
-  { key: 'party', head: "Principal's challan", width: '18%' },
-  { key: 'receipt', head: 'Our receipt', width: '16%' },
+  { key: 'party', head: "Principal's challan", width: '15%' },
+  { key: 'receipt', head: 'Our receipt', width: '11%' },
 ]
 
 /*
@@ -280,7 +285,8 @@ export default function PrintJobWorkChallan() {
     key: r.id,
     cells: {
       sn: i + 1,
-      barcode: <span style={CODE}>{r.barcode}</span>,
+      sticker: <span style={CODE}>{r.packageCode ?? r.barcode}</span>,
+      barcode: r.ownBarcode ? <span style={CODE}>{r.ownBarcode}</span> : <Dash />,
       lot: r.lotNo ?? <Dash />,
       design: r.designNo ?? <Dash />,
       grade: r.grade === 'A' ? 'Fresh' : r.grade === 'Q' ? 'To inspect' : r.grade,

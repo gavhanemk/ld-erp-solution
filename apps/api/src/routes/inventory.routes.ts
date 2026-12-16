@@ -5575,8 +5575,9 @@ async function dispatchJobWorkChallan(
         ...ref,
         ...(cut ? {} : fifo),
       })
-      // The challan names the sticker that actually went.
-      if (cut) await tx.jobWorkChallanRoll.update({ where: { id: r.id }, data: { packageId: cut.id } })
+      // The challan names the sticker that actually went: the cut piece, and its number. A customer's
+      // roll keeps the customer's own barcode beside it (the print shows both, owner 16 Dec 2026).
+      if (cut) await tx.jobWorkChallanRoll.update({ where: { id: r.id }, data: { packageId: cut.id, ...(r.customerGrnId ? {} : { barcode: cut.code }) } })
     }
   }
   // Sent on from another job worker: their challans count it as settled now.
@@ -6436,9 +6437,21 @@ router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req,
   if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
   // A rework challan prints the first challan it is a rework of (docs/15 §9 E).
   const reworkOf = challan.purpose === 'REWORK' && challan.reworkOfReturnId ? (await firstChallanOf(prisma, challan.id)).challanNumber : null
+  // Each roll's own sticker, read from the sticker that went (a part sent is its cut piece), so a
+  // challan saved before the snapshot was put right still prints the right number (owner, 16 Dec 2026).
+  const packageIds = challan.lines.flatMap((l) => l.rolls.map((r) => r.packageId).filter((x): x is string => !!x))
+  const packages = packageIds.length ? await prisma.stockPackage.findMany({ where: { id: { in: packageIds } }, select: { id: true, code: true, barcode: true } }) : []
+  const byId = new Map(packages.map((p) => [p.id, p]))
+  const lines = challan.lines.map((l) => ({
+    ...l,
+    rolls: l.rolls.map((r) => {
+      const p = r.packageId ? byId.get(r.packageId) : undefined
+      return { ...r, packageCode: p?.code ?? null, ownBarcode: r.customerGrnId ? r.barcode : (p?.barcode ?? null) }
+    }),
+  }))
 
   const header = await getPrintHeader('JW')
-  res.json({ success: true, data: { ...header, challan: { ...challan, reworkOf } } })
+  res.json({ success: true, data: { ...header, challan: { ...challan, lines, reworkOf } } })
 })
 
 router.get('/job-work/:id', requirePermission(MODULE, 'view'), async (req, res) => {

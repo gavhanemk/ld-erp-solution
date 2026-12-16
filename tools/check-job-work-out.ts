@@ -1503,6 +1503,20 @@ async function phaseTwo(ctx: { call: Call; approverCall: Call; clerkCall: Call; 
       const back = await prisma.stockPackage.findUnique({ where: { id: oldest.id }, select: { warehouseId: true } })
       check('…and cancelled, it comes back to the store as itself', back?.warehouseId === fabric.warehouseId, back)
     }
+    // Part of a roll: the challan names the piece that went, by its own number, and prints it (owner, 16 Dec 2026).
+    const half = Math.floor(Number(oldest.qty) / 2)
+    if (half >= 1) {
+      const partOut = await out({ jobWorkerId: A.supplier.id, operationId: emb.id, lines: line(half, { rolls: [{ packageId: oldest.id, qty: half }] }) })
+      const onIt = okay(partOut) ? await prisma.jobWorkChallanRoll.findFirst({ where: { line: { challanId: partOut.body.data.id } }, select: { packageId: true, barcode: true } }) : null
+      const piece = onIt?.packageId ? await prisma.stockPackage.findUnique({ where: { id: onIt.packageId }, select: { code: true, parentId: true } }) : null
+      const printed = okay(partOut) ? (await call('GET', `${JW}/${partOut.body.data.id}/print`)).body?.data?.challan?.lines?.[0]?.rolls?.[0] : null
+      check(
+        `part of ${oldest.barcode} sent: the challan names the cut piece ${piece?.code ?? ''} (not the roll it came from), and prints our sticker as it`,
+        okay(partOut) && !!piece && piece.parentId === oldest.id && onIt?.barcode === piece.code && printed?.packageCode === piece.code,
+        [partOut.status, partOut.body?.message, onIt, piece, printed && { packageCode: printed.packageCode, barcode: printed.barcode, ownBarcode: printed.ownBarcode }],
+      )
+      if (okay(partOut)) await cancelChallan(partOut.body.data.id)
+    }
     const skipBody = { jobWorkerId: A.supplier.id, operationId: emb.id, lines: line(newer.qty, { rolls: [{ packageId: newer.id, qty: newer.qty }] }) }
     const noReason = await out(skipBody)
     check(`a newer roll (${newer.barcode}) ahead of the older ones is refused, naming the older roll`, noReason.status === 409 && noReason.body?.code === 'FIFO_OLDER' && (noReason.body?.message ?? '').includes('first'), [noReason.status, noReason.body?.code, noReason.body?.message])
