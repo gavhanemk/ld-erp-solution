@@ -7,6 +7,9 @@
 // there gets a plain line; the MO list, the MO window and the job card's sheet show the old order reference; a
 // failed first load of Process Stock shows the error, not "no pieces"; once the entry is taken back (which removes
 // the order it made — and cleans up this run), its stickers page says so in words.
+// Final review: the Correct dialog's "Ask for the correction" stays on and says what is missing beside it (red once
+// clicked), sending nothing until it is there; the cutting sheet's day-by-day grid counts opening pieces placed at
+// cutting as "in", signed "Opening stock" (a second entry, at Cutting, also taken back at the end).
 //
 // Writes one ZZTEST opening entry by hand (5 of one size and 2 of another, at Stitching, on a new opening
 // order) on the ZZTEST-SH-OFI style that tools/check-opening-floor-import.ts makes: run that check once first.
@@ -175,6 +178,78 @@ try {
   // ── The old "Move pieces" route is gone: pieces move only on the Production Floor. ──
   const moved = await call('POST', '/inventory/process-stock/move', {})
   check('the move route is gone', moved.status === 404 && moved.body?.error === 'Route not found', moved)
+
+  // ── Final review (the owner's rule): "Ask for the correction" is never silently off. What is missing is said beside it,
+  // red once clicked, and nothing is sent until it is there; then it is sent, and withdrawn again so the take-back below runs. ──
+  {
+    const entryId = saved.body?.data?.id
+    const changesOf = async () => (await db.query(`SELECT count(*)::int AS n FROM opening_stock_changes WHERE "openingStockId" = $1`, [entryId])).rows[0].n
+    const red = (loc) => loc.evaluate((el) => el.classList.contains('text-red-400')).catch(() => false)
+    const page = await office()
+    await page.goto(`${WEB}/inventory/opening-stock?entry=${entryId}`)
+    const asking = page.getByRole('button', { name: 'Request correction' })
+    check('the saved entry shows "Request correction"', await visible(asking, 60_000))
+    await asking.first().click()
+    const dlg = page.getByRole('dialog', { name: `Correct ${saved.body?.data?.number}` })
+    const send = dlg.getByRole('button', { name: 'Ask for the correction' })
+    const noChange = dlg.getByText('Change a quantity or a rate.', { exact: true })
+    const shown = (await visible(send, 30_000)) && (await send.isEnabled()) && (await visible(noChange, 10_000)) && !(await red(noChange))
+    // A button switched off would not take the click: tried briefly, so the run carries on and says so.
+    await send.click({ timeout: 10_000 }).catch(() => {})
+    const saysChange = (await visible(noChange, 10_000)) && (await red(noChange)) && (await changesOf()) === 0
+    check('"Ask for the correction" stays on: with nothing changed it says so beside it, red once clicked, and sends nothing', shown && saysChange, { shown, saysChange })
+    await dlg.getByRole('textbox', { name: 'Right rate, row 1' }).fill('41')
+    const noReason = dlg.getByText('Say why it is corrected.', { exact: true })
+    // Once clicked, what is still missing stays red (as on "Ask for the take-back").
+    const nextMissing = await visible(noReason, 10_000)
+    await send.click({ timeout: 10_000 }).catch(() => {})
+    const saysWhy = nextMissing && (await red(noReason)) && (await send.isEnabled()) && (await changesOf()) === 0
+    check('… with a rate changed and no reason, it asks why, still sending nothing', saysWhy)
+    await shot(page, 'opening-correct-missing')
+    await dlg.getByRole('textbox', { name: 'Why it is corrected' }).fill('ZZTEST browser check: the rate on the sheet')
+    await send.click()
+    const sent = await visible(page.getByText('Correction waiting', { exact: true }), 30_000)
+    const pending = (await db.query(`SELECT id FROM opening_stock_changes WHERE "openingStockId" = $1 AND status = 'PENDING'`, [entryId])).rows[0]
+    check('… and once both are there, it is sent', sent && !!pending && (await changesOf()) === 1, { sent, pending })
+    if (pending) await call('POST', `/inventory/opening-stock/changes/${pending.id}/withdraw`, {})
+    await page.context().close()
+  }
+
+  // ── Final review: the cutting sheet's day-by-day grid counts opening pieces placed at cutting as "in" on their opening
+  // date, signed "Opening stock" — not sent on with nothing in. Its own entry and order, taken back at the end. ──
+  const cutRef = `ZZ-PSC-${stamp}`
+  const savedCut = await call('POST', '/inventory/opening-stock/entry', {
+    kind: 'SFG',
+    labels: { process: 'Process', location: 'Location', qty: 'Pieces' },
+    confirm: true,
+    requestKey: `zz-ps-cutting-${stamp}`,
+    lines: [{ ...line, process: 'Cutting', order: cutRef, size: S.code, qty: 3, bundle: `OLD-${stamp}-C` }],
+  })
+  check('setup: a ZZTEST opening row at Cutting, on its own new opening order', savedCut.status === 201 && savedCut.body?.data?.mos?.length === 1, savedCut.body)
+  {
+    const cutMoId = savedCut.body?.data?.mos?.[0]?.id
+    const cutCard = (await db.query(`SELECT id FROM job_cards WHERE "moId" = $1`, [cutMoId])).rows[0]
+    const cutStep = (await db.query(`SELECT id, name FROM mo_steps WHERE "moId" = $1 ORDER BY sequence LIMIT 1`, [cutMoId])).rows[0]
+    const page = await office()
+    await page.goto(`${WEB}/production/floor?tab=stages&card=${cutCard?.id}&step=${cutStep?.id}`)
+    const sheet = page.getByRole('dialog')
+    const title = 'Day by day: in (cut, or opening stock) and out (sent on)'
+    const grid = sheet.locator('section', { has: page.getByRole('heading', { name: title, exact: true }) })
+    const found = await visible(grid, 120_000)
+    check(
+      'the cutting sheet counts opening pieces placed there as "in" on their day, signed "Opening stock"',
+      found && (await visible(grid.getByRole('row', { name: new RegExp(`^${S.code}\\b.*\\b3\\b`) }), 30_000)) && (await visible(grid.getByRole('row', { name: /^Sign\b.*Opening stock/ }), 10_000)),
+      { found, step: cutStep?.name, text: found ? (await grid.innerText()).slice(0, 300) : (await sheet.innerText().catch(() => '')).slice(0, 300) },
+    )
+    await shot(page, 'opening-cutting-sheet')
+    // The printed cutting sheet's grid says the same.
+    await page.goto(`${WEB}/print/sheet/${cutCard?.id}?step=${cutStep?.id}`)
+    check('… and so does the printed cutting sheet', await visible(page.getByText('Opening stock', { exact: true }), 60_000), (await page.locator('body').innerText().catch(() => '')).slice(0, 300))
+    await shot(page, 'opening-cutting-sheet-print')
+    await page.context().close()
+  }
+  const cutBack = await call('POST', `/inventory/opening-stock/${savedCut.body?.data?.id}/changes`, { kind: 'REVERSAL', reason: 'ZZTEST browser check done' })
+  await call('POST', `/inventory/opening-stock/changes/${cutBack.body?.data?.id}/approve`, {})
 
   // ── Taken back: the order the entry made is removed, and its stickers page says so in words (no crash). ──
   const asked = await call('POST', `/inventory/opening-stock/${saved.body?.data?.id}/changes`, { kind: 'REVERSAL', reason: 'ZZTEST browser check done' })

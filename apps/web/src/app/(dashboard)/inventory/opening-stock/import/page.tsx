@@ -746,7 +746,8 @@ function ImportOpeningStock() {
           stats={
             <Stats label="Imported">
               <StatTile label="Lines" value={num(done.lines)} />
-              <StatTile label="Stock value" value={summary ? money(summary.value) : '—'} />
+              {/* Pieces on the floor carry no stock value until packed (spec §8): their value is the lines' alone. */}
+              <StatTile label={done.bundles?.length ? 'Value on the lines' : 'Stock value'} value={summary ? money(summary.value) : '—'} />
               {done.bundles?.length ? <StatTile label="Bundles on the floor" value={num(done.bundles.length)} /> : <StatTile label="Stickers to print" value={num(done.stickers)} />}
               <StatTile label="New items" value={num(done.itemsMade?.length ?? 0)} />
             </Stats>

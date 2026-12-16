@@ -684,7 +684,8 @@ function AddOpeningStock() {
               {saved.customer ? (
                 <StatTile label="Customer" value={<span className="text-base">{saved.customer}</span>} />
               ) : (
-                <StatTile label="Stock value" value={money(saved.value)} />
+                // Pieces on the floor carry no stock value until packed (spec §8): their value is the lines' alone.
+                <StatTile label={saved.bundles?.length ? 'Value on the lines' : 'Stock value'} value={money(saved.value)} />
               )}
               {saved.bundles?.length ? <StatTile label="Bundles on the floor" value={num(saved.bundles.length)} /> : <StatTile label="Stickers to print" value={num(saved.stickers)} />}
               <StatTile label="Kind" value={<span className="text-base">{k?.label}</span>} />

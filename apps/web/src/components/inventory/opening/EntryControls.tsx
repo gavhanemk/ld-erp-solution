@@ -370,6 +370,7 @@ export function RateCell({
 function CorrectDialog({ doc, busy, error, onClose, onSend }: { doc: EntryDetail; busy: boolean; error: string | null; onClose: () => void; onSend: (reason: string, lines: Array<{ lineId: string; qty: number; rate: number }>) => void }) {
   const [edits, setEdits] = useState<Record<string, { qty: string; rate: string }>>({})
   const [reason, setReason] = useState('')
+  const [tried, setTried] = useState(false)
   const changed = doc.lines
     .map((l) => {
       const e = edits[l.id]
@@ -380,6 +381,12 @@ function CorrectDialog({ doc, busy, error, onClose, onSend }: { doc: EntryDetail
     })
     .filter((x): x is { lineId: string; qty: number; rate: number } => x !== null)
   const set = (id: string, change: Partial<{ qty: string; rate: string }>) => setEdits((e) => ({ ...e, [id]: { qty: e[id]?.qty ?? '', rate: e[id]?.rate ?? '', ...change } }))
+  // The button stays on: what is missing is said beside it (red once clicked), and nothing is sent until it is there.
+  const missing = !changed.length ? 'Change a quantity or a rate.' : reason.trim().length < 3 ? 'Say why it is corrected.' : null
+  const send = () => {
+    setTried(true)
+    if (!missing) onSend(reason.trim(), changed)
+  }
   return (
     <Modal title={`Correct ${doc.number}`} wide onClose={() => !busy && onClose()}>
       <p className="text-muted-foreground text-sm">
@@ -447,13 +454,15 @@ function CorrectDialog({ doc, busy, error, onClose, onSend }: { doc: EntryDetail
           {error}
         </p>
       )}
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-muted-foreground text-xs">{changed.length ? `${changed.length} ${changed.length === 1 ? 'line' : 'lines'} to correct` : 'Nothing changed yet'}</span>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className={cn('text-xs', tried && missing ? 'text-red-400' : 'text-muted-foreground')} aria-live="polite">
+          {missing ?? `${changed.length} ${changed.length === 1 ? 'line' : 'lines'} to correct`}
+        </span>
         <div className="flex gap-2">
           <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>
             Cancel
           </button>
-          <button type="button" className="btn-primary" disabled={busy || !changed.length || reason.trim().length < 3} onClick={() => onSend(reason.trim(), changed)}>
+          <button type="button" className="btn-primary" disabled={busy} onClick={send}>
             {busy && <Loader2 size={14} className="animate-spin" />} Ask for the correction
           </button>
         </div>

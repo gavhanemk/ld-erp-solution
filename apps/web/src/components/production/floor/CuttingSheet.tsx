@@ -52,13 +52,16 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
   const f = step.figures
   const next = step.next ? d.steps.find((s) => s.id === step.next!.id) : null
 
-  // The paper's grid: each day's pieces in (cut) and out (sent on), by size.
+  // The paper's grid: each day's pieces in (cut) and out (sent on), by size. Opening stock placed at cutting
+  // (spec 2026-12-15 §7) came in cut, before the ERP: it is "in" on its opening date, signed "Opening stock".
   const entries = d.log.filter((e) => e.stepId === step.id)
-  const inOf = entries.filter((e) => e.type === 'CUT' && e.qty > 0)
+  const inOf = entries.filter((e) => (e.type === 'CUT' || e.type === 'OPENING') && e.qty > 0)
+  const opening = inOf.some((e) => e.type === 'OPENING')
   const outOf = entries.filter((e) => (e.type === 'DISPATCH' || e.type === 'EXCESS') && e.bucket === 'DONE' && e.qty < 0)
   const days = [...new Set([...inOf, ...outOf].map((e) => day(e.date)))].sort()
   const sumOf = (list: typeof entries, date: string, sizeId: string) => list.filter((e) => day(e.date) === date && e.sizeId === sizeId).reduce((s, e) => s + Math.abs(e.qty), 0)
-  const signOf = (date: string) => [...new Set([...inOf, ...outOf].filter((e) => day(e.date) === date).map((e) => e.contractor ?? e.person ?? e.by))].join(', ')
+  const signOf = (date: string) =>
+    [...new Set([...inOf, ...outOf].filter((e) => day(e.date) === date).map((e) => (e.type === 'OPENING' ? 'Opening stock' : (e.contractor ?? e.person ?? e.by))))].join(', ')
 
   const cancel = async (issue: JobCardCutting, reason: string) => {
     setBusy(true)
@@ -318,7 +321,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
         )}
       </Section>
 
-      <Section icon={CalendarDays} title="Day by day: in (cut) and out (sent on)">
+      <Section icon={CalendarDays} title={opening ? 'Day by day: in (cut, or opening stock) and out (sent on)' : 'Day by day: in (cut) and out (sent on)'}>
         {!days.length ? (
           <p className="text-muted-foreground text-sm">Nothing cut yet.</p>
         ) : (
