@@ -5,7 +5,6 @@ import {
   ARTWORK_TECHNIQUES,
   ARTWORK_TECHNIQUE_LABEL,
   COLOURWAY_COMPONENTS,
-  CONSTRUCTION_AREAS,
   SAMPLE_COLOUR_RESULT_LABEL,
   SKETCH_VIEWS,
   SKETCH_VIEW_LABEL,
@@ -15,6 +14,7 @@ import {
   TECH_PACK_MAX_SKETCHES,
   type SampleAttachment,
   type SampleColourResult,
+  type SampleConstructionRow,
   type TechPackContent,
   type TechPackLabels,
   type TechPackMaterialNote,
@@ -25,6 +25,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { FileThumb } from '@/components/ui/FilePreview'
 import { WashSymbol } from '@/components/packages/WashCare'
 import { CELL, TH } from '../spec/parts'
+import { ConstructionTable } from '../spec/ConstructionTable'
 import type { TechPackTable } from '../techPack'
 import type { ColourwayGridRow, TechPackColour, TechPackMaterialRow } from '../techPackForm'
 
@@ -122,10 +123,8 @@ export function CoverPart({
         ))}
       </dl>
       <p className="text-muted-foreground text-xs">These come from the sample and its style. The version and date are added when the PDF is made.</p>
-      <div className="grid gap-3 sm:grid-cols-3">
-        <Field label="Buyer’s style ref">
-          <input className="form-input w-full" value={content.cover.buyerStyleRef} disabled={readOnly} maxLength={120} onChange={(e) => cover({ buyerStyleRef: e.target.value })} />
-        </Field>
+      {/* The buyer's style ref is the request's, among the facts above (16 Dec 2026). */}
+      <div className="grid gap-3 sm:grid-cols-2">
         {sketchPick(content.cover.frontSketch, (v) => cover({ frontSketch: v }), 'Front sketch on the cover')}
         {sketchPick(content.cover.backSketch, (v) => cover({ backSketch: v }), 'Back sketch on the cover')}
       </div>
@@ -135,7 +134,7 @@ export function CoverPart({
           rows={3}
           maxLength={1000}
           disabled={readOnly}
-          placeholder="e.g. Men’s camp-collar shirt, regular fit, short sleeve"
+          placeholder="What the garment is, in a line"
           value={content.cover.description}
           onChange={(e) => cover({ description: e.target.value })}
         />
@@ -277,111 +276,22 @@ export function SketchesPart({
   )
 }
 
-export function ConstructionPart({
-  instructions,
-  content,
-  set,
-  readOnly,
-}: {
-  instructions: string
-  content: TechPackContent
-  set: SetContent
-  readOnly: boolean
-}) {
-  const row = (key: string, patch: Partial<TechPackContent['construction'][number]>) =>
-    set((c) => ({ ...c, construction: c.construction.map((r) => (r.key === key ? { ...r, ...patch } : r)) }))
+/**
+ * Construction (16 Dec 2026): the specification's table and notes, read only.
+ * They are typed once, in Specification → Style & colours, and printed from there.
+ */
+export function ConstructionPart({ rows, notes }: { rows: SampleConstructionRow[]; notes: string }) {
+  const keyed = rows.map((r, i) => ({ ...r, key: `spec-${i}` }))
   return (
     <div className="space-y-3">
-      <div className="border-border rounded-lg border p-3 text-sm">
-        <span className="form-label">Construction instructions</span>
-        <p className="whitespace-pre-line">{instructions.trim() || '—'}</p>
-        <FromSpec part="Style & colours" />
-      </div>
-      <div className="border-border overflow-x-auto rounded-lg border">
-        <table className="w-full min-w-max text-sm">
-          <thead className="bg-secondary/60">
-            <tr className="border-border border-b">
-              <th className={cn(TH, 'w-40 pl-3')}>Area</th>
-              <th className={cn(TH, 'w-48')}>Seam / stitch</th>
-              <th className={cn(TH, 'w-28 text-right')}>Stitches per inch</th>
-              <th className={cn(TH, 'w-56')}>Finish</th>
-              <th className={cn(TH, 'w-56')}>Notes</th>
-              <th className={cn(TH, 'w-12 pr-3')}>
-                <span className="sr-only">Remove</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {content.construction.map((r, i) => (
-              <tr key={r.key} className="border-border/50 border-b">
-                <td className="py-1.5 pl-3 pr-1.5">
-                  <SmartSelect
-                    className={cn(CELL, 'w-full')}
-                    value={r.area}
-                    disabled={readOnly}
-                    onChange={(e) => row(r.key, { area: e.target.value })}
-                    onCreate={readOnly ? undefined : (typed) => row(r.key, { area: typed.trim() })}
-                    createNoun="area"
-                    aria-label={`Row ${i + 1} area`}
-                  >
-                    {r.area && !(CONSTRUCTION_AREAS as readonly string[]).includes(r.area) && <option value={r.area}>{r.area}</option>}
-                    {CONSTRUCTION_AREAS.map((a) => (
-                      <option key={a} value={a}>
-                        {a}
-                      </option>
-                    ))}
-                  </SmartSelect>
-                </td>
-                <td className="px-1.5 py-1.5">
-                  <input className={cn(CELL, 'w-full')} value={r.seam} disabled={readOnly} maxLength={120} placeholder="e.g. 301 lockstitch" onChange={(e) => row(r.key, { seam: e.target.value })} aria-label={`Row ${i + 1} seam`} />
-                </td>
-                <td className="px-1.5 py-1.5">
-                  <StepInput
-                    className={cn(CELL, 'w-full text-right tabular-nums')}
-                    min={1}
-                    max={30}
-                    value={r.spi == null ? '' : String(r.spi)}
-                    disabled={readOnly}
-                    placeholder="—"
-                    onValueChange={(v) => row(r.key, { spi: v.trim() ? Math.min(30, Math.max(1, Math.round(Number(v)) || 1)) : null })}
-                    aria-label={`Row ${i + 1} stitches per inch`}
-                  />
-                </td>
-                <td className="px-1.5 py-1.5">
-                  <input className={cn(CELL, 'w-full')} value={r.finish} disabled={readOnly} maxLength={500} placeholder="e.g. Top-stitch 1/16 in" onChange={(e) => row(r.key, { finish: e.target.value })} aria-label={`Row ${i + 1} finish`} />
-                </td>
-                <td className="px-1.5 py-1.5">
-                  <input className={cn(CELL, 'w-full')} value={r.notes} disabled={readOnly} maxLength={500} onChange={(e) => row(r.key, { notes: e.target.value })} aria-label={`Row ${i + 1} notes`} />
-                </td>
-                <td className="py-1.5 pl-1 pr-3">
-                  {!readOnly && (
-                    <button type="button" className="btn-ghost h-8 px-2" title="Take this row off" onClick={() => set((c) => ({ ...c, construction: c.construction.filter((x) => x.key !== r.key) }))}>
-                      <Trash2 size={14} />
-                    </button>
-                  )}
-                </td>
-              </tr>
-            ))}
-            {!content.construction.length && (
-              <tr>
-                <td colSpan={6} className="text-muted-foreground px-3 py-4 text-center">
-                  No construction rows yet.
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-      {!readOnly && (
-        <button
-          type="button"
-          className="btn-secondary h-9 px-3 text-sm"
-          disabled={content.construction.length >= 60}
-          onClick={() => set((c) => ({ ...c, construction: [...c.construction, { key: newKey('c'), area: '', seam: '', spi: null, finish: '', notes: '' }] }))}
-        >
-          <Plus size={14} /> Add a row
-        </button>
+      <ConstructionTable rows={keyed} readOnly />
+      {notes.trim() && (
+        <div className="border-border rounded-lg border p-3 text-sm">
+          <span className="form-label">Construction notes</span>
+          <p className="whitespace-pre-line">{notes.trim()}</p>
+        </div>
       )}
+      <FromSpec part="Style & colours" />
     </div>
   )
 }

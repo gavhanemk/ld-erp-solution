@@ -89,9 +89,9 @@ async function main() {
   })
   const content = {
     include: { cover: true, sketches: true, construction: true, materials: true, colourways: true, measurements: true },
-    cover: { madeBy: 'Priya', buyerStyleRef: 'ZZ-TP', description: 'Camp shirt', frontSketch: null, backSketch: null },
+    // 16 Dec 2026: the buyer's style ref and the construction are read from the sample, not kept here.
+    cover: { madeBy: 'Priya', description: 'Camp shirt', frontSketch: null, backSketch: null },
     sketches: [],
-    construction: [{ key: 'c1', area: 'Collar', seam: '301 lockstitch', spi: 12, finish: 'Top-stitch 1/16"', notes: '' }],
     materials: [],
     colourways: [],
   }
@@ -101,7 +101,7 @@ async function main() {
   check('a draft is saved and read back without changing the sample’s version', () => {
     assert.equal(saved.status, 200, JSON.stringify(saved.body))
     assert.equal(r.body.data.draft.content.cover.madeBy, 'Priya')
-    assert.equal(r.body.data.draft.content.construction[0].spi, 12)
+    assert.equal(r.body.data.draft.content.cover.description, 'Camp shirt')
     assert.equal(r.body.data.draft.roundId, round.id)
     assert.equal(versionAfter, doc.version)
   })
@@ -127,9 +127,10 @@ async function main() {
   const sketch = (i) => ({ key: `s${i}`, attachmentId: 'x', view: 'FRONT', title: `Sketch ${i}`, callouts: [] })
   const tooMany = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, base, content: { ...content, sketches: Array.from({ length: 13 }, (_, i) => sketch(i)) } })
   const longCallout = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, base, content: { ...content, sketches: [{ ...sketch(1), callouts: ['x'.repeat(201)] }] } })
-  const badSpi = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, base, content: { ...content, construction: [{ ...content.construction[0], spi: 31 }] } })
+  // 16 Dec 2026: construction rows of its own are no longer the tech pack's; the specification has them.
+  const ownRows = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, base, content: { ...content, construction: [{ key: 'c1', area: 'Collar', seam: '301', spi: 12, finish: '', notes: '' }] } })
   check('the form’s limits are kept', () => {
-    assert.deepEqual([tooMany.status, longCallout.status, badSpi.status], [400, 400, 400])
+    assert.deepEqual([tooMany.status, longCallout.status, ownRows.status], [400, 400, 400])
   })
   const viewRead = await call('GET', `/${doc.id}/tech-packs`, undefined, viewer)
   const viewSave = await call('PUT', `/${doc.id}/tech-packs/draft`, { roundId: round.id, content, base }, viewer)

@@ -7,6 +7,7 @@ import {
   TECH_PACK_SECTIONS,
   TECH_PACK_SECTION_LABEL,
   normaliseSpec,
+  constructionFilled,
   type SampleColourResult,
   type TechPackContent,
   type TechPackSection,
@@ -82,7 +83,6 @@ export function techPackPages(input: TechPackPagesInput): TechPackPage[] {
       facts: [
         ...coverFacts(input.request, round, colours),
         ['Made by', dash(content.cover.madeBy)],
-        ['Buyer’s style ref', dash(content.cover.buyerStyleRef)],
       ],
       notes: content.cover.description.trim() ? [['Description', content.cover.description.trim()]] : [],
       pictures: [sketch(content.cover.frontSketch), sketch(content.cover.backSketch)].filter((p): p is TechPackPagePicture => !!p),
@@ -104,8 +104,9 @@ export function techPackPages(input: TechPackPagesInput): TechPackPage[] {
     construction: () => ({
       section: 'construction',
       title: TECH_PACK_SECTION_LABEL.construction,
+      // The specification's construction table and notes (16 Dec 2026).
       notes: [
-        ['Instructions', dash(spec.construction)],
+        ...(spec.construction.trim() ? ([['Construction notes', spec.construction.trim()]] as Array<[string, string]>) : []),
         ...(spec.notes.trim() ? ([['Notes', spec.notes.trim()]] as Array<[string, string]>) : []),
       ],
       tables: [
@@ -113,8 +114,8 @@ export function techPackPages(input: TechPackPagesInput): TechPackPage[] {
           title: 'Seams and finishes',
           head: ['Area', 'Seam / stitch', 'Stitches per inch', 'Finish', 'Notes'],
           widths: [1.6, 2, 1.2, 2.4, 2.4],
-          rows: content.construction
-            .filter((c) => c.seam.trim() || c.finish.trim() || c.notes.trim() || c.spi)
+          rows: spec.constructionRows
+            .filter(constructionFilled)
             .map((c) => [dash(c.area), dash(c.seam), c.spi ? String(c.spi) : '—', dash(c.finish), dash(c.notes)]),
           empty: NONE,
         },
@@ -340,6 +341,8 @@ export function techPackPrinted(input: TechPackPagesInput): Record<string, unkno
       source: r.line.source,
     })),
     measurements: normaliseSpec(input.round.specification).measurements,
+    // Printed from the specification since 16 Dec 2026.
+    construction: normaliseSpec(input.round.specification).constructionRows.filter(constructionFilled),
   }
 }
 

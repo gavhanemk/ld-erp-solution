@@ -3220,8 +3220,9 @@ check('a new draft starts from the facts, or from the last version without sketc
   const request = { ...packInput().request, rounds: tpRounds, attachments: [{ id: 'pic-1', kind: 'PHOTO', fileName: 'front.jpg' }] }
   const fresh = tpf.startDraft(request, 'Priya', null)
   assert.equal(fresh.cover.madeBy, 'Priya')
-  assert.equal(fresh.cover.buyerStyleRef, 'BS-01')
-  assert.deepEqual(fresh.construction.map((c) => c.area), ['Collar', 'Cuff', 'Placket', 'Pocket'])
+  // 16 Dec 2026: construction and the buyer's style ref are read from the sample, not kept here.
+  assert.equal('construction' in fresh, false)
+  assert.equal('buyerStyleRef' in fresh.cover, false)
   // All ten sections in, but Artwork, which waits for a row (stage 2).
   assert.deepEqual(Object.keys(fresh.include).sort(), [...tpShared.TECH_PACK_SECTIONS].sort())
   assert.deepEqual(tpShared.TECH_PACK_SECTIONS.filter((s) => !fresh.include[s]), ['artwork'])
@@ -3655,6 +3656,56 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.equal(techPackRefFrom([old, fresh, photo], 'typed'), 'buyer new.pdf')
     assert.equal(techPackRefFrom([photo], '  typed  '), 'typed')
     assert.equal(techPackRefFrom([], ''), '')
+  })
+  // The tech pack reads what the sample already says (16 Dec 2026).
+  check('“What changed” starts from the reason of the round after the last version', () => {
+    const rounds = [{ revision: 1, specification: {} }, { revision: 2, specification: { reason: 'Sleeve shortened' } }]
+    assert.equal(tpf.roundReasonSince(rounds, 1), 'Sleeve shortened')
+    assert.equal(tpf.roundReasonSince(rounds, 2), '')
+    assert.equal(tpf.roundReasonSince(rounds, null), 'Sleeve shortened')
+    assert.equal(tpf.roundReasonSince([{ revision: 3, specification: { reason: '  ' } }, ...rounds], 1), 'Sleeve shortened')
+  })
+  check('the cover reads season and garment from the style, with how it is made', () => {
+    const request = {
+      ...packInput().request,
+      rounds: tpRounds,
+      season: 'SS-27',
+      style: { code: 'LDCM-SH-2701', name: 'Camp shirt', season: 'AW-27', category: 'Shirt', collarType: 'Cuban', sleeveType: 'Half', fit: 'Boxy', gsm: 140, fabricItem: { name: 'Poplin' } },
+    }
+    const facts = Object.fromEntries(tpf.coverFacts(request, tpRound2, tpf.styleColours(tpRounds)))
+    assert.equal(facts['Season'], 'AW-27')
+    assert.equal(facts['Garment type'], 'Shirt')
+    assert.deepEqual([facts['Fabric'], facts['GSM'], facts['Collar'], facts['Sleeve'], facts['Fit']], ['Poplin', '140', 'Cuban', 'Half', 'Boxy'])
+    assert.equal(facts['Buyer’s style ref'], 'BS-01')
+  })
+  check('a tech pack saved before keeps nothing of its own construction or buyer’s style ref', () => {
+    const old = tpShared.normaliseTechPackContent({ construction: [{ area: 'Collar' }], cover: { buyerStyleRef: 'X', description: 'D' } })
+    assert.equal('construction' in old, false)
+    assert.equal(old.cover.buyerStyleRef, undefined)
+    assert.equal(old.cover.description, 'D')
+  })
+  check('the construction page prints the specification’s filled rows', () => {
+    const input = tpPagesInput()
+    input.round = {
+      ...input.round,
+      specification: {
+        ...input.round.specification,
+        constructionRows: [
+          { area: 'Collar', seam: '301 lockstitch', spi: 12, finish: '', notes: '' },
+          { area: 'Cuff', seam: '', spi: null, finish: '', notes: '' },
+        ],
+      },
+    }
+    const page = tpPages.techPackPages(input).find((p) => p.section === 'construction')
+    assert.deepEqual(page.tables[0].rows, [['Collar', '301 lockstitch', '12', '—', '—']])
+    assert.deepEqual(tpPages.techPackPrinted(input).construction, [{ area: 'Collar', seam: '301 lockstitch', spi: 12, finish: '', notes: '' }])
+  })
+  check('“changed since” counts construction only once a version recorded it', () => {
+    const before = { colours: [], materials: [], measurements: [] }
+    const now = { ...before, construction: [{ area: 'Collar', seam: '301', spi: 12, finish: '', notes: '' }] }
+    assert.equal(tpf.techPackChangedSince(now, before), false)
+    assert.equal(tpf.techPackChangedSince(now, { ...before, construction: [] }), true)
+    assert.equal(tpf.techPackChangedSince(now, now), false)
   })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {

@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import {
   TECH_PACK_SECTIONS,
+  constructionFilled,
   TECH_PACK_SECTION_LABEL,
   normaliseSpec,
   type SampleAttachment,
@@ -33,6 +34,7 @@ import { useConfirm } from '../spec/parts'
 import { longDay, type TechPackPicture } from '../techPack'
 import {
   buyerComments,
+  roundReasonSince,
   careLines,
   colourwayGrid,
   coverFacts,
@@ -85,9 +87,10 @@ const ICON: Record<TechPackSection, LucideIcon> = {
 
 /** What each section's unsaved dot compares. */
 const sectionSlice: Record<TechPackSection, (c: TechPackContent) => unknown> = {
-  cover: (c) => [c.cover.buyerStyleRef, c.cover.description, c.cover.frontSketch, c.cover.backSketch, c.include.cover],
+  cover: (c) => [c.cover.description, c.cover.frontSketch, c.cover.backSketch, c.include.cover],
   sketches: (c) => [c.sketches, c.include.sketches],
-  construction: (c) => [c.construction, c.include.construction],
+  // Its rows are the specification's (16 Dec 2026): only whether it is printed is the tech pack's.
+  construction: (c) => [c.include.construction],
   materials: (c) => [c.materials, c.include.materials],
   colourways: (c) => [c.colourways, c.include.colourways],
   measurements: (c) => [c.include.measurements],
@@ -161,7 +164,13 @@ export function TechPackWindow({
       // A draft as the sample stands now: its notes found again on a new round's lines.
       const opened = res.data.draft
         ? freshenDraft(request, res.data.draft.content)
-        : startDraft(request, userName, res.data.lastContent)
+        : startDraft(
+            request,
+            userName,
+            res.data.lastContent,
+            // A new version's "what changed" starts from why the round after the last version was started.
+            roundReasonSince(request.rounds, res.data.versions[0]?.revision ?? null)
+          )
       // The log is the made versions' (review, 15 Dec 2026): never a draft's, which may be older.
       const start = { ...opened, log: res.data.lastContent?.log ?? [] }
       setState(res.data)
@@ -185,6 +194,11 @@ export function TechPackWindow({
   const materials = useMemo(() => techPackMaterials(request.rounds, colours), [request.rounds, colours])
   const care = useMemo(() => careLines(style?.washCare ?? [], washOptions), [style, washOptions])
   const comments = useMemo(() => buyerComments(request.rounds), [request.rounds])
+  // Why the round after the last version was started (16 Dec 2026), to copy into "what changed".
+  const roundReason = useMemo(
+    () => (state?.versions.length ? roundReasonSince(request.rounds, state.versions[0].revision) : ''),
+    [request.rounds, state]
+  )
   const sizesMade = useMemo(() => {
     const made = new Set(colours.flatMap((c) => c.sizes.filter((z) => z.qty > 0).map((z) => z.sizeId)))
     return lookups.sizes.filter((z) => made.has(z.id)).map((z) => ({ id: z.id, code: z.code }))
@@ -327,7 +341,7 @@ export function TechPackWindow({
     const what: Record<TechPackSection, string> = {
       cover: content.cover.description.trim() || 'Style and sample details',
       sketches: plural(content.sketches.length, 'sketch', 'sketches'),
-      construction: plural(content.construction.filter((r) => r.seam.trim() || r.finish.trim() || r.notes.trim() || r.spi).length, 'row'),
+      construction: plural(spec.constructionRows.filter(constructionFilled).length, 'row'),
       materials: plural(materials.length, 'line'),
       colourways: plural(colours.length, 'colour'),
       measurements: plural(spec.measurements.length ? new Set(spec.measurements.map((m) => m.name)).size : 0, 'point'),
@@ -346,7 +360,7 @@ export function TechPackWindow({
       case 'sketches':
         return <SketchesPart content={content} set={set} pictures={pictures} readOnly={readOnly} />
       case 'construction':
-        return <ConstructionPart instructions={spec.construction} content={content} set={set} readOnly={readOnly} />
+        return <ConstructionPart rows={spec.constructionRows.filter(constructionFilled)} notes={spec.construction} />
       case 'materials':
         return <MaterialsPart rows={materials} table={table('materials')} content={content} set={set} readOnly={readOnly} />
       case 'colourways':
@@ -464,6 +478,21 @@ export function TechPackWindow({
                 onChange={(e) => set((c) => ({ ...c, revision: { changed: e.target.value } }))}
               />
             </label>
+            {roundReason && !content.revision.changed.includes(roundReason) && !readOnly && (
+              <p className="flex flex-wrap items-baseline gap-2 text-sm">
+                <span className="text-muted-foreground text-xs">Why the new round was started:</span>
+                <span>{roundReason}</span>
+                <button
+                  type="button"
+                  className="text-primary text-xs font-medium hover:underline"
+                  onClick={() =>
+                    set((x) => ({ ...x, revision: { changed: [x.revision.changed.trim(), roundReason].filter(Boolean).join('; ') } }))
+                  }
+                >
+                  Copy
+                </button>
+              </p>
+            )}
             {comments.length > 0 && (
               <div className="space-y-1">
                 <span className="text-muted-foreground text-xs">The buyer’s comments, to copy from:</span>

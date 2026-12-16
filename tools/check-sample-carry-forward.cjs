@@ -168,6 +168,10 @@ async function main() {
     assert.notEqual(withRow.status, 200)
     assert.doesNotMatch(withRow.body.message, /how the sample is made/)
   })
+  const badSpi = await act(bare.id, 'SAVE_DRAFT', { constructionRows: [{ ...filledRow[0], spi: 31 }] })
+  check('a construction row’s stitches per inch is 30 at most', () => {
+    assert.equal(badSpi.status, 400, JSON.stringify(badSpi.body))
+  })
   const { normaliseSpec } = require('../packages/shared/src/sampling.ts')
   check('an old saved spec reads with the new fields empty', () => {
     assert.deepEqual(
@@ -268,7 +272,6 @@ async function main() {
     include: {},
     cover: { madeBy: 'Priya', description: '', frontSketch: null, backSketch: null },
     sketches: [],
-    construction: [],
     materials: [],
     colourways: [],
     log: [{ version: 1, date: '2026-12-16', revision: 1, changed: 'First version', by: 'Priya' }],

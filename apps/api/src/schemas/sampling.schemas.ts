@@ -665,7 +665,6 @@ export const techPackContentSchema = z
     cover: z
       .object({
         madeBy: tpText(120),
-        buyerStyleRef: tpText(120),
         description: tpText(1000),
         frontSketch: tpKey.nullable().default(null),
         backSketch: tpKey.nullable().default(null),
@@ -686,20 +685,7 @@ export const techPackContentSchema = z
           .strict()
       )
       .max(TECH_PACK_MAX_SKETCHES, `A tech pack takes up to ${TECH_PACK_MAX_SKETCHES} sketches`),
-    construction: z
-      .array(
-        z
-          .object({
-            key: tpKey,
-            area: tpText(60),
-            seam: tpText(120),
-            spi: z.number().int('Stitches per inch is a whole number').min(1).max(30, 'Stitches per inch is 30 at most').nullable(),
-            finish: tpText(),
-            notes: tpText(),
-          })
-          .strict()
-      )
-      .max(60, 'Up to 60 construction rows'),
+    // Construction is the specification's table (16 Dec 2026), not kept with the tech pack.
     materials: z
       .array(
         z

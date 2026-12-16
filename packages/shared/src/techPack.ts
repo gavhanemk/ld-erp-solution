@@ -83,15 +83,6 @@ export interface TechPackSketch {
   /** Numbered notes beside the picture: "1. Patch pocket 2 cm below yoke". */
   callouts: string[]
 }
-export interface TechPackConstructionRow {
-  key: string
-  area: string
-  seam: string
-  /** Stitches per inch, a whole number 1–30. */
-  spi: number | null
-  finish: string
-  notes: string
-}
 /** What the tech pack adds to one of the specification's material lines, found again by its part, item and colour in a new round. */
 export interface TechPackMaterialNote {
   lineId: string
@@ -149,16 +140,18 @@ export interface TechPackQuality {
 export interface TechPackContent {
   /** Each section in the PDF or left out; a section not named is in. */
   include: Partial<Record<TechPackSection, boolean>>
+  /**
+   * The buyer's style ref and the construction are read from the sample (16 Dec
+   * 2026): the request and the specification's construction table.
+   */
   cover: {
     madeBy: string
-    buyerStyleRef: string
     description: string
     /** Keys of the sketches shown on the cover. */
     frontSketch: string | null
     backSketch: string | null
   }
   sketches: TechPackSketch[]
-  construction: TechPackConstructionRow[]
   materials: TechPackMaterialNote[]
   colourways: TechPackColourwayRow[]
   artwork: TechPackArtwork[]
@@ -188,9 +181,8 @@ export function emptyTechPackLabels(): TechPackLabels {
 export function emptyTechPackContent(): TechPackContent {
   return {
     include: {},
-    cover: { madeBy: '', buyerStyleRef: '', description: '', frontSketch: null, backSketch: null },
+    cover: { madeBy: '', description: '', frontSketch: null, backSketch: null },
     sketches: [],
-    construction: [],
     materials: [],
     colourways: [],
     artwork: [],
@@ -220,7 +212,6 @@ export function normaliseTechPackContent(raw: unknown): TechPackContent {
     include,
     cover: {
       madeBy: str(cover.madeBy),
-      buyerStyleRef: str(cover.buyerStyleRef),
       description: str(cover.description),
       frontSketch: strOrNull(cover.frontSketch),
       backSketch: strOrNull(cover.backSketch),
@@ -231,14 +222,6 @@ export function normaliseTechPackContent(raw: unknown): TechPackContent {
       view: (SKETCH_VIEWS as readonly string[]).includes(str(s.view)) ? (s.view as SketchView) : 'OTHER',
       title: str(s.title),
       callouts: Array.isArray(s.callouts) ? s.callouts.map(str) : [],
-    })),
-    construction: list(r.construction).map((c) => ({
-      key: str(c.key),
-      area: str(c.area),
-      seam: str(c.seam),
-      spi: typeof c.spi === 'number' ? c.spi : null,
-      finish: str(c.finish),
-      notes: str(c.notes),
     })),
     materials: list(r.materials).map((m) => ({
       lineId: str(m.lineId),

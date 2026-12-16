@@ -1,5 +1,4 @@
 import {
-  CONSTRUCTION_AREAS,
   TECH_PACK_SECTIONS,
   colourKey,
   emptyTechPackContent,
@@ -153,30 +152,45 @@ export function colourwayGrid(
 
 /**
  * A new draft: from the last version (its sketches whose picture is no longer
- * in Files dropped, its material notes found again), or from the facts.
+ * in Files dropped, its material notes found again), or from the facts. The
+ * buyer's style ref and the construction are read from the sample, not kept
+ * here (16 Dec 2026). `reason` starts the next version's "what changed": why
+ * the round after the last version was started (roundReasonSince).
  */
 export function startDraft(
-  request: Pick<SampleRequest, 'buyerStyleRef' | 'rounds'> & { attachments?: Array<{ id: string }> },
+  request: Pick<SampleRequest, 'rounds'> & { attachments?: Array<{ id: string }> },
   userName: string,
-  last: TechPackContent | null
+  last: TechPackContent | null,
+  reason = ''
 ): TechPackContent {
-  // The next version: what changed is typed again; the log goes on.
-  if (last) return { ...freshenDraft(request, last), revision: { changed: '' } }
+  // The next version: what changed starts from the round's reason; the log goes on.
+  if (last) return { ...freshenDraft(request, last), revision: { changed: reason } }
   const fresh = emptyTechPackContent()
   return {
     ...fresh,
     // Every section in, but Artwork until a row is added (stage 2).
     include: Object.fromEntries(TECH_PACK_SECTIONS.map((s) => [s, s !== 'artwork'])),
-    cover: { ...fresh.cover, madeBy: userName, buyerStyleRef: request.buyerStyleRef ?? '' },
-    construction: CONSTRUCTION_AREAS.slice(0, 4).map((area, i) => ({
-      key: `c${i + 1}`,
-      area,
-      seam: '',
-      spi: null,
-      finish: '',
-      notes: '',
-    })),
+    cover: { ...fresh.cover, madeBy: userName },
   }
+}
+
+/**
+ * Why the round after the last version was started (16 Dec 2026): the newest
+ * round above `lastRevision` whose reason was given, else ''. With no version
+ * yet (null), the newest reason there is.
+ */
+export function roundReasonSince(
+  rounds: Array<{ revision: number; specification: unknown }>,
+  lastRevision: number | null
+): string {
+  const newer = [...rounds]
+    .filter((r) => lastRevision === null || r.revision > lastRevision)
+    .sort((a, b) => b.revision - a.revision)
+  for (const r of newer) {
+    const reason = (normaliseSpec(r.specification).reason ?? '').trim()
+    if (reason) return reason
+  }
+  return ''
 }
 
 /**
@@ -227,10 +241,17 @@ export function makeProblem(content: TechPackContent, nextVersion: number): stri
   return nextVersion > 1 && !content.revision.changed.trim() ? 'Say what changed in this version, at the top of the tech pack.' : null
 }
 
-/** Whether what the tech pack prints from the sample (colours, materials, measurements) differs from the newest version's. */
+/**
+ * Whether what the tech pack prints from the sample (colours, materials,
+ * measurements, and construction once a version recorded it) differs from the
+ * newest version's. A version made before construction was the sample's
+ * (16 Dec 2026) is not "changed" for that alone.
+ */
 export function techPackChangedSince(printedNow: Record<string, unknown>, lastPrinted: Record<string, unknown> | null): boolean {
   if (!lastPrinted) return false
-  const pick = (p: Record<string, unknown>) => canonical([p.colours ?? null, p.materials ?? null, p.measurements ?? null])
+  const withConstruction = 'construction' in lastPrinted
+  const pick = (p: Record<string, unknown>) =>
+    canonical([p.colours ?? null, p.materials ?? null, p.measurements ?? null, ...(withConstruction ? [p.construction ?? null] : [])])
   return pick(printedNow) !== pick(lastPrinted)
 }
 /** JSON with every object's keys in one order: the database keeps them in its own. */
@@ -253,21 +274,40 @@ export function careLines(washCare: string[], options: Array<{ label: string; be
 /** The cover's facts, shown and printed: what the sample and its style already say. */
 export function coverFacts(
   request: Pick<SampleRequest, 'number' | 'season' | 'garmentCategory'> & {
+    buyerStyleRef?: string | null
     customer: { name: string } | null
     brand: { name: string }
-    style: { code: string; name: string } | null
+    style: {
+      code: string
+      name: string
+      season?: string | null
+      category?: string | null
+      collarType?: string | null
+      sleeveType?: string | null
+      fit?: string | null
+      gsm?: number | null
+      fabricItem?: { name: string } | null
+    } | null
   },
   round: Pick<SampleRound, 'revision' | 'specification'>,
   colours: TechPackColour[]
 ): Array<[string, string]> {
   const dash = (v: string | null | undefined) => (v && v.trim() ? v : '—')
+  // The style holds season and garment once there is one; how it is made is the style's (16 Dec 2026).
+  const style = request.style
   return [
-    ['Style No', dash(request.style?.code)],
-    ['Style name', dash(request.style?.name)],
+    ['Style No', dash(style?.code)],
+    ['Style name', dash(style?.name)],
     ['Buyer', dash(request.customer?.name)],
     ['Brand', request.brand.name],
-    ['Season', dash(request.season)],
-    ['Garment type', dash(request.garmentCategory)],
+    ['Season', dash(style ? style.season : request.season)],
+    ['Garment type', dash(style ? style.category : request.garmentCategory)],
+    ['Buyer’s style ref', dash(request.buyerStyleRef)],
+    ['Fabric', dash(style?.fabricItem?.name)],
+    ['GSM', style?.gsm ? String(style.gsm) : '—'],
+    ['Collar', dash(style?.collarType)],
+    ['Sleeve', dash(style?.sleeveType)],
+    ['Fit', dash(style?.fit)],
     ['Sample No', request.number],
     ['Round', String(round.revision)],
     ['Milestone', dash(normaliseSpec(round.specification).milestone)],
