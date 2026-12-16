@@ -232,7 +232,15 @@ export function MeasurementsTab({
                         createNoun="point"
                         aria-label={`Point ${i + 1} name`}
                       >
-                        <option value="">Pick a point…</option>
+                        {/* The closed box's hint only: hidden, so the list does not offer it as a choice (16 Dec 2026). */}
+                        <option value="" hidden>
+                          Pick a point…
+                        </option>
+                        {!master.length && (
+                          <option value="-none-" disabled>
+                            No points yet: add them in Masters → Measurement Parameters
+                          </option>
+                        )}
                         {/* A name typed before the master existed, or in other capitals, stays the row's choice. */}
                         {named && !choices.some((m) => m.name === p.name) && <option value={p.name}>{p.name}</option>}
                         {choices.map((m) => (
