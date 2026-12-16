@@ -351,6 +351,100 @@ export const jobWorkProcessLoss: ReportDefinition = {
 
 // ─── 5. Job worker performance ───────────────────────────────
 
+/**
+ * How much comes back by count rather than on its own sticker (docs/15 §24 B11-7):
+ * per job worker, process and unit, of what came back on lines sent on stickers.
+ * A torn sticker picked from the list and reprinted is not by count (B12-3).
+ */
+export const jobWorkByCount: ReportDefinition = {
+  id: 'job-work-by-count',
+  module: 'inventory',
+  title: 'Received by Count',
+  description:
+    'Of what came back on lines sent on stickers, how much was counted in without its own sticker — per job worker and process, with why: torn or missing, re-rolled or joined, or could not tell which roll.',
+  filters: [...dateRangeFilters, workerFilter],
+  columns: [
+    { key: 'jobWorker', label: 'Job Worker', type: 'text', width: 26 },
+    { key: 'process', label: 'Process', type: 'text', width: 18 },
+    { key: 'receipts', label: 'Receipts', type: 'integer', total: 'sum' },
+    { key: 'unit', label: 'Unit', type: 'text', width: 8 },
+    { key: 'back', label: 'Came Back on Stickered Lines', type: 'qty', total: 'none' },
+    { key: 'byCount', label: 'By Count', type: 'qty', total: 'none' },
+    { key: 'pct', label: 'By Count %', type: 'percent', total: 'none' },
+    { key: 'torn', label: 'Torn or Missing', type: 'qty', total: 'none' },
+    { key: 'rerolled', label: 'Re-rolled or Joined', type: 'qty', total: 'none' },
+    { key: 'cantTell', label: "Can't Tell Which", type: 'qty', total: 'none' },
+  ],
+  summary: { title: 'Most received by count', columns: ['jobWorker', 'process', 'pct', 'byCount', 'unit'], by: 'pct', limit: 12 },
+
+  async run({ tx, params, rowCap }) {
+    const from = params.from ? istDayStart(params.from) : undefined
+    const to = params.to ? istDayEnd(params.to) : undefined
+    const inPeriod = from || to ? { ...(from ? { gte: from } : {}), ...(to ? { lte: to } : {}) } : undefined
+    const lines = await tx.jobWorkReturnLine.findMany({
+      where: {
+        jobWorkReturn: { cancelledAt: null, ...(inPeriod ? { returnDate: inPeriod } : {}) },
+        challanLine: { rolls: { some: {} }, challan: { status: { not: 'CANCELLED' }, ...(params.jobWorkerId ? { jobWorkerId: params.jobWorkerId } : {}) } },
+      },
+      select: {
+        returnId: true,
+        receivedQty: true,
+        unworkedQty: true,
+        byCountQty: true,
+        byCountReason: true,
+        challanLine: { select: { item: { select: { uom: { select: { symbol: true } } } }, challan: { select: { process: true, jobWorker: { select: { name: true } } } } } },
+      },
+    })
+    type Acc = { jobWorker: string; process: string; unit: string; receipts: Set<string>; back: number; byCount: number; torn: number; rerolled: number; cantTell: number }
+    const acc = new Map<string, Acc>()
+    for (const l of lines) {
+      const c = l.challanLine.challan
+      const unit = l.challanLine.item.uom?.symbol ?? ''
+      const k = `${c.jobWorker.name}|${c.process}|${unit}`
+      const a = acc.get(k) ?? (acc.set(k, { jobWorker: c.jobWorker.name, process: c.process, unit, receipts: new Set(), back: 0, byCount: 0, torn: 0, rerolled: 0, cantTell: 0 }), acc.get(k)!)
+      const q = Number(l.byCountQty)
+      a.receipts.add(l.returnId)
+      a.back += Number(l.receivedQty) + Number(l.unworkedQty)
+      a.byCount += q
+      if (q > 0 && l.byCountReason === 'TORN_OR_MISSING') a.torn += q
+      if (q > 0 && l.byCountReason === 'REROLLED_OR_JOINED') a.rerolled += q
+      if (q > 0 && l.byCountReason === 'CANT_TELL') a.cantTell += q
+    }
+    const r3 = (n: number) => Math.round(n * 1000) / 1000
+    const all = [...acc.values()]
+      .map((a) => ({
+        jobWorker: a.jobWorker,
+        process: a.process,
+        receipts: a.receipts.size,
+        unit: a.unit,
+        back: r3(a.back),
+        byCount: r3(a.byCount),
+        pct: a.back > 0 ? a.byCount / a.back : null,
+        torn: r3(a.torn),
+        rerolled: r3(a.rerolled),
+        cantTell: r3(a.cantTell),
+      }))
+      .sort((a, b) => a.jobWorker.localeCompare(b.jobWorker) || a.process.localeCompare(b.process))
+    const worst = [...all].filter((r) => r.byCount > 0).sort((a, b) => (b.pct ?? 0) - (a.pct ?? 0))[0]
+    return {
+      rows: all.slice(0, rowCap),
+      totalRows: all.length > rowCap ? all.length : undefined,
+      analysis: {
+        headline: !all.length
+          ? `Nothing came back on stickers, ${periodLabel(params).toLowerCase()}.`
+          : worst
+            ? `Most by count: ${worst.jobWorker} (${worst.process}), ${Math.round((worst.pct ?? 0) * 1000) / 10}% of what came back, ${periodLabel(params).toLowerCase()}.`
+            : `Everything that came back on stickers came back on its own sticker, ${periodLabel(params).toLowerCase()}.`,
+        kpis: [],
+        exceptions: [],
+        panels: [],
+        insights: [],
+        caveats: ['A torn sticker picked from the list and reprinted is not counted here: the roll was known.'],
+      },
+    }
+  },
+}
+
 export const jobWorkPerformance: ReportDefinition = {
   id: 'job-work-performance',
   module: 'inventory',

@@ -210,6 +210,13 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     return { ok: diff.length === 0, diff }
   }
   /** Cancel a receipt, then compare its stock with the twin's, and the balance after. */
+  /** The "Received by count" tab for job worker A, today: what came back on stickered lines, and how much of it by count. */
+  const byCountTab = async () => {
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+    const r = await call('GET', `/reports/job-work-reconciliation/run?section=by-count&jobWorkerId=${A.id}&from=${today}&to=${today}`)
+    const rows: any[] = r.body?.data?.rows ?? []
+    return { ok: okay(r), back: round3(rows.reduce((t, x) => t + Number(x.back ?? 0), 0)), byCount: round3(rows.reduce((t, x) => t + Number(x.byCount ?? 0), 0)) }
+  }
   /** A sticker's story as Track & Trace shows it: each step's title, and whether it was undone since. */
   const story = async (id: string): Promise<Array<{ t: string; undone: boolean }>> => ((await call('GET', `/trace/package/${id}`)).body?.data?.steps ?? []).map((x: any) => ({ t: String(x.title), undone: !!x.undone }))
   const says = (steps: Array<{ t: string; undone: boolean }>, start: string, undone = false) => steps.some((x) => x.t.startsWith(start) && x.undone === undone)
@@ -325,7 +332,10 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     const [r1, r2, r3] = await makeRolls([100, 100, 100], lot)
     const ch = await send([r1, r2, r3])
     const unit = await unitStore(ch.id)
+    const tab0 = await byCountTab()
     const byCount = await receive(ch.orderLineId, { byCount: { reason: 'CANT_TELL', rolls: [{ qty: 100 }] } })
+    const tab1 = await byCountTab()
+    check('8. …the "Received by count" tab: 100 came back, all 100 by count', tab0.ok && tab1.ok && round3(tab1.back - tab0.back) === 100 && round3(tab1.byCount - tab0.byCount) === 100, [tab0, tab1])
     const p1 = await pkg(r1.id)
     const made = byCount.body?.data?.receipts?.[0]?.id ? await prisma.stockPackage.findMany({ where: { sourceType: 'JOB_WORK_RETURN', sourceId: byCount.body.data.receipts[0].id }, select: { id: true, qty: true, lotNo: true } }) : []
     check('8. by count: the oldest roll of the lot closed, one new sticker of 100 in the store', okay(byCount) && p1.status === 'EMPTY' && made.length === 1 && Number(made[0].qty) === 100 && made[0].lotNo === lot, [byCount.status, byCount.body?.message, p1, made])
@@ -456,11 +466,18 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
   {
     const [r] = await makeRolls([70])
     const ch = await send([r])
+    const tabBefore = await byCountTab()
     const back = await receive(ch.orderLineId, { rolls: [{ packageId: r.id, as: 'PROCESSED', backQty: 70, wholeRoll: true, scanned: false }] })
     const receiptId = back.body?.data?.receipts?.[0]?.id
     const line = receiptId ? await prisma.jobWorkReturnLine.findFirst({ where: { returnId: receiptId }, select: { byCountQty: true, byCountReason: true } }) : null
     const h = receiptId ? await prisma.packageHandover.findFirst({ where: { packageId: r.id, referenceId: receiptId }, select: { scanned: true } }) : null
     check('20. a torn sticker picked from the list: picked, not scanned, and not received by count', okay(back) && Number(line?.byCountQty) === 0 && line?.byCountReason == null && h?.scanned === false, [back.status, back.body?.message, line, h])
+    const tabAfter = await byCountTab()
+    check(
+      '20. …the "Received by count" tab: the 70 counted as came back, none of it by count',
+      tabBefore.ok && tabAfter.ok && round3(tabAfter.back - tabBefore.back) === 70 && tabAfter.byCount === tabBefore.byCount,
+      [tabBefore, tabAfter],
+    )
     if (receiptId) await undoAndTwin('20', receiptId, [ch.lineId])
     await cancelChallan(ch.id)
   }

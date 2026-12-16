@@ -20,7 +20,7 @@ import { stockReconciliation } from './stock-reconciliation'
 import { itc04Sent } from './itc04-sent'
 import { itc04Received, itc04ReceivedOther } from './itc04-received'
 import { itc04Supplied } from './itc04-supplied'
-import { jobWorkChargesReport, jobWorkDeemedSupply, jobWorkGstRegister, jobWorkMsmeDue, jobWorkOrdersDue, jobWorkPerformance, jobWorkProcessLoss } from './job-work-out'
+import { jobWorkByCount, jobWorkChargesReport, jobWorkDeemedSupply, jobWorkGstRegister, jobWorkMsmeDue, jobWorkOrdersDue, jobWorkPerformance, jobWorkProcessLoss } from './job-work-out'
 import { itc04Onward } from './itc04-onward'
 
 /*
@@ -125,6 +125,7 @@ export const jobWorkReport = withSections(
     { key: 'deemed', label: 'Deemed supply', report: jobWorkDeemedSupply },
     { key: 'loss', label: 'Process loss vs norm', report: jobWorkProcessLoss },
     { key: 'performance', label: 'Job worker performance', report: jobWorkPerformance },
+    { key: 'by-count', label: 'Received by count', report: jobWorkByCount },
     { key: 'charges', label: 'Charges', report: jobWorkChargesReport },
     { key: 'msme', label: 'MSME payments due', report: jobWorkMsmeDue },
     { key: 'sent-on', label: 'Sent on between job workers', report: itc04Onward },
