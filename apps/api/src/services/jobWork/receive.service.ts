@@ -234,6 +234,7 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         mode: ol.order.mode,
         yieldPerInput: Number(ol.yieldPerInput),
         openLineIds: challanLines.map((c) => c.id),
+        lossNormPct: Number(ol.order.lossNormPct),
         input: l.stickers,
         reasonFor: (id, what) => reasonFor(id, what, kindOf(ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem), 'damage'),
       })

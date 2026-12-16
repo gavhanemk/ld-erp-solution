@@ -116,6 +116,8 @@ export const stickersBackSchema = z.object({
   shorts: z.array(shortClearSchema).max(50).default([]),
   /** Made into another item: each new roll that came back and its quantity. */
   madeInto: z.array(pos).max(200).optional(),
+  /** Scanned by mistake and put right: their label is on another roll, still at the job worker (B11-4). */
+  wrongLabel: z.array(z.string().min(1)).max(50).default([]),
 })
 export type StickersBackIn = z.infer<typeof stickersBackSchema>
 
@@ -302,9 +304,18 @@ export interface NewRollOp {
   /** The roll(s) it was made from: PACKAGE → PACKAGE. */
   rollLinks: Array<{ code: string; qty: number }>
 }
+/** A sticker reprinted for the wrong roll, put right when the real one turns up (B11-2). */
+export interface IdentityOp {
+  /** Back in our store under its code, though the roll was another one. */
+  returned: { packageId: string; code: string }
+  /** The open roll that really came back then: it takes the returned one's place in the store. */
+  open: { packageId: string; code: string; qty: number }
+}
 export interface StickerPlan {
   rolls: RollOp[]
   swaps: SwapOp[]
+  identities: IdentityOp[]
+  wrongLabel: Array<{ packageId: string; code: string }>
   closures: ClosureOp[]
   newRolls: NewRollOp[]
   shortCleared: Array<{ qty: number; as: 'BY_COUNT' | 'LOSS' | 'LOST'; reasonId: string | null }>
@@ -313,7 +324,7 @@ export interface StickerPlan {
   lotNo: string | null
 }
 
-export const emptyPlan = (): StickerPlan => ({ rolls: [], swaps: [], closures: [], newRolls: [], shortCleared: [], byCount: null, lotNo: null })
+export const emptyPlan = (): StickerPlan => ({ rolls: [], swaps: [], identities: [], wrongLabel: [], closures: [], newRolls: [], shortCleared: [], byCount: null, lotNo: null })
 
 /** What one challan line of a receipt adds up to, from its plan (in the line's units). */
 export interface PlannedPart {
@@ -377,6 +388,8 @@ export async function planStickersBack(
     yieldPerInput: number
     /** The challan lines of this order line that are open (this receipt may settle). */
     openLineIds: string[]
+    /** The order's allowed loss %: a whole roll measuring further from its sticker than this is warned of (B11-4). */
+    lossNormPct: number
     input: StickersBackIn
     /** Checks a loss reason fits and gives who pays. */
     reasonFor: (id: string, what: string) => { id: string }
@@ -400,6 +413,7 @@ export async function planStickersBack(
     named.add(r.packageId)
     let line = [...lines.values()].find((l) => l.open.some((s) => s.id === r.packageId))
     let reopened: SwapOp | null = null
+    let identity: { line: StickerLine; op: IdentityOp } | null = null
     const asked = round3((r.backQty ?? 0) + (r.shortQty ?? 0) + (r.lossQty ?? 0) + (r.damagedQty ?? 0) + (r.usedQty ?? 0))
     // Part of it was closed by count, and now more of it is here than it holds: that part is opened again (B11-2).
     if (line && line.closedByCount.some((c) => c.parentId === r.packageId)) {
@@ -416,6 +430,12 @@ export async function planStickersBack(
         reopened = await reopenPlan(tx, closedOn, r.packageId, taken)
         line = closedOn
         flags.push(`${reopened.reopen.code} had been closed by count; it is back on ${lineLabel(closedOn)}, and ${reopened.closeInstead.map((c) => c.code).join(', ')} closed in its place`)
+      } else if ((identity = await identityPlan(tx, [...lines.values()], r.packageId, taken))) {
+        // Back already, picked from the list as this code, but it was another roll; here is the real one (B11-2).
+        line = identity.line
+        flags.push(
+          `${identity.op.returned.code} came back earlier picked from the list, but that roll was ${identity.op.open.code}: ${identity.op.returned.code} is back now, and ${identity.op.open.code} takes its place in the store — reprint ${identity.op.open.code} for the roll there that carries ${identity.op.returned.code}'s label`,
+        )
       } else {
         line = await otherChallanLine(tx, a.jobWorkerId, a.jobWorkerName, r.packageId)
         lines.set(line.challanLineId, line)
@@ -431,9 +451,12 @@ export async function planStickersBack(
     }
     const p = partOf(line)
     if (reopened) p.plan.swaps.push(reopened)
-    const s = reopened
-      ? { id: reopened.reopen.packageId, code: reopened.reopen.code, qty: round3((line.open.find((o) => o.id === reopened!.reopen.packageId)?.qty ?? 0) + reopened.reopen.qty) }
-      : line.open.find((o) => o.id === r.packageId)!
+    if (identity) p.plan.identities.push(identity.op)
+    const s = identity
+      ? { id: identity.op.returned.packageId, code: identity.op.returned.code, qty: identity.op.open.qty }
+      : reopened
+        ? { id: reopened.reopen.packageId, code: reopened.reopen.code, qty: round3((line.open.find((o) => o.id === reopened!.reopen.packageId)?.qty ?? 0) + reopened.reopen.qty) }
+        : line.open.find((o) => o.id === r.packageId)!
     const held = round3(s.qty - (taken.get(s.id) ?? 0))
     const back = round3(r.backQty ?? 0)
     const short = round3(r.shortQty ?? 0)
@@ -459,6 +482,9 @@ export async function planStickersBack(
     if (!r.wholeRoll && accounted >= held - TOL) throw new AppError(`${s.code}: all of it is accounted for — say the whole roll is back.`, 400, 'ROLL_IS_WHOLE')
     if (accounted <= TOL) throw new AppError(`${s.code}: say what came back on it.`, 400, 'NOTHING_ON_ROLL')
     taken.set(s.id, round3((taken.get(s.id) ?? 0) + accounted))
+    if (r.wholeRoll && r.as !== 'MADE_INTO' && back > 0 && Math.abs(held - back) > (held * Math.max(0, a.lossNormPct)) / 100 + TOL) {
+      flags.push(`${s.code} measures ${back} against ${held} it went out with — more than the ${a.lossNormPct}% the process allows: check it is not another roll's sticker`)
+    }
     const lossRef = loss > 0 ? { qty: loss, reasonId: a.reasonFor(r.lossReasonId!, `${s.code}: process loss`).id } : null
     const damagedRef = damaged > 0 ? { qty: damaged, reasonId: a.reasonFor(r.damagedReasonId!, `${s.code}: damaged there`).id } : null
     p.plan.rolls.push({ packageId: s.id, code: s.code, as: r.as, held, back, whole: r.wholeRoll, short, loss: lossRef, damaged: damagedRef, used, scanned: r.scanned })
@@ -469,6 +495,13 @@ export async function planStickersBack(
     p.damaged = round3(p.damaged + damaged)
     // What it settles of what went out: all but the short, which stays with the job worker.
     p.consumed = round3(p.consumed + back + loss + damaged + used)
+  }
+
+  // ── Scanned by mistake and put right: the label is on another roll (B11-4) ──
+  for (const id of a.input.wrongLabel) {
+    const l = [...lines.values()].find((x) => x.open.some((o) => o.id === id))
+    if (!l) throw new AppError('A sticker flagged as on another roll is not at this job worker.', 400, 'NOT_AT_UNIT')
+    partOf(l).plan.wrongLabel.push({ packageId: id, code: l.open.find((o) => o.id === id)!.code })
   }
 
   // ── Made into another item: each new roll, linked to the rolls it was made from ──
@@ -646,6 +679,25 @@ async function reopenPlan(tx: Tx, l: StickerLine, scannedId: string, taken: Map<
   return { reopen: { packageId: scannedId, code: pkg.code, qty: restore, parentId: null }, closeInstead: closures }
 }
 
+/**
+ * A sticker back in our store, picked from the list (not scanned) on an earlier receipt of one of
+ * these lines, scanned now on a roll at the job worker: the roll picked then was another one. The
+ * oldest open roll of the same line and lot takes its place in the store (B11-2).
+ */
+async function identityPlan(tx: Tx, lines: StickerLine[], packageId: string, taken: Map<string, number>): Promise<{ line: StickerLine; op: IdentityOp } | null> {
+  const l = lines.find((x) => x.rolls.has(packageId))
+  if (!l) return null
+  const pkg = await tx.stockPackage.findUnique({ where: { id: packageId }, select: { id: true, code: true, status: true, warehouseId: true } })
+  if (!pkg || pkg.status !== 'IN_STOCK' || pkg.warehouseId === l.unitStoreId) return null
+  const back = await tx.packageHandover.findFirst({ where: { packageId, referenceType: { in: [BACK_REF, UNUSED_REF] }, status: 'COUNTED' }, orderBy: { createdAt: 'desc' }, select: { scanned: true } })
+  if (!back || back.scanned) return null
+  const lot = l.rolls.get(packageId)?.lotNo ?? null
+  const other = l.open.find((o) => o.id !== packageId && (o.lotNo ?? null) === lot && !(taken.get(o.id) ?? 0)) ?? l.open.find((o) => o.id !== packageId && !(taken.get(o.id) ?? 0))
+  if (!other) return null
+  taken.set(other.id, other.qty)
+  return { line: l, op: { returned: { packageId: pkg.id, code: pkg.code }, open: { packageId: other.id, code: other.code, qty: other.qty } } }
+}
+
 /** A roll scanned that is on another challan of the job worker (B11-3), or refused when another job worker has it. */
 async function otherChallanLine(tx: Tx, jobWorkerId: string, jobWorkerName: string, packageId: string): Promise<StickerLine> {
   const pkg = await tx.stockPackage.findUnique({ where: { id: packageId }, select: { id: true, code: true, parentId: true } })
@@ -791,6 +843,64 @@ export async function applyStickersBack(tx: Tx, ctx: ApplyCtx, plan: StickerPlan
     said.push(`${pkg.code} opened again`)
   }
 
+  // ── A wrong reprint put right: the two stickers change places (B11-2) ──
+  for (const s of plan.identities) {
+    const x = await lockPackage(tx, s.returned.packageId)
+    const y = await lockPackage(tx, s.open.packageId)
+    if (y.status !== 'IN_STOCK' || y.warehouseId !== ctx.line.unitStoreId) throw new AppError(`${y.code} is no longer at ${ctx.jobWorkerName}.`, 409, 'NOT_AT_UNIT')
+    const inStore = { warehouseId: x.warehouseId, qty: round3(Number(x.qty)), grade: x.grade, rack: x.rack }
+    const atUnit = { qty: round3(Number(y.qty)), grade: y.grade }
+    await tx.stockPackage.update({ where: { id: y.id }, data: { warehouseId: inStore.warehouseId, qty: inStore.qty, grade: inStore.grade, rack: inStore.rack } })
+    await recordPackageMove(tx, {
+      packageId: y.id,
+      type: 'CORRECTED',
+      qty: round3(inStore.qty - atUnit.qty),
+      balanceAfter: inStore.qty,
+      warehouseId: ctx.line.unitStoreId,
+      toWarehouseId: inStore.warehouseId,
+      ...moveRef(ctx, REOPEN_REF),
+      relatedPackageId: x.id,
+      notes: `Came back earlier under ${x.code}'s reprint: the roll in the store labelled ${x.code} is this one — reprint ${y.code} for it`,
+      userId: ctx.userId,
+    })
+    await tx.stockPackage.update({ where: { id: x.id }, data: { warehouseId: ctx.line.unitStoreId, qty: atUnit.qty, grade: atUnit.grade, rack: null } })
+    await recordPackageMove(tx, {
+      packageId: x.id,
+      type: 'CORRECTED',
+      qty: round3(atUnit.qty - inStore.qty),
+      balanceAfter: atUnit.qty,
+      warehouseId: inStore.warehouseId,
+      toWarehouseId: ctx.line.unitStoreId,
+      ...moveRef(ctx, REOPEN_REF),
+      relatedPackageId: y.id,
+      notes: `Found at ${ctx.jobWorkerName} on ${ctx.returnNumber}: the roll that came back earlier as ${x.code} was ${y.code}, so ${x.code} was still there`,
+      userId: ctx.userId,
+      holderKind: 'VENDOR',
+      holderId: ctx.line.jobWorkerId,
+    })
+    // The ways out change over with them.
+    const yOut = await tx.packageHandover.findFirst({ where: { packageId: y.id, toKind: 'VENDOR', status: 'IN_TRANSIT', referenceType: JOB_WORK_OUT_REF } })
+    const xOut = await tx.packageHandover.findFirst({ where: { packageId: x.id, toKind: 'VENDOR', status: 'COUNTED', referenceType: JOB_WORK_OUT_REF }, orderBy: { receivedAt: 'desc' } })
+    if (yOut) await tx.packageHandover.update({ where: { id: yOut.id }, data: { status: 'COUNTED', receivedQty: yOut.sentQty, receivedAt: new Date(), receivedById: ctx.userId } })
+    if (xOut) await tx.packageHandover.update({ where: { id: xOut.id }, data: { status: 'IN_TRANSIT', receivedQty: null, receivedAt: null, receivedById: null } })
+    said.push(`${x.code} and ${y.code} put right — reprint ${y.code}`)
+  }
+
+  // ── Scanned by mistake: its label is on another roll, still at the job worker (B11-4) ──
+  for (const w of plan.wrongLabel) {
+    const pkg = await lockPackage(tx, w.packageId)
+    await recordPackageMove(tx, {
+      packageId: pkg.id,
+      type: 'EDITED',
+      qty: 0,
+      balanceAfter: round3(Number(pkg.qty)),
+      warehouseId: pkg.warehouseId,
+      ...moveRef(ctx, REOPEN_REF),
+      notes: `Its label is on another roll (scanned by mistake on ${ctx.returnNumber}) — reprint when it comes back`,
+      userId: ctx.userId,
+    })
+  }
+
   // ── Rolls back as themselves (B1, B2) ──
   for (const r of plan.rolls) {
     const pkg = await lockPackage(tx, r.packageId)
@@ -812,7 +922,24 @@ export async function applyStickersBack(tx: Tx, ctx: ApplyCtx, plan: StickerPlan
     const ref = r.as === 'PROCESSED' ? BACK_REF : UNUSED_REF
     const grade = r.as === 'PROCESSED' ? ctx.grade : 'A'
     const store = await tx.warehouse.findUniqueOrThrow({ where: { id: ctx.storeId }, select: { name: true } })
-    if (r.whole) {
+    if (r.whole && r.as === 'MADE_INTO' && r.used > 0 && r.back > 0) {
+      // Partly used: what is left comes back unused on a child, and the box or roll itself is used up.
+      await tx.stockPackage.update({ where: { id: pkg.id }, data: { qty: balance } })
+      const child = await cutAtUnit(tx, ctx, pkg.id, r.back, 'came back unused', UNUSED_REF, 'TRANSFERRED')
+      await tx.stockPackage.update({ where: { id: child.id }, data: { warehouseId: ctx.storeId, grade: 'A', rack: null } })
+      await recordPackageMove(tx, { ...base, packageId: child.id, type: 'RETURNED', qty: 0, balanceAfter: child.qty, toWarehouseId: ctx.storeId, ...moveRef(ctx, UNUSED_REF), notes: `Back from ${ctx.jobWorkerName} into ${store.name}, unused, the rest of ${pkg.code}: ${child.qty} ${ctx.unit}` })
+      const left = round3(balance - r.back - r.short)
+      await tx.stockPackage.update({ where: { id: pkg.id }, data: { status: 'EMPTY', qty: 0, rack: null } })
+      if (left > TOL || r.short > TOL) {
+        await recordPackageMove(tx, { ...base, packageId: pkg.id, type: 'CORRECTED', qty: -round3(left + r.short), balanceAfter: 0, ...moveRef(ctx, BACK_REF), notes: r.short ? `${r.short} ${ctx.unit} short, held against ${ctx.jobWorkerName} with no sticker` : `Used up at ${ctx.jobWorkerName}` })
+      }
+      const outward = await closeOutward(tx, ctx, pkg.id)
+      if (r.short > 0) {
+        await tx.packageHandover.create({
+          data: { packageId: pkg.id, fromKind: 'VENDOR', fromId: ctx.line.jobWorkerId, toKind: 'STORE', toId: ctx.storeId, moId: outward?.moId ?? null, sentQty: r.short, receivedQty: 0, shortQty: r.short, excessQty: 0, settledQty: 0, status: 'COUNTED', ...moveRef(ctx, BACK_REF), sentById: ctx.userId, receivedAt: new Date(), receivedById: ctx.userId, scanned: r.scanned },
+        })
+      }
+    } else if (r.whole) {
       await tx.stockPackage.update({ where: { id: pkg.id }, data: { qty: balance } })
       const outward = await closeOutward(tx, ctx, pkg.id)
       if (r.back > 0) {
@@ -986,13 +1113,19 @@ export async function undoStickersBack(tx: Tx, a: { returnId: string; returnNumb
     await tx.stockPackage.update({ where: { id }, data: { status: 'VOID', qty: 0, rack: null } })
     await recordPackageMove(tx, { packageId: id, type: 'VOIDED', qty: round3(-Number(piece.qty)), balanceAfter: 0, warehouseId: piece.warehouseId, referenceType: CANCELLED_REF, referenceId: a.returnId, referenceNumber: a.returnNumber, notes: `${a.returnNumber} cancelled: this piece goes back on the sticker it was cut from`, userId: a.userId })
   }
+  // Grades before an identity swap: each one took the other's place, so each goes back to the other's grade now.
+  const gradeBefore = new Map<string, string>()
+  for (const m of moves.filter((x) => x.type === 'CORRECTED' && x.relatedPackageId && touched.includes(x.relatedPackageId))) {
+    const other = await tx.stockPackage.findUnique({ where: { id: m.relatedPackageId! }, select: { grade: true } })
+    if (other && !gradeBefore.has(m.packageId)) gradeBefore.set(m.packageId, other.grade)
+  }
   for (const id of touched.filter((x) => !cutIds.has(x))) {
     const mine = moves.filter((m) => m.packageId === id)
     const pkg = await lockPackage(tx, id)
     if (pkg.status === 'VOID' && !mine.some((m) => m.type === 'VOIDED')) continue
     const before = round3(Number(pkg.status === 'VOID' ? 0 : pkg.qty) - mine.reduce((t, m) => t + Number(m.qty), 0))
     const where = mine[0].warehouseId
-    const grade = where === pkg.warehouseId ? pkg.grade : (sentGrade.get(id) ?? 'A')
+    const grade = gradeBefore.get(id) ?? (where === pkg.warehouseId ? pkg.grade : (sentGrade.get(id) ?? 'A'))
     await tx.stockPackage.update({ where: { id }, data: { status: before > TOL ? 'IN_STOCK' : 'EMPTY', qty: Math.max(0, before), warehouseId: where, rack: null, grade } })
     await recordPackageMove(tx, {
       packageId: id,
