@@ -397,7 +397,8 @@ export async function packageTrace(id: string) {
   for (const m of pkg.moves) {
     const kind = PACKAGE_MOVE[m.type] ?? { phase: 'store' as Phase, title: m.type }
     const words = jobWorkWords(m, jw)
-    const qty = Math.abs(Number(m.qty))
+    // Back from a job worker: what came back on it (the sticker's new balance), not the change.
+    const qty = words && m.type === 'RETURNED' && m.balanceAfter != null ? Math.abs(Number(m.balanceAfter)) : Math.abs(Number(m.qty))
     steps.push({
       at: m.createdAt,
       phase: words?.phase ?? kind.phase,

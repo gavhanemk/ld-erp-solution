@@ -605,6 +605,8 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     if (okay(rw)) await cancelChallan(rw.body.data.id)
     const c3 = await pkg(r3.id)
     check('4. …that rework challan cancelled: the roll back in the hold, to inspect', c3.warehouseId === store.id && c3.grade === 'Q', c3)
+    const backStep = ((await call('GET', `/trace/package/${r2.id}`)).body?.data?.steps ?? []).find((x: any) => String(x.title).startsWith(`Back from ${A.name}`))
+    check("4. …the trace's 'Back from' step says what came back on it (100), not the change on the sticker", String(backStep?.detail ?? '').startsWith('100 '), backStep)
     const [t2, t3] = await Promise.all([story(r2.id), story(r3.id)])
     check(
       '4. …the trace says it: sent to the job worker, back on the receipt, inspected (rejected); held for rework, sent again (undone once that challan was cancelled)',
