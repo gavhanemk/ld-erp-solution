@@ -2569,8 +2569,10 @@ async function main() {
   const withReason = cur().map((l, i) =>
     i === 5 ? { ...l, overrideReason: 'Buyer asked for a spare length' } : l
   )
+  // 16 Dec 2026: a colour at 0 pieces is not made, so it is no longer a gap of
+  // its own; a material line for it still stops release, as it works out to nothing.
   await refused(
-    'a colour with no pieces is refused at release',
+    'a colour at 0 pieces is not made: a material line for it stops release',
     {
       materials: withReason,
       colours: [
@@ -2579,7 +2581,7 @@ async function main() {
       ],
     },
     'SPEC_INCOMPLETE',
-    /Blue has no pieces/
+    /works out to no quantity/
   )
   await refused(
     'a size made with no measurement is refused',

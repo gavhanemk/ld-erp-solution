@@ -159,6 +159,35 @@ export interface SampleSpecification {
   reason?: string
 }
 
+/** The specification as released: a colour with no pieces is not made, so it is left out. */
+export function withoutUnmadeColours(spec: SampleSpecification): SampleSpecification {
+  return { ...spec, colours: spec.colours.filter((row) => piecesFor({ colours: [row] }, null) > 0) }
+}
+
+/**
+ * The tech pack a round is made from, in words (16 Dec 2026): the newest
+ * version made in the ERP, else the newest tech pack file uploaded, else what
+ * was typed on a round from before.
+ */
+export function techPackRefFrom(
+  attachments: Array<{
+    fileName: string
+    kind: string
+    createdAt: string | Date
+    techPack?: { version: number } | null
+  }>,
+  typed: string
+): string {
+  const made = attachments
+    .filter((a) => a.techPack)
+    .sort((a, b) => b.techPack!.version - a.techPack!.version)[0]
+  if (made) return made.fileName
+  const uploaded = attachments
+    .filter((a) => !a.techPack && a.kind === 'TECH_PACK')
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0]
+  return uploaded ? uploaded.fileName : typed.trim()
+}
+
 /** The areas a new round's construction table starts with. */
 export const STARTING_CONSTRUCTION_AREAS = ['Collar', 'Sleeve', 'Cuff', 'Placket', 'Pocket'] as const
 export const SAMPLE_CONSTRUCTION_MAX_ROWS = 60
@@ -370,7 +399,10 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
 
   // The grid.
   const named = spec.colours.filter((r) => r.colour.trim())
-  if (!named.length) add('colours', 'Add at least one colour to make.')
+  // A colour at 0 pieces is not made in this round (16 Dec 2026): the grid starts
+  // with every colour of the style, and only the pieces are typed.
+  if (!named.length || named.every((row) => piecesFor({ colours: [row] }, null) <= 0))
+    add('colours', 'Enter the pieces of at least one colour.')
   if (spec.colours.some((r) => !r.colour.trim()))
     add('colours', 'Pick the colour for every row of the colour and size grid.')
   const runSizes = ctx.style ? new Set(ctx.style.sizeIds) : null
@@ -385,8 +417,6 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
     if (listed.has(c.toLowerCase()))
       add('colours', `${c} is listed twice. Put all its sizes in one row.`)
     listed.add(c.toLowerCase())
-    if (piecesFor({ colours: [row] }, null) <= 0)
-      add('colours', `${c} has no pieces. Enter how many of each size, or take the colour off.`)
     const ids = row.sizes.map((z) => z.sizeId).filter(Boolean)
     if (new Set(ids).size !== ids.length) add('colours', `${c} has the same size twice.`)
   }

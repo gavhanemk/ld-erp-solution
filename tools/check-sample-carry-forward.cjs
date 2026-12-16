@@ -189,7 +189,110 @@ async function main() {
     assert.equal(newest(afterSave.body.data).specification.reason, 'Sleeve shortened 1 cm')
   })
 
-  // ── Later checks go here (tasks 3–5) ────────────────────────────────────────
+  // ── Colours fill from the style; 0 pieces is not made ──────────────────────
+  const three = await styled(['White', 'Navy', 'Teal'])
+  check('a new style’s colours are all in the grid, with no pieces', () => {
+    const grid = newest(three).specification.colours
+    assert.deepEqual(grid.map((r) => r.colour), ['White', 'Navy', 'Teal'])
+    assert.ok(grid.every((r) => r.sizes.length === 0))
+  })
+  // Teal taken off the grid by hand, then a colour added to the style.
+  const gridOf = async (id) => newest(await read(id)).specification.colours
+  await act(three.id, 'SAVE_DRAFT', { colours: (await gridOf(three.id)).filter((r) => r.colour !== 'Teal') })
+  const plusSky = await act(three.id, 'UPDATE_STYLE', { colors: ['White', 'Navy', 'Teal', 'Sky'] })
+  check('a colour added to the style joins the draft’s grid; one taken off by hand stays off', () => {
+    assert.equal(plusSky.status, 200, JSON.stringify(plusSky.body))
+    assert.deepEqual(newest(plusSky.body.data).specification.colours.map((r) => r.colour), ['White', 'Navy', 'Sky'])
+  })
+  // A production style with colours, linked to an empty grid and to one with rows.
+  const prodStyle = await db.style.create({
+    data: { code: `ZZCF-${stamp}`, name: zz('production shirt'), brandId: 'sample-brand', brandType: (await db.brand.findUniqueOrThrow({ where: { id: 'sample-brand' } })).type, category: 'Shirt', sizeGroupId: sizeRun, colors: ['Black', 'Grey'], stage: 'PRODUCTION' },
+  })
+  const linkEmpty = await newRequest()
+  const linked = await act(linkEmpty.id, 'LINK_STYLE', { styleId: prodStyle.id })
+  check('linking a style fills an empty grid with its colours', () => {
+    assert.equal(linked.status, 200, JSON.stringify(linked.body))
+    assert.deepEqual(newest(linked.body.data).specification.colours.map((r) => r.colour), ['Black', 'Grey'])
+  })
+  const linkRows = await newRequest()
+  await act(linkRows.id, 'SAVE_DRAFT', { colours: [{ colour: '', sizes: [] }] })
+  const linkedRows = await act(linkRows.id, 'LINK_STYLE', { styleId: prodStyle.id })
+  check('linking a style leaves a grid that already has rows', () => {
+    assert.equal(linkedRows.status, 200, JSON.stringify(linkedRows.body))
+    assert.deepEqual(newest(linkedRows.body.data).specification.colours.map((r) => r.colour), [''])
+  })
+  const { sampleSpecGaps } = require('../packages/shared/src/sampling.ts')
+  const zeroGaps = sampleSpecGaps(
+    normaliseSpec(releasable('x', { colours: [{ colour: 'White', sizes: [] }, { colour: 'Navy', sizes: [{ sizeId: M, qty: 0 }] }] })),
+    {}
+  ).map((g) => g.message)
+  check('0 pieces means not made: the gap asks for pieces of at least one colour', () => {
+    assert.ok(zeroGaps.includes('Enter the pieces of at least one colour.'), zeroGaps.join(' | '))
+    assert.ok(!zeroGaps.some((m) => /has no pieces/.test(m)), zeroGaps.join(' | '))
+  })
+  const partly = await styled(['White', 'Navy', 'Teal'])
+  const partlyGrid = [
+    { colour: 'White', sizes: [{ sizeId: M, qty: 2 }] },
+    { colour: 'Navy', sizes: [] },
+    { colour: 'Teal', sizes: [{ sizeId: M, qty: 0 }] },
+  ]
+  const releasedPartly = await act(partly.id, 'RELEASE', releasable(partly.styleId, { colours: partlyGrid }))
+  check('release keeps only the colours with pieces', () => {
+    assert.equal(releasedPartly.status, 200, JSON.stringify(releasedPartly.body))
+    assert.deepEqual(newest(releasedPartly.body.data).specification.colours.map((r) => r.colour), ['White'])
+  })
+  const orphan = await styled(['White', 'Navy'])
+  const orphanRelease = await act(
+    orphan.id,
+    'RELEASE',
+    releasable(orphan.styleId, {
+      colours: [{ colour: 'White', sizes: [{ sizeId: M, qty: 2 }] }, { colour: 'Navy', sizes: [] }],
+      materials: [line('sample-fabric', 'Body', 2.5), line('sample-button', 'Front', 6, 'Navy')],
+    })
+  )
+  check('a material for a colour left at 0 still stops release', () => {
+    assert.notEqual(orphanRelease.status, 200, JSON.stringify(orphanRelease.body))
+    assert.match(orphanRelease.body.message, /works out to no quantity/)
+  })
+
+  // ── Release records the newest tech pack ────────────────────────────────────
+  const uploadPdf = async (doc, fileName, extra = {}) => {
+    const bytes = '%PDF-1.4 carry forward ' + fileName
+    const link = await call('POST', `/sampling/${doc.id}/attachments/upload-url`, { fileName, sizeBytes: Buffer.byteLength(bytes), ...extra })
+    assert.equal(link.status, 200, JSON.stringify(link.body))
+    const sent = await fetch(link.body.data.uploadUrl, { method: 'PUT', headers: { 'content-type': 'application/pdf' }, body: bytes })
+    assert.equal(sent.status, 200, await sent.text())
+    return link.body.data.storagePath
+  }
+  const packContent = {
+    include: {},
+    cover: { madeBy: 'Priya', description: '', frontSketch: null, backSketch: null },
+    sketches: [],
+    construction: [],
+    materials: [],
+    colourways: [],
+    log: [{ version: 1, date: '2026-12-16', revision: 1, changed: 'First version', by: 'Priya' }],
+  }
+  const withPack = await styled(['White'])
+  const packName = `Tech pack ${withPack.number} R1 v1 16-Dec-2026.pdf`
+  const packPath = await uploadPdf(withPack, packName, { forTechPack: true })
+  const madePack = await act(withPack.id, 'MAKE_TECH_PACK', { storagePath: packPath, fileName: packName, version: 1, content: packContent, printed: { colours: [] } })
+  assert.equal(madePack.status, 200, JSON.stringify(madePack.body))
+  const relPack = await act(withPack.id, 'RELEASE', releasable(withPack.styleId, { techPackRef: 'typed long ago' }))
+  const withUpload = await styled(['White'])
+  const upPath = await uploadPdf(withUpload, 'buyer-pack.pdf')
+  await act(withUpload.id, 'ATTACH', { fileName: 'buyer-pack.pdf', storagePath: upPath, kind: 'TECH_PACK' })
+  const relUpload = await act(withUpload.id, 'RELEASE', releasable(withUpload.styleId))
+  const withTyped = await styled(['White'])
+  const relTyped = await act(withTyped.id, 'RELEASE', releasable(withTyped.styleId, { techPackRef: 'BY-TP-7' }))
+  check('release records the newest tech pack: made, else uploaded, else what was typed', () => {
+    for (const r of [relPack, relUpload, relTyped]) assert.equal(r.status, 200, JSON.stringify(r.body))
+    assert.equal(newest(relPack.body.data).specification.techPackRef, packName)
+    assert.equal(newest(relUpload.body.data).specification.techPackRef, 'buyer-pack.pdf')
+    assert.equal(newest(relTyped.body.data).specification.techPackRef, 'BY-TP-7')
+  })
+
+  // ── Later checks go here (tasks 4–5) ────────────────────────────────────────
 
   console.log(`\n${passed} carry-forward checks passed on local lderp_sampling.`)
 }

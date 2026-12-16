@@ -48,6 +48,8 @@ import {
   lineRequiredQty,
   normaliseSpec,
   startingConstruction,
+  techPackRefFrom,
+  withoutUnmadeColours,
   repeatedBomLines,
   sampleSpecGaps,
   sizesInUse,
@@ -1069,6 +1071,10 @@ async function storedFileFor(tx: Tx, requestId: string, storagePath: string) {
  * changed. Lines for every colour stay, their quantities worked out again for
  * what is left. Drafts have nothing issued, so no line is held back. Says
  * what each draft lost, for the event.
+ *
+ * `add` puts colours of the style into the grid with no pieces yet, so only
+ * the pieces are typed (16 Dec 2026): every colour of a new style; a linked
+ * style's colours when the grid is empty; a colour newly added to the style.
  */
 async function refitDrafts(
   tx: Tx,
@@ -1080,7 +1086,8 @@ async function refitDrafts(
     materials: MaterialRow[]
   }>,
   style: { id: string; colors: string[]; sizeGroupId: string | null } | null,
-  customerId: string | null
+  customerId: string | null,
+  add?: { colours: string[]; onlyWhenEmpty?: boolean }
 ) {
   const drafts = rounds.filter((x) => x.state === 'DRAFT')
   if (!drafts.length) return undefined
@@ -1112,6 +1119,13 @@ async function refitDrafts(
       sizesDropped += row.sizes.length - sizes.length
       return [{ colour: own, sizes }]
     })
+    let coloursAdded = 0
+    if (add && (!add.onlyWhenEmpty || !s.colours.length))
+      for (const colour of add.colours) {
+        if (colours.some((r) => r.colour.toLowerCase() === colour.toLowerCase())) continue
+        colours.push({ colour, sizes: [] })
+        coloursAdded++
+      }
     const measurements = s.measurements.filter((x) => fits(x.sizeId))
     const next: SampleSpecification = { ...s, styleId: style?.id ?? '', colours, measurements }
     const kept = new Set(colours.map((c) => c.colour.toLowerCase()).filter(Boolean))
@@ -1129,6 +1143,7 @@ async function refitDrafts(
     report.push({
       revision: draft.revision,
       coloursDropped,
+      ...(coloursAdded ? { coloursAdded } : {}),
       sizesDropped,
       measurementsDropped: s.measurements.length - measurements.length,
       materialsDropped: before.length - lines.length,
@@ -1390,7 +1405,13 @@ export async function actOnSample(
         sent ? cmd.data : { ...spec, materials: currentLines(round) },
         owner
       )
-      const s: SampleSpecification = { ...done, reason: spec.reason ?? '' }
+      // As released (16 Dec 2026): a colour at 0 pieces is not made, so it is left
+      // out; the tech pack is the newest one made or uploaded, not typed.
+      const s: SampleSpecification = {
+        ...withoutUnmadeColours(done),
+        techPackRef: techPackRefFrom(request.attachments, done.techPackRef),
+        reason: spec.reason ?? '',
+      }
       after.warnings = warnings
       // The route as released: each step's process, department and who does it.
       await tx.sampleStage.createMany({
@@ -2062,7 +2083,7 @@ export async function actOnSample(
       const made = await createStyleRecord(tx, { ...prepared, stage: 'DEVELOPMENT' }, undefined, actor.id)
       const style = await tx.style.findUniqueOrThrow({ where: { id: made.created.id }, select: sampleStyleSelect })
       await tx.sampleRequest.update({ where: { id }, data: { styleId: style.id } })
-      const refit = await refitDrafts(tx, request.rounds, style, request.customerId)
+      const refit = await refitDrafts(tx, request.rounds, style, request.customerId, { colours: style.colors })
       const route = await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId })
       detail = {
         styleId: style.id,
@@ -2119,7 +2140,10 @@ export async function actOnSample(
           )
       }
       await tx.sampleRequest.update({ where: { id }, data: { styleId: style?.id ?? null } })
-      const refit = await refitDrafts(tx, request.rounds, style, request.customerId)
+      const refit = await refitDrafts(tx, request.rounds, style, request.customerId, {
+        colours: style?.colors ?? [],
+        onlyWhenEmpty: true,
+      })
       const named = (x: { id: string; code: string; stage: string } | null) =>
         x ? { id: x.id, code: x.code, stage: x.stage } : null
       detail = { before: named(request.style), after: named(style), ...(refit ? { refit } : {}) }
@@ -2200,7 +2224,11 @@ export async function actOnSample(
         where: { id: style.id },
         data: prepared as Prisma.StyleUncheckedUpdateInput,
       })
-      const refit = await refitDrafts(tx, request.rounds, updated, request.customerId)
+      // A colour added to the style joins the drafts' grids; one taken off a grid by hand stays off.
+      const had = new Set(style.colors.map((c) => c.toLowerCase()))
+      const refit = await refitDrafts(tx, request.rounds, updated, request.customerId, {
+        colours: updated.colors.filter((c) => !had.has(c.toLowerCase())),
+      })
       const route = await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId: picked })
       detail = {
         styleId: style.id,
