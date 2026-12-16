@@ -1,14 +1,24 @@
 'use client'
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, HelpCircle, RefreshCw, Search } from 'lucide-react'
+import { AlertCircle, AlertTriangle, Calculator, ClipboardList, HelpCircle, IndianRupee, Package, RefreshCw, Search } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import { describeReport, downloadReport } from '@/lib/reportDownload'
-import { STYLE_COSTING_GUIDE } from '@ld-erp/shared'
+import { STYLE_COSTING_EXAMPLE, STYLE_COSTING_GUIDE, STYLE_COSTING_SUMMARY } from '@ld-erp/shared'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
+
+/** Each part of the help window's icon, as the report's column groups. */
+const GUIDE_ICON: Record<string, React.ElementType> = {
+  'Order & Production': ClipboardList,
+  Material: Package,
+  'Actual Cost': IndianRupee,
+  Losses: AlertTriangle,
+  Totals: Calculator,
+}
 import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
@@ -457,30 +467,31 @@ export default function StyleCostingPage() {
         <FormFrame
           icon={HelpCircle}
           title="How Style Costing is calculated"
-          subtitle="Every figure is real money spent on the MO."
+          subtitle={STYLE_COSTING_SUMMARY}
           width="max-w-3xl"
           onClose={() => setShowHelp(false)}
+          footerNote={STYLE_COSTING_EXAMPLE}
+          primaryInHeader={false}
           primary={
             <button type="button" className="btn-primary" onClick={() => setShowHelp(false)}>
               Close
             </button>
           }
         >
-          <div className="space-y-5">
-            {STYLE_COSTING_GUIDE.map((g) => (
-              <section key={g.title}>
-                <h3 className="mb-2 text-sm font-semibold">{g.title}</h3>
-                <dl className="border-border divide-border divide-y rounded-lg border text-sm">
+          {STYLE_COSTING_GUIDE.map((g) => (
+            <Section key={g.title} icon={GUIDE_ICON[g.title] ?? HelpCircle} title={g.title}>
+              <table className="w-full text-sm">
+                <tbody className="divide-border divide-y">
                   {g.rows.map(([term, meaning]) => (
-                    <div key={term} className="grid gap-1 px-3 py-2 sm:grid-cols-[11rem_1fr] sm:gap-3">
-                      <dt className="font-medium">{term}</dt>
-                      <dd className="text-muted-foreground">{meaning}</dd>
-                    </div>
+                    <tr key={term}>
+                      <td className="text-foreground w-48 py-2 pr-4 align-top font-medium">{term}</td>
+                      <td className="text-muted-foreground py-2 align-top">{meaning}</td>
+                    </tr>
                   ))}
-                </dl>
-              </section>
-            ))}
-          </div>
+                </tbody>
+              </table>
+            </Section>
+          ))}
         </FormFrame>
       )}
     </div>
