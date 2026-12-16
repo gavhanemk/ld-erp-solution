@@ -44,6 +44,8 @@ export const BY_COUNT_REF = 'JOB_WORK_BY_COUNT'
 export const REOPEN_REF = 'JOB_WORK_REOPENED'
 export const SHORT_CLEARED_REF = 'JOB_WORK_SHORT_CLEARED'
 export const CANCELLED_REF = 'JOB_WORK_RETURN_CANCELLED'
+/** An inspection's mark on the stickers it held for rework: what Send back for rework sends (B5). */
+export const REWORK_HOLD_REF = 'JOB_WORK_REWORK_HOLD'
 /** Every reference a receipt's own sticker moves carry: what its cancel takes back. */
 export const RECEIPT_REFS = [BACK_REF, UNUSED_REF, BY_COUNT_REF, REOPEN_REF]
 /** The trace link events this module writes; every event id starts with the receipt's id. */
@@ -712,6 +714,31 @@ async function otherChallanLine(tx: Tx, jobWorkerId: string, jobWorkerName: stri
     throw new AppError(`${pkg.code} went out on ${roll.line.challan.challanNumber} to ${roll.line.challan.jobWorker.name}, not ${jobWorkerName}: it cannot come back on this receipt.`, 409, 'OTHER_JOB_WORKER')
   }
   return (await stickerLines(tx, [roll.lineId])).get(roll.lineId)!
+}
+
+/**
+ * The stickers that came back on one receipt line and are still in a store and grade: the rolls
+ * back as themselves (or the pieces of them cut since), and the new ones made on it by count or
+ * made into (B5). Inspection and rework take from these, never from another receipt's.
+ */
+export async function stickersOfReturnLine(db: Tx, returnLineId: string, at: { warehouseId: string; grade: string }) {
+  const rl = await db.jobWorkReturnLine.findUnique({ where: { id: returnLineId }, select: { returnId: true, challanLineId: true } })
+  if (!rl) return []
+  const roots = (await db.jobWorkChallanRoll.findMany({ where: { lineId: rl.challanLineId, packageId: { not: null } }, select: { packageId: true } })).map((r) => r.packageId!)
+  const back = (await db.stockPackageMove.findMany({ where: { referenceId: rl.returnId, type: 'RETURNED' }, select: { packageId: true } })).map((m) => m.packageId)
+  const first = await db.stockPackage.findMany({
+    where: { OR: [{ id: { in: back } }, { sourceType: 'JOB_WORK_RETURN', sourceLineId: returnLineId }] },
+    select: { id: true, parentId: true, sourceLineId: true },
+  })
+  const rootSet = new Set(roots)
+  let ids = first.filter((p) => p.sourceLineId === returnLineId || rootSet.has(p.id) || (p.parentId != null && rootSet.has(p.parentId))).map((p) => p.id)
+  // Pieces cut from them since (an inspection that split one), two generations deep.
+  for (let depth = 0; depth < 2 && ids.length; depth++) {
+    const kids = (await db.stockPackage.findMany({ where: { parentId: { in: ids } }, select: { id: true } })).map((k) => k.id)
+    ids = [...new Set([...ids, ...kids])]
+  }
+  if (!ids.length) return []
+  return db.stockPackage.findMany({ where: { id: { in: ids }, status: 'IN_STOCK', warehouseId: at.warehouseId, grade: at.grade }, orderBy: [{ createdAt: 'asc' }, { code: 'asc' }], select: { id: true, code: true, qty: true } })
 }
 
 // ─── Carrying the plan out (after the receipt has written the stock) ───
