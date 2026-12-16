@@ -396,6 +396,46 @@ async function main() {
     }
   }
 
+  // ── Process transfer (16 Dec 2026, phase 3): bundles sent on from the floor to an outside unit, previewed; nothing kept ──
+  {
+    // A released order with a bundle done at a step whose next step is done outside.
+    const worker = await zzJobWorker()
+    let found: { moId: string; fromStepId: string; toStepId: string; bundleId: string; qty: number } | null = null
+    for (const mo of await prisma.manufacturingOrder.findMany({ where: { status: { notIn: ['DRAFT', 'COMPLETED', 'CLOSED'] } }, select: { id: true }, orderBy: { createdAt: 'asc' }, take: 20 })) {
+      const flow = (await call('GET', `/production/orders/${mo.id}/flow`)).body?.data
+      for (const step of flow?.steps ?? []) {
+        const dest = ((await call('GET', `/production/orders/${mo.id}/destinations?fromStepId=${step.id}`)).body?.data ?? []).find((d: any) => d.next)
+        const toStep = dest && flow.steps.find((x: any) => x.id === dest.stepId)
+        const ready = dest && Object.entries(dest.caps as Record<string, number>).find(([, n]) => n > 0)
+        if (toStep?.execution === 'OUTSOURCED' && ready) { found = { moId: mo.id, fromStepId: step.id, toStepId: toStep.id, bundleId: ready[0], qty: ready[1] }; break }
+      }
+      if (found) break
+    }
+    if (!found) throw new Error('Test copy needs a bundle ready to go to a step done outside')
+    const ptcState = async () =>
+      JSON.stringify({
+        transfers: await prisma.processTransfer.count(),
+        orders: await prisma.jobWorkOrder.count(),
+        events: await prisma.wipEvent.count({ where: { moId: found!.moId } }),
+        series: await prisma.numberSeries.findMany({ where: { docType: { in: ['JW', 'JWO'] } }, select: { id: true, lastNumber: true } }),
+      })
+    const send = (qty: number, clientKey = `zz-ptk-${Date.now()}`) => ({ fromStepId: found!.fromStepId, toStepId: found!.toStepId, vendorId: worker.id, lines: [{ bundleId: found!.bundleId, qty }], notes: 'ZZTEST dry run', clientKey })
+    const before = await ptcState()
+    const t = await call('POST', `/production/orders/${found.moId}/transfers/preview`, send(found.qty))
+    const tv = t.body?.data?.transfer
+    check('a process transfer preview returns its challan: the number "Assigned on save", the unit, the pieces', t.status === 200 && tv?.transferNumber === 'Assigned on save' && tv?.vendor?.id === worker.id && tv?.lines?.length === 1 && tv.lines[0].dispatchedQty === found.qty && !!t.body?.data?.company, { status: t.status, msg: t.body?.message, no: tv?.transferNumber })
+    const madeOrder = tv?.jobWorkOrder && !(await prisma.jobWorkOrder.findFirst({ where: { orderNumber: tv.jobWorkOrder.orderNumber } }))
+    check('…and a job work order the send would make reads "Assigned on save" too (one already open keeps its number)', !tv?.jobWorkOrder || tv.jobWorkOrder.orderNumber === 'Assigned on save' || !madeOrder, { order: tv?.jobWorkOrder?.orderNumber })
+    check('nothing is kept: no transfer, no job work order, no floor event, no number', (await ptcState()) === before, { before, after: await ptcState() })
+    const over = await call('POST', `/production/orders/${found.moId}/transfers/preview`, send(found.qty + 1000))
+    check('a send the save would refuse (more pieces than are ready) is refused, and keeps nothing', over.status >= 400 && over.status < 500 && !!over.body?.message && (await ptcState()) === before, { status: over.status, msg: over.body?.message })
+    const sentBefore = await prisma.processTransfer.findFirst({ where: { clientKey: { not: null } }, select: { clientKey: true, moId: true } })
+    if (sentBefore?.clientKey) {
+      const again = await call('POST', `/production/orders/${sentBefore.moId}/transfers/preview`, { ...send(1, sentBefore.clientKey), fromStepId: found.fromStepId })
+      check('a send pressed again after it went through is told it was saved (ALREADY_SAVED)', again.status === 409 && again.body?.code === 'ALREADY_SAVED', { status: again.status, body: JSON.stringify(again.body).slice(0, 160) })
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 

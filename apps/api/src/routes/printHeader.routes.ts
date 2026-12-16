@@ -11,7 +11,7 @@ const router = Router()
  * (15 Dec 2026: the purchase forms' preview, for every module). A later phase adds its
  * documents here.
  */
-export const PREVIEW_DOC_MODULE: Record<string, 'purchase' | 'sales' | 'inventory'> = {
+export const PREVIEW_DOC_MODULE: Record<string, 'purchase' | 'sales' | 'inventory' | 'production'> = {
   ...Object.fromEntries(['ENQ', 'PO', 'GRN', 'PB', 'PRC', 'SPAY', 'QC', ...Object.values(DOC_RULES).map((r) => r.series)].map((c) => [c, 'purchase' as const])),
   QT: 'sales',
   SO: 'sales',
@@ -28,6 +28,8 @@ export const PREVIEW_DOC_MODULE: Record<string, 'purchase' | 'sales' | 'inventor
   // Inventory and production (16 Dec 2026, phase 3): stock transfer note, material issue slip.
   STN: 'inventory',
   MR: 'inventory',
+  // The transfer card between two steps of the floor.
+  PTC: 'production',
 }
 
 /**

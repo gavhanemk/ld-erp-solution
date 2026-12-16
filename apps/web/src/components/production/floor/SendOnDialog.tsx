@@ -14,6 +14,8 @@ import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
 import { fieldData, fieldProblem, fieldsAt, type FieldValues } from '@/lib/processFields'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { ProcessTransferDocument, type ProcessTransferPrint } from '@/components/print/docs/ProcessTransferDocument'
 
 /**
  * The process transfer: bundles from one step sent on to the next step of the
@@ -101,6 +103,8 @@ export function SendOnDialog({
   const [units, setUnits] = useState<Unit[]>([])
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [saving, setSaving] = useState(false)
+  /** The card (or challan) is being drawn on the server for the preview. */
+  const [drawing, setDrawing] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
   // What the sending process asks when its pieces go on (docs/16 R31).
@@ -231,28 +235,62 @@ export function SendOnDialog({
                 : 'The style has no approved BOM: type the value of one piece and ask for it to be approved.'
               : fieldProblem(closeFields, fieldValues, true)
 
-  const save = async () => {
+  /** The send as the server is sent it: by the preview, and by the save. */
+  const bodyOf = () => ({
+    fromStepId: from.id,
+    toStepId: to?.id ?? null,
+    vendorId: outside ? vendorId : null,
+    toContractorId: outside ? null : givenTo || null,
+    expectedBy: outside && expectedBy ? expectedBy : null,
+    lines: chosen,
+    issuedBy: issuedBy.trim() || null,
+    vehicleNo: outside ? vehicleNo.trim() || null : null,
+    notes: notes.trim() || null,
+    dispatchDate: date,
+    data: fieldData(closeFields, fieldValues),
+    clientKey,
+    contractorId: contractorId || undefined,
+    scanned: allScanned(chosen, scanned),
+    capturedAt: capturedNow(),
+  })
+  const preview = usePreviewConfirm<{ sheet: ProcessTransferPrint; body: ReturnType<typeof bodyOf> }>()
+
+  /**
+   * Send: the card — to a unit, the job-work challan — as it will print (16
+   * Dec 2026). The server runs this very send and rolls it back to draw it —
+   * nothing moves — so what it would refuse is said here, before any
+   * preview. Confirm & Save sends exactly what was previewed. Two steps of one
+   * department print no card: those pieces go straight on, as before.
+   */
+  const attempt = async () => {
+    if (blocker || !to || saving || drawing) return
+    if (sameDept) return void save()
+    setError(null)
+    setDrawing(true)
+    const body = bodyOf()
+    try {
+      const res = await api.post<{ data: ProcessTransferPrint | null }>(`/production/orders/${flow.mo.id}/transfers/preview`, body)
+      if (res.data) preview.open({ sheet: res.data, body })
+      else await save(body)
+    } catch (err) {
+      // Sent already — its answer got lost on the way back: the send itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setDrawing(false)
+    }
+  }
+
+  /** `previewed`: exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof bodyOf>) => {
     if (blocker || !to) return
     setSaving(true)
     setError(null)
     try {
-      const res = await api.post<{ message?: string; data: { id: string } }>(`/production/orders/${flow.mo.id}/transfers`, {
-        fromStepId: from.id,
-        toStepId: to.id,
-        vendorId: outside ? vendorId : null,
-        toContractorId: outside ? null : givenTo || null,
-        expectedBy: outside && expectedBy ? expectedBy : null,
-        lines: chosen,
-        issuedBy: issuedBy.trim() || null,
-        vehicleNo: outside ? vehicleNo.trim() || null : null,
-        notes: notes.trim() || null,
-        dispatchDate: date,
-        data: fieldData(closeFields, fieldValues),
-        clientKey,
-        contractorId: contractorId || undefined,
-        scanned: allScanned(chosen, scanned),
-        capturedAt: capturedNow(),
-      })
+      const res = await api.post<{ message?: string; data: { id: string } }>(`/production/orders/${flow.mo.id}/transfers`, previewed ?? bodyOf())
       onSaved(res.message ?? 'Sent.', sameDept ? '' : res.data.id)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not send them.')
@@ -279,8 +317,8 @@ export function SendOnDialog({
       }
       width="max-w-4xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} {outside ? 'Send out' : sameDept ? 'Move' : 'Send'} {total ? `${pcs(total)} pcs` : ''}
+        <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing || !!blocker}>
+          {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} {outside ? 'Send out' : sameDept ? 'Move' : 'Send'} {total ? `${pcs(total)} pcs` : ''}
         </button>
       }
       footer={
@@ -482,6 +520,19 @@ export function SendOnDialog({
           empty={fromHand ? `Nothing is at ${from.name} to send. Count in what was sent here first.` : `Nothing is ${from.kind === 'CUTTING' ? 'cut' : 'passed'} at ${from.name} yet.`}
         />
       </Section>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName={outside ? 'Job Work Challan' : 'Process Transfer'}
+        docType={outside ? 'JW' : 'PTC'}
+        actionNote={
+          outside
+            ? 'Sends the pieces out to the unit on this challan.'
+            : `Sends the pieces on to ${to?.name ?? 'the next step'}, to be counted in there.`
+        }
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, a) => <ProcessTransferDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }
