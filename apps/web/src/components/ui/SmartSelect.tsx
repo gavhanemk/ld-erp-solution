@@ -112,6 +112,11 @@ type SmartSelectProps = Omit<SelectHTMLAttributes<HTMLSelectElement>, 'onChange'
   onCreate?: (typed: string) => void
   /** What a new one is called in that row: "supplier", "item". */
   createNoun?: string
+  /**
+   * The add line's own words, for a box that takes what was typed as it is
+   * rather than adding to a master: "Use “Cotton slub”" (a line's fabric).
+   */
+  createText?: (typed: string) => string
 }
 
 export const SmartSelect = forwardRef<HTMLButtonElement, SmartSelectProps>(function SmartSelect(
@@ -133,6 +138,7 @@ export const SmartSelect = forwardRef<HTMLButtonElement, SmartSelectProps>(funct
     'aria-invalid': ariaInvalid,
     onCreate,
     createNoun = 'one',
+    createText,
   },
   ref
 ) {
@@ -432,7 +438,7 @@ export const SmartSelect = forwardRef<HTMLButtonElement, SmartSelectProps>(funct
             >
               <Plus size={14} className="shrink-0" aria-hidden />
               <span className="min-w-0 truncate">
-                {query.trim() ? `Add “${query.trim()}” as a new ${createNoun}` : `Add new ${createNoun}`}
+                {createText ? createText(query.trim()) : query.trim() ? `Add “${query.trim()}” as a new ${createNoun}` : `Add new ${createNoun}`}
               </span>
             </button>
           )}

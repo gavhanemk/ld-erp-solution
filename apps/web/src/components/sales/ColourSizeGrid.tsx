@@ -106,8 +106,11 @@ export function ColourSizeGrid({
   const amount = rows.reduce((s, r) => s + r.amount, 0)
   const th = 'text-muted-foreground px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider'
   const box = 'form-input h-9 w-full min-w-[3.25rem] px-1 text-center text-sm tabular-nums'
-  // The grid no wider than its boxes need: each size up to 6½ rem, so a few sizes do not stretch across the form.
-  const maxRem = 9 + (shown ? shown.length * 6.5 + 4.5 : 7) + (rateCol ? 8 : 0) + (money ? 8 : 0) + (extra ? 16 : 0)
+  // With sizes, the size columns share the row's width evenly (owner, 16 Dec 2026), each at least
+  // 3¾ rem: narrower than that the grid scrolls sideways rather than squeezing. Without sizes, the
+  // grid is no wider than its boxes need.
+  const fixedRem = 10 + 4 + (rateCol ? 7 : 0) + (money ? 7 : 0) + (extra ? 16 : 0)
+  const maxRem = 9 + 7 + (rateCol ? 8 : 0) + (money ? 8 : 0) + (extra ? 16 : 0)
 
   if (rows.length === 0) {
     return <p className="warn-text text-xs">{empty ?? 'Pick the colours this order is for in the Colour box above: one or several, or Select all.'}</p>
@@ -124,10 +127,16 @@ export function ColourSizeGrid({
         {/* A grid of its own for the keyboard (9 Dec 2026): Enter goes down to the
           same size of the next colour, and past the last colour on to the box after
           the grid; Shift+Enter goes up. */}
-        <table className="w-full border-collapse text-xs" style={{ maxWidth: `${maxRem}rem` }} data-size-grid data-grid data-grid-end="next">
+        <table
+          className={`w-full border-collapse text-xs ${shown ? 'table-fixed' : ''}`}
+          style={shown ? { minWidth: `${fixedRem + shown.length * 3.75}rem` } : { maxWidth: `${maxRem}rem` }}
+          data-size-grid
+          data-grid
+          data-grid-end="next"
+        >
           <thead>
             <tr>
-              <th className={`${th} w-[1%] whitespace-nowrap pr-3 text-left`}>Colour</th>
+              <th className={`${th} ${shown ? 'w-40' : 'w-[1%] whitespace-nowrap'} pr-3 text-left`}>Colour</th>
               {shown
                 ? shown.map((s) => (
                     <th key={s.id} className={`${th} text-center`} title={s.label}>
@@ -145,9 +154,9 @@ export function ColourSizeGrid({
             {rows.map((r) => (
               <tr key={r.key} data-colour-row={r.colour} data-grid-row>
                 <td className="py-0.5 pr-3 align-top">
-                  <span className="flex h-9 items-center gap-1.5 whitespace-nowrap font-medium" title={r.code}>
+                  <span className="flex h-9 min-w-0 items-center gap-1.5 whitespace-nowrap font-medium" title={r.code ? `${r.colour} · ${r.code}` : r.colour}>
                     <Dot name={r.colour} />
-                    {r.colour}
+                    <span className="truncate">{r.colour}</span>
                   </span>
                 </td>
                 {shown ? (
@@ -178,7 +187,7 @@ export function ColourSizeGrid({
                   <td className="px-0.5 py-0.5 align-top">
                     <StepInput
                       data-cell
-                      className={`form-input h-9 w-28 px-2 text-right text-sm tabular-nums ${r.pieces <= 0 && money ? 'border-destructive/50' : ''} ${r.marked?.qty ? 'border-primary/60' : ''}`}
+                      className={`form-input h-9 w-full px-2 text-right text-sm tabular-nums ${r.pieces <= 0 && money ? 'border-destructive/50' : ''} ${r.marked?.qty ? 'border-primary/60' : ''}`}
                       value={r.qty}
                       placeholder="0"
                       disabled={disabled}
@@ -203,7 +212,7 @@ export function ColourSizeGrid({
                     <StepInput
                       data-cell
                       decimals
-                      className={`form-input h-9 w-28 px-2 text-right text-sm tabular-nums ${r.rate.trim() === '' ? 'border-destructive/50' : ''}`}
+                      className={`form-input h-9 w-full px-2 text-right text-sm tabular-nums ${r.rate.trim() === '' ? 'border-destructive/50' : ''}`}
                       value={r.rate}
                       placeholder="0.00"
                       disabled={disabled}

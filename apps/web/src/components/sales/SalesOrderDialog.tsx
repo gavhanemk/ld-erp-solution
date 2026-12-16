@@ -1683,6 +1683,11 @@ export function SalesOrderDialog({
       return [...ls.slice(0, at + 1), copy, ...ls.slice(at + 1)]
     })
 
+  /** The fabrics a line can pick: those its styles are made in, A to Z. */
+  const fabricChoices = [...new Set(styles.map((s) => s.fabricItem?.name ?? s.fabricType).filter((f): f is string => !!f?.trim()))].sort((a, b) =>
+    a.localeCompare(b),
+  )
+
   /** The boxes of one row, shared by the table and the phone cards. */
   const boxes = (p: (typeof totals.lines)[number], i: number, compact: boolean) => {
     const line = p.line
@@ -1944,15 +1949,23 @@ export function SalesOrderDialog({
         </SmartSelect>
       ),
       fabric: (
-        <SuggestInput
+        // The ERP's searchable dropdown (owner, 16 Dec 2026): the styles' fabrics to pick from, and
+        // one not in the list typed in the search and used as it is.
+        <SmartSelect
           className={cell}
           value={line.fabric}
-          maxLength={80}
-          placeholder="Cotton poplin"
-          suggestions={[...new Set(styles.map((s) => s.fabricItem?.name ?? s.fabricType).filter((f): f is string => !!f))].map((v) => ({ value: v }))}
-          onValueChange={(v) => setLine(line.key, { fabric: v })}
+          onChange={(e) => setLine(line.key, { fabric: e.target.value })}
+          onCreate={(typed) => typed && setLine(line.key, { fabric: typed.slice(0, 80) })}
+          createText={(typed) => (typed ? `Use “${typed}”` : 'Type a fabric that is not in the list')}
           aria-label={`Row ${i + 1} fabric`}
-        />
+        >
+          <option value="">Select fabric</option>
+          {[...new Set([...fabricChoices, ...(line.fabric ? [line.fabric] : [])])].map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </SmartSelect>
       ),
       printName: (
         <input
