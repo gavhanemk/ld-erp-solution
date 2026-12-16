@@ -45,8 +45,9 @@ export function TopBar({ sidebarCollapsed: _, onOpenMobileNav }: TopBarProps) {
     setUser(currentUser())
     setNow(new Date())
 
+    // Light unless dark was picked since signing in (16 Dec 2026, the owner: every login opens light).
     const saved = localStorage.getItem('theme')
-    const dark = saved !== 'light'
+    const dark = saved === 'dark'
     setIsDark(dark)
     document.documentElement.classList.toggle('light', !dark)
   }, [])

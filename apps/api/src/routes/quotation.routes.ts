@@ -15,6 +15,7 @@ import { amountInWords, getPrintHeader } from '../lib/printData'
 import { stateName } from '../lib/gstStates'
 import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
 import { createSalesOrderSchema, prepareOrder } from './sales.routes'
+import { findBom, findDraftBom } from '../services/manufacturing.service'
 import { saleChargeSchema } from '../services/salesCharges'
 
 /**
@@ -68,6 +69,8 @@ export const quoteSchema = z
     customerId: z.string().min(1, 'Pick a customer'),
     /** Picked on the form (an in-house brand); left out, worked out from the styles, as on an order. */
     brandId: z.string().min(1).optional().nullable(),
+    /** A customer's brand it is quoted for (Masters → Outside Brands): a reference only, carried to the order. */
+    outsideBrandId: z.string().min(1).optional().nullable(),
     quoteDate: z.coerce.date().optional(),
     validUntil: z.coerce.date().optional().nullable(),
     isJobWork: z.boolean().optional(),
@@ -165,6 +168,7 @@ async function priceQuote(tx: Prisma.TransactionClient, data: QuoteInput, opts: 
     createSalesOrderSchema.parse({
       customerId: data.customerId,
       brandId: data.brandId,
+      outsideBrandId: data.outsideBrandId ?? null,
       isJobWork: data.isJobWork,
       placeOfSupplyCode: data.placeOfSupplyCode || null,
       discountAmount: data.discountAmount,
@@ -194,6 +198,7 @@ async function priceQuote(tx: Prisma.TransactionClient, data: QuoteInput, opts: 
     header: {
       customerId: data.customerId,
       brandId: header.brandId,
+      outsideBrandId: header.outsideBrandId,
       isJobWork: data.isJobWork ?? false,
       customerRef: data.customerRef || null,
       salesperson: data.salesperson || null,
@@ -233,6 +238,7 @@ async function priceQuote(tx: Prisma.TransactionClient, data: QuoteInput, opts: 
 const quoteInclude = {
   customer: { select: { id: true, code: true, name: true, gstin: true, billingAddress: true, billingCity: true, billingState: true, billingPincode: true, phone: true } },
   brand: { select: { id: true, name: true } },
+  outsideBrand: { select: { id: true, name: true } },
   createdBy: { select: { id: true, name: true } },
   lines: {
     orderBy: { sortOrder: 'asc' },
@@ -261,13 +267,32 @@ const startOfToday = () => {
   return d
 }
 
-/** GET /api/sales/quotations/bom-price?itemId=&styleCode=&color= — the guide shown beside the rate. */
+/**
+ * The line's BOMs as the order form offers them to open (16 Dec 2026): its
+ * style and colour, the approved BOM and one waiting for approval — priced or
+ * not, unlike the price guide. Null when the line has no style.
+ */
+async function bomLinks(db: typeof prisma, itemId: string, styleCode?: string | null, color?: string | null) {
+  const item = await db.item.findUnique({ where: { id: itemId }, select: { color: true, styleId: true } })
+  const style =
+    (styleCode?.trim() ? await db.style.findFirst({ where: { code: { equals: styleCode.trim(), mode: 'insensitive' } }, select: { id: true } }) : null) ??
+    (item?.styleId ? { id: item.styleId } : null)
+  if (!style) return null
+  const colour = color?.trim() || item?.color || null
+  const [approved, draft] = await Promise.all([findBom(db, style.id, colour), findDraftBom(db, style.id, colour)])
+  return { styleId: style.id, colour, approved, draft }
+}
+
+/** GET /api/sales/quotations/bom-price?itemId=&styleCode=&color= — the guide shown beside the rate, and the line's BOMs to open. */
 router.get('/bom-price', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const itemId = text(req.query.itemId)
   if (!itemId) throw new AppError('Say which item', 400, 'NO_ITEM')
-  const found = await bomPrice(prisma, itemId, text(req.query.styleCode), text(req.query.color))
+  const [found, links] = await Promise.all([
+    bomPrice(prisma, itemId, text(req.query.styleCode), text(req.query.color)),
+    bomLinks(prisma, itemId, text(req.query.styleCode), text(req.query.color)),
+  ])
   // The price is the rate; what it is made of is for those who may see costs.
-  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found })
+  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found, links })
 })
 
 /**

@@ -69,6 +69,8 @@ export default function LoginPage() {
       localStorage.setItem('access_token', data.accessToken)
       localStorage.setItem('refresh_token', data.refreshToken)
       localStorage.setItem('user', JSON.stringify(data.user))
+      // Every login opens in the light theme (16 Dec 2026, the owner); the toggle in the top bar still switches it.
+      localStorage.setItem('theme', 'light')
 
       // A contractor's login opens on My Work; everybody else on the dashboard.
       router.push(afterSignIn(data.user?.contractorId ? '/my-work' : '/dashboard'))

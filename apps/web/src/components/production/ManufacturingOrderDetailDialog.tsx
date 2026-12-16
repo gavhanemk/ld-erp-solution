@@ -40,6 +40,8 @@ interface MoDetail {
   createdBy: { name: string } | null
   closedBy: { name: string } | null
   brand: { name: string }
+  /** The customer's brand it is made under, when it has one. */
+  outsideBrand?: { id: string; name: string } | null
   /** ORDER from a sales order; STOCK, SAMPLE or CUSTOMER for a direct one. */
   purpose?: 'ORDER' | 'STOCK' | 'SAMPLE' | 'CUSTOMER'
   /** A direct order made for a customer: who. */
@@ -581,6 +583,7 @@ export function ManufacturingOrderDetailDialog({
                     ? `${mo.so.soNumber} · ${mo.so.customer.name}${mo.purpose && mo.purpose !== 'ORDER' ? ` · raised direct, for ${directFor(mo)}` : ''}`
                     : `Direct — for ${directFor(mo)}, no sales order`}{' '}
                   · {mo.brand.name}
+                  {mo.outsideBrand ? ` · for ${mo.outsideBrand.name}` : ''}
                 </p>
               )}
             </div>

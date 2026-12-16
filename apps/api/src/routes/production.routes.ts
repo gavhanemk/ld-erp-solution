@@ -16,7 +16,8 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { createRequisitionSchema } from '../schemas/inventory.schemas'
 import { createRequisition } from './inventory.routes'
 import { ensureJobCards, jobCardSchema, updateJobCard } from '../services/jobCard.service'
-import { attachLateBoms, findBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, workStarted, type MoStage } from '../services/manufacturing.service'
+import { outsideBrand } from '../lib/outsideBrand'
+import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, workStarted, type MoStage } from '../services/manufacturing.service'
 import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
@@ -77,6 +78,8 @@ const moFields = {
   notes: z.string().max(1000).optional().nullable(),
   /** The routing whose steps the order takes. Needed before it is released. */
   routingId: z.string().optional().nullable(),
+  /** A customer's brand the garments are made under (Masters → Outside Brands); none clears it, left out keeps it. */
+  outsideBrandId: z.string().min(1).optional().nullable(),
   lines: z.array(moLineSchema).min(1, 'Put at least one line on it'),
 }
 
@@ -320,6 +323,8 @@ async function release(tx: Prisma.TransactionClient, moId: string) {
 
 const moInclude = {
   brand: { select: { id: true, name: true, type: true } },
+  // The customer's brand it is made under, when there is one.
+  outsideBrand: { select: { id: true, name: true } },
   // A direct order made for a customer: who.
   customer: { select: { id: true, name: true } },
   so: {
@@ -442,6 +447,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       where,
       include: {
         brand: { select: { id: true, name: true, type: true } },
+        outsideBrand: { select: { id: true, name: true } },
         so: { select: { id: true, soNumber: true, status: true, shortClosedAt: true, deliveryDate: true, customerId: true, customer: { select: { name: true } } } },
         // A direct order made for a customer: who.
         customer: { select: { name: true } },
@@ -496,6 +502,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       editable: blockOf(mo) === null,
       editBlock: blockOf(mo),
       brand: mo.brand,
+      outsideBrand: mo.outsideBrand,
       soId: mo.so?.id ?? null,
       customer: mo.so?.customer.name ?? mo.customer?.name ?? null,
       // Whose material it is made from, for pickers that offer the customer's (Job Work Out).
@@ -555,7 +562,7 @@ router.get('/plannable', requirePermission(MODULE, 'view'), async (_req, res) =>
       lines: { select: { totalQty: true, moLines: { where: { mo: { status: { not: 'CLOSED' } } }, select: { totalQty: true } } } },
     },
     orderBy: [{ deliveryDate: { sort: 'asc', nulls: 'last' } }, { orderDate: 'asc' }],
-    take: 300,
+    // Every open order (16 Dec 2026): a cap of 300 left the newest off the picker once more were open.
   })
   res.json({
     success: true,
@@ -609,6 +616,12 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   const customerId = purpose === 'CUSTOMER' ? (await directCustomer(tx, data.customerId!)).id : null
   // Job work: the sales order's, or on a direct order for a customer, as picked.
   const isJobWork = so ? so.isJobWork : purpose === 'CUSTOMER' && data.isJobWork === true
+  // The customer's brand, a reference only: as picked, else (from a sales order) the order's.
+  const outsideBrandId = data.outsideBrandId
+    ? (await outsideBrand(tx, data.outsideBrandId)).id
+    : data.outsideBrandId === undefined && so
+      ? ((await tx.salesOrder.findUnique({ where: { id: so.id }, select: { outsideBrandId: true } }))?.outsideBrandId ?? null)
+      : null
   // Every check first: a refused order takes no number.
   // The brand's prefix on the one MO count (lib/brandNumber).
   const moNumber = await nextBrandDocumentNumber(tx, 'MO', brandId, new Date())
@@ -617,6 +630,7 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       moNumber,
       soId: so?.id ?? null,
       brandId,
+      outsideBrandId,
       purpose,
       customerId,
       isJobWork,
@@ -774,6 +788,8 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
           plannedEndDate: data.plannedEndDate ?? null,
           notes: data.notes ?? null,
           totalPlannedQty: total,
+          // The outside brand as sent: none clears it; left out, kept.
+          ...(data.outsideBrandId !== undefined ? { outsideBrandId: data.outsideBrandId ? (await outsideBrand(tx, data.outsideBrandId)).id : null } : {}),
           ...direct,
           lines: { create },
         },
@@ -995,15 +1011,39 @@ router.get('/direct/styles/:id', requirePermission(MODULE, 'view'), async (req, 
     select: { id: true, code: true, name: true, brandType: true, brandId: true, colors: true, sizeGroupId: true },
   })
   if (!st) throw new AppError('That style does not exist', 404, 'NOT_FOUND')
-  const [sizes, items] = await Promise.all([
+  const [sizes, items, offItems] = await Promise.all([
     st.sizeGroupId ? prisma.size.findMany({ where: { sizeGroupId: st.sizeGroupId }, select: { id: true, code: true }, orderBy: { sequence: 'asc' } }) : [],
     prisma.item.findMany({ where: { styleId: st.id, type: 'FINISHED_GOOD', isActive: true, variants: { none: {} } }, select: { id: true, code: true, name: true, color: true } }),
+    // A colour's item switched off in Items & Products: it still holds the colour, so the order offers to switch it on.
+    prisma.item.findMany({ where: { styleId: st.id, type: 'FINISHED_GOOD', isActive: false, variants: { none: {} } }, select: { id: true, code: true, name: true, color: true } }),
   ])
+  // Who switched each off, and when, from the record of changes, where it is there.
+  const offLogs = offItems.length
+    ? await prisma.auditLog.findMany({
+        where: { entityId: { in: offItems.map((i) => i.id) } },
+        orderBy: { createdAt: 'desc' },
+        select: { entityId: true, before: true, after: true, createdAt: true, user: { select: { name: true } } },
+      })
+    : []
+  const offBy = (id: string) => {
+    const log = offLogs.find((l) => l.entityId === id && (l.after as { isActive?: unknown } | null)?.isActive === false && (l.before as { isActive?: unknown } | null)?.isActive !== false)
+    return log ? { by: log.user?.name ?? null, at: log.createdAt } : null
+  }
+  const sameColour = (c: string | null, color: string) => (c ?? '').trim().toLowerCase() === color.trim().toLowerCase()
   const colours = await Promise.all(
     (st.colors.length ? st.colors : ['']).map(async (color) => {
-      const item = items.find((i) => (i.color ?? '').trim().toLowerCase() === color.trim().toLowerCase()) ?? null
+      const item = items.find((i) => sameColour(i.color, color)) ?? null
+      const off = item ? null : (offItems.find((i) => sameColour(i.color, color)) ?? null)
       const bom = await findBom(prisma, st.id, color || null)
-      return { color, item: item && { id: item.id, code: item.code, name: item.name }, bom }
+      // A BOM still waiting for approval, to open from the order and approve there.
+      const draft = await findDraftBom(prisma, st.id, color || null)
+      return {
+        color,
+        item: item && { id: item.id, code: item.code, name: item.name },
+        offItem: off && { id: off.id, code: off.code, name: off.name, off: offBy(off.id) },
+        bom,
+        draft,
+      }
     }),
   )
   res.json({ success: true, data: { style: { id: st.id, code: st.code, name: st.name, brandType: st.brandType }, sizes, colours } })

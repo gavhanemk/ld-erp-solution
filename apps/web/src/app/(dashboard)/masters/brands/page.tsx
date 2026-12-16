@@ -1,7 +1,7 @@
 'use client'
 
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
-import type { FormField } from '@/components/masters/MasterFormDialog'
+import { outsideBrandFormFields } from '@/components/masters/brandFormFields'
 
 type BrandType = 'LD_COTTON_MILLS' | 'VHAGAR' | 'CUSTOM'
 
@@ -38,46 +38,19 @@ const columns: Column<Brand>[] = [
   { key: 'isActive', header: 'Status', render: (b) => <ActiveBadge isActive={b.isActive} /> },
 ]
 
-// The company is filled in by the API: there is only ever one.
-const formFields: FormField[] = [
-  {
-    name: 'name',
-    label: 'Brand Name',
-    required: true,
-    placeholder: 'VHAGAR',
-    help: 'As it prints on labels and orders',
-  },
-  {
-    name: 'type',
-    label: 'Kind',
-    type: 'select',
-    required: true,
-    // Only customers' brands here: the mill's own are under In House Brands.
-    options: [{ value: 'CUSTOM', label: "Customer's brand" }],
-    valueForNew: 'CUSTOM',
-    help: "A customer's own brand, made to their order. Your own brands are under In House Brands.",
-  },
-  { name: 'description', label: 'Description', type: 'textarea', span: 2 },
-  {
-    name: 'isActive',
-    label: 'Active',
-    type: 'checkbox',
-    placeholder: 'Offered on new sales and production orders',
-  },
-]
-
+/** Customers' own brands, made to their order (renamed from Brands, 15 Dec 2026). The mill's own are under In House Brands. */
 export default function BrandsPage() {
   return (
     <MasterTable<Brand>
-      title="Brands"
-      entityName="Brand"
+      title="Outside Brands"
+      entityName="Outside Brand"
       resource="brands"
       filters={{ type: 'CUSTOM' }}
       columns={columns}
-      formFields={formFields}
+      formFields={outsideBrandFormFields}
       defaultSort="name"
       searchPlaceholder="Search brand name..."
-      emptyMessage="No customer brands yet. Add each brand a customer has you make to order. Your own brands are under In House Brands."
+      emptyMessage="No outside brands yet. Add each brand a customer has you make to order. Your own brands are under In House Brands."
     />
   )
 }

@@ -3,11 +3,15 @@ import { nextBrandDocumentNumber, peekBrandDocumentNumber, rebrandedNumber, rebr
 import { Router } from 'express'
 import type { Prisma, SalesOrderStatus } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
-import { AuthRequest, isAdmin, requirePermission, userCan } from '../middleware/auth'
+import { AuthRequest, isAdmin, maySeeCosts, requirePermission, userCan } from '../middleware/auth'
+import { costingRegister } from '../services/styleCosting.service'
+import { orderProfit, type ProfitMo } from '../lib/orderProfit'
+import { logger } from '../utils/logger'
 import { mayOverrideSaleChargeGst } from '../middleware/auth'
 import { overridesMade } from '../services/salesCharges'
 import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
+import { outsideBrand } from '../lib/outsideBrand'
 import { assertJobWorkBrand, assertOneBrand, suggestedBrandId } from '../lib/brandRules'
 import { writeAuditLog } from '../lib/audit'
 import { postWithin } from '../services/accounts/posting.service'
@@ -102,6 +106,8 @@ const salesOrderBaseSchema = z.object({
   customerId: z.string().min(1, 'Pick a customer'),
   /** Not asked on the form: worked out from the garments' styles when left out (brandOf). */
   brandId: z.string().min(1).optional().nullable(),
+  /** A customer's brand it is made for (Masters → Outside Brands): a reference only, never in the number. */
+  outsideBrandId: z.string().min(1).optional().nullable(),
   orderDate: z.coerce.date().optional(),
   deliveryDate: z.coerce.date().optional().nullable(),
   customerPORef: z.string().max(60).optional().nullable(),
@@ -434,6 +440,7 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req: AuthRequest
       include: {
         customer: { select: { id: true, name: true, type: true, billingCity: true, shippingCity: true } },
         brand: { select: { id: true, name: true, type: true } },
+        outsideBrand: { select: { id: true, name: true } },
         lines: { select: { totalQty: true, deliveredQty: true, pendingQty: true } },
         _count: { select: { lines: true } },
       },
@@ -489,6 +496,7 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
     include: {
       customer: true,
       brand: true,
+      outsideBrand: { select: { id: true, name: true } },
       broker: { select: { id: true, name: true, brokeragePercent: true } },
       createdBy: { select: { id: true, name: true } },
       approvedBy: { select: { id: true, name: true } },
@@ -738,6 +746,8 @@ export async function prepareOrder(
   const what = opts.piecesOnly ? 'quotation' : 'order'
   await assertOneBrand(tx, { id: brandId, name: brand.name }, data.lines.map((_, i) => ({ styleId: styleIds[i], label: `Line ${i + 1}` })), what)
   await assertJobWorkBrand(tx, { id: brandId, name: brand.name }, data.isJobWork, what)
+  // The customer's brand, a reference only: the number stays our own brand's.
+  const outsideBrandId = data.outsideBrandId ? (await outsideBrand(tx, data.outsideBrandId)).id : null
 
   const sizeIds = [...new Set(data.lines.flatMap((l) => l.sizes?.map((s) => s.sizeId) ?? []))]
   const sizes = sizeIds.length
@@ -843,6 +853,7 @@ export async function prepareOrder(
   const header = {
     customerId: data.customerId,
     brandId,
+    outsideBrandId,
     deliveryDate: data.deliveryDate ?? null,
     customerPORef: data.customerPORef ?? null,
     customerPODate: data.customerPODate ?? null,
@@ -906,10 +917,46 @@ export async function prepareOrder(
 const savedOrderInclude = {
   customer: { select: { id: true, name: true, gstin: true } },
   brand: { select: { id: true, name: true } },
+  outsideBrand: { select: { id: true, name: true } },
   broker: { select: { id: true, name: true } },
   lines: { include: { sizes: { include: { size: true } } }, orderBy: { sortOrder: 'asc' } },
   charges: { include: { chargeType: { select: { id: true, name: true } } }, orderBy: { sortOrder: 'asc' } },
 } satisfies Prisma.SalesOrderInclude
+
+/**
+ * GET /api/sales/orders/:id/profit — what the order earns (16 Dec 2026, the
+ * owner: profit per order), before GST: its value against the BOM estimate of
+ * its MOs (expected), and what is invoiced, less credit notes, against what
+ * its MOs have actually cost so far — the same actual cost as Production →
+ * Style Costing, MO by MO. For those who may see costs & margins.
+ */
+router.get('/orders/:id/profit', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  if (!maySeeCosts(req.user)) throw new AppError('Profit shows what the order cost: it needs "See costs & margins" in Role access.', 403, 'NO_COSTS')
+  const so = await prisma.salesOrder.findUnique({
+    where: { id: req.params.id },
+    select: {
+      soNumber: true,
+      taxableAmount: true,
+      invoices: {
+        where: { cancelledAt: null, status: { not: 'CANCELLED' } },
+        select: { taxableAmount: true, creditNotes: { where: { cancelledAt: null, status: { in: ['ISSUED', 'ADJUSTED'] } }, select: { taxableAmount: true } } },
+      },
+    },
+  })
+  if (!so) throw new AppError('Sales order not found', 404, 'NOT_FOUND')
+  const invoiced = so.invoices.reduce((s, i) => s + Number(i.taxableAmount) - i.creditNotes.reduce((c, n) => c + Number(n.taxableAmount), 0), 0)
+  // Its MOs, as Style Costing has them: one row each, its BOM estimate and its actual cost so far.
+  // Should the costing fail, the order's own figures still show, with why the cost does not.
+  let mos: ProfitMo[] = []
+  let costProblem: string | null = null
+  try {
+    mos = (await costingRegister({ so: so.soNumber })).rows.filter((r) => r.soNumber === so.soNumber)
+  } catch (err) {
+    logger.error(`Profit for ${so.soNumber}: the MO costing failed`, err)
+    costProblem = 'What its MOs cost could not be worked out just now (Production → Style Costing reads the same figures).'
+  }
+  res.json({ success: true, data: { ...orderProfit(Number(so.taxableAmount), invoiced, mos), costProblem } })
+})
 
 /**
  * GET /api/sales/orders/:id/reconciliation
@@ -1336,6 +1383,10 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
     // The order's brand is where its invoices' sales are booked; a new brand
     // moves them, and their credit notes, to the new brand's profit — and its
     // manufacturing orders go with it, so every stage shows the one brand.
+    // Its MOs that carried the order's outside brand carry the new one (a reference only).
+    if (after.outsideBrandId !== before.outsideBrandId) {
+      await tx.manufacturingOrder.updateMany({ where: { soId: before.id, outsideBrandId: before.outsideBrandId }, data: { outsideBrandId: after.outsideBrandId } })
+    }
     if (after.brandId !== before.brandId) {
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { brandId: after.brandId } })
       // Its MOs still in draft take the new brand's prefix; released ones keep their numbers.

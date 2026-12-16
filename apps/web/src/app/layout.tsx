@@ -38,6 +38,14 @@ export default function RootLayout({
         has not seen is fetched straight away (5 Dec 2026). */}
       <head>
         <meta name="viewport" content="width=device-width, initial-scale=1" />
+        {/* The light theme before the page paints, so the ERP's screens never
+          flash dark first: light unless dark was picked. The sign-in page and
+          the printouts keep their own look. */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: "try{var p=location.pathname;if(!/^\\/(login|print)(\\/|$)/.test(p)&&localStorage.getItem('theme')!=='dark')document.documentElement.classList.add('light')}catch(e){}",
+          }}
+        />
       </head>
       <body className={`${inter.variable} font-sans antialiased`}>
         {children}

@@ -47,6 +47,7 @@ import { loadInHouseBrands, numberHint, otherBrandLines, suggestedBrand, type Ow
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
 import { ColourPicker } from './ColourPicker'
 import { ColourSizeGrid } from './ColourSizeGrid'
+import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 import { JOB_WORK_SAC, orderTotals, sacRateIn } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft } from './SaleCharges'
 import {
@@ -61,6 +62,7 @@ import { isAdminRole } from '@/lib/access'
 import { CustomerMasterDialog } from './CustomerMasterDialog'
 import { useSalespersonPicker } from './SalespersonSelect'
 import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
+import { outsideBrandFormFields } from '@/components/masters/brandFormFields'
 import { brokerFormFields } from '@/components/masters/brokerFormFields'
 
 interface ItemOption {
@@ -144,6 +146,14 @@ interface ChargeTypeOption {
  * BOM's (null: none with a price or cost). A draft comes back with its version
  * and no figures, only so the line can say it waits for approval.
  */
+/** A line's BOMs to open from the order: its style and colour, the approved one, and one waiting for approval. */
+interface BomLinkInfo {
+  styleId: string
+  colour: string | null
+  approved: { id: string; version: string; color: string | null } | null
+  draft: { id: string; version: string; color: string | null } | null
+}
+
 interface BomPrice {
   version: string
   status: string
@@ -209,6 +219,8 @@ type ChargeDraft = SaleChargeDraft
 /** A saved order as the detail returns it — what the form reopens from. */
 interface SavedOrder {
   id: string
+  /** The customer's brand it is made for, a reference only (Masters → Outside Brands). */
+  outsideBrandId?: string | null
   soNumber: string
   status: string
   version: number
@@ -467,6 +479,16 @@ export function SalesOrderDialog({
   const [brandId, setBrandId] = useState('')
   /** Picked by hand (or from a saved order or quotation): no longer follows the styles. */
   const [brandPicked, setBrandPicked] = useState(false)
+  /**
+   * The customer's brand the order is for (Masters → Outside Brands): a
+   * reference only — the number comes from the in house brand (16 Dec 2026,
+   * the owner). Follows the styles until picked; its MOs take it.
+   */
+  const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
+  const [outsideBrandId, setOutsideBrandId] = useState('')
+  const [outsidePicked, setOutsidePicked] = useState(false)
+  /** "+ Add new" in the Outside brand box: what was typed. */
+  const [outsideForm, setOutsideForm] = useState<string | null>(null)
   const [orderDate, setOrderDate] = useState(today())
   // The number a new order will take, shown before it is saved (9 Dec 2026); given on save.
   const [nextNumber, setNextNumber] = useState('')
@@ -506,6 +528,10 @@ export function SalesOrderDialog({
   /** Each line's BOM price, by item, style and colour; read once each. */
   const [bomPrices, setBomPrices] = useState<Record<string, BomPrice | null>>({})
   const bomAsked = useRef(new Set<string>())
+  /** Each line's BOMs to open, by the same key. */
+  const [bomLinkMap, setBomLinkMap] = useState<Record<string, BomLinkInfo | null>>({})
+  /** A line's BOM opened over the order (16 Dec 2026): made, changed or approved here; then the line reads its BOM again. */
+  const [bomAsk, setBomAsk] = useState<{ ask: OrderBomAsk; line: LineDraft } | null>(null)
   /** The order type the last time it was looked at, so a change to job work can be seen. */
   const wasJobWork = useRef(false)
   const bomKey = (l: LineDraft) => `${l.itemId}|${l.styleCode.trim().toLowerCase()}|${l.color.trim().toLowerCase()}`
@@ -566,6 +592,12 @@ export function SalesOrderDialog({
     const next = suggestedBrand(brands, lineBrandIds, isJobWork)
     if (next && next !== brandId) setBrandId(next)
   }, [brandPicked, brands, lineBrandIds, isJobWork, brandId])
+  useEffect(() => {
+    if (outsidePicked) return
+    const first = lineBrandIds[0] ?? null
+    const theirs = first && lineBrandIds.every((id) => id === first) && outsideBrands.some((b) => b.id === first) ? first : ''
+    if (theirs !== outsideBrandId) setOutsideBrandId(theirs)
+  }, [outsidePicked, lineBrandIds, outsideBrands, outsideBrandId])
   const brand = brands.find((b) => b.id === brandId)
   const otherBrand = otherBrandLines(brand, lineBrandIds, brands)
   const sizesOfGroup = useMemo(
@@ -614,6 +646,9 @@ export function SalesOrderDialog({
     setPoRef('')
     setPoDate('')
     setReference('')
+    setOutsideBrandId('')
+    setOutsidePicked(false)
+    setOutsideForm(null)
     setBrokerId('')
     setBrokerPct('')
     setSalesperson('')
@@ -634,6 +669,7 @@ export function SalesOrderDialog({
     setContext(null)
     setLastRates({})
     setBomPrices({})
+    setBomLinkMap({})
     bomAsked.current.clear()
     setAmendReason('')
     setFromQuote(null)
@@ -641,7 +677,7 @@ export function SalesOrderDialog({
 
     void (async () => {
       try {
-        const [c, br, it, cat, st, sg, ct, hsn, order, ownBrands] = await Promise.all([
+        const [c, br, it, cat, st, sg, ct, hsn, order, ownBrands, outside] = await Promise.all([
           fetchEveryPage<CustomerOption>((p) => `/masters/customers?active=true&limit=200&page=${p}`),
           fetchEveryPage<BrokerOption>((p) => `/masters/brokers?active=true&limit=200&page=${p}`),
           fetchEveryPage<ItemOption>(
@@ -660,6 +696,7 @@ export function SalesOrderDialog({
           fetchEveryPage<HsnOption>((p) => `/masters/hsn-codes?limit=200&page=${p}`).catch(() => ({ rows: [] as HsnOption[] })),
           orderId ? api.get<{ data: SavedOrder }>(`/sales/orders/${orderId}`) : Promise.resolve(null),
           loadInHouseBrands().catch(() => [] as OwnBrand[]),
+          fetchEveryPage<{ id: string; name: string }>((p) => `/masters/brands?active=true&type=CUSTOM&limit=200&page=${p}`).catch(() => ({ rows: [] as Array<{ id: string; name: string }> })),
         ])
         const quote =
           !orderId && fromQuoteId
@@ -670,6 +707,7 @@ export function SalesOrderDialog({
                     quoteNumber: string
                     customerId: string
                     brandId: string
+                    outsideBrandId?: string | null
                     isJobWork: boolean
                     customerRef: string | null
                     salesperson: string | null
@@ -699,6 +737,7 @@ export function SalesOrderDialog({
         const customerList = [...c.rows].sort((x, y) => x.name.localeCompare(y.name))
         setCustomers(customerList)
         setBrands(ownBrands)
+        setOutsideBrands([...outside.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setBrokers([...br.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setItems(it.rows)
         setCategories([...cat.rows].sort((x, y) => x.name.localeCompare(y.name)))
@@ -715,6 +754,8 @@ export function SalesOrderDialog({
           setSaved(o)
           setBrandId(o.brandId)
           setBrandPicked(true)
+          setOutsideBrandId(o.outsideBrandId ?? '')
+          setOutsidePicked(true)
           setIsJobWork(o.isJobWork)
           setOwnBilling(o.ownMaterialBilling ?? 'IN_JOB_CHARGE')
           setCustomerId(o.customerId)
@@ -797,6 +838,11 @@ export function SalesOrderDialog({
           if (quote.brandId) {
             setBrandId(quote.brandId)
             setBrandPicked(true)
+          }
+          // And its outside brand, a reference, as quoted.
+          if (quote.outsideBrandId) {
+            setOutsideBrandId(quote.outsideBrandId)
+            setOutsidePicked(true)
           }
           setReference(quote.quoteNumber)
           setSalesperson(quote.salesperson ?? '')
@@ -1388,6 +1434,7 @@ export function SalesOrderDialog({
     const body = {
       customerId,
       brandId: brandId || null,
+      outsideBrandId: outsideBrandId || null,
       isJobWork,
       ownMaterialBilling: isJobWork ? ownBilling : 'IN_JOB_CHARGE',
       orderDate,
@@ -1469,6 +1516,21 @@ export function SalesOrderDialog({
     }
   }
 
+  /** A line's BOM price, and its BOMs to open, read from the server. */
+  const readBom = (l: LineDraft) => {
+    const k = bomKey(l)
+    const q = new URLSearchParams({ itemId: l.itemId })
+    if (l.styleCode.trim()) q.set('styleCode', l.styleCode.trim())
+    if (l.color.trim()) q.set('color', l.color.trim())
+    api
+      .get<{ data: BomPrice | null; links?: BomLinkInfo | null }>(`/sales/quotations/bom-price?${q.toString()}`)
+      .then((r) => {
+        setBomPrices((m) => ({ ...m, [k]: r.data }))
+        setBomLinkMap((m) => ({ ...m, [k]: r.links ?? null }))
+      })
+      .catch(() => setBomPrices((m) => ({ ...m, [k]: null })))
+  }
+
   // Each line's BOM price, read once per item, style and colour.
   useEffect(() => {
     for (const l of lines) {
@@ -1476,13 +1538,7 @@ export function SalesOrderDialog({
       const k = bomKey(l)
       if (bomAsked.current.has(k)) continue
       bomAsked.current.add(k)
-      const q = new URLSearchParams({ itemId: l.itemId })
-      if (l.styleCode.trim()) q.set('styleCode', l.styleCode.trim())
-      if (l.color.trim()) q.set('color', l.color.trim())
-      api
-        .get<{ data: BomPrice | null }>(`/sales/quotations/bom-price?${q.toString()}`)
-        .then((r) => setBomPrices((m) => ({ ...m, [k]: r.data })))
-        .catch(() => setBomPrices((m) => ({ ...m, [k]: null })))
+      readBom(l)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines])
@@ -1560,6 +1616,17 @@ export function SalesOrderDialog({
       >
         Use BOM ₹{price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
       </button>
+    )
+  }
+  /** Under the rate: make, open or change the line's BOM over the order, as the person may. */
+  const bomLinksHint = (line: LineDraft) => {
+    if (!line.itemId) return null
+    const L = bomLinkMap[bomKey(line)]
+    if (!L) return null
+    return (
+      <span className="mt-0.5 block text-right text-[10px] leading-tight">
+        <BomLinks bom={L.approved} draft={L.draft} styleId={L.styleId} colour={L.colour} noBomText="No BOM yet" actionsOnly onAsk={(ask) => setBomAsk({ ask, line })} />
+      </span>
     )
   }
   const taxMode = taxModeWords(context)
@@ -2146,6 +2213,31 @@ export function SalesOrderDialog({
                     </SmartSelect>
                   </Field>
                   <Field
+                    label="Outside brand"
+                    icon={Tag}
+                    htmlFor="so-outside"
+                    help={!outsidePicked && outsideBrandId ? "The styles' brand: change it if need be" : 'For reference: the number follows the in house brand'}
+                  >
+                    <SmartSelect
+                      id="so-outside"
+                      className="form-input pl-9"
+                      value={outsideBrandId}
+                      onChange={(e) => {
+                        setOutsideBrandId(e.target.value)
+                        setOutsidePicked(true)
+                      }}
+                      createNoun="outside brand"
+                      onCreate={can('masters.brands', 'create') ? (typed) => setOutsideForm(typed) : undefined}
+                    >
+                      <option value="">None — not for a customer&apos;s brand</option>
+                      {outsideBrands.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  </Field>
+                  <Field
                     label="Order type"
                     icon={Package}
                     htmlFor="so-type"
@@ -2428,6 +2520,7 @@ export function SalesOrderDialog({
                                 {f.rate}
                                 {lastRateHint(p.line.itemId)}
                                 {bomHint(p.line)}
+                                {bomLinksHint(p.line)}
                               </td>
                               <td className={COL.discount}>{f.discount}</td>
                               <td className={COL.tax}>
@@ -2464,7 +2557,7 @@ export function SalesOrderDialog({
                                       {f.colourGrid && <div className="min-w-0 basis-full">{f.colourGrid}</div>}
                                       {!f.colourGrid && p.run && (
                                         <>
-                                          <SizeQtyGrid
+                                          <SizeQtyGrid pick
                                             sizes={p.run}
                                             values={p.line.sizes}
                                             name={`Row ${i + 1}`}
@@ -2569,7 +2662,7 @@ export function SalesOrderDialog({
                             {f.colourGrid ? (
                               f.colourGrid
                             ) : p.run ? (
-                              <SizeQtyGrid
+                              <SizeQtyGrid pick
                                 layout="grid"
                                 sizes={p.run}
                                 values={p.line.sizes}
@@ -2586,6 +2679,7 @@ export function SalesOrderDialog({
                             {f.rate}
                             {lastRateHint(p.line.itemId)}
                             {bomHint(p.line)}
+                            {bomLinksHint(p.line)}
                           </Mini>
                           <Mini label="Disc %">{f.discount}</Mini>
                         </div>
@@ -2843,6 +2937,26 @@ export function SalesOrderDialog({
       >
         {(header, a) => <SalesOrderDocument data={buildPreview(header, a)} />}
       </PreviewConfirmDialog>
+      {/* A line's BOM over the order: made, changed or approved here; closed, the line reads its BOM price again. */}
+      <OrderBomWindow ask={bomAsk?.ask ?? null} onClose={() => setBomAsk(null)} onChanged={() => bomAsk && readBom(bomAsk.line)} />
+      {/* "+ Add new" in the Outside brand box: Masters → Outside Brands' own form over the order; saved, picked here. */}
+      {outsideForm !== null && (
+        <MasterQuickDialog<{ id: string; name: string; isActive?: boolean }>
+          resource="brands"
+          fields={outsideBrandFormFields}
+          title="Outside Brand"
+          columns={3}
+          typed={outsideForm}
+          onClose={() => setOutsideForm(null)}
+          onDone={(row) => {
+            setOutsideForm(null)
+            if (row.isActive === false) return
+            setOutsideBrands((list) => [...list.filter((b) => b.id !== row.id), { id: row.id, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+            setOutsideBrandId(row.id)
+            setOutsidePicked(true)
+          }}
+        />
+      )}
       {customerForm && (
         <CustomerMasterDialog
           editId={customerForm.editId}

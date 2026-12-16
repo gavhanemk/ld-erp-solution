@@ -25,11 +25,13 @@ export interface PromptContext {
 }
 
 /** Modules with no server behind them yet. Saying so stops confident fiction. */
+// What is still not built (16 Dec 2026). Goods receipts, the Production Floor's
+// stage-by-stage output, and Accounts (vouchers, payments, receipts) are built
+// and must not be called missing.
 const NOT_BUILT = [
-  'Goods receipt — a purchase order does not yet add to stock when the material arrives',
-  'Recording production output — the floor is not logging cut, stitched and packed figures yet',
-  'Accounts vouchers, payments and receipts',
   'HR, attendance and payroll',
+  'Maintenance',
+  'A time-and-action calendar for orders (milestone dates beyond the delivery date)',
 ]
 
 export async function buildSystemPrompt(ctx: PromptContext): Promise<string> {

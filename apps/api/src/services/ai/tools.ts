@@ -147,7 +147,7 @@ export const ERP_TOOLS: ErpTool[] = [
   },
   {
     name: 'get_production_status',
-    description: 'What the floor made on a given day, against target, with rejections.',
+    description: "What the floor made on a given day: each stage's pieces done, from the Production Floor, and daily entries against target where there are any.",
     needs: 'production:view',
     parameters: {
       type: 'object',
@@ -667,9 +667,35 @@ export async function executeTool(
       })
 
       if (entries.length === 0) {
+        // The floor's own record (Production → Production Floor), stage by stage:
+        // pieces cut, done at each stage (passed, for a check) and packed that day.
+        const floor = await prisma.wipEntry.findMany({
+          where: {
+            event: { eventDate: { gte: sod, lte: eod }, reversedAt: null, type: { in: ['CUT', 'PROCESS', 'REWORK_DONE', 'VENDOR_RETURN', 'DECIDE', 'PACK'] } },
+            ...(args.department ? { step: { name: like(args.department) } } : {}),
+          },
+          select: { qty: true, bucket: true, eventType: true, step: { select: { name: true } }, event: { select: { mo: { select: { moNumber: true } } } } },
+        })
+        const byStage = new Map<string, number>()
+        let packed = 0
+        const orders = new Set<string>()
+        for (const e of floor) {
+          if (e.eventType === 'PACK') {
+            if (e.qty < 0 && (e.bucket === 'DONE' || e.bucket === 'WIP')) packed += -e.qty
+          } else if (e.qty > 0 && e.bucket === 'DONE') {
+            byStage.set(e.step.name, (byStage.get(e.step.name) ?? 0) + e.qty)
+          } else continue
+          orders.add(e.event.mo.moNumber)
+        }
+        if (!byStage.size && !packed) {
+          return { date: day(sod), note: 'Nothing was recorded for that day, on the Production Floor or in the daily production entries.' }
+        }
         return {
           date: day(sod),
-          note: 'Nothing was logged on the floor for that day. Recording production output is not built yet, so this will usually be empty.',
+          source: 'Production Floor (stage by stage)',
+          stages: [...byStage.entries()].map(([stage, pieces]) => ({ stage, piecesDone: pieces })),
+          piecesPacked: packed,
+          orders: [...orders],
         }
       }
 

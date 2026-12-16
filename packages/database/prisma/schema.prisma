@@ -1074,9 +1074,15 @@ model Brand {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  salesOrders         SalesOrder[]
-  manufacturingOrders ManufacturingOrder[]
+  salesOrders         SalesOrder[] @relation("SOBrand")
+  /// Sales orders made for this customer's brand (an Outside Brand): a reference only.
+  outsideBrandSOs     SalesOrder[] @relation("SOOutsideBrand")
+  manufacturingOrders ManufacturingOrder[] @relation("MOBrand")
+  /// Manufacturing orders made under this customer's brand (an Outside Brand).
+  outsideBrandMOs     ManufacturingOrder[] @relation("MOOutsideBrand")
   quotations          SalesQuotation[] @relation("QuoteBrand")
+  /// Quotations made for this customer's brand (an Outside Brand): a reference only.
+  outsideBrandQuotes  SalesQuotation[] @relation("QuoteOutsideBrand")
   styles              Style[]
   costCentre          CostCentre?
   purchaseOrders      PurchaseOrder[]  @relation("PurchaseOrderBrand")
@@ -2152,7 +2158,11 @@ model SalesOrder {
   /// Cartons packed for this order: its buyer and number on their stickers.
   fgCartons         FgCarton[]       @relation("FgCartonOrder")
   brandId           String
-  brand             Brand            @relation(fields: [brandId], references: [id])
+  brand             Brand            @relation("SOBrand", fields: [brandId], references: [id])
+  /// A customer's brand the order is made for (Masters → Outside Brands), when
+  /// there is one: a reference only — the number comes from brandId, our own.
+  outsideBrandId    String?
+  outsideBrand      Brand?           @relation("SOOutsideBrand", fields: [outsideBrandId], references: [id])
   customerId        String
   customer          Customer         @relation(fields: [customerId], references: [id])
   customerPORef     String?
@@ -5227,7 +5237,11 @@ model ManufacturingOrder {
   soId             String?
   so               SalesOrder? @relation(fields: [soId], references: [id])
   brandId          String
-  brand            Brand       @relation(fields: [brandId], references: [id])
+  brand            Brand       @relation("MOBrand", fields: [brandId], references: [id])
+  /// A customer's brand the garments are made under (Masters → Outside Brands),
+  /// when there is one: whose label they carry. Optional; our own brand stays brandId.
+  outsideBrandId   String?
+  outsideBrand     Brand?      @relation("MOOutsideBrand", fields: [outsideBrandId], references: [id])
   /// ORDER when raised from a sales order; STOCK, SAMPLE or CUSTOMER for a
   /// direct one. A direct order linked to a sales order later keeps what it
   /// was raised for.
@@ -7577,6 +7591,10 @@ model SalesQuotation {
   customer          Customer  @relation("QuoteCustomer", fields: [customerId], references: [id])
   brandId           String
   brand             Brand     @relation("QuoteBrand", fields: [brandId], references: [id])
+  /// A customer's brand it is quoted for (Masters → Outside Brands), when there
+  /// is one: a reference only, carried to the order — the number is brandId's.
+  outsideBrandId    String?
+  outsideBrand      Brand?    @relation("QuoteOutsideBrand", fields: [outsideBrandId], references: [id])
   quoteDate         DateTime  @default(now())
   validUntil        DateTime?
   /// DRAFT, SENT, WON (a sales order was made from it), LOST.
