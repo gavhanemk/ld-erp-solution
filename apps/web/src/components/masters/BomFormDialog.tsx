@@ -103,6 +103,8 @@ export interface RoutingStepBrief {
 }
 
 export interface Bom {
+  /** A released sample round was made from it (16 Dec 2026): a change is made on a new version. */
+  sampleRecord?: boolean
   copiedFromId?: string | null
   copiedFrom?: { id: string; version: string; color: string | null; style: { code: string; name: string } } | null
   id: string
@@ -261,6 +263,19 @@ interface Props {
    * above the one behind it; kept so the caller's prop still type-checks.
    */
   stacked?: boolean
+  /**
+   * Opened from a sample (16 Dec 2026, part 2): its development style, which
+   * the Masters style list (production styles only) does not hold.
+   */
+  presetStyle?: { id: string; code: string; name: string; colors: string[]; sizeGroupId?: string | null; brand?: { id: string; name: string } | null }
+  /** The style cannot be changed: a sample's BOM is its own style's. */
+  lockStyle?: boolean
+  /** The colours a new BOM starts with: the sample's colours that have no BOM yet. */
+  presetColours?: string[]
+  /** The BOM as saved, a new version made by revising included. */
+  onSavedBom?: (bom: Bom) => void
+  /** From a sample: no new routing (a style in sampling has none), no approving yet. */
+  forSample?: boolean
 }
 
 /** Every BOM save answers with the BOM as it now stands, and sometimes a word about it. */
@@ -425,7 +440,28 @@ const STEPS: Array<{ id: Step; label: string; hint: string }> = [
  * a fact about how the garment is made, price is a commercial call that moves
  * with each buyer.
  */
-export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, forStyleId, forColours }: Props) {
+export function BomFormDialog({
+  open,
+  onClose,
+  onSaved: onSavedMessage,
+  record,
+  startStep = 1,
+  forStyleId,
+  forColours,
+  presetStyle,
+  lockStyle = false,
+  presetColours,
+  onSavedBom,
+  forSample = false,
+}: Props) {
+  // Every save tells the caller its message, and a sample the BOM as saved.
+  const saved = (res: { message?: string; data: Bom }) => {
+    onSavedBom?.(res.data)
+    onSavedMessage(res.message)
+  }
+  const onSaved = onSavedMessage
+  // A sample's draft is approved after its handover: saved, the form just closes.
+  const draftSaved = (b: Bom) => (forSample ? onClose() : setSavedDraft(b))
   // Costing and pricing: for those who may approve BOMs and see costs & margins (Role access).
   const canCost = can('masters', 'approve') && can('masters.costing', 'view')
 
@@ -518,7 +554,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
    * costing is saved as a new version (a draft), so orders and MOs made from
    * this one keep it. Its price and notes change on this one.
    */
-  const revising = current?.status === 'APPROVED'
+  const revising = current?.status === 'APPROVED' || !!current?.sampleRecord
   /** The materials, costing and notes as opened, to tell a change from none. */
   const [baseline, setBaseline] = useState<{ materials: string; costing: string; notes: string } | null>(null)
   /** The version a new draft was made from, while it waits for approval. */
@@ -535,10 +571,10 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
     setCopyVersion(v => v + 1)
     setCurrent(record ?? null)
     setStep(canCost ? startStep : 1)
-    setStyleId(record?.styleId ?? forStyleId ?? '')
+    setStyleId(record?.styleId ?? forStyleId ?? presetStyle?.id ?? '')
     // Its colours, the first first; a BOM from before has its one colour. One
     // started from an order line: the line's colour.
-    setColours(record ? [...new Set([record.color ?? '', ...(record.colors ?? [])].filter((c) => c.trim()))] : (forColours ?? []).filter((c) => c.trim()))
+    setColours(record ? [...new Set([record.color ?? '', ...(record.colors ?? [])].filter((c) => c.trim()))] : (forColours ?? presetColours ?? []).filter((c) => c.trim()))
     // Started from an order line, its colours stand: the style's others are not ticked for it.
     defaultedFor.current = !record && forStyleId && forColours?.length ? forStyleId : ''
     setNotes(record?.notes ?? '')
@@ -607,7 +643,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
         .catch(() => [] as CategoryOption[]),
     ])
       .then(([s, i, d, o, c]) => {
-        setStyles((s as Paginated<StyleOption>).data)
+        // A sample's style is in sampling, so not in the production list: added to it.
+        const listed = (s as Paginated<StyleOption>).data
+        setStyles(presetStyle && !listed.some((x) => x.id === presetStyle.id) ? [presetStyle, ...listed] : listed)
         setItems((i as Paginated<ItemOption>).data)
         setDepartments((d as Paginated<DepartmentOption>).data)
         setProcesses((o as Paginated<ProcessOption>).data)
@@ -626,7 +664,8 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
         })
         .catch(() => setGstRate(null))
     }
-  }, [open, record, canCost, startStep])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, record, canCost, startStep, presetStyle?.id])
 
   // The style's size run and routings, for Base size and Routing on the first step.
   const styleSizeGroup = (styles.find((x) => x.id === styleId) ?? record?.style)?.sizeGroupId ?? null
@@ -1168,9 +1207,9 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
         const { draft, from } = await reviseFrom(current!)
         const res = await api.patch<SaveResponse>(`/masters/bom/${draft.id}`, { notes, lines: payloadLines, baseSizeId: baseSizeId || null, routingId: routingId || null })
         setCurrent(res.data)
-        onSaved(res.message)
+        saved(res)
         if (then === 'close') {
-          setSavedDraft(res.data)
+          draftSaved(res.data)
           return
         }
         setNotice(
@@ -1205,10 +1244,10 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
             } : {}),
           })
       setCurrent(res.data)
-      onSaved(res.message)
+      saved(res)
       if (then === 'close') {
         // Saved as a draft: approve it now, or later.
-        setSavedDraft(res.data)
+        draftSaved(res.data)
         return
       }
       // A rate warning ("one component has no rate yet") is worth keeping in
@@ -1257,7 +1296,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
         const { draft, from } = await reviseFrom(current!)
         const res = await api.patch<SaveResponse>(`/masters/bom/${draft.id}`, { costLines: payload })
         setCurrent(res.data)
-        onSaved(res.message)
+        saved(res)
         setMargin(plain(res.data.marginPercent))
         setPrice(plain(res.data.sellingPrice))
         setPriceSource('margin')
@@ -1270,7 +1309,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
     void run(async () => {
       const res = await api.patch<SaveResponse>(`/masters/bom/${current!.id}`, { costLines: payload })
       setCurrent(res.data)
-      onSaved(res.message)
+      saved(res)
       // A draft's price follows its margin, so the server may have moved it.
       setMargin(plain(res.data.marginPercent))
       setPrice(plain(res.data.sellingPrice))
@@ -1298,8 +1337,8 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
         priceSource === 'margin' ? { marginPercent: Number(margin) } : { sellingPrice: priceNum },
       )
       setCurrent(res.data)
-      onSaved(res.message)
-      if (res.data.status === 'DRAFT') setSavedDraft(res.data)
+      saved(res)
+      if (res.data.status === 'DRAFT') draftSaved(res.data)
       else onClose()
     })
   }
@@ -1402,7 +1441,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
               }}
               // A BOM belongs to the style it was created against; moving it
               // would silently rewrite another style's costing.
-              disabled={isEdit}
+              disabled={isEdit || lockStyle}
             >
               <option value="">Select a style...</option>
               {styles.map((s) => (
@@ -1523,7 +1562,7 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, f
               <label className="form-label" htmlFor="bom-routing">
                 Routing <span className="font-normal text-muted-foreground">(optional)</span>
               </label>
-              {!frozen && styleId && can('masters', 'create') && (
+              {!frozen && styleId && !forSample && can('masters', 'create') && (
                 <button type="button" className="text-primary mb-1 inline-flex items-center gap-1 text-xs font-medium hover:underline" onClick={() => setMakingRouting(true)}>
                   <Plus size={12} /> New routing
                 </button>

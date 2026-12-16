@@ -3779,6 +3779,12 @@ check('a view-only user is offered neither + New point nor Add all', () => {
   check('an old spec reads with no BOMs', () => {
     assert.deepEqual(sbShared.normaliseSpec({}).boms, [])
   })
+  check('the BOM form opens preset to a sample’s style, and revises a sample’s record BOM', () => {
+    const form = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'apps/web/src/components/masters/BomFormDialog.tsx'), 'utf8')
+    for (const prop of ['presetStyle?:', 'lockStyle?:', 'presetColours?:', 'onSavedBom?:', 'forSample?:']) assert.ok(form.includes(prop), prop)
+    assert.match(form, /const revising = current\?\.status === 'APPROVED' \|\| !!current\?\.sampleRecord/)
+    assert.match(form, /disabled=\{isEdit \|\| lockStyle\}/)
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)
