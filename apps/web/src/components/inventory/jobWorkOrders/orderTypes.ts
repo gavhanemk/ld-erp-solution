@@ -185,7 +185,16 @@ export interface PendingLine {
   /** What that makes, at the order's yield. */
   expectedBack: number
   /** The challan lines it is out on, oldest first. */
-  challanLines: Array<{ id: string; challanNumber: string; challanDate: string; purpose: 'FRESH' | 'REWORK'; reworkRound: number; out: number }>
+  challanLines: Array<{ id: string; challanNumber: string; challanDate: string; purpose: 'FRESH' | 'REWORK'; reworkRound: number; out: number; stickers: LineStickers | null }>
+}
+
+/** A challan line sent on stickers (docs/15 §24): its stickers still there, those closed by count, and the short held. */
+export interface LineStickers {
+  /** "JW-2627-0012/1". */
+  label: string
+  open: Array<{ id: string; code: string; lotNo: string | null; sent: number; qty: number }>
+  closedByCount: Array<{ id: string; code: string; lotNo: string | null; qty: number }>
+  shortHeld: number
 }
 
 /** A receipt line waiting for inspection (GET /inventory/job-work/receipts/to-inspect). */

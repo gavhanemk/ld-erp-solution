@@ -304,6 +304,14 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     const [r1, r2, r3] = await makeRolls([100, 100, 100])
     const ch = await send([r1, r2, r3])
     const unit = await unitStore(ch.id)
+    // Receive back's list: the line's stickers still there, with what each went out with.
+    const listed = ((await call('GET', `${RCV}/pending?jobWorkerId=${A.id}`)).body?.data ?? []).find((x: any) => x.orderLineId === ch.orderLineId)
+    const onIt = listed?.challanLines?.find((c: any) => c.id === ch.lineId)?.stickers
+    check(
+      "1. Receive back's list gives the line's stickers: all three, 100 each, sent and still there, nothing short",
+      onIt?.label === `${ch.number}/1` && onIt.open.length === 3 && onIt.open.every((x: any) => x.sent === 100 && x.qty === 100) && [r1, r2, r3].every((r) => onIt.open.some((x: any) => x.id === r.id)) && onIt.shortHeld === 0,
+      onIt,
+    )
     const back = await receive(ch.orderLineId, { rolls: [{ packageId: r3.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
     const after = await Promise.all([pkg(r1.id), pkg(r2.id), pkg(r3.id)])
     check(
@@ -525,6 +533,7 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     const line = receiptId ? await prisma.jobWorkReturnLine.findFirst({ where: { returnId: receiptId }, select: { byCountQty: true, byCountReason: true } }) : null
     const h = receiptId ? await prisma.packageHandover.findFirst({ where: { packageId: r.id, referenceId: receiptId }, select: { scanned: true } }) : null
     check('20. a torn sticker picked from the list: picked, not scanned, and not received by count', okay(back) && Number(line?.byCountQty) === 0 && line?.byCountReason == null && h?.scanned === false, [back.status, back.body?.message, line, h])
+    check('20. …and the receipt says to reprint its sticker', (back.body?.message ?? '').includes(`${r.code} was picked from the list, not scanned: reprint its sticker`), back.body?.message)
     const tabAfter = await byCountTab()
     check(
       '20. …the "Received by count" tab: the 70 counted as came back, none of it by count',
@@ -736,6 +745,11 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     })
     const back = await receive(ch.orderLineId, { rolls: [r1, r2].map((r) => ({ packageId: r.id, as: 'PROCESSED', backQty: 100, wholeRoll: true })) })
     check('15. every roll back, the line settled, but a sticker still open: refused, naming it', back.status === 409 && back.body?.code === 'STICKER_STILL_OPEN' && (back.body?.message ?? '').includes(extra.code), [back.status, back.body?.code, back.body?.message])
+    check(
+      '15. …and the refusal gives the screen the sticker, what it holds and its line, for the three ways out',
+      back.body?.data?.challanLineId === ch.lineId && (back.body?.data?.stickers ?? []).some((x: any) => x.id === extra.id && x.code === extra.code && x.qty === 50),
+      back.body?.data,
+    )
     await prisma.jobWorkChallanRoll.deleteMany({ where: { lineId: ch.lineId, packageId: extra.id } })
     await prisma.stockPackage.update({ where: { id: extra.id }, data: { status: 'VOID', qty: 0 } })
     await cancelChallan(ch.id)

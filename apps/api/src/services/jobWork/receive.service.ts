@@ -9,7 +9,7 @@ import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
-import { assertBalanceKept, makeNewRolls, planStickersBack, stickerLines, stickersBackSchema } from './rollsBack.service'
+import { assertBalanceKept, lineLabel, makeNewRolls, planStickersBack, stickerLines, stickersBackSchema } from './rollsBack.service'
 
 /**
  * Receive back, by job worker (docs/15 Phase 3, R20–R26).
@@ -119,13 +119,34 @@ export async function pendingFor(db: Tx, jobWorkerId: string) {
   })
   const out = new Map<string, number>()
   for (const id of [...new Set(lines.map((l) => l.challanId))]) for (const o of await stillOut(db, id)) out.set(o.line.id, o.outstanding)
-  const byLine = new Map<string, { orderLine: NonNullable<(typeof lines)[number]['orderLine']>; challanLines: Array<{ id: string; challanNumber: string; challanDate: Date; purpose: string; reworkRound: number; out: number }> }>()
-  for (const l of lines) {
+  // The lines sent on stickers (docs/15 §24): their stickers still there, those closed by count, the short held.
+  const openLines = lines.filter((l) => (out.get(l.id) ?? 0) > 0.0005 && l.orderLine)
+  const stickered = await stickerLines(db, openLines.map((l) => l.id))
+  const sentRows = await db.jobWorkChallanRoll.findMany({ where: { lineId: { in: openLines.map((l) => l.id) }, packageId: { not: null } }, select: { lineId: true, packageId: true, qty: true } })
+  const sentOf = new Map(sentRows.map((r) => [`${r.lineId}:${r.packageId}`, round3(Number(r.qty))]))
+  type OnStickers = {
+    /** "JW-2627-0012/1": how messages and links name the line. */
+    label: string
+    open: Array<{ id: string; code: string; lotNo: string | null; sent: number; qty: number }>
+    closedByCount: Array<{ id: string; code: string; lotNo: string | null; qty: number }>
+    shortHeld: number
+  }
+  const stickersOf = (lineId: string): OnStickers | null => {
+    const s = stickered.get(lineId)
+    if (!s?.withStickers) return null
+    return {
+      label: lineLabel(s),
+      open: s.open.map((o) => ({ id: o.id, code: o.code, lotNo: o.lotNo, sent: sentOf.get(`${lineId}:${o.id}`) ?? o.qty, qty: o.qty })),
+      closedByCount: s.closedByCount.map((c) => ({ id: c.id, code: c.code, lotNo: c.lotNo, qty: c.qty })),
+      shortHeld: round3(s.shortHeld),
+    }
+  }
+  const byLine = new Map<string, { orderLine: NonNullable<(typeof lines)[number]['orderLine']>; challanLines: Array<{ id: string; challanNumber: string; challanDate: Date; purpose: string; reworkRound: number; out: number; stickers: OnStickers | null }> }>()
+  for (const l of openLines) {
     const left = out.get(l.id) ?? 0
-    if (left <= 0.0005 || !l.orderLine) continue
-    const g = byLine.get(l.orderLine.id) ?? { orderLine: l.orderLine, challanLines: [] }
-    g.challanLines.push({ id: l.id, challanNumber: l.challan.challanNumber, challanDate: l.challan.challanDate, purpose: l.challan.purpose, reworkRound: l.reworkRound, out: left })
-    byLine.set(l.orderLine.id, g)
+    const g = byLine.get(l.orderLine!.id) ?? { orderLine: l.orderLine!, challanLines: [] }
+    g.challanLines.push({ id: l.id, challanNumber: l.challan.challanNumber, challanDate: l.challan.challanDate, purpose: l.challan.purpose, reworkRound: l.reworkRound, out: left, stickers: stickersOf(l.id) })
+    byLine.set(l.orderLine!.id, g)
   }
   return [...byLine.values()].map(({ orderLine: ol, challanLines }) => {
     challanLines.sort((a, b) => a.challanDate.getTime() - b.challanDate.getTime() || a.challanNumber.localeCompare(b.challanNumber))

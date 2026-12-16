@@ -508,6 +508,8 @@ export async function planStickersBack(
     const lossRef = loss > 0 ? { qty: loss, reasonId: a.reasonFor(r.lossReasonId!, `${s.code}: process loss`).id } : null
     const damagedRef = damaged > 0 ? { qty: damaged, reasonId: a.reasonFor(r.damagedReasonId!, `${s.code}: damaged there`).id } : null
     p.plan.rolls.push({ packageId: s.id, code: s.code, as: r.as, held, back, whole: r.wholeRoll, short, loss: lossRef, damaged: damagedRef, used, scanned: r.scanned })
+    // A torn sticker, the roll known: picked from the list, so it gets a new label (B12-3).
+    if (!r.scanned && !identity && back > 0) flags.push(`${s.code} was picked from the list, not scanned: reprint its sticker`)
     if (r.as === 'PROCESSED') p.received = round3(p.received + back)
     else p.unworked = round3(p.unworked + back)
     p.used = round3(p.used + (r.as === 'PROCESSED' ? back : used))
@@ -662,6 +664,8 @@ export async function planStickersBack(
         `This receipt settles everything still out on ${lineLabel(l)}, but ${stillOpen.map((s) => `${s.code} (${round3(s.qty - (taken.get(s.id) ?? 0))})`).join(', ')} ${stillOpen.length === 1 ? 'is' : 'are'} still open at ${a.jobWorkerName}. Say what happened to ${stillOpen.length === 1 ? 'it' : 'them'}: it came back too, it is still there (correct what was received), or it was used, lost in the process, or lost.`,
         409,
         'STICKER_STILL_OPEN',
+        // For the screen's three ways out (B12-5): which stickers, how much each still holds, on which line.
+        { challanLineId: l.challanLineId, label: lineLabel(l), stickers: stillOpen.map((s) => ({ id: s.id, code: s.code, qty: round3(s.qty - (taken.get(s.id) ?? 0)) })) },
       )
     }
     if (left < -TOL) {
