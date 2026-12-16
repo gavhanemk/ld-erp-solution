@@ -210,6 +210,9 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     return { ok: diff.length === 0, diff }
   }
   /** Cancel a receipt, then compare its stock with the twin's, and the balance after. */
+  /** A sticker's story as Track & Trace shows it: each step's title, and whether it was undone since. */
+  const story = async (id: string): Promise<Array<{ t: string; undone: boolean }>> => ((await call('GET', `/trace/package/${id}`)).body?.data?.steps ?? []).map((x: any) => ({ t: String(x.title), undone: !!x.undone }))
+  const says = (steps: Array<{ t: string; undone: boolean }>, start: string, undone = false) => steps.some((x) => x.t.startsWith(start) && x.undone === undone)
   const undoAndTwin = async (name: string, receiptId: string, lineIds: string[]) => {
     const real = await ledgerOf(receiptId)
     const c = await cancelReceipt(receiptId)
@@ -326,6 +329,10 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     const p1 = await pkg(r1.id)
     const made = byCount.body?.data?.receipts?.[0]?.id ? await prisma.stockPackage.findMany({ where: { sourceType: 'JOB_WORK_RETURN', sourceId: byCount.body.data.receipts[0].id }, select: { id: true, qty: true, lotNo: true } }) : []
     check('8. by count: the oldest roll of the lot closed, one new sticker of 100 in the store', okay(byCount) && p1.status === 'EMPTY' && made.length === 1 && Number(made[0].qty) === 100 && made[0].lotNo === lot, [byCount.status, byCount.body?.message, p1, made])
+    if (made[0]) {
+      const [tn, to] = await Promise.all([story(made[0].id), story(r1.id)])
+      check('8. …the trace says it: the new sticker "Came back by count on" the challan line, the old one "Closed by count on" the receipt', says(tn, `Came back by count on ${ch.number}/1`) && says(to, 'Closed by count on JWR-'), [tn.map((x) => x.t), to.map((x) => x.t)])
+    }
     const scanned = await receive(ch.orderLineId, { rolls: [{ packageId: r1.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
     const [a1, a2] = await Promise.all([pkg(r1.id), pkg(r2.id)])
     check('8. …then scanned: it is back, and another open roll closed in its place', okay(scanned) && a1.warehouseId === store.id && a1.status === 'IN_STOCK' && a2.status === 'EMPTY', [scanned.status, scanned.body?.message, a1, a2])
@@ -502,6 +509,12 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     if (okay(rw)) await cancelChallan(rw.body.data.id)
     const c3 = await pkg(r3.id)
     check('4. …that rework challan cancelled: the roll back in the hold, to inspect', c3.warehouseId === store.id && c3.grade === 'Q', c3)
+    const [t2, t3] = await Promise.all([story(r2.id), story(r3.id)])
+    check(
+      '4. …the trace says it: sent to the job worker, back on the receipt, inspected (rejected); held for rework, sent again (undone once that challan was cancelled)',
+      says(t2, `Sent to ${A.name} on JW-`) && says(t2, `Back from ${A.name} on JWR-`) && says(t2, 'Inspected on JWQ-') && t2.some((x) => /^Inspected on JWQ-.*: rejected/.test(x.t)) && says(t3, 'Held for rework on JWQ-') && says(t3, `Sent again for rework to ${A.name} on JW-`, true),
+      [t2.map((x) => x.t), t3.map((x) => `${x.t}${x.undone ? ' (undone)' : ''}`)],
+    )
     if (okay(q)) {
       const cq = await call('PATCH', `${RCV}/inspections/${q.body.data.id}/cancel`, { reason: 'ZZTEST step B: undo the inspection' })
       const [d1, d2] = await Promise.all([pkg(r1.id), pkg(r2.id)])
@@ -547,6 +560,10 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
         okay(back) && boxNow.status === 'EMPTY' && Number(child?.qty) === 44 && child?.grade === 'A' && made.length === 1 && Number(made[0].qty) === 100 && made[0].itemId === panel && !!link,
         [back.status, back.body?.message, boxNow, child, made, !!link],
       )
+      if (made[0]) {
+        const [tm, tb] = await Promise.all([story((await prisma.stockPackage.findFirstOrThrow({ where: { code: made[0].code }, select: { id: true } })).id), story(b.id)])
+        check('6. …the trace says it: the panels "Made from" the box, the box "Made into" the panels and "Used at" the job worker', says(tm, `Made from ${b.code}`) && says(tb, `Made into ${made[0].code}`) && says(tb, `Used at ${A.name}`), [tm.map((x) => x.t), tb.map((x) => x.t)])
+      }
       check('6. …the balance rule holds', await balanced([c.lines[0].id]), await gaps([c.lines[0].id]))
       if (rec) await undoAndTwin('6', rec, [c.lines[0].id])
       await cancelChallan(c.id)
