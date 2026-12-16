@@ -1239,6 +1239,22 @@ export async function createTransfer(
  * godown is still that customer's when it arrives, and is taken only from
  * their balance — never from ours of the same cloth.
  */
+/**
+ * POST /transfers/preview — the stock transfer note as it will print, before
+ * it is saved (16 Dec 2026, preview before save): the form's own save runs and
+ * is rolled back (lib/dryRun), so nothing is kept — no transfer, no stock
+ * moved, no number. What the save would refuse is refused here, before the
+ * preview. Its number reads "Assigned on save".
+ */
+router.post('/transfers/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = transferSchema.parse(req.body)
+  await assertNotSavedAlready(req.body, 'STOCK_TRANSFER')
+  await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Transfer' })))
+  const sheet = await dryRun(async (tx) => stockTransferPrintData(tx, (await createTransfer(tx, data, req.user?.id ?? null)).id))
+  if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
+  res.json({ success: true, data: { ...sheet, transfer: { ...sheet.transfer, transferNumber: PREVIEW_NUMBER } } })
+})
+
 router.post('/transfers', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = transferSchema.parse(req.body)
   await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Transfer' })))
@@ -3484,10 +3500,14 @@ router.get('/requisitions/:id/print', requirePermission(MODULE, 'view'), async (
   res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: mr.moId, soId: mr.soId }), mr, handovers } })
 })
 
-/** The stock transfer note that goes with the goods. */
-router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const transfer = await prisma.stockTransfer.findUnique({
-    where: { id: req.params.id },
+/**
+ * The stock transfer note as its page prints it, letterhead included: read
+ * by the print route, and by the preview (`db` = its rolled-back
+ * transaction). Null when there is no such transfer.
+ */
+async function stockTransferPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const transfer = await db.stockTransfer.findUnique({
+    where: { id },
     include: {
       ...transferInclude,
       fromWarehouse: { select: { id: true, name: true, address: true } },
@@ -3507,10 +3527,16 @@ router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req
       },
     },
   })
-  if (!transfer) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
-
+  if (!transfer) return null
   const header = await getPrintHeader('STN')
-  res.json({ success: true, data: { ...header, transfer } })
+  return { ...header, transfer }
+}
+
+/** The stock transfer note that goes with the goods. */
+router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await stockTransferPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
 })
 
 /**

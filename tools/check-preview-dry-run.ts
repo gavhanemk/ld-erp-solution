@@ -358,6 +358,44 @@ async function main() {
     }
   }
 
+  // ── Stock transfer (16 Dec 2026, phase 3): a plain item moved between two stores, previewed; nothing kept ──
+  {
+    // An item of ours with no rolls or tags, at least 2 in a general store, and another general store to send it to.
+    const [spot] = await prisma.$queryRaw<Array<{ itemId: string; warehouseId: string; qty: number }>>`
+      SELECT l."itemId", l."warehouseId", SUM(l."inQty" - l."outQty")::float AS qty
+      FROM ld_erp.stock_ledger l
+      JOIN ld_erp.warehouses w ON w.id = l."warehouseId" AND w.kind IN ('GENERAL', 'RAW_MATERIAL', 'FINISHED_GOODS') AND w."isActive"
+      WHERE l.ownership = 'OWNED' AND l."ownerCustomerId" IS NULL AND l."sizeId" IS NULL AND l."brandId" IS NULL AND l.grade = 'A'
+        AND NOT EXISTS (SELECT 1 FROM ld_erp.stock_packages k WHERE k."itemId" = l."itemId" AND k."warehouseId" = l."warehouseId" AND k.status = 'IN_STOCK')
+        AND NOT EXISTS (SELECT 1 FROM ld_erp.garments g WHERE g."itemId" = l."itemId")
+      GROUP BY l."itemId", l."warehouseId" HAVING SUM(l."inQty" - l."outQty") >= 2
+      ORDER BY 3 DESC LIMIT 1`
+    const to = spot && (await prisma.warehouse.findFirst({ where: { id: { not: spot.warehouseId }, isActive: true, kind: { in: ['GENERAL', 'RAW_MATERIAL', 'FINISHED_GOODS'] }, jobWorkerId: null }, select: { id: true } }))
+    if (!spot || !to) throw new Error('Test copy needs a plain item in stock in one store and another store')
+    const stnState = async () =>
+      JSON.stringify({
+        transfers: await prisma.stockTransfer.count(),
+        movements: await prisma.stockLedger.count({ where: { itemId: spot.itemId } }),
+        series: await prisma.numberSeries.findMany({ where: { docType: 'STN' }, select: { id: true, lastNumber: true } }),
+      })
+    const move = (qty: number, requestId?: string) => ({ fromWarehouseId: spot.warehouseId, toWarehouseId: to.id, mode: 'DIRECT', notes: 'ZZTEST dry run', lines: [{ itemId: spot.itemId, qty }], ...(requestId ? { requestId } : {}) })
+    const before = await stnState()
+    const t = await call('POST', '/inventory/transfers/preview', move(1))
+    const tv = t.body?.data?.transfer
+    check('a stock transfer preview returns its note: the number "Assigned on save", the item and both stores', t.status === 200 && tv?.transferNumber === 'Assigned on save' && tv?.lines?.[0]?.itemId === spot.itemId && tv?.toWarehouse?.id === to.id && !!t.body?.data?.company, { status: t.status, msg: t.body?.message, no: tv?.transferNumber })
+    check('nothing is kept: no transfer, no stock moved, no number', (await stnState()) === before, { before, after: await stnState() })
+    const over = await call('POST', '/inventory/transfers/preview', move(Math.ceil(spot.qty) + 1000))
+    check('a transfer the save would refuse (more than the store holds) is refused, and keeps nothing', over.status >= 400 && over.status < 500 && !!over.body?.message && (await stnState()) === before, { status: over.status, msg: over.body?.message })
+    const lostId = `zz-stl-${Date.now()}`
+    await prisma.stockRequest.create({ data: { id: lostId, kind: 'STOCK_TRANSFER', result: {} } })
+    try {
+      const again = await call('POST', '/inventory/transfers/preview', move(1, lostId))
+      check('a transfer pressed again after its save went through is told it was saved (ALREADY_SAVED)', again.status === 409 && again.body?.code === 'ALREADY_SAVED', { status: again.status, body: JSON.stringify(again.body).slice(0, 160) })
+    } finally {
+      await prisma.stockRequest.delete({ where: { id: lostId } })
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 

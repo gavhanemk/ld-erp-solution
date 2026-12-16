@@ -17,7 +17,9 @@ import {
   Truck,
   Tags,
 } from 'lucide-react'
-import { api, apiErrorMessage, masterResource } from '@/lib/api'
+import { api, ApiError, apiErrorMessage, masterResource } from '@/lib/api'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { StockTransferDocument, type StockTransferPrint } from '@/components/print/docs/StockTransferDocument'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -329,44 +331,43 @@ export function StockMoveDialog({
 
   const filled = lines.filter((l) => l.itemId && l.qty !== '')
 
-  const save = async () => {
-    setError(null)
-
-    if (!warehouseId) return setError('Choose a store.')
-    if (mode === 'transfer' && !toWarehouseId) return setError('Choose where it is going.')
+  /** What stops the save, said in words; null when it can go. */
+  const problem = (): string | null => {
+    if (!warehouseId) return ('Choose a store.')
+    if (mode === 'transfer' && !toWarehouseId) return ('Choose where it is going.')
     if (mode === 'transfer' && warehouseId === toWarehouseId) {
-      return setError('The two stores are the same, so nothing would move.')
+      return ('The two stores are the same, so nothing would move.')
     }
     if (onTheRoad && !transitStores.length) {
-      return setError('There is no transit store yet. Add one in Masters → Warehouses with the kind "In transit", or send it straight there.')
+      return ('There is no transit store yet. Add one in Masters → Warehouses with the kind "In transit", or send it straight there.')
     }
-    if (onTheRoad && !transitId) return setError('Choose the transit store it goes through.')
-    if (mode === 'stockin' && !source) return setError('Say where it came from.')
+    if (onTheRoad && !transitId) return ('Choose the transit store it goes through.')
+    if (mode === 'stockin' && !source) return ('Say where it came from.')
     if (mode === 'stockin' && source === 'OTHER' && notes.trim().length < 5) {
-      return setError('Say where it came from in the note, in a few words.')
+      return ('Say where it came from in the note, in a few words.')
     }
     if (mode === 'count' && reason.trim().length < 5) {
-      return setError('Say why the figure is being changed — one line is enough.')
+      return ('Say why the figure is being changed — one line is enough.')
     }
-    if (filled.length === 0) return setError('Add at least one item with a quantity.')
+    if (filled.length === 0) return ('Add at least one item with a quantity.')
     if (mode === 'transfer') {
       const short = filled.findIndex((l) => l.tags.length < tagsNeeded(l))
       if (short >= 0) {
         const l = filled[short]
-        return setError(`${itemsById.get(l.itemId)?.name ?? 'A line'}: name ${tagsNeeded(l) - l.tags.length} more of its pieces by their tags — scan them or pick them from the store.`)
+        return (`${itemsById.get(l.itemId)?.name ?? 'A line'}: name ${tagsNeeded(l) - l.tags.length} more of its pieces by their tags — scan them or pick them from the store.`)
       }
     }
     // 2.5 cartons (or 0.6 counted): said under its box, and again here.
     const half = filled.find((l) => qtyRules.placesProblem(l.qty, itemsById.get(l.itemId)))
-    if (half) return setError(`${itemsById.get(half.itemId)?.name ?? 'An item'}: ${qtyRules.placesProblem(half.qty, itemsById.get(half.itemId))}`)
+    if (half) return (`${itemsById.get(half.itemId)?.name ?? 'An item'}: ${qtyRules.placesProblem(half.qty, itemsById.get(half.itemId))}`)
     // A count or an opening sets each line against the book once, so an item
     // entered on two lines would be applied twice. Moves may repeat an item.
     if (mode !== 'transfer') {
       const keys = filled.map((l) => `${l.itemId}|${l.whose}`)
       const twice = filled.find((l, i) => keys.indexOf(`${l.itemId}|${l.whose}`) !== i)
       if (twice) {
-        return setError(
-          `${itemsById.get(twice.itemId)?.name ?? 'An item'} is on the list twice for the same stock. Enter it once, with the total.`,
+        return (
+          `${itemsById.get(twice.itemId)?.name ?? 'An item'} is on the list twice for the same stock. Enter it once, with the total.`
         )
       }
     }
@@ -377,19 +378,71 @@ export function StockMoveDialog({
       const unpriced = filled.find((l) => !(Number(l.rate) > 0))
       if (unpriced) {
         const it = itemsById.get(unpriced.itemId)
-        return setError(
-          `Enter a rate for ${it?.name ?? 'every item'}: what one ${it?.uom?.symbol ?? 'unit'} cost. At ₹0 the stock would be valued at nothing.`,
+        return (
+          `Enter a rate for ${it?.name ?? 'every item'}: what one ${it?.uom?.symbol ?? 'unit'} cost. At ₹0 the stock would be valued at nothing.`
         )
       }
     }
     if (mode === 'count') {
       const zero = filled.find((l) => parseWhose(l.whose).ownership === 'OWNED' && l.rate !== '' && !(Number(l.rate) > 0))
       if (zero) {
-        return setError(
-          `${itemsById.get(zero.itemId)?.name ?? 'An item'}: a rate of ₹0 would value the stock found at nothing. Enter what it cost, or leave the rate empty.`,
+        return (
+          `${itemsById.get(zero.itemId)?.name ?? 'An item'}: a rate of ₹0 would value the stock found at nothing. Enter what it cost, or leave the rate empty.`
         )
       }
     }
+    return null
+  }
+
+  /** The transfer as the server is sent it: by the preview, and by the save. */
+  const transferBody = () => ({
+    fromWarehouseId: warehouseId,
+    toWarehouseId,
+    mode: goes,
+    transitWarehouseId: onTheRoad ? transitId : null,
+    notes: notes || null,
+    lines: filled.map((l) => ({ itemId: l.itemId, qty: Number(l.qty), ...parseWhose(l.whose), ...(l.tags.length ? { garmentCodes: l.tags } : {}) })),
+  })
+
+  /** The transfer note is being drawn on the server for the preview. */
+  const [drawing, setDrawing] = useState(false)
+  const preview = usePreviewConfirm<{ sheet: StockTransferPrint; body: ReturnType<typeof transferBody> }>()
+
+  /**
+   * A transfer: the form's checks, then the note as it will print (16 Dec
+   * 2026). The server runs this very save and rolls it back to draw it —
+   * nothing moves — so what it would refuse is said here, before any preview.
+   * Confirm & Save sends exactly what was previewed. Stock in, a count and
+   * opening stock have no note of their own and save as before.
+   */
+  const attempt = async () => {
+    if (mode !== 'transfer') return void save()
+    if (saving || drawing) return
+    setError(null)
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    setDrawing(true)
+    const body = transferBody()
+    try {
+      const res = await api.post<{ data: StockTransferPrint }>('/inventory/transfers/preview', { ...body, requestId: requestId.current })
+      preview.open({ sheet: res.data, body })
+    } catch (err) {
+      // Saved already — its answer got lost on the way back: the save itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
+      setError(apiErrorMessage(err))
+    } finally {
+      setDrawing(false)
+    }
+  }
+
+  /** `previewed`: a transfer exactly as the preview showed it. */
+  const save = async (previewed?: ReturnType<typeof transferBody>) => {
+    setError(null)
+    const wrong = previewed ? null : problem()
+    if (wrong) return setError(wrong)
 
     setSaving(true)
     try {
@@ -428,13 +481,8 @@ export function StockMoveDialog({
         })
       } else {
         res = await api.post('/inventory/transfers', {
+          ...(previewed ?? transferBody()),
           requestId: requestId.current,
-          fromWarehouseId: warehouseId,
-          toWarehouseId,
-          mode: goes,
-          transitWarehouseId: onTheRoad ? transitId : null,
-          notes: notes || null,
-          lines: filled.map((l) => ({ itemId: l.itemId, qty: Number(l.qty), ...parseWhose(l.whose), ...(l.tags.length ? { garmentCodes: l.tags } : {}) })),
         })
       }
 
@@ -450,8 +498,8 @@ export function StockMoveDialog({
   const Icon = mode === 'opening' || mode === 'stockin' ? PackagePlus : mode === 'count' ? ClipboardCheck : ArrowRightLeft
 
   const primary = (
-    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving}>
-      {saving ? <Loader2 size={15} className="animate-spin" /> : onTheRoad ? <Truck size={15} /> : <Icon size={15} />}
+    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing}>
+      {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : onTheRoad ? <Truck size={15} /> : <Icon size={15} />}
       {onTheRoad ? 'Send it' : copy.action}
     </button>
   )
@@ -845,6 +893,19 @@ export function StockMoveDialog({
           </table>
         </div>
       </Section>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Stock Transfer Note"
+        docType="STN"
+        actionNote={
+          onTheRoad
+            ? 'Sends the goods on the road; they wait in transit until the other store receives them.'
+            : 'Moves the goods to the other store.'
+        }
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, a) => <StockTransferDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }

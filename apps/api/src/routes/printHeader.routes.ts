@@ -25,6 +25,9 @@ export const PREVIEW_DOC_MODULE: Record<string, 'purchase' | 'sales' | 'inventor
   JW: 'inventory',
   JWO: 'inventory',
   JWB: 'inventory',
+  // Inventory and production (16 Dec 2026, phase 3): stock transfer note, material issue slip.
+  STN: 'inventory',
+  MR: 'inventory',
 }
 
 /**
