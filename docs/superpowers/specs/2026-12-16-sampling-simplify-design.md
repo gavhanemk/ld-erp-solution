@@ -65,6 +65,10 @@ The owner approved the audit's proposal ("ok", 16 Dec). It is in two parts, each
 8. **The request's garment category** offers the same Garment Type list as the style form.
 9. **Handover links the tech pack.** The production style's tech pack link points to the newest tech pack PDF.
 
+**Dropped from part 1 after reading the code (16 Dec):**
+- **The usual route's order.** `routeTemplate` already orders it cutting → stitching → finishing → QC. The owner's odd route came from a routing made on the style form, and "Route 1 to fill" was its Washing step being done outside with no unit picked.
+- **Handover linking the tech pack.** `Style.techPackUrl` accepts only a web address, and sample files are private storage paths. The tech pack stays in the sample's Files.
+
 ## Part 2 — the sample BOM is the Masters BOM
 
 - **The Materials part opens the Masters BOM form itself** (`BomFormDialog`) for the development style. It is preset to that style and locked to it. It saves a DRAFT BOM in Masters.
