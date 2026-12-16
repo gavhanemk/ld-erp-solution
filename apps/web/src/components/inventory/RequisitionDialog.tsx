@@ -12,6 +12,8 @@ import { QtyProblem } from '@/components/ui/QtyProblem'
 import { qtyPlaces, qtyProblem, roundDownToPlaces, roundUpToPlaces } from '@ld-erp/shared'
 import { isAdminRole } from '@/lib/access'
 import { everyItem, isExpenseItem, itemShade, type ShadeFields } from '@/lib/items'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { MaterialIssueDocument, type MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
 
 /**
  * A department asking the store for material.
@@ -281,33 +283,71 @@ export function RequisitionDialog({
 
   const filled = lines.filter((l) => l.itemId && Number(l.requestedQty) > 0)
 
-  const save = async () => {
-    setError(null)
-    if (!departmentId) return setError('Which department is asking?')
-    if (filled.length === 0) return setError('Add at least one item with a quantity.')
+  /** What stops the requisition, said in words; null when it can go. */
+  const problem = (): string | null => {
+    if (!departmentId) return 'Which department is asking?'
+    if (filled.length === 0) return 'Add at least one item with a quantity.'
     const noStore = filled.findIndex((l) => !l.warehouseId)
-    if (noStore >= 0) return setError(`Line ${lines.indexOf(filled[noStore]) + 1}: pick the store to ask.`)
+    if (noStore >= 0) return `Line ${lines.indexOf(filled[noStore]) + 1}: pick the store to ask.`
     // 2.5 cartons: said under the box already, and again here so Raise explains itself.
     const badQty = lines.findIndex((l) => problemOf(l))
-    if (badQty >= 0) return setError(`Line ${badQty + 1}: ${problemOf(lines[badQty])}`)
+    if (badQty >= 0) return `Line ${badQty + 1}: ${problemOf(lines[badQty])}`
+    return null
+  }
+
+  /** The requisition as the server is sent it: by the preview, and by the save. */
+  const bodyOf = () => ({
+    departmentId,
+    requiredDate: requiredDate || null,
+    moId: moId || null,
+    notes: notes || null,
+    lines: filled.map((l) => ({
+      itemId: l.itemId,
+      warehouseId: l.warehouseId,
+      requestedQty: Number(l.requestedQty),
+      purpose: l.purpose || null,
+      styleNo: l.styleNo.trim() || null,
+      ownership: l.owner === 'OWNED' ? 'OWNED' : 'CUSTOMER_OWNED',
+      ownerCustomerId: l.owner === 'OWNED' ? null : l.owner,
+    })),
+  })
+
+  /** The slip is being drawn on the server for the preview. */
+  const [drawing, setDrawing] = useState(false)
+  const preview = usePreviewConfirm<{ sheet: MaterialIssuePrint; body: ReturnType<typeof bodyOf> }>()
+
+  /**
+   * Raise: the form's checks, then the slip as it will print (16 Dec 2026).
+   * The server runs this very save and rolls it back to draw it — nothing is
+   * kept — so what it would refuse is said here, before any preview. Confirm
+   * & Save sends exactly what was previewed.
+   */
+  const attempt = async () => {
+    if (saving || drawing) return
+    setError(null)
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    setDrawing(true)
+    try {
+      const body = bodyOf()
+      const res = await api.post<{ data: MaterialIssuePrint }>('/inventory/requisitions/preview', body)
+      preview.open({ sheet: res.data, body })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setDrawing(false)
+    }
+  }
+
+  /** `previewed`: exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof bodyOf>) => {
+    setError(null)
+    const wrong = previewed ? null : problem()
+    if (wrong) return setError(wrong)
 
     setSaving(true)
     try {
-      const res = await api.post<{ data: { mrNumber: string } }>('/inventory/requisitions', {
-        departmentId,
-        requiredDate: requiredDate || null,
-        moId: moId || null,
-        notes: notes || null,
-        lines: filled.map((l) => ({
-          itemId: l.itemId,
-          warehouseId: l.warehouseId,
-          requestedQty: Number(l.requestedQty),
-          purpose: l.purpose || null,
-          styleNo: l.styleNo.trim() || null,
-          ownership: l.owner === 'OWNED' ? 'OWNED' : 'CUSTOMER_OWNED',
-          ownerCustomerId: l.owner === 'OWNED' ? null : l.owner,
-        })),
-      })
+      const res = await api.post<{ data: { mrNumber: string } }>('/inventory/requisitions', previewed ?? bodyOf())
       onSaved(
         isAdminRole(currentUser()?.role)
           ? `${res.data.mrNumber} raised. As admin you can approve it straight away.`
@@ -321,8 +361,8 @@ export function RequisitionDialog({
   }
 
   const raise = (
-    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
-      {saving ? <Loader2 size={15} className="animate-spin" /> : <ClipboardList size={15} />}
+    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
+      {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <ClipboardList size={15} />}
       Raise requisition
     </button>
   )
@@ -737,6 +777,15 @@ export function RequisitionDialog({
           })}
         </div>
       </Section>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Material Requisition"
+        docType="MR"
+        actionNote="Raises the requisition; the store hands nothing over until it is approved."
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, a) => <MaterialIssueDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }

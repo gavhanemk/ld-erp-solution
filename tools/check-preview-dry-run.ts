@@ -436,6 +436,61 @@ async function main() {
     }
   }
 
+  // ── Material request and its issue (16 Dec 2026, phase 3): the slip previewed; nothing kept ──
+  {
+    const [spot] = await prisma.$queryRaw<Array<{ itemId: string; warehouseId: string; qty: number }>>`
+      SELECT l."itemId", l."warehouseId", SUM(l."inQty" - l."outQty")::float AS qty
+      FROM ld_erp.stock_ledger l
+      JOIN ld_erp.warehouses w ON w.id = l."warehouseId" AND w.kind = 'GENERAL' AND w."isActive"
+      JOIN ld_erp.items i ON i.id = l."itemId" AND i.type IN ('PACKING_MATERIAL', 'CONSUMABLE', 'TRIM')
+      WHERE l.ownership = 'OWNED' AND l."ownerCustomerId" IS NULL AND l."sizeId" IS NULL AND l."brandId" IS NULL AND l.grade = 'A'
+      GROUP BY l."itemId", l."warehouseId" HAVING SUM(l."inQty" - l."outQty") >= 2
+      ORDER BY 3 DESC LIMIT 1`
+    const dept = await prisma.department.findFirst({ where: { isActive: true }, select: { id: true }, orderBy: { name: 'asc' } })
+    if (!spot || !dept) throw new Error('Test copy needs an accessory in a general store and a department')
+    const mrState = async () =>
+      JSON.stringify({
+        requisitions: await prisma.materialRequisition.count(),
+        movements: await prisma.stockLedger.count({ where: { itemId: spot.itemId } }),
+        issued: await prisma.materialRequisitionLine.aggregate({ _sum: { issuedQty: true }, where: { itemId: spot.itemId } }),
+        series: await prisma.numberSeries.findMany({ where: { docType: 'MR' }, select: { id: true, lastNumber: true } }),
+      })
+    const asking = (qty: number) => ({ departmentId: dept.id, warehouseId: spot.warehouseId, notes: 'ZZTEST dry run', lines: [{ itemId: spot.itemId, requestedQty: qty }] })
+    const before = await mrState()
+    const m = await call('POST', '/inventory/requisitions/preview', asking(1))
+    const mv = m.body?.data?.mr
+    check('a new material request previews its slip: the number "Assigned on save", the item asked', m.status === 200 && mv?.mrNumber === 'Assigned on save' && mv?.lines?.[0]?.itemId === spot.itemId && !!m.body?.data?.company, { status: m.status, msg: m.body?.message, no: mv?.mrNumber })
+    check('nothing is kept: no request, no number', (await mrState()) === before, { before, after: await mrState() })
+    const none = await call('POST', '/inventory/requisitions/preview', { ...asking(1), lines: [] })
+    check('a request the save would refuse (no lines) is refused, and keeps nothing', none.status >= 400 && none.status < 500 && !!none.body?.message && (await mrState()) === before, { status: none.status, msg: none.body?.message })
+
+    // A real request, approved, to issue against; closed after.
+    const made = (await call('POST', '/inventory/requisitions', asking(1))).body?.data
+    try {
+      if (!made?.id) throw new Error('could not make the test request')
+      const ok = await call('PATCH', `/inventory/requisitions/${made.id}/approve`, {})
+      if (ok.status >= 400) throw new Error(`could not approve the test request: ${ok.body?.message}`)
+      const line = made.lines[0]
+      const issueState = await mrState()
+      const i = await call('POST', `/inventory/requisitions/${made.id}/issue/preview`, { lines: [{ lineId: line.id, issueQty: 1 }] })
+      const iv = i.body?.data
+      check('an issue previews the slip under the request\'s own number, with what is handed over now', i.status === 200 && iv?.mr?.mrNumber === made.mrNumber && iv?.handovers?.length === 1 && Number(iv.handovers[0].outQty) === 1, { status: i.status, msg: i.body?.message, no: iv?.mr?.mrNumber, handovers: iv?.handovers?.length })
+      check('nothing is kept: no stock out, nothing marked issued', (await mrState()) === issueState, { before: issueState, after: await mrState() })
+      const short = await call('POST', `/inventory/requisitions/${made.id}/issue/preview`, { lines: [{ lineId: line.id, issueQty: 5 }] })
+      check('an issue the save would refuse (more than is owed) is refused, and keeps nothing', short.status >= 400 && short.status < 500 && !!short.body?.message && (await mrState()) === issueState, { status: short.status, msg: short.body?.message })
+      const lostId = `zz-mrl-${Date.now()}`
+      await prisma.stockRequest.create({ data: { id: lostId, kind: 'MR_ISSUE', result: {} } })
+      try {
+        const again = await call('POST', `/inventory/requisitions/${made.id}/issue/preview`, { lines: [{ lineId: line.id, issueQty: 1 }], requestId: lostId })
+        check('an issue pressed again after it went through is told it was saved (ALREADY_SAVED)', again.status === 409 && again.body?.code === 'ALREADY_SAVED', { status: again.status, body: JSON.stringify(again.body).slice(0, 160) })
+      } finally {
+        await prisma.stockRequest.delete({ where: { id: lostId } })
+      }
+    } finally {
+      if (made?.id) await call('POST', `/inventory/requisitions/${made.id}/close`, { reason: 'ZZTEST dry run' })
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 

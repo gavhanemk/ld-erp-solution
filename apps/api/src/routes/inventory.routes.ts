@@ -2113,6 +2113,20 @@ export async function createRequisition(
   })
 }
 
+/**
+ * POST /requisitions/preview — the material issue slip of a new requisition as
+ * it will print, before it is saved (16 Dec 2026, preview before save): the
+ * form's own save runs and is rolled back (lib/dryRun), so nothing is kept and
+ * no number is taken. What the save would refuse is refused here, before the
+ * preview. Its number reads "Assigned on save".
+ */
+router.post('/requisitions/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createRequisitionSchema.parse(req.body)
+  const sheet = await dryRun(async (tx) => requisitionPrintData(tx, (await createRequisition(tx, data, req.user!.id)).id))
+  if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
+  res.json({ success: true, data: { ...sheet, mr: { ...sheet.mr, mrNumber: PREVIEW_NUMBER } } })
+})
+
 router.post('/requisitions', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = createRequisitionSchema.parse(req.body)
 
@@ -2979,6 +2993,24 @@ export async function issueRequisition(
  * Within one issue, if any line is short on the rack the whole issue is
  * refused rather than half-done, so what the person pressed is what happened.
  */
+/**
+ * POST /requisitions/:id/issue/preview — the material issue slip as it will
+ * print once this hand-over is saved, before it is (16 Dec 2026, preview
+ * before save): the issue runs and is rolled back (lib/dryRun), so no stock
+ * leaves. What the issue would refuse (short on the rack, more than is owed) is
+ * refused here, before the preview. The slip keeps the requisition's number.
+ */
+router.post('/requisitions/:id/issue/preview', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = issueRequisitionSchema.parse(req.body ?? {})
+  await assertNotSavedAlready(req.body, 'MR_ISSUE')
+  const sheet = await dryRun(async (tx) => {
+    await issueRequisition(tx, req.params.id, body, req.user)
+    return requisitionPrintData(tx, req.params.id)
+  })
+  if (!sheet) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data: sheet })
+})
+
 router.post(
   '/requisitions/:id/issue',
   requirePermission(MODULE, 'edit'),
@@ -3476,16 +3508,20 @@ router.patch(
 // sheet a keeper carries to the rack for a count. Each route gives the page
 // everything it prints, letterhead included, in one call.
 
-/** The material issue slip for a requisition: what was asked, given and still owed. */
-router.get('/requisitions/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const mr = await prisma.materialRequisition.findUnique({
-    where: { id: req.params.id },
+/**
+ * The material issue slip as its page prints it, letterhead included: read by
+ * the print route, and by the previews (`db` = their rolled-back transaction).
+ * Null when there is no such requisition.
+ */
+async function requisitionPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const mr = await db.materialRequisition.findUnique({
+    where: { id },
     include: mrInclude,
   })
-  if (!mr) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  if (!mr) return null
 
   // Each part handed over, with its date: the slip is signed for these.
-  const handovers = await prisma.stockLedger.findMany({
+  const handovers = await db.stockLedger.findMany({
     where: { referenceType: 'MATERIAL_REQUISITION', referenceId: mr.id, outQty: { gt: 0 } },
     select: {
       transactionDate: true,
@@ -3497,7 +3533,14 @@ router.get('/requisitions/:id/print', requirePermission(MODULE, 'view'), async (
   })
 
   const header = await getPrintHeader('MR')
-  res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: mr.moId, soId: mr.soId }), mr, handovers } })
+  return { ...header, brand: await orderBrand(db, { moId: mr.moId, soId: mr.soId }), mr, handovers }
+}
+
+/** The material issue slip for a requisition: what was asked, given and still owed. */
+router.get('/requisitions/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await requisitionPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
 })
 
 /**
