@@ -2101,14 +2101,22 @@ async function main() {
       lines: [{ componentItemId: 'sample-fabric', qtyPerUnit: 2 }],
     }),
   })
-  const bomRefusal = await res.json()
+  // 16 Dec 2026 (part 2): a style in sampling may have a DRAFT BOM — its sample's
+  // materials — but it is approved only after the handover.
+  const sampleBom = await res.json()
+  const bomStatus = res.status
+  const approveRes = await fetch(`${origin}/masters/bom/${sampleBom.data?.id}/approve`, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{}' })
+  const approveRefusal = await approveRes.json()
+  if (sampleBom.data?.id) await db.bOM.delete({ where: { id: sampleBom.data.id } })
   const madeForIt = {
     items: await db.item.count({ where: { styleId: devStyle.id } }),
     boms: await db.bOM.count({ where: { styleId: devStyle.id } }),
   }
-  check('nor a production BOM, and nothing is saved for it', () => {
-    assert.equal(res.status, 409, JSON.stringify(bomRefusal))
-    assert.equal(bomRefusal.code, 'STYLE_IN_DEVELOPMENT')
+  check('a draft BOM, but not an approved one, and no item is made for it', () => {
+    assert.equal(bomStatus, 201, JSON.stringify(sampleBom))
+    assert.equal(sampleBom.data.status, 'DRAFT')
+    assert.equal(approveRes.status, 409, JSON.stringify(approveRefusal))
+    assert.equal(approveRefusal.code, 'STYLE_IN_DEVELOPMENT')
     assert.deepEqual(madeForIt, { items: itemsBefore, boms: 0 })
   })
   const { createRouting } = require('../apps/api/src/services/routing.service.ts')

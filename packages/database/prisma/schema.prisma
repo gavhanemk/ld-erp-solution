@@ -406,7 +406,13 @@ model SampleMaterial {
   waivedBy     String?
   /// The purchase order lines buying it (PurchaseOrderLine.sampleMaterialId).
   poLines     PurchaseOrderLine[]
+  /// The BOM the row was built from (16 Dec 2026, part 2); none on rows typed before.
+  bomId       String?
+  bom         BOM?    @relation(fields: [bomId], references: [id], onDelete: Restrict)
+  /// That BOM line's quantity a piece per size, by size id, when it has them.
+  sizeQty     Json?
   @@index([roundId])
+  @@index([bomId])
   @@map("sample_materials")
 }
 
@@ -1693,6 +1699,8 @@ model BOM {
   updatedAt     DateTime  @updatedAt
 
   lines     BOMLine[]
+  /// Sample material rows built from this BOM (a sample's draft BOM, 16 Dec 2026).
+  sampleMaterials SampleMaterial[]
   costLines BOMCostLine[]
   copies    BOM[]         @relation("BOMCopy")
   moLines   MOLine[]
