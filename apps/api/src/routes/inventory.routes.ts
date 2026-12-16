@@ -6850,16 +6850,6 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
 }
 
 /**
- * Goods coming back from an outside unit.
- *
- * Two movements per line, not one, because what comes back is often not what
- * went out: forty metres of fabric return as three hundred cut panels. The
- * material consumed leaves the job worker's balance and whatever arrived comes
- * into ours, and the value of the one carries into the other so nothing is
- * created or destroyed by the conversion. What the unit could not return at all
- * is named as waste rather than quietly absorbed.
- */
-/**
  * POST /api/inventory/job-work/:id/returns/preview — what receiving back on
  * one challan will print, before it is saved (16 Dec 2026, preview before
  * save): the save runs and is rolled back (lib/dryRun), so nothing is kept and
@@ -6882,6 +6872,16 @@ router.post('/job-work/:id/returns/preview', requirePermission(MODULE, 'create')
   res.json({ success: true, data: { ...header, receive: unnumbered(receive) } })
 })
 
+/**
+ * Goods coming back from an outside unit.
+ *
+ * Two movements per line, not one, because what comes back is often not what
+ * went out: forty metres of fabric return as three hundred cut panels. The
+ * material consumed leaves the job worker's balance and whatever arrived comes
+ * into ours, and the value of the one carries into the other so nothing is
+ * created or destroyed by the conversion. What the unit could not return at all
+ * is named as waste rather than quietly absorbed.
+ */
 router.post(
   '/job-work/:id/returns',
   requirePermission(MODULE, 'create'),

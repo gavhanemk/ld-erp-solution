@@ -650,7 +650,6 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
   })
 })
 
-/** PATCH /:id — a draft changed. */
 /**
  * POST /api/inventory/job-work/orders/:id/preview — a draft order as it will
  * print once changed, before it is saved (16 Dec 2026, preview before save):
@@ -665,6 +664,7 @@ router.post('/:id/preview', requirePermission(MODULE, 'edit'), async (req: AuthR
   res.json({ success: true, data: sheet })
 })
 
+/** PATCH /:id — a draft changed. */
 router.patch('/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const data = editJobWorkOrderSchema.parse(req.body)
   const before = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })

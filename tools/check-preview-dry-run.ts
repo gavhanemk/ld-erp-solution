@@ -19,6 +19,7 @@
 import { randomBytes } from 'node:crypto'
 import bcrypt from 'bcryptjs'
 import { PrismaClient } from '@prisma/client'
+import { previewNumbers } from '../packages/shared/src/previewNumber'
 
 const API = (process.env.E2E_API || 'http://localhost:5108/api').replace(/\/+$/, '')
 if (!/localhost:5433\/lderp_(register|demo)/.test(process.env.DATABASE_URL ?? '')) {
@@ -67,6 +68,9 @@ async function zzJobWorker() {
 }
 
 async function main() {
+  // Several numbers the save would give, on a preview: said once, with how many (16 Dec 2026) — real numbers listed as before.
+  check('several numbers still to be given read "Assigned on save (2 receipts)", once', previewNumbers(['Assigned on save', 'Assigned on save'], 'receipts') === 'Assigned on save (2 receipts)', previewNumbers(['Assigned on save', 'Assigned on save'], 'receipts'))
+  check('…one reads "Assigned on save", and given numbers are listed', previewNumbers(['Assigned on save'], 'receipts') === 'Assigned on save' && previewNumbers(['JWR-1', 'JWR-2'], 'receipts') === 'JWR-1, JWR-2', [previewNumbers(['Assigned on save'], 'receipts'), previewNumbers(['JWR-1', 'JWR-2'], 'receipts')])
   const login = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: process.env.E2E_EMAIL, password: process.env.E2E_PASSWORD }) })
   token = ((await login.json()) as { accessToken?: string }).accessToken ?? ''
 

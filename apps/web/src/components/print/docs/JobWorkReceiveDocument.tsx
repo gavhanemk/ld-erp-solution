@@ -1,6 +1,7 @@
 'use client'
 
 import { PAID_BY } from '@/components/inventory/jobWorkOrders/orderTypes'
+import { previewNumbers } from '@ld-erp/shared'
 import { StoreSheet, Dash, Note, PartyLine, TotalsBox, WordsAndTotals, qty, money, longDate, shortDate, CODE, NUM, type SheetColumn } from '@/components/print/StoreSheet'
 
 interface Party {
@@ -212,7 +213,7 @@ export function JobWorkReceiveDocument({
         meta: [
           ['Receive No', receive.receiveNumber ?? first.returnNumber, true],
           ['Received on', shortDate(receive.returnDate), true],
-          ['Receipts', receive.receipts.map((r) => r.returnNumber).join(', '), true],
+          ['Receipts', previewNumbers(receive.receipts.map((r) => r.returnNumber), 'receipts'), true],
           ['Their challan', theirPaper, Boolean(receive.theirChallanNo)],
           ...(orders.length ? ([['Job work order', orders.join(', '), true]] as Array<[string, string, boolean]>) : []),
           ['Vehicle No', receive.vehicleNo, true],

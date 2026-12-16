@@ -837,23 +837,23 @@ export function SendJobWorkDialog({
 
   /** What stops the send, said in words; null when it can go. */
   const problem = (): string | null => {
-    if (!jobWorkerId) return ('Pick the job worker.')
-    if (!sending) return (`Still loading ${workerName}'s orders and store. Try again in a moment.`)
-    if (!order && !quick) return ('Pick the job work order, or leave it as a new order made with this challan.')
+    if (!jobWorkerId) return 'Pick the job worker.'
+    if (!sending) return `Still loading ${workerName}'s orders and store. Try again in a moment.`
+    if (!order && !quick) return 'Pick the job work order, or leave it as a new order made with this challan.'
     if (quick) {
-      if (!operation) return ('Pick the process.')
-      if (converts) return (`${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`)
-      if (forKind === 'MO' && !moId) return ('Pick the manufacturing order it is for.')
-      if (forKind === 'SO' && !soId) return ('Pick the sales order it is for.')
+      if (!operation) return 'Pick the process.'
+      if (converts) return `${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`
+      if (forKind === 'MO' && !moId) return 'Pick the manufacturing order it is for.'
+      if (forKind === 'SO' && !soId) return 'Pick the sales order it is for.'
     }
-    if (!fromWarehouseId) return ('Which store does it leave?')
+    if (!fromWarehouseId) return 'Which store does it leave?'
     // No store yet: the server makes theirs as it sends (owner, 14 Dec 2026).
-    if (toWarehouseId && fromWarehouseId === toWarehouseId) return ('It has to leave from a different store from the one it goes to.')
-    if (atStore.length && !fromJobWorkerId) return (`${fromName} is a job worker's floor. Say which job worker it is being sent on from.`)
-    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return ('It is already with that job worker. Pick the one it goes on to.')
+    if (toWarehouseId && fromWarehouseId === toWarehouseId) return 'It has to leave from a different store from the one it goes to.'
+    if (atStore.length && !fromJobWorkerId) return `${fromName} is a job worker's floor. Say which job worker it is being sent on from.`
+    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return 'It is already with that job worker. Pick the one it goes on to.'
     if (filled.length === 0) return (order ? 'Type how much goes now on at least one line.' : 'Add at least one item with a quantity.')
     const over = filled.find((l) => qtyOf(l) > onHand(l) + 1e-9)
-    if (over) return (`${fromName} has only ${fmt(onHand(over))} ${uomOf(over)} of ${nameOf(over)} for that owner.`)
+    if (over) return `${fromName} has only ${fmt(onHand(over))} ${uomOf(over)} of ${nameOf(over)} for that owner.`
     // A customer's material goes out only for one of their own orders; an order's lines already say whose.
     if (quick) {
       const wrong = filled.find((l) => theirs(l) && parseWhose(l.whose).ownerCustomerId !== forCustomer?.id)
@@ -867,12 +867,12 @@ export function SendJobWorkDialog({
     }
     // A customer's fabric in stickered rolls goes out roll by roll.
     const unpicked = active.find((l) => l.itemId && theirs(l) && rollsOf(l) && !l.rolls.length && num(l.qty) > 0)
-    if (unpicked) return (`Pick the rolls of ${nameOf(unpicked)} going out — tick them or scan their barcodes.`)
+    if (unpicked) return `Pick the rolls of ${nameOf(unpicked)} going out — tick them or scan their barcodes.`
     // Never sent without a value: type one where none is known.
     const noValue = filled.find((l) => knownValue(l).value == null && num(l.value) <= 0)
-    if (noValue) return (`No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`)
-    if (eWayNoBad) return (`${eWayNo} is not an e-way bill number: it is 12 digits.`)
-    if (eWay?.required && eWay.blocks && !eWayNo) return (`${eWay.reason}. Type the e-way bill number to send it out.`)
+    if (noValue) return `No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`
+    if (eWayNoBad) return `${eWayNo} is not an e-way bill number: it is 12 digits.`
+    if (eWay?.required && eWay.blocks && !eWayNo) return `${eWay.reason}. Type the e-way bill number to send it out.`
 
     return null
   }
@@ -1977,21 +1977,21 @@ export function ReceiveJobWorkDialog({
 
   /** What stops the receive, said in words; null when it can go. */
   const problem = (): string | null => {
-    if (!jobWorkerId) return ('Pick the job worker.')
-    if (!pending) return (`Still loading what is out with ${workerName}. Try again in a moment.`)
+    if (!jobWorkerId) return 'Pick the job worker.'
+    if (!pending) return `Still loading what is out with ${workerName}. Try again in a moment.`
     if (noDocument ? noDocumentReason.trim().length < 5 : !theirChallanNo.trim())
       return (noDocument ? 'Say why there is no challan — an unregistered unit with no paper. One line is enough.' : 'Type their challan number — or tick No document and say why there is none.')
-    if (!filled.length) return ('Type what came back on at least one line.')
+    if (!filled.length) return 'Type what came back on at least one line.'
     for (const p of filled) {
       const r = rowOf(p)
       const name = `${backName(p)} on ${p.order.orderNumber}`
-      if (!storeOf(p, r)) return (`${name}: pick the store it comes into.`)
+      if (!storeOf(p, r)) return `${name}: pick the store it comes into.`
       const f = figuresOf(p, r)
       // Better yield rests on a setting not every role can read: when it is not known here, the server decides.
-      if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return (`${name}: ${f.problem.message}`)
-      if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return (`${name}: say why the input used differs from the yield — one line is enough.`)
-      if (num(r.damaged) > 0 && !r.damagedReason) return (`${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`)
-      if (mixedRounds(p) && !r.challanLineId) return (`${name}: it is out on a rework challan and another one. Pick which challan these came back on, under Against challan.`)
+      if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return `${name}: ${f.problem.message}`
+      if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return `${name}: say why the input used differs from the yield — one line is enough.`
+      if (num(r.damaged) > 0 && !r.damagedReason) return `${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`
+      if (mixedRounds(p) && !r.challanLineId) return `${name}: it is out on a rework challan and another one. Pick which challan these came back on, under Against challan.`
     }
 
     return null
@@ -2585,10 +2585,10 @@ function ReceiveChallanDialog({
   const problem = (): string | null => {
     const lines = receiving()
 
-    if (lines.length === 0) return ('Enter what came back on at least one line.')
-    if (lines.some(({ e }) => !e.warehouseId)) return ('Every line needs a store to go into.')
+    if (lines.length === 0) return 'Enter what came back on at least one line.'
+    if (lines.some(({ e }) => !e.warehouseId)) return 'Every line needs a store to go into.'
     const over = lines.find(({ line, e }) => num(e.consumed) > line.outstanding + 1e-9)
-    if (over) return (`Only ${fmt(over.line.outstanding)} ${over.line.item.uom?.symbol ?? ''} of ${named(over.line.item)} is still out.`)
+    if (over) return `Only ${fmt(over.line.outstanding)} ${over.line.item.uom?.symbol ?? ''} of ${named(over.line.item)} is still out.`
     const unbalanced = lines.find(({ line, e }) => balanceOf(e, line.item.id)?.ok === false)
     if (unbalanced) {
       const e = unbalanced.e

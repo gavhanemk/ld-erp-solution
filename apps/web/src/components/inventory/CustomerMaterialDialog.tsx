@@ -922,7 +922,7 @@ export function CustomerMaterialDialog({
       })),
     })),
     action,
-          })
+  })
 
   /**
    * Save draft, Hand over for QC, Save — waiting for QC: the form's checks (and
@@ -1921,7 +1921,9 @@ export function CustomerMaterialDialog({
         actionNote={
           preview.value?.action === 'DRAFT'
             ? 'Saves the receipt as a draft; nothing goes into stock.'
-            : 'Saves the receipt and hands it over for QC; it goes into stock after QC and approval.'
+            : waiting
+              ? 'Saves the changes; it stays waiting for QC.'
+              : 'Saves the receipt and hands it over for QC; it goes into stock after QC and approval.'
         }
         onConfirm={(a) => save(a.action, a.qc, a.body)}
       >
