@@ -176,8 +176,8 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     }
     return { id: c.id as string, number: c.challanNumber as string, lineId: c.lines[0].id as string, orderLineId: c.lines[0].orderLineId as string }
   }
-  const receive = (orderLineId: string, stickers: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
-    call('POST', RCV, { jobWorkerId: A.id, theirChallanNo: `ZZB-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId, receivedQty: 0, warehouseId: store.id, stickers: { rolls: [], shorts: [], ...stickers }, ...extra }] })
+  const receive = (orderLineId: string, stickers: Record<string, unknown>, extra: Record<string, unknown> = {}, worker = A) =>
+    call('POST', RCV, { jobWorkerId: worker.id, theirChallanNo: `ZZB-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId, receivedQty: 0, warehouseId: store.id, stickers: { rolls: [], shorts: [], ...stickers }, ...extra }] })
   const cancelReceipt = (id: string) => call('PATCH', `${JW}/returns/${id}/cancel`, { reason: 'ZZTEST step B: undo after the check' })
   const cancelChallan = (id: string) => call('PATCH', `${JW}/${id}/cancel`, { reason: 'ZZTEST step B: tidy after the check' })
   const pkg = (id: string) => prisma.stockPackage.findUniqueOrThrow({ where: { id }, select: { id: true, code: true, status: true, warehouseId: true, qty: true, grade: true, parentId: true } }).then((p) => ({ ...p, qty: Number(p.qty) }))
@@ -774,18 +774,44 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     await cancelChallan(ch.id)
   }
 
-  // ── 16. Swapped stickers: warned of, and the one scanned by mistake flagged ──
+  // ── 16. A roll measuring far from its sticker, said as process loss or as short: no "check it is not another roll" warning ──
+  // (Nothing-said-at-all cannot reach a save: a whole roll's measure, short and loss must add up to what it holds, or
+  // the server refuses it (ROLL_DIFFERENCE) before any warning is reached. "Nothing declared yet" is the clerk still
+  // typing, in the form, before the figures add up — not something this API check can save and read back.)
+  {
+    const [r2, r3] = await makeRolls([100, 100])
+    const ch = await send([r2, r3])
+    const back = await receive(ch.orderLineId, {
+      rolls: [
+        // The 10 difference said as process loss: no warning.
+        { packageId: r2.id, as: 'PROCESSED', backQty: 90, wholeRoll: true, lossQty: 10, lossReasonId: lossReason.id },
+        // The 10 difference said as short, held against the job worker: no warning either.
+        { packageId: r3.id, as: 'PROCESSED', backQty: 90, wholeRoll: true, shortQty: 10 },
+      ],
+      wrongLabel: [],
+    })
+    check(
+      "16. the difference said as process loss: no \"check it is not another roll\" warning",
+      okay(back) && !(back.body?.message ?? '').includes(`${r2.code} measures`),
+      [back.status, back.body?.message],
+    )
+    check(
+      "16. …the difference said as short: no warning either",
+      okay(back) && !(back.body?.message ?? '').includes(`${r3.code} measures`),
+      [back.status, back.body?.message],
+    )
+    if (okay(back)) await undoAndTwin('16', receiptOf(back)!, [ch.lineId])
+    await cancelChallan(ch.id)
+  }
+
+  // ── 16b. Scanned by mistake: the sticker flagged to reprint, the real roll put right ──
   {
     const [r1, r2] = await makeRolls([100, 100])
     const ch = await send([r1, r2])
     const back = await receive(ch.orderLineId, { rolls: [{ packageId: r1.id, as: 'PROCESSED', backQty: 90, wholeRoll: true, lossQty: 10, lossReasonId: lossReason.id }], wrongLabel: [r2.id] })
     const flagged = await prisma.stockPackageMove.findFirst({ where: { packageId: r2.id, type: 'EDITED', notes: { contains: 'label is on another roll' } } })
-    check(
-      '16. a roll measuring further from its sticker than the process allows is warned of; the sticker scanned by mistake is flagged to reprint',
-      okay(back) && (back.body?.message ?? '').includes(`${r1.code} measures 90 against 100`) && !!flagged,
-      [back.status, back.body?.message, !!flagged],
-    )
-    if (okay(back)) await undoAndTwin('16', receiptOf(back)!, [ch.lineId])
+    check('16b. the sticker scanned by mistake is flagged to reprint, and stays at the job worker', okay(back) && !!flagged, [back.status, back.body?.message, !!flagged])
+    if (okay(back)) await undoAndTwin('16b', receiptOf(back)!, [ch.lineId])
     await cancelChallan(ch.id)
   }
 
@@ -964,6 +990,92 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     }
     if (okay(back)) await cancelReceipt(receiptOf(back)!)
     await cancelChallan(ch.id)
+  }
+
+  // ── 24. The same sticker short on two challans at once: held, cleared and cancelled on each, never touching the other ──
+  for (const twoWorkers of [true, false]) {
+    const name = twoWorkers ? '24a' : '24b'
+    const w2 = twoWorkers ? B : A
+    // Washing (ZZJWWSH) needs no inspection: the roll is usable again the moment it is back, so it can go straight out again.
+    const [r] = await makeRolls([100])
+    const ch1 = await send([r], { op: wash.id })
+    const back1 = await receive(ch1.orderLineId, { rolls: [{ packageId: r.id, as: 'PROCESSED', backQty: 97, wholeRoll: true, shortQty: 3 }] })
+    const g1 = async () => [...(await prisma.$transaction((tx) => stickerLines(tx, [ch1.lineId]))).values()][0]
+    const l1a = await g1()
+    check(
+      `${name}. a roll back 3 short at ${A.name}: 3 short held, 3 still out, the balance rule holds`,
+      okay(back1) && l1a.shortHeld === 3 && l1a.pending === 3 && (await balanced([ch1.lineId])),
+      [back1.status, back1.body?.message, { short: l1a.shortHeld, pending: l1a.pending }, await gaps([ch1.lineId])],
+    )
+    // The same sticker (now 97) sent again — to another job worker for 24a, or to the same one a second time for 24b.
+    const ch2 = await send([{ id: r.id, qty: 97 }], { worker: w2, op: wash.id })
+    const back2 = await receive(ch2.orderLineId, { rolls: [{ packageId: r.id, as: 'PROCESSED', backQty: 95, wholeRoll: true, shortQty: 2 }] }, {}, w2)
+    const g2 = async () => [...(await prisma.$transaction((tx) => stickerLines(tx, [ch2.lineId]))).values()][0]
+    const [l1b, l2a] = await Promise.all([g1(), g2()])
+    check(
+      `${name}. …sent again to ${w2.name} and back 2 short: 2 short held there, and ${A.name}'s 3 untouched`,
+      okay(back2) && l2a.shortHeld === 2 && l2a.pending === 2 && l1b.shortHeld === 3 && l1b.pending === 3 && (await balanced([ch1.lineId, ch2.lineId])),
+      [back2.status, back2.body?.message, { ch1: { short: l1b.shortHeld, pending: l1b.pending }, ch2: { short: l2a.shortHeld, pending: l2a.pending } }, await gaps([ch1.lineId, ch2.lineId])],
+    )
+    // Cleared ch1-then-ch2 for 24a, ch2-then-ch1 for 24b — either order, clearing one never changes the other.
+    const clearCh1 = () => receive(ch1.orderLineId, { shorts: [{ challanLineId: ch1.lineId, qty: 3, as: 'LOSS', reasonId: lossReason.id }] }, {}, A)
+    const clearCh2 = () => receive(ch2.orderLineId, { shorts: [{ challanLineId: ch2.lineId, qty: 2, as: 'LOST', reasonId: lossReason.id }] }, {}, w2)
+    const [firstCh, firstQty, secondCh, secondQty] = twoWorkers ? [ch1, 3, ch2, 2] : [ch2, 2, ch1, 3]
+    // Cleared one at a time — not both at once — so "the other untouched" is checked before the second clear runs.
+    const clearFirst = twoWorkers ? await clearCh1() : await clearCh2()
+    let [l1c, l2b] = await Promise.all([g1(), g2()])
+    check(
+      `${name}. …${firstQty} short on ${firstCh.number} cleared first: nothing still out there, the other line untouched`,
+      okay(clearFirst) &&
+        (twoWorkers ? l1c.shortHeld === 0 && l1c.pending === 0 && l2b.shortHeld === 2 && l2b.pending === 2 : l2b.shortHeld === 0 && l2b.pending === 0 && l1c.shortHeld === 3 && l1c.pending === 3) &&
+        (await balanced([ch1.lineId, ch2.lineId])),
+      [clearFirst.status, clearFirst.body?.message, { ch1: { short: l1c.shortHeld, pending: l1c.pending }, ch2: { short: l2b.shortHeld, pending: l2b.pending } }, await gaps([ch1.lineId, ch2.lineId])],
+    )
+    const clearSecond = twoWorkers ? await clearCh2() : await clearCh1()
+    ;[l1c, l2b] = await Promise.all([g1(), g2()])
+    check(
+      `${name}. …then ${secondQty} short on ${secondCh.number} cleared too: nothing still out on either, the balance rule holds on both`,
+      okay(clearSecond) && l1c.shortHeld === 0 && l1c.pending === 0 && l2b.shortHeld === 0 && l2b.pending === 0 && (await balanced([ch1.lineId, ch2.lineId])),
+      [clearSecond.status, clearSecond.body?.message, { ch1: { short: l1c.shortHeld, pending: l1c.pending }, ch2: { short: l2b.shortHeld, pending: l2b.pending } }, await gaps([ch1.lineId, ch2.lineId])],
+    )
+    // Cancelled in reverse — strictly the order things happened, newest first: the clearing
+    // receipts, then ch2's receipt and challan (ch2 happened after back1, so it must be undone
+    // before back1 can be), then back1, then ch1's own challan.
+    if (okay(clearSecond)) {
+      const c = await cancelReceipt(receiptOf(clearSecond)!)
+      const secondLine = await (secondCh.id === ch1.id ? g1() : g2())
+      check(`${name}. …the second clearing cancelled: ${secondCh.number}'s short held again, the other untouched`, okay(c) && secondLine.shortHeld === secondQty && secondLine.pending === secondQty && (await balanced([ch1.lineId, ch2.lineId])), [c.status, c.body?.message, secondLine])
+    }
+    if (okay(clearFirst)) {
+      const c = await cancelReceipt(receiptOf(clearFirst)!)
+      const firstLine = await (firstCh.id === ch1.id ? g1() : g2())
+      check(`${name}. …the first clearing cancelled too: its short held again`, okay(c) && firstLine.shortHeld === firstQty && firstLine.pending === firstQty && (await balanced([ch1.lineId, ch2.lineId])), [c.status, c.body?.message, firstLine])
+    }
+    if (okay(back2)) await cancelReceipt(receiptOf(back2)!)
+    await cancelChallan(ch2.id)
+    if (okay(back1)) await cancelReceipt(receiptOf(back1)!)
+    await cancelChallan(ch1.id)
+    check(`${name}. …all cancelled: the balance rule holds on both`, await balanced([ch1.lineId, ch2.lineId]), await gaps([ch1.lineId, ch2.lineId]))
+  }
+
+  // ── 25. A roll fully back in the same store it left from, sent out again: not blocked as "still on" its old challan ──
+  {
+    // Washing needs no inspection: the roll is usable again, and free to pick, the moment it is back.
+    const [r] = await makeRolls([100])
+    const ch1 = await send([r], { op: wash.id })
+    const back1 = await receive(ch1.orderLineId, { rolls: [{ packageId: r.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
+    const p1 = await pkg(r.id)
+    check('25. a whole roll back with nothing short: in the store again, ch1 fully settled', okay(back1) && p1.status === 'IN_STOCK' && p1.warehouseId === store.id, [back1.status, back1.body?.message, p1])
+    // ch1 is still not cancelled, and still names this exact packageId on its own job_work_challan_roll row —
+    // sending it out again, from the very same store, must not be refused as "already on JW-… , not yet moved".
+    const ch2 = await send([{ id: r.id, qty: 100 }], { op: wash.id })
+    check('25. …sent out again from the same store: not refused as still on the old challan', !!ch2.id && !!ch2.number, ch2)
+    const back2 = await receive(ch2.orderLineId, { rolls: [{ packageId: r.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
+    check('25. …and comes back again, cleanly', okay(back2), [back2.status, back2.body?.message])
+    if (okay(back2)) await cancelReceipt(receiptOf(back2)!)
+    if (okay(back1)) await cancelReceipt(receiptOf(back1)!)
+    await cancelChallan(ch2.id)
+    await cancelChallan(ch1.id)
   }
 
   // ── B8 on every by-sticker receipt line of the database ──
