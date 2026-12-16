@@ -71,7 +71,7 @@ import { assertOwnersFitOrder } from '../services/ownership.service'
 import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { lockChallans } from '../services/jobWork/locks'
-import { applyStickersBack, assertBalanceKept, BY_COUNT_WORDS, closeSentOnByCount, emptyPlan, SENT_ON_BY_COUNT_REF, stickerLines, undoStickersBack, type StickerLine, type StickerPlan } from '../services/jobWork/rollsBack.service'
+import { applyStickersBack, assertBalanceKept, BACK_REF, BY_COUNT_WORDS, closeSentOnByCount, emptyPlan, SENT_ON_BY_COUNT_REF, stickerLines, undoStickersBack, UNUSED_REF, type StickerLine, type StickerPlan } from '../services/jobWork/rollsBack.service'
 import { kindOf as lossKindOf, namedReasons } from '../services/jobWork/lossReasons'
 import { chargeFor, chargeTerms, propose, recordCharge, undoChargesOf, type ChargeTerms } from '../services/jobWork/charges.service'
 import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
@@ -5427,13 +5427,25 @@ async function rollsOnChallans(db: Prisma.TransactionClient, pkgs: Array<{ id: s
   if (!pkgs.length) return new Map<string, string>()
   const rows = await db.jobWorkChallanRoll.findMany({
     where: { packageId: { in: pkgs.map((p) => p.id) }, line: { challan: { status: { not: 'CANCELLED' } } } },
-    select: { packageId: true, line: { select: { challan: { select: { challanNumber: true, fromWarehouseId: true } } } } },
+    select: { packageId: true, line: { select: { challan: { select: { id: true, challanNumber: true, fromWarehouseId: true } } } } },
   })
-  // Only while it is still in the store that challan sent it from.
+  if (!rows.length) return new Map<string, string>()
+  // A roll already back once under a challan has settled that challan's claim on it, even though it is
+  // now, again, sitting in the store that challan sent it from (a whole round trip, normal work).
+  const backMoves = await db.stockPackageMove.findMany({
+    where: { packageId: { in: rows.map((r) => r.packageId!) }, type: 'RETURNED', referenceType: { in: [BACK_REF, UNUSED_REF] } },
+    select: { packageId: true, referenceId: true },
+  })
+  const returnIds = [...new Set(backMoves.map((m) => m.referenceId).filter((x): x is string => !!x))]
+  const challanOfReturn = new Map(
+    (returnIds.length ? await db.jobWorkReturn.findMany({ where: { id: { in: returnIds }, cancelledAt: null }, select: { id: true, challanId: true } }) : []).map((r) => [r.id, r.challanId]),
+  )
+  const settled = new Set(backMoves.filter((m) => m.referenceId && challanOfReturn.has(m.referenceId)).map((m) => `${m.packageId}:${challanOfReturn.get(m.referenceId!)}`))
+  // Only while it is still in the store that challan sent it from, and that challan has not already had it back.
   const whereNow = new Map(pkgs.map((p) => [p.id, p.warehouseId]))
   return new Map(
     rows
-      .filter((r) => whereNow.get(r.packageId!) === r.line.challan.fromWarehouseId)
+      .filter((r) => whereNow.get(r.packageId!) === r.line.challan.fromWarehouseId && !settled.has(`${r.packageId}:${r.line.challan.id}`))
       .map((r) => [r.packageId!, r.line.challan.challanNumber]),
   )
 }
