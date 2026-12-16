@@ -1182,7 +1182,8 @@ export async function applyStickersBack(tx: Tx, ctx: ApplyCtx, plan: StickerPlan
  */
 export async function undoStickersBack(tx: Tx, a: { returnId: string; returnNumber: string; userId: string | null; refs?: string[] }) {
   const moves = await tx.stockPackageMove.findMany({
-    where: { referenceId: a.returnId, referenceType: { in: a.refs ?? RECEIPT_REFS } },
+    // Not the stickers the receipt made, withdrawn by its cancel just before (withdrawStickers): those stay withdrawn.
+    where: { referenceId: a.returnId, referenceType: { in: a.refs ?? RECEIPT_REFS }, NOT: { type: 'VOIDED', referenceType: BACK_REF } },
     orderBy: { createdAt: 'asc' },
     select: { id: true, packageId: true, type: true, qty: true, warehouseId: true, relatedPackageId: true, createdAt: true },
   })
@@ -1192,21 +1193,34 @@ export async function undoStickersBack(tx: Tx, a: { returnId: string; returnNumb
   const cutIds = new Set(moves.filter((m) => (m.type === 'TRANSFERRED' || m.type === 'SPLIT') && m.relatedPackageId && Number(m.qty) < 0).map((m) => m.relatedPackageId!))
   const touched = [...new Set([...moves.map((m) => m.packageId), ...cutIds])]
   const first = moves[0]?.createdAt ?? new Date()
-  // Anything since that is not this receipt's: refused.
-  const later = await tx.stockPackageMove.findFirst({
+  // Anything since that is not this receipt's: refused — except what was itself undone since (a later receipt, inspection or challan cancelled).
+  const since = await tx.stockPackageMove.findMany({
     where: { packageId: { in: touched }, createdAt: { gt: moves[moves.length - 1]?.createdAt ?? first }, NOT: { referenceId: a.returnId } },
-    select: { referenceNumber: true, package: { select: { code: true } } },
+    orderBy: { createdAt: 'asc' },
+    select: { referenceId: true, referenceNumber: true, package: { select: { code: true } } },
   })
+  const docs = [...new Set(since.map((m) => m.referenceId).filter((x): x is string => !!x))]
+  const undone = new Set(
+    docs.length
+      ? [
+          ...(await tx.jobWorkInspection.findMany({ where: { id: { in: docs }, cancelledAt: { not: null } }, select: { id: true } })).map((x) => x.id),
+          ...(await tx.jobWorkChallan.findMany({ where: { id: { in: docs }, status: 'CANCELLED' }, select: { id: true } })).map((x) => x.id),
+          ...(await tx.jobWorkReturn.findMany({ where: { id: { in: docs }, cancelledAt: { not: null } }, select: { id: true } })).map((x) => x.id),
+        ]
+      : [],
+  )
+  const later = since.find((m) => !m.referenceId || !undone.has(m.referenceId))
   if (later) throw new AppError(`${later.package.code} has moved since this receipt${later.referenceNumber ? ` (${later.referenceNumber})` : ''}, so it cannot be cancelled. Undo that first.`, 409, 'ROLL_MOVED_SINCE')
   // The grade each went out with (the roll on its challan), for what comes back to the job worker.
-  const rolls = await tx.jobWorkChallanRoll.findMany({ where: { packageId: { in: touched } }, select: { packageId: true, grade: true } })
+  const rolls = await tx.jobWorkChallanRoll.findMany({ where: { packageId: { in: touched } }, select: { packageId: true, grade: true, line: { select: { challan: { select: { toWarehouseId: true } } } } } })
   const sentGrade = new Map(rolls.map((r) => [r.packageId!, r.grade]))
+  const sentTo = new Set(rolls.map((r) => `${r.packageId}:${r.line.challan.toWarehouseId}`))
   for (const id of cutIds) {
     const piece = await lockPackage(tx, id)
     await tx.stockPackage.update({ where: { id }, data: { status: 'VOID', qty: 0, rack: null } })
     await recordPackageMove(tx, { packageId: id, type: 'VOIDED', qty: round3(-Number(piece.qty)), balanceAfter: 0, warehouseId: piece.warehouseId, referenceType: CANCELLED_REF, referenceId: a.returnId, referenceNumber: a.returnNumber, notes: `${a.returnNumber} cancelled: this piece goes back on the sticker it was cut from`, userId: a.userId })
   }
-  // Grades before an identity swap: each one took the other's place, so each goes back to the other's grade now.
+  // Grades before an identity swap: each one took the other's place, so the one going back to our store takes the other's grade now (one going back to the job worker takes the grade it was sent with, below).
   const gradeBefore = new Map<string, string>()
   for (const m of moves.filter((x) => x.type === 'CORRECTED' && x.relatedPackageId && touched.includes(x.relatedPackageId))) {
     const other = await tx.stockPackage.findUnique({ where: { id: m.relatedPackageId! }, select: { grade: true } })
@@ -1218,7 +1232,8 @@ export async function undoStickersBack(tx: Tx, a: { returnId: string; returnNumb
     if (pkg.status === 'VOID' && !mine.some((m) => m.type === 'VOIDED')) continue
     const before = round3(Number(pkg.status === 'VOID' ? 0 : pkg.qty) - mine.reduce((t, m) => t + Number(m.qty), 0))
     const where = mine[0].warehouseId
-    const grade = gradeBefore.get(id) ?? (where === pkg.warehouseId ? pkg.grade : (sentGrade.get(id) ?? 'A'))
+    const backOut = sentTo.has(`${id}:${where}`)
+    const grade = backOut ? (sentGrade.get(id) ?? 'A') : (gradeBefore.get(id) ?? (where === pkg.warehouseId ? pkg.grade : (sentGrade.get(id) ?? 'A')))
     await tx.stockPackage.update({ where: { id }, data: { status: before > TOL ? 'IN_STOCK' : 'EMPTY', qty: Math.max(0, before), warehouseId: where, rack: null, grade } })
     await recordPackageMove(tx, {
       packageId: id,

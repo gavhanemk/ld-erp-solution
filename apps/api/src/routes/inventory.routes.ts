@@ -7515,7 +7515,7 @@ router.patch(
         })
         if (asRolls) {
           for (const pkg of rolls) {
-            await tx.stockPackage.update({ where: { id: pkg.id }, data: { warehouseId: before.fromWarehouseId, rack: null } })
+            await tx.stockPackage.update({ where: { id: pkg.id }, data: { warehouseId: before.fromWarehouseId, rack: null, ...(before.purpose === 'REWORK' ? { grade: 'Q' as const } : {}) } })
             await recordPackageMove(tx, {
               packageId: pkg.id,
               type: 'TRANSFERRED',

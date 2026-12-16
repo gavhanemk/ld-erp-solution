@@ -219,6 +219,23 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     check(`${name}: stock quantity and value as by quantity alone`, t.ok, t.diff)
   }
 
+  // ── Bystanders: an older roll of the same cloth in the store, one usable and one to inspect, that no case may touch ──
+  // (a cancel taking its goods out on another receipt's stickers, oldest first, would take these).
+  const bystander = async (grade: 'A' | 'Q') => {
+    const lotNo = `ZZ-B-BYSTANDER-${grade}`
+    const have = await prisma.stockPackage.findFirst({ where: { itemId: fabric, warehouseId: store.id, lotNo, status: 'IN_STOCK', qty: 50 }, select: { id: true } })
+    if (have) return have.id
+    if (grade === 'A') return (await makeRolls([50], lotNo))[0].id
+    return prisma.$transaction(async (tx) => {
+      const { recordMovement } = await import('../apps/api/src/services/stock.service')
+      await recordMovement(tx, { itemId: fabric, warehouseId: store.id, transactionType: 'ADJUSTMENT', direction: 'IN', qty: 50, unitRate: 100, grade: 'Q', referenceType: 'ZZTEST_STEP_B', referenceId: 'zz-step-b-bystander', notes: 'ZZTEST step B: a roll to inspect that no check may touch' })
+      const [p] = await createPackages(tx, { spot: { itemId: fabric, warehouseId: store.id, ownership: 'OWNED', ownerCustomerId: null, brandId: null }, packType: 'ROLL', qtys: [50], lotNo, sourceType: 'STOCK', userId, unit: 'mtr', itemName: 'ZZTEST Roll Fabric B', grade: 'Q' })
+      return p.id
+    })
+  }
+  const bystanders = [await bystander('A'), await bystander('Q')]
+  const startedAt = new Date()
+
   // ── 1. Three rolls out, the newest back first ──
   {
     const [r1, r2, r3] = await makeRolls([100, 100, 100])
@@ -323,7 +340,11 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     const noOther = await receive(ch.orderLineId, { rolls: [{ packageId: r1.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
     check('8. …with no other roll open, scanning a closed one stops with the fault', okay(r3only) && noOther.status === 409 && noOther.body?.code === 'REOPEN_NO_OTHER', [r3only.status, r3only.body?.message, noOther.status, noOther.body?.code])
     if (okay(r3only)) await cancelReceipt(r3only.body.data.receipts[0].id)
-    if (okay(byCount)) await cancelReceipt(byCount.body.data.receipts[0].id)
+    if (okay(byCount)) {
+      const c = await cancelReceipt(byCount.body.data.receipts[0].id)
+      const all = await Promise.all([pkg(r1.id), pkg(r2.id), pkg(r3.id)])
+      check('8. …the first by-count receipt cancelled too, after the later ones: all three rolls open at the job worker again', okay(c) && all.every((p) => p.status === 'IN_STOCK' && p.warehouseId === unit && p.qty === 100), [c.status, c.body?.message, all])
+    }
     check('8. …all cancelled: the balance rule holds', await balanced([ch.lineId]), await gaps([ch.lineId]))
     await cancelChallan(ch.id)
   }
@@ -436,6 +457,290 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     if (receiptId) await undoAndTwin('20', receiptId, [ch.lineId])
     await cancelChallan(ch.id)
   }
+  // ══ Round two ══
+  const checksOk = [{ check: 'Position', ok: true }, { check: 'Colour', ok: true }]
+  const lossReasonPcs = ((await call('GET', `${RCV}/loss-reasons?kind=PIECES`)).body?.data ?? [])[0]
+  const receiptOf = (r: Res) => r.body?.data?.receipts?.[0]?.id as string | undefined
+  const lineOf = (receiptId: string) => prisma.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: receiptId }, select: { id: true } })
+  const closeByHand = (challanId: string) => approverCall('POST', `${JW}/${challanId}/close`, { reason: 'ZZTEST step B: written off as lost', lossReasonId: lossReason.id })
+  const closeReceiptOf = async (challanId: string) => (await prisma.jobWorkReturn.findFirst({ where: { challanId, notes: { startsWith: 'Closed by hand' }, cancelledAt: null }, orderBy: { createdAt: 'desc' }, select: { id: true } }))?.id
+
+  // ── 4. Inspected by sticker: one passed, one rejected, one held for rework and sent back by its sticker ──
+  {
+    const [r1, r2, r3] = await makeRolls([100, 100, 100])
+    const ch = await send([r1, r2, r3])
+    const back = await receive(ch.orderLineId, { rolls: [r1, r2, r3].map((r) => ({ packageId: r.id, as: 'PROCESSED', backQty: 100, wholeRoll: true })) })
+    const rec = receiptOf(back)!
+    const rl = await lineOf(rec)
+    const q = await call('POST', `${RCV}/inspections`, {
+      returnId: rec,
+      requestId: rid(),
+      lines: [
+        {
+          returnLineId: rl.id,
+          inspectedQty: 300,
+          passedQty: 100,
+          rejectedQty: 100,
+          rejectReasonId: lossReason.id,
+          reworkQty: 100,
+          checks: checksOk,
+          stickers: [
+            { packageId: r1.id, outcome: 'PASSED', qty: 100 },
+            { packageId: r2.id, outcome: 'REJECTED', qty: 100 },
+            { packageId: r3.id, outcome: 'REWORK', qty: 100 },
+          ],
+        },
+      ],
+    })
+    const [a1, a2, a3] = await Promise.all([pkg(r1.id), pkg(r2.id), pkg(r3.id)])
+    check('4. inspected by sticker: one passed (grade A), one rejected (grade R), one held for rework (still to inspect)', okay(q) && a1.grade === 'A' && a2.grade === 'R' && a3.grade === 'Q', [q.status, q.body?.message, [a1, a2, a3].map((p) => [p.code, p.grade])])
+    const rw = await call('POST', `${RCV}/${rec}/rework`, { requestId: rid(), lines: [{ returnLineId: rl.id, qty: 100, packageIds: [r3.id] }] })
+    const unit = await unitStore(ch.id)
+    const rwRolls = okay(rw) ? await prisma.jobWorkChallanRoll.findMany({ where: { line: { challanId: rw.body.data.id } }, select: { packageId: true } }) : []
+    const b3 = await pkg(r3.id)
+    check('4. …sent back for rework by its sticker: that roll at the job worker, on the rework challan', okay(rw) && b3.warehouseId === unit && rwRolls.some((x) => x.packageId === r3.id), [rw.status, rw.body?.message, b3, rwRolls])
+    if (okay(rw)) await cancelChallan(rw.body.data.id)
+    const c3 = await pkg(r3.id)
+    check('4. …that rework challan cancelled: the roll back in the hold, to inspect', c3.warehouseId === store.id && c3.grade === 'Q', c3)
+    if (okay(q)) {
+      const cq = await call('PATCH', `${RCV}/inspections/${q.body.data.id}/cancel`, { reason: 'ZZTEST step B: undo the inspection' })
+      const [d1, d2] = await Promise.all([pkg(r1.id), pkg(r2.id)])
+      check('4. …inspection cancelled: exactly those stickers back to inspect', okay(cq) && d1.grade === 'Q' && d2.grade === 'Q' && d1.warehouseId === store.id, [cq.status, cq.body?.message, d1, d2])
+    }
+    await undoAndTwin('4', rec, [ch.lineId])
+    await cancelChallan(ch.id)
+  }
+
+  // ── 6. A box of buttons partly used: made into panels, the rest back unused on a child, the box empty ──
+  {
+    const pcs = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+    const box =
+      (await prisma.item.findFirst({ where: { name: 'ZZTEST Button Box B' }, select: { id: true } }))?.id ??
+      ((await call('POST', '/masters/items', { name: 'ZZTEST Button Box B', categoryId: like.categoryId, uomId: pcs.id })).body?.data?.id as string)
+    const panel =
+      (await prisma.item.findFirst({ where: { name: 'ZZTEST Buttoned Panel B' }, select: { id: true } }))?.id ??
+      ((await call('POST', '/masters/items', { name: 'ZZTEST Buttoned Panel B', categoryId: like.categoryId, uomId: pcs.id })).body?.data?.id as string)
+    const cut = await prisma.operation.findUnique({ where: { code: 'ZZJWCUT' }, select: { id: true } })
+    const haveBox = (await prisma.$queryRaw<{ qty: number }[]>`select coalesce(sum("inQty" - "outQty"), 0)::float8 qty from ld_erp.stock_ledger where "itemId" = ${box} and "warehouseId" = ${store.id} and ownership = 'OWNED' and "sizeId" is null and "brandId" is null and grade = 'A'`)[0].qty
+    const adj = await call('POST', '/inventory/adjustments', { warehouseId: store.id, reason: 'ZZTEST button box for step B', lines: [{ itemId: box, countedQty: round3(haveBox + 144), unitRate: 2 }] })
+    if (adj.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${adj.body.data.id}/approve`, {})
+    const [b] = await prisma.$transaction((tx) => createPackages(tx, { spot: { itemId: box, warehouseId: store.id, ownership: 'OWNED', ownerCustomerId: null, brandId: null }, packType: 'BOX', qtys: [144], sourceType: 'STOCK', userId, unit: 'pcs', itemName: 'ZZTEST Button Box B' }))
+    const ord = cut ? await call('POST', '/inventory/job-work/orders', { jobWorkerId: A.id, operationId: cut.id, release: true, lines: [{ inputItemId: box, plannedQty: 144, outputItemId: panel, yieldPerInput: 1 }] }) : null
+    const out = ord && okay(ord) ? await call('POST', JW, { fromWarehouseId: store.id, jobWorkerId: A.id, orderId: ord.body.data.id, fifoReason: 'Matching lot or shade', lines: [{ itemId: box, qty: 144, rolls: [{ packageId: b.id, qty: 144 }] }] }) : null
+    if (!out || !okay(out)) {
+      check('6. a box of buttons sent on a converting order', false, [ord?.status, ord?.body?.message, out?.status, out?.body?.message])
+    } else {
+      const c = out.body.data
+      const back = await call('POST', RCV, {
+        jobWorkerId: A.id,
+        theirChallanNo: `ZZB-${Date.now().toString().slice(-6)}`,
+        requestId: rid(),
+        lines: [{ orderLineId: c.lines[0].orderLineId, receivedQty: 0, warehouseId: store.id, stickers: { rolls: [{ packageId: b.id, as: 'MADE_INTO', wholeRoll: true, usedQty: 100, backQty: 44 }], shorts: [], madeInto: [100] } }],
+      })
+      const rec = receiptOf(back)
+      const boxNow = await pkg(b.id)
+      const child = await prisma.stockPackage.findFirst({ where: { parentId: b.id, warehouseId: store.id, status: 'IN_STOCK' }, select: { qty: true, grade: true } })
+      const made = rec ? await prisma.stockPackage.findMany({ where: { sourceType: 'JOB_WORK_RETURN', sourceId: rec }, select: { code: true, qty: true, itemId: true } }) : []
+      const link = made[0] ? await prisma.traceLink.findFirst({ where: { childCode: made[0].code, parentCode: b.code, eventType: 'JOB_WORK_BACK', reversedAt: null } }) : null
+      check(
+        '6. a box partly used: 100 made into panels (a new sticker, linked to the box), the 44 left back unused on a child, the box empty',
+        okay(back) && boxNow.status === 'EMPTY' && Number(child?.qty) === 44 && child?.grade === 'A' && made.length === 1 && Number(made[0].qty) === 100 && made[0].itemId === panel && !!link,
+        [back.status, back.body?.message, boxNow, child, made, !!link],
+      )
+      check('6. …the balance rule holds', await balanced([c.lines[0].id]), await gaps([c.lines[0].id]))
+      if (rec) await undoAndTwin('6', rec, [c.lines[0].id])
+      await cancelChallan(c.id)
+    }
+  }
+
+  // ── 7. A customer's roll beside ours in the hold: inspecting ours never touches theirs ──
+  {
+    const cust = await prisma.customer.findFirstOrThrow({ where: { isActive: true }, select: { id: true } })
+    // Theirs first, so it is the older roll waiting for inspection in the store.
+    const theirs = await prisma.$transaction(async (tx) => {
+      const { recordMovement } = await import('../apps/api/src/services/stock.service')
+      await recordMovement(tx, { itemId: fabric, warehouseId: store.id, ownership: 'CUSTOMER_OWNED', ownerCustomerId: cust.id, transactionType: 'ADJUSTMENT', direction: 'IN', qty: 100, unitRate: 0, grade: 'Q', referenceType: 'ZZTEST_STEP_B', referenceId: 'zz-step-b-customer' })
+      const [p] = await createPackages(tx, { spot: { itemId: fabric, warehouseId: store.id, ownership: 'CUSTOMER_OWNED', ownerCustomerId: cust.id }, packType: 'ROLL', qtys: [100], sourceType: 'STOCK', userId, unit: 'mtr', itemName: 'ZZTEST Roll Fabric B', grade: 'Q' })
+      return p
+    })
+    const [ours] = await makeRolls([100])
+    const ch = await send([ours])
+    const back = await receive(ch.orderLineId, { rolls: [{ packageId: ours.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
+    const rec = receiptOf(back)!
+    const rl = await lineOf(rec)
+    // No stickers named: the outcome takes this receipt line's own, never the older customer's roll.
+    const q = await call('POST', `${RCV}/inspections`, { returnId: rec, requestId: rid(), lines: [{ returnLineId: rl.id, inspectedQty: 100, passedQty: 100, checks: checksOk }] })
+    const [o, t] = await Promise.all([pkg(ours.id), pkg(theirs.id)])
+    check("7. a customer's roll beside ours, waiting too: ours passed (grade A), theirs untouched (still to inspect)", okay(q) && o.grade === 'A' && t.grade === 'Q' && t.status === 'IN_STOCK', [q.status, q.body?.message, o, t])
+    if (okay(q)) await call('PATCH', `${RCV}/inspections/${q.body.data.id}/cancel`, { reason: 'ZZTEST step B: undo the inspection' })
+    await undoAndTwin('7', rec, [ch.lineId])
+    await cancelChallan(ch.id)
+    // Theirs taken away again (as a receipt undone, the one way out of the hold): stock and sticker, with any left by an earlier run.
+    await prisma.$transaction(async (tx) => {
+      const { recordMovement } = await import('../apps/api/src/services/stock.service')
+      const left = (await tx.$queryRaw<{ qty: number }[]>`select coalesce(sum("inQty" - "outQty"), 0)::float8 qty from ld_erp.stock_ledger where "referenceType" in ('ZZTEST_STEP_B', 'JOB_WORK_RETURN_CANCELLED') and "referenceId" = 'zz-step-b-customer'`)[0].qty
+      if (left > 0) await recordMovement(tx, { itemId: fabric, warehouseId: store.id, ownership: 'CUSTOMER_OWNED', ownerCustomerId: cust.id, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: left, grade: 'Q', referenceType: 'JOB_WORK_RETURN_CANCELLED', referenceId: 'zz-step-b-customer', notes: 'ZZTEST step B: test customer roll taken away', stickers: 'caller', ignoreReservations: true })
+      await tx.stockPackage.updateMany({ where: { itemId: fabric, warehouseId: store.id, ownership: 'CUSTOMER_OWNED', grade: 'Q', status: 'IN_STOCK', sourceType: 'STOCK' }, data: { status: 'VOID', qty: 0 } })
+    })
+    void theirs
+  }
+
+  // ── 9. A sticker reprinted for the wrong roll, put right when the real one turns up ──
+  {
+    const lot = `ZZ-B9-${Date.now().toString(36)}`
+    const [r1, r2] = await makeRolls([100, 100], lot)
+    const ch = await send([r1, r2])
+    const unit = await unitStore(ch.id)
+    // Picked from the list as r1 — but the roll was r2.
+    const first = await receive(ch.orderLineId, { rolls: [{ packageId: r1.id, as: 'PROCESSED', backQty: 100, wholeRoll: true, scanned: false }] })
+    // Then the real r1 comes back, its own label on it.
+    const second = await receive(ch.orderLineId, { rolls: [{ packageId: r1.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
+    const [a1, a2] = await Promise.all([pkg(r1.id), pkg(r2.id)])
+    check(
+      '9. a wrong reprint put right: the real roll back as itself, the other takes its place in the store, and the reprint is asked for',
+      okay(first) && okay(second) && a1.warehouseId === store.id && a2.warehouseId === store.id && a2.status === 'IN_STOCK' && (second.body?.message ?? '').includes(`reprint ${r2.code}`),
+      [first.status, second.status, second.body?.message, a1, a2],
+    )
+    check('9. …the balance rule holds', await balanced([ch.lineId]), await gaps([ch.lineId]))
+    if (okay(second)) {
+      const c = await cancelReceipt(receiptOf(second)!)
+      const [b1, b2] = await Promise.all([pkg(r1.id), pkg(r2.id)])
+      check('9. …that receipt cancelled: back as after the first (the picked one in the store, the other at the job worker)', okay(c) && b1.warehouseId === store.id && b1.grade === 'Q' && b2.warehouseId === unit && b2.grade === 'A', [c.status, c.body?.message, b1, b2])
+    }
+    if (okay(first)) {
+      const c = await cancelReceipt(receiptOf(first)!)
+      const [b1, b2] = await Promise.all([pkg(r1.id), pkg(r2.id)])
+      check('9. …the first cancelled too: both rolls at the job worker as they were sent (grade A), the balance rule holds', okay(c) && b1.warehouseId === unit && b2.warehouseId === unit && b1.grade === 'A' && b2.grade === 'A' && (await balanced([ch.lineId])), [c.status, c.body?.message, b1, b2, await gaps([ch.lineId])])
+    }
+    await cancelChallan(ch.id)
+  }
+
+  // ── 14. Written off as lost: close by hand closes the open stickers as lost, with the reason ──
+  {
+    const [r1, r2] = await makeRolls([100, 100])
+    const ch = await send([r1, r2])
+    const back = await receive(ch.orderLineId, { rolls: [{ packageId: r1.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
+    const closed = await closeByHand(ch.id)
+    const p2 = await pkg(r2.id)
+    const lossMove = await prisma.stockPackageMove.findFirst({ where: { packageId: r2.id, type: 'LOSS', lossReasonId: lossReason.id }, orderBy: { createdAt: 'desc' } })
+    check('14. close by hand: the roll still out closed as lost, with the reason', okay(back) && okay(closed) && p2.status === 'EMPTY' && !!lossMove, [back.status, closed.status, closed.body?.message, p2, !!lossMove])
+    check('14. …the balance rule holds', await balanced([ch.lineId]), await gaps([ch.lineId]))
+    const cr = await closeReceiptOf(ch.id)
+    if (cr) {
+      const c = await approverCall('PATCH', `${JW}/returns/${cr}/cancel`, { reason: 'ZZTEST step B: undo the write-off' })
+      const q2 = await pkg(r2.id)
+      check('14. …the write-off cancelled: that roll open at the job worker again', okay(c) && q2.status === 'IN_STOCK', [c.status, c.body?.message, q2])
+    }
+    if (okay(back)) await cancelReceipt(receiptOf(back)!)
+    check('14. …all cancelled: the balance rule holds', await balanced([ch.lineId]), await gaps([ch.lineId]))
+    await cancelChallan(ch.id)
+  }
+
+  // ── 15. Every roll scanned and the line settled, but a sticker still open: refused, naming it ──
+  {
+    const [r1, r2] = await makeRolls([100, 100])
+    const ch = await send([r1, r2])
+    const unit = await unitStore(ch.id)
+    // A sticker on the line that never went out (a mistake on the books): open at the job worker.
+    const extra = await prisma.$transaction(async (tx) => {
+      const [p] = await createPackages(tx, { spot: { itemId: fabric, warehouseId: unit, ownership: 'OWNED', ownerCustomerId: null }, packType: 'ROLL', qtys: [50], sourceType: 'STOCK', userId, unit: 'mtr', itemName: 'ZZTEST Roll Fabric B', fromPackage: true })
+      await tx.jobWorkChallanRoll.create({ data: { lineId: ch.lineId, packageId: p.id, barcode: p.code, qty: 50, grade: 'A', sortOrder: 99 } })
+      return p
+    })
+    const back = await receive(ch.orderLineId, { rolls: [r1, r2].map((r) => ({ packageId: r.id, as: 'PROCESSED', backQty: 100, wholeRoll: true })) })
+    check('15. every roll back, the line settled, but a sticker still open: refused, naming it', back.status === 409 && back.body?.code === 'STICKER_STILL_OPEN' && (back.body?.message ?? '').includes(extra.code), [back.status, back.body?.code, back.body?.message])
+    await prisma.jobWorkChallanRoll.deleteMany({ where: { lineId: ch.lineId, packageId: extra.id } })
+    await prisma.stockPackage.update({ where: { id: extra.id }, data: { status: 'VOID', qty: 0 } })
+    await cancelChallan(ch.id)
+  }
+
+  // ── 16. Swapped stickers: warned of, and the one scanned by mistake flagged ──
+  {
+    const [r1, r2] = await makeRolls([100, 100])
+    const ch = await send([r1, r2])
+    const back = await receive(ch.orderLineId, { rolls: [{ packageId: r1.id, as: 'PROCESSED', backQty: 90, wholeRoll: true, lossQty: 10, lossReasonId: lossReason.id }], wrongLabel: [r2.id] })
+    const flagged = await prisma.stockPackageMove.findFirst({ where: { packageId: r2.id, type: 'EDITED', notes: { contains: 'label is on another roll' } } })
+    check(
+      '16. a roll measuring further from its sticker than the process allows is warned of; the sticker scanned by mistake is flagged to reprint',
+      okay(back) && (back.body?.message ?? '').includes(`${r1.code} measures 90 against 100`) && !!flagged,
+      [back.status, back.body?.message, !!flagged],
+    )
+    if (okay(back)) await undoAndTwin('16', receiptOf(back)!, [ch.lineId])
+    await cancelChallan(ch.id)
+  }
+
+  // ── 17. Rolls from two challans sent on together, then cancelled ──
+  {
+    const [x] = await makeRolls([100])
+    const [y] = await makeRolls([100])
+    const chX = await send([x])
+    const chY = await send([y])
+    const unitA = await unitStore(chX.id)
+    const on = await call('POST', JW, { fromWarehouseId: unitA, fromJobWorkerId: A.id, jobWorkerId: B.id, operationId: emb.id, lines: [{ itemId: fabric, qty: 200, rolls: [{ packageId: x.id, qty: 100 }, { packageId: y.id, qty: 100 }] }] })
+    if (on.body?.data?.status === 'PENDING_APPROVAL') await approverCall('POST', `${JW}/${on.body.data.id}/approve`, {})
+    const src = okay(on) ? await prisma.jobWorkChallanSource.findMany({ where: { line: { challanId: on.body.data.id } }, select: { parentLineId: true, qty: true } }) : []
+    const ofX = src.find((s) => s.parentLineId === chX.lineId)
+    const ofY = src.find((s) => s.parentLineId === chY.lineId)
+    check('17. rolls from two challans sent on together: each challan settled by its own roll (100 and 100, not 200 on the older)', okay(on) && Number(ofX?.qty) === 100 && Number(ofY?.qty) === 100, [on.status, on.body?.message, src])
+    check('17. …the balance rule holds on both', await balanced([chX.lineId, chY.lineId]), await gaps([chX.lineId, chY.lineId]))
+    if (okay(on)) {
+      const c = await cancelChallan(on.body.data.id)
+      const [bx, by] = await Promise.all([pkg(x.id), pkg(y.id)])
+      check('17. …cancelled: both rolls back at the first job worker, the balance rule holds', okay(c) && bx.warehouseId === unitA && by.warehouseId === unitA && (await balanced([chX.lineId, chY.lineId])), [c.status, c.body?.message, bx, by, await gaps([chX.lineId, chY.lineId])])
+    }
+    for (const c of [chX, chY]) await cancelChallan(c.id)
+  }
+
+  // ── 18. A line on stickers sent on with no rolls picked: refused, or by count with a reason ──
+  {
+    const [x] = await makeRolls([100])
+    const chX = await send([x])
+    const unitA = await unitStore(chX.id)
+    const body = { fromWarehouseId: unitA, fromJobWorkerId: A.id, jobWorkerId: B.id, operationId: emb.id, lines: [{ itemId: fabric, qty: 100 }] }
+    const refused = await call('POST', JW, body)
+    check('18. a line on stickers sent on with no rolls picked: refused, asking for the rolls or a reason', refused.status === 400 && refused.body?.code === 'PICK_ROLLS_OR_BY_COUNT', [refused.status, refused.body?.code])
+    const byCount = await call('POST', JW, { ...body, lines: [{ ...body.lines[0], byCountReason: 'CANT_TELL' }] })
+    if (byCount.body?.data?.status === 'PENDING_APPROVAL') await approverCall('POST', `${JW}/${byCount.body.data.id}/approve`, {})
+    const px = await pkg(x.id)
+    check('18. …by count with a reason: sent on, the first job worker\'s sticker closed for it', okay(byCount) && px.status === 'EMPTY', [byCount.status, byCount.body?.message, px])
+    check('18. …the balance rule holds', await balanced([chX.lineId]), await gaps([chX.lineId]))
+    if (okay(byCount)) {
+      const c = await cancelChallan(byCount.body.data.id)
+      const qx = await pkg(x.id)
+      check('18. …cancelled: the sticker open at the first job worker again, the balance rule holds', okay(c) && qx.status === 'IN_STOCK' && qx.warehouseId === unitA && (await balanced([chX.lineId])), [c.status, c.body?.message, qx])
+    }
+    await cancelChallan(chX.id)
+  }
+
+  // ── 19c. A short written off as lost ──
+  {
+    const [r] = await makeRolls([100])
+    const ch = await send([r])
+    const first = await receive(ch.orderLineId, { rolls: [{ packageId: r.id, as: 'PROCESSED', backQty: 96, wholeRoll: true, shortQty: 4 }] })
+    const closed = await closeByHand(ch.id)
+    const [l] = [...(await prisma.$transaction((tx) => stickerLines(tx, [ch.lineId]))).values()]
+    const p = await pkg(r.id)
+    check('19. a short of 4 written off as lost: nothing out, nothing short, the roll untouched (96 in the store)', okay(first) && okay(closed) && l.pending === 0 && l.shortHeld === 0 && p.qty === 96, [first.status, closed.status, closed.body?.message, { pending: l.pending, short: l.shortHeld }, p])
+    check('19. …the balance rule holds (written off)', await balanced([ch.lineId]), await gaps([ch.lineId]))
+    const cr = await closeReceiptOf(ch.id)
+    if (cr) await approverCall('PATCH', `${JW}/returns/${cr}/cancel`, { reason: 'ZZTEST step B: undo the write-off' })
+    if (okay(first)) await cancelReceipt(receiptOf(first)!)
+    check('19. …all cancelled: the balance rule holds (written off)', await balanced([ch.lineId]), await gaps([ch.lineId]))
+    await cancelChallan(ch.id)
+  }
+  void lossReasonPcs
+
+  // ── The bystanders after every case and cancel: untouched ──
+  {
+    const left = await prisma.stockPackage.findMany({ where: { id: { in: bystanders } }, select: { code: true, status: true, qty: true, grade: true, warehouseId: true } })
+    const moved = await prisma.stockPackageMove.count({ where: { packageId: { in: bystanders }, createdAt: { gte: startedAt } } })
+    check(
+      'the older rolls of the same cloth in the store (one usable, one to inspect) untouched by every case and cancel',
+      moved === 0 && left.length === 2 && left.every((p) => p.status === 'IN_STOCK' && Number(p.qty) === 50 && p.warehouseId === store.id),
+      [moved, left],
+    )
+  }
+
 }
 
 async function main() {
