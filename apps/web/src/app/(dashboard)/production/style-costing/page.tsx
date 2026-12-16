@@ -654,7 +654,17 @@ export default function StyleCostingPage() {
                               case 'sr':
                                 return (
                                   <td key={c.key} className="text-right tabular-nums">
-                                    {s.sr}
+                                    <button
+                                      type="button"
+                                      className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
+                                      onClick={() => toggleExpand(s.styleId)}
+                                      title={isOpen ? "Hide this style's MOs" : "Show this style's MOs"}
+                                      aria-label={isOpen ? "Hide this style's MOs" : "Show this style's MOs"}
+                                      aria-expanded={isOpen}
+                                    >
+                                      {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                      {s.sr}
+                                    </button>
                                   </td>
                                 )
                               case 'styleCode':
@@ -677,16 +687,8 @@ export default function StyleCostingPage() {
                                 )
                               case 'moNumber':
                                 return (
-                                  <td key={c.key} className="whitespace-nowrap">
-                                    <button
-                                      type="button"
-                                      className="text-primary inline-flex items-center gap-1 font-semibold hover:underline"
-                                      onClick={() => toggleExpand(s.styleId)}
-                                      title={isOpen ? "Hide this style's MOs" : "Show this style's MOs"}
-                                    >
-                                      {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                                      {s.moNumber}
-                                    </button>
+                                  <td key={c.key} className="whitespace-nowrap font-semibold">
+                                    {s.moNumber}
                                   </td>
                                 )
                               case 'date':
