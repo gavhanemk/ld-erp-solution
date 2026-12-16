@@ -491,6 +491,27 @@ async function main() {
     }
   }
 
+  // ── A floor role, no Inventory rights, previews a send to an outside unit (16 Dec 2026) ──
+  // Send out's preview needs the JW letterhead; a floor user may hold only Production.
+  {
+    const stamp = Date.now().toString().slice(-6)
+    const password = randomBytes(12).toString('hex')
+    const perms = await Promise.all(
+      ['view', 'create'].map((action) => prisma.permission.upsert({ where: { module_action: { module: 'production', action } }, update: {}, create: { module: 'production', action } })),
+    )
+    const role = await prisma.role.create({ data: { name: `ZZTEST floor only ${stamp}`, permissions: { create: perms.map((p) => ({ permissionId: p.id })) } } })
+    const user = await prisma.user.create({ data: { name: `ZZTEST floor only ${stamp}`, email: `zztest.fl.${stamp}@example.test`, passwordHash: await bcrypt.hash(password, 10), roleId: role.id } })
+    try {
+      const login = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: user.email, password }) })
+      const t = ((await login.json()) as { accessToken?: string }).accessToken ?? ''
+      const r = await fetch(`${API}/print-header/JW`, { headers: { authorization: `Bearer ${t}` } })
+      check('a role with only Production rights (no Inventory) can still open the JW letterhead for Send out\'s preview', !!t && r.status === 200, { login: !!t, status: r.status })
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+      await prisma.role.delete({ where: { id: role.id } })
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 
