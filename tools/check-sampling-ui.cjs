@@ -3794,6 +3794,11 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     const moved = spec2.toSpec({ ...d, boms: [{ bomId: 'b2', version: '1.1', colours: [] }] })
     assert.equal(spec2.changedTabs(moved, spec2.toSpec(d)).materials, true)
   })
+  check('a chip list shows a word the record has that the list does not, ticked and marked', () => {
+    const { chipChoices } = require('../apps/web/src/components/masters/chipChoices.ts')
+    const out = chipChoices([{ value: 'Shirt', label: 'Shirt' }], ['T-Shirt', 'shirt'])
+    assert.deepEqual(out, [{ value: 'Shirt', label: 'Shirt', unlisted: false }, { value: 'T-Shirt', label: 'T-Shirt', unlisted: true }])
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)
