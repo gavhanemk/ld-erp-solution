@@ -71,7 +71,9 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
   if (!repeat) {
     for (const x of r.receipts) {
       await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'JobWorkReturn', entityId: x.id, after: { ...x, receiveNumber: r.receiveNumber, jobWorkerId: data.jobWorkerId, flags: r.flags } })
-      await autoStickers({ sourceType: 'JOB_WORK_RETURN', sourceId: x.id }, userId)
+      // By sticker, only what came back by quantity is stickered by the usual rule (docs/15 §24 B4).
+      if (!x.byRolls) await autoStickers({ sourceType: 'JOB_WORK_RETURN', sourceId: x.id }, userId)
+      else if (x.autoLines.length) await autoStickers({ sourceType: 'JOB_WORK_RETURN', sourceId: x.id, lines: x.autoLines }, userId)
     }
   }
   const numbers = r.receipts.map((x) => x.returnNumber).join(', ')

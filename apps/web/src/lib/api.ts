@@ -20,6 +20,8 @@ export class ApiError extends Error {
     public code?: string,
     /** Field-level messages from Zod, keyed by path. */
     public fieldErrors?: Record<string, string>,
+    /** What the screen needs to offer a way out (the server's AppError `data`). */
+    public data?: unknown,
   ) {
     super(message)
     this.name = 'ApiError'
@@ -142,6 +144,7 @@ async function request<T>(path: string, init: RequestInit = {}, isRetry = false)
       res.status,
       body?.code,
       toFieldErrors(body?.errors),
+      body?.data,
     )
   }
 

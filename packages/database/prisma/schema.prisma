@@ -5215,12 +5215,24 @@ model JobWorkReturnLine {
   lostReasonId String?
   lostReason   LossReason? @relation("JobWorkReturnLostReason", fields: [lostReasonId], references: [id], onDelete: Restrict)
   lostPaidBy   LossPaidBy?
+  /// Of what came back on this line, how much was received by count: rolls whose
+  /// stickers could not be read, given new stickers (docs/15 §24 B11). 0 when every
+  /// roll was scanned or picked. With its one reason, picked by the clerk.
+  byCountQty    Decimal               @default(0) @db.Decimal(10, 3)
+  byCountReason JobWorkByCountReason?
   charges      JobWorkCharge[]
   proposals    JobWorkProposal[]
   scraps       JobWorkScrap[]
   @@index([orderLineId])
   @@index([damagedReasonId])
   @@map("job_work_return_lines")
+}
+
+/// Why rolls came back from a job worker by count, not by their stickers (docs/15 §24 B11).
+enum JobWorkByCountReason {
+  TORN_OR_MISSING
+  REROLLED_OR_JOINED
+  CANT_TELL
 }
 
 /// Material sent on from one job worker to another (29 Nov 2026): how much of

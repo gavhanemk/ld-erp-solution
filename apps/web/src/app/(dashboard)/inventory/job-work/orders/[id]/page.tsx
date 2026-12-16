@@ -12,6 +12,7 @@ import { ReceiveJobWorkDialog, SendJobWorkDialog } from '@/components/inventory/
 import { StickersReady } from '@/components/packages/StickersReady'
 import { SettleTab } from '@/components/inventory/jobWorkOrders/SettleTab'
 import { ScrapSection } from '@/components/inventory/jobWorkOrders/ScrapSection'
+import { MaterialBalance } from '@/components/inventory/jobWorkOrders/MaterialBalance'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import {
   ORDER_STATUS,
@@ -90,6 +91,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   const mayEdit = can('inventory', 'edit')
   const maySend = can('inventory', 'create')
 
+  // Each read of the order: the material balance reads its figures again with it.
+  const [reads, setReads] = useState(0)
   const load = useCallback(async () => {
     setLoading(true)
     try {
@@ -99,6 +102,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
       ])
       setOrder(o.data)
       setHistory(h.data)
+      setReads((k) => k + 1)
       setError(null)
     } catch (err) {
       setError(apiErrorMessage(err, 'Could not load the order.'))
@@ -378,6 +382,8 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
             </table>
           </div>
           )}
+
+          {!floor && <MaterialBalance orderId={order.id} version={reads} />}
 
           {!floor && (
           <div className="glass-card overflow-x-auto">

@@ -19,6 +19,7 @@ import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
 import { isAdminRole } from '@/lib/access'
 import { itemShade } from '@/lib/items'
+import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 
 /**
  * Working on an approved requisition: three forms in one window, one tab each.
@@ -258,6 +259,8 @@ export function ProcessDialog({
   )
 
   const mo = linkedMo ?? mr.mo ?? null
+  // What of the MO's material already went to a job worker on Send out: issuing it too sends it twice (owner, 15 Dec 2026).
+  const moOut = useMoMaterialOut(mo?.id, mr.lines.map((l) => l.item.id))
   /** What a line is for, less the MO the top already names: "Packing", not "For MO-2627-0002 — Packing". */
   const forWhat = (l: Line) => {
     const p = l.purpose?.trim() ?? ''
@@ -1052,6 +1055,7 @@ export function ProcessDialog({
             ) : summary.ready + summary.partly > 0 ? (
               // Approved, so it can be handed over by scanning: stock comes down with each sticker.
               <>
+                {mo && <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />}
                 {/* Which items are being issued, named first, so nobody has to guess from a packet list. */}
                 <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
                   <p className="text-xs font-semibold uppercase tracking-wide text-primary">You are issuing</p>

@@ -2,7 +2,7 @@ import { Router } from 'express'
 import type { JobWorkOrderStatus, Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
-import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { AppError } from '../middleware/errorHandler'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
@@ -224,17 +224,19 @@ router.post('/alerts/notify', requirePermission(MODULE, 'approve'), async (_req,
 /**
  * GET /:id/figures — R17: each line's figures (a floor order: the order's, in
  * pieces) — sent, settled, pending, received, passed, rework out, rejected,
- * damaged, billable, billed, days out, return-by. The reports count from the same.
+ * damaged there and at inspection, billable, billed, days out, return-by — and
+ * its material balance, the two rows that each add up (owner, 15 Dec 2026), with
+ * what the line comes back as, for the second row's unit. The reports count from the same.
  */
 router.get('/:id/figures', requirePermission(MODULE, 'view'), async (req, res) => {
-  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { id: true, source: true, lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItem: { select: { name: true, uom: { select: { symbol: true } } } } } } } })
+  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { id: true, source: true, lines: { orderBy: { lineNo: 'asc' }, select: { id: true, lineNo: true, inputItem: { select: { name: true, uom: { select: { symbol: true } } } }, outputItem: { select: { name: true, uom: { select: { symbol: true } } } } } } } })
   if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
   if (o.source === 'FLOOR') {
     const f = (await floorOrderFigures(prisma, { id: o.id })).get(o.id) ?? null
     return res.json({ success: true, data: { order: f, lines: [] } })
   }
   const byLine = await orderLineFigures(prisma, [o.id])
-  res.json({ success: true, data: { order: null, lines: o.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, item: l.inputItem.name, unit: l.inputItem.uom?.symbol ?? '', figures: byLine.get(l.id) ?? null })) } })
+  res.json({ success: true, data: { order: null, lines: o.lines.map((l) => ({ id: l.id, lineNo: l.lineNo, item: l.inputItem.name, unit: l.inputItem.uom?.symbol ?? '', backAs: l.outputItem.name, backUnit: l.outputItem.uom?.symbol ?? '', figures: byLine.get(l.id) ?? null })) } })
 })
 
 router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
@@ -273,6 +275,41 @@ router.get('/rate-preview', requirePermission(MODULE, 'view'), async (req: AuthR
       dueBack: resolved.turnaroundDays != null ? new Date(on.getTime() + resolved.turnaroundDays * 86_400_000) : null,
     },
   })
+})
+
+/**
+ * GET /worker-processes — which process each job worker does for us, read off
+ * the rate card (Masters → Job Work Rates): one row per job worker and process
+ * with a rate in force today. The pickers on Send out and on the Production
+ * Floor's Send on list a process's job workers first (owner, 15 Dec 2026).
+ * Floor users read it too, so Job Work or Production view is enough; the rate
+ * shows only to those who see purchase money, and only when the card has one
+ * rate for the pair (not one per style or category).
+ */
+router.get('/worker-processes', requireAnyPermission([[MODULE, 'view'], ['production', 'view']]), async (req: AuthRequest, res) => {
+  const now = new Date()
+  const cards = await prisma.jobWorkRate.findMany({
+    where: {
+      isActive: true,
+      jobWorkerId: { not: null },
+      effectiveFrom: { lte: now },
+      OR: [{ effectiveTo: null }, { effectiveTo: { gte: now } }],
+      operation: { isActive: true },
+    },
+    select: { jobWorkerId: true, operationId: true, operation: { select: { name: true } }, basis: true, rate: true, styleId: true, itemCategoryId: true },
+  })
+  const money = seesMoney(req)
+  const pairs = new Map<string, { jobWorkerId: string; operationId: string; process: string; rates: Set<string>; basis: string; rate: number }>()
+  for (const c of cards) {
+    const key = `${c.jobWorkerId}|${c.operationId}`
+    const pair = pairs.get(key) ?? { jobWorkerId: c.jobWorkerId!, operationId: c.operationId, process: c.operation.name, rates: new Set<string>(), basis: c.basis, rate: Number(c.rate) }
+    pair.rates.add(`${c.basis}|${c.rate}|${c.styleId ?? ''}|${c.itemCategoryId ?? ''}`)
+    pairs.set(key, pair)
+  }
+  const data = [...pairs.values()]
+    .map(({ rates, rate, basis, ...p }) => ({ ...p, rate: money && rates.size === 1 ? rate : null, basis: rates.size === 1 ? basis : null, varies: rates.size > 1 }))
+    .sort((a, b) => a.process.localeCompare(b.process))
+  res.json({ success: true, data })
 })
 
 /**

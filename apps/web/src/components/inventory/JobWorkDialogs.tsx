@@ -12,12 +12,25 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import type { InwardRef } from '@/components/packages/InwardStickers'
 import type { OutwardRef } from '@/components/packages/packageTypes'
-import { ORDER_STATUS, itemLabel, type JobWorkMode, type JobWorkOrder, type LossReason, type PendingLine, type Sending } from './jobWorkOrders/orderTypes'
+import {
+  ORDER_STATUS,
+  WORKER_PROCESSES_URL,
+  itemLabel,
+  workerRateWords,
+  type JobWorkMode,
+  type JobWorkOrder,
+  type LossReason,
+  type PendingLine,
+  type Sending,
+  type WorkerProcess,
+} from './jobWorkOrders/orderTypes'
 import { settleFigures } from './jobWorkOrders/settle'
 import { InspectDialog, ReasonSelect } from './jobWorkOrders/InspectDialog'
+import { BY_COUNT_REASONS, ScanBox, StickersBackBlock, emptyStickers, findSticker, onStickers, rollRow, stickerPayload, stickerProblem, stickerTotals, type StickerState } from './jobWorkOrders/StickersBack'
 import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { transporterFormFields } from '@/components/masters/transporterFormFields'
+import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 
 /**
  * Sending material out to a job worker, and receiving it back.
@@ -201,6 +214,8 @@ interface OutLine {
   changeValue: boolean
   /** The order line it sends; none on a Quick order's lines. */
   orderLineId?: string
+  /** Sent on from a job worker without picking its rolls: why (docs/15 §24 B12-1). */
+  byCountReason?: string
 }
 
 const emptyOut = (): OutLine => ({ categoryId: '', subCategoryId: '', itemId: '', qty: '', whose: OURS, rolls: [], value: '', changeValue: false })
@@ -412,6 +427,7 @@ export function SendJobWorkDialog({
   const [items, setItems] = useState<ItemOption[]>([])
   const [warehouses, setWarehouses] = useState<Option[]>([])
   const [processes, setProcesses] = useState<ProcessOption[]>([])
+  const [cards, setCards] = useState<WorkerProcess[]>([])
   const [mos, setMos] = useState<MoOption[]>([])
   const [sos, setSos] = useState<OrderOption[]>([])
   const [held, setHeld] = useState<Held[]>([])
@@ -474,6 +490,8 @@ export function SendJobWorkDialog({
   // A store standing for job workers' floors: the units with material out in it.
   const [atStore, setAtStore] = useState<Array<{ id: string; name: string; challans: number }>>([])
   const [fromJobWorkerId, setFromJobWorkerId] = useState('')
+  // Sent on with no rolls picked from a line that went on stickers: the server asks why (B12-1).
+  const [askByCount, setAskByCount] = useState(false)
   const [eWay, setEWay] = useState<EWayCheck | null>(null)
 
   const [saving, setSaving] = useState(false)
@@ -486,7 +504,7 @@ export function SendJobWorkDialog({
     let cancelled = false
     void (async () => {
       try {
-        const [s, i, w, p, m, o, opening] = await Promise.all([
+        const [s, i, w, p, m, o, opening, c] = await Promise.all([
           // Job workers only, and active: a switched-off unit, item or store is not offered for anything new.
           api.get<{ data: Option[] }>('/masters/suppliers?limit=200&active=true&isJobWorker=true'),
           // Every item, not the first 200: one fabric item a design and colour reaches that soon.
@@ -497,6 +515,8 @@ export function SendJobWorkDialog({
           api.get<{ data: MoOption[] }>('/production/orders?open=1&limit=200').catch(() => ({ data: [] as MoOption[] })),
           api.get<{ data: OrderOption[] }>('/sales/orders/options?open=1').catch(() => ({ data: [] as OrderOption[] })),
           openedOn ? api.get<{ data: JobWorkOrder }>(`/inventory/job-work/orders/${openedOn}`, { fresh: true }).catch(() => null) : null,
+          // Who does which process, off the rate card: only orders the lists, so it never stops the form.
+          api.get<{ data: WorkerProcess[] }>(WORKER_PROCESSES_URL).catch(() => ({ data: [] as WorkerProcess[] })),
         ])
         if (cancelled) return
         const own = opening?.data ?? null
@@ -506,6 +526,7 @@ export function SendJobWorkDialog({
         setItems(i.filter((it) => !isExpenseItem(it)))
         setWarehouses(w.data)
         setProcesses(p.data)
+        setCards(c.data)
         // A finished or closed MO takes no more work.
         setMos(m.data.filter((x) => !['COMPLETED', 'CLOSED'].includes(x.status)))
         setSos(o.data)
@@ -611,6 +632,22 @@ export function SendJobWorkDialog({
   const store = sending?.stores[0] ?? null
   const toWarehouseId = store?.id ?? ''
   const workerName = workers.find((w) => w.id === jobWorkerId)?.name ?? 'The job worker'
+  // The rate card says who does which process (owner, 15 Dec 2026): shown under each job
+  // worker, and the picked one's processes come first in the Process list.
+  const cardsOf = (id: string) => cards.filter((c) => c.jobWorkerId === id)
+  const processesOf = (id: string) => {
+    const names = cardsOf(id).map((c) => c.process)
+    return names.length > 3 ? `${names.slice(0, 3).join(' · ')} +${names.length - 3} more` : names.join(' · ') || undefined
+  }
+  const workerCards = new Map(cardsOf(jobWorkerId).map((c) => [c.operationId, c]))
+  const processOption = (p: ProcessOption) => {
+    const card = workerCards.get(p.id)
+    return (
+      <option key={p.id} value={p.id} data-sub={card ? `${p.code} · ${workerRateWords(card)}` : p.code}>
+        {p.name}
+      </option>
+    )
+  }
 
   // It never leaves from the store it is going to.
   useEffect(() => {
@@ -647,6 +684,10 @@ export function SendJobWorkDialog({
   const converts = quick && operation?.jobWorkMode === 'CONVERTS'
   const mo = mos.find((m) => m.id === moId)
   const so = sos.find((s) => s.id === soId)
+  // The MO this send is for, and what of its material already went out on a requisition:
+  // the same fabric issued to the floor and sent to a job worker is sent twice (owner, 15 Dec 2026).
+  const forMo = order ? order.mo : quick && forKind === 'MO' && mo ? { id: mo.id, moNumber: mo.moNumber } : null
+  const moOut = useMoMaterialOut(forMo?.id, (order ? orderRows : lines).map((l) => l.itemId))
   // An open order of theirs for the same process and the same MO or sales order: offered before a new one.
   const sameOpen =
     quick && operationId
@@ -900,6 +941,7 @@ export function SendJobWorkDialog({
             // Sent only when typed: where none is known, or to change it — a manager then approves.
             ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
             ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
+            ...(!l.rolls.length && l.byCountReason ? { byCountReason: l.byCountReason } : {}),
           }
         }),
         requestId: requestId.current,
@@ -908,6 +950,7 @@ export function SendJobWorkDialog({
       // The picked rolls' stickers moved with the goods on the server.
       onSaved(res.message ?? `${res.data.challanNumber} saved.`, { type: 'JOB_WORK', id: res.data.id })
     } catch (err) {
+      if (err instanceof ApiError && err.code === 'PICK_ROLLS_OR_BY_COUNT') setAskByCount(true)
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
     } finally {
       setSaving(false)
@@ -1011,11 +1054,37 @@ export function SendJobWorkDialog({
   /** The line's rolls in the store, under it: required for a customer's, a choice for ours. */
   const rollRow = (line: OutLine, i: number, uom: string, span: number) => {
     const info = rollsOf(line)
-    if (!info) return null
+    // Sent on from a job worker with no rolls picked: by count, with a reason, once the server asks (B12-1).
+    const why = askByCount && atStore.length > 0 && Boolean(fromJobWorkerId) && !line.rolls.length && num(line.qty) > 0
+    if (!info && !why) return null
+    const reasonBox = why ? (
+      <label className="mt-2 block max-w-sm">
+        <span className="form-label">No rolls picked: sent on by count, because…</span>
+        <SmartSelect className={`form-input h-9 ${!line.byCountReason ? 'border-amber-500/60' : ''}`} value={line.byCountReason ?? ''} onChange={(e) => setLine(i, { byCountReason: e.target.value })} aria-label={`${nameOf(line)}: why sent on by count`}>
+          <option value="">Pick the reason, or pick the rolls…</option>
+          {BY_COUNT_REASONS.map((x) => (
+            <option key={x.value} value={x.value} data-sub={x.sub}>
+              {x.label}
+            </option>
+          ))}
+        </SmartSelect>
+      </label>
+    ) : null
+    if (!info) {
+      return (
+        <tr>
+          <td />
+          <td colSpan={span} className="pb-3 pt-0">
+            {reasonBox}
+          </td>
+        </tr>
+      )
+    }
     return (
       <tr>
         <td />
         <td colSpan={span} className="pb-3 pt-0">
+          {reasonBox}
           <RollPicker
             info={info}
             picked={line.rolls}
@@ -1107,7 +1176,7 @@ export function SendJobWorkDialog({
             >
               <option value="">{loadingLists ? 'Loading...' : 'Choose a job worker...'}</option>
               {workers.map((w) => (
-                <option key={w.id} value={w.id}>
+                <option key={w.id} value={w.id} data-sub={processesOf(w.id)}>
                   {w.name}
                 </option>
               ))}
@@ -1216,13 +1285,18 @@ export function SendJobWorkDialog({
                 <Req>Process</Req>
                 <SmartSelect className="form-input" value={operationId} onChange={(e) => setOperationId(e.target.value)} disabled={loadingLists} aria-label="Process">
                   <option value="">{loadingLists ? 'Loading...' : 'Pick the process'}</option>
-                  {processes.map((p) => (
-                    <option key={p.id} value={p.id} data-sub={p.code}>
-                      {p.name}
-                    </option>
-                  ))}
+                  {workerCards.size > 0 && processes.some((p) => !workerCards.has(p.id)) ? (
+                    <>
+                      <optgroup label={`${workerName} does`}>{processes.filter((p) => workerCards.has(p.id)).map(processOption)}</optgroup>
+                      <optgroup label="Other processes">{processes.filter((p) => !workerCards.has(p.id)).map(processOption)}</optgroup>
+                    </>
+                  ) : (
+                    processes.map(processOption)
+                  )}
                 </SmartSelect>
-                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From Masters → Processes</span>
+                <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+                  {workerCards.size ? `${workerName}'s processes first, from Masters → Job Work Rates` : 'From Masters → Processes'}
+                </span>
               </label>
               <label className="block min-w-0">
                 <span className="form-label">For</span>
@@ -1291,6 +1365,8 @@ export function SendJobWorkDialog({
           </>
         )}
       </Section>
+
+      {forMo && <MoMaterialWarning moNumber={forMo.moNumber} out={moOut} about="requisition" />}
 
       <Section
         icon={Boxes}
@@ -1705,12 +1781,14 @@ interface BackRow {
   actualUseReason: string
   /** '' settles the oldest challan first. */
   challanLineId: string
+  /** A line that went out on stickers comes back by them (docs/15 §24). */
+  st: StickerState
 }
 
 /** Out on more than one round (first time, rework 1, rework 2…): each line names its challan (R32). */
 const mixedRounds = (p: PendingLine) => new Set(p.challanLines.map((c) => c.reworkRound)).size > 1
 
-const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '' })
+const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '', st: emptyStickers() })
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 /** What Receive back saved: the receipts (one per challan settled), and how much waits for inspection. */
@@ -1721,6 +1799,8 @@ interface Received {
   receipts: Array<{ id: string; returnNumber: string; challanNumber: string; challanStatus: string }>
   toInspect: number
   stickers?: InwardRef
+  /** Rolls picked from the list (their sticker torn): reprint each (docs/15 §24 B12-3). */
+  reprint: Array<{ id: string; code: string }>
 }
 
 /**
@@ -1797,6 +1877,10 @@ export function ReceiveJobWorkDialog({
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<Received | null>(null)
   const [inspecting, setInspecting] = useState(false)
+  // By sticker (docs/15 §24): the scan box, and a refusal naming stickers still open on a line it settles.
+  const [scan, setScan] = useState('')
+  const [scanNote, setScanNote] = useState<{ ok: boolean; text: string } | null>(null)
+  const [stillOpen, setStillOpen] = useState<{ challanLineId: string; stickers: Array<{ id: string; code: string; qty: number }> } | null>(null)
   // One id until it saves: a double click or a retry is the same receipt, made once (D11).
   const requestId = useRef(newRequestId())
   const receiver = (currentUser() as { name?: string } | null)?.name ?? 'You'
@@ -1881,7 +1965,28 @@ export function ReceiveJobWorkDialog({
   const inUom = (p: PendingLine) => p.inputItem.uom?.symbol ?? ''
   const outUom = (p: PendingLine) => (converts(p) ? p.outputItem : p.inputItem).uom?.symbol ?? ''
   const backName = (p: PendingLine) => (converts(p) ? p.outputItem : p.inputItem).name
-  const filledRow = (r: BackRow) => [r.received, r.unworked, r.loss, r.damaged].some((v) => num(v) > 0)
+  const filledRow = (r: BackRow) => [r.received, r.unworked, r.loss, r.damaged].some((v) => num(v) > 0) || r.st.rolls.length > 0 || r.st.byCount.on || r.st.shorts.length > 0
+  /** Each code to the line it is on: still there, or closed by count earlier. */
+  const scanIn = () => {
+    const code = scan.trim()
+    if (!code) return
+    for (const p of sorted) {
+      const found = findSticker(p, code)
+      if (!found) continue
+      const r = rowOf(p)
+      if (r.st.rolls.some((x) => x.packageId === found.sticker.id)) {
+        setScanNote({ ok: false, text: `${found.sticker.code} is counted already.` })
+      } else {
+        setRow(p.orderLineId, { st: { ...r.st, rolls: [...r.st.rolls, rollRow(found, true, converts(p))] } })
+        // The line may be far down a long list: brought into view, scan box kept in reach.
+        setTimeout(() => document.getElementById(`back-${p.orderLineId}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 50)
+        setScanNote({ ok: true, text: `${found.sticker.code} on ${found.line.stickers.label} (${p.order.orderNumber})${found.sticker.wasClosed ? ': closed by count earlier, it opens again' : ''}.` })
+      }
+      setScan('')
+      return
+    }
+    setScanNote({ ok: false, text: `${code} is not out with ${workerName} on a sticker.` })
+  }
 
   /** Still out on the challan picked, or on the whole order line. */
   const outOf = (p: PendingLine, r: BackRow) => (r.challanLineId ? (p.challanLines.find((c) => c.id === r.challanLineId)?.out ?? 0) : p.pending)
@@ -1921,6 +2026,11 @@ export function ReceiveJobWorkDialog({
       const r = rowOf(p)
       const name = `${backName(p)} on ${p.order.orderNumber}`
       if (!storeOf(p, r)) return setError(`${name}: pick the store it comes into.`)
+      if (onStickers(p)) {
+        const problem = stickerProblem(r.st, p, converts(p))
+        if (problem) return setError(`${name}: ${problem}`)
+        continue
+      }
       const f = figuresOf(p, r)
       // Better yield rests on a setting not every role can read: when it is not known here, the server decides.
       if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return setError(`${name}: ${f.problem.message}`)
@@ -1944,6 +2054,18 @@ export function ReceiveJobWorkDialog({
         requestId: requestId.current,
         lines: filled.map((p) => {
           const r = rowOf(p)
+          // By sticker: the server works the quantities out from the rolls (docs/15 §24).
+          if (onStickers(p)) {
+            const t = stickerTotals(r.st, converts(p))
+            const came = converts(p) ? t.madeInto : t.back
+            return {
+              orderLineId: p.orderLineId,
+              receivedQty: 0,
+              ...(r.their != null || came > 0 ? { theirQty: num(r.their ?? String(came)) } : {}),
+              warehouseId: storeOf(p, r),
+              stickers: stickerPayload(r.st, converts(p)),
+            }
+          }
           return {
             orderLineId: p.orderLineId,
             ...(r.challanLineId ? { challanLineId: r.challanLineId } : {}),
@@ -1963,9 +2085,15 @@ export function ReceiveJobWorkDialog({
       // Each receipt has its stickers made; the window opens on the first, the rest wait in Ready to print.
       const first = res.data.receipts[0]
       const stickers: InwardRef | undefined = first ? { type: 'JOB_WORK_RETURN', id: first.id } : undefined
-      if (res.data.toInspect > 0) setDone({ message: res.message, receiveNumber: res.data.receiveNumber, receipts: res.data.receipts, toInspect: res.data.toInspect, stickers })
+      const reprint = filled.flatMap((p) => (onStickers(p) ? rowOf(p).st.rolls.filter((x) => !x.scanned && num(x.back) > 0).map((x) => ({ id: x.packageId, code: x.code })) : []))
+      if (res.data.toInspect > 0 || reprint.length) setDone({ message: res.message, receiveNumber: res.data.receiveNumber, receipts: res.data.receipts, toInspect: res.data.toInspect, stickers, reprint })
       else onSaved(res.message, stickers)
     } catch (err) {
+      // A line it settles still has a sticker open there: say which, and offer the three ways out (B12-5).
+      if (err instanceof ApiError && err.code === 'STICKER_STILL_OPEN' && err.data && typeof err.data === 'object') {
+        const d = err.data as { challanLineId: string; stickers: Array<{ id: string; code: string; qty: number }> }
+        if (d.challanLineId && Array.isArray(d.stickers)) setStillOpen({ challanLineId: d.challanLineId, stickers: d.stickers })
+      }
       setError(apiErrorMessage(err))
     } finally {
       setSaving(false)
@@ -1987,33 +2115,54 @@ export function ReceiveJobWorkDialog({
         />
       )
     }
+    const reprintLink = done.reprint.length ? `/print/packages?ids=${done.reprint.map((x) => x.id).join(',')}` : null
     return (
       <FormFrame
-        icon={ClipboardCheck}
-        title="Inspect now?"
+        icon={done.toInspect > 0 ? ClipboardCheck : Printer}
+        title={done.toInspect > 0 ? 'Inspect now?' : 'Reprint the torn stickers'}
         subtitle={done.message}
         width="max-w-xl"
         primary={
-          <button type="button" className="btn-primary" onClick={() => setInspecting(true)}>
-            <ClipboardCheck size={15} /> Inspect now
-          </button>
+          done.toInspect > 0 ? (
+            <button type="button" className="btn-primary" onClick={() => setInspecting(true)}>
+              <ClipboardCheck size={15} /> Inspect now
+            </button>
+          ) : (
+            <a className="btn-primary" href={reprintLink!} target="_blank" rel="noreferrer">
+              <Printer size={15} /> Reprint {done.reprint.length} {done.reprint.length === 1 ? 'sticker' : 'stickers'}
+            </a>
+          )
         }
         footer={
           <>
+            {done.toInspect > 0 && reprintLink && (
+              <a className="btn-secondary" href={reprintLink} target="_blank" rel="noreferrer">
+                <Printer size={15} /> Reprint {done.reprint.length} {done.reprint.length === 1 ? 'sticker' : 'stickers'}
+              </a>
+            )}
             <a className="btn-secondary" href={`/print/job-work-receive/${done.receiveNumber}`} target="_blank" rel="noreferrer">
               <Printer size={15} /> Print {done.receiveNumber}
             </a>
             <button type="button" className="btn-secondary" onClick={later}>
-              Later
+              {done.toInspect > 0 ? 'Later' : 'Done'}
             </button>
           </>
         }
         onClose={later}
       >
-        <p className="text-sm text-foreground">
-          {done.toInspect} {done.toInspect === 1 ? 'line waits' : 'lines wait'} in the store as <b>To inspect</b>: not used, sent or sold until inspected.
-        </p>
-        <p className="text-muted-foreground mt-1 text-xs">Later puts {done.toInspect === 1 ? 'it' : 'them'} on the To inspect tab of Job Work Out.</p>
+        {done.toInspect > 0 && (
+          <>
+            <p className="text-sm text-foreground">
+              {done.toInspect} {done.toInspect === 1 ? 'line waits' : 'lines wait'} in the store as <b>To inspect</b>: not used, sent or sold until inspected.
+            </p>
+            <p className="text-muted-foreground mt-1 text-xs">Later puts {done.toInspect === 1 ? 'it' : 'them'} on the To inspect tab of Job Work Out.</p>
+          </>
+        )}
+        {done.reprint.length > 0 && (
+          <p className={`text-sm text-foreground ${done.toInspect > 0 ? 'mt-3' : ''}`}>
+            Picked from the list, not scanned: {done.reprint.map((x) => x.code).join(', ')}. Print {done.reprint.length === 1 ? 'its sticker' : 'their stickers'} again and put {done.reprint.length === 1 ? 'it' : 'them'} on the {done.reprint.length === 1 ? 'roll' : 'rolls'}.
+          </p>
+        )}
       </FormFrame>
     )
   }
@@ -2184,6 +2333,7 @@ export function ReceiveJobWorkDialog({
           <p className="text-muted-foreground text-sm">Nothing is out with {workerName} on a job work order.</p>
         ) : (
           <div className="space-y-4">
+            {sorted.some(onStickers) && <ScanBox value={scan} onChange={setScan} onScan={scanIn} note={scanNote} />}
             {groups.map((g) => (
               <div key={g.order.id}>
                 <div className="mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
@@ -2241,7 +2391,7 @@ export function ReceiveJobWorkDialog({
                       </div>
                     )
                     return (
-                      <div key={p.orderLineId} className={`rounded-lg border p-3 ${bad ? 'border-red-500/40' : 'border-border'}`}>
+                      <div key={p.orderLineId} id={`back-${p.orderLineId}`} className={`rounded-lg border p-3 ${bad ? 'border-red-500/40' : 'border-border'}`}>
                         <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
                           <div className="min-w-0 text-sm">
                             <span className="font-medium text-foreground">{itemLabel(p.inputItem)}</span>
@@ -2265,6 +2415,7 @@ export function ReceiveJobWorkDialog({
                                 </div>
                               )}
                             </div>
+                            {!onStickers(p) && (
                             <button
                               type="button"
                               className="btn-ghost h-7 px-2 text-xs"
@@ -2274,9 +2425,28 @@ export function ReceiveJobWorkDialog({
                             >
                               More{hiddenSet ? ' •' : ''} {r.more ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
                             </button>
+                            )}
                           </div>
                         </div>
 
+                        {onStickers(p) ? (
+                          <StickerLineBody
+                            p={p}
+                            r={r}
+                            conv={conv}
+                            stores={stores}
+                            loadingLists={loadingLists}
+                            storeId={storeOf(p, r)}
+                            reasons={reasons}
+                            workerName={workerName}
+                            inUom={inUom(p)}
+                            outUom={outUom(p)}
+                            onRow={(patch) => setRow(p.orderLineId, patch)}
+                            stillOpen={stillOpen && p.challanLines.some((c) => c.id === stillOpen.challanLineId) ? stillOpen.stickers : null}
+                            onStillOpenDone={() => setStillOpen(null)}
+                          />
+                        ) : (
+                        <>
                         <div className={`mt-2 grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 ${conv ? 'lg:grid-cols-6' : 'lg:grid-cols-4'}`}>
                           <label className="block min-w-0">
                             <span className="form-label">Received</span>
@@ -2352,6 +2522,8 @@ export function ReceiveJobWorkDialog({
 
                         {checkLine(p, r)}
                         {transitNote(p, r)}
+                        </>
+                        )}
                       </div>
                     )
                   })}
@@ -2362,6 +2534,101 @@ export function ReceiveJobWorkDialog({
         )}
       </Section>
     </FormFrame>
+  )
+}
+
+/**
+ * One order line on Receive back that went out on stickers (docs/15 §24): their
+ * challan's count and the store it comes into, the sticker table, and what the
+ * stickers add up to.
+ */
+function StickerLineBody({
+  p,
+  r,
+  conv,
+  stores,
+  loadingLists,
+  storeId,
+  reasons,
+  workerName,
+  inUom,
+  outUom,
+  onRow,
+  stillOpen,
+  onStillOpenDone,
+}: {
+  p: PendingLine
+  r: BackRow
+  conv: boolean
+  stores: StoreOption[]
+  loadingLists: boolean
+  storeId: string
+  reasons: LossReason[]
+  workerName: string
+  inUom: string
+  outUom: string
+  onRow: (patch: Partial<BackRow>) => void
+  stillOpen: Array<{ id: string; code: string; qty: number }> | null
+  onStillOpenDone: () => void
+}) {
+  const t = stickerTotals(r.st, conv)
+  const came = conv ? t.madeInto : t.back
+  const name = (conv ? p.outputItem : p.inputItem).name
+  const parts = [
+    !conv && t.back > 0 && `${fmt(t.back)} ${inUom} back processed`,
+    conv && t.madeInto > 0 && `${fmt(t.madeInto)} ${outUom} made from ${fmt(t.used)} ${inUom}`,
+    t.unused > 0 && `${fmt(t.unused)} ${inUom} back unused`,
+    t.byCount > 0 && `${fmt(t.byCount)} of it by count`,
+    t.loss > 0 && `${fmt(t.loss)} ${inUom} process loss`,
+    t.damaged > 0 && `${fmt(t.damaged)} ${inUom} damaged there`,
+    t.short > 0 && `${fmt(t.short)} ${inUom} short, held against ${workerName}`,
+  ].filter(Boolean)
+  return (
+    <div className="mt-2 space-y-2.5">
+      <div className="grid grid-cols-1 gap-x-3 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
+        <label className="block min-w-0">
+          <span className="form-label">Their challan says</span>
+          <div className="relative">
+            <StepInput decimals className="form-input pr-10 text-right" value={r.their ?? (came > 0 ? String(came) : '')} onValueChange={(v) => onRow({ their: v })} placeholder="0" aria-label={`Their challan says: ${name}`} />
+            <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">{conv ? outUom : inUom}</span>
+          </div>
+          {r.their != null && (
+            <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => onRow({ their: null })}>
+              Same as counted
+            </button>
+          )}
+        </label>
+        <label className="block min-w-0">
+          <span className="form-label">Into store</span>
+          <SmartSelect className="form-input" value={storeId} onChange={(e) => onRow({ warehouseId: e.target.value })} disabled={loadingLists} aria-label={`Into store: ${name}`}>
+            <option value="">{loadingLists ? 'Loading...' : 'Choose a store...'}</option>
+            {stores.map((s) => (
+              <option key={s.id} value={s.id}>
+                {s.name}
+              </option>
+            ))}
+          </SmartSelect>
+        </label>
+      </div>
+      <StickersBackBlock
+        p={p}
+        st={r.st}
+        onChange={(st) => onRow({ st })}
+        reasons={reasons}
+        workerName={workerName}
+        converts={conv}
+        inUom={inUom}
+        outUom={outUom}
+        stillOpen={stillOpen}
+        onStillOpenDone={onStillOpenDone}
+      />
+      {parts.length > 0 && <p className="text-xs tabular-nums text-emerald-600">{parts.join(' · ')}</p>}
+      {r.their != null && Math.abs(num(r.their) - came) > 0.0005 && (
+        <p className="text-muted-foreground text-xs">
+          {num(r.their) > came ? 'Short' : 'Excess'} in transit: their challan says {fmt(num(r.their))}, {fmt(came)} counted — held against {workerName}.
+        </p>
+      )}
+    </div>
   )
 }
 

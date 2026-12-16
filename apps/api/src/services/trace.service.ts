@@ -8,6 +8,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { scanWhere } from './package.service'
 import { rollChangesInWords, rollPlace } from './purchaseRolls.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
+import { BACK_REF, BY_COUNT_EVENT, BY_COUNT_REF, CANCELLED_REF, JOB_WORK_OUT_REF, MADE_INTO_EVENT, REOPEN_REF, REWORK_HOLD_REF, SENT_ON_BY_COUNT_REF, UNUSED_REF } from './jobWork/rollsBack.service'
 
 /*
  * Track & trace: one place to look anything up — a garment by its tag, an
@@ -220,6 +221,86 @@ const PACKAGE_MOVE: Record<string, { phase: Phase; title: string; minor?: boolea
   RETURNED: { phase: 'return', title: 'Back in a store' },
 }
 
+type PackageMoveRow = { type: string; qty: unknown; notes: string | null; referenceType: string | null; referenceId: string | null; referenceNumber: string | null }
+type JobWorkDocs = {
+  challans: Map<string, { number: string; worker: string; onward: boolean; rework: boolean; cancelled: boolean }>
+  receipts: Map<string, { number: string; worker: string; cancelled: boolean }>
+  inspections: Map<string, { number: string; cancelled: boolean }>
+}
+
+/** The job-work documents a sticker's moves name: challans, receipts, inspections — with who and whether since cancelled. */
+async function jobWorkDocsOf(moves: PackageMoveRow[]): Promise<JobWorkDocs> {
+  const ids = (refs: string[]) => [...new Set(moves.filter((m) => m.referenceId && refs.includes(m.referenceType ?? '')).map((m) => m.referenceId!))]
+  const challanIds = ids([JOB_WORK_OUT_REF, 'JOB_WORK_CHALLAN_CANCELLED', SENT_ON_BY_COUNT_REF, CANCELLED_REF])
+  const receiptIds = ids([BACK_REF, UNUSED_REF, BY_COUNT_REF, REOPEN_REF, CANCELLED_REF])
+  const inspectionIds = ids(['JOB_WORK_INSPECTION', 'JOB_WORK_INSPECTION_CANCELLED', REWORK_HOLD_REF])
+  const [challans, receipts, inspections] = await Promise.all([
+    challanIds.length
+      ? prisma.jobWorkChallan.findMany({ where: { id: { in: challanIds } }, select: { id: true, challanNumber: true, status: true, purpose: true, fromJobWorkerId: true, jobWorker: { select: { name: true } } } })
+      : [],
+    receiptIds.length
+      ? prisma.jobWorkReturn.findMany({ where: { id: { in: receiptIds } }, select: { id: true, returnNumber: true, cancelledAt: true, challan: { select: { jobWorker: { select: { name: true } } } } } })
+      : [],
+    inspectionIds.length ? prisma.jobWorkInspection.findMany({ where: { id: { in: inspectionIds } }, select: { id: true, inspectionNumber: true, cancelledAt: true } }) : [],
+  ])
+  return {
+    challans: new Map(challans.map((c) => [c.id, { number: c.challanNumber, worker: c.jobWorker.name, onward: !!c.fromJobWorkerId, rework: c.purpose === 'REWORK', cancelled: c.status === 'CANCELLED' }])),
+    receipts: new Map(receipts.map((r) => [r.id, { number: r.returnNumber, worker: r.challan.jobWorker.name, cancelled: !!r.cancelledAt }])),
+    inspections: new Map(inspections.map((q) => [q.id, { number: q.inspectionNumber, cancelled: !!q.cancelledAt }])),
+  }
+}
+
+/**
+ * A job-work move in words, by the document behind it (docs/15 §24 B9): sent,
+ * back, inspected, held for rework, used or lost at the job worker, closed by
+ * count — greyed once that document was cancelled. Null: worded as any move.
+ */
+function jobWorkWords(m: PackageMoveRow, docs: JobWorkDocs): { phase: Phase; title: string; undone?: boolean } | null {
+  const id = m.referenceId
+  if (!id) return null
+  const ch = docs.challans.get(id)
+  const rc = docs.receipts.get(id)
+  const q = docs.inspections.get(id)
+  const after = (m.notes ?? '').split(': ').slice(1).join(': ')
+  switch (m.referenceType) {
+    case JOB_WORK_OUT_REF:
+      if (!ch || m.type !== 'TRANSFERRED' || Number(m.qty) <= 0) return null
+      return { phase: 'material', title: `${ch.rework ? 'Sent again for rework to' : ch.onward ? 'Sent on to' : 'Sent to'} ${ch.worker} on ${ch.number}`, undone: ch.cancelled }
+    case 'JOB_WORK_CHALLAN_CANCELLED':
+      return ch ? { phase: 'store', title: `${ch.number} cancelled: back from ${ch.worker}` } : null
+    case BACK_REF:
+    case UNUSED_REF:
+      if (!rc) return null
+      if (m.type === 'RETURNED') return { phase: 'return', title: `Back${m.referenceType === UNUSED_REF ? ' unused' : ''} from ${rc.worker} on ${rc.number}`, undone: rc.cancelled }
+      // Part of the roll back (cut off as a new sticker), the rest still there on this one.
+      if (m.type === 'TRANSFERRED' && Number(m.qty) < 0) return { phase: 'return', title: `Part back${m.referenceType === UNUSED_REF ? ' unused' : ''} from ${rc.worker} on ${rc.number}`, undone: rc.cancelled }
+      if (m.type === 'CONSUMED') return { phase: 'production', title: `Used at ${rc.worker}`, undone: rc.cancelled }
+      if (m.type === 'LOSS') return { phase: 'production', title: `Lost at ${rc.worker}`, undone: rc.cancelled }
+      if (m.type === 'VOIDED') return { phase: 'tag', title: `Withdrawn: ${rc.number} cancelled` }
+      if (m.type === 'EDITED' && /label is on another roll/.test(m.notes ?? '')) return { phase: 'tag', title: 'Its label is on another roll: reprint when it comes back', undone: rc.cancelled }
+      return null
+    case BY_COUNT_REF:
+      return rc ? { phase: 'return', title: `Closed by count on ${rc.number}`, undone: rc.cancelled } : null
+    case SENT_ON_BY_COUNT_REF:
+      return ch ? { phase: 'material', title: `Closed by count: sent on to ${ch.worker} on ${ch.number}`, undone: ch.cancelled } : null
+    case REOPEN_REF:
+      return rc ? { phase: 'return', title: `Found after all on ${rc.number}: open again`, undone: rc.cancelled } : null
+    case CANCELLED_REF: {
+      const doc = rc?.number ?? ch?.number
+      if (!doc) return null
+      return { phase: 'store', title: m.type === 'ISSUED' ? `Taken out: ${doc} cancelled` : `${doc} cancelled: back as it was` }
+    }
+    case 'JOB_WORK_INSPECTION':
+      return q ? { phase: 'qc', title: `Inspected on ${q.number}${after ? `: ${after}` : ''}`, undone: q.cancelled } : null
+    case REWORK_HOLD_REF:
+      return q ? { phase: 'qc', title: `Held for rework on ${q.number}`, undone: q.cancelled } : null
+    case 'JOB_WORK_INSPECTION_CANCELLED':
+      return q ? { phase: 'qc', title: `${q.number} cancelled: back to inspect` } : null
+    default:
+      return null
+  }
+}
+
 /**
  * One sticker's whole story (10 Dec 2026): where it came in — a purchase
  * receipt with its lot, roll and shade lot, or wherever else — then every move
@@ -313,19 +394,34 @@ export async function packageTrace(id: string) {
     })
   }
 
-  // Every move of the package.
+  // Every move of the package; job work worded by its document (docs/15 §24 B9).
+  const jw = await jobWorkDocsOf(pkg.moves)
   for (const m of pkg.moves) {
     const kind = PACKAGE_MOVE[m.type] ?? { phase: 'store' as Phase, title: m.type }
-    const qty = Math.abs(Number(m.qty))
+    const words = jobWorkWords(m, jw)
+    // Back from a job worker: what came back on it (the sticker's new balance), not the change.
+    const qty = words && m.type === 'RETURNED' && m.balanceAfter != null ? Math.abs(Number(m.balanceAfter)) : Math.abs(Number(m.qty))
     steps.push({
       at: m.createdAt,
-      phase: kind.phase,
-      title: kind.title,
+      phase: words?.phase ?? kind.phase,
+      title: words?.title ?? kind.title,
       detail: [qty ? `${qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${unit}` : null, m.notes].filter(Boolean).join(' · ') || null,
       ref: m.referenceNumber,
       by: m.createdBy?.name ?? null,
-      minor: kind.minor,
+      minor: words ? false : kind.minor,
+      undone: words?.undone || undefined,
     })
+  }
+  // What came back from job work: made from a roll, or by count on a challan line; and a roll made into another.
+  const links = await prisma.traceLink.findMany({
+    where: { eventType: { in: [BY_COUNT_EVENT, MADE_INTO_EVENT] }, OR: [{ childKind: 'PACKAGE', childCode: pkg.code }, { parentKind: 'PACKAGE', parentCode: pkg.code }] },
+    select: { parentKind: true, parentCode: true, childCode: true, qty: true, uom: true, eventType: true, reversedAt: true, createdAt: true },
+  })
+  for (const l of links) {
+    const many = `${Number(l.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${l.uom}`
+    const title =
+      l.childCode === pkg.code ? (l.eventType === BY_COUNT_EVENT ? `Came back by count on ${l.parentCode}` : `Made from ${l.parentCode}`) : `Made into ${l.childCode}`
+    steps.push({ at: l.createdAt, phase: 'return', title, detail: many, ref: l.childCode === pkg.code ? l.parentCode : l.childCode, undone: !!l.reversedAt || undefined })
   }
   // Its first print (later ones are moves of their own).
   if (pkg.lastPrintedAt && !pkg.moves.some((m) => m.type === 'PRINTED')) {

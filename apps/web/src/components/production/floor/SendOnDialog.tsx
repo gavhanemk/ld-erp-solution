@@ -14,6 +14,7 @@ import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
 import { fieldData, fieldProblem, fieldsAt, type FieldValues } from '@/lib/processFields'
+import { WORKER_PROCESSES_URL, workerRateWords, type WorkerProcess } from '@/components/inventory/jobWorkOrders/orderTypes'
 
 /**
  * The process transfer: bundles from one step sent on to the next step of the
@@ -100,6 +101,7 @@ export function SendOnDialog({
   const [values, setValues] = useState<QtyValues>({})
   const [units, setUnits] = useState<Unit[]>([])
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
+  const [cards, setCards] = useState<WorkerProcess[]>([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
@@ -157,11 +159,17 @@ export function SendOnDialog({
     void Promise.all([
       masterResource<Unit>('workstations').list({ limit: 300, active: true }),
       fetchEveryPage<Supplier>((page) => `/masters/suppliers?active=true&isJobWorker=true&limit=200&page=${page}`),
+      // Who does which process, off the rate card. Only orders the list, so it never stops the form.
+      api
+        .get<{ data: WorkerProcess[] }>(WORKER_PROCESSES_URL)
+        .then((r) => r.data)
+        .catch(() => [] as WorkerProcess[]),
     ])
-      .then(([w, s]) => {
+      .then(([w, s, c]) => {
         if (!alive) return
         setUnits((w as Paginated<Unit>).data)
         setSuppliers(s.rows)
+        setCards(c)
       })
       .catch(() => alive && setError('Could not load the outside units.'))
     return () => {
@@ -169,12 +177,25 @@ export function SendOnDialog({
     }
   }, [outside])
 
-  // The units that do this department's work outside come first in the list.
+  // Job workers with a rate for this process (Masters → Job Work Rates) come first, then the
+  // units set up for this department; everyone else under "Other job workers" (owner, 15 Dec 2026).
+  const carded = new Map(cards.filter((c) => c.operationId === to?.operationId).map((c) => [c.jobWorkerId, c]))
   const theirs = new Set(units.filter((u) => u.type === 'JOB_WORK' && u.departmentId === to?.departmentId && u.supplierId).map((u) => u.supplierId!))
   // The route's own unit is offered even when the supplier list (its first 200) does not reach it.
   const preset = to?.workstation?.supplier
   const listed = preset && !suppliers.some((s) => s.id === preset.id) ? [...suppliers, preset] : suppliers
-  const vendorOptions = [...listed].sort((a, b) => Number(theirs.has(b.id)) - Number(theirs.has(a.id)) || a.name.localeCompare(b.name))
+  const vendorOptions = [...listed].sort(
+    (a, b) => Number(carded.has(b.id)) - Number(carded.has(a.id)) || Number(theirs.has(b.id)) - Number(theirs.has(a.id)) || a.name.localeCompare(b.name),
+  )
+  const doesThis = (id: string) => carded.has(id) || theirs.has(id)
+  const vendorOption = (v: Supplier) => {
+    const card = carded.get(v.id)
+    return (
+      <option key={v.id} value={v.id} data-sub={card ? workerRateWords(card) : theirs.has(v.id) ? `Does ${to?.department.name.toLowerCase()} for us` : undefined}>
+        {v.name}
+      </option>
+    )
+  }
 
   // The rate and the challan's value, read fresh for this unit and these bundles.
   const firstBundle = rows[0]?.id ?? ''
@@ -357,11 +378,14 @@ export function SendOnDialog({
                   <span className="form-label">Unit</span>
                   <SmartSelect className="form-input" value={vendorId} onChange={(e) => setVendorId(e.target.value)}>
                     <option value="">Pick the unit…</option>
-                    {vendorOptions.map((v) => (
-                      <option key={v.id} value={v.id} data-sub={theirs.has(v.id) ? `Does ${to.department.name.toLowerCase()} for us` : undefined}>
-                        {v.name}
-                      </option>
-                    ))}
+                    {vendorOptions.some((v) => doesThis(v.id)) && vendorOptions.some((v) => !doesThis(v.id)) ? (
+                      <>
+                        <optgroup label={`Do ${to.name.toLowerCase()} for us`}>{vendorOptions.filter((v) => doesThis(v.id)).map(vendorOption)}</optgroup>
+                        <optgroup label="Other job workers">{vendorOptions.filter((v) => !doesThis(v.id)).map(vendorOption)}</optgroup>
+                      </>
+                    ) : (
+                      vendorOptions.map(vendorOption)
+                    )}
                   </SmartSelect>
                 </label>
                 <div className="block">

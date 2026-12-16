@@ -22,12 +22,16 @@ export async function challanLineFigures(db: Db, where: Prisma.JobWorkChallanLin
       qty: true,
       gstReturnBy: true,
       orderLineId: true,
-      challan: { select: { id: true, challanDate: true } },
+      itemId: true,
+      orderLine: { select: { yieldPerInput: true } },
+      challan: { select: { id: true, challanDate: true, reworkOfReturnId: true } },
       sentOnward: { where: { line: { challan: LIVE_CHALLAN } }, select: { qty: true } },
       returnLines: {
         where: { jobWorkReturn: { cancelledAt: null } },
         select: {
           id: true,
+          itemId: true,
+          theirQty: true,
           consumedQty: true,
           receivedQty: true,
           rejectedQty: true,
@@ -49,6 +53,7 @@ export async function challanLineFigures(db: Db, where: Prisma.JobWorkChallanLin
       gstReturnBy: l.gstReturnBy,
       consumed: l.returnLines.reduce((t, r) => t + Number(r.consumedQty), 0),
       sentOnward: l.sentOnward.reduce((t, s) => t + Number(s.qty), 0),
+      rework: !!l.challan.reworkOfReturnId,
     }
     const receipts: FigureReceipt[] = l.returnLines.map((r) => ({
       received: Number(r.receivedQty),
@@ -57,6 +62,10 @@ export async function challanLineFigures(db: Db, where: Prisma.JobWorkChallanLin
       unworked: Number(r.unworkedQty),
       damagedNotReturned: Number(r.damagedQty),
       lost: Number(r.lostQty),
+      consumed: Number(r.consumedQty),
+      yieldPerInput: Number(l.orderLine?.yieldPerInput ?? 1) || 1,
+      sameItem: r.itemId === l.itemId,
+      theirQty: r.theirQty == null ? null : Number(r.theirQty),
       inspection: r.inspectionLines.length
         ? {
             passed: r.inspectionLines.reduce((t, x) => t + Number(x.passedQty), 0),
@@ -140,13 +149,20 @@ export async function floorOrderFigures(db: Db, where: Prisma.JobWorkOrderWhereI
     out.set(o.id, {
       ...f,
       sent: fresh + rework,
+      sentFirst: fresh,
+      sentRework: rework,
       settled: fresh + rework - pending,
       pending,
+      // The floor's units come back passed, failed or damaged-or-lost, per bundle: what came back was worked on.
+      used: passed + rejected,
+      damagedThere: damaged,
       received: passed + rejected,
+      cameBack: passed + rejected,
       passed,
       reworkOut: rework,
       rejected,
-      damaged,
+      sentAddsUp: Math.abs(fresh + rework - (passed + rejected + damaged + pending)) < 0.0015,
+      backAddsUp: true,
       daysOut: pending > 0 && first ? Math.max(0, Math.floor((now.getTime() - first.getTime()) / 86_400_000)) : null,
       returnBy: pending > 0 ? returnBy : null,
     })

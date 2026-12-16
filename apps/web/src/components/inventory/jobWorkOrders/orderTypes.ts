@@ -185,7 +185,16 @@ export interface PendingLine {
   /** What that makes, at the order's yield. */
   expectedBack: number
   /** The challan lines it is out on, oldest first. */
-  challanLines: Array<{ id: string; challanNumber: string; challanDate: string; purpose: 'FRESH' | 'REWORK'; reworkRound: number; out: number }>
+  challanLines: Array<{ id: string; challanNumber: string; challanDate: string; purpose: 'FRESH' | 'REWORK'; reworkRound: number; out: number; stickers: LineStickers | null }>
+}
+
+/** A challan line sent on stickers (docs/15 §24): its stickers still there, those closed by count, and the short held. */
+export interface LineStickers {
+  /** "JW-2627-0012/1". */
+  label: string
+  open: Array<{ id: string; code: string; lotNo: string | null; sent: number; qty: number }>
+  closedByCount: Array<{ id: string; code: string; lotNo: string | null; qty: number }>
+  shortHeld: number
 }
 
 /** A receipt line waiting for inspection (GET /inventory/job-work/receipts/to-inspect). */
@@ -212,6 +221,8 @@ export interface ToInspectLine {
   reworkRound: number
   /** Another round of rework is allowed; past the limit, reject or B-grade. */
   reworkAllowed: boolean
+  /** Its stickers waiting there, oldest first (docs/15 §24 B5): say which passed, went for rework or failed. */
+  stickers?: Array<{ id: string; code: string; qty: number }>
 }
 
 /** Rework pieces still in the hold, waiting to go back to the job worker. */
@@ -225,6 +236,8 @@ export interface ReworkHeld {
   store: { id: string; name: string }
   held: number
   nextRound: number
+  /** The stickers held for rework on it: what goes back (docs/15 §24 B5). */
+  stickers?: Array<{ id: string; code: string; qty: number }>
 }
 
 export interface ToInspect {
@@ -279,6 +292,23 @@ export const BASIS_WORDS: Record<RateBasis, string> = {
 /** "₹4.50 a piece", or null when there is no rate (or it is not shown). */
 export const rateText = (rate: number | null, basis: RateBasis) =>
   rate == null ? null : `₹${rate.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${BASIS_WORDS[basis]}`
+
+/** A process a job worker does for us, off the rate card (GET /orders/worker-processes). */
+export interface WorkerProcess {
+  jobWorkerId: string
+  operationId: string
+  process: string
+  /** Null when it is not shown (no purchase view) or the card has several. */
+  rate: number | null
+  basis: RateBasis | null
+  /** The card has a rate per style or item category, not one for the pair. */
+  varies: boolean
+}
+
+export const WORKER_PROCESSES_URL = '/inventory/job-work/orders/worker-processes'
+
+/** "₹4.50 a piece", "rate by style", or "on the rate card" when the rate is hidden. */
+export const workerRateWords = (w: WorkerProcess) => (w.varies ? 'rate by style' : (w.basis && rateText(w.rate, w.basis)) || 'on the rate card')
 
 /** A quantity as the mill writes it: no trailing zeros, Indian grouping. */
 export const qty = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 })
