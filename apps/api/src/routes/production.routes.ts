@@ -1300,6 +1300,69 @@ router.get('/orders/:id/linkable', requirePermission(MODULE, 'view'), async (req
 })
 
 /**
+ * GET /orders/:id/so-prefill — what to start a new sales order from, for a
+ * direct order with no open order it can be made for yet (16 Dec 2026, the
+ * owner: "Link to a sales order" had nowhere to go when none existed). Its
+ * customer, brand and job-work flag, and a line for each style and colour it
+ * makes, the finished item already resolved — so the order form opens filled
+ * in rather than typed from nothing. Saving and confirming it there, "Link
+ * to a sales order" then finds it, the same as any other open order.
+ */
+router.get('/orders/:id/so-prefill', requirePermission(MODULE, 'view'), async (req, res) => {
+  const mo = await prisma.manufacturingOrder.findUnique({
+    where: { id: req.params.id },
+    select: {
+      id: true,
+      moNumber: true,
+      status: true,
+      soId: true,
+      customerId: true,
+      brandId: true,
+      outsideBrandId: true,
+      isJobWork: true,
+      lines: {
+        select: {
+          styleId: true,
+          color: true,
+          totalQty: true,
+          style: { select: { code: true } },
+          sizes: { select: { sizeId: true, qty: true }, orderBy: { size: { sequence: 'asc' } } },
+        },
+      },
+    },
+  })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  if (mo.soId) throw new AppError(`${mo.moNumber} is already for a sales order.`, 409, 'HAS_ORDER')
+  if (mo.status === 'COMPLETED' || mo.status === 'CLOSED') throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}: its pieces are in stock, not on an order still to be made.`, 409, 'MO_DONE')
+  const styleIds = [...new Set(mo.lines.map((l) => l.styleId))]
+  const items = styleIds.length
+    ? await prisma.item.findMany({
+        where: { styleId: { in: styleIds }, type: 'FINISHED_GOOD', isActive: true, variants: { none: {} } },
+        select: { id: true, styleId: true, color: true },
+      })
+    : []
+  const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase()
+  res.json({
+    success: true,
+    data: {
+      moNumber: mo.moNumber,
+      customerId: mo.customerId,
+      brandId: mo.brandId,
+      outsideBrandId: mo.outsideBrandId,
+      isJobWork: mo.isJobWork,
+      lines: mo.lines.map((l) => ({
+        styleId: l.styleId,
+        styleCode: l.style.code,
+        color: l.color || null,
+        itemId: items.find((i) => i.styleId === l.styleId && same(i.color, l.color))?.id ?? null,
+        totalQty: l.totalQty,
+        sizes: l.sizes.map((s) => ({ sizeId: s.sizeId, qty: Number(s.qty) })),
+      })),
+    },
+  })
+})
+
+/**
  * POST /orders/:id/unlink — a direct order given back to stock: the sales
  * order it was linked to no longer takes it. Only one raised direct; one
  * raised from a sales order belongs to it. Pieces tagged for the order and

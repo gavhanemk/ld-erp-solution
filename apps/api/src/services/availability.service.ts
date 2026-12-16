@@ -32,6 +32,21 @@ export const offeringStore: Prisma.WarehouseWhereInput = {
   kind: { notIn: [...NOT_OFFERED_KINDS] },
 }
 
+/**
+ * A process floor is never a place to issue material FROM: its stock is work
+ * in hand — cut panels, pieces at a stage — not raw material sitting free to
+ * hand out against a fresh requisition (the owner, 16 Dec 2026: a floor was
+ * showing up as the default "From Store" on every material, with nothing in
+ * it, because it is alphabetically first and nothing ruled it out).
+ */
+export const NOT_A_SOURCE_KINDS = ['WIP'] as const
+
+/** Stores a requisition may actually be issued from: offeringStore, a process floor apart. */
+export const issuingStore: Prisma.WarehouseWhereInput = {
+  ...offeringStore,
+  kind: { notIn: [...NOT_OFFERED_KINDS, ...NOT_A_SOURCE_KINDS] },
+}
+
 /** Good stock in a store that offers it, as a Prisma filter on stock ledger rows. */
 export const offeredStock: Prisma.StockLedgerWhereInput = { grade: 'A', warehouse: offeringStore }
 

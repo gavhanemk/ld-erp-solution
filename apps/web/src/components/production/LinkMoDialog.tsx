@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { ClipboardList, Link2, Loader2 } from 'lucide-react'
+import { ClipboardList, Link2, Loader2, Plus } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -23,7 +23,20 @@ interface Linkable {
  * the same finished item. Only orders with every style and colour it makes
  * are offered.
  */
-export function LinkMoDialog({ moId, moNumber, onCancel, onLinked }: { moId: string; moNumber: string; onCancel: () => void; onLinked: (message: string) => void }) {
+export function LinkMoDialog({
+  moId,
+  moNumber,
+  onCancel,
+  onLinked,
+  onNewOrder,
+}: {
+  moId: string
+  moNumber: string
+  onCancel: () => void
+  onLinked: (message: string) => void
+  /** No order fits yet: opens the Sales Order form filled in with what this MO makes. */
+  onNewOrder: () => void
+}) {
   const [orders, setOrders] = useState<Linkable[] | null>(null)
   const [soId, setSoId] = useState('')
   const [busy, setBusy] = useState(false)
@@ -60,14 +73,19 @@ export function LinkMoDialog({ moId, moNumber, onCancel, onLinked }: { moId: str
       icon={Link2}
       title="Link to a sales order"
       subtitle={`Make ${moNumber} for a sales order`}
-      width="max-w-2xl"
+      width="max-w-xl"
       error={error}
       busy={busy}
       onClose={onCancel}
       footer={
-        <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>
-          Cancel
-        </button>
+        <>
+          <button type="button" className="btn-secondary" onClick={onNewOrder} disabled={busy}>
+            <Plus size={15} /> New sales order
+          </button>
+          <button type="button" className="btn-secondary" onClick={onCancel} disabled={busy}>
+            Cancel
+          </button>
+        </>
       }
       primary={
         <button type="button" className="btn-primary" onClick={() => void link()} disabled={!soId || busy}>
@@ -75,28 +93,31 @@ export function LinkMoDialog({ moId, moNumber, onCancel, onLinked }: { moId: str
         </button>
       }
     >
-      <Section icon={ClipboardList} title="Sales order">
-        <p className="text-muted-foreground mb-3 text-sm">
-          Its lines go on the order&apos;s lines of the same items, it takes the order&apos;s brand, and pieces already tagged are kept for the order. Anything made beyond what the order still needs goes to stock.
-        </p>
-        <label className="form-label" htmlFor="link-mo-so">
-          Sales order
+      <Section icon={ClipboardList} title="Pick the order">
+        <label className="block" htmlFor="link-mo-so">
+          <span className="form-label">Sales order</span>
+          {orders === null ? (
+            <div className="skeleton h-10 w-full rounded-lg" />
+          ) : orders.length ? (
+            <SmartSelect id="link-mo-so" className="form-input" value={soId} onChange={(e) => setSoId(e.target.value)}>
+              <option value="">Pick the order…</option>
+              {orders.map((o) => (
+                <option key={o.id} value={o.id} data-sub={`${o.customer} · ${o.brand}${o.deliveryDate ? ` · due ${formatDate(o.deliveryDate)}` : ''}`}>
+                  {o.soNumber}
+                </option>
+              ))}
+            </SmartSelect>
+          ) : (
+            <p className="text-muted-foreground mt-2 text-sm">No open sales order has every style and colour {moNumber} makes. Make one instead, filled in with what it makes.</p>
+          )}
         </label>
-        {orders === null ? (
-          <div className="skeleton h-10 w-full rounded-lg" />
-        ) : orders.length ? (
-          <SmartSelect id="link-mo-so" className="form-input" value={soId} onChange={(e) => setSoId(e.target.value)}>
-            <option value="">Pick the order…</option>
-            {orders.map((o) => (
-              <option key={o.id} value={o.id} data-sub={`${o.customer} · ${o.brand}${o.deliveryDate ? ` · due ${formatDate(o.deliveryDate)}` : ''}`}>
-                {o.soNumber}
-              </option>
-            ))}
-          </SmartSelect>
-        ) : (
-          <p className="text-muted-foreground text-sm">No open sales order has every style and colour {moNumber} makes.</p>
+        {orders !== null && orders.length > 0 && (
+          <p className="form-help">
+            {picked
+              ? `From then on it shows ${picked.customer}, under ${picked.brand}.`
+              : "Its lines go on the order’s lines of the same items. Anything made beyond what it needs goes to stock."}
+          </p>
         )}
-        {picked && <p className="form-help">From then on it shows {picked.customer}, under {picked.brand}.</p>}
       </Section>
     </FormFrame>
   )

@@ -1,5 +1,5 @@
 import type { MOStatus, Prisma, PrismaClient } from '@prisma/client'
-import { offeredStock, offeringStore } from './availability.service'
+import { offeredStock, issuingStore } from './availability.service'
 import { qtyPlaces, roundUpToPlaces } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
@@ -474,7 +474,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
           _sum: { inQty: true, outQty: true },
         })
       : Promise.resolve([]),
-    db.warehouse.findMany({ where: { isActive: true, ...offeringStore }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
+    db.warehouse.findMany({ where: { isActive: true, ...issuingStore }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     db.materialRequisitionLine.findMany({
       where: { mr: { moId: mo.id, status: { not: 'REJECTED' } } },
       select: {

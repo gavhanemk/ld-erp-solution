@@ -437,6 +437,7 @@ export function SalesOrderDialog({
   open,
   orderId,
   fromQuoteId = null,
+  fromMoId = null,
   amend = false,
   onClose,
   onSaved,
@@ -446,6 +447,13 @@ export function SalesOrderDialog({
   orderId: string | null
   /** A quotation the new order is won from: the form opens filled in from it. */
   fromQuoteId?: string | null
+  /**
+   * A direct manufacturing order with no sales order of its own yet (16 Dec
+   * 2026, the owner: "Link to a sales order" had nowhere to go when none
+   * existed): the form opens filled in with what it makes, and confirming it
+   * links the two the same way picking it from that list would.
+   */
+  fromMoId?: string | null
   /** Amend a confirmed order rather than edit a draft. */
   amend?: boolean
   onClose: () => void
@@ -517,6 +525,7 @@ export function SalesOrderDialog({
   const filesRef = useRef<AttachmentsBoxHandle>(null)
   /** The quotation this order comes from, as it opened. */
   const [fromQuote, setFromQuote] = useState<{ id: string; quoteNumber: string } | null>(null)
+  const [fromMo, setFromMo] = useState<{ id: string; moNumber: string } | null>(null)
 
   // Once somebody has changed one of these by hand, picking a different
   // customer no longer overwrites it.
@@ -676,6 +685,7 @@ export function SalesOrderDialog({
     bomAsked.current.clear()
     setAmendReason('')
     setFromQuote(null)
+    setFromMo(null)
     setLoadingLists(true)
 
     void (async () => {
@@ -731,6 +741,28 @@ export function SalesOrderDialog({
                     charges?: Array<{ chargeTypeId: string; amount: string | number; taxTreatment?: 'INCLUSIVE' | 'EXCLUSIVE' | 'NON_TAXABLE' }>
                   }
                 }>(`/sales/quotations/${fromQuoteId}`)
+                .then((r) => r.data)
+            : null
+        const moPrefill =
+          !orderId && fromMoId
+            ? await api
+                .get<{
+                  data: {
+                    moNumber: string
+                    customerId: string | null
+                    brandId: string
+                    outsideBrandId: string | null
+                    isJobWork: boolean
+                    lines: Array<{
+                      styleId: string
+                      styleCode: string
+                      color: string | null
+                      itemId: string | null
+                      totalQty: number
+                      sizes: Array<{ sizeId: string; qty: number }>
+                    }>
+                  }
+                }>(`/production/orders/${fromMoId}/so-prefill`)
                 .then((r) => r.data)
             : null
         if (!alive) return
@@ -881,6 +913,50 @@ export function SalesOrderDialog({
           setBrokerTouched(true)
           setAddressTouched(true)
           setBillingTouched(true)
+        } else if (moPrefill) {
+          // For a manufacturing order with no sales order yet: its customer (when it
+          // has one), brand, outside brand and job-work flag, and a line for each
+          // style and colour it makes, the finished item already resolved.
+          setFromMo({ id: fromMoId!, moNumber: moPrefill.moNumber })
+          if (moPrefill.customerId) {
+            setCustomerId(moPrefill.customerId)
+            const cust = customerList.find((x) => x.id === moPrefill.customerId)
+            if (cust) {
+              setDeliveryAddress(deliveryAddressOf(cust))
+              setBillingAddress(billingAddressOf(cust))
+              setBrokerId(cust.brokerId ?? '')
+              setBrokerPct(cust.brokeragePercent != null ? String(Number(cust.brokeragePercent)) : '')
+            }
+          }
+          setIsJobWork(moPrefill.isJobWork)
+          setBrandId(moPrefill.brandId)
+          setBrandPicked(true)
+          if (moPrefill.outsideBrandId) {
+            setOutsideBrandId(moPrefill.outsideBrandId)
+            setOutsidePicked(true)
+          }
+          setReference(moPrefill.moNumber)
+          setLines(
+            withOwnRates(groupColours(moPrefill.lines.map((l) => {
+              const item = l.itemId ? itemMap.get(l.itemId) : undefined
+              const styleRun = styleMap.get(l.styleId)?.sizeGroupId
+              return {
+                ...blankLine(),
+                ...filingOf(item, cat.rows),
+                styleId: l.styleId,
+                styleCode: l.styleCode,
+                itemId: l.itemId ?? '',
+                sizeGroupId: !styleRun && l.sizes.length ? (groupOfSize.get(l.sizes[0].sizeId) ?? '') : '',
+                sizes: Object.fromEntries(l.sizes.map((s) => [s.sizeId, String(s.qty)])),
+                qty: styleRun || l.sizes.length ? '' : String(l.totalQty),
+                color: item?.color ? '' : (l.color ?? ''),
+              }
+            }), itemMap))
+          )
+          setTypeTouched(true)
+          setBrokerTouched(true)
+          setAddressTouched(true)
+          setBillingTouched(true)
         }
       } catch (err) {
         if (alive) setError(err instanceof ApiError ? err.message : 'Could not load the customers, items and sizes.')
@@ -894,7 +970,7 @@ export function SalesOrderDialog({
     }
     // filingOf reads only its arguments here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, orderId, fromQuoteId])
+  }, [open, orderId, fromQuoteId, fromMoId])
 
   // A new order: the number it will take under its brand and date, read again when either changes.
   useEffect(() => {
@@ -1518,7 +1594,19 @@ export function SalesOrderDialog({
       // Files chosen before the order existed go now it has an id. A file
       // that fails does not undo the order: it is named instead.
       const { failed } = (await filesRef.current?.uploadPending(res.data.id)) ?? { failed: [] }
-      const base = res.message ?? (confirm ? 'Order confirmed.' : 'Order saved as a draft.')
+      let base = res.message ?? (confirm ? 'Order confirmed.' : 'Order saved as a draft.')
+      // A brand-new order made for a direct MO, confirmed: link the two now,
+      // the same as picking this order from "Link to a sales order" would. A
+      // draft cannot be linked yet (the MO stays unlinked; the owner links it
+      // from the MO once this order is confirmed).
+      if (fromMo && !saved && confirm) {
+        try {
+          const link = await api.post<{ message?: string }>(`/production/orders/${fromMo.id}/link`, { soId: res.data.id })
+          base = link.message ?? `${base} Linked to ${fromMo.moNumber}.`
+        } catch (err) {
+          base = `${base} ${err instanceof ApiError ? err.message : `Could not link it to ${fromMo.moNumber}: link it from there.`}`
+        }
+      }
       onSaved(
         failed.length
           ? `${base} ${failed.length === 1 ? 'A file' : `${failed.length} files`} did not attach: ${failed.join(', ')}.`
@@ -2123,7 +2211,9 @@ export function SalesOrderDialog({
                         `New order from quotation ${fromQuote.quoteNumber} — ${
                           totals.lines.some((p) => p.line.itemId && p.run && p.qty <= 0) ? 'split the pieces by size' : 'check the sizes and figures'
                         }, then save`
-                      : 'New order from a customer'}
+                      : fromMo
+                        ? `For ${fromMo.moNumber} — check the figures, then Confirm order to link them`
+                        : 'New order from a customer'}
               </p>
             </div>
           </div>

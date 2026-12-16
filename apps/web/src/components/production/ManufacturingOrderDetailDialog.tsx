@@ -16,6 +16,7 @@ import { useMoCancelled } from './useMoCancelled'
 import { StagesDialog } from './StagesDialog'
 import { MoDetailsDialog } from './MoDetailsDialog'
 import { LinkMoDialog } from './LinkMoDialog'
+import { SalesOrderDialog } from '@/components/sales/SalesOrderDialog'
 import { MoFlowStrip, currentMoTab, type MoFlowFacts, type MoTab } from './MoFlowStrip'
 import { MoProductionPanel } from './floor/MoProductionPanel'
 import { MoExtraMaterial } from './MoExtraMaterial'
@@ -367,6 +368,8 @@ export function ManufacturingOrderDetailDialog({
 
   // A direct order taken over by a sales order, or given back to stock.
   const [linking, setLinking] = useState(false)
+  // No open order fits it yet: a new one, filled in with what it makes.
+  const [creatingSoForMo, setCreatingSoForMo] = useState(false)
   const unlinkIt = async () => {
     if (!mo?.so) return
     if (!window.confirm(`Give ${mo.moNumber} back to ${directFor(mo)}? It is no longer made for ${mo.so.soNumber}.`)) return
@@ -632,6 +635,19 @@ export function ManufacturingOrderDetailDialog({
                 </button>
               )
             })()}
+            {mo && mo.status !== 'CLOSED' && mo.status !== 'COMPLETED' && can('production', 'edit') && (
+              <button
+                className="btn-ghost text-destructive"
+                onClick={() => {
+                  setCloseWith('')
+                  setClosing(true)
+                }}
+                disabled={busy !== null}
+                title="Call this manufacturing order off. Nothing is deleted: it stays in the list as Cancelled, with your reason."
+              >
+                <Ban size={15} /> Cancel MO
+              </button>
+            )}
             {mo && !mo.so && mo.status !== 'CLOSED' && mo.status !== 'COMPLETED' && can('production', 'edit') && (
               <button className="btn-secondary" onClick={() => setLinking(true)} disabled={busy !== null} title="A sales order has come for these pieces: make this MO for it">
                 <Link2 size={15} /> Link to a sales order
@@ -650,19 +666,6 @@ export function ManufacturingOrderDetailDialog({
             {mo && mo.status !== 'DRAFT' && mo.status !== 'CLOSED' && mo.status !== 'COMPLETED' && mo.totalPackedQty > 0 && mo.totalPackedQty < mo.totalPlannedQty && can('production', 'edit') && (
               <button className="btn-secondary" onClick={() => setCompletingShort(true)} disabled={busy !== null} title="Some pieces will not be made: finish with what is packed">
                 <CheckCircle2 size={15} /> Complete with {mo.totalPackedQty.toLocaleString('en-IN')}
-              </button>
-            )}
-            {mo && mo.status !== 'CLOSED' && mo.status !== 'COMPLETED' && can('production', 'edit') && (
-              <button
-                className="btn-ghost text-destructive"
-                onClick={() => {
-                  setCloseWith('')
-                  setClosing(true)
-                }}
-                disabled={busy !== null}
-                title="Call this manufacturing order off. Nothing is deleted: it stays in the list as Cancelled, with your reason."
-              >
-                <Ban size={15} /> Cancel MO
               </button>
             )}
             {mo && mo.status === 'CLOSED' && can('production', 'edit') && (
@@ -1054,13 +1057,19 @@ export function ManufacturingOrderDetailDialog({
                             </table>
                           </div>
                         )}
-                        <p className="text-muted-foreground mt-2 flex items-start gap-1.5 text-xs">
-                          <Info size={13} className="mt-px shrink-0" />
-                          Needed = pieces by size × the BOM per piece, wastage included. On a job-work order the customer&apos;s fabric (and anything else
-                          they have sent us) is drawn from their own stock — click Ours / Customer&apos;s to switch a row. Pick the process each material is for — it starts filled in from what
-                          the material is. The process&apos;s department asks the store: one requisition each, waiting for approval in Inventory; the store
-                          then issues what it has and passes the rest to Purchase.
-                        </p>
+                        <div className="text-muted-foreground mt-2 space-y-1 text-xs">
+                          <p className="flex items-start gap-1.5">
+                            <Info size={13} className="mt-px shrink-0" />
+                            Needed = pieces × what one piece takes on the BOM, wastage included.
+                          </p>
+                          {plan.mo.owner && (
+                            <p>
+                              {plan.mo.owner.name}&apos;s own material is drawn from their stock, not ours. Click &quot;Ours&quot; / &quot;{plan.mo.owner.name}&apos;s&quot; on a row to switch it.
+                            </p>
+                          )}
+                          <p>Process says who asks the store for it. It starts filled in on its own; change it only if this material should go through a different one.</p>
+                          <p>Raise requisitions sends one per process. The store issues what it has in stock; anything short of that goes to Purchase.</p>
+                        </div>
                         {live && mayRaise && raiseBlocker && <p className="warn-text mt-1 text-xs">{raiseBlocker}</p>}
                         {mo.status === 'DRAFT' && <p className="text-muted-foreground mt-1 text-xs">Release it to ask the store for these.</p>}
                       </>
@@ -1231,6 +1240,22 @@ export function ManufacturingOrderDetailDialog({
           onCancel={() => setLinking(false)}
           onLinked={(msg) => {
             setLinking(false)
+            void refresh(msg)
+          }}
+          onNewOrder={() => {
+            setLinking(false)
+            setCreatingSoForMo(true)
+          }}
+        />
+      )}
+      {creatingSoForMo && mo && (
+        <SalesOrderDialog
+          open
+          orderId={null}
+          fromMoId={mo.id}
+          onClose={() => setCreatingSoForMo(false)}
+          onSaved={(msg) => {
+            setCreatingSoForMo(false)
             void refresh(msg)
           }}
         />
