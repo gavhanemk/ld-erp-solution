@@ -353,7 +353,7 @@ export function bomCoverGaps(spec: Pick<SampleSpecification, 'colours' | 'boms'>
 export function lineRequiredQty(
   line: Pick<
     SampleBomLine,
-    'colour' | 'qtyPerPiece' | 'wastagePct' | 'requiredQty' | 'requiredOverride'
+    'colour' | 'qtyPerPiece' | 'wastagePct' | 'requiredQty' | 'requiredOverride' | 'sizeQty'
   >,
   spec: Pick<SampleSpecification, 'colours'>
 ): number {

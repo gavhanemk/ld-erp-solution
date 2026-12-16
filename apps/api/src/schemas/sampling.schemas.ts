@@ -163,6 +163,18 @@ const specFields = {
     .max(SAMPLE_CONSTRUCTION_MAX_ROWS, `Up to ${SAMPLE_CONSTRUCTION_MAX_ROWS} construction rows`),
   // The routing the route was filled from; checked against the masters at handover only.
   routeFrom: z.string().trim().max(100).nullable(),
+  // The Masters BOMs the round's materials come from (16 Dec 2026, part 2).
+  boms: z
+    .array(
+      z
+        .object({
+          bomId: z.string().trim().min(1).max(100),
+          version: z.string().trim().max(20),
+          colours: z.array(z.string().trim().max(60)).max(30),
+        })
+        .strict()
+    )
+    .max(30, 'Up to 30 BOMs in one round'),
   colours: z.array(colourRow).max(30, 'Up to 30 colours in one round'),
   measurements: measurementList.refine(pointsWithin, POINTS_LIMIT),
   route: z
@@ -194,6 +206,7 @@ export const sampleSpecificationSchema = z
     patternRef: text(1000),
     constructionRows: specFields.constructionRows.default([]),
     routeFrom: specFields.routeFrom.default(null),
+    boms: specFields.boms.default([]),
     colours: specFields.colours.min(1, 'Add at least one colour to make.'),
     measurements: measurementList
       .min(1, 'Add at least one measurement point.')
@@ -202,7 +215,8 @@ export const sampleSpecificationSchema = z
       SAMPLE_ROUTE_MIN_STEPS,
       'The making route needs at least two steps, starting with cutting.'
     ),
-    materials: specFields.materials.min(1, 'Add the materials the sample needs.'),
+    // Lines may come from the round's BOMs (16 Dec 2026, part 2); sampleSpecGaps asks for them.
+    materials: specFields.materials,
     notes: draftText(4000).default(''),
   })
   .strict()

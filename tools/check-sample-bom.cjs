@@ -141,6 +141,95 @@ async function main() {
     assert.equal(prodApprove.status, 200, JSON.stringify(prodApprove.body))
   })
 
+  // ── The round is made from its BOMs ─────────────────────────────────────────
+  const opOf = Object.fromEntries((await db.operation.findMany({ where: { code: { in: ['EX-CUT', 'OP-STI', 'OP-FIN'] } } })).map((o) => [o.code, o]))
+  const step = (op) => ({ operationId: op.id, name: '', kind: op.kind, departmentId: '', execution: 'IN_HOUSE', contractorId: null, vendorId: null, instructions: '' })
+  const twoColours = [
+    { colour: 'White', sizes: [{ sizeId: M, qty: 2 }] },
+    { colour: 'Navy', sizes: [{ sizeId: M, qty: 1 }] },
+  ]
+  const ref = (bom, colours) => ({ bomId: bom.id, version: bom.version, colours })
+  const bomA = draftBom.body.data
+  const fromBom = await act(sample.id, 'SAVE_DRAFT', { colours: twoColours, boms: [ref(bomA, ['White', 'Navy'])] })
+  check('a draft round takes its rows from its BOMs', () => {
+    assert.equal(fromBom.status, 200, JSON.stringify(fromBom.body))
+    const rows = newest(fromBom.body.data).materials
+    assert.deepEqual(rows.map((r) => [r.itemId, r.colour, Number(r.qtyPerPiece), Number(r.plannedQty), r.bomId]), [['sample-fabric', null, 1.5, 4.5, bomA.id]])
+  })
+  const rowNow = newest(fromBom.body.data).specification.materials[0]
+  await act(sample.id, 'SAVE_DRAFT', { materials: [{ ...rowNow, source: 'STORE' }] })
+  const changed = await call('PATCH', `/masters/bom/${bomA.id}`, { lines: [{ ...bomLine('sample-fabric', 1.7), sortOrder: 0 }] })
+  const followed = await act(sample.id, 'SAVE_DRAFT', {})
+  check('a BOM changed in Masters is followed on the next save, row settings kept', () => {
+    assert.equal(changed.status, 200, JSON.stringify(changed.body))
+    const row = newest(followed.body.data).materials[0]
+    assert.deepEqual([Number(row.qtyPerPiece), row.source, row.id], [1.7, 'STORE', rowNow.id])
+  })
+  const fullSpec = (styleId, over = {}) => ({
+    milestone: 'Fit sample',
+    styleId,
+    construction: 'Straight seam.',
+    techPackRef: '',
+    patternRef: 'ZZ-PATTERN-v1',
+    colours: twoColours,
+    measurements: [{ name: 'Chest', sizeId: M, target: 50, tolerance: 0.5, unit: 'cm' }],
+    route: [step(opOf['EX-CUT']), step(opOf['OP-STI']), step(opOf['OP-FIN'])],
+    materials: [],
+    notes: '',
+    ...over,
+  })
+  const halfCovered = await styled()
+  const whiteOnly = (await bomFor(halfCovered.styleId, ['White'], [bomLine('sample-fabric', 1.5)])).body.data
+  const halfRelease = await act(halfCovered.id, 'RELEASE', fullSpec(halfCovered.styleId, { boms: [ref(whiteOnly, ['White'])] }))
+  check('release needs every colour in exactly one BOM', () => {
+    assert.notEqual(halfRelease.status, 200, JSON.stringify(halfRelease.body))
+    assert.match(halfRelease.body.message, /Navy has no BOM yet/)
+  })
+  const released = await act(sample.id, 'RELEASE', fullSpec(sample.styleId, { boms: [ref(bomA, ['White', 'Navy'])] }))
+  const releasedRows = released.status === 200 ? newest(released.body.data).materials.map((r) => [r.id, Number(r.qtyPerPiece)]) : []
+  const recordEdit = await call('PATCH', `/masters/bom/${bomA.id}`, { lines: [{ ...bomLine('sample-fabric', 2), sortOrder: 0 }] })
+  const nextVersion = await call('POST', `/masters/bom/${bomA.id}/copy`, { version: '1.1' })
+  const afterCopy = await read(sample.id)
+  check('a released round’s BOM is its record: changing it is refused, a new version is not', () => {
+    assert.equal(released.status, 200, JSON.stringify(released.body))
+    assert.equal(recordEdit.status, 409, JSON.stringify(recordEdit.body))
+    assert.equal(recordEdit.body.code, 'BOM_SAMPLE_RECORD')
+    assert.match(recordEdit.body.message, new RegExp(`record of sample ${sample.number} round 1`))
+    assert.equal(nextVersion.status, 201, JSON.stringify(nextVersion.body))
+    assert.equal(nextVersion.body.data.version, '1.1')
+    assert.deepEqual(newest(afterCopy).materials.map((r) => [r.id, Number(r.qtyPerPiece)]), releasedRows)
+  })
+  const deleteRefused = await call('DELETE', `/masters/bom/${bomA.id}`)
+  check('a BOM a sample is made from is not deleted', () => {
+    assert.equal(deleteRefused.status, 409, JSON.stringify(deleteRefused.body))
+    assert.equal(deleteRefused.body.code, 'BOM_IN_SAMPLE')
+  })
+  await db.sampleRound.update({ where: { id: newest(afterCopy).id }, data: { state: 'CHANGES_REQUIRED' } })
+  const round2 = await act(sample.id, 'NEW_ROUND', 'Sleeve shortened 1 cm')
+  const r2Boms = round2.status === 200 ? newest(round2.body.data).specification.boms : null
+  const moved = await act(sample.id, 'SAVE_DRAFT', { boms: [ref(nextVersion.body.data, ['White', 'Navy'])] })
+  check('a new round starts on the same BOMs, and saving it with the new version moves it', () => {
+    assert.equal(round2.status, 200, JSON.stringify(round2.body))
+    assert.deepEqual(r2Boms.map((b) => b.bomId), [bomA.id])
+    assert.equal(moved.status, 200, JSON.stringify(moved.body))
+    const r = newest(moved.body.data)
+    assert.equal(r.revision, 2)
+    assert.ok(r.materials.length > 0 && r.materials.every((m) => m.bomId === nextVersion.body.data.id))
+  })
+  const foreign = await act(halfCovered.id, 'SAVE_DRAFT', { boms: [ref(prodBom.body.data, ['Black'])] })
+  check('a BOM of another style is refused', () => {
+    assert.equal(foreign.status, 409, JSON.stringify(foreign.body))
+    assert.equal(foreign.body.code, 'BOM_NOT_STYLE')
+  })
+  const detail = await read(sample.id)
+  check('the sample shows the BOMs its rounds are made from', () => {
+    const b = detail.bomsById?.[bomA.id]
+    assert.ok(b, JSON.stringify(Object.keys(detail.bomsById ?? {})))
+    assert.equal(b.version, '1.0')
+    assert.equal(b.sampleRecord, true)
+    assert.equal(b.lines[0].itemName, 'Example Cotton')
+  })
+
   // ── Later checks (tasks 3, 6, 7) ────────────────────────────────────────────
 
   console.log(`\n${passed} sample BOM checks passed on local lderp_sampling.`)

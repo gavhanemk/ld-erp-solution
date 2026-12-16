@@ -55,6 +55,7 @@ import {
   sizesInUse,
   type SampleAttachmentKind,
   type SampleBomLine,
+  type SampleRoundBom,
   type MeasurementPointOption,
   type SampleItemOption,
   type SampleMaterialType,
@@ -62,6 +63,7 @@ import {
   type SampleSpecification,
 } from '../../../../packages/shared/src/sampling'
 import { normaliseTechPackContent } from '../../../../packages/shared/src/techPack'
+import { bomColours, materialsFromBoms, type BomForSample } from '../../../../packages/shared/src/sampleBom'
 import {
   createSampleSchema,
   makeTechPackSchema,
@@ -240,12 +242,56 @@ export async function sampleDetail(
   // to say what production acceptance still waits for.
   const handedOver = row.rounds.find((r) => r.handover)
   const handoverBoms = handedOver ? await handoverBomStatus(tx, handedOver.handover) : []
+  // The Masters BOMs its rounds are made from (16 Dec 2026, part 2), read with sampling's own rights.
+  const bomIds = [...new Set(row.rounds.flatMap((r) => (normaliseSpec(r.specification).boms ?? []).map((b) => b.bomId)))]
+  const bomRows = bomIds.length
+    ? await tx.bOM.findMany({
+        where: { id: { in: bomIds } },
+        include: {
+          lines: { orderBy: { sortOrder: 'asc' }, include: { componentItem: { select: { name: true } }, sizes: true } },
+        },
+      })
+    : []
+  const kept = bomIds.length
+    ? new Set(
+        (
+          await tx.sampleMaterial.findMany({
+            where: { bomId: { in: bomIds }, round: { state: { not: 'DRAFT' } } },
+            select: { bomId: true },
+            distinct: ['bomId'],
+          })
+        ).map((k) => k.bomId)
+      )
+    : new Set<string | null>()
+  const bomsById = Object.fromEntries(
+    bomRows.map((b) => [
+      b.id,
+      {
+        id: b.id,
+        version: b.version,
+        status: b.status,
+        isActive: b.isActive,
+        colors: b.colors,
+        color: b.color,
+        sampleRecord: kept.has(b.id),
+        lines: b.lines.map((l) => ({
+          componentItemId: l.componentItemId,
+          itemName: l.componentItem.name,
+          component: l.component,
+          qtyPerUnit: n(l.qtyPerUnit),
+          wastagePercent: n(l.wastagePercent),
+          sizes: l.sizes.map((z) => ({ sizeId: z.sizeId, qtyPerUnit: n(z.qtyPerUnit) })),
+        })),
+      },
+    ])
+  )
   // Every reader (the request, its print, every action) sees each round's
   // specification in today's shape, however old the round.
   return {
     ...row,
     pool,
     handoverBoms,
+    bomsById,
     rounds: row.rounds.map((r) => ({
       ...r,
       specification: normaliseSpec(r.specification),
@@ -415,6 +461,8 @@ interface MaterialRow {
   usedQty: unknown
   wasteQty: unknown
   item?: { name: string } | null
+  bomId?: string | null
+  sizeQty?: unknown
 }
 /** A row as the specification's copy of it lists it. */
 function bomLineOf(m: MaterialRow): SampleBomLine {
@@ -432,6 +480,81 @@ function bomLineOf(m: MaterialRow): SampleBomLine {
     source: asMaterialSource(m.source),
     estRate: m.estRate === null || m.estRate === undefined ? null : n(m.estRate),
     remarks: m.remarks,
+    ...(m.bomId ? { bomId: m.bomId } : {}),
+    ...(m.sizeQty && typeof m.sizeQty === 'object' && Object.keys(m.sizeQty as object).length
+      ? { sizeQty: Object.fromEntries(Object.entries(m.sizeQty as Record<string, unknown>).map(([k, v]) => [k, n(v)])) }
+      : {}),
+  }
+}
+
+/**
+ * The Masters BOMs a round is made from (16 Dec 2026, part 2), checked: each
+ * the request style's own, in use, and named once. Each ref's version and
+ * colours are read again from its BOM.
+ */
+async function roundBoms(tx: Tx, styleId: string, refs: SampleRoundBom[]) {
+  const ids = refs.map((r) => r.bomId)
+  if (new Set(ids).size !== ids.length) fail('A BOM is listed twice on this round.', 'BOM_TWICE')
+  const rows = await tx.bOM.findMany({
+    where: { id: { in: ids } },
+    include: {
+      lines: {
+        orderBy: { sortOrder: 'asc' },
+        include: { componentItem: { select: { category: { select: { name: true } } } }, sizes: true },
+      },
+    },
+  })
+  const boms: BomForSample[] = []
+  for (const id of ids) {
+    const b = rows.find((x) => x.id === id)
+    if (!b) fail('A BOM this round is made from no longer exists. Pick it again.', 'BOM_OBSOLETE')
+    if (b!.styleId !== styleId) fail('That BOM is for another style. Make one for this sample’s style.', 'BOM_NOT_STYLE')
+    if (b!.status === 'OBSOLETE' || !b!.isActive)
+      fail(`BOM v${b!.version} is obsolete. Make the change on a new version.`, 'BOM_OBSOLETE')
+    boms.push({
+      id: b!.id,
+      version: b!.version,
+      colors: b!.colors,
+      color: b!.color,
+      lines: b!.lines.map((l) => ({
+        componentItemId: l.componentItemId,
+        component: l.component,
+        departmentId: l.departmentId,
+        qtyPerUnit: n(l.qtyPerUnit),
+        wastagePercent: n(l.wastagePercent),
+        unitCost: l.unitCost === null ? null : n(l.unitCost),
+        categoryName: l.componentItem?.category?.name ?? null,
+        sizes: l.sizes.map((z) => ({ sizeId: z.sizeId, qtyPerUnit: n(z.qtyPerUnit) })),
+      })),
+    })
+  }
+  return boms
+}
+/**
+ * A round made from BOMs: its rows built from their lines, what was set for
+ * this sample on a row kept (by its id, else found again by BOM, material,
+ * colour and part), and its BOM list refreshed. Null for a round of typed lines.
+ */
+async function fromRoundBoms(
+  tx: Tx,
+  spec: Pick<SampleSpecification, 'colours' | 'boms' | 'styleId'>,
+  styleId: string | null,
+  rows: SampleBomLine[],
+  sent: SampleBomLine[] | undefined
+) {
+  if (!spec.boms?.length) return null
+  if (!styleId) fail('Make or link the style before picking its BOM.', 'NO_STYLE')
+  const boms = await roundBoms(tx, styleId!, spec.boms)
+  const settings = new Map((sent ?? []).filter((l) => l.id).map((l) => [l.id!, l]))
+  const previous = rows.map((r) => {
+    const s = r.id ? settings.get(r.id) : undefined
+    return s
+      ? { ...r, source: s.source, requiredOverride: s.requiredOverride, requiredQty: s.requiredQty, overrideReason: s.overrideReason, estRate: s.estRate, remarks: s.remarks }
+      : r
+  })
+  return {
+    materials: materialsFromBoms(spec, boms, previous),
+    boms: boms.map((b) => ({ bomId: b.id, version: b.version, colours: bomColours(b) })),
   }
 }
 const byListing = (a: { sequence: number; id: string }, b: { sequence: number; id: string }) =>
@@ -587,6 +710,8 @@ async function syncBomRows(
         ownership: l.source === 'BUYER_SUPPLIED' ? ('CUSTOMER_OWNED' as const) : ('OWNED' as const),
         estRate: l.estRate,
         remarks: l.remarks.trim(),
+        bomId: l.bomId ?? null,
+        sizeQty: (l.sizeQty ?? {}) as Prisma.InputJsonValue,
       },
     }
   })
@@ -970,7 +1095,10 @@ async function completeSpec(
 ) {
   // The round's reason is kept by the server (NEW_ROUND), never taken from what is sent.
   const { reason: _sent, ...sent } = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
-  const parsed = sampleSpecificationSchema.parse(sent)
+  const read = sampleSpecificationSchema.parse(sent)
+  // Made from Masters BOMs: its rows come from their lines (16 Dec 2026, part 2).
+  const built = await fromRoundBoms(tx, read, owner.styleId ?? (read.styleId || null), round.materials.map(bomLineOf), read.materials)
+  const parsed = built ? { ...read, ...built } : read
   await shareStyle(tx, parsed.styleId)
   const s = await validateSpec(tx, parsed, owner)
   const full: SampleSpecification = { ...s, route: await fitRoute(tx, s.route) }
@@ -1433,11 +1561,14 @@ export async function actOnSample(
       // and works their quantities out again for the grid as it now is. The
       // round's reason is the server's (NEW_ROUND), kept as it is.
       const { reason, ...stored } = spec
-      const draft = sampleDraftSchema.parse({
+      const parsedDraft = sampleDraftSchema.parse({
         ...stored,
         ...patch,
         materials: patch.materials ?? currentLines(round),
       })
+      // Made from Masters BOMs: its rows come from their lines (16 Dec 2026, part 2).
+      const built = await fromRoundBoms(tx, parsedDraft, request.styleId ?? (parsedDraft.styleId || null), currentLines(round), patch.materials)
+      const draft = built ? { ...parsedDraft, ...built } : parsedDraft
       const s = await validateSpec(tx, draft, owner, true)
       const route = await fitRoute(tx, s.route)
       const materials = await syncBomRows(tx, round, s, s.materials, {
