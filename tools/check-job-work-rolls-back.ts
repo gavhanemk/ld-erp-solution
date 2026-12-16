@@ -16,7 +16,58 @@
 import { prisma } from '../packages/database/src/index'
 import { createPackages } from '../apps/api/src/services/package.service'
 import { createJobWorkReturn } from '../apps/api/src/routes/inventory.routes'
-import { gapOf, stickerLines } from '../apps/api/src/services/jobWork/rollsBack.service'
+import { BACK_REF, BY_COUNT_EVENT, gapOf, lineLabel, RECEIPT_REFS, SHORT_CLEARED_REF, stickerLines, UNUSED_REF } from '../apps/api/src/services/jobWork/rollsBack.service'
+
+/**
+ * B8 (docs/15 §24): on every by-sticker receipt line, its figures are what its
+ * stickers say — received + unused = what came back on its rolls (and pieces
+ * cut from them) + the new stickers made by count; the by-count figure = the
+ * by-count links; loss + damaged + lost = the losses on its stickers + shorts
+ * written off. Same-item lines; a converting line has only the by-count test.
+ */
+export async function b8Faults(receiptIds?: string[]): Promise<string[] & { checked?: number }> {
+  const lines = await prisma.jobWorkReturnLine.findMany({
+    where: { ...(receiptIds ? { returnId: { in: receiptIds } } : {}), jobWorkReturn: { cancelledAt: null }, challanLine: { rolls: { some: {} } } },
+    select: { id: true, returnId: true, itemId: true, receivedQty: true, unworkedQty: true, byCountQty: true, wastedQty: true, damagedQty: true, lostQty: true, jobWorkReturn: { select: { returnNumber: true } }, challanLine: { select: { id: true, itemId: true, rolls: { select: { packageId: true } } } } },
+  })
+  if (!lines.length) return Object.assign([], { checked: 0 })
+  let checked = 0
+  const labels = await prisma.$transaction((tx) => stickerLines(tx, [...new Set(lines.map((l) => l.challanLine.id))]))
+  const faults: string[] = []
+  const r3 = (n: number) => Math.round(n * 1000) / 1000
+  for (const l of lines) {
+    const sl = labels.get(l.challanLine.id)
+    if (!sl) continue
+    // The line's stickers, and every piece cut from them since.
+    const family = new Set(l.challanLine.rolls.map((r) => r.packageId!).filter(Boolean))
+    for (let parents = [...family]; parents.length; ) {
+      const kids = await prisma.stockPackage.findMany({ where: { parentId: { in: parents } }, select: { id: true } })
+      parents = kids.map((k) => k.id).filter((id) => !family.has(id))
+      parents.forEach((id) => family.add(id))
+    }
+    const ids = [...family]
+    // Received by quantity alone (before B, or a line sent without picking): the stock took its stickers oldest first. Not by sticker.
+    if (await prisma.stockPackageMove.count({ where: { packageId: { in: ids }, referenceId: l.returnId, type: 'ISSUED' } })) continue
+    checked++
+    const [returned, losses, shortsOff, links] = await Promise.all([
+      prisma.stockPackageMove.findMany({ where: { packageId: { in: ids }, referenceId: l.returnId, type: 'RETURNED', referenceType: { in: [BACK_REF, UNUSED_REF] } }, select: { balanceAfter: true } }),
+      prisma.stockPackageMove.findMany({ where: { packageId: { in: ids }, referenceId: l.returnId, type: 'LOSS', referenceType: { in: RECEIPT_REFS } }, select: { qty: true } }),
+      prisma.packageHandover.findMany({ where: { packageId: { in: ids }, referenceId: l.returnId, referenceType: SHORT_CLEARED_REF, status: 'COUNTED', receivedQty: 0 }, select: { settledQty: true } }),
+      prisma.traceLink.findMany({ where: { eventType: BY_COUNT_EVENT, parentCode: lineLabel(sl), eventId: { startsWith: `${l.returnId}:` }, reversedAt: null }, select: { qty: true } }),
+    ])
+    const back = r3(returned.reduce((t, m) => t + Number(m.balanceAfter), 0))
+    const byLinks = r3(links.reduce((t, x) => t + Number(x.qty), 0))
+    const lost = r3(losses.reduce((t, m) => t + Math.abs(Number(m.qty)), 0) + shortsOff.reduce((t, h) => t + Number(h.settledQty), 0))
+    const name = `${l.jobWorkReturn.returnNumber} on ${lineLabel(sl)}`
+    if (Math.abs(Number(l.byCountQty) - byLinks) > 0.0005) faults.push(`${name}: by count ${Number(l.byCountQty)}, its by-count stickers ${byLinks}`)
+    if (l.itemId !== l.challanLine.itemId) continue
+    const said = r3(Number(l.receivedQty) + Number(l.unworkedQty))
+    if (Math.abs(said - r3(back + byLinks)) > 0.0005) faults.push(`${name}: received + unused ${said}, on its stickers ${back} + by count ${byLinks}`)
+    const saidLost = r3(Number(l.wastedQty) + Number(l.damagedQty) + Number(l.lostQty))
+    if (Math.abs(saidLost - lost) > 0.0005) faults.push(`${name}: loss + damaged + lost ${saidLost}, on its stickers ${lost}`)
+  }
+  return Object.assign(faults, { checked })
+}
 
 const API = (process.env.E2E_API || 'http://localhost:5114/api').replace(/\/+$/, '')
 const APPROVER_EMAIL = 'zztest.jw.approver@ldcottonmills.com'
@@ -221,6 +272,8 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
   const story = async (id: string): Promise<Array<{ t: string; undone: boolean }>> => ((await call('GET', `/trace/package/${id}`)).body?.data?.steps ?? []).map((x: any) => ({ t: String(x.title), undone: !!x.undone }))
   const says = (steps: Array<{ t: string; undone: boolean }>, start: string, undone = false) => steps.some((x) => x.t.startsWith(start) && x.undone === undone)
   const undoAndTwin = async (name: string, receiptId: string, lineIds: string[]) => {
+    const b8 = await b8Faults([receiptId])
+    check(`${name}: its figures are what its stickers say (B8)`, b8.length === 0, b8)
     const real = await ledgerOf(receiptId)
     const c = await cancelReceipt(receiptId)
     check(`${name}: cancelled, every sticker back as it was`, okay(c), [c.status, c.body?.message])
@@ -763,6 +816,12 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     await cancelChallan(ch.id)
   }
   void lossReasonPcs
+
+  // ── B8 on every by-sticker receipt line of the database ──
+  {
+    const all = await b8Faults()
+    check(`B8 on every by-sticker receipt line in the database (${all.checked ?? 0} lines): its figures are what its stickers say`, all.length === 0, all.slice(0, 12))
+  }
 
   // ── The bystanders after every case and cancel: untouched ──
   {
