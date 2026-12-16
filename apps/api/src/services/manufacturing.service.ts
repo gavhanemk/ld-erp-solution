@@ -30,6 +30,20 @@ export async function findBom(db: Db, styleId: string, color: string | null) {
 }
 
 /**
+ * A style's BOM for one colour still waiting for approval: that colour's own
+ * draft, else a colourless one, the newest first. The order forms offer it to
+ * open and approve without leaving the order (16 Dec 2026, the owner).
+ */
+export async function findDraftBom(db: Db, styleId: string, color: string | null) {
+  const boms = await db.bOM.findMany({
+    where: { styleId, status: 'DRAFT', isActive: true },
+    select: { id: true, version: true, color: true, colors: true },
+    orderBy: { createdAt: 'desc' },
+  })
+  return (color?.trim() ? boms.find((b) => bomCovers(b, color)) : undefined) ?? boms.find((b) => bomColourless(b)) ?? null
+}
+
+/**
  * Lines planned before their style had an approved BOM take the one approved
  * since. A line keeps the BOM it was given; only a line with none looks
  * again, so an order made a minute before its BOM was approved still gets
@@ -149,6 +163,8 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
       const style = l.item.style ?? (l.styleCode ? styleByCode.get(l.styleCode.trim().toLowerCase()) ?? null : null)
       const color = l.item.color ?? l.color ?? null
       const bom = style ? await findBom(db, style.id, color) : null
+      // A BOM waiting for approval, to open from the order and approve there.
+      const draft = style ? await findDraftBom(db, style.id, color) : null
       const mine = planned.filter((p) => p.soLineId === l.id)
       const plannedBySize = new Map<string, number>()
       for (const p of mine) for (const s of p.sizes) plannedBySize.set(s.sizeId, (plannedBySize.get(s.sizeId) ?? 0) + s.qty)
@@ -167,6 +183,7 @@ export async function orderForPlanning(db: Db, soId: string, exceptMoId?: string
         style,
         color,
         bom,
+        draft,
         problem: !style
           ? `${l.item.code} is not linked to a style. Link it in Masters → Items, or type its style no. on the order.`
           : !bom

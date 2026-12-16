@@ -250,6 +250,13 @@ interface Props {
    */
   startStep?: 1 | 2 | 3
   /**
+   * A new BOM started from an order line (16 Dec 2026, the owner: make the
+   * BOM without leaving the sales order or MO): its style and colours already
+   * picked. Ignored when a record is given.
+   */
+  forStyleId?: string
+  forColours?: string[]
+  /**
    * Opened over another dialog (a quotation). The form frame already sits
    * above the one behind it; kept so the caller's prop still type-checks.
    */
@@ -418,7 +425,7 @@ const STEPS: Array<{ id: Step; label: string; hint: string }> = [
  * a fact about how the garment is made, price is a commercial call that moves
  * with each buyer.
  */
-export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }: Props) {
+export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1, forStyleId, forColours }: Props) {
   // Costing and pricing: for those who may approve BOMs and see costs & margins (Role access).
   const canCost = can('masters', 'approve') && can('masters.costing', 'view')
 
@@ -528,10 +535,12 @@ export function BomFormDialog({ open, onClose, onSaved, record, startStep = 1 }:
     setCopyVersion(v => v + 1)
     setCurrent(record ?? null)
     setStep(canCost ? startStep : 1)
-    setStyleId(record?.styleId ?? '')
-    // Its colours, the first first; a BOM from before has its one colour.
-    setColours(record ? [...new Set([record.color ?? '', ...(record.colors ?? [])].filter((c) => c.trim()))] : [])
-    defaultedFor.current = ''
+    setStyleId(record?.styleId ?? forStyleId ?? '')
+    // Its colours, the first first; a BOM from before has its one colour. One
+    // started from an order line: the line's colour.
+    setColours(record ? [...new Set([record.color ?? '', ...(record.colors ?? [])].filter((c) => c.trim()))] : (forColours ?? []).filter((c) => c.trim()))
+    // Started from an order line, its colours stand: the style's others are not ticked for it.
+    defaultedFor.current = !record && forStyleId && forColours?.length ? forStyleId : ''
     setNotes(record?.notes ?? '')
     setAddedKey(null)
     const startLines: EditLine[] = record?.lines?.length

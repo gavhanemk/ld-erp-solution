@@ -47,6 +47,7 @@ import { loadInHouseBrands, numberHint, otherBrandLines, suggestedBrand, type Ow
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
 import { ColourPicker } from './ColourPicker'
 import { ColourSizeGrid } from './ColourSizeGrid'
+import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 import { JOB_WORK_SAC, orderTotals, sacRateIn } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft } from './SaleCharges'
 import {
@@ -144,6 +145,14 @@ interface ChargeTypeOption {
  * BOM's (null: none with a price or cost). A draft comes back with its version
  * and no figures, only so the line can say it waits for approval.
  */
+/** A line's BOMs to open from the order: its style and colour, the approved one, and one waiting for approval. */
+interface BomLinkInfo {
+  styleId: string
+  colour: string | null
+  approved: { id: string; version: string; color: string | null } | null
+  draft: { id: string; version: string; color: string | null } | null
+}
+
 interface BomPrice {
   version: string
   status: string
@@ -506,6 +515,10 @@ export function SalesOrderDialog({
   /** Each line's BOM price, by item, style and colour; read once each. */
   const [bomPrices, setBomPrices] = useState<Record<string, BomPrice | null>>({})
   const bomAsked = useRef(new Set<string>())
+  /** Each line's BOMs to open, by the same key. */
+  const [bomLinkMap, setBomLinkMap] = useState<Record<string, BomLinkInfo | null>>({})
+  /** A line's BOM opened over the order (16 Dec 2026): made, changed or approved here; then the line reads its BOM again. */
+  const [bomAsk, setBomAsk] = useState<{ ask: OrderBomAsk; line: LineDraft } | null>(null)
   /** The order type the last time it was looked at, so a change to job work can be seen. */
   const wasJobWork = useRef(false)
   const bomKey = (l: LineDraft) => `${l.itemId}|${l.styleCode.trim().toLowerCase()}|${l.color.trim().toLowerCase()}`
@@ -634,6 +647,7 @@ export function SalesOrderDialog({
     setContext(null)
     setLastRates({})
     setBomPrices({})
+    setBomLinkMap({})
     bomAsked.current.clear()
     setAmendReason('')
     setFromQuote(null)
@@ -1469,6 +1483,21 @@ export function SalesOrderDialog({
     }
   }
 
+  /** A line's BOM price, and its BOMs to open, read from the server. */
+  const readBom = (l: LineDraft) => {
+    const k = bomKey(l)
+    const q = new URLSearchParams({ itemId: l.itemId })
+    if (l.styleCode.trim()) q.set('styleCode', l.styleCode.trim())
+    if (l.color.trim()) q.set('color', l.color.trim())
+    api
+      .get<{ data: BomPrice | null; links?: BomLinkInfo | null }>(`/sales/quotations/bom-price?${q.toString()}`)
+      .then((r) => {
+        setBomPrices((m) => ({ ...m, [k]: r.data }))
+        setBomLinkMap((m) => ({ ...m, [k]: r.links ?? null }))
+      })
+      .catch(() => setBomPrices((m) => ({ ...m, [k]: null })))
+  }
+
   // Each line's BOM price, read once per item, style and colour.
   useEffect(() => {
     for (const l of lines) {
@@ -1476,13 +1505,7 @@ export function SalesOrderDialog({
       const k = bomKey(l)
       if (bomAsked.current.has(k)) continue
       bomAsked.current.add(k)
-      const q = new URLSearchParams({ itemId: l.itemId })
-      if (l.styleCode.trim()) q.set('styleCode', l.styleCode.trim())
-      if (l.color.trim()) q.set('color', l.color.trim())
-      api
-        .get<{ data: BomPrice | null }>(`/sales/quotations/bom-price?${q.toString()}`)
-        .then((r) => setBomPrices((m) => ({ ...m, [k]: r.data })))
-        .catch(() => setBomPrices((m) => ({ ...m, [k]: null })))
+      readBom(l)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines])
@@ -1560,6 +1583,17 @@ export function SalesOrderDialog({
       >
         Use BOM ₹{price.toLocaleString('en-IN', { maximumFractionDigits: 2 })}
       </button>
+    )
+  }
+  /** Under the rate: make, open or change the line's BOM over the order, as the person may. */
+  const bomLinksHint = (line: LineDraft) => {
+    if (!line.itemId) return null
+    const L = bomLinkMap[bomKey(line)]
+    if (!L) return null
+    return (
+      <span className="mt-0.5 block text-right text-[10px] leading-tight">
+        <BomLinks bom={L.approved} draft={L.draft} styleId={L.styleId} colour={L.colour} noBomText="No BOM yet" actionsOnly onAsk={(ask) => setBomAsk({ ask, line })} />
+      </span>
     )
   }
   const taxMode = taxModeWords(context)
@@ -2428,6 +2462,7 @@ export function SalesOrderDialog({
                                 {f.rate}
                                 {lastRateHint(p.line.itemId)}
                                 {bomHint(p.line)}
+                                {bomLinksHint(p.line)}
                               </td>
                               <td className={COL.discount}>{f.discount}</td>
                               <td className={COL.tax}>
@@ -2586,6 +2621,7 @@ export function SalesOrderDialog({
                             {f.rate}
                             {lastRateHint(p.line.itemId)}
                             {bomHint(p.line)}
+                            {bomLinksHint(p.line)}
                           </Mini>
                           <Mini label="Disc %">{f.discount}</Mini>
                         </div>
@@ -2843,6 +2879,8 @@ export function SalesOrderDialog({
       >
         {(header, a) => <SalesOrderDocument data={buildPreview(header, a)} />}
       </PreviewConfirmDialog>
+      {/* A line's BOM over the order: made, changed or approved here; closed, the line reads its BOM price again. */}
+      <OrderBomWindow ask={bomAsk?.ask ?? null} onClose={() => setBomAsk(null)} onChanged={() => bomAsk && readBom(bomAsk.line)} />
       {customerForm && (
         <CustomerMasterDialog
           editId={customerForm.editId}

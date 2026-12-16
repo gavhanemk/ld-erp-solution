@@ -15,6 +15,7 @@ import { amountInWords, getPrintHeader } from '../lib/printData'
 import { stateName } from '../lib/gstStates'
 import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
 import { createSalesOrderSchema, prepareOrder } from './sales.routes'
+import { findBom, findDraftBom } from '../services/manufacturing.service'
 import { saleChargeSchema } from '../services/salesCharges'
 
 /**
@@ -261,13 +262,32 @@ const startOfToday = () => {
   return d
 }
 
-/** GET /api/sales/quotations/bom-price?itemId=&styleCode=&color= — the guide shown beside the rate. */
+/**
+ * The line's BOMs as the order form offers them to open (16 Dec 2026): its
+ * style and colour, the approved BOM and one waiting for approval — priced or
+ * not, unlike the price guide. Null when the line has no style.
+ */
+async function bomLinks(db: typeof prisma, itemId: string, styleCode?: string | null, color?: string | null) {
+  const item = await db.item.findUnique({ where: { id: itemId }, select: { color: true, styleId: true } })
+  const style =
+    (styleCode?.trim() ? await db.style.findFirst({ where: { code: { equals: styleCode.trim(), mode: 'insensitive' } }, select: { id: true } }) : null) ??
+    (item?.styleId ? { id: item.styleId } : null)
+  if (!style) return null
+  const colour = color?.trim() || item?.color || null
+  const [approved, draft] = await Promise.all([findBom(db, style.id, colour), findDraftBom(db, style.id, colour)])
+  return { styleId: style.id, colour, approved, draft }
+}
+
+/** GET /api/sales/quotations/bom-price?itemId=&styleCode=&color= — the guide shown beside the rate, and the line's BOMs to open. */
 router.get('/bom-price', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const itemId = text(req.query.itemId)
   if (!itemId) throw new AppError('Say which item', 400, 'NO_ITEM')
-  const found = await bomPrice(prisma, itemId, text(req.query.styleCode), text(req.query.color))
+  const [found, links] = await Promise.all([
+    bomPrice(prisma, itemId, text(req.query.styleCode), text(req.query.color)),
+    bomLinks(prisma, itemId, text(req.query.styleCode), text(req.query.color)),
+  ])
   // The price is the rate; what it is made of is for those who may see costs.
-  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found })
+  res.json({ success: true, data: found && !maySeeCosts(req.user) ? { ...found, cost: null, marginPercent: null } : found, links })
 })
 
 /**

@@ -1,7 +1,7 @@
 'use client'
 
-import { Fragment, useEffect, useState } from 'react'
-import { AlertCircle, Loader2, PackagePlus, Plus, Trash2 } from 'lucide-react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { AlertCircle, Loader2, PackagePlus, Plus, Power, Trash2 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -11,6 +11,7 @@ import { styleFormFields } from '@/components/masters/styleFormFields'
 import { ColourPicker } from '@/components/sales/ColourPicker'
 import { ColourSizeGrid } from '@/components/sales/ColourSizeGrid'
 import { SizeQtyGrid } from '@/components/sales/SizeQtyGrid'
+import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 import { formatDate } from '@/lib/utils'
 
 /** Where the item form's rate came from: the approved BOM's cost per piece. */
@@ -48,7 +49,15 @@ export interface DirectStyle {
 export interface StyleInfo {
   style: { id: string; code: string; name: string; brandType: string }
   sizes: Array<{ id: string; code: string }>
-  colours: Array<{ color: string; item: { id: string; code: string; name: string } | null; bom: { id: string; version: string; color: string | null } | null }>
+  colours: Array<{
+    color: string
+    item: { id: string; code: string; name: string } | null
+    bom: { id: string; version: string; color: string | null } | null
+    /** A BOM for the colour still waiting for approval. */
+    draft?: { id: string; version: string; color: string | null } | null
+    /** With no item in use: the colour's item switched off in Items & Products, and who switched it off, when known. */
+    offItem?: { id: string; code: string; name: string; off: { by: string | null; at: string } | null } | null
+  }>
 }
 
 /** A direct order's line as the form holds it: one style in one colour. */
@@ -95,6 +104,7 @@ export function directProblem(l: DirectLine, info: StyleInfo | undefined, code: 
   const colours = info.colours.filter((c) => c.color)
   if (colours.length && !l.color) return `${code}: pick the colours to make.`
   const c = info.colours.find((x) => same(x.color, l.color))
+  if (c && !c.item && c.offItem && directTotal(l, info) > 0) return `${code}${l.color ? ` ${l.color}` : ''}: its item ${c.offItem.code} is switched off. Switch it on, on the line.`
   if (c && !c.item && directTotal(l, info) > 0) return `${code}${l.color ? ` ${l.color}` : ''} has no finished item yet: add it with Add item on the line.`
   return null
 }
@@ -132,10 +142,19 @@ export function DirectMoLines({
   disabled?: boolean
 }) {
   // A colour's finished item being added on the Items & Products form, and what it starts at.
-  const [adding, setAdding] = useState<{ styleId: string; values: Record<string, unknown>; note: string } | null>(null)
+  /**
+   * The Items & Products form over the order, for a colour with no item: a new
+   * item started like the style's other colours, or (record) the style's own
+   * item, opened with the colour ticked to be added to it as a variant.
+   */
+  const [adding, setAdding] = useState<{ styleId: string; colour: string; values?: Record<string, unknown>; note?: string; record?: Record<string, unknown> | null } | null>(null)
+  const [switching, setSwitching] = useState<string | null>(null)
+  const mayEditItem = can('masters.items', 'edit')
   const [opening, setOpening] = useState<string | null>(null)
   // A style being added from a row's Style box: the row, and what was typed.
   const [newStyle, setNewStyle] = useState<{ rowKey: string; typed: string } | null>(null)
+  // A colour's BOM opened over the order: made, changed or approved here.
+  const [bomAsk, setBomAsk] = useState<OrderBomAsk | null>(null)
   const [error, setError] = useState<string | null>(null)
   const mayAddItem = can('masters.items', 'create')
 
@@ -197,17 +216,46 @@ export function DirectMoLines({
     onChange(left.length ? left : [newDirectLine()])
   }
 
-  // The item form, started like the style's other colours.
+  /**
+   * An item opened to take this colour as a variant: the colour ticked, and
+   * Active ticked (an item switched off is being put back to use for this
+   * order; untick it to leave it off), ready to save.
+   */
+  const withColour = (row: Record<string, unknown>, colour: string) => ({ ...row, isActive: true, ...(colour ? { variantColours: [colour] } : {}) })
+  /**
+   * Add item (16 Dec 2026, the owner: use the item already made). The style's
+   * own item, when it has one (its colours are variants), opens with the
+   * colour ticked, to add it there; else a new item, started like the style's
+   * other colours with only this colour ticked — and "Use …" on it switches to
+   * an item the style already has.
+   */
   const addItem = async (l: DirectLine) => {
     setOpening(l.key)
     setError(null)
     try {
+      if (mayEditItem && l.color) {
+        const c = await api.get<{ data: { items: Array<{ id: string; parentItemId: string | null; isActive?: boolean }> } }>(
+          `/masters/styles/colours?styleId=${encodeURIComponent(l.styleId)}`,
+          { fresh: true },
+        )
+        const parents = [...new Set(c.data.items.filter((i) => i.parentItemId).map((i) => i.parentItemId as string))]
+        if (parents.length === 1) {
+          const item = await api.get<{ data: Record<string, unknown> }>(`/masters/items/${encodeURIComponent(parents[0])}`, { fresh: true })
+          setAdding({ styleId: l.styleId, colour: l.color, record: withColour(item.data, l.color) })
+          return
+        }
+      }
       const qs = new URLSearchParams({ styleId: l.styleId, colour: l.color })
       const r = await api.get<{ data: { values: Record<string, unknown>; rateFrom: RateFrom | null; bom: { version: string; color: string | null } | null } }>(
         `/production/direct/item-template?${qs}`
       )
       const code = styles.find((x) => x.id === l.styleId)?.code ?? 'The style'
-      setAdding({ styleId: l.styleId, values: r.data.values, note: rateNote(code, r.data.rateFrom, r.data.bom) })
+      setAdding({
+        styleId: l.styleId,
+        colour: l.color,
+        values: { ...r.data.values, ...(l.color ? { variantColours: [l.color] } : {}) },
+        note: rateNote(code, r.data.rateFrom, r.data.bom),
+      })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not open the item form.')
     } finally {
@@ -225,6 +273,29 @@ export function DirectMoLines({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not load the style again.')
     }
+  }
+  /** A colour's item switched off in Items & Products, switched back on from the order. */
+  const switchOn = async (styleId: string, item: { id: string; code: string }) => {
+    setSwitching(item.id)
+    setError(null)
+    try {
+      await api.patch(`/masters/items/${encodeURIComponent(item.id)}`, { isActive: true })
+      const r = await api.get<{ data: StyleInfo }>(`/production/direct/styles/${styleId}`)
+      onInfo(styleId, r.data)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : `Could not switch ${item.code} on.`)
+    } finally {
+      setSwitching(null)
+    }
+  }
+  // The item form's fields, kept the same while it is open so what is typed is not reset.
+  const itemFields = useMemo(() => itemFormFields.map((f) => (f.name === 'standardRate' && adding?.note ? { ...f, help: adding.note } : f)), [adding?.note])
+  // A BOM made, changed or approved over the order: its style read again, so each colour shows its BOM now.
+  const bomChanged = (styleId: string) => {
+    api
+      .get<{ data: StyleInfo }>(`/production/direct/styles/${styleId}`)
+      .then((r) => onInfo(styleId, r.data))
+      .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the style again.'))
   }
   // A style added from a row: the list read again, and the style picked on that row.
   const styleAdded = async (row: { id: string; code: string }) => {
@@ -251,6 +322,30 @@ export function DirectMoLines({
           <span className="text-foreground min-w-0 truncate" title={`${c.item.code} ${c.item.name}`}>
             <span className="font-mono text-teal-400">{c.item.code}</span> {c.item.name}
           </span>
+        ) : c?.offItem ? (
+          // Its item is there but switched off: it still holds the colour, so it is switched on, not made again.
+          <>
+            <span
+              className="warn-text"
+              title={c.offItem.off ? `Switched off${c.offItem.off.by ? ` by ${c.offItem.off.by}` : ''} on ${formatDate(c.offItem.off.at)}` : 'Switched off in Items & Products'}
+            >
+              <span className="font-mono">{c.offItem.code}</span> is switched off
+              {c.offItem.off ? ` (${c.offItem.off.by ? `${c.offItem.off.by}, ` : ''}${formatDate(c.offItem.off.at)})` : ''}
+            </span>
+            {mayEditItem ? (
+              <button
+                type="button"
+                className="btn-secondary h-7 px-2 text-xs"
+                disabled={disabled || switching === c.offItem.id}
+                title={`Switch ${c.offItem.code} on in Items & Products, to make this colour`}
+                onClick={() => void switchOn(l.styleId, c.offItem!)}
+              >
+                {switching === c.offItem.id ? <Loader2 size={12} className="animate-spin" /> : <Power size={12} />} Switch on
+              </button>
+            ) : (
+              <span className="text-muted-foreground">Ask someone who can edit items to switch it on</span>
+            )}
+          </>
         ) : (
           <>
             <span className="warn-text">No finished item{l.color ? ' for this colour' : ''} yet</span>
@@ -265,11 +360,7 @@ export function DirectMoLines({
             </button>
           </>
         )}
-        {c && (
-          <span className={`whitespace-nowrap ${c.bom ? 'text-primary' : 'warn-text'}`}>
-            {c.bom ? `BOM v${c.bom.version}${c.bom.color ? ` ${c.bom.color}` : ' (all colours)'}` : 'no approved BOM'}
-          </span>
-        )}
+        {c && <BomLinks bom={c.bom} draft={c.draft} styleId={l.styleId} colour={l.color || null} onAsk={setBomAsk} />}
       </div>
     )
   }
@@ -383,7 +474,7 @@ export function DirectMoLines({
                           label={`Row ${i + 1} colours`}
                           choices={st.colors.map((c) => {
                             const x = info?.colours.find((y) => same(y.color, c))
-                            return { id: c, colour: c, code: x ? (x.item ? x.item.code : 'no item') : '' }
+                            return { id: c, colour: c, code: x ? (x.item ? x.item.code : x.offItem ? `${x.offItem.code} off` : 'no item') : '' }
                           })}
                           picked={st.colors.filter((c) => picked.some((l) => same(l.color, c)))}
                           onChange={(ids) => pickColours(r.key, r.lines, ids)}
@@ -478,12 +569,16 @@ export function DirectMoLines({
           title="Item"
           resource="items"
           // Standard Rate says which BOM its figure is from.
-          fields={itemFormFields.map((f) => (f.name === 'standardRate' ? { ...f, help: adding.note } : f))}
-          initialValues={adding.values}
+          fields={itemFields}
+          record={(adding.record as ({ id: string } & Record<string, unknown>) | null | undefined) ?? null}
+          initialValues={adding.record ? undefined : adding.values}
+          // "Use SHI-002" on a new item: that item instead, opened with this colour ticked to add to it.
+          onOpenExisting={mayEditItem ? (row) => setAdding((a) => a && { ...a, record: withColour(row, a.colour) }) : undefined}
           onClose={() => setAdding(null)}
           onSaved={() => void added()}
         />
       )}
+      <OrderBomWindow ask={bomAsk} onClose={() => setBomAsk(null)} onChanged={() => bomAsk && bomChanged(bomAsk.styleId)} />
       {/* The full style form, the same as Masters → Styles, over this order.
         Saved, the style is picked on the row that asked for it. */}
       <MasterFormDialog<{ id: string; code: string }>

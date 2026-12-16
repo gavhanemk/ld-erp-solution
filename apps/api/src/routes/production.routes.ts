@@ -16,7 +16,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { createRequisitionSchema } from '../schemas/inventory.schemas'
 import { createRequisition } from './inventory.routes'
 import { ensureJobCards, jobCardSchema, updateJobCard } from '../services/jobCard.service'
-import { attachLateBoms, findBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, workStarted, type MoStage } from '../services/manufacturing.service'
+import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, workStarted, type MoStage } from '../services/manufacturing.service'
 import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
@@ -1014,15 +1014,39 @@ router.get('/direct/styles/:id', requirePermission(MODULE, 'view'), async (req, 
     select: { id: true, code: true, name: true, brandType: true, brandId: true, colors: true, sizeGroupId: true },
   })
   if (!st) throw new AppError('That style does not exist', 404, 'NOT_FOUND')
-  const [sizes, items] = await Promise.all([
+  const [sizes, items, offItems] = await Promise.all([
     st.sizeGroupId ? prisma.size.findMany({ where: { sizeGroupId: st.sizeGroupId }, select: { id: true, code: true }, orderBy: { sequence: 'asc' } }) : [],
     prisma.item.findMany({ where: { styleId: st.id, type: 'FINISHED_GOOD', isActive: true, variants: { none: {} } }, select: { id: true, code: true, name: true, color: true } }),
+    // A colour's item switched off in Items & Products: it still holds the colour, so the order offers to switch it on.
+    prisma.item.findMany({ where: { styleId: st.id, type: 'FINISHED_GOOD', isActive: false, variants: { none: {} } }, select: { id: true, code: true, name: true, color: true } }),
   ])
+  // Who switched each off, and when, from the record of changes, where it is there.
+  const offLogs = offItems.length
+    ? await prisma.auditLog.findMany({
+        where: { entityId: { in: offItems.map((i) => i.id) } },
+        orderBy: { createdAt: 'desc' },
+        select: { entityId: true, before: true, after: true, createdAt: true, user: { select: { name: true } } },
+      })
+    : []
+  const offBy = (id: string) => {
+    const log = offLogs.find((l) => l.entityId === id && (l.after as { isActive?: unknown } | null)?.isActive === false && (l.before as { isActive?: unknown } | null)?.isActive !== false)
+    return log ? { by: log.user?.name ?? null, at: log.createdAt } : null
+  }
+  const sameColour = (c: string | null, color: string) => (c ?? '').trim().toLowerCase() === color.trim().toLowerCase()
   const colours = await Promise.all(
     (st.colors.length ? st.colors : ['']).map(async (color) => {
-      const item = items.find((i) => (i.color ?? '').trim().toLowerCase() === color.trim().toLowerCase()) ?? null
+      const item = items.find((i) => sameColour(i.color, color)) ?? null
+      const off = item ? null : (offItems.find((i) => sameColour(i.color, color)) ?? null)
       const bom = await findBom(prisma, st.id, color || null)
-      return { color, item: item && { id: item.id, code: item.code, name: item.name }, bom }
+      // A BOM still waiting for approval, to open from the order and approve there.
+      const draft = await findDraftBom(prisma, st.id, color || null)
+      return {
+        color,
+        item: item && { id: item.id, code: item.code, name: item.name },
+        offItem: off && { id: off.id, code: off.code, name: off.name, off: offBy(off.id) },
+        bom,
+        draft,
+      }
     }),
   )
   res.json({ success: true, data: { style: { id: st.id, code: st.code, name: st.name, brandType: st.brandType }, sizes, colours } })

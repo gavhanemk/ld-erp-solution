@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import { Check, Lock } from 'lucide-react'
-import { api, apiErrorMessage } from '@/lib/api'
+import { api, apiErrorMessage, can } from '@/lib/api'
 
 /**
  * A finished good's colours (8 Dec 2026, the owner: a finished good is the
@@ -15,14 +15,19 @@ import { api, apiErrorMessage } from '@/lib/api'
  *   - A colour that already has a finished-goods item of its own (made the old
  *     way, one item per colour) stays with that item: shown, not tickable.
  *   - A style colour not in Masters → Parameters → Colour can't be a variant:
- *     shown, not tickable, until the style's colour is put right.
+ *     shown, not tickable, until the style's colour is put right — or, for
+ *     those who may add colours, "Add to Colours" on it (16 Dec 2026), and it
+ *     can be ticked straight away.
  *
  * The value is the colours to make now, never the ones it has already.
  */
 
 interface ColourInfo {
+  parameterId?: string
   values: Array<{ id: string; name: string; code: string }>
-  items: Array<{ id: string; code: string; color: string; parentItemId: string | null }>
+  /** Colours in the master but switched off there. */
+  switchedOff?: string[]
+  items: Array<{ id: string; code: string; color: string; parentItemId: string | null; isActive?: boolean }>
 }
 
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
@@ -49,6 +54,10 @@ export function FinishedGoodColours({
   const [colours, setColours] = useState<string[] | null>(null)
   const [info, setInfo] = useState<ColourInfo | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  // Read again after a colour is added to the master here.
+  const [reload, setReload] = useState(0)
+  const [adding, setAdding] = useState<string | null>(null)
+  const mayAddColour = can('masters.parameters', 'create')
 
   useEffect(() => {
     let live = true
@@ -65,7 +74,23 @@ export function FinishedGoodColours({
     return () => {
       live = false
     }
-  }, [styleId])
+  }, [styleId, reload])
+
+  /** A style colour not in the colour master, added to it, so it can be a variant now. */
+  const addToColours = async (c: string) => {
+    if (!info?.parameterId) return
+    setAdding(c)
+    try {
+      await api.post('/masters/parameter-values', { parameterId: info.parameterId, name: c })
+      // Added to be used: ticked, and the colours read again so it can be.
+      onChange([...(picked ?? []).filter((x) => !same(x, c)), c])
+      setReload((n) => n + 1)
+    } catch (err) {
+      setProblem(apiErrorMessage(err, `Could not add ${c} to Masters → Parameters → Colour.`))
+    } finally {
+      setAdding(null)
+    }
+  }
 
   /** How each of the style's colours stands for this item. */
   const standing = (c: string): { kind: 'own' | 'made' | 'taken' | 'missing' | 'free'; code?: string } => {
@@ -78,9 +103,15 @@ export function FinishedGoodColours({
   }
   const free = (colours ?? []).filter((c) => standing(c).kind === 'free')
 
-  // A new item starts with every colour it can take ticked; on Edit, none of the new ones.
+  // A new item starts with every colour it can take ticked; on Edit, none of the new ones —
+  // unless opened for a colour (from an order's Add item), which stays ticked if it can be.
   useEffect(() => {
-    if (!colours || !info || picked !== null) return
+    if (!colours || !info) return
+    if (picked !== null) {
+      const ok = picked.filter((c) => free.some((f) => same(f, c)))
+      if (ok.length !== picked.length) onChange(ok)
+      return
+    }
     onChange(itemCode ? [] : free)
     // Once, when the style's colours have loaded.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -184,8 +215,27 @@ export function FinishedGoodColours({
               {s.kind === 'made' || s.kind === 'own' ? <Check size={12} className="text-primary" /> : <Lock size={11} />}
               {c}
               <span className="text-muted-foreground text-[10px]">
-                {s.kind === 'own' ? 'this item' : s.kind === 'made' ? 'made' : s.kind === 'taken' ? `own item ${s.code}` : 'not in Colours'}
+                {s.kind === 'own'
+                  ? 'this item'
+                  : s.kind === 'made'
+                    ? 'made'
+                    : s.kind === 'taken'
+                      ? `own item ${s.code}${info.items.find((i) => i.code === s.code)?.isActive === false ? ' · switched off' : ''}`
+                      : info.switchedOff?.some((x) => same(x, c))
+                        ? 'switched off in Colours'
+                        : 'not in Colours'}
               </span>
+              {s.kind === 'missing' && mayAddColour && info.parameterId && !info.switchedOff?.some((x) => same(x, c)) && (
+                <button
+                  type="button"
+                  className="text-primary ml-1 cursor-pointer text-[11px] font-medium hover:underline disabled:opacity-50"
+                  onClick={() => void addToColours(c)}
+                  disabled={adding !== null}
+                  title={`Add ${c} to Masters → Parameters → Colour, so it can be ticked`}
+                >
+                  {adding === c ? 'Adding…' : 'Add to Colours'}
+                </button>
+              )}
             </span>
           )
         })}

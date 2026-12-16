@@ -17,6 +17,7 @@ import { fetchEveryPage } from '@/lib/export'
 import { DIRECT_PURPOSES, type DirectPurpose } from '@/components/production/moCustomer'
 import { DirectMoLines, directProblem, directTotal, groupDirectLines, newDirectLine, type DirectLine, type DirectStyle, type StyleInfo } from '@/components/production/DirectMoLines'
 import { ColourSizeGrid } from '@/components/sales/ColourSizeGrid'
+import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 
 interface Plannable {
   id: string
@@ -34,6 +35,8 @@ interface PlanLine {
   style: { id: string; code: string; name: string } | null
   color: string | null
   bom: { id: string; version: string; color: string | null } | null
+  /** A BOM for the line still waiting for approval. */
+  draft?: { id: string; version: string; color: string | null } | null
   problem: string | null
   ordered: number
   planned: number
@@ -195,6 +198,8 @@ export function ManufacturingOrderDialog({
   const [outsidePicked, setOutsidePicked] = useState(false)
   /** A master's form over this one, from "+ Add new" in a box: which, and what was typed. */
   const [quick, setQuick] = useState<{ kind: 'own' | 'outside' | 'customer'; typed: string } | null>(null)
+  // A line's BOM opened over the order: made, changed or approved here.
+  const [bomAsk, setBomAsk] = useState<OrderBomAsk | null>(null)
   const [directStyles, setDirectStyles] = useState<DirectStyle[]>([])
   const [directLines, setDirectLines] = useState<DirectLine[]>([newDirectLine()])
   const [infos, setInfos] = useState<Record<string, StyleInfo>>({})
@@ -404,6 +409,17 @@ export function ManufacturingOrderDialog({
         : { sizes: {}, qty: '' }
     }
     setDraft(next)
+  }
+
+  // A BOM made, changed or approved over the order: the plan read again for its BOMs, the pieces typed kept.
+  const refreshPlan = () => {
+    if (!soId) return
+    const qs = new URLSearchParams({ soId })
+    if (saved) qs.set('moId', saved.id)
+    api
+      .get<{ data: Plan }>(`/production/plan?${qs}`)
+      .then((res) => setPlan(res.data))
+      .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the order again.'))
   }
 
   const setLine = (id: string, patch: Partial<Draft[string]>) => setDraft((d) => ({ ...d, [id]: { ...(d[id] ?? { sizes: {}, qty: '' }), ...patch } }))
@@ -772,11 +788,7 @@ export function ManufacturingOrderDialog({
                               <span className="text-foreground min-w-0 truncate" title={`${l.item.code} ${l.item.name}`}>
                                 <span className="font-mono text-teal-400">{l.item.code}</span> {l.item.name}
                               </span>
-                              {l.style && (
-                                <span className={`whitespace-nowrap ${l.bom ? 'text-primary' : 'warn-text'}`}>
-                                  {l.bom ? `BOM v${l.bom.version}${l.bom.color ? ` ${l.bom.color}` : ' (all colours)'}` : 'no approved BOM'}
-                                </span>
-                              )}
+                              {l.style && <BomLinks bom={l.bom} draft={l.draft} styleId={l.style.id} colour={l.color} onAsk={setBomAsk} />}
                             </div>
                           )
                           return (
@@ -864,6 +876,7 @@ export function ManufacturingOrderDialog({
                 )}
               </Section>
 
+              <OrderBomWindow ask={bomAsk} onClose={() => setBomAsk(null)} onChanged={refreshPlan} />
               {/* "+ Add new" in a box: the master's own form over this order. Saved, it is picked here. */}
               {quick?.kind === 'own' && (
                 <MasterQuickDialog<{ id: string; name: string }>
