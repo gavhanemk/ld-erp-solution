@@ -75,7 +75,10 @@ export function searchRequisitions(index: readonly RequisitionSearchEntry[], que
   return new Set(index.filter((entry) => {
     if (!term) return true
     if (reference) return entry.references[reference].includes(term)
-    if (anyNumber) return Object.values(entry.references).some((number) => number.includes(term))
+    // A manufacturing order's own number takes "mo" straight before its running part
+    // (lib/brandNumber docInfix) — LDC-2627-MO0170, not LDC-2627-0170 — so a bare
+    // "2627-0170" still has to find it, not just the number it was actually typed as.
+    if (anyNumber) return Object.entries(entry.references).some(([key, number]) => number.includes(term) || (key === 'mo' && number.includes(term.replace(/-(\d+)$/, '-mo$1'))))
     // All words must match one real field; never assemble a match from
     // different items, or from an order reference plus unrelated notes.
     return entry.fields.some((field) => words.every((word) => field.includes(word)))

@@ -23,6 +23,14 @@ export const BRAND_NUMBERED = new Set(['SO', 'QT', 'MO'])
 /** A document prefix: letters and digits, short enough that the number stays within 16 characters. */
 export const DOC_PREFIX_PATTERN = /^[A-Z0-9]{1,6}$/
 
+/**
+ * A manufacturing order's own number carries "MO" straight before its
+ * running part — LDC-2627-MO0170 — so it reads apart from a sales order's or
+ * quotation's at a glance, which otherwise take the exact same shape under the
+ * same brand and year (the owner, 16 Dec 2026). Nothing for any other type.
+ */
+export const docInfix = (docType: string): string | undefined => (docType === 'MO' ? 'MO' : undefined)
+
 /** The prefix a brand's documents carry; the default brand's when none is given. */
 export async function brandDocPrefix(tx: Prisma.TransactionClient, brandId: string | null | undefined): Promise<string | null> {
   const select = { docPrefix: true, code: true } as const
@@ -43,7 +51,7 @@ export async function nextBrandDocumentNumber(
   documentDate: Date = new Date(),
 ): Promise<string> {
   const prefix = await brandDocPrefix(tx, brandId)
-  return nextDocumentNumber(tx, docType, documentDate, prefix ? { prefix } : {})
+  return nextDocumentNumber(tx, docType, documentDate, { ...(prefix ? { prefix } : {}), infix: docInfix(docType) })
 }
 
 /** The number the next brand-numbered document will take, as a preview: nothing is taken (lib/docNumber). */
@@ -54,7 +62,7 @@ export async function peekBrandDocumentNumber(
   documentDate: Date = new Date(),
 ): Promise<string | null> {
   const prefix = await brandDocPrefix(tx, brandId)
-  return peekDocumentNumber(tx, docType, documentDate, prefix ? { prefix } : {})
+  return peekDocumentNumber(tx, docType, documentDate, { ...(prefix ? { prefix } : {}), infix: docInfix(docType) })
 }
 
 /** The number with another prefix: everything before the first separator is swapped. */
@@ -142,7 +150,7 @@ export async function stepBackBrandDocumentNumber(tx: Prisma.TransactionClient, 
     if (s.lastNumber < 1) continue
     const prefixes = await brandNumberForms(tx, s.prefix)
     // Every form running number k takes: under each brand's prefix and the series' own.
-    const formsOf = (k: number) => prefixes.map((prefix) => formatDocumentNumber({ ...s, prefix, lastNumber: k }))
+    const formsOf = (k: number) => prefixes.map((prefix) => formatDocumentNumber({ ...s, prefix, lastNumber: k, infix: docInfix(docType) }))
     if (!formsOf(s.lastNumber).includes(number)) continue
     await tx.$queryRaw`SELECT id FROM ld_erp.number_series WHERE id = ${s.id} FOR UPDATE`
     const locked = await tx.numberSeries.findUniqueOrThrow({ where: { id: s.id } })
