@@ -29,6 +29,7 @@ import { assertNotCancelling } from '../services/orderCancel.service'
 import { moChanges, moHistory } from '../services/moHistory.service'
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
+import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
 
 /**
  * Manufacturing orders: what the factory is to make — for a sales order, or,
@@ -404,13 +405,15 @@ const moInclude = {
 router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
-  const and: Prisma.ManufacturingOrderWhereInput[] = []
+  // Orders in the recycle bin are only in Settings → Recycle bin.
+  const and: Prisma.ManufacturingOrderWhereInput[] = [{ deletedAt: null }]
   const status = text(req.query.status)
   if (status) {
     if (!MO_STATUSES.includes(status as MOStatus)) throw new AppError(`Unknown status '${status}'`, 400, 'BAD_STATUS')
     and.push({ status: status as MOStatus })
   }
-  if (req.query.open === '1') and.push({ status: { in: ['DRAFT', ...LIVE] } })
+  // cancelled=1 (the MO list): cancelled ones stay in sight, struck through, until they are deleted.
+  if (req.query.open === '1') and.push({ status: { in: ['DRAFT', ...LIVE, ...(req.query.cancelled === '1' ? (['CLOSED'] as MOStatus[]) : [])] } })
   // One order by its id, in the list's own shape: a screen's saved pick that is not on its first page.
   const oneId = text(req.query.id)
   if (oneId) and.push({ id: oneId })
@@ -574,6 +577,50 @@ router.get('/plannable', requirePermission(MODULE, 'view'), async (_req, res) =>
       })
       .filter((o) => o.toPlan > 0),
   })
+})
+
+// ─── Cancelled orders: undo, delete, recycle bin (owner, 16 Dec 2026) ───
+
+/** GET /orders/recycle-bin — cancelled orders deleted to the bin, for Settings → Recycle bin. */
+router.get('/orders/recycle-bin', requirePermission(MODULE, 'view'), async (_req, res) => {
+  res.json({ success: true, data: await prisma.$transaction((tx) => binnedMos(tx)) })
+})
+
+/** POST /orders/recycle-bin/:id/restore — back to the MO list, still cancelled. */
+router.post('/orders/recycle-bin/:id/restore', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  const message = await prisma.$transaction((tx) => restoreMo(tx, req.params.id))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: req.params.id, after: { restoredFromBin: true } })
+  res.json({ success: true, message })
+})
+
+/** DELETE /orders/recycle-bin/:id — deleted for good from the bin. */
+router.delete('/orders/recycle-bin/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  const done = await prisma.$transaction((tx) => deleteMoForGood(tx, req.params.id))
+  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'ManufacturingOrder', entityId: req.params.id, before: { moNumber: done.moNumber } })
+  res.json({ success: true, message: done.message })
+})
+
+/**
+ * DELETE /orders/:id?mode=bin|permanent — a cancelled order, two ways: to the
+ * recycle bin (its number kept), or permanently (its number free when it was
+ * the newest).
+ */
+router.delete('/orders/:id', requirePermission(MODULE, 'delete'), async (req: AuthRequest, res) => {
+  if (req.query.mode === 'permanent') {
+    const done = await prisma.$transaction((tx) => deleteMoForGood(tx, req.params.id))
+    await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'ManufacturingOrder', entityId: req.params.id, before: { moNumber: done.moNumber } })
+    return res.json({ success: true, message: done.message })
+  }
+  const message = await prisma.$transaction((tx) => binMo(tx, req.params.id, req.user!.id))
+  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'ManufacturingOrder', entityId: req.params.id, after: { movedToBin: true } })
+  res.json({ success: true, message })
+})
+
+/** POST /orders/:id/undo-cancel — a cancelled order back as it was. */
+router.post('/orders/:id/undo-cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const done = await prisma.$transaction((tx) => undoCancelMo(tx, req.params.id))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: req.params.id, after: { status: done.back, undoCancel: true } })
+  res.json({ success: true, message: done.message })
 })
 
 // GET /api/production/orders/:id
@@ -1269,7 +1316,17 @@ export async function closeMo(tx: Prisma.TransactionClient, id: string, userId: 
   }
   const after = await tx.manufacturingOrder.update({
     where: { id: before.id },
-    data: { status: 'CLOSED', closedAt: new Date(), closedById: userId, closeReason: reason, heldAt: null, heldById: null, holdReason: null },
+    data: {
+      status: 'CLOSED',
+      // What it was, for Undo cancel.
+      cancelledFromStatus: before.status,
+      closedAt: new Date(),
+      closedById: userId,
+      closeReason: reason,
+      heldAt: null,
+      heldById: null,
+      holdReason: null,
+    },
     include: moInclude,
   })
   // The order goes back to Confirmed when nothing else is being made for it.
@@ -1445,7 +1502,7 @@ router.post('/orders/:id/close', requirePermission(MODULE, 'edit'), async (req: 
   const closed = before.materialRequisitions.filter((m) => !m.closedAt && !m.issuedAt && m.status !== 'REJECTED').map((m) => m.mrNumber)
   res.json({
     success: true,
-    message: `${after.moNumber} closed.${closed.length ? ` ${closed.join(', ')} ${closed.length === 1 ? 'is' : 'are'} closed with it, and any stock held for ${closed.length === 1 ? 'it' : 'them'} is free again.` : ''}`,
+    message: `${after.moNumber} cancelled. It stays in the list, struck through: Undo cancel or Delete it from Actions.${closed.length ? ` ${closed.join(', ')} ${closed.length === 1 ? 'is' : 'are'} closed with it, and any stock held for ${closed.length === 1 ? 'it' : 'them'} is free again.` : ''}`,
     data: after,
   })
 })

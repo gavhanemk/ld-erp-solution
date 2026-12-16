@@ -7,6 +7,24 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 16 Dec 2026 — Cancelled MO: undo cancel, recycle bin
+
+**Migration:** `20261216130000_mo_cancel_bin`
+**Branch:** `feat/mo-cancel-delete`
+
+**What it changes:** additive only; no existing row changes.
+- `manufacturing_orders` gets `cancelledFromStatus` (nullable `MOStatus`): the status it had when it was cancelled,
+  so Undo cancel puts it back as it was. Empty on orders cancelled before this; those come back released when they
+  have job cards, else as drafts.
+- `manufacturing_orders` gets `deletedAt` and `deletedById` (both nullable): a cancelled order in the recycle bin.
+  Lists pass over it and its number stays reserved.
+
+**On live:** applied on 16 Dec 2026, before the PR, after a backup (217 tables, 6,188 rows). Live is up to date
+at 218 of 218; the three columns are in place and empty. Safe against the running code. Demo (`lderp_demo`) has it
+since 16 Dec 2026.
+
+---
+
 ## 16 Dec 2026 — Outside brand on a quotation
 
 **Migration:** `20261216110000_quote_outside_brand`

@@ -537,7 +537,7 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
       _count: { select: { attachments: true } },
       deliveryChallans: true,
       invoices: true,
-      manufacturingOrders: { select: { id: true, moNumber: true, status: true, totalPackedQty: true } },
+      manufacturingOrders: { where: { deletedAt: null }, select: { id: true, moNumber: true, status: true, totalPackedQty: true } },
       materialRequisitions: { select: { id: true, mrNumber: true, status: true, closedAt: true } },
       // The customer's own material received against it, for job work.
       customerMaterial: { select: { id: true, grnNumber: true, status: true, receiptDate: true }, orderBy: { receiptDate: 'asc' } },

@@ -330,20 +330,23 @@ const round2 = (n: number) => Math.round(n * 100) / 100
 const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const num = (v: string | number | null | undefined) => (v == null || v === '' ? '' : String(Number(v)))
 
-/** Column widths of the line table, as on the purchase order form. */
+/**
+ * Column widths of the line table, as on the purchase order form: the item and
+ * where it is filed in one column that takes the room left, the row's buttons
+ * at its end.
+ */
 const COL = {
-  num: 'w-8',
-  remove: 'w-16',
-  category: 'w-40',
-  item: 'w-64',
-  style: 'w-32',
+  num: 'w-10',
+  item: '',
+  style: 'w-28',
   colour: 'w-32',
-  gender: 'w-24',
-  qty: 'w-20',
+  // Lakhs of pieces and crores of rupees fit without running onto the next column (16 Dec 2026).
+  qty: 'w-24',
   rate: 'w-28',
   discount: 'w-16',
   tax: 'w-14',
-  amount: 'w-28',
+  amount: 'w-36',
+  actions: 'w-16',
 } as const
 
 function TotalRow({ label, value, quiet = false }: { label: string; value: string; quiet?: boolean }) {
@@ -1681,6 +1684,11 @@ export function SalesOrderDialog({
       return [...ls.slice(0, at + 1), copy, ...ls.slice(at + 1)]
     })
 
+  /** The fabrics a line can pick: those its styles are made in, A to Z. */
+  const fabricChoices = [...new Set(styles.map((s) => s.fabricItem?.name ?? s.fabricType).filter((f): f is string => !!f?.trim()))].sort((a, b) =>
+    a.localeCompare(b),
+  )
+
   /** The boxes of one row, shared by the table and the phone cards. */
   const boxes = (p: (typeof totals.lines)[number], i: number, compact: boolean) => {
     const line = p.line
@@ -1915,10 +1923,12 @@ export function SalesOrderDialog({
       rowAmount: row.reduce((s, x) => s + x.amount, 0),
       // The size run: the style's own, or one picked here.
       runPicker: p.fixed ? (
-        <span className="text-muted-foreground text-[11px]">{groupById.get(p.groupId ?? '')?.name}</span>
+        <div className="text-foreground flex h-9 items-center truncate text-xs" title="The style's own size run">
+          {groupById.get(p.groupId ?? '')?.name}
+        </div>
       ) : (
         <SmartSelect
-          className={`${cell} w-48`}
+          className="form-input h-9 w-full px-2 text-xs"
           value={line.sizeGroupId}
           onChange={(e) => pickRun(line.key, e.target.value)}
           aria-label={`Row ${i + 1} size run`}
@@ -1940,24 +1950,33 @@ export function SalesOrderDialog({
         </SmartSelect>
       ),
       fabric: (
-        <SuggestInput
+        // The ERP's searchable dropdown (owner, 16 Dec 2026): the styles' fabrics to pick from, and
+        // one not in the list typed in the search and used as it is.
+        <SmartSelect
           className={cell}
           value={line.fabric}
-          maxLength={80}
-          placeholder="Cotton poplin"
-          suggestions={[...new Set(styles.map((s) => s.fabricItem?.name ?? s.fabricType).filter((f): f is string => !!f))].map((v) => ({ value: v }))}
-          onValueChange={(v) => setLine(line.key, { fabric: v })}
+          onChange={(e) => setLine(line.key, { fabric: e.target.value })}
+          onCreate={(typed) => typed && setLine(line.key, { fabric: typed.slice(0, 80) })}
+          createText={(typed) => (typed ? `Use “${typed}”` : 'Type a fabric that is not in the list')}
           aria-label={`Row ${i + 1} fabric`}
-        />
+        >
+          <option value="">Select fabric</option>
+          {[...new Set([...fabricChoices, ...(line.fabric ? [line.fabric] : [])])].map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </SmartSelect>
       ),
       printName: (
         <input
           className={cell}
           value={line.printName}
           maxLength={80}
-          placeholder="As the buyer calls it"
+          placeholder="e.g. Paisley Blue"
+          title="The print or design name the buyer orders by. It prints on the order, challan, invoice and job card, and on the buyer's sticker."
           onChange={(e) => setLine(line.key, { printName: e.target.value })}
-          aria-label={`Row ${i + 1} print name`}
+          aria-label={`Row ${i + 1} print or design name`}
         />
       ),
       description: (
@@ -2426,29 +2445,29 @@ export function SalesOrderDialog({
                   </p>
                 )}
 
-                {/* At a desk, one table. */}
+                {/* At a desk, one table laid out as the purchase order's: a line is
+                  one row, the item and where it is filed in one wide column, and
+                  under it a panel with its sizes, then its details. */}
                 <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                  <table className="w-full min-w-[1240px] table-fixed border-collapse text-sm">
+                  <table className="w-full min-w-[1300px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
-                          ['#', `${COL.num} sticky left-0 z-20 bg-secondary`, 'left'],
-                          ['', `${COL.remove} sticky left-8 z-20 bg-secondary`, 'left'],
-                          ['Category', COL.category, 'left'],
-                          ['Item', COL.item, 'left'],
+                          ['#', `${COL.num} sticky left-0 z-20 bg-secondary`, 'center'],
+                          ['Item & description', COL.item, 'left'],
                           ['Style no.', COL.style, 'left'],
                           ['Colour', COL.colour, 'left'],
-                          ['Gender', COL.gender, 'left'],
                           ['Pieces', COL.qty, 'right'],
                           [`${rateLabel} ₹/pc`, COL.rate, 'right'],
                           ['Disc %', COL.discount, 'right'],
                           ['GST', COL.tax, 'right'],
                           ['Amount', COL.amount, 'right'],
+                          ['', COL.actions, 'right'],
                         ].map(([label, width, align], i) => (
                           <th
                             key={`${label}-${i}`}
-                            className={`${width} border-border text-muted-foreground border-b px-2 py-1.5 align-bottom text-[10px] font-semibold uppercase tracking-wider ${
-                              align === 'right' ? 'text-right' : 'text-left'
+                            className={`${width} border-border text-muted-foreground border-b px-2 py-2 align-bottom text-[10px] font-semibold uppercase tracking-wider ${
+                              align === 'right' ? 'text-right' : align === 'center' ? 'text-center' : 'text-left'
                             }`}
                           >
                             {label}
@@ -2460,61 +2479,28 @@ export function SalesOrderDialog({
                       {tableRows.map((p, i) => {
                         const f = boxes(p, i, true)
                         const zebra = i % 2 === 1 ? 'zebra-row' : 'bg-card'
+                        const picked = !!(p.line.itemId || p.line.parentItemId)
+                        const label = 'text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider'
                         return (
                           // Keyed by the garment on a garment's row, so ticking a colour that comes first does not redraw it.
                           <Fragment key={p.line.parentItemId ? `g-${p.line.parentItemId}` : p.line.key}>
-                            <tr data-grid-row className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}>
+                            <tr data-grid-row className={`${zebra} [&>td]:px-2 [&>td]:pt-2 ${picked ? '[&>td]:pb-1.5' : '[&>td]:pb-2'} [&>td]:align-top`}>
                               <td className={`${COL.num} sticky left-0 z-10 bg-inherit`}>
-                                <div className="text-muted-foreground flex h-8 items-center justify-center text-xs tabular-nums">
-                                  {i + 1}
-                                </div>
-                              </td>
-                              <td className={`${COL.remove} sticky left-8 z-10 bg-inherit`}>
-                                <div className="flex h-8 items-center">
-                                  <button
-                                    type="button"
-                                    onClick={() => removeLine(p.line.key)}
-                                    className="btn-ghost text-muted-foreground hover:text-destructive p-1"
-                                    aria-label={`Remove row ${i + 1}`}
-                                    aria-keyshortcuts="Alt+Delete"
-                                    data-grid-remove
-                                  >
-                                    <Trash2 size={13} />
-                                  </button>
-                                  {/* A garment is on an order once; its colours are added in its row. */}
-                                  {!p.line.parentItemId && (
-                                    <button
-                                      type="button"
-                                      onClick={() => copyLine(p.line.key)}
-                                      className="btn-ghost text-muted-foreground hover:text-primary p-1"
-                                      aria-label={`Copy row ${i + 1}`}
-                                      title="Copy this line (Alt+C)"
-                                      aria-keyshortcuts="Alt+C"
-                                      data-grid-copy
-                                    >
-                                      <Copy size={13} />
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                              <td className={COL.category}>
-                                <div className="space-y-1">
-                                  {f.category}
-                                  {f.subcategory}
-                                </div>
+                                <div className="text-foreground flex h-8 items-center justify-center text-sm font-semibold tabular-nums">{i + 1}</div>
                               </td>
                               <td className={COL.item}>
-                                <div className="space-y-1">
+                                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1.7fr)] gap-1.5">
+                                  {f.category}
+                                  {f.subcategory}
                                   {f.code}
                                   {f.name}
                                 </div>
                                 {p.item?.hsnCode && (
-                                  <p className="text-muted-foreground mt-0.5 font-mono text-[10px]">HSN {p.item.hsnCode}</p>
+                                  <p className="text-muted-foreground mt-1 font-mono text-[10px] leading-tight">HSN {p.item.hsnCode}</p>
                                 )}
                               </td>
                               <td className={COL.style}>{f.style}</td>
                               <td className={COL.colour}>{f.colour}</td>
-                              <td className={COL.gender}>{f.gender}</td>
                               <td className={COL.qty}>{f.pieces}</td>
                               <td className={COL.rate}>
                                 {f.rate}
@@ -2539,21 +2525,50 @@ export function SalesOrderDialog({
                                 </div>
                               </td>
                               <td className={COL.amount}>
-                                <div className="text-foreground flex h-8 items-center justify-end text-xs font-semibold tabular-nums">
+                                <div className="text-foreground flex h-8 items-center justify-end text-sm font-semibold tabular-nums">
                                   {f.rowAmount ? inr(f.rowAmount) : '—'}
                                 </div>
                               </td>
+                              <td className={COL.actions}>
+                                <div className="flex h-8 items-center justify-end gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => removeLine(p.line.key)}
+                                    className="btn-ghost text-muted-foreground hover:text-destructive p-1"
+                                    aria-label={`Remove row ${i + 1}`}
+                                    aria-keyshortcuts="Alt+Delete"
+                                    data-grid-remove
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                  {/* A garment is on an order once; its colours are added in its row. */}
+                                  {!p.line.parentItemId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => copyLine(p.line.key)}
+                                      className="btn-ghost text-muted-foreground hover:text-primary p-1"
+                                      aria-label={`Copy row ${i + 1}`}
+                                      title="Copy this line (Alt+C)"
+                                      aria-keyshortcuts="Alt+C"
+                                      data-grid-copy
+                                    >
+                                      <Copy size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
                             </tr>
-                            {/* The rest of the line, under it: sizes first, then
+                            {/* The rest of the line, in a panel under it: its sizes, then
                               what the old system's columns held. */}
-                            {(p.line.itemId || p.line.parentItemId) && (
+                            {picked && (
                               <tr data-grid-row="sizes" className={zebra}>
                                 <td className="sticky left-0 z-10 bg-inherit" />
-                                <td className="sticky left-8 z-10 bg-inherit" />
-                                <td colSpan={10} className="px-2 pb-2.5 pt-0">
-                                  <div className="border-border bg-secondary/40 space-y-2 rounded-lg border px-3 py-2">
-                                    <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-                                      <Mini label="Size run">{f.runPicker}</Mini>
+                                <td colSpan={9} className="px-2 pb-3 pt-0">
+                                  <div className="border-border bg-card rounded-lg border">
+                                    <div className="flex flex-wrap items-end gap-x-4 gap-y-2 px-3 py-2.5">
+                                      <Mini label="Size run" className="w-48 shrink-0">
+                                        {f.runPicker}
+                                      </Mini>
                                       {f.colourGrid && <div className="min-w-0 basis-full">{f.colourGrid}</div>}
                                       {!f.colourGrid && p.run && (
                                         <>
@@ -2565,9 +2580,14 @@ export function SalesOrderDialog({
                                               setLine(p.line.key, { sizes: { ...p.line.sizes, [sizeId]: v } })
                                             }
                                           />
-                                          <span className="text-foreground ml-auto self-center text-xs font-semibold tabular-nums">
-                                            = {p.qty.toLocaleString('en-IN')} pcs
-                                          </span>
+                                          <div className="ml-auto shrink-0 text-right">
+                                            <span className={label}>Total</span>
+                                            <div
+                                              className={`flex h-9 items-center justify-end text-sm font-semibold tabular-nums ${p.qty <= 0 ? 'warn-text' : 'text-foreground'}`}
+                                            >
+                                              {p.qty.toLocaleString('en-IN')} pcs
+                                            </div>
+                                          </div>
                                         </>
                                       )}
                                       {p.dropped.length > 0 && (
@@ -2578,30 +2598,29 @@ export function SalesOrderDialog({
                                         </span>
                                       )}
                                     </div>
-                                    <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
-                                      <Mini label="Fabric" className="w-44">
-                                        {f.fabric}
-                                      </Mini>
-                                      <Mini label="Print name" className="w-40">
-                                        {f.printName}
-                                      </Mini>
-                                      <Mini label="Description" className="min-w-[14rem] flex-1">
-                                        {f.description}
-                                      </Mini>
+                                    <div
+                                      className="border-border grid items-end gap-3 border-t px-3 py-2.5"
+                                      style={{
+                                        gridTemplateColumns: isJobWork
+                                          ? '11rem 11rem 7rem minmax(0, 1fr) 6rem 5rem 7rem auto'
+                                          : '11rem 11rem 7rem minmax(0, 1fr) 7rem auto',
+                                      }}
+                                    >
+                                      <Mini label="Fabric">{f.fabric}</Mini>
+                                      <Mini label="Print / design name">{f.printName}</Mini>
+                                      <Mini label="Gender">{f.gender}</Mini>
+                                      <Mini label="Description">{f.description}</Mini>
                                       {isJobWork && (
                                         <>
-                                          <Mini label="SAC / HSN" className="w-24">
-                                            {f.jobHsn}
-                                          </Mini>
-                                          <Mini label="GST %" className="w-20">
-                                            {f.jobGst}
-                                          </Mini>
+                                          <Mini label="SAC / HSN">{f.jobHsn}</Mini>
+                                          <Mini label="GST %">{f.jobGst}</Mini>
                                         </>
                                       )}
-                                      <Mini label="B-grade rate" className="w-28">
-                                        {f.bRate}
-                                      </Mini>
-                                      {f.exempt}
+                                      <Mini label="B-grade rate">{f.bRate}</Mini>
+                                      <div className="min-w-0">
+                                        <span className={label}>GST</span>
+                                        {f.exempt}
+                                      </div>
                                     </div>
                                   </div>
                                 </td>
@@ -2687,7 +2706,7 @@ export function SalesOrderDialog({
                           <>
                             <div className="grid grid-cols-2 gap-2">
                               <Mini label="Fabric">{f.fabric}</Mini>
-                              <Mini label="Print name">{f.printName}</Mini>
+                              <Mini label="Print / design name">{f.printName}</Mini>
                             </div>
                             <Mini label="Description">{f.description}</Mini>
                             <div className="grid grid-cols-3 gap-2">

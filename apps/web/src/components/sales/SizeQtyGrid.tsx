@@ -74,8 +74,9 @@ export function SizeQtyGrid({
         <div
           data-size-grid
           className={layout === 'grid' ? 'grid grid-cols-3 gap-2' : 'grid min-w-0 flex-1 gap-1.5'}
-          // Each box a share of the line, from 3¾ to 6½ rem: few sizes, wide boxes; many, they wrap.
-          style={layout === 'grid' ? undefined : { gridTemplateColumns: 'repeat(auto-fit, minmax(3.75rem, 1fr))', maxWidth: `${shown.length * 6.5}rem` }}
+          // The sizes share the line's width evenly (owner, 16 Dec 2026): 4 sizes or 10, the boxes fill
+          // the row; a box narrower than 3¾ rem wraps to a second row instead.
+          style={layout === 'grid' ? undefined : { gridTemplateColumns: SHARE }}
         >
           {shown.map((s) => (
             <label key={s.id} className="flex min-w-0 flex-col items-center gap-0.5" title={s.label}>
@@ -97,16 +98,16 @@ export function SizeQtyGrid({
   }
 
   return (
-    <div data-size-grid className={layout === 'grid' ? 'grid grid-cols-3 gap-2' : 'flex flex-wrap gap-1.5'}>
+    <div
+      data-size-grid
+      className={layout === 'grid' ? 'grid grid-cols-3 gap-2' : 'grid min-w-0 gap-1.5'}
+      style={layout === 'grid' ? undefined : { gridTemplateColumns: SHARE }}
+    >
       {sizes.map((s) => (
-        <label
-          key={s.id}
-          className={`flex flex-col items-center gap-0.5 ${layout === 'grid' ? '' : 'w-14'}`}
-          title={s.label}
-        >
+        <label key={s.id} className="flex min-w-0 flex-col items-center gap-0.5" title={s.label}>
           <span className="text-muted-foreground text-[10px] font-medium leading-none">{s.code}</span>
           <StepInput
-            className={`form-input px-1 text-center tabular-nums ${layout === 'grid' ? 'h-10 w-full text-sm' : 'h-8 w-14 text-xs'}`}
+            className={`form-input w-full px-1 text-center tabular-nums ${layout === 'grid' ? 'h-10 text-sm' : 'h-9 text-sm'}`}
             value={values[s.id] ?? ''}
             placeholder="0"
             disabled={disabled}
@@ -119,6 +120,9 @@ export function SizeQtyGrid({
     </div>
   )
 }
+
+/** The size boxes' columns in a row: an even share of the width each, none narrower than 3¾ rem. */
+const SHARE = 'repeat(auto-fit, minmax(3.75rem, 1fr))'
 
 /** What the boxes add up to. Blank and nonsense count as nothing. */
 export function sumSizes(values: Record<string, string>): number {

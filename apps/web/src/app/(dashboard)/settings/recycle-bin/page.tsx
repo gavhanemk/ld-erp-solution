@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, FileQuestion, Layers, Loader2, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
+import { AlertCircle, Factory, FileQuestion, Layers, Loader2, RefreshCw, RotateCcw, Trash2 } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { isAdminRole } from '@/lib/access'
 import { SettingsCard } from '@/components/settings/ui'
@@ -17,7 +17,8 @@ import { SettingsCard } from '@/components/settings/ui'
  *
  * Purchase orders, and purchase enquiries since 5 Dec 2026 — binned enquiries
  * were kept but shown nowhere. Sample requests since 11 Dec 2026, for those who
- * see Sampling. The page says plainly at the foot what arrives
+ * see Sampling. Cancelled manufacturing orders since 16 Dec 2026, for those who
+ * see Manufacturing Orders. The page says plainly at the foot what arrives
  * here rather than implying that everything deleted anywhere in the ERP does.
  */
 interface BinnedOrder {
@@ -61,10 +62,25 @@ interface BinnedSample {
   deletedBy: string | null
 }
 
+/** A cancelled manufacturing order nothing was made for, binned from the MO list (16 Dec 2026). */
+interface BinnedMo {
+  id: string
+  number: string
+  /** Its sales order and customer, or Stock / Samples / the customer of a direct order. */
+  madeFor: string
+  brand: string
+  pieces: number
+  /** Why it was cancelled. */
+  reason: string | null
+  deletedAt: string
+  deletedBy: string | null
+}
+
 type Row =
   | { kind: 'order'; row: BinnedOrder }
   | { kind: 'enquiry'; row: BinnedEnquiry }
   | { kind: 'sample'; row: BinnedSample }
+  | { kind: 'mo'; row: BinnedMo }
 
 const numberOf = (r: Row) =>
   r.kind === 'order' ? r.row.poNumber : r.kind === 'enquiry' ? r.row.enquiryNumber : r.row.number
@@ -74,6 +90,8 @@ export default function RecycleBinPage() {
   const [enquiries, setEnquiries] = useState<BinnedEnquiry[]>([])
   // Null: this person does not see Sampling (or it is off here), so its card is left out.
   const [samples, setSamples] = useState<BinnedSample[] | null>(null)
+  // Null: this person does not see Manufacturing Orders.
+  const [mos, setMos] = useState<BinnedMo[] | null>(null)
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -82,14 +100,16 @@ export default function RecycleBinPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [o, e, s] = await Promise.all([
+      const [o, e, s, m] = await Promise.all([
         api.get<{ data: BinnedOrder[] }>('/purchase/recycle-bin'),
         api.get<{ data: BinnedEnquiry[] }>('/purchase/enquiries/recycle-bin'),
         api.get<{ data: BinnedSample[] }>('/sampling/recycle-bin').catch(() => null),
+        api.get<{ data: BinnedMo[] }>('/production/orders/recycle-bin').catch(() => null),
       ])
       setOrders(o.data)
       setEnquiries(e.data)
       setSamples(s?.data ?? null)
+      setMos(m?.data ?? null)
       setError(null)
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not read the recycle bin.')
@@ -111,7 +131,9 @@ export default function RecycleBinPage() {
           ? `/purchase/recycle-bin/${r.row.id}/restore`
           : r.kind === 'enquiry'
             ? `/purchase/enquiries/${r.row.id}/restore`
-            : `/sampling/${r.row.id}/restore`,
+            : r.kind === 'mo'
+              ? `/production/orders/recycle-bin/${r.row.id}/restore`
+              : `/sampling/${r.row.id}/restore`,
         {}
       )
       await load()
@@ -143,9 +165,13 @@ export default function RecycleBinPage() {
             (r.row.wasSent
               ? `Its number is not used again: suppliers have had ${n}.`
               : `Its number is freed: if it is the latest enquiry, the next enquiry takes ${n}.`)
-          : `Delete ${n} permanently? ` +
-            'The sample request, its rounds, history and files are removed for good, and this cannot be undone. ' +
-            `Its number is freed: if it is the latest sample request, the next one takes ${n}.`
+          : r.kind === 'mo'
+            ? `Delete ${n} permanently? ` +
+              'The manufacturing order, its lines, requisitions and job cards are removed for good, and this cannot be undone. ' +
+              'Its number is freed: if it is the newest MO, the next MO takes its number.'
+            : `Delete ${n} permanently? ` +
+              'The sample request, its rounds, history and files are removed for good, and this cannot be undone. ' +
+              `Its number is freed: if it is the latest sample request, the next one takes ${n}.`
     if (!confirm(warning)) return
     setBusy(r.row.id)
     setMessage(null)
@@ -155,7 +181,9 @@ export default function RecycleBinPage() {
           ? `/purchase/recycle-bin/${r.row.id}`
           : r.kind === 'enquiry'
             ? `/purchase/enquiries/${r.row.id}?permanent=1`
-            : `/sampling/${r.row.id}?permanent=1`
+            : r.kind === 'mo'
+              ? `/production/orders/recycle-bin/${r.row.id}`
+              : `/sampling/${r.row.id}?permanent=1`
       )
       await load()
       setMessage(res.message ?? `${n} deleted permanently.`)
@@ -238,7 +266,9 @@ export default function RecycleBinPage() {
               ? 'Put this order back'
               : r.kind === 'enquiry'
                 ? 'Put this enquiry back'
-                : 'Put this sample request back'
+                : r.kind === 'mo'
+                  ? 'Put this manufacturing order back in the MO list, as cancelled'
+                  : 'Put this sample request back'
           }
           aria-label={`Restore ${n}`}
         >
@@ -332,14 +362,6 @@ export default function RecycleBinPage() {
         title="Deleted purchase enquiries"
         description="Kept whole with their lines and suppliers' rates, each with its number reserved. Restore one to put it back, or delete it permanently to free its number."
         flush
-        footer={
-          samples ? undefined : (
-            <p className="text-muted-foreground mr-auto text-xs">
-              Purchase orders and purchase enquiries arrive here. Deleting anything else in the ERP does not yet put it
-              in this bin.
-            </p>
-          )
-        }
       >
         {loading ? (
           reading
@@ -387,12 +409,6 @@ export default function RecycleBinPage() {
           title="Deleted sample requests"
           description="Requests deleted before they were ever released, kept whole with their files and history, each with its number reserved. Restore one to put it back in the sample register, or delete it permanently to free its number."
           flush
-          footer={
-            <p className="text-muted-foreground mr-auto text-xs">
-              Purchase orders, purchase enquiries and sample requests arrive here. Deleting anything else in the ERP
-              does not yet put it in this bin.
-            </p>
-          }
         >
           {loading ? (
             reading
@@ -425,6 +441,52 @@ export default function RecycleBinPage() {
           )}
         </SettingsCard>
       )}
+
+      {mos && (
+        <SettingsCard
+          icon={Factory}
+          title="Deleted manufacturing orders"
+          description="Cancelled orders nothing was issued, cut or made for, kept whole with their lines and requisitions, each with its number reserved. Restore one to put it back in the MO list as cancelled, or delete it permanently to free its number."
+          flush
+        >
+          {loading ? (
+            reading
+          ) : mos.length === 0 ? (
+            empty(Factory, 'manufacturing orders')
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                {head(['Order', 'Made for', 'Pieces', 'Deleted', 'By', ''], ['Pieces'])}
+                <tbody>
+                  {mos.map((row) => (
+                    <tr key={row.id} className="border-border/50 border-b last:border-0">
+                      <td className="px-4 py-3">
+                        <span className="font-mono text-xs">{row.number}</span>
+                        {row.reason && <span className="text-muted-foreground mt-0.5 block max-w-[16rem] truncate text-[10px]" title={row.reason}>{row.reason}</span>}
+                      </td>
+                      <td className="text-foreground px-4 py-3">
+                        {row.madeFor}
+                        <span className="text-muted-foreground mt-0.5 block text-[10px]">{row.brand}</span>
+                      </td>
+                      <td className="text-muted-foreground px-4 py-3 text-right tabular-nums">{row.pieces.toLocaleString('en-IN')}</td>
+                      <td className="text-muted-foreground whitespace-nowrap px-4 py-3 text-xs">{when(row.deletedAt)}</td>
+                      <td className="text-muted-foreground px-4 py-3 text-xs">{row.deletedBy ?? '—'}</td>
+                      <td className="px-4 py-3">{actions({ kind: 'mo', row }, null)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </SettingsCard>
+      )}
+
+      <p className="text-muted-foreground px-1 text-xs">
+        {['Purchase orders', 'purchase enquiries', ...(samples ? ['sample requests'] : []), ...(mos ? ['manufacturing orders'] : [])]
+          .join(', ')
+          .replace(/, ([^,]+)$/, ' and $1')}{' '}
+        arrive here. Deleting anything else in the ERP does not yet put it in this bin.
+      </p>
     </div>
   )
 }
