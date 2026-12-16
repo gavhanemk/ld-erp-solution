@@ -330,7 +330,20 @@ async function main() {
           series: await prisma.numberSeries.findMany({ where: { docType: { in: ['JWR', 'JWB'] } }, select: { id: true, lastNumber: true } }),
         })
       const before = await rbState()
-      const back = (n: number) => ({ jobWorkerId: worker.id, theirChallanNo: 'ZZ-DRY', notes: 'ZZTEST dry run', lines: [{ orderLineId: line.orderLineId, challanLineId: line.id, receivedQty: n, warehouseId: roll!.warehouseId }] })
+      // The whole roll went out on a sticker (16 Dec 2026, job-work stickers back): received by count,
+      // since the dry run only needs a faithful preview of the save, not a real roll-for-roll match.
+      const back = (n: number) => ({
+        jobWorkerId: worker.id,
+        theirChallanNo: 'ZZ-DRY',
+        notes: 'ZZTEST dry run',
+        lines: [{
+          orderLineId: line.orderLineId,
+          challanLineId: line.id,
+          receivedQty: n,
+          warehouseId: roll!.warehouseId,
+          stickers: { byCount: { reason: 'CANT_TELL', rolls: [{ qty: n }] } },
+        }],
+      })
       const r = await call('POST', '/inventory/job-work/receipts/preview', back(qty))
       const rv = r.body?.data?.receive
       check('a Receive back preview returns its sheet: the receive number and every receipt number "Assigned on save"', r.status === 200 && rv?.receiveNumber === 'Assigned on save' && rv?.receipts?.length >= 1 && rv.receipts.every((x: any) => x.returnNumber === 'Assigned on save') && rv.receipts[0].challan?.challanNumber === challan.challanNumber, { status: r.status, msg: r.body?.message, no: rv?.receiveNumber, receipts: rv?.receipts?.map((x: any) => x.returnNumber) })
