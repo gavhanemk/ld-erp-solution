@@ -45,6 +45,8 @@
 import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
 import { createMo, createMoSchema, cuttingList, moEditBlock, moInclude, moListBlocks, releaseMo } from '../apps/api/src/routes/production.routes'
+import { bundleStickers } from '../apps/api/src/routes/productionFloor.routes'
+import { closeSchema, closeWashLot, markWashed, splitBundle, splitSchema, startSchema, startWashLot } from '../apps/api/src/services/sticker/washLot.service'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { changeSizes, destinationsOf, dispatch, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress, workFigures } from '../apps/api/src/services/floor.service'
 import { approveChangeIn, requestChangeIn, setOpeningRateIn } from '../apps/api/src/services/openingControl.service'
@@ -1193,6 +1195,53 @@ async function main() {
         )
         const goneTrace = await refused(() => openingSteps(tx, { moIds: [mNew.id], bundleIds: [placedT.placed.get(tRows[0].key)!.bundleId] }))
         check('trace survives an opening order removed by a take-back', goneTrace.code === null && !(await exists(mNew.id)), goneTrace)
+
+        // Fix round 1: a bundle made from an opening bundle carries its opening cut but never an OPENING entry — split off
+        // by a production manager (SPLIT), or made when the washer mixed the bundles (REGROUP). It prints like any other;
+        // only a bundle whose OPENING was taken back does not. Through the real split and wash-lot paths: washing works in
+        // lots for this check (rolled back with it).
+        await tx.operation.update({ where: { id: washing.id }, data: { worksInLots: true, captureFields: [] } })
+        const entryK = await tx.openingStock.create({ data: { number: `ZZ-OPSK-${stamp}`, createdById: user.id } })
+        const kRef = `ZZKS-${stamp}`
+        const kRows = [
+          opening({ orderRef: kRef, qty: 6, bundleRef: 'OLD-K1' }),
+          opening({ orderRef: kRef, sizeId: S2.id, qty: 3, bundleRef: 'OLD-K2' }),
+          opening({ orderRef: kRef, departmentId: atWash, qty: 5, bundleRef: 'OLD-K3' }),
+          opening({ orderRef: kRef, departmentId: atWash, qty: 4, bundleRef: 'OLD-K4' }),
+        ]
+        const placedKS = await placeOpeningFloor(tx, kRows, entryK, user.id)
+        const kLines = await linesOf(entryK, kRows, placedKS.placed)
+        const moKS = await moOf(placedKS.mos[0].id)
+        const kBundle = (i: number) => kLines.get(kRows[i].key)!.bundleId
+        const splitOff = await splitBundle(
+          tx,
+          kBundle(0),
+          splitSchema.parse({ stepId: stepNamed(moKS, stitch.name).id, bucket: 'WIP', qty: 2, reason: 'ZZ two pieces go ahead' }),
+          { userId: user.id, mayApprove: true },
+        )
+        const lotK = (await startWashLot(tx, moKS.id, startSchema.parse({ stepId: stepNamed(moKS, washing.name).id, bundleIds: [kBundle(2), kBundle(3)] }), user.id)).lot
+        await markWashed(tx, lotK.id)
+        const washedK = await closeWashLot(
+          tx,
+          lotK.id,
+          closeSchema.parse({ mixed: { reason: 'ZZ the washer emptied both nets into one load', sizes: [{ moLineId: moKS.lines[0].id, sizeId: S.id, out: 9 }] } }),
+          user.id,
+        )
+        const kBack = await refused(async () => approve((await ask(entryK.id, 'REVERSAL', [{ lineId: kLines.get(kRows[1].key)!.id }])).id))
+        const children = [splitOff.bundle?.id ?? '§', ...((washedK as { madeIds?: string[] }).madeIds ?? [])]
+        const byIds = await bundleStickers(tx, moKS.id, { ids: children.join(',') })
+        check(
+          'a bundle split off an opening bundle, and those made when the washer mixed opening bundles, print — not "taken back"',
+          kBack.code === null && children.length >= 2 && byIds.bundles.length === children.length && byIds.missing.takenBack === 0 && byIds.missing.bundles === 0,
+          { kBack, children, printed: byIds.bundles.map((b) => b.code), missing: byIds.missing },
+        )
+        const byLine = await bundleStickers(tx, moKS.id, { line: moKS.lines[0].id })
+        const onLine = new Set(byLine.bundles.map((b) => b.id))
+        check(
+          "… by the line (the cutting sheet's print): they and the opening bundles they came from print; only the row taken back does not, counted as taken back",
+          children.every((id) => onLine.has(id)) && [0, 2, 3].every((i) => onLine.has(kBundle(i))) && !onLine.has(kBundle(1)) && byLine.missing.takenBack === 1,
+          { printed: byLine.bundles.map((b) => b.code), missing: byLine.missing },
+        )
 
         // Process Stock (carried item 6b): a row per order line, keyed by its line — two lines of one style and colour
         // (two sales order lines) are two rows.

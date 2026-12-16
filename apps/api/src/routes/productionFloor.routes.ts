@@ -1055,33 +1055,32 @@ router.patch('/cutting/:id/fabric', requirePermission(MODULE, 'edit'), async (re
 // ─── Prints: bundle stickers and the cutting document ─────────
 
 /**
- * GET /orders/:id/stickers?cutting=&line=&ids=a,b — what each bundle's sticker says. A bundle made
+ * What each bundle's sticker says (GET /orders/:id/stickers?cutting=&line=&ids=a,b). A bundle made
  * from another by a size change at stitching names the bundle and size it was made from, and every
  * bundle says what it holds now beside what was tied into it. `cutting` gives the bundles cut in
  * that lay only, not those made from them later as another size (`line` and `ids` give those too).
  * An opening bundle (spec 2026-12-15 §7) says its order's old reference, "Opening" and its own old
  * reference. What was asked for and is no longer there — bundles or cut records removed with their
  * order by a take-back, opening bundles taken back — is counted in `missing`, never an error; an
- * order no longer there is said so in words.
+ * order no longer there is said so in words. Exported for the checks that roll it back.
  */
-router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req, res) => {
-  const cuttingId = text(req.query.cutting)
-  const moLineId = text(req.query.line)
-  const ids = String(req.query.ids ?? '')
+export async function bundleStickers(db: Prisma.TransactionClient | typeof prisma, moId: string, q: { cutting?: string; line?: string; ids?: string }) {
+  const moLineId = q.line
+  const ids = (q.ids ?? '')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean)
-  const cuts = (cuttingId ?? '').split(',').filter(Boolean)
-  const mo = await prisma.manufacturingOrder.findUnique({
-    where: { id: req.params.id },
+  const cuts = (q.cutting ?? '').split(',').filter(Boolean)
+  const mo = await db.manufacturingOrder.findUnique({
+    where: { id: moId },
     select: { moNumber: true, openingRef: true, customer: { select: { name: true } }, so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } } },
   })
   if (!mo) {
     throw new AppError('That production order is no longer there, so there is nothing to print: taking back an opening entry removes the order it made, with its bundles.', 404, 'NOT_FOUND')
   }
-  const bundles = await prisma.productionBundle.findMany({
+  const bundles = await db.productionBundle.findMany({
     where: {
-      moId: req.params.id,
+      moId,
       // Several cuts at once, comma-separated: the colours of a lay laid together (docs/16 §23).
       ...(cuts.length ? { cuttingOrderId: { in: cuts }, parentId: null } : {}),
       ...(moLineId ? { moLineId } : {}),
@@ -1110,7 +1109,7 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
   })
   // The rolls its plies came from, on a lay recorded roll by roll (docs/16 R13).
   const plyLinks = bundles.length
-    ? await prisma.traceLink.findMany({ where: { eventType: 'PLY', reversedAt: null, childCode: { in: bundles.map((b) => b.code) } }, select: { parentCode: true, childCode: true, qty: true }, orderBy: { parentCode: 'asc' } })
+    ? await db.traceLink.findMany({ where: { eventType: 'PLY', reversedAt: null, childCode: { in: bundles.map((b) => b.code) } }, select: { parentCode: true, childCode: true, qty: true }, orderBy: { parentCode: 'asc' } })
     : []
   const rollsOf = new Map<string, Array<{ code: string; plies: number }>>()
   for (const l of plyLinks) rollsOf.set(l.childCode, [...(rollsOf.get(l.childCode) ?? []), { code: l.parentCode, plies: Number(l.qty) }])
@@ -1120,7 +1119,7 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
   // A bundle with no entries at all holds what was tied into it.
   const gone = new Set<string>(['PACKED', 'PACKED_B', 'SCRAPPED'])
   const held = bundles.length
-    ? await prisma.wipEntry.groupBy({ by: ['bundleId', 'bucket', 'sizeId'], where: { bundleId: { in: bundles.map((b) => b.id) } }, _sum: { qty: true } })
+    ? await db.wipEntry.groupBy({ by: ['bundleId', 'bucket', 'sizeId'], where: { bundleId: { in: bundles.map((b) => b.id) } }, _sum: { qty: true } })
     : []
   const now = new Map<string, number>()
   // And size by size (since 12 Nov 2026 a bundle can hold pieces made as another size in it).
@@ -1133,7 +1132,7 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
     nowBySize.set(r.bundleId, at)
   }
   const sizeIds = [...new Set([...nowBySize.values()].flatMap((m) => [...m.keys()]).filter((x): x is string => !!x))]
-  const codeOfSize = new Map((sizeIds.length ? await prisma.size.findMany({ where: { id: { in: sizeIds } }, select: { id: true, code: true } }) : []).map((z) => [z.id, z.code]))
+  const codeOfSize = new Map((sizeIds.length ? await db.size.findMany({ where: { id: { in: sizeIds } }, select: { id: true, code: true } }) : []).map((z) => [z.id, z.code]))
   // A bundle's sticker size: the size it was cut in — or, every piece of it now made as one other size,
   // that size ("cut as" the old one). Holding both, it says how many were made as which.
   const sizesOf = (b: (typeof bundles)[number]) => {
@@ -1143,49 +1142,53 @@ router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req
     if (others.length === 1 && !cutLeft) return { size: { code: others[0].size }, cutAs: b.size?.code ?? null, madeAs: [] }
     return { size: b.size, cutAs: null, madeAs: others }
   }
-  // Opening bundles taken back: their pieces are off the floor, so no sticker (spec §9).
+  // Opening bundles taken back: their pieces are off the floor, so no sticker (spec §9). Taken back means
+  // placed by an OPENING that is now undone, with none still standing — not merely "on an opening cut":
+  // a bundle split off an opening bundle, or made when the washer mixed them, carries its opening cut
+  // but was never placed (SPLIT, REGROUP), and prints like any other.
   const opened = bundles.filter((b) => b.cuttingOrder.isOpening).map((b) => b.id)
-  const stillOpen = new Set(
-    opened.length
-      ? (await prisma.wipEntry.groupBy({ by: ['bundleId'], where: { bundleId: { in: opened }, eventType: 'OPENING', qty: { gt: 0 }, event: { reversedAt: null } } })).map((r) => r.bundleId)
-      : [],
-  )
-  const takenBack = new Set(opened.filter((id) => !stillOpen.has(id)))
+  const placings = opened.length
+    ? await db.wipEntry.findMany({ where: { bundleId: { in: opened }, eventType: 'OPENING', qty: { gt: 0 } }, select: { bundleId: true, event: { select: { reversedAt: true } } } })
+    : []
+  const standing = new Set(placings.filter((p) => !p.event.reversedAt).map((p) => p.bundleId))
+  const takenBack = new Set(placings.filter((p) => p.event.reversedAt && !standing.has(p.bundleId)).map((p) => p.bundleId))
   // Asked for, and no longer there: removed with their order's take-back, or never this order's.
   const found = new Set(bundles.map((b) => b.id))
-  const cutsThere = cuts.length ? new Set((await prisma.cuttingOrder.findMany({ where: { id: { in: cuts }, moId: req.params.id }, select: { id: true } })).map((c) => c.id)) : new Set<string>()
-  const company = await prisma.company.findFirst({ select: { name: true, stickerLinkAddress: true } })
-  res.json({
-    success: true,
-    data: {
-      company: company?.name ?? '',
-      // Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code.
-      linkAddress: company?.stickerLinkAddress ?? null,
-      mo,
-      missing: { bundles: ids.filter((id) => !found.has(id)).length, cuttings: cuts.filter((id) => !cutsThere.has(id)).length, takenBack: takenBack.size },
-      bundles: bundles
-        .filter((b) => !takenBack.has(b.id))
-        .map((b) => ({
-          id: b.id,
-          code: b.code,
-          bundleNo: b.bundleNo,
-          qty: b.qty,
-          now: now.get(b.id) ?? b.qty,
-          ...sizesOf(b),
-          parent: b.parent,
-          undone: !!b.sizeChangeIn?.undoneAt,
-          moLine: b.moLine,
-          cuttingOrder: b.cuttingOrder,
-          oldRef: b.oldRef,
-          plyFrom: b.plyFrom,
-          plyTo: b.plyTo,
-          rolls: rollsOf.get(b.code) ?? [],
-          printCount: b.printCount,
-        }))
-        // Not a cancelled lay's, and not a bundle of a size change since undone that holds nothing.
-        .filter((b) => b.cuttingOrder.status !== 'CANCELLED' && !(b.undone && b.now === 0)),
-    },
-  })
+  const cutsThere = cuts.length ? new Set((await db.cuttingOrder.findMany({ where: { id: { in: cuts }, moId }, select: { id: true } })).map((c) => c.id)) : new Set<string>()
+  const company = await db.company.findFirst({ select: { name: true, stickerLinkAddress: true } })
+  return {
+    company: company?.name ?? '',
+    // Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code.
+    linkAddress: company?.stickerLinkAddress ?? null,
+    mo,
+    missing: { bundles: ids.filter((id) => !found.has(id)).length, cuttings: cuts.filter((id) => !cutsThere.has(id)).length, takenBack: takenBack.size },
+    bundles: bundles
+      .filter((b) => !takenBack.has(b.id))
+      .map((b) => ({
+        id: b.id,
+        code: b.code,
+        bundleNo: b.bundleNo,
+        qty: b.qty,
+        now: now.get(b.id) ?? b.qty,
+        ...sizesOf(b),
+        parent: b.parent,
+        undone: !!b.sizeChangeIn?.undoneAt,
+        moLine: b.moLine,
+        cuttingOrder: b.cuttingOrder,
+        oldRef: b.oldRef,
+        plyFrom: b.plyFrom,
+        plyTo: b.plyTo,
+        rolls: rollsOf.get(b.code) ?? [],
+        printCount: b.printCount,
+      }))
+      // Not a cancelled lay's, and not a bundle of a size change since undone that holds nothing.
+      .filter((b) => b.cuttingOrder.status !== 'CANCELLED' && !(b.undone && b.now === 0)),
+  }
+}
+
+/** GET /orders/:id/stickers?cutting=&line=&ids=a,b — what each bundle's sticker says (bundleStickers). */
+router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await bundleStickers(prisma, req.params.id, { cutting: text(req.query.cutting), line: text(req.query.line), ids: String(req.query.ids ?? '') }) })
 })
 
 /**
