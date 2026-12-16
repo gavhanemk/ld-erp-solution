@@ -1,13 +1,14 @@
 'use client'
 
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, RefreshCw, Search } from 'lucide-react'
+import { AlertCircle, HelpCircle, RefreshCw, Search } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import { describeReport, downloadReport } from '@/lib/reportDownload'
-import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { STYLE_COSTING_GUIDE } from '@ld-erp/shared'
+import { FormFrame } from '@/components/ui/FormFrame'
 import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
@@ -66,6 +67,8 @@ export default function StyleCostingPage() {
   const [data, setData] = useState<CostingRegister | null>(null)
   const [choices, setChoices] = useState<{ customers: Array<[string, string]>; colours: string[] }>({ customers: [], colours: [] })
   const [loading, setLoading] = useState(false)
+  // How the report is worked out: a window, one click away however long the table grows.
+  const [showHelp, setShowHelp] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
 
@@ -215,6 +218,10 @@ export default function StyleCostingPage() {
           <p className="page-subtitle">Master style-wise production costing: one row per MO — material, labour, job work, overhead, losses and the total actual cost.</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          <button type="button" className="btn-ghost" onClick={() => setShowHelp(true)} title="How the report is worked out">
+            <HelpCircle size={15} />
+            <span className="hidden sm:inline">How it&rsquo;s calculated</span>
+          </button>
           {mayExport && data && <ExportButton onExport={exportList} onPdf={openPrint} disabled={loading} label={picked ? `Export ${picked.code}` : 'Export'} />}
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh" title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
@@ -444,19 +451,37 @@ export default function StyleCostingPage() {
               </table>
             </div>
           )}
-          {/* How the figures are worked out. */}
-          <div className="border-border border-t px-4 py-3">
-            <p className="mb-2 text-xs font-semibold">How figures are calculated</p>
-            <dl className="grid gap-x-4 gap-y-1 text-[11px] leading-relaxed sm:grid-cols-[max-content_1fr]">
-              {STYLE_COSTING_NOTES.map(([term, meaning]) => (
-                <Fragment key={term}>
-                  <dt className="font-semibold">{term}</dt>
-                  <dd className="text-muted-foreground mb-1 sm:mb-0">{meaning}</dd>
-                </Fragment>
-              ))}
-            </dl>
-          </div>
         </div>
+      )}
+      {showHelp && (
+        <FormFrame
+          icon={HelpCircle}
+          title="How Style Costing is calculated"
+          subtitle="Every figure is what was actually spent on the MO, worked out as below."
+          width="max-w-3xl"
+          onClose={() => setShowHelp(false)}
+          primary={
+            <button type="button" className="btn-primary" onClick={() => setShowHelp(false)}>
+              Close
+            </button>
+          }
+        >
+          <div className="space-y-5">
+            {STYLE_COSTING_GUIDE.map((g) => (
+              <section key={g.title}>
+                <h3 className="mb-2 text-sm font-semibold">{g.title}</h3>
+                <dl className="border-border divide-border divide-y rounded-lg border text-sm">
+                  {g.rows.map(([term, meaning]) => (
+                    <div key={term} className="grid gap-1 px-3 py-2 sm:grid-cols-[11rem_1fr] sm:gap-3">
+                      <dt className="font-medium">{term}</dt>
+                      <dd className="text-muted-foreground">{meaning}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            ))}
+          </div>
+        </FormFrame>
       )}
     </div>
   )
