@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Loader2, Save, Search, Shirt } from 'lucide-react'
+import { Loader2, RotateCcw, Save, Search, Shirt } from 'lucide-react'
 import { garmentKey } from '@ld-erp/shared'
 import { api, apiErrorMessage } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -26,7 +26,13 @@ interface Shared {
   steps: string[]
 }
 
-const WHY = { STYLE: 'its own', ASSIGNED: 'chosen for it', CATEGORY: 'its garment type’s', ANY: 'the one for any style' } as const
+/** What a style is following, as a short badge: strongest first. */
+const FOLLOWS: Record<'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY', { label: string; badge: string }> = {
+  STYLE: { label: 'Its own', badge: 'badge-success' },
+  ASSIGNED: { label: 'Assigned', badge: 'badge-info' },
+  CATEGORY: { label: 'Garment default', badge: 'badge-neutral' },
+  ANY: { label: 'Any-style default', badge: 'badge-neutral' },
+}
 
 /**
  * Routings → Assign to styles (2 Dec 2026): one shared routing chosen for
@@ -85,7 +91,7 @@ export function RoutingAssignDialog({ onClose, onSaved }: { onClose: () => void;
   const ownCount = (styles ?? []).filter((s) => picked.has(s.id) && s.follows?.applies === 'STYLE').length
 
   const save = async () => {
-    if (!picked.size) return setError('Tick the styles to assign it to.')
+    if (!picked.size) return setError('Tick the styles this should apply to.')
     setBusy(true)
     setError(null)
     try {
@@ -100,9 +106,9 @@ export function RoutingAssignDialog({ onClose, onSaved }: { onClose: () => void;
   }
 
   const primary = (
-    <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy}>
-      {busy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
-      {picked.size ? `${target ? 'Assign to' : 'Clear for'} ${picked.size} ${picked.size === 1 ? 'style' : 'styles'}` : 'Assign'}
+    <button type="button" className={target ? 'btn-primary' : 'btn-secondary'} onClick={() => void save()} disabled={busy}>
+      {busy ? <Loader2 size={15} className="animate-spin" /> : target ? <Save size={15} /> : <RotateCcw size={15} />}
+      {picked.size ? `${target ? 'Assign to' : 'Clear the choice for'} ${picked.size} ${picked.size === 1 ? 'style' : 'styles'}` : 'Tick styles below'}
     </button>
   )
 
@@ -110,7 +116,7 @@ export function RoutingAssignDialog({ onClose, onSaved }: { onClose: () => void;
     <FormFrame
       icon={Shirt}
       title="Assign a routing to styles"
-      subtitle="Pick a shared routing and tick the styles that should follow it in place of their garment type's."
+      subtitle="Give several styles the same shared routing at once — or send them back to their garment type's."
       primary={primary}
       footer={
         <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
@@ -119,8 +125,8 @@ export function RoutingAssignDialog({ onClose, onSaved }: { onClose: () => void;
       }
       footerNote={
         ownCount > 0
-          ? `${ownCount} of the ticked ${ownCount === 1 ? 'style has' : 'styles have'} a routing of its own, which still comes first.`
-          : 'Orders already planned keep the steps they were given.'
+          ? `${ownCount} of the ticked ${ownCount === 1 ? 'style has' : 'styles have'} a routing of its own (marked below) — it stays, whichever way this is set.`
+          : 'Orders already planned keep the steps they were given, either way.'
       }
       error={error}
       onClose={onClose}
@@ -130,9 +136,9 @@ export function RoutingAssignDialog({ onClose, onSaved }: { onClose: () => void;
       <div className="po-form space-y-3">
         <Section icon={Shirt} title="Routing">
           <label className="block">
-            <span className="form-label">Routing the ticked styles follow</span>
+            <span className="form-label">What the ticked styles should follow</span>
             <SmartSelect className="form-input w-full" value={routingId} onChange={(e) => setRoutingId(e.target.value)} aria-label="Routing to assign">
-              <option value="">Their garment type&apos;s — clear the choice</option>
+              <option value="">Clear it — back to their garment type's own</option>
               {shared.map((r) => (
                 <option key={r.id} value={r.id} data-sub={`${r.category ? `For ${r.category} styles` : 'For any style'} · ${r.steps.join(' → ')}`}>
                   {r.code} — {r.name}
@@ -205,8 +211,15 @@ export function RoutingAssignDialog({ onClose, onSaved }: { onClose: () => void;
                       <td className="px-3 py-2 text-xs">
                         {s.follows ? (
                           <>
-                            <span className="font-semibold">{s.follows.code}</span> — {s.follows.name}
-                            <span className="text-muted-foreground"> · {WHY[s.follows.applies]}</span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span>
+                                <span className="font-semibold">{s.follows.code}</span> — {s.follows.name}
+                              </span>
+                              <span className={FOLLOWS[s.follows.applies].badge}>{FOLLOWS[s.follows.applies].label}</span>
+                            </div>
+                            {picked.has(s.id) && s.follows.applies === 'STYLE' && (
+                              <div className="text-muted-foreground mt-0.5">Has its own — this choice won&apos;t reach it.</div>
+                            )}
                           </>
                         ) : (
                           <span className="warn-text">No routing yet</span>
