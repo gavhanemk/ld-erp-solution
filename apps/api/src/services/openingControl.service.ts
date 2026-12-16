@@ -231,7 +231,9 @@ export async function requestChange(
   input: { openingStockId: string; kind: 'CORRECTION' | 'REVERSAL'; reason: string; lines?: ChangeLine[] },
   userId: string | null,
 ) {
-  return prisma.$transaction((tx) => requestChangeIn(tx, input, userId))
+  // A large entry's take-back checks every floor row is still where it was placed, on a remote database:
+  // Prisma's default 5 s is too short (as for setOpeningRate and approveChange).
+  return prisma.$transaction((tx) => requestChangeIn(tx, input, userId), { timeout: 120_000, maxWait: 20_000 })
 }
 
 /** The same, inside the caller's transaction. Exported for the checks that roll it back. */

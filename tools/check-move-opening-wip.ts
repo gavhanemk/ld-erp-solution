@@ -22,7 +22,10 @@
  *     balance left the stock ledger by an OPENING_TO_FLOOR row at the ledger's
  *     own value; one audit entry; no voucher;
  *   - a row placed on its own is taken back as any opening row is (Task 5),
- *     with no stock movement; a balance's line is refused, saying why;
+ *     with no stock movement; a balance's line is refused, saying why, and so
+ *     is the whole entry, in words for a whole entry;
+ *   - --entry's header says other lines of the same balances move too; an
+ *     audit note that cannot be written after the move says it moved;
  *   - a second --apply moves nothing;
  *   - the address guard: another machine's database is refused without
  *     printing its address or password.
@@ -42,7 +45,7 @@ import { nextDocumentNumber } from '../apps/api/src/lib/docNumber'
 import { balanceOf, closedPeriodWords, lockedBalanceOf, recordMovement, sharesOf, transferStock } from '../apps/api/src/services/stock.service'
 import { floorFor } from '../apps/api/src/services/processFloor.service'
 import { approveChangeIn, requestChangeIn } from '../apps/api/src/services/openingControl.service'
-import { applyMove, planMove, printPlan } from './move-opening-wip-to-floor'
+import { applyMove, noteTheMove, planMove, printPlan } from './move-opening-wip-to-floor'
 import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0
@@ -376,6 +379,12 @@ async function main() {
     dry.code === 0 && /Dry run/i.test(dry.out) && dry.out.includes(`${e1.number} row 1`) && dry.out.includes(newR1) && /Not moved/.test(dry.out) && dry.out.includes('no approved BOM') && /Nothing was written/i.test(dry.out),
     dry.out.slice(0, 1500),
   )
+  // Final review: --entry reaches every line of the balances those entries' lines are in, so the header says so.
+  check(
+    '--entry: the header says other lines of the same balances move with them',
+    dry.out.includes(`Only the balances holding what opening entries ${e1.number}, ${e2.number} brought in. Other lines in the same balances (the same item, order, size, status, brand and owner at one floor) move with them, whichever entry they are on.`),
+    dry.out.slice(0, 600),
+  )
 
   // ── Refusals before anything is written. ──
   const noUser = tool(['--apply', ...scope])
@@ -528,6 +537,25 @@ async function main() {
     refused = (e as Error).message
   }
   check("a balance's line is refused on its own, saying it went with other pieces", refused === `Row 2 went onto the production floor with other pieces of ${mo1?.moNumber}, so it cannot be taken back on its own.`, refused)
+  // Final review: asked for the whole entry, the words say so.
+  let refusedWhole = ''
+  try {
+    await prisma.$transaction((tx) => requestChangeIn(tx, { openingStockId: e1.id, kind: 'REVERSAL', reason: 'ZZTEST take back the whole entry' }, admin.id))
+  } catch (e) {
+    refusedWhole = (e as Error).message
+  }
+  check(
+    "…and so is the whole entry, saying why the entry cannot be taken back whole",
+    refusedWhole === `Row 2 went onto the production floor with other pieces of ${mo1?.moNumber}, so the entry cannot be taken back whole: take back its other rows on their own.`,
+    refusedWhole,
+  )
+
+  // Final review: the audit note is written after the move has committed. If it cannot be written, the tool says the pieces
+  // moved and the note is missing; never "nothing changed".
+  const noted = await noteTheMove(admin.id, { placed: [], plan: { rows: [], notMoved: [] }, totals: {}, mos: [] } as never, async () => {
+    throw new Error('ZZ audit table unreachable')
+  })
+  check('an audit note that cannot be written: the tool says it moved, and why the note is missing', noted === 'Moved. The audit note could not be written: ZZ audit table unreachable', noted)
 
   // ── Again: nothing left to move. ──
   const outsBefore = outs.length

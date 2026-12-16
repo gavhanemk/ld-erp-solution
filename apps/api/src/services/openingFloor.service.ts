@@ -751,7 +751,10 @@ async function stillPlaced(tx: Tx, lineIds: string[], whole: boolean) {
     if (l.bundle) continue
     // Moved from Process Stock as part of a balance (tools/move-opening-wip-to-floor.ts): on the floor
     // with other pieces, in no bundle of its own.
-    if (l.mo) throw new AppError(`Row ${l.rowNo} went onto the production floor with other pieces of ${l.mo.moNumber}, so it cannot be taken back on its own.`, 400, 'PLACED_TOGETHER')
+    if (l.mo) {
+      const words = whole ? 'so the entry cannot be taken back whole: take back its other rows on their own.' : 'so it cannot be taken back on its own.'
+      throw new AppError(`Row ${l.rowNo} went onto the production floor with other pieces of ${l.mo.moNumber}, ${words}`, 400, 'PLACED_TOGETHER')
+    }
     throw new AppError(`Row ${l.rowNo} is not on the production floor.`, 400, 'NOT_ON_FLOOR')
   }
   const bundleOf = new Map(lines.map((l) => [l.bundle!.id, l]))

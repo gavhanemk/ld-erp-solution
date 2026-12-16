@@ -33,7 +33,11 @@
  *   npx tsx ../../tools/move-opening-wip-to-floor.ts                           # dry run: nothing is written
  *   npx tsx ../../tools/move-opening-wip-to-floor.ts --rehearse --user <email> # the move and its checks, rolled back
  *   npx tsx ../../tools/move-opening-wip-to-floor.ts --apply --user <email>    # the move, in one transaction
- *   … --entry OPS-2627-0012 [--entry …]                                       # only what those opening entries brought in
+ *   … --entry OPS-2627-0012 [--entry …]                                       # only the balances holding what those entries brought in
+ *
+ * --entry is for a check or a trial, never for live: a balance is one item,
+ * order, size, status, brand and owner at one floor, so other entries' lines
+ * in the same balance move with the ones named.
  *
  * --apply places every row it can in one transaction, all or nothing, checking
  * that the opening pieces at the floors before = pieces placed + pieces left;
@@ -145,7 +149,8 @@ const isGarment = (i: { styleId: string | null; type: string }) => !!i.styleId &
 
 /**
  * What would move and where, and what would not and why. Read only. `entries`
- * narrows it to what those opening entries brought in.
+ * narrows it to the balances holding what those opening entries brought in:
+ * other entries' lines in the same balance come too.
  */
 export async function planMove(db: Db, opts: { entries?: string[] } = {}): Promise<MovePlan> {
   const [{ database }] = await db.$queryRawUnsafe<Array<{ database: string }>>(`SELECT current_database() AS database`)
@@ -665,6 +670,8 @@ function guard() {
 }
 
 const ROLLED_BACK = new Error('rolled back')
+/** Set once --apply has committed a move: from then on a failure must not say "nothing changed". */
+let committed = false
 
 async function main() {
   hideAddress()
@@ -685,7 +692,9 @@ async function main() {
   }
   const opts = { entries: args.entries }
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
-  const scopeWords = args.entries.length ? `Only what opening ${args.entries.length === 1 ? 'entry' : 'entries'} ${args.entries.join(', ')} brought in.` : null
+  const scopeWords = args.entries.length
+    ? `Only the balances holding what opening ${args.entries.length === 1 ? 'entry' : 'entries'} ${args.entries.join(', ')} brought in. Other lines in the same balances (the same item, order, size, status, brand and owner at one floor) move with them, whichever entry they are on.`
+    : null
 
   if (!args.apply && !args.rehearse) {
     out(`Opening work in progress at the process floors — dry run on ${db}. Nothing was written.`)
@@ -715,6 +724,7 @@ async function main() {
     if (e !== ROLLED_BACK) throw e
   }
   const done = applied!
+  if (args.apply && done.placed.length) committed = true
   const secs = Math.round((Date.now() - started) / 1000)
   if (args.rehearse) {
     out(`Opening work in progress at the process floors — rehearsal on ${db}, as ${user!.name}: the move was made and checked in ${secs}s, then rolled back. Nothing changed.`)
@@ -725,7 +735,19 @@ async function main() {
   out('')
   printPlan(done.plan, done, out)
   if (args.apply && done.placed.length) {
-    await recordAudit(user!.id, null, {
+    const warning = await noteTheMove(user!.id, done)
+    if (warning) console.error(warning)
+  }
+}
+
+/**
+ * The run's audit note, written after the move has committed. A failure here
+ * changes nothing that was moved, so it is said plainly (and given back)
+ * rather than thrown. `write` is for the check.
+ */
+export async function noteTheMove(userId: string, done: Applied, write: typeof recordAudit = recordAudit): Promise<string | null> {
+  try {
+    await write(userId, null, {
       module: 'inventory',
       action: 'UPDATE',
       entityType: 'OpeningToFloor',
@@ -740,6 +762,9 @@ async function main() {
         totals: done.totals,
       },
     })
+    return null
+  } catch (e) {
+    return `Moved. The audit note could not be written: ${(e as Error)?.message ?? e}`
   }
 }
 
@@ -751,7 +776,7 @@ if (process.argv[1]?.includes('move-opening-wip-to-floor')) {
         process.exitCode = 2
         return
       }
-      console.error(`Stopped, nothing changed: ${(e as Error)?.message ?? e}`)
+      console.error(committed ? `Moved (the move is saved), then stopped: ${(e as Error)?.message ?? e}` : `Stopped, nothing changed: ${(e as Error)?.message ?? e}`)
       process.exitCode = 1
     })
     .finally(() => prisma.$disconnect())

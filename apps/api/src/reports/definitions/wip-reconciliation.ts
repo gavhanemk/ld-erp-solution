@@ -97,13 +97,16 @@ export const wipReconciliation: ReportDefinition = {
       return { rows: [], analysis: { headline: 'No orders to look at.', kpis: [], panels: [], insights: [], caveats: [] } }
     }
 
-    // The production floor, by order and place.
+    // The production floor, by order and place. Cut counts what a cutting or an opening entry brought in
+    // and still stands: one undone since (a cancelled cutting, an opening taken back) is left out, as its
+    // reversal already took its pieces off the places.
     const wip = await tx.$queryRaw<Array<{ moId: string; bucket: string; qty: number; cut: number }>>`
-      SELECT "moId", bucket::text AS bucket, SUM(qty)::int AS qty,
-             COALESCE(SUM(qty) FILTER (WHERE "eventType"::text IN ('CUT', 'OPENING') AND qty > 0), 0)::int AS cut
-      FROM ld_erp.wip_entries
-      WHERE "moId" IN (${Prisma.join(ids)})
-      GROUP BY "moId", bucket`
+      SELECT n."moId", n.bucket::text AS bucket, SUM(n.qty)::int AS qty,
+             COALESCE(SUM(n.qty) FILTER (WHERE n."eventType"::text IN ('CUT', 'OPENING') AND n.qty > 0 AND e."reversedAt" IS NULL), 0)::int AS cut
+      FROM ld_erp.wip_entries n
+      JOIN ld_erp.wip_events e ON e.id = n."eventId"
+      WHERE n."moId" IN (${Prisma.join(ids)})
+      GROUP BY n."moId", n.bucket`
     // Finished goods received into stock against each order.
     const fg = await tx.$queryRaw<Array<{ moId: string; qty: number; value: number }>>`
       SELECT r."moId", SUM(l.qty)::float8 AS qty, SUM(l.qty * l."unitRate")::float8 AS value

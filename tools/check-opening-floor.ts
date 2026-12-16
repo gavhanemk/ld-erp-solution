@@ -41,6 +41,12 @@
  * scorecard and Style-wise Costing leaving opening pieces (and a take-back)
  * out; Track & Trace's "Opening: N at <stage>" and "Opening taken back"
  * steps on the order and the bundle, and an order removed by a take-back.
+ *
+ * Final review: WIP Reconciliation's Cut leaves an opening taken back out; the
+ * whole of a mixed entry (a fabric at a store with its sticker, and rows on the
+ * floor) taken back in one approval; the opening cut refused as a lay to
+ * cancel, receive or give fabric to; the sales order's fabric trace lists real
+ * lays only.
  */
 import { prisma } from '../packages/database/src/index'
 import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
@@ -51,10 +57,12 @@ import { applyRouting } from '../apps/api/src/services/route.service'
 import { changeSizes, destinationsOf, dispatch, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress, workFigures } from '../apps/api/src/services/floor.service'
 import { approveChangeIn, requestChangeIn, setOpeningRateIn } from '../apps/api/src/services/openingControl.service'
 import { postEvent, reverseEvent } from '../apps/api/src/services/wip.service'
-import { closedPeriodWords } from '../apps/api/src/services/stock.service'
+import { closedPeriodWords, recordMovement } from '../apps/api/src/services/stock.service'
 import { planOpeningFloor, placeOpeningFloor, type OpeningFloorRow } from '../apps/api/src/services/openingFloor.service'
 import { materialPlan, workStarted } from '../apps/api/src/services/manufacturing.service'
-import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
+import { cancelCutting, correctLayFabric, createCutting, cuttingSchema, layFabricSchema } from '../apps/api/src/services/cutting.service'
+import { fabricTrace } from '../apps/api/src/services/fabricTrace.service'
+import { createPackages } from '../apps/api/src/services/package.service'
 import { boardCards, jobCardDetail } from '../apps/api/src/services/jobCard.service'
 import { processStock } from '../apps/api/src/services/processStock.service'
 import { defaultBrand } from '../apps/api/src/lib/brandRules'
@@ -887,6 +895,9 @@ async function main() {
           { before: startedT, after: mT.actualStartDate, cut: cutT.eventDate },
         )
         check('… and its room is free again', words(await plan1(opening({ orderRef: moT.moNumber, qty: 16 }))) === `${moT.moNumber} has only 15 of size ${S.code} left to place`)
+        // Final review: WIP Reconciliation's Cut column leaves an undone opening out, as the floor does — its own cutting only.
+        const reconT = (await wipReconciliation.run({ prisma, tx, params: { which: 'all' }, rowCap: ROW_CAP })).rows.find((r) => r.mo === moT.moNumber)
+        check("… and WIP reconciliation's Cut is its own cutting again, the opening taken back left out", reconT?.cut === 5 && reconT.onFloor === 5, reconT)
         const refAfter = await refRow()
         check(
           'an opening MO made by an earlier entry and grown by this one stays, its plan and cut back as they were',
@@ -1044,6 +1055,47 @@ async function main() {
           { eBack, mE },
         )
 
+        // Final review: the whole of a mixed entry — a fabric at a store, with its sticker, and two rows on the floor — taken back in
+        // one approval. The store line's stock goes out again and its sticker is voided, as before; the floor rows come off the floor
+        // with no stock movement of their own.
+        const fabricMx = await tx.item.create({ data: { code: `ZZ-RMX-${stamp}`, name: 'Opening take-back test fabric', type: 'RAW_MATERIAL', categoryId: raw.categoryId, uomId: raw.uomId } })
+        const entryMx = await tx.openingStock.create({ data: { number: `ZZ-OPSMX-${stamp}`, createdById: user.id } })
+        const mxRows = [opening({ orderRef: `ZZMX-${stamp}`, qty: 3 }), opening({ orderRef: `ZZMX-${stamp}`, sizeId: S2.id, qty: 2 })]
+        const placedMx = await placeOpeningFloor(tx, mxRows, entryMx, user.id)
+        const mxLines = await linesOf(entryMx, mxRows, placedMx.placed)
+        const mxIn = await recordMovement(tx, {
+          brandId: null, ownership: 'OWNED', ownerCustomerId: null, itemId: fabricMx.id, warehouseId: store.id, transactionType: 'OPENING', direction: 'IN', qty: 12, unitRate: 50,
+          referenceType: 'OPENING_IMPORT', referenceId: entryMx.id, notes: `${entryMx.number} row 1`, stickers: 'caller',
+        })
+        const mxStore = await tx.openingStockLine.create({
+          data: { openingStockId: entryMx.id, rowNo: 1, openingDate: new Date(), warehouseId: store.id, itemId: fabricMx.id, qty: 12, unitRate: 50, value: 600, status: 'OK', grade: 'A', dedupeKey: `ZZTB|${entryMx.number}|store`, ledgerId: mxIn.ledgerId },
+        })
+        const [mxPkg] = await createPackages(tx, {
+          spot: { itemId: fabricMx.id, warehouseId: store.id, ownership: 'OWNED', ownerCustomerId: null, brandId: null }, packType: 'ROLL', qtys: [12],
+          sourceType: 'OPENING', sourceId: entryMx.id, sourceRef: entryMx.number, sourceLineId: mxStore.id, userId: user.id, unit: 'm', itemName: fabricMx.name,
+        })
+        const mxBack = await takeBack(entryMx.id)
+        const mxChanges = await tx.openingStockChange.findMany({ where: { openingStockId: entryMx.id }, select: { id: true, status: true } })
+        const mxPosted = await tx.stockLedger.findMany({ where: { referenceId: { in: mxChanges.map((c) => c.id) } }, select: { itemId: true, warehouseId: true, referenceType: true, inQty: true, outQty: true } })
+        const mxEntry = await tx.openingStock.findUniqueOrThrow({ where: { id: entryMx.id }, select: { reversedAt: true, lines: { select: { dedupeKey: true } } } })
+        const mxFloorLeft = await Promise.all([...mxLines.values()].map((l) => piecesOf(l.bundleId)))
+        check(
+          'a mixed entry taken back whole, in one approval: every line reversed, the entry marked',
+          mxBack.code === null && mxChanges.length === 1 && mxChanges[0].status === 'APPROVED' && !!mxEntry.reversedAt && mxEntry.lines.length === 3 && mxEntry.lines.every((l) => l.dedupeKey.includes('|reversed:')),
+          { mxBack, mxChanges, mxEntry },
+        )
+        check(
+          "… the store line's stock out again and its sticker voided, as before",
+          mxPosted.length === 1 && mxPosted[0].itemId === fabricMx.id && mxPosted[0].warehouseId === store.id && mxPosted[0].referenceType === 'OPENING_REVERSAL' && Number(mxPosted[0].outQty) === 12 &&
+            (await tx.stockPackage.findUniqueOrThrow({ where: { id: mxPkg.id }, select: { status: true } })).status === 'VOID',
+          mxPosted,
+        )
+        check(
+          '… the floor rows off the floor, with no stock movement for them, and the opening MO they made removed',
+          mxFloorLeft.every((q) => q === 0) && !mxPosted.some((r) => r.itemId === fg.id) && !(await exists(placedMx.mos[0].id)),
+          { mxFloorLeft, mxPosted },
+        )
+
         // Corrections of a floor row: the quantity is not changed in place; the rate is the line's alone.
         const entryR = await tx.openingStock.create({ data: { number: `ZZ-OPSR-${stamp}`, createdById: user.id } })
         const [rowP, rowQ] = [opening({ orderRef: `ZZRT-${stamp}`, qty: 3 }), opening({ orderRef: `ZZRT-${stamp}`, sizeId: S2.id, qty: 2 })]
@@ -1095,6 +1147,42 @@ async function main() {
         const layDiffs = (await floorDifferences.run({ prisma, tx, params: { q: psOpen!.cutOrderNumber, kind: 'PIECES' }, rowCap: ROW_CAP })).rows
         check("floor differences ignore the opening cut's lay rejects", !layDiffs.some((r) => r.sticker === psOpen!.cutOrderNumber), layDiffs)
         await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT screens_lay')
+        // Final review: the opening cut is no lay to cancel, receive or give fabric to — refused in plain words, nothing changed
+        // (POST /production/cutting/:id/cancel, /cutting/:id/receive, PATCH /cutting/:id/fabric).
+        const openRecord = `${psOpen!.cutOrderNumber} is the opening stock record of ${moPS.moNumber}.`
+        const cutBefore = (await moOf(moPS.id)).totalCutQty
+        const cancelOpen = await refused(() => cancelCutting(tx, psOpen!.id, 'ZZ not a lay', user.id))
+        const receiveOpen = await refused(() => createCutting(tx, moPS.id, cuttingSchema.parse({ fabricItemId: raw.id, fabricUsed: 1, sizes: [{ sizeId: S.id, qty: 1 }] }), user.id, { issueId: psOpen!.id }))
+        const fabricOpen = await refused(() => correctLayFabric(tx, psOpen!.id, layFabricSchema.parse({ fabricGiven: 5, fabricUsed: 1, wastage: 0 })))
+        const openAfter = await tx.cuttingOrder.findUniqueOrThrow({ where: { id: psOpen!.id }, select: { status: true, fabricIssued: true, fabricUsed: true } })
+        check(
+          'the opening cut cannot be cancelled as a lay: take the rows back instead',
+          cancelOpen.code === 'OPENING_CUT' && cancelOpen.message === `${openRecord} Take the opening rows back on the Opening Stock page instead.`,
+          cancelOpen,
+        )
+        check(
+          '… nor received from a cutter or given fabric, and nothing on it changes',
+          receiveOpen.code === 'OPENING_CUT' && receiveOpen.message === `${openRecord} Opening stock is not cut or given fabric.` &&
+            fabricOpen.code === 'OPENING_CUT' && fabricOpen.message === receiveOpen.message &&
+            openAfter.status === 'COMPLETED' && openAfter.fabricIssued === null && openAfter.fabricUsed === null && (await moOf(moPS.id)).totalCutQty === cutBefore,
+          { receiveOpen, fabricOpen, openAfter },
+        )
+        // Final review: the sales order's fabric trace lists real lays only. An order with only opening pieces says they came in
+        // as opening stock, not "not cut yet".
+        const traces = await fabricTrace(tx, [mPS.lines[0].soLineId!, mN.lines[0].soLineId!])
+        const psTrace = traces.get(mPS.lines[0].soLineId!)
+        const nTrace = traces.get(mN.lines[0].soLineId!)
+        check(
+          "the sales order's fabric trace lists only the real lay, not the opening cut",
+          psTrace?.cuts.length === 1 && !psTrace.cuts.some((c) => c.cutOrderNumber === psOpen!.cutOrderNumber) && !psTrace.gaps.some((g) => /not cut yet/.test(g.text)),
+          psTrace,
+        )
+        check(
+          '… and an order with only opening pieces lists no lay, saying they came in as opening stock',
+          nTrace?.cuts.length === 0 && !nTrace.gaps.some((g) => /not cut yet/.test(g.text)) &&
+            nTrace.gaps.some((g) => g.text === `This garment's pieces on ${mN.moNumber} came in as opening stock, cut before the ERP, so its rolls are not known.`),
+          nTrace,
+        )
 
         // The MO list and what work has started: an order with only opening pieces says so, not "cutting"; real
         // cutting keeps its words (coordinator's carried item 3).
