@@ -291,6 +291,15 @@ async function main() {
     assert.deepEqual(navy, ['sample-button', 'sample-fabric'])
   })
 
+  // ── Masters marks a sample's BOMs ────────────────────────────────────────────
+  const listed = await call('GET', `/masters/bom?q=${encodeURIComponent(typedAll.style.code)}`)
+  check('the Masters BOM list says a BOM is a sample’s', () => {
+    assert.equal(listed.status, 200, JSON.stringify(listed.body))
+    const row = listed.body.data.find((b) => b.styleId === typedAll.styleId)
+    assert.ok(row, 'no row')
+    assert.equal(row.style.stage, 'DEVELOPMENT')
+  })
+
   // ── Later checks (tasks 3, 6, 7) ────────────────────────────────────────────
 
   console.log(`\n${passed} sample BOM checks passed on local lderp_sampling.`)

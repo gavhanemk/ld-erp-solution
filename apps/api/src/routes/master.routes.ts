@@ -3807,6 +3807,8 @@ const bomInclude = {
       brandType: true,
       sizeGroupId: true,
       colors: true,
+      // In sampling or production: a sample's BOM is marked (16 Dec 2026, part 2).
+      stage: true,
       brand: { select: { id: true, name: true } },
     },
   },

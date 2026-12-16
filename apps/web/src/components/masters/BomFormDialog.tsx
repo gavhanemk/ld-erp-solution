@@ -144,6 +144,8 @@ export interface Bom {
     brandType: string
     sizeGroupId: string | null
     colors: string[]
+    /** DEVELOPMENT: a sample's BOM, approved after its handover (16 Dec 2026). */
+    stage?: string
     /** The BOM's brand: its style's. A BOM has none of its own. */
     brand?: { id: string; name: string } | null
   }
