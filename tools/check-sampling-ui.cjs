@@ -3739,6 +3739,46 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     }
     assert.deepEqual(tpf.styleColours([r2, r1]).map((c) => [c.colour, c.revision]), [['White', 2], ['Navy', 1]])
   })
+  // ── The sample BOM is the Masters BOM (16 Dec 2026, part 2) ─────────────────
+  const sbom = require('../packages/shared/src/sampleBom.ts')
+  const sbShared = require('../packages/shared/src/sampling.ts')
+  const grid = { colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }, { sizeId: 'l', qty: 1 }] }, { colour: 'Navy', sizes: [{ sizeId: 'm', qty: 1 }] }] }
+  const bomLine = (componentItemId, qtyPerUnit, over = {}) => ({ componentItemId, component: null, departmentId: null, qtyPerUnit, wastagePercent: 0, unitCost: 50, categoryName: 'Fabric', sizes: [], ...over })
+  const bomOf = (id, colors, lines) => ({ id, version: '1.0', colors, color: colors[0] ?? null, lines })
+  check('a BOM for every colour gives all-colour rows', () => {
+    const rows = sbom.materialsFromBoms(grid, [bomOf('b1', ['White', 'Navy'], [bomLine('fab', 1.5)])], [])
+    assert.deepEqual(rows.map((r) => [r.itemId, r.colour, r.qtyPerPiece, r.bomId, r.source]), [['fab', null, 1.5, 'b1', 'PURCHASE']])
+  })
+  check('a BOM for some colours gives a row per colour', () => {
+    const rows = sbom.materialsFromBoms(grid, [bomOf('b1', ['White'], [bomLine('fab', 1.5)]), bomOf('b2', ['Navy'], [bomLine('fab2', 1.4)])], [])
+    assert.deepEqual(rows.map((r) => [r.bomId, r.itemId, r.colour]), [['b1', 'fab', 'White'], ['b2', 'fab2', 'Navy']])
+  })
+  check('per-size quantities count each size at its own quantity', () => {
+    const line = { colour: 'White', qtyPerPiece: 1.5, wastagePct: 0, sizeQty: { l: 1.8 } }
+    assert.equal(sbShared.requiredQtyFor(line, grid), 4.8)
+    assert.equal(sbShared.requiredQtyFor({ ...line, sizeQty: null }, grid), 4.5)
+  })
+  check('a row found again keeps its source, override and remarks', () => {
+    const before = sbom.materialsFromBoms(grid, [bomOf('b1', ['White', 'Navy'], [bomLine('fab', 1.5)])], [])
+    const kept = [{ ...before[0], id: 'row-1', source: 'STORE', requiredOverride: true, requiredQty: 9, overrideReason: 'Spare for the buyer', remarks: 'Roll 7' }]
+    const after = sbom.materialsFromBoms(grid, [bomOf('b1', ['White', 'Navy'], [bomLine('fab', 1.6)])], kept)
+    assert.deepEqual(
+      [after[0].id, after[0].source, after[0].requiredOverride, after[0].requiredQty, after[0].overrideReason, after[0].remarks, after[0].qtyPerPiece],
+      ['row-1', 'STORE', true, 9, 'Spare for the buyer', 'Roll 7', 1.6]
+    )
+  })
+  check('a line with no part takes its category', () => {
+    const rows = sbom.materialsFromBoms(grid, [bomOf('b1', [], [bomLine('fab', 1), bomLine('btn', 6, { component: 'Front', categoryName: 'Buttons' }), bomLine('x', 1, { categoryName: null })])], [])
+    assert.deepEqual(rows.map((r) => r.component), ['Fabric', 'Front', 'Material'])
+  })
+  check('cover gaps name the colour with no BOM and the colour in two', () => {
+    const spec = { ...grid, boms: [{ bomId: 'b1', version: '1.0', colours: ['White'] }, { bomId: 'b2', version: '1.1', colours: ['White'] }] }
+    assert.deepEqual(sbShared.bomCoverGaps(spec), ['White is in two BOMs (v1.0, v1.1). Keep it in one.', 'Navy has no BOM yet. Make one, or add Navy to a BOM.'])
+    assert.deepEqual(sbShared.bomCoverGaps({ ...grid, boms: [{ bomId: 'b1', version: '1.0', colours: [] }] }), [])
+  })
+  check('an old spec reads with no BOMs', () => {
+    assert.deepEqual(sbShared.normaliseSpec({}).boms, [])
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)

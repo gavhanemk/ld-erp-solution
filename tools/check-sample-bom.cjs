@@ -143,6 +143,8 @@ async function main() {
 
   // ── Later checks (tasks 3, 6, 7) ────────────────────────────────────────────
 
+  console.log(`\n${passed} sample BOM checks passed on local lderp_sampling.`)
+
 
 }
 main()

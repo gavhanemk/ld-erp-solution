@@ -122,6 +122,16 @@ export interface SampleBomLine {
   /** What we expect to pay for one unit, before anything is bought. */
   estRate: number | null
   remarks: string
+  /** The BOM the row was built from (16 Dec 2026, part 2); none on a line typed before. */
+  bomId?: string | null
+  /** That BOM line's quantity a piece for a size that differs, by size id. */
+  sizeQty?: Record<string, number> | null
+}
+/** A BOM a round is made from (16 Dec 2026, part 2): its version and colours as last read; none = every colour. */
+export interface SampleRoundBom {
+  bomId: string
+  version: string
+  colours: string[]
 }
 /**
  * One row of how a sample is made (owner, 16 Dec 2026): the one construction
@@ -154,6 +164,8 @@ export interface SampleSpecification {
   routeFrom: string | null
   /** A copy of the round's material rows, kept by the server. */
   materials: SampleBomLine[]
+  /** The Masters BOMs the round's materials come from (16 Dec 2026, part 2); none on a round with typed lines. */
+  boms?: SampleRoundBom[]
   notes: string
   /** Why the round was started (NEW_ROUND); '' for round 1. Set by the server only, never sent. */
   reason?: string
@@ -250,7 +262,7 @@ export interface SampleItemOption {
 
 // ── One arithmetic for the grid and the BOM, used by the API and the screens ──
 
-const sameColour = (a: string | null | undefined, b: string | null | undefined) =>
+export const sameColour = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase()
 const num = (v: unknown) => {
   const x = Number(v)
@@ -302,11 +314,40 @@ export function cellCount(spec: Pick<SampleSpecification, 'colours'>): number {
  * made from it at handover ask the store for the same quantity.
  */
 export function requiredQtyFor(
-  line: Pick<SampleBomLine, 'colour' | 'qtyPerPiece' | 'wastagePct'>,
+  line: Pick<SampleBomLine, 'colour' | 'qtyPerPiece' | 'wastagePct'> & { sizeQty?: Record<string, number> | null },
   spec: Pick<SampleSpecification, 'colours'>
 ): number {
-  const perPiece = round4(num(line.qtyPerPiece) * (1 + num(line.wastagePct) / 100))
-  return round3(piecesFor(spec, line.colour) * perPiece)
+  const grow = 1 + num(line.wastagePct) / 100
+  const perPiece = round4(num(line.qtyPerPiece) * grow)
+  const sized = line.sizeQty && Object.keys(line.sizeQty).length ? line.sizeQty : null
+  if (!sized) return round3(piecesFor(spec, line.colour) * perPiece)
+  // A BOM line's per-size quantities (16 Dec 2026, part 2): each size at its own.
+  const rows = line.colour?.trim() ? spec.colours.filter((r) => sameColour(r.colour, line.colour)) : spec.colours
+  let total = 0
+  for (const r of rows)
+    for (const z of r.sizes) {
+      const each = sized[z.sizeId] !== undefined ? round4(num(sized[z.sizeId]) * grow) : perPiece
+      total += num(z.qty) * each
+    }
+  return round3(total)
+}
+
+/**
+ * What a round's BOMs still lack (16 Dec 2026, part 2): every colour it makes
+ * in exactly one of them. A BOM with no colours covers every colour.
+ */
+export function bomCoverGaps(spec: Pick<SampleSpecification, 'colours' | 'boms'>): string[] {
+  const boms = spec.boms ?? []
+  if (!boms.length) return []
+  const gaps: string[] = []
+  const made = spec.colours.filter((r) => r.colour.trim() && piecesFor({ colours: [r] }, null) > 0)
+  for (const row of made) {
+    const inBoms = boms.filter((b) => !b.colours.length || b.colours.some((c) => sameColour(c, row.colour)))
+    if (!inBoms.length) gaps.push(`${row.colour} has no BOM yet. Make one, or add ${row.colour} to a BOM.`)
+    else if (inBoms.length > 1)
+      gaps.push(`${row.colour} is in two BOMs (${inBoms.map((b) => `v${b.version}`).join(', ')}). Keep it in one.`)
+  }
+  return gaps
 }
 /** The quantity a line stands for: typed by hand when overridden, else worked out. */
 export function lineRequiredQty(
@@ -479,8 +520,10 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
     measured.add(key)
   }
 
-  // The sample BOM.
-  if (!spec.materials.length) add('materials', 'Add the materials the sample needs.')
+  // The sample BOM. A round made from Masters BOMs needs every colour in one (16 Dec 2026).
+  for (const message of bomCoverGaps(spec)) add('materials', message)
+  if (!spec.materials.length && !(spec.boms ?? []).length) add('materials', 'Add the materials the sample needs.')
+  else if (!spec.materials.length) add('materials', 'The BOM has no lines yet. Add its materials in the BOM.')
   const repeated = repeatedBomLines(spec.materials)
   // A colour at 0 pieces is not made, so no line may be for it, worked out or typed (review, 16 Dec 2026).
   const madeRows = named.filter((r) => piecesFor({ colours: [r] }, null) > 0)
@@ -631,6 +674,10 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
               ? null
               : num(m.estRate),
           remarks: text(m.remarks),
+          ...(text(m.bomId) ? { bomId: text(m.bomId) } : {}),
+          ...(m.sizeQty && typeof m.sizeQty === 'object'
+            ? { sizeQty: Object.fromEntries(Object.entries(m.sizeQty as Record<string, unknown>).map(([k, v]) => [k, num(v)])) }
+            : {}),
         }
   )
 
@@ -662,6 +709,11 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
     route,
     routeFrom: text(s.routeFrom) || null,
     materials,
+    boms: list(s.boms).map((b) => ({
+      bomId: text(b.bomId),
+      version: text(b.version),
+      colours: Array.isArray(b.colours) ? b.colours.map(text).filter(Boolean) : [],
+    })),
     notes: text(s.notes),
     reason: text(s.reason),
   }
