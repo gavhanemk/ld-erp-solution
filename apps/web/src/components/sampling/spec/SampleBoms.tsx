@@ -31,7 +31,7 @@ export function SampleBoms({
   /** The colours this round makes: with pieces. */
   madeColours: string[]
 }) {
-  const canBom = can('masters', 'create') || can('masters', 'edit')
+  const canBom = can('masters.bom', 'create') || can('masters.bom', 'edit')
   const [form, setForm] = useState<{ record: Bom | null; from: string | null } | null>(null)
   const [error, setError] = useState('')
   const covered = (c: string) =>

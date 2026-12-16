@@ -3918,7 +3918,8 @@ async function assertCostDepartmentsExist(rows: IncomingCostLine[] | undefined) 
  */
 async function sampleRecordOf(bomId: string) {
   return prisma.sampleMaterial.findFirst({
-    where: { bomId, round: { state: { not: 'DRAFT' } } },
+    // Once handed over (the style in production) Masters may change it as any draft (review, 16 Dec 2026).
+    where: { bomId, round: { state: { not: 'DRAFT' } }, bom: { style: { stage: 'DEVELOPMENT' } } },
     select: { round: { select: { revision: true, request: { select: { number: true } } } } },
   })
 }
@@ -3927,7 +3928,7 @@ async function withSampleRecord<T extends { id: string }>(boms: T[]): Promise<Ar
   const ids = boms.map((b) => b.id)
   const kept = ids.length
     ? await prisma.sampleMaterial.findMany({
-        where: { bomId: { in: ids }, round: { state: { not: 'DRAFT' } } },
+        where: { bomId: { in: ids }, round: { state: { not: 'DRAFT' } }, bom: { style: { stage: 'DEVELOPMENT' } } },
         select: { bomId: true },
         distinct: ['bomId'],
       })
@@ -4903,7 +4904,8 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
   if (!before) throw new AppError('BOM not found', 404, 'NOT_FOUND')
   // A sample's materials are built from it (16 Dec 2026, part 2): it stays while one is.
   const inSample = await prisma.sampleMaterial.findFirst({
-    where: { bomId: before.id },
+    // A released round keeps its own rows; only a draft round still being made from it holds it.
+    where: { bomId: before.id, round: { state: 'DRAFT' } },
     select: { round: { select: { request: { select: { number: true } } } } },
   })
   if (inSample)

@@ -251,7 +251,7 @@ export function SampleSpecEditor({
                 madeColours={draft.colours.filter((r) => Object.values(r.qty).some((q) => Number(q) > 0)).map((r) => r.colour)}
               />
             )}
-            {draft.boms.length === 0 && draft.lines.some(lineHasData) && makeBom && can('masters', 'create') && (
+            {draft.boms.length === 0 && draft.lines.some(lineHasData) && makeBom && can('masters.bom', 'create') && (
               <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5 text-sm">
                 <span className="min-w-0 flex-1">
                   These lines were typed before the sample BOM became the style’s Masters BOM. Make them its BOM, then

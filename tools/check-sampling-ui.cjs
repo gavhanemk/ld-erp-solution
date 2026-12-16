@@ -3799,6 +3799,11 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     const out = chipChoices([{ value: 'Shirt', label: 'Shirt' }], ['T-Shirt', 'shirt'])
     assert.deepEqual(out, [{ value: 'Shirt', label: 'Shirt', unlisted: false }, { value: 'T-Shirt', label: 'T-Shirt', unlisted: true }])
   })
+  check('the screen works out a BOM row’s per-size quantity as the server does', () => {
+    const s = { ...sample(), colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }, { sizeId: 'l', qty: 1 }] }], materials: [{ ...sample().materials[0], id: 'r1', colour: null, qtyPerPiece: 1.5, wastagePct: 0, requiredOverride: false, requiredQty: 4.8, bomId: 'b1', sizeQty: { l: 1.8 } }] }
+    const out = spec2.toSpec(spec2.fromSpec(s, { runSizeIds: run })).materials[0]
+    assert.deepEqual([out.requiredQty, out.bomId, out.sizeQty], [4.8, 'b1', { l: 1.8 }])
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)

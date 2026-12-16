@@ -199,8 +199,12 @@ async function main() {
     assert.equal(nextVersion.body.data.version, '1.1')
     assert.deepEqual(newest(afterCopy).materials.map((r) => [r.id, Number(r.qtyPerPiece)]), releasedRows)
   })
-  const deleteRefused = await call('DELETE', `/masters/bom/${bomA.id}`)
-  check('a BOM a sample is made from is not deleted', () => {
+  // Review, 16 Dec 2026: only a draft round's BOM is held; a released round keeps its own rows.
+  const draftUser = await styled()
+  const draftUsed = (await bomFor(draftUser.styleId, ['White', 'Navy'], [bomLine('sample-fabric', 1.5)])).body.data
+  await act(draftUser.id, 'SAVE_DRAFT', { colours: twoColours, boms: [ref(draftUsed, ['White', 'Navy'])] })
+  const deleteRefused = await call('DELETE', `/masters/bom/${draftUsed.id}`)
+  check('a BOM a draft round is made from is not deleted', () => {
     assert.equal(deleteRefused.status, 409, JSON.stringify(deleteRefused.body))
     assert.equal(deleteRefused.body.code, 'BOM_IN_SAMPLE')
   })
@@ -215,6 +219,29 @@ async function main() {
     const r = newest(moved.body.data)
     assert.equal(r.revision, 2)
     assert.ok(r.materials.length > 0 && r.materials.every((m) => m.bomId === nextVersion.body.data.id))
+  })
+  const retired = await call('DELETE', `/masters/bom/${bomA.id}`)
+  check('a BOM only released rounds were made from can be retired', () => {
+    assert.equal(retired.status, 200, JSON.stringify(retired.body))
+  })
+  // Review fix 3: a round moved to the next version keeps what was set for this sample.
+  const movedOn = await styled()
+  const mv1 = (await bomFor(movedOn.styleId, ['White', 'Navy'], [bomLine('sample-fabric', 1.5)])).body.data
+  const mvSaved = await act(movedOn.id, 'SAVE_DRAFT', { colours: twoColours, boms: [ref(mv1, ['White', 'Navy'])] })
+  const mvRow = newest(mvSaved.body.data).specification.materials[0]
+  await act(movedOn.id, 'SAVE_DRAFT', { materials: [{ ...mvRow, source: 'STORE', remarks: 'Roll 7' }] })
+  const mv2 = (await call('POST', `/masters/bom/${mv1.id}/copy`, { version: '1.1' })).body.data
+  const mvMoved = await act(movedOn.id, 'SAVE_DRAFT', { boms: [ref(mv2, ['White', 'Navy'])] })
+  check('a round moved to the next version keeps what was set for this sample', () => {
+    assert.equal(mvMoved.status, 200, JSON.stringify(mvMoved.body))
+    const row = newest(mvMoved.body.data).materials[0]
+    assert.deepEqual([row.bomId, row.source, row.remarks, row.id], [mv2.id, 'STORE', 'Roll 7', mvRow.id])
+  })
+  // Review fix 6: taking the last BOM off clears its rows.
+  const lastOff = await act(movedOn.id, 'SAVE_DRAFT', { boms: [] })
+  check('taking the last BOM off a round clears its rows', () => {
+    assert.equal(lastOff.status, 200, JSON.stringify(lastOff.body))
+    assert.deepEqual(newest(lastOff.body.data).materials, [])
   })
   const foreign = await act(halfCovered.id, 'SAVE_DRAFT', { boms: [ref(prodBom.body.data, ['Black'])] })
   check('a BOM of another style is refused', () => {
@@ -253,6 +280,11 @@ async function main() {
     assert.equal(record.boms[0].bomId, handBom.id)
     assert.equal(record.boms[0].made, false)
   })
+  const rateFix = await call('PATCH', `/masters/bom/${handBom.id}`, { lines: [{ ...bomLine('sample-fabric', 1.5, 120), sortOrder: 0 }] })
+  check('after handover Masters may change the sample’s BOM before approving it', () => {
+    assert.equal(rateFix.status, 200, JSON.stringify(rateFix.body))
+    assert.equal(rateFix.body.data.sampleRecord, false)
+  })
   const earlyAccept = await act(toHand.id, 'ACCEPT_HANDOVER', { notes: 'Accept' })
   const lateApprove = await call('PATCH', `/masters/bom/${handBom.id}/approve`, {})
   const accepted = await act(toHand.id, 'ACCEPT_HANDOVER', { notes: 'Accept' })
@@ -270,6 +302,11 @@ async function main() {
   })
   const typedAll = await styled()
   await act(typedAll.id, 'SAVE_DRAFT', { colours: twoColours, materials: [typedLine('sample-fabric', 'Body', 1.5)] })
+  const itemsOnly = await act(typedAll.id, 'MAKE_SAMPLE_BOM', {}, 'sampling:view,sampling:create,sampling:edit,masters.items:create')
+  check('making the BOM from typed lines needs Masters → BOM rights, not any Masters screen', () => {
+    assert.notEqual(itemsOnly.status, 200, JSON.stringify(itemsOnly.body))
+    assert.match(itemsOnly.body.message, /Masters → BOM rights/)
+  })
   const madeOne = await act(typedAll.id, 'MAKE_SAMPLE_BOM', {})
   check('old typed lines become a BOM in one step', () => {
     assert.equal(madeOne.status, 200, JSON.stringify(madeOne.body))

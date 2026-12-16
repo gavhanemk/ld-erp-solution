@@ -91,6 +91,9 @@ export interface EditLine {
   key: string
   /** The material row's own id once saved: sent back unchanged, so the row stays the same row. */
   id?: string
+  /** The BOM the row was built from, and that line's per-size quantities (16 Dec 2026). */
+  bomId?: string | null
+  sizeQty?: Record<string, number> | null
   component: string
   itemId: string
   colour: string | null
@@ -285,6 +288,8 @@ export function bomLineOf(l: EditLine, spec: Pick<SampleSpecification, 'colours'
     estRate: l.estRate.trim() === '' ? null : num(l.estRate),
     remarks: l.remarks,
   }
+  if (l.bomId) line.bomId = l.bomId
+  if (l.sizeQty) line.sizeQty = l.sizeQty
   line.requiredQty = l.requiredOverride ? num(l.requiredQty) : requiredQtyFor(line, spec)
   return line
 }
@@ -349,6 +354,8 @@ export function fromSpec(
   const lines: EditLine[] = spec.materials.map((m) => ({
     key: nextKey('l'),
     ...(m.id ? { id: m.id } : {}),
+    ...(m.bomId ? { bomId: m.bomId } : {}),
+    ...(m.sizeQty ? { sizeQty: m.sizeQty } : {}),
     component: m.component,
     itemId: m.itemId,
     colour: m.colour,

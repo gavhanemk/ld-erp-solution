@@ -257,7 +257,7 @@ export async function sampleDetail(
     ? new Set(
         (
           await tx.sampleMaterial.findMany({
-            where: { bomId: { in: bomIds }, round: { state: { not: 'DRAFT' } } },
+            where: { bomId: { in: bomIds }, round: { state: { not: 'DRAFT' } }, bom: { style: { stage: 'DEVELOPMENT' } } },
             select: { bomId: true },
             distinct: ['bomId'],
           })
@@ -505,7 +505,7 @@ async function roundBoms(tx: Tx, styleId: string, refs: SampleRoundBom[]) {
       },
     },
   })
-  const boms: BomForSample[] = []
+  const boms: Array<BomForSample & { copiedFromId: string | null }> = []
   for (const id of ids) {
     const b = rows.find((x) => x.id === id)
     if (!b) fail('A BOM this round is made from no longer exists. Pick it again.', 'BOM_OBSOLETE')
@@ -514,6 +514,7 @@ async function roundBoms(tx: Tx, styleId: string, refs: SampleRoundBom[]) {
       fail(`BOM v${b!.version} is obsolete. Make the change on a new version.`, 'BOM_OBSOLETE')
     boms.push({
       id: b!.id,
+      copiedFromId: b!.copiedFromId,
       version: b!.version,
       colors: b!.colors,
       color: b!.color,
@@ -547,7 +548,10 @@ async function fromRoundBoms(
   if (!styleId) fail('Make or link the style before picking its BOM.', 'NO_STYLE')
   const boms = await roundBoms(tx, styleId!, spec.boms)
   const settings = new Map((sent ?? []).filter((l) => l.id).map((l) => [l.id!, l]))
-  const previous = rows.map((r) => {
+  // A row of the version a BOM was copied from is found again on the copy (review, 16 Dec 2026).
+  const copiedTo = new Map(boms.filter((b) => b.copiedFromId).map((b) => [b.copiedFromId!, b.id]))
+  const previous = rows.map((was) => {
+    const r = was.bomId && copiedTo.has(was.bomId) ? { ...was, bomId: copiedTo.get(was.bomId)! } : was
     const s = r.id ? settings.get(r.id) : undefined
     return s
       ? { ...r, source: s.source, requiredOverride: s.requiredOverride, requiredQty: s.requiredQty, overrideReason: s.overrideReason, estRate: s.estRate, remarks: s.remarks }
@@ -1560,7 +1564,7 @@ export async function actOnSample(
       // colour, else one per colour it makes — and the round is made from them.
       if (round.state !== 'DRAFT') fail('Released specifications are frozen. Make a new round to change them.')
       if ((spec.boms ?? []).length) fail('This round is already made from a BOM.', 'HAS_BOM')
-      if (!userCan(actor, 'masters', 'create')) fail('Making a BOM needs Masters → BOM rights.', 'FORBIDDEN')
+      if (!userCan(actor, 'masters.bom', 'create')) fail('Making a BOM needs Masters → BOM rights.', 'FORBIDDEN')
       const styleId = request.styleId
       if (!styleId) fail('Make or link the style first: the BOM is the style’s.', 'NO_STYLE')
       const typed = currentLines(round).filter((l) => l.itemId)
@@ -1637,7 +1641,9 @@ export async function actOnSample(
       })
       // Made from Masters BOMs: its rows come from their lines (16 Dec 2026, part 2).
       const built = await fromRoundBoms(tx, parsedDraft, request.styleId ?? (parsedDraft.styleId || null), currentLines(round), patch.materials)
-      const draft = built ? { ...parsedDraft, ...built } : parsedDraft
+      // Its last BOM taken off: the rows built from it go with it (review, 16 Dec 2026).
+      const lastOff = patch.boms !== undefined && !patch.boms.length && (stored.boms ?? []).length > 0
+      const draft = built ? { ...parsedDraft, ...built } : lastOff ? { ...parsedDraft, materials: [] } : parsedDraft
       const s = await validateSpec(tx, draft, owner, true)
       const route = await fitRoute(tx, s.route)
       const materials = await syncBomRows(tx, round, s, s.materials, {
