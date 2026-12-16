@@ -314,14 +314,17 @@ async function main() {
     handStickers.body?.data?.mo?.openingRef === R1 && handSticker?.cuttingOrder?.isOpening === true && handSticker?.oldRef === `OLD-${stamp}-1`,
     handStickers.body?.data,
   )
-  const costing = await call('GET', `/production/style-costing/${style.id}`)
-  const costRow = ((costing.body?.data?.orders ?? []) as Array<{ id: string; cut: number }>).find((o) => o.id === openingMo?.id)
+  // The per-style costing list (/production/style-costing/:id) was removed once the screen became
+  // the register alone (main #180); it no longer publishes a raw cut count, only orderQty/producedQty/pendingQty.
+  // An order with only opening pieces has nothing produced yet (so costed work is 0), and reads In Production
+  // only because it carries opening pieces on the floor (production.routes.ts's status line), not because it
+  // was wrongly counted as cut (Task 7's fix to cuttingByMo).
   const register = await call('GET', `/production/style-costing/register?style=${style.id}&mo=${encodeURIComponent(openingMo?.moNumber ?? '')}`)
-  const regRow = ((register.body?.data?.rows ?? []) as Array<{ moId: string; status: string }>).find((r) => r.moId === openingMo?.id)
+  const regRow = ((register.body?.data?.rows ?? []) as Array<{ moId: string; status: string; producedQty: number; orderQty: number; pendingQty: number }>).find((r) => r.moId === openingMo?.id)
   check(
-    'style costing: an order with only opening pieces has none cut, and the register still reads it as in production',
-    costing.status === 200 && costRow?.cut === 0 && regRow?.status === 'In Production',
-    { costing: costing.status, costRow: costRow && { cut: costRow.cut }, regRow },
+    'style costing: an order with only opening pieces has nothing produced, and the register still reads it as in production',
+    register.status === 200 && regRow?.producedQty === 0 && regRow?.pendingQty === regRow?.orderQty && regRow?.status === 'In Production',
+    { register: register.status, regRow },
   )
   const traced = await call('GET', `/trace/order/MO/${openingMo?.id}`)
   const timeline = (traced.body?.data?.timeline ?? []) as Array<{ title: string; ref: string | null; undone?: boolean }>
