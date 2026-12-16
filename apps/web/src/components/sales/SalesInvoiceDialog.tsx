@@ -23,18 +23,20 @@ import {
   Truck,
   X,
 } from 'lucide-react'
-import { api, ApiError, can } from '@/lib/api'
+import { api, ApiError, can, currentUser } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
 import { GST_STATES } from '@/lib/gstStates'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
-import { priceSaleCharge, type ChargeTaxTreatment } from '@ld-erp/shared'
+import { amountInWords, foldChargesIntoHsn, invoiceLineDescription, priceSaleCharge, type ChargeRow, type ChargeTaxTreatment } from '@ld-erp/shared'
 import { chargeNote } from './SaleCharges'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { lineDetails } from './OrderLinesView'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import { SalesInvoiceDocument, type SalesInvoicePrint } from '@/components/print/docs/SalesInvoiceDocument'
 
 interface Prepared {
   challan: {
@@ -71,6 +73,21 @@ interface Prepared {
   packages?: { cartons: number | null }
   isIntraState: boolean | null
   placeOfSupplyProblem: string | null
+  /** What the invoice prints beyond the form, for the preview before it is saved. */
+  print?: {
+    placeOfSupplyCode: string | null
+    placeOfSupplyState: string | null
+    brand: { name: string; type: string } | null
+    broker: string | null
+    customer: {
+      phone: string | null
+      billingState: string | null
+      billingStateCode: string | null
+      shippingGstin: string | null
+      shippingState: string | null
+      shippingStateCode: string | null
+    }
+  }
   lines: Array<{
     soLineId: string
     /** The unit the challan line went in. */
@@ -207,7 +224,9 @@ function TotalRow({ label, value, quiet = false }: { label: string; value: strin
  * of the order's no earlier invoice billed), other charges, notes and terms.
  *
  * An invoice is final when saved — there is no draft. A wrong one is
- * cancelled from the list, with a reason, and the challan billed again.
+ * cancelled from the list, with a reason, and the challan billed again. So
+ * Save shows the invoice as it will print first (15 Dec 2026), and only
+ * Confirm & Save there writes it.
  */
 export function SalesInvoiceDialog({
   dcId,
@@ -255,6 +274,7 @@ export function SalesInvoiceDialog({
   const [terms, setTerms] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const preview = usePreviewConfirm()
 
   // Escape closes this window only — not the ones behind it.
   useEscape(() => {
@@ -462,6 +482,167 @@ export function SalesInvoiceDialog({
   const showGstinProblem = gstinChecked && !!gstinProblem
   const totalPackages = (Number(bales) || 0) + (Number(rolls) || 0) + (Number(cartons) || 0)
 
+  /** Save: the form's checks, then the invoice as it will print; Confirm & Save there runs `save`. */
+  const attempt = () => {
+    if (!prep || !totals || blocker) return
+    if (gstinProblem) {
+      setGstinChecked(true)
+      gstinRef.current?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      gstinRef.current?.focus({ preventScroll: true })
+      return
+    }
+    setError(null)
+    preview.open()
+  }
+
+  /**
+   * The invoice as the print page will draw it, from the form as it stands:
+   * the same figures the server saves (the sums above are its own), the
+   * charges a row a rate as an invoice keeps them, and "Assigned on save"
+   * where the number goes.
+   */
+  const buildPreview = (header: PrintHeader): SalesInvoicePrint => {
+    if (!prep || !totals) throw new Error('The invoice is still loading.')
+    const t = totals
+    const pr = prep.print
+    const placeOfSupplyCode = pr?.placeOfSupplyCode ?? prep.order.placeOfSupplyCode
+    const live = t.chargeRows.filter((c) => (c.type || c.sourceChargeId) && c.value > 0)
+    const charges = live.flatMap((c) => {
+      const name = c.config.name || c.type?.name || 'Charge'
+      const p = c.priced
+      const rows = p.parts.length > 1 ? p.parts : [{ amount: p.amount, net: p.net, gstRate: p.gstRate, cgst: p.cgst, sgst: p.sgst, igst: p.igst }]
+      return rows.map((part, i) => ({
+        id: `${c.key}-${i}`,
+        taxSnapshot: { ...c.config, parts: p.parts },
+        amount: String(part.amount),
+        netAmount: String(part.net),
+        taxTreatment: p.treatment,
+        gstRate: String(part.gstRate),
+        cgst: String(part.cgst),
+        sgst: String(part.sgst),
+        igst: String(part.igst),
+        chargeType: { name },
+      }))
+    })
+    const chargeRows: ChargeRow[] = charges.map((c) => ({
+      taxSnapshot: c.taxSnapshot,
+      name: c.chargeType.name,
+      gstRate: Number(c.gstRate),
+      netAmount: Number(c.netAmount),
+      treatment: c.taxTreatment,
+      cgst: Number(c.cgst),
+      sgst: Number(c.sgst),
+      igst: Number(c.igst),
+    }))
+    const hsnSummary = foldChargesIntoHsn(
+      t.lines.map((l) => ({ hsnCode: l.hsnCode, gstRate: l.gstRate, taxable: l.value, cgst: l.cgst, sgst: l.sgst, igst: l.igst })),
+      chargeRows,
+    ).map(({ charge: _charge, ...r }) => ({ ...r, taxable: round2(r.taxable), cgst: round2(r.cgst), sgst: round2(r.sgst), igst: round2(r.igst) }))
+    const me = currentUser() as { name?: string } | null
+    const pcsOf = (l: Prepared['lines'][number]) => {
+      const typed = (linePcs[lineKey(l)] ?? '').trim()
+      return l.needsPcs && typed !== '' ? String(Number(typed) || 0) : null
+    }
+    return {
+      ...header,
+      brand: pr?.brand ?? null,
+      taxMode: t.igst > 0 ? 'IGST' : t.cgst > 0 ? 'CGST_SGST' : 'NONE',
+      placeOfSupplyState: placeOfSupplyCode ? (GST_STATES[placeOfSupplyCode] ?? null) : null,
+      totalInWords: amountInWords(t.total),
+      taxInWords: amountInWords(round2(t.cgst + t.sgst + t.igst)),
+      hsnSummary,
+      invoice: {
+        invoiceNumber: PREVIEW_NUMBER,
+        invoiceDate,
+        // Left empty, the invoice falls due after the customer's credit days; its terms are the order's.
+        dueDate: dueDate || new Date(Date.parse(invoiceDate) + (prep.customer.creditDays ?? 0) * 86_400_000).toISOString(),
+        status: 'UNPAID',
+        placeOfSupplyCode,
+        // What the server keeps when a box is left empty: the order's, the challan's.
+        billingAddress: billingAddress.trim() || prep.order.billingAddress || null,
+        shippingAddress: shippingAddress.trim() || prep.challan.deliveryAddress || prep.order.deliveryAddress || null,
+        transporter: transporter.trim() || prep.challan.transporter || null,
+        vehicleNumber: vehicleNumber.trim().toUpperCase() || prep.challan.vehicleNumber || null,
+        lrNumber: lrNumber.trim() || prep.challan.lrNumber || null,
+        eWayBillNumber: eWayBillNumber.trim() || prep.challan.eWayBillNumber || null,
+        eWayBillDate: eWayBillDate || null,
+        lrDate: lrDate || null,
+        shipToName: shipToName.trim() || null,
+        shipToGstin: gstin || null,
+        shipToState: shipToState.trim() || null,
+        shipToStateCode: shipToStateCode || null,
+        bales: wholeOrNull(bales),
+        rolls: wholeOrNull(rolls),
+        cartons: wholeOrNull(cartons),
+        broker: pr?.broker ? { name: pr.broker } : null,
+        subtotal: String(t.subtotal),
+        discountAmount: String(t.discount),
+        taxableAmount: String(t.taxable),
+        cgst: String(t.cgst),
+        sgst: String(t.sgst),
+        igst: String(t.igst),
+        otherCharges: String(t.other),
+        roundOff: String(t.roundOff),
+        totalAmount: String(t.total),
+        notes: notes.trim() || null,
+        terms: terms.trim() || prep.order.terms || null,
+        cancelledAt: null,
+        cancelReason: null,
+        customer: {
+          name: prep.customer.name,
+          gstin: prep.customer.gstin,
+          phone: pr?.customer.phone ?? null,
+          billingAddress: prep.customer.billingAddress,
+          billingCity: null,
+          billingState: pr?.customer.billingState ?? null,
+          billingStateCode: pr?.customer.billingStateCode ?? null,
+          billingPincode: null,
+          shippingGstin: pr?.customer.shippingGstin ?? null,
+          shippingState: pr?.customer.shippingState ?? null,
+          shippingStateCode: pr?.customer.shippingStateCode ?? null,
+        },
+        so: {
+          soNumber: prep.order.soNumber,
+          orderDate: prep.order.orderDate,
+          customerPORef: prep.order.customerPORef,
+          customerPODate: prep.order.customerPODate,
+          isJobWork: prep.order.isJobWork,
+        },
+        dc: {
+          dcNumber: prep.challan.dcNumber,
+          dcDate: prep.challan.dcDate,
+          cartons: prep.challan.cartons,
+          lines: prep.lines.map((l) => ({
+            soLineId: l.soLineId,
+            sizes: l.sizes.map((z, i) => ({ qty: String(z.qty), size: { code: z.code, sequence: i } })),
+          })),
+        },
+        lines: t.lines.map((l) => ({
+          id: lineKey(l),
+          soLineId: l.soLineId,
+          description: invoiceLineDescription(l.grade, l.description),
+          hsnCode: l.hsnCode,
+          qty: String(l.qty),
+          pcs: pcsOf(l),
+          unitPrice: String(l.unitPrice),
+          discount: String(l.discount),
+          taxableValue: String(l.value),
+          gstRate: String(l.gstRate),
+          cgst: String(l.cgst),
+          sgst: String(l.sgst),
+          igst: String(l.igst),
+          amount: String(round2(l.value + l.cgst + l.sgst + l.igst)),
+          item: { code: l.item?.code ?? '', name: l.item?.name ?? l.description ?? '', color: l.item?.color ?? null, uom: l.uom ? { symbol: l.uom } : null },
+          soLine: { styleCode: l.styleCode, color: l.color, gender: l.gender, fabric: l.fabric, printName: l.printName },
+        })),
+        charges,
+        createdBy: me?.name ? { name: me.name } : null,
+        cancelledBy: null,
+      },
+    }
+  }
+
+
   const save = async () => {
     if (!prep || !totals || blocker) return
     if (gstinProblem) {
@@ -548,7 +729,7 @@ export function SalesInvoiceDialog({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save()} disabled={saving || loading || !!blocker || !prep}>
+            <button type="button" className="btn-primary hidden md:inline-flex" onClick={attempt} disabled={saving || loading || !!blocker || !prep}>
               {saving ? <Loader2 size={15} className="animate-spin" /> : <ReceiptText size={15} />} Save invoice
             </button>
             <button onClick={onClose} className="btn-ghost p-2" aria-label="Close" disabled={saving}>
@@ -973,7 +1154,7 @@ export function SalesInvoiceDialog({
           <button
             type="button"
             className="btn-primary"
-            onClick={() => void save()}
+            onClick={attempt}
             disabled={saving || loading || !!blocker || !prep}
             data-hotkey="save"
             aria-keyshortcuts="Control+S Meta+S"
@@ -982,6 +1163,15 @@ export function SalesInvoiceDialog({
           </button>
         </div>
       </div>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Tax Invoice"
+        docType="INV"
+        actionNote="Raises the invoice; its number is given when you save."
+        onConfirm={() => save()}
+      >
+        {(header) => <SalesInvoiceDocument data={buildPreview(header)} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )

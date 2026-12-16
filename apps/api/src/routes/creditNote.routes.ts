@@ -15,6 +15,7 @@ import { lockRow } from '../lib/lockRow'
 import { planAllocations, syncInvoiceFromReceipts } from '../services/salesReceipt.service'
 import { fgRates } from './finishedGoods.routes'
 import { orderBrand } from '../lib/orderBrand'
+import { dryRun } from '../lib/dryRun'
 
 /**
  * Credit notes: an invoice reduced after the fact, always against that invoice.
@@ -549,21 +550,41 @@ router.get('/:id', async (req: AuthRequest, res) => {
 /** GET /:id/print — the credit note, GST-wise, as the customer is given it. */
 router.get('/:id/print', async (req: AuthRequest, res) => {
   mustSee(req)
-  const note = await prisma.creditNote.findUnique({ where: { id: req.params.id }, include: noteInclude })
-  if (!note) throw new AppError('Credit note not found', 404, 'NOT_FOUND')
+  const data = await creditNotePrintData(prisma, req.params.id)
+  if (!data) throw new AppError('Credit note not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
+})
+
+/**
+ * What a credit note prints, read through `db`: the print page's, and the
+ * preview's inside the transaction its save runs in. Null when there is none.
+ */
+async function creditNotePrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const note = await db.creditNote.findUnique({ where: { id }, include: noteInclude })
+  if (!note) return null
   const header = await getPrintHeader('CN')
   const taxMode = Number(note.igst) > 0 ? 'IGST' : Number(note.cgst) > 0 ? 'CGST_SGST' : 'NONE'
-  res.json({
-    success: true,
-    data: {
-      ...header,
-      brand: await orderBrand(prisma, { invoiceId: note.invoiceId }),
-      note,
-      taxMode,
-      placeOfSupplyState: stateName(note.placeOfSupplyCode),
-      totalInWords: amountInWords(Number(note.totalAmount)),
-    },
-  })
+  return {
+    ...header,
+    brand: await orderBrand(db, { invoiceId: note.invoiceId }),
+    note,
+    taxMode,
+    placeOfSupplyState: stateName(note.placeOfSupplyCode),
+    totalInWords: amountInWords(Number(note.totalAmount)),
+  }
+}
+
+/**
+ * POST /api/sales/credit-notes/preview — the credit note as it will print,
+ * before it is issued (15 Dec 2026, preview before save): the form's own save
+ * runs and is rolled back (lib/dryRun), so nothing is kept — no note, no goods
+ * back in the store, no number. What the save would refuse is refused here,
+ * before the preview. The number comes back empty: it is given on save.
+ */
+router.post('/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = creditNoteSchema.parse(req.body)
+  const sheet = await dryRun(async (tx) => creditNotePrintData(tx, (await createCreditNote(tx, data, req.user!.id)).id))
+  res.json({ success: true, data: sheet && { ...sheet, note: { ...sheet.note, noteNumber: null } } })
 })
 
 export default router

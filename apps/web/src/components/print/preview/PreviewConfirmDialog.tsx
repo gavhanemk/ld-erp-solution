@@ -6,12 +6,13 @@ import { AlertCircle, ArrowLeft, Check, FileSearch, Loader2, RotateCw, X } from 
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { SheetModeProvider } from '@/components/print/sheetMode'
-import { usePrintHeader, type PrintHeader, type PurchaseDocType } from './printHeader'
+import { usePrintHeader, type PrintHeader, type PreviewDocType } from './printHeader'
 import type { PreviewConfirm } from './usePreviewConfirm'
 
 /**
- * The document a purchase form is about to save, shown before it is (5 Dec
- * 2026). One window for every form in the module, so each reads the same way:
+ * The document a form is about to save, shown before it is (5 Dec 2026, the
+ * purchase forms; every module's from 15 Dec). One window for every form, so
+ * each reads the same way:
  *
  *   - the title bar says what it is and that nothing is saved yet;
  *   - the body is the printed sheet itself — the document's own component,
@@ -25,7 +26,7 @@ import type { PreviewConfirm } from './usePreviewConfirm'
  *
  * Confirm & Save stays off until the sheet is drawn. If the letterhead cannot
  * be loaded, or the sheet fails to draw, the window says so and offers Back to
- * Edit only: the rule is that nothing in purchase is saved unseen.
+ * Edit only: the rule is that no document is saved unseen.
  */
 export function PreviewConfirmDialog<T>({
   preview,
@@ -38,10 +39,10 @@ export function PreviewConfirmDialog<T>({
 }: {
   /** From usePreviewConfirm(): open/closed, the value it was opened with, the save lock. */
   preview: PreviewConfirm<T>
-  /** What the document is called on screen: "Purchase Order", "Goods Receipt". */
+  /** What the document is called on screen: "Purchase Order", "Tax Invoice". */
   docName: string
-  /** Which letterhead and template it prints with: 'PO', 'GRN', 'PB'… */
-  docType: PurchaseDocType
+  /** Which letterhead and template it prints with: 'PO', 'GRN', 'INV'… */
+  docType: PreviewDocType
   /** The saved number, when an existing document is being changed. */
   number?: string | null
   /** What Confirm & Save will do, if more than save: "Saves the order and marks it sent." */

@@ -29,6 +29,10 @@ import {
   X,
 } from 'lucide-react'
 import { api, ApiError, can, currentUser } from '@/lib/api'
+import { GST_STATES } from '@/lib/gstStates'
+import { amountInWords } from '@ld-erp/shared'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
+import { SalesOrderDocument, type SalesOrderPrint } from '@/components/print/docs/SalesOrderDocument'
 import { fetchEveryPage } from '@/lib/export'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
@@ -74,6 +78,8 @@ interface ItemOption {
   hsn: { gstRate: string | number; priceLimit: string | number | null; rateAbove: string | number | null } | null
   /** The garment this is one colour of (a variant); none for the garment itself or a plain item. */
   parentItemId?: string | null
+  /** Its unit, as the printed order shows it. */
+  uom?: { symbol: string } | null
 }
 
 interface CategoryOption {
@@ -207,6 +213,10 @@ interface SavedOrder {
   status: string
   version: number
   createdById: string
+  /** Who raised and who confirmed it: the names its printout signs with. */
+  createdBy?: { name: string } | null
+  approvedBy?: { name: string } | null
+  approvedAt?: string | null
   sentForApprovalAt: string | null
   customerId: string
   brandId: string
@@ -249,6 +259,9 @@ interface SavedOrder {
 }
 
 type LastRates = Record<string, { unitPrice: number; soNumber: string; orderDate: string }>
+
+/** What Save hands the preview, and Confirm & Save hands `save`: which button, and a credit release's reason. */
+type SaveArgs = { confirm: boolean; reason?: string }
 
 const GENDERS: Array<[string, string]> = [
   ['MALE', "Men's"],
@@ -500,6 +513,7 @@ export function SalesOrderDialog({
   const [saving, setSaving] = useState<'draft' | 'confirm' | 'amend' | null>(null)
   /** Set when confirming needs a reason to release a credit hold: what to show. */
   const [releaseAsk, setReleaseAsk] = useState<string | null>(null)
+  const preview = usePreviewConfirm<SaveArgs>()
   /** Why a confirmed order is changing. Kept with the version it replaces. */
   const [amendReason, setAmendReason] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -1209,7 +1223,7 @@ export function SalesOrderDialog({
    * from what the server sent about the customer, so it follows the total as
    * lines are typed. Only then is a manager involved at all.
    */
-  const me = currentUser() as { id?: string; role?: string } | null
+  const me = currentUser() as { id?: string; role?: string; name?: string } | null
   const credit = context?.credit
   const creditHeld =
     !!credit &&
@@ -1217,6 +1231,146 @@ export function SalesOrderDialog({
       (credit.limit != null && credit.unpaid + credit.openOrders + totals.total - (credit.onAccount ?? 0) > credit.limit))
   // The same rule as the server: the Admin, or an approver who did not raise it.
   const mayRelease = isAdminRole(me?.role) || (can('sales', 'approve') && !!saved && saved.createdById !== me?.id)
+
+  /**
+   * Save, Confirm, Send to manager, Save amendment: the form's checks — and,
+   * over the credit limit, the reason for releasing the hold — then the order
+   * as it will print. Only Confirm & Save there runs `save`.
+   */
+  const attempt = (confirm: boolean, creditReleaseReason?: string) => {
+    if (blocker) return
+    // Releasing a hold needs a reason; asked before the preview, which then shows the order confirmed.
+    if (confirm && !amend && creditHeld && mayRelease && !creditReleaseReason) {
+      setReleaseAsk(
+        credit?.isBlacklisted
+          ? 'This customer is blacklisted. Confirming anyway releases the hold; your reason is kept on the order.'
+          : 'This order takes the customer over their credit limit. Confirming anyway releases the hold; your reason is kept on the order.'
+      )
+      return
+    }
+    setError(null)
+    preview.open({ confirm, reason: creditReleaseReason })
+  }
+
+  /**
+   * The order as the print page will draw it, from the form as it stands:
+   * priced by the same engine the server saves with, the band the saved order
+   * would carry (draft, credit hold, or none once confirmed), its own number
+   * when it has one and "Assigned on save" when not.
+   */
+  const buildPreview = (header: PrintHeader, args: SaveArgs): SalesOrderPrint => {
+    const t = totals
+    const c = customer
+    const now = new Date().toISOString()
+    const byMe = me?.name ? { name: me.name } : null
+    // What Confirm does here, as the server will: confirm, or put it on credit hold for a manager.
+    const held = args.confirm && !amend && creditHeld && !(mayRelease && args.reason)
+    const confirmed = amend ? saved?.status !== 'DRAFT' : args.confirm && !held
+    const placeOfSupplyCode = context?.placeOfSupply?.code ?? (placeOfSupply || null)
+    const chargeRows = chargesToPrice(charges, chargeTypeById).flatMap((row) => {
+      const p = t.chargeByKey.get(row.key)
+      const draft = charges.find((x) => x.key === row.key)
+      if (!p || !draft) return []
+      const config = draft.taxOverride ?? draft.config ?? null
+      const name = config?.name || chargeTypeById.get(draft.chargeTypeId)?.name || 'Charge'
+      return [{
+        id: row.key,
+        taxSnapshot: config ? { ...config, parts: p.parts } : null,
+        amount: String(p.amount),
+        netAmount: String(p.net),
+        taxTreatment: p.treatment,
+        gstRate: String(p.gstRate),
+        cgst: String(p.cgst),
+        sgst: String(p.sgst),
+        igst: String(p.igst),
+        chargeType: { name },
+      }]
+    })
+    return {
+      ...header,
+      totalInWords: amountInWords(t.total),
+      taxMode: t.igst > 0 ? 'IGST' : t.cgst > 0 ? 'CGST_SGST' : 'NONE',
+      placeOfSupplyState: placeOfSupplyCode ? (GST_STATES[placeOfSupplyCode] ?? null) : null,
+      order: {
+        soNumber: saved?.soNumber ?? PREVIEW_NUMBER,
+        status: amend ? (saved?.status ?? 'CONFIRMED') : confirmed ? 'CONFIRMED' : 'DRAFT',
+        version: amend && saved ? saved.version + 1 : (saved?.version ?? 1),
+        orderDate,
+        deliveryDate: deliveryDate || null,
+        customerPORef: poRef.trim() || null,
+        customerPODate: poDate || null,
+        deliveryAddress: deliveryAddress.trim() || null,
+        billingAddress: billingAddress.trim() || null,
+        reference: reference.trim() || null,
+        salesperson: salesperson.trim() || null,
+        placeOfSupplyCode,
+        isJobWork,
+        notes: notes.trim() || null,
+        terms: terms.trim() || null,
+        otherCharges: String(t.other),
+        charges: chargeRows,
+        subtotal: String(t.subtotal),
+        discountAmount: String(t.discount),
+        taxableAmount: String(t.taxable),
+        cgst: String(t.cgst),
+        sgst: String(t.sgst),
+        igst: String(t.igst),
+        roundOff: String(t.roundOff),
+        totalAmount: String(t.total),
+        sentForApprovalAt: held ? now : null,
+        approvedAt: confirmed ? (saved?.approvedAt ?? now) : null,
+        cancelledAt: null,
+        cancelReason: null,
+        shortClosedAt: null,
+        shortCloseReason: null,
+        customer: {
+          name: c?.name ?? '',
+          gstin: c?.gstin ?? null,
+          phone: c?.phone ?? null,
+          billingAddress: c?.billingAddress ?? null,
+          billingCity: c?.billingCity ?? null,
+          billingState: c?.billingState ?? null,
+          billingStateCode: c?.billingStateCode ?? null,
+          billingPincode: c?.billingPincode ?? null,
+        },
+        brand: { name: brand?.name ?? '' },
+        createdBy: saved ? (saved.createdBy ?? null) : byMe,
+        approvedBy: confirmed ? (amend ? (saved?.approvedBy ?? byMe) : byMe) : null,
+        cancelledBy: null,
+        shortClosedBy: null,
+        // As the server keeps them: the colour and style from the item when the line has none.
+        lines: filled.map((p) => ({
+          id: p.line.key,
+          styleCode: p.line.styleCode.trim() || p.item?.style?.code || null,
+          color: p.item?.color || p.line.color.trim() || null,
+          totalQty: String(p.qty),
+          unitPrice: String(p.rate),
+          discount: String(p.disc),
+          gstRate: String(p.gst ?? 0),
+          hsnCode: isJobWork ? p.line.jobHsn.trim() || JOB_WORK_SAC : (p.item?.hsnCode ?? null),
+          amount: String(p.amount),
+          gender: p.line.gender || null,
+          fabric: p.line.fabric.trim() || null,
+          printName: p.line.printName.trim() || null,
+          description: p.line.description.trim() || null,
+          taxExempt: p.line.taxExempt,
+          item: {
+            code: p.item?.code ?? '',
+            name: p.item?.name ?? '',
+            color: p.item?.color ?? null,
+            hsnCode: p.item?.hsnCode ?? null,
+            uom: p.item?.uom ?? null,
+            style: p.item?.style ? { code: p.item.style.code, name: p.item.style.name } : null,
+          },
+          sizes: p.run
+            ? p.run
+                .map((s) => ({ id: s.id, qty: String(Number(p.line.sizes[s.id]) || 0), size: { code: s.code, sequence: (s as SizeOption & { sequence?: number }).sequence ?? null } }))
+                .filter((s) => Number(s.qty) > 0)
+            : [],
+        })),
+      },
+    }
+  }
 
   const save = async (confirm: boolean, creditReleaseReason?: string) => {
     if (blocker) return
@@ -1797,7 +1951,7 @@ export function SalesOrderDialog({
   }
 
   const primary = amend ? (
-    <button type="button" className="btn-primary" onClick={() => void save(false)} disabled={busy || !!blocker} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
+    <button type="button" className="btn-primary" onClick={() => attempt(false)} disabled={busy || !!blocker} data-hotkey="save" aria-keyshortcuts="Control+S Meta+S">
       {saving === 'amend' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
       Save amendment
     </button>
@@ -1805,7 +1959,7 @@ export function SalesOrderDialog({
     <button
       type="button"
       className="btn-primary"
-      onClick={() => void save(true)}
+      onClick={() => attempt(true)}
       disabled={busy || !!blocker}
       title="Over the credit limit: a manager has to OK it in Pending Approvals"
     >
@@ -1813,7 +1967,7 @@ export function SalesOrderDialog({
       Send to manager
     </button>
   ) : (
-    <button type="button" className="btn-primary" onClick={() => void save(true)} disabled={busy || !!blocker}>
+    <button type="button" className="btn-primary" onClick={() => attempt(true)} disabled={busy || !!blocker}>
       {saving === 'confirm' ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
       Confirm order
     </button>
@@ -2641,7 +2795,7 @@ export function SalesOrderDialog({
             <button
               type="button"
               className="btn-secondary"
-              onClick={() => void save(false)}
+              onClick={() => attempt(false)}
               disabled={busy || !!blocker}
               data-hotkey="save"
               aria-keyshortcuts="Control+S Meta+S"
@@ -2665,10 +2819,30 @@ export function SalesOrderDialog({
           onCancel={() => setReleaseAsk(null)}
           onConfirm={(reason) => {
             setReleaseAsk(null)
-            void save(true, reason)
+            attempt(true, reason)
           }}
         />
       )}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Sales Order"
+        docType="SO"
+        number={saved?.soNumber}
+        actionNote={
+          amend
+            ? `Saves the change as version ${(saved?.version ?? 1) + 1}.`
+            : preview.value?.confirm
+              ? creditHeld && !(mayRelease && preview.value.reason)
+                ? 'Over the credit limit: saves it and sends it to a manager to OK.'
+                : preview.value.reason
+                  ? 'Releases the credit hold and confirms the order; your reason is kept on it.'
+                  : 'Saves and confirms the order.'
+              : 'Saves the order as a draft, not yet confirmed.'
+        }
+        onConfirm={(a) => save(a.confirm, a.reason)}
+      >
+        {(header, a) => <SalesOrderDocument data={buildPreview(header, a)} />}
+      </PreviewConfirmDialog>
       {customerForm && (
         <CustomerMasterDialog
           editId={customerForm.editId}

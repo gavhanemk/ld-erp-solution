@@ -8,6 +8,8 @@ import { itemShade, type ShadeFields } from '@/lib/items'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import type { OutwardRef } from '@/components/packages/packageTypes'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { CustomerReturnDocument, type CustomerReturnPrint } from '@/components/print/docs/CustomerReturnDocument'
 
 /**
  * Sending a customer's own material back to them unworked.
@@ -79,6 +81,9 @@ export function CustomerReturnDialog({
 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The challan is being drawn on the server for the preview. */
+  const [previewing, setPreviewing] = useState(false)
+  const preview = usePreviewConfirm<{ sheet: CustomerReturnPrint; body: ReturnType<typeof returnBody> }>()
 
   const customers = useMemo(() => {
     const m = new Map<string, string>()
@@ -120,28 +125,66 @@ export function CustomerReturnDialog({
     setLines([emptyLine()])
   }
 
-  const save = async () => {
-    setError(null)
-    if (!customerId) return setError('Whose material is going back?')
-    if (!warehouseId) return setError('Which store is it leaving from?')
-    if (filled.length === 0) return setError('Enter how much is going back on at least one line.')
-    if (over.length) return setError('One of the lines is more than we hold of theirs in that store.')
-    if (reason === 'OTHER' && !notes.trim()) return setError('Say why it is going back, in the note.')
+  /** What still stops the save, said in words; null when nothing does. */
+  const problem = () =>
+    !customerId
+      ? 'Whose material is going back?'
+      : !warehouseId
+        ? 'Which store is it leaving from?'
+        : filled.length === 0
+          ? 'Enter how much is going back on at least one line.'
+          : over.length
+            ? 'One of the lines is more than we hold of theirs in that store.'
+            : reason === 'OTHER' && !notes.trim()
+              ? 'Say why it is going back, in the note.'
+              : null
 
+  /** The return as the server is sent it: by the preview, and by the save. */
+  const returnBody = () => ({
+    customerId,
+    grnId: grnId || null,
+    warehouseId,
+    returnDate: returnDate || undefined,
+    reason,
+    vehicleNo: vehicleNo || null,
+    transporter: transporter || null,
+    lrNumber: lrNumber || null,
+    notes: notes || null,
+    lines: filled.map((l) => ({ itemId: l.itemId, qty: num(l.qty), notes: l.notes || null })),
+  })
+
+  /**
+   * Return material: the form's checks, then the challan as it will print
+   * (15 Dec 2026). The server runs this very save and rolls it back to draw it
+   * — nothing is kept — so what it would refuse is said here, before any
+   * preview. Confirm & Save there runs `save`.
+   */
+  const attempt = async () => {
+    if (saving || previewing) return
+    setError(null)
+    const stop = problem()
+    if (stop) return setError(stop)
+    setPreviewing(true)
+    try {
+    // What the preview was drawn from is what Confirm & Save sends: a box changed while it loaded is not saved unseen.
+      const body = returnBody()
+      const res = await api.post<{ data: CustomerReturnPrint }>('/inventory/customer-return/preview', body)
+      preview.open({ sheet: res.data, body })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  /** Sends it back: `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof returnBody>) => {
+    setError(null)
+    const stop = previewed ? null : problem()
+    if (stop) return setError(stop)
     setSaving(true)
     try {
-      const res = await api.post<{ message?: string; data: { id: string; returnNumber: string } }>('/inventory/customer-return', {
-        customerId,
-        grnId: grnId || null,
-        warehouseId,
-        returnDate: returnDate || undefined,
-        reason,
-        vehicleNo: vehicleNo || null,
-        transporter: transporter || null,
-        lrNumber: lrNumber || null,
-        notes: notes || null,
-        lines: filled.map((l) => ({ itemId: l.itemId, qty: num(l.qty), notes: l.notes || null })),
-      })
+      const res = await api.post<{ message?: string; data: { id: string; returnNumber: string } }>('/inventory/customer-return', previewed ?? returnBody())
       onSaved(res.message ?? `${res.data.returnNumber} saved.`, { type: 'CUSTOMER_RETURN', id: res.data.id })
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
@@ -151,8 +194,8 @@ export function CustomerReturnDialog({
   }
 
   const saveButton = (
-    <button type="submit" form="customer-return-form" className="btn-primary" disabled={saving}>
-      {saving ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
+    <button type="submit" form="customer-return-form" className="btn-primary" disabled={saving || previewing}>
+      {saving || previewing ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
       Return material
     </button>
   )
@@ -163,7 +206,7 @@ export function CustomerReturnDialog({
         id="customer-return-form"
         onSubmit={(e) => {
           e.preventDefault()
-          void save()
+          void attempt()
         }}
         noValidate
         className="glass-card po-form flex max-h-full w-full max-w-6xl flex-col self-center overflow-hidden"
@@ -431,6 +474,15 @@ export function CustomerReturnDialog({
           {saveButton}
         </div>
       </form>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Customer Return"
+        docType="CMR"
+        actionNote="Sends the material back and takes it off our books; the challan's number is given when you save."
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, { sheet }) => <CustomerReturnDocument data={{ ...sheet, doc: { ...sheet.doc, returnNumber: sheet.doc.returnNumber ?? PREVIEW_NUMBER } }} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body,
   )

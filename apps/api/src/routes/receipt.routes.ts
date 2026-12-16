@@ -19,6 +19,7 @@ import {
   storagePathFor,
 } from '../lib/storage'
 import { planAllocations, syncInvoiceFromReceipts, writeAllocations } from '../services/salesReceipt.service'
+import { dryRun } from '../lib/dryRun'
 
 /**
  * Payments received from customers.
@@ -400,10 +401,35 @@ router.get('/:id', async (req: AuthRequest, res) => {
 /** GET /api/sales/receipts/:id/print — the receipt the customer is given. */
 router.get('/:id/print', async (req: AuthRequest, res) => {
   must(req, 'view', 'view receipts')
-  const receipt = await prisma.paymentReceipt.findUnique({ where: { id: req.params.id }, include: receiptInclude })
-  if (!receipt) throw new AppError('Receipt not found', 404, 'NOT_FOUND')
+  const data = await receiptPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('Receipt not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
+})
+
+/**
+ * What a receipt prints, read through `db`: the print page's, and the
+ * preview's inside the transaction its save runs in. Null when there is none.
+ */
+async function receiptPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const receipt = await db.paymentReceipt.findUnique({ where: { id }, include: receiptInclude })
+  if (!receipt) return null
   const header = await getPrintHeader('RCPT')
-  res.json({ success: true, data: { ...header, receipt, amountInWords: amountInWords(Number(receipt.amount)) } })
+  return { ...header, receipt, amountInWords: amountInWords(Number(receipt.amount)) }
+}
+
+/**
+ * POST /api/sales/receipts/preview — the receipt as it will print, before it
+ * is recorded (15 Dec 2026, preview before save): the form's own save runs and
+ * is rolled back (lib/dryRun), so nothing is kept — no receipt, no invoice
+ * settled, no entry in the books, no number. What the save would refuse is
+ * refused here, before the preview. The number comes back empty: it is given
+ * on save.
+ */
+router.post('/preview', async (req: AuthRequest, res) => {
+  must(req, 'create', 'record receipts')
+  const data = receiptSchema.parse(req.body)
+  const sheet = await dryRun(async (tx) => receiptPrintData(tx, (await createReceipt(tx, data, req.user!.id)).id), 30_000)
+  res.json({ success: true, data: sheet && { ...sheet, receipt: { ...sheet.receipt, receiptNumber: null } } })
 })
 
 /** Checks an account money is said to have gone into. */

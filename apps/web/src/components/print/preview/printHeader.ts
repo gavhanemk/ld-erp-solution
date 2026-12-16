@@ -4,11 +4,11 @@ import { useEffect, useState } from 'react'
 import { api, ApiError } from '@/lib/api'
 
 /**
- * The letterhead and template wording a purchase document prints with — what
- * every print endpoint spreads into its payload (`...header`), served on its
- * own at /purchase/print-header/:docType for the preview a form shows before
- * it saves. Same row, same defaults, so the preview's company block, title,
- * terms and footer are the printed sheet's.
+ * The letterhead and template wording a document prints with — what every
+ * print endpoint spreads into its payload (`...header`), served on its own at
+ * /print-header/:docType for the preview a form shows before it saves (every
+ * module's, 15 Dec 2026). Same row, same defaults, so the preview's company
+ * block, title, terms and footer are the printed sheet's.
  */
 export interface PrintHeader {
   company: Record<string, string | null>
@@ -29,11 +29,14 @@ export interface PrintHeader {
 }
 
 /**
- * Which letterhead a purchase document reads — the numbering series it prints
- * under. The notes follow DOC_RULES on the server: DN ours, SCN and SDN the
- * supplier's. SPAY and QC were first drawn for the preview (5 Dec 2026).
+ * Which letterhead a document reads — the code of the series it prints under:
+ * 'PO', 'GRN', 'INV', 'SO'… The server serves only the codes it knows, each to
+ * somebody who may view its module (PREVIEW_DOC_MODULE in printHeader.routes).
  */
-export type PurchaseDocType = 'ENQ' | 'PO' | 'GRN' | 'PB' | 'PRC' | 'SPAY' | 'QC' | 'DN' | 'SCN' | 'SDN' | (string & {})
+export type PreviewDocType = string
+
+/** The purchase documents' codes, as the purchase forms name them (5 Dec 2026). */
+export type PurchaseDocType = PreviewDocType
 
 /**
  * What a document not yet saved shows where its number goes. The number is
@@ -46,12 +49,12 @@ export const PREVIEW_NUMBER = 'Assigned on save'
 // second preview of the same form should open at once.
 const cache = new Map<string, Promise<PrintHeader>>()
 
-export function loadPrintHeader(docType: PurchaseDocType): Promise<PrintHeader> {
+export function loadPrintHeader(docType: PreviewDocType): Promise<PrintHeader> {
   const key = String(docType).toUpperCase()
   let p = cache.get(key)
   if (!p) {
     p = api
-      .get<{ success: boolean; data: PrintHeader }>(`/purchase/print-header/${encodeURIComponent(key)}`)
+      .get<{ success: boolean; data: PrintHeader }>(`/print-header/${encodeURIComponent(key)}`)
       .then((res) => res.data)
     // A failure is not kept, so Retry asks again.
     p.catch(() => cache.delete(key))
@@ -61,7 +64,7 @@ export function loadPrintHeader(docType: PurchaseDocType): Promise<PrintHeader> 
 }
 
 /** The letterhead for `docType`, loading; `retry` after an error. */
-export function usePrintHeader(docType: PurchaseDocType | null) {
+export function usePrintHeader(docType: PreviewDocType | null) {
   const [header, setHeader] = useState<PrintHeader | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)

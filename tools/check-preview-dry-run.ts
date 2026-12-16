@@ -1,0 +1,193 @@
+/**
+ * Preview before save, by a dry run (15 Dec 2026,
+ * docs/superpowers/specs/2026-12-15-preview-before-save-design.md): a form
+ * whose printout the server builds from more than the form holds asks the
+ * server for its sheet — the real save runs inside a transaction that is then
+ * rolled back. Checks that nothing is kept: no document, no stock moved, no
+ * number taken; that the sheet says what the save would make; and that what
+ * the save would refuse is refused.
+ *
+ *   POST /api/sales/challans/preview
+ *
+ * Reads the local test copy only (refuses any other database). Writes only a
+ * ZZTEST role and user for the permission case, and deletes them after.
+ *
+ *   DATABASE_URL=<test copy> E2E_EMAIL=... E2E_PASSWORD=... E2E_API=http://localhost:5108/api \
+ *     npx tsx ../../tools/check-preview-dry-run.ts
+ */
+import { randomBytes } from 'node:crypto'
+import bcrypt from 'bcryptjs'
+import { PrismaClient } from '@prisma/client'
+
+const API = (process.env.E2E_API || 'http://localhost:5108/api').replace(/\/+$/, '')
+if (!/localhost:5433\/lderp_(register|demo)/.test(process.env.DATABASE_URL ?? '')) {
+  console.error('Refusing to run: DATABASE_URL is not a local test copy.')
+  process.exit(2)
+}
+const prisma = new PrismaClient()
+let pass = 0
+let fail = 0
+const check = (name: string, ok: boolean, got?: unknown) => {
+  if (ok) pass++
+  else fail++
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : `  — ${JSON.stringify(got).slice(0, 400)}`}`)
+}
+
+let token = ''
+async function call(method: string, path: string, body?: unknown) {
+  const r = await fetch(`${API}${path}`, {
+    method,
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  return { status: r.status, body: (await r.json().catch(() => null)) as any }
+}
+
+/** What a dry run must leave as it found: the documents, the stock, the counters. */
+async function counts(itemId: string) {
+  const [challans, movements, series] = await Promise.all([
+    prisma.deliveryChallan.count(),
+    prisma.stockLedger.count({ where: { itemId } }),
+    prisma.numberSeries.findMany({ where: { docType: 'DC' }, select: { id: true, lastNumber: true } }),
+  ])
+  return JSON.stringify({ challans, movements, series })
+}
+
+async function main() {
+  const login = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: process.env.E2E_EMAIL, password: process.env.E2E_PASSWORD }) })
+  token = ((await login.json()) as { accessToken?: string }).accessToken ?? ''
+
+  // An order with pieces in the store, never a VHAGAR or ZZTEST customer's.
+  const waiting = ((await call('GET', '/sales/challans/waiting')).body?.data ?? []) as any[]
+  let order: any = null
+  let line: any = null
+  let prep: any = null
+  for (const o of waiting.filter((x) => !/VHAGAR|ZZTEST/i.test(x.customer?.name ?? ''))) {
+    prep = (await call('GET', `/sales/challans/prepare?soId=${o.id}`)).body?.data
+    line = prep?.lines.find((l: any) => l.sizes?.some((z: any) => z.inStock >= 2)) ?? null
+    if (line) {
+      order = o
+      break
+    }
+  }
+  if (!order) throw new Error('No order with pieces in the store on the test copy')
+  const size = line.sizes.find((z: any) => z.inStock >= 2)
+  const body = {
+    soId: order.id,
+    warehouseId: prep.warehouseId,
+    notes: 'ZZTEST dry run',
+    lines: [{ soLineId: line.soLineId, sizes: [{ sizeId: size.sizeId, qty: 2 }] }],
+  }
+
+  const before = await counts(line.item.id)
+  const dispatched = await call('POST', '/sales/challans/preview', { ...body, dispatch: true })
+  const after = await counts(line.item.id)
+  const sheet = dispatched.body?.data
+  // Pieces carrying stickers go only once scanned onto a saved draft: the save refuses them, so the preview does too.
+  if (dispatched.status === 200) {
+    check('a dispatch preview returns the sheet: dispatched, its number left to the save', sheet?.challan?.status === 'DISPATCHED' && sheet?.challan?.dcNumber === null && sheet?.challan?.so?.soNumber === order.soNumber, { st: sheet?.challan?.status, no: sheet?.challan?.dcNumber })
+  } else {
+    check('a dispatch preview the save would refuse is refused in the words of the save', dispatched.status >= 400 && dispatched.status < 500 && !!dispatched.body?.message, { status: dispatched.status, msg: dispatched.body?.message })
+    console.log(`      (refused: ${dispatched.body?.message})`)
+  }
+  check('nothing is kept: no challan, no stock moved, no number taken', before === after, { before, after })
+
+  const draft = await call('POST', '/sales/challans/preview', body)
+  const d = draft.body?.data
+  check('a draft preview returns the sheet: banded as a draft, its number left to the save', draft.status === 200 && d?.challan?.status === 'DRAFT' && d?.challan?.dcNumber === null && d?.challan?.so?.soNumber === order.soNumber, { status: draft.status, msg: draft.body?.message, st: d?.challan?.status })
+  check('the sheet carries the pieces and their value, as the printout does', d?.challan?.lines?.length === 1 && Number(d.challan.lines[0].qty) === 2 && typeof d.value === 'number' && d.value > 0 && !!d.valueInWords, { lines: d?.challan?.lines?.length, value: d?.value })
+  check('…and keeps nothing either', (await counts(line.item.id)) === before, {})
+
+  const refused = await call('POST', '/sales/challans/preview', { ...body, lines: [{ soLineId: line.soLineId, sizes: [{ sizeId: size.sizeId, qty: 1_000_000 }] }], dispatch: true })
+  check('what the save would refuse, the preview refuses (more than the store holds)', refused.status >= 400 && refused.status < 500 && !!refused.body?.message, { status: refused.status, msg: refused.body?.message })
+  check('…and the refusal keeps nothing', (await counts(line.item.id)) === before, {})
+
+  // Rights on Sales Orders only — none on Delivery Challan — run no challan, even rolled back.
+  {
+    const stamp = Date.now().toString().slice(-6)
+    const password = randomBytes(12).toString('hex')
+    const perms = await Promise.all(
+      ['view', 'create'].map((action) => prisma.permission.upsert({ where: { module_action: { module: 'sales.orders', action } }, update: {}, create: { module: 'sales.orders', action } })),
+    )
+    const role = await prisma.role.create({ data: { name: `ZZTEST challan preview ${stamp}`, permissions: { create: perms.map((p) => ({ permissionId: p.id })) } } })
+    const user = await prisma.user.create({ data: { name: `ZZTEST challan preview ${stamp}`, email: `zztest.cp.${stamp}@example.test`, passwordHash: await bcrypt.hash(password, 10), roleId: role.id } })
+    try {
+      const login = await fetch(`${API}/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: user.email, password }) })
+      const t = ((await login.json()) as { accessToken?: string }).accessToken ?? ''
+      const r = await fetch(`${API}/sales/challans/preview`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${t}` }, body: JSON.stringify(body) })
+      check('without a right on Delivery Challan (only on Sales Orders), a challan preview is refused', !!t && r.status === 403, { login: !!t, status: r.status })
+    } finally {
+      await prisma.user.delete({ where: { id: user.id } })
+      await prisma.role.delete({ where: { id: role.id } })
+    }
+  }
+
+  const missing = await call('POST', '/sales/challans/preview', { ...body, id: 'nope' })
+  check('a draft that does not exist is 404', missing.status === 404, { status: missing.status })
+
+  // The print page reads the same function.
+  const last = (await call('GET', '/sales/challans?limit=1')).body?.data?.[0]
+  const print = last ? await call('GET', `/sales/challans/${last.id}/print`) : null
+  check('the print page still answers', !!print && print.status === 200 && print.body?.data?.challan?.dcNumber === last.dcNumber, { status: print?.status })
+
+  // ── Credit note: an amount-only credit on a recent invoice ──
+  const invoices = ((await call('GET', '/sales/invoices?limit=40')).body?.data ?? []) as any[]
+  const inv = invoices.find((i) => i.status !== 'CANCELLED' && !/VHAGAR|ZZTEST/i.test(i.customer?.name ?? ''))
+  const invLine = (await call('GET', `/sales/credit-notes/prepare?invoiceId=${inv.id}`)).body?.data?.lines?.[0]
+  const noteState = async () =>
+    JSON.stringify({
+      notes: await prisma.creditNote.count(),
+      series: await prisma.numberSeries.findMany({ where: { docType: 'CN' }, select: { id: true, lastNumber: true } }),
+      invoice: await prisma.salesInvoice.findUnique({ where: { id: inv.id }, select: { creditedAmount: true, balanceAmount: true, status: true } }),
+    })
+  const cnBefore = await noteState()
+  const cn = await call('POST', '/sales/credit-notes/preview', { invoiceId: inv.id, type: 'ADJUSTMENT', reason: 'ZZTEST dry run', lines: [{ invoiceLineId: invLine?.invoiceLineId, amount: 10 }] })
+  const n = cn.body?.data?.note
+  check('a credit note preview returns its sheet: against the invoice, its number left to the save', cn.status === 200 && n?.noteNumber === null && n?.invoice?.invoiceNumber === inv.invoiceNumber && Number(n?.totalAmount) > 0 && n?.reason === 'ZZTEST dry run', { status: cn.status, msg: cn.body?.message, no: n?.noteNumber, total: n?.totalAmount })
+  check('nothing is kept: no note, no number, the invoice owes what it did', (await noteState()) === cnBefore, { before: cnBefore, after: await noteState() })
+  const cnRefused = await call('POST', '/sales/credit-notes/preview', { invoiceId: inv.id, type: 'ADJUSTMENT', reason: 'ZZTEST dry run', lines: [{ invoiceLineId: invLine?.invoiceLineId, amount: 100_000_000 }] })
+  check('a credit the save would refuse (more than the line) is refused, and keeps nothing', cnRefused.status >= 400 && cnRefused.status < 500 && !!cnRefused.body?.message && (await noteState()) === cnBefore, { status: cnRefused.status, msg: cnRefused.body?.message })
+
+  // ── Payment receipt: ₹1 in cash, kept on account ──
+  const receiptState = async () =>
+    JSON.stringify({
+      receipts: await prisma.paymentReceipt.count(),
+      series: await prisma.numberSeries.findMany({ where: { docType: 'RCPT' }, select: { id: true, lastNumber: true } }),
+    })
+  const rcBefore = await receiptState()
+  const rc = await call('POST', '/sales/receipts/preview', { customerId: inv.customerId ?? inv.customer?.id, mode: 'CASH', amount: 1, notes: 'ZZTEST dry run', allocations: [] })
+  const r = rc.body?.data?.receipt
+  check('a receipt preview returns its sheet: the customer and the amount, its number left to the save', rc.status === 200 && r?.receiptNumber === null && Number(r?.amount) === 1 && !!r?.customer?.name && !!rc.body?.data?.amountInWords, { status: rc.status, msg: rc.body?.message, no: r?.receiptNumber })
+  check('nothing is kept: no receipt, no number', (await receiptState()) === rcBefore, { before: rcBefore, after: await receiptState() })
+  const rcRefused = await call('POST', '/sales/receipts/preview', { customerId: inv.customerId ?? inv.customer?.id, mode: 'NEFT', amount: 1, bankAccountId: 'nope', referenceNo: 'ZZ', allocations: [] })
+  check('a receipt the save would refuse (no such account) is refused, and keeps nothing', rcRefused.status >= 400 && rcRefused.status < 500 && !!rcRefused.body?.message && (await receiptState()) === rcBefore, { status: rcRefused.status, msg: rcRefused.body?.message })
+
+  // ── Customer return: 1 unit of a customer's own material sent back ──
+  const held = (((await call('GET', '/inventory/customer-grn/lines')).body?.held ?? []) as any[]).find((x) => x.qty - (x.onHold ?? 0) >= 1 && !/VHAGAR|ZZTEST/i.test(x.customerName ?? ''))
+  const returnState = async () =>
+    JSON.stringify({
+      returns: await prisma.customerMaterialReturn.count(),
+      movements: await prisma.stockLedger.count({ where: { itemId: held.itemId } }),
+      series: await prisma.numberSeries.findMany({ where: { docType: 'CMR' }, select: { id: true, lastNumber: true } }),
+    })
+  const crBefore = await returnState()
+  const crBody = { customerId: held.customerId, warehouseId: held.warehouseId, reason: 'LEFTOVER', notes: 'ZZTEST dry run', lines: [{ itemId: held.itemId, qty: 1 }] }
+  const cr = await call('POST', '/inventory/customer-return/preview', crBody)
+  const doc = cr.body?.data?.doc
+  check('a customer return preview returns its sheet: the customer and the item, its number left to the save', cr.status === 200 && doc?.returnNumber === null && doc?.customer?.name === held.customerName && doc?.lines?.[0]?.item?.code === held.itemCode, { status: cr.status, msg: cr.body?.message, no: doc?.returnNumber })
+  check('nothing is kept: no return, no material moved, no number', (await returnState()) === crBefore, { before: crBefore, after: await returnState() })
+  const crRefused = await call('POST', '/inventory/customer-return/preview', { ...crBody, lines: [{ itemId: held.itemId, qty: 1_000_000 }] })
+  check('a return the save would refuse (more than we hold) is refused, and keeps nothing', crRefused.status >= 400 && crRefused.status < 500 && !!crRefused.body?.message && (await returnState()) === crBefore, { status: crRefused.status, msg: crRefused.body?.message })
+
+  console.log(`\n${pass} passed, ${fail} failed`)
+}
+
+main()
+  .catch((e) => {
+    console.error(e)
+    fail++
+  })
+  .finally(async () => {
+    await prisma.$disconnect()
+    process.exit(fail ? 1 : 0)
+  })

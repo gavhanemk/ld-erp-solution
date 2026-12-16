@@ -26,6 +26,8 @@ import { AttachmentsBox, type AttachmentsBoxHandle } from '@/components/purchase
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { PAYMENT_MODES, todayInIndia } from './status'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { PaymentReceiptDocument, type PaymentReceiptPrint } from '@/components/print/docs/PaymentReceiptDocument'
 
 interface CustomerOption {
   id: string
@@ -149,6 +151,9 @@ export function RecordReceiptDialog({
   const [chequeDate, setChequeDate] = useState('')
   const [amount, setAmount] = useState('')
   const [notes, setNotes] = useState('')
+  /** The receipt is being drawn on the server for the preview. */
+  const [previewing, setPreviewing] = useState(false)
+  const preview = usePreviewConfirm<{ sheet: PaymentReceiptPrint; body: ReturnType<typeof receiptBody> }>()
   /** What is typed against each invoice: the cash, and any TDS. */
   const [applied, setApplied] = useState<Record<string, { amount: string; tds: string }>>({})
   const filesRef = useRef<AttachmentsBoxHandle>(null)
@@ -299,30 +304,60 @@ export function RecordReceiptDialog({
                   ? 'Put an amount against at least one invoice.'
                   : null
 
-  const save = async () => {
-    if (blocker) return
+  /** What it settles: nothing while a cheque is held. */
+  const allocationsNow = () =>
+    (held ? [] : rows).filter((r) => r.cash > 0 || r.tds > 0).map((r) => ({ invoiceId: r.inv.id, amount: r.cash, tdsAmount: r.tds || undefined }))
+
+  /** A new receipt as the server is sent it: by the preview, and by the save. */
+  const receiptBody = () => ({
+    customerId,
+    receiptDate,
+    mode,
+    bankAccountId: bankAccountId || null,
+    referenceNo: referenceNo.trim() || null,
+    chequeNo: isCheque ? chequeNo.trim() : null,
+    chequeDate: isCheque ? chequeDate : null,
+    amount: available,
+    notes: notes.trim() || null,
+    allocations: allocationsNow(),
+  })
+
+  /**
+   * Save receipt: the form's checks, then the receipt as it will print (15 Dec
+   * 2026). The server runs this very save and rolls it back to draw it —
+   * nothing is kept — so what it would refuse is said here, before any
+   * preview. Applying an advance is a quick action on a receipt already
+   * printed: it saves as before.
+   */
+  const attempt = async () => {
+    if (blocker || saving || previewing) return
+    if (apply) return void save()
+    setError(null)
+    setPreviewing(true)
+    try {
+    // What the preview was drawn from is what Confirm & Save sends: a box changed while it loaded is not saved unseen.
+      const body = receiptBody()
+      const res = await api.post<{ data: PaymentReceiptPrint }>('/sales/receipts/preview', body)
+      preview.open({ sheet: res.data, body })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  /** Records the receipt (or applies the advance): `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof receiptBody>) => {
+    if (!previewed && blocker) return
     setSaving(true)
     setError(null)
-    const allocations = (held ? [] : rows)
-      .filter((r) => r.cash > 0 || r.tds > 0)
-      .map((r) => ({ invoiceId: r.inv.id, amount: r.cash, tdsAmount: r.tds || undefined }))
+    const allocations = allocationsNow()
     try {
       if (apply) {
         const res = await api.post<{ message?: string; data: { id: string } }>(`/sales/receipts/${apply.id}/allocate`, { allocations })
         onSaved(res.message ?? `${apply.receiptNumber} applied.`, res.data.id)
       } else {
-        const res = await api.post<{ message?: string; data: { id: string } }>('/sales/receipts', {
-          customerId,
-          receiptDate,
-          mode,
-          bankAccountId: bankAccountId || null,
-          referenceNo: referenceNo.trim() || null,
-          chequeNo: isCheque ? chequeNo.trim() : null,
-          chequeDate: isCheque ? chequeDate : null,
-          amount: available,
-          notes: notes.trim() || null,
-          allocations,
-        })
+        const res = await api.post<{ message?: string; data: { id: string } }>('/sales/receipts', previewed ?? receiptBody())
         const { failed } = (await filesRef.current?.uploadPending(res.data.id)) ?? { failed: [] }
         const base = res.message ?? 'Receipt recorded.'
         onSaved(
@@ -339,7 +374,7 @@ export function RecordReceiptDialog({
   }
 
   if (!open || !mounted) return null
-  const busy = saving || loadingLists
+  const busy = saving || loadingLists || previewing
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
@@ -361,7 +396,7 @@ export function RecordReceiptDialog({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save()} disabled={busy || !!blocker}>
+            <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void attempt()} disabled={busy || !!blocker}>
               {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {apply ? 'Apply' : 'Save receipt'}
             </button>
             <button onClick={onClose} className="btn-ghost p-2" aria-label="Close" disabled={saving}>
@@ -637,11 +672,20 @@ export function RecordReceiptDialog({
           <button type="button" onClick={onClose} className="btn-secondary hidden sm:inline-flex" disabled={saving}>
             Cancel
           </button>
-          <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy || !!blocker}>
+          <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={busy || !!blocker}>
             {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {apply ? 'Apply' : 'Save receipt'}
           </button>
         </div>
       </div>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Payment Receipt"
+        docType="RCPT"
+        actionNote="Records the receipt; its number is given when you save."
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, { sheet }) => <PaymentReceiptDocument data={{ ...sheet, receipt: { ...sheet.receipt, receiptNumber: sheet.receipt.receiptNumber ?? PREVIEW_NUMBER } }} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )

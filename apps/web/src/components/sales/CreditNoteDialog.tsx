@@ -10,6 +10,8 @@ import { useEscape } from '@/lib/useEscape'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { CreditNoteDocument, type CreditNotePrint } from '@/components/print/docs/CreditNoteDocument'
 
 interface Prepared {
   invoice: {
@@ -89,6 +91,9 @@ export function CreditNoteDialog({
   const [draft, setDraft] = useState<Draft>({})
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
+  /** The note is being drawn on the server for the preview. */
+  const [previewing, setPreviewing] = useState(false)
+  const preview = usePreviewConfirm<{ sheet: CreditNotePrint; body: ReturnType<typeof bodyOf> }>()
   const [error, setError] = useState<string | null>(null)
 
   // Escape closes this window only — not the ones behind it.
@@ -179,29 +184,55 @@ export function CreditNoteDialog({
               ? 'Say why, in a few words.'
               : null
 
-  const save = async () => {
-    if (blocker || !prep) return
+  /** What the server is sent for this note: by the preview, and by the save. */
+  const bodyOf = () => ({
+    invoiceId,
+    type,
+    warehouseId: type === 'RETURN' ? warehouseId : null,
+    reason: reason.trim(),
+    notes: notes.trim() || null,
+    lines: rows
+      .filter((r) => r.taxable > 0)
+      .map((r) =>
+        type === 'RETURN'
+          ? {
+              invoiceLineId: r.l.invoiceLineId,
+              sizes: r.l.sizes.length ? r.l.sizes.map((s) => ({ sizeId: s.sizeId, qty: Number(r.d.sizes[s.sizeId]) || 0 })).filter((s) => s.qty > 0) : undefined,
+              qty: r.l.sizes.length ? undefined : r.qty,
+            }
+          : { invoiceLineId: r.l.invoiceLineId, amount: r.taxable }
+      ),
+  })
+
+  /**
+   * Issue credit note: the form's checks, then the note as it will print
+   * (15 Dec 2026). The server runs this very save and rolls it back to draw it
+   * — nothing is kept — so what it would refuse is said here, on the form,
+   * before any preview. Confirm & Save there runs `save`.
+   */
+  const attempt = async () => {
+    if (blocker || !prep || saving || previewing) return
+    setError(null)
+    setPreviewing(true)
+    try {
+    // What the preview was drawn from is what Confirm & Save sends: a box changed while it loaded is not saved unseen.
+      const body = bodyOf()
+      const res = await api.post<{ data: CreditNotePrint }>('/sales/credit-notes/preview', body)
+      preview.open({ sheet: res.data, body })
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  /** Issues the note: `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof bodyOf>) => {
+    if ((!previewed && blocker) || !prep) return
     setSaving(true)
     setError(null)
     try {
-      const res = await api.post<{ message?: string; data: { id: string } }>('/sales/credit-notes', {
-        invoiceId,
-        type,
-        warehouseId: type === 'RETURN' ? warehouseId : null,
-        reason: reason.trim(),
-        notes: notes.trim() || null,
-        lines: rows
-          .filter((r) => r.taxable > 0)
-          .map((r) =>
-            type === 'RETURN'
-              ? {
-                  invoiceLineId: r.l.invoiceLineId,
-                  sizes: r.l.sizes.length ? r.l.sizes.map((s) => ({ sizeId: s.sizeId, qty: Number(r.d.sizes[s.sizeId]) || 0 })).filter((s) => s.qty > 0) : undefined,
-                  qty: r.l.sizes.length ? undefined : r.qty,
-                }
-              : { invoiceLineId: r.l.invoiceLineId, amount: r.taxable }
-          ),
-      })
+      const res = await api.post<{ message?: string; data: { id: string } }>('/sales/credit-notes', previewed ?? bodyOf())
       onSaved(res.message ?? 'Credit note issued.', res.data.id)
       onClose()
     } catch (err) {
@@ -417,11 +448,20 @@ export function CreditNoteDialog({
           <button type="button" onClick={onClose} className="btn-secondary hidden sm:inline-flex" disabled={saving}>
             Cancel
           </button>
-          <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loading || !!blocker}>
-            {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Issue credit note
+          <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || previewing || loading || !!blocker}>
+            {saving || previewing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Issue credit note
           </button>
         </div>
       </div>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Credit Note"
+        docType="CN"
+        actionNote="Issues the credit note against the invoice; its number is given when you save."
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, { sheet }) => <CreditNoteDocument data={{ ...sheet, note: { ...sheet.note, noteNumber: sheet.note.noteNumber ?? PREVIEW_NUMBER } }} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )

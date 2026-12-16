@@ -86,6 +86,7 @@ import { assertWithinPermitted } from '../services/materialExtra.service'
 import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
+import { dryRun } from '../lib/dryRun'
 
 /**
  * An item's design no. and colour, flat on a row the screens read (27 Nov
@@ -5205,8 +5206,18 @@ router.get('/customer-return/lines', requirePermission(MODULE, 'view'), async (_
  * parties, with each item's HSN and quantity.
  */
 router.get('/customer-return/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const doc = await prisma.customerMaterialReturn.findUnique({
-    where: { id: req.params.id },
+  const data = await customerReturnPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('That return does not exist', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
+})
+
+/**
+ * What a customer return prints, read through `db`: the print page's, and the
+ * preview's inside the transaction its save runs in. Null when there is none.
+ */
+async function customerReturnPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const doc = await db.customerMaterialReturn.findUnique({
+    where: { id },
     include: {
       customer: {
         select: {
@@ -5222,10 +5233,25 @@ router.get('/customer-return/:id/print', requirePermission(MODULE, 'view'), asyn
       lines: { include: { item: itemLineSelect } },
     },
   })
-  if (!doc) throw new AppError('That return does not exist', 404, 'NOT_FOUND')
+  if (!doc) return null
 
   const header = await getPrintHeader('CMR')
-  res.json({ success: true, data: { ...header, doc: { ...doc, reasonLabel: RETURN_REASON_LABEL[doc.reason] ?? doc.reason } } })
+  return { ...header, doc: { ...doc, reasonLabel: RETURN_REASON_LABEL[doc.reason] ?? doc.reason } }
+}
+
+/**
+ * POST /api/inventory/customer-return/preview — the return's challan as it
+ * will print, before it is saved (15 Dec 2026, preview before save): the
+ * form's own save runs and is rolled back (lib/dryRun), so nothing is kept —
+ * no return, no material off our books, no number. What the save would refuse
+ * is refused here, before the preview. The number comes back empty: it is
+ * given on save.
+ */
+router.post('/customer-return/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createCustomerReturnSchema.parse(req.body)
+  await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Going back' })))
+  const sheet = await dryRun(async (tx) => customerReturnPrintData(tx, (await createCustomerReturn(tx, data, req.user?.id ?? null)).id))
+  res.json({ success: true, data: sheet && { ...sheet, doc: { ...sheet.doc, returnNumber: null } } })
 })
 
 /**
