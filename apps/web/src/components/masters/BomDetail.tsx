@@ -1,10 +1,11 @@
 'use client'
 
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { Archive, CheckCircle2, Equal, PencilLine, Plus } from 'lucide-react'
+import { Archive, Calculator, CheckCircle2, Equal, FileText, GitBranch, History as HistoryIcon, Package, PencilLine, Plus, Wrench } from 'lucide-react'
 import { api, can } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { itemShade } from '@/lib/items'
+import { Section } from '@/components/purchase/Section'
 import type { Bom } from '@/components/masters/BomFormDialog'
 
 /** One other BOM of this style and colour — a version to compare this one against. */
@@ -57,7 +58,6 @@ const percent = (v: unknown) =>
  */
 const th = 'px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground'
 const td = 'px-3 py-2.5 align-middle'
-const sectionTitle = 'text-xs font-semibold uppercase tracking-wide text-muted-foreground'
 
 /** Everything about one BOM: what its status means, the cost sum, its components and costing, its notes. */
 export function BomDetail({ bom }: { bom: Bom }) {
@@ -182,10 +182,8 @@ export function BomDetail({ bom }: { bom: Bom }) {
           </div>
 
           {/* The answer first, as the sum it is. The tables below show where each part comes from. */}
-          <section className="space-y-2">
-            <h3 className={sectionTitle}>
-              Cost of one piece{bom.baseSize && ` · size ${bom.baseSize.label}`}
-            </h3>
+          <Section icon={Calculator} title={`Cost of one piece${bom.baseSize ? ` · size ${bom.baseSize.label}` : ''}`}>
+            <div className="space-y-2">
             {canCost ? (
               <>
                 <div className="flex flex-col gap-2 md:flex-row md:items-stretch">
@@ -295,15 +293,14 @@ export function BomDetail({ bom }: { bom: Bom }) {
                 </table>
               </div>
             )}
-          </section>
-
-          <section className="space-y-2">
-            <div>
-              <h3 className={sectionTitle}>Material — components ({lines.length})</h3>
-              <p className="mt-0.5 text-xs text-muted-foreground">
-                What goes into one piece. The material cost is the total of the Cost column.
-              </p>
             </div>
+          </Section>
+
+          <Section icon={Package} title={`Material — Components (${lines.length})`}>
+            <div className="space-y-2">
+            <p className="text-xs text-muted-foreground">
+              What goes into one piece. The material cost is the total of the Cost column.
+            </p>
 
             <div className="overflow-x-auto rounded-lg border border-border">
               <table className="w-full min-w-[980px] table-fixed text-sm">
@@ -423,17 +420,16 @@ export function BomDetail({ bom }: { bom: Bom }) {
                 </tfoot>
               </table>
             </div>
-          </section>
+            </div>
+          </Section>
 
           {canCost && (
-            <section className="space-y-2">
-              <div>
-                <h3 className={sectionTitle}>Labour, job work and overheads ({costLines.length})</h3>
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  What one piece costs beyond its material. A percentage overhead is worked out on
-                  material and labour together.
-                </p>
-              </div>
+            <Section icon={Wrench} title={`Labour, Job Work and Overheads (${costLines.length})`}>
+              <div className="space-y-2">
+              <p className="text-xs text-muted-foreground">
+                What one piece costs beyond its material. A percentage overhead is worked out on
+                material and labour together.
+              </p>
 
               {costLines.length === 0 ? (
                 <p className="rounded-lg border border-border px-4 py-3 text-xs text-muted-foreground">
@@ -496,20 +492,19 @@ export function BomDetail({ bom }: { bom: Bom }) {
                   </table>
                 </div>
               )}
-            </section>
+              </div>
+            </Section>
           )}
 
           {bom.notes && (
-            <section className="space-y-1">
-              <h3 className={sectionTitle}>Notes</h3>
+            <Section icon={FileText} title="Notes">
               <p className="whitespace-pre-line text-sm text-foreground">{bom.notes}</p>
-            </section>
+            </Section>
           )}
 
           {/* Every version of this style and colour, so this one's place among them is plain to see. */}
           {(versions === null || versions.length > 1) && (
-            <section className="space-y-2">
-              <h3 className={sectionTitle}>Other versions of {bom.style?.code ?? 'this style'}{bom.color ? ` — ${bom.color}` : ''}</h3>
+            <Section icon={GitBranch} title={`Other Versions of ${bom.style?.code ?? 'this style'}${bom.color ? ` — ${bom.color}` : ''}`}>
               {versions === null ? (
                 <div className="skeleton h-16 w-full rounded-lg" />
               ) : (
@@ -551,13 +546,12 @@ export function BomDetail({ bom }: { bom: Bom }) {
                   </table>
                 </div>
               )}
-            </section>
+            </Section>
           )}
 
           {/* Who changed what on it, and when — the audit trail (owner, 16 Dec 2026: "every
               change made in BOM should get logged properly"). */}
-          <section className="space-y-2">
-            <h3 className={sectionTitle}>History</h3>
+          <Section icon={HistoryIcon} title="History">
             {history === null ? (
               <div className="space-y-2">
                 {Array.from({ length: 2 }).map((_, i) => (
@@ -592,7 +586,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
                 ))}
               </ol>
             )}
-          </section>
+          </Section>
     </div>
   )
 }
