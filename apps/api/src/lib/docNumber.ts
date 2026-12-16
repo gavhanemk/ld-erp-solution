@@ -171,7 +171,7 @@ export function formatDocumentNumber(series: {
   financialYear: string
   lastNumber: number
   padding: number
-  /** A letter straight before the running number, nothing after it — "M" on a manufacturing order (lib/brandNumber), so LDC-2627-M0170 reads apart from a sales order's LDC-2627-0170 at a glance. */
+  /** Letters straight before the running number, nothing after it — "MO" on a manufacturing order (lib/brandNumber), so LDC-2627-MO0170 reads apart from a sales order's LDC-2627-0170 at a glance. */
   infix?: string
 }): string {
   /*

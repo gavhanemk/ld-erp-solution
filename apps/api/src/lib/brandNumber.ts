@@ -24,12 +24,12 @@ export const BRAND_NUMBERED = new Set(['SO', 'QT', 'MO'])
 export const DOC_PREFIX_PATTERN = /^[A-Z0-9]{1,6}$/
 
 /**
- * A manufacturing order's own number carries an "M" straight before its
- * running part — LDC-2627-M0170 — so it reads apart from a sales order's or
+ * A manufacturing order's own number carries "MO" straight before its
+ * running part — LDC-2627-MO0170 — so it reads apart from a sales order's or
  * quotation's at a glance, which otherwise take the exact same shape under the
  * same brand and year (the owner, 16 Dec 2026). Nothing for any other type.
  */
-export const docInfix = (docType: string): string | undefined => (docType === 'MO' ? 'M' : undefined)
+export const docInfix = (docType: string): string | undefined => (docType === 'MO' ? 'MO' : undefined)
 
 /** The prefix a brand's documents carry; the default brand's when none is given. */
 export async function brandDocPrefix(tx: Prisma.TransactionClient, brandId: string | null | undefined): Promise<string | null> {
