@@ -19,8 +19,9 @@ Delete an entry once its branch is merged and everybody has pulled.
 - `manufacturing_orders` gets `deletedAt` and `deletedById` (both nullable): a cancelled order in the recycle bin.
   Lists pass over it and its number stays reserved.
 
-**On live:** not applied. Apply it before the branch's PR is merged (the API build refuses to deploy without it).
-Safe against the running code. Demo (`lderp_demo`) has it since 16 Dec 2026.
+**On live:** applied on 16 Dec 2026, before the PR, after a backup (217 tables, 6,188 rows). Live is up to date
+at 218 of 218; the three columns are in place and empty. Safe against the running code. Demo (`lderp_demo`) has it
+since 16 Dec 2026.
 
 ---
 
