@@ -11,10 +11,9 @@ import { createRouting, deleteRouting, bomFabrics, fabricStock, routingInclude, 
 import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
 import { routingsByStyle } from '../services/routingOverview.service'
-import { assertAssignable, garmentTypes } from '../services/garmentType.service'
+import { garmentTypes } from '../services/garmentType.service'
 import { tableOf, usesOfRecord } from '../lib/recordUses'
 import * as routingImport from '../services/routingImport.service'
-import { trackedRoutings } from '../services/styleTrack.service'
 import { deletedRoutings, restoreRouting } from '../services/routingRestore.service'
 import { buildTemplate, itemWorkbook, newCounts, planImport, readSheet, runImport } from '../services/itemImport.service'
 import * as categoryImport from '../services/categoryImport.service'
@@ -3551,73 +3550,6 @@ router.get('/routings/by-style', requirePermission(MODULE, 'view'), async (req, 
   const show = typeof req.query.show === 'string' ? req.query.show : undefined
   const { rows, counts, total } = await routingsByStyle(prisma, { q, show, page, limit })
   res.json({ success: true, data: rows, counts, pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 } })
-})
-
-/** Routings deleted and not brought back, from their copies in the audit log. */
-/**
- * Every production style with the routing it follows and the one chosen for
- * it, for "Assign to styles" on Routings.
- */
-router.get('/routings/assignments', requirePermission(MODULE, 'view'), async (_req, res) => {
-  const styles = await prisma.style.findMany({
-    where: { isActive: true, stage: 'PRODUCTION' },
-    select: { id: true, code: true, name: true, category: true, assignedRoutingId: true, assignedRouting: { select: { code: true, name: true, isActive: true } } },
-    orderBy: { code: 'asc' },
-  })
-  const follows = await trackedRoutings(prisma, styles)
-  res.json({
-    success: true,
-    data: styles.map((s) => {
-      const f = follows.get(s.id)
-      return {
-        id: s.id,
-        code: s.code,
-        name: s.name,
-        category: s.category,
-        assignedRoutingId: s.assignedRoutingId,
-        assigned: s.assignedRouting,
-        follows: f ? { id: f.routing.id, code: f.routing.code, name: f.routing.name, applies: f.applies } : null,
-      }
-    }),
-  })
-})
-
-const assignSchema = z.object({
-  /** The shared routing to follow; null clears the choice, so each goes back to its garment type's. */
-  routingId: z.string().min(1).nullable(),
-  styleIds: z.array(z.string().min(1)).min(1, 'Tick at least one style').max(2000),
-})
-
-/** Chooses one shared routing for many styles at once, or clears the choice. */
-router.post('/routings/assign', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
-  const { routingId, styleIds } = assignSchema.parse(req.body)
-  const done = await prisma.$transaction(async (tx) => {
-    const routing = routingId ? await assertAssignable(tx, routingId) : null
-    const before = await tx.style.findMany({ where: { id: { in: styleIds } }, select: { id: true, code: true, assignedRoutingId: true } })
-    if (before.length !== new Set(styleIds).size) throw new AppError('One of the styles is no longer there. Reload and try again.', 400, 'STYLE_NOT_FOUND')
-    const changed = before.filter((s) => s.assignedRoutingId !== (routing?.id ?? null))
-    if (changed.length) await tx.style.updateMany({ where: { id: { in: changed.map((s) => s.id) } }, data: { assignedRoutingId: routing?.id ?? null } })
-    return { routing, changed }
-  })
-  for (const s of done.changed) {
-    await writeAuditLog(req, {
-      module: MODULE,
-      action: 'UPDATE',
-      entityType: 'Style',
-      entityId: s.id,
-      before: { code: s.code, assignedRoutingId: s.assignedRoutingId },
-      after: { code: s.code, assignedRoutingId: done.routing?.id ?? null },
-    })
-  }
-  const n = done.changed.length
-  res.json({
-    success: true,
-    message: !n
-      ? 'Nothing to change: those styles already follow it.'
-      : done.routing
-        ? `${n} ${n === 1 ? 'style now follows' : 'styles now follow'} ${done.routing.name} (${done.routing.code}). Orders already planned keep their own steps.`
-        : `${n} ${n === 1 ? 'style goes' : 'styles go'} back to ${n === 1 ? 'its' : 'their'} garment type's routing.`,
-  })
 })
 
 // ─── Routings and style choices, in and out of Excel (2 Dec 2026) ───────

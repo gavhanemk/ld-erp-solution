@@ -226,7 +226,7 @@ export function StyleTracker({ styleId }: { styleId: string }) {
         ? `Its own routing. ${d.alternatives} more ${d.alternatives === 1 ? 'is' : 'are'} for this style; this page follows the one changed most recently.`
         : 'Its own routing.'
       : d.applies === 'ASSIGNED'
-        ? 'A shared routing chosen for this style (on the style, or Routings → Assign to styles).'
+        ? 'A shared routing chosen for this style, on the style.'
         : d.applies === 'CATEGORY'
         ? `Shared by every ${routing?.category} style — it has none of its own.`
         : 'Shared by any style without one of its own — it has none of its own.'
