@@ -3643,6 +3643,19 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.equal(routeMatchesRouting([a], [a, b]), false)
     assert.equal(routeMatchesRouting([], []), false)
   })
+  // The specification shows the tech pack, never asks for it (16 Dec 2026).
+  const { techPackRefFrom } = require('../packages/shared/src/sampling.ts')
+  check('the tech pack shown is the newest made, else the newest uploaded, else what was typed', () => {
+    const v1 = { fileName: 'Tech pack R1 v1.pdf', kind: 'TECH_PACK', createdAt: '2026-12-16T09:00:00Z', techPack: { version: 1 } }
+    const v2 = { fileName: 'Tech pack R2 v2.pdf', kind: 'TECH_PACK', createdAt: '2026-12-15T09:00:00Z', techPack: { version: 2 } }
+    const old = { fileName: 'buyer old.pdf', kind: 'TECH_PACK', createdAt: '2026-12-01T09:00:00Z' }
+    const fresh = { fileName: 'buyer new.pdf', kind: 'TECH_PACK', createdAt: '2026-12-10T09:00:00Z' }
+    const photo = { fileName: 'front.png', kind: 'PHOTO', createdAt: '2026-12-16T10:00:00Z' }
+    assert.equal(techPackRefFrom([v1, v2, fresh], 'typed'), 'Tech pack R2 v2.pdf')
+    assert.equal(techPackRefFrom([old, fresh, photo], 'typed'), 'buyer new.pdf')
+    assert.equal(techPackRefFrom([photo], '  typed  '), 'typed')
+    assert.equal(techPackRefFrom([], ''), '')
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)

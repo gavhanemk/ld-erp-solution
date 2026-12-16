@@ -24,6 +24,7 @@ import {
   type SpecDraft,
 } from '../specRules'
 import { CELL, Field, sameBoxOnLine, TabGaps, TH, useConfirm } from './parts'
+import { ConstructionTable } from './ConstructionTable'
 
 type Update = (change: (d: SpecDraft) => SpecDraft) => void
 
@@ -43,6 +44,7 @@ export function StyleColoursTab({
   gaps,
   itemName,
   onChooseStyle,
+  techPackShown = '',
 }: {
   draft: SpecDraft
   update: Update
@@ -52,7 +54,19 @@ export function StyleColoursTab({
   gaps: SampleSpecGap[]
   itemName: (id: string) => string
   onChooseStyle: () => void
+  /** The newest tech pack made or uploaded, else what an older round typed (techPackRefFrom). */
+  techPackShown?: string
 }) {
+  // How the style is made, as the style says it: shown above the construction table, never typed again.
+  const styleFacts = requestStyle
+    ? [
+        ['Collar', requestStyle.collarType],
+        ['Sleeve', requestStyle.sleeveType],
+        ['Fit', requestStyle.fit],
+        ['Fabric', requestStyle.fabricItem?.name],
+        ['GSM', requestStyle.gsm ? String(requestStyle.gsm) : null],
+      ].filter((f): f is [string, string] => !!f[1])
+    : []
   const { ask, dialog } = useConfirm()
   const sizeCode = (id: string) =>
     id ? (lookups.sizes.find((z) => z.id === id)?.code ?? 'Unknown size') : 'No size'
@@ -149,13 +163,13 @@ export function StyleColoursTab({
                 onChange={(e) => text('milestone', e.target.value)}
               />
             </Field>
-            <Field label="Tech pack reference" required>
+            {/* Filled from Files, never typed (16 Dec 2026): release records it. */}
+            <Field label="Tech pack" hint="The newest tech pack made or uploaded in Files">
               <input
                 className="form-input"
-                maxLength={1000}
-                placeholder="Document name, version or reference"
-                value={draft.techPackRef}
-                onChange={(e) => text('techPackRef', e.target.value)}
+                readOnly
+                value={techPackShown || 'None yet: make or upload one in Files'}
+                aria-label="Tech pack"
               />
             </Field>
             <Field label="Pattern reference" required>
@@ -168,12 +182,29 @@ export function StyleColoursTab({
               />
             </Field>
           </div>
-          <Field label="Construction instructions" required>
+          <div className="space-y-2">
+            <span className="form-label">
+              Construction
+              <span className="ml-0.5 text-red-400" aria-label="required">
+                *
+              </span>
+            </span>
+            {styleFacts.length > 0 && (
+              <p className="text-muted-foreground text-xs" data-style-facts>
+                From the style: {styleFacts.map(([k, v]) => `${k} ${v}`).join(' · ')}
+              </p>
+            )}
+            <ConstructionTable
+              rows={draft.constructionRows}
+              onChange={(constructionRows) => update((d) => ({ ...d, constructionRows }))}
+            />
+          </div>
+          <Field label="Construction notes">
             <textarea
-              rows={3}
+              rows={2}
               className="form-input"
               maxLength={4000}
-              placeholder="Seams, stitches per inch, finishes: how the tech pack says it is made"
+              placeholder="Anything the table does not say"
               value={draft.construction}
               onChange={(e) => text('construction', e.target.value)}
             />
@@ -372,6 +403,9 @@ export function StyleColoursTab({
               )}
             </table>
           </div>
+        )}
+        {draft.colours.length > 0 && (
+          <p className="text-muted-foreground mt-2 text-xs">A colour left at 0 is not made in this round.</p>
         )}
       </Section>
       <TabGaps gaps={gaps} />

@@ -27,6 +27,7 @@ import {
   type SampleCloseOutKind,
   type SampleItemOption,
   type SampleNeed,
+  techPackRefFrom,
 } from '@ld-erp/shared'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
@@ -798,6 +799,7 @@ export function SampleWorkspace({
                     key={`${round.id}-${specEpoch}`}
                     initial={round.specification}
                     lookups={lookups}
+                    techPackShown={techPackRefFrom(request.attachments ?? [], round.specification.techPackRef)}
                     requestStyle={request.style}
                     onChooseStyle={() => setTab('Brief')}
                     requestId={request.id}

@@ -59,7 +59,10 @@ export function SampleSpecEditor({
   hasBuyer,
   roundItems,
   onItemsFound,
+  techPackShown = '',
 }: {
+  /** The newest tech pack made or uploaded (techPackRefFrom), shown in Round details. */
+  techPackShown?: string
   initial: SampleSpecification
   lookups: Lookups
   save: (value: SampleSpecification) => Promise<SampleSpecification | null>
@@ -207,6 +210,7 @@ export function SampleSpecEditor({
             gaps={byTab.style}
             itemName={itemName}
             onChooseStyle={onChooseStyle}
+            techPackShown={techPackShown}
           />
         )
       case 'measurements':
