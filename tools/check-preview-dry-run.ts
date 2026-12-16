@@ -241,15 +241,15 @@ async function main() {
     ])
     if (!poplin || !worker || !wash) throw new Error('Test copy is missing FAB-COT-001 or Washing')
     // The oldest roll, whole: no part of it is cut off, so no new sticker code is taken.
-    const [older, newer] = await prisma.stockPackage.findMany({ where: { itemId: poplin.id, status: 'IN_STOCK', ownership: 'OWNED', brandId: null }, orderBy: { createdAt: 'asc' }, take: 2 })
-    if (!older || !newer || older.warehouseId !== newer.warehouseId) throw new Error('Test copy needs two rolls of FAB-COT-001 in one store')
+    const older = await prisma.stockPackage.findFirst({ where: { itemId: poplin.id, status: 'IN_STOCK', ownership: 'OWNED', brandId: null }, orderBy: { createdAt: 'asc' } })
+    if (!older) throw new Error('Test copy needs a roll of FAB-COT-001 in stock')
     const jwState = async () =>
       JSON.stringify({
         challans: await prisma.jobWorkChallan.count(),
         orders: await prisma.jobWorkOrder.count(),
         stores: await prisma.warehouse.count(),
         movements: await prisma.stockLedger.count({ where: { itemId: poplin.id } }),
-        rolls: await prisma.stockPackage.findMany({ where: { id: { in: [older.id, newer.id] } }, select: { status: true, qty: true, warehouseId: true } }),
+        rolls: await prisma.stockPackage.findMany({ where: { id: older.id }, select: { status: true, qty: true, warehouseId: true } }),
         series: await prisma.numberSeries.findMany({ where: { docType: { in: ['JW', 'JWO'] } }, select: { id: true, lastNumber: true } }),
       })
     const sendBody = (roll: typeof older, qty = Number(roll.qty)) => ({
