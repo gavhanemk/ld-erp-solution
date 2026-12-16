@@ -10,6 +10,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { Section } from '@/components/purchase/Section'
 import { itemLabel, qty, rateText, type JobWorkMode, type JobWorkOrder, type RateBasis } from './orderTypes'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { JobWorkOrderDocument, type JobWorkOrderPrint } from '@/components/print/docs/JobWorkOrderDocument'
 
 /*
  * Create a job work order, or change one still a draft (docs/15 §8.3).
@@ -108,6 +110,9 @@ export function JobWorkOrderDialog({
   const [missing, setMissing] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState<null | 'draft' | 'release'>(null)
+  /** The order is being drawn on the server for the preview. */
+  const [drawing, setDrawing] = useState(false)
+  const sheetPreview = usePreviewConfirm<{ release: boolean; sheet: JobWorkOrderPrint; body: ReturnType<typeof bodyOf> }>()
   const requestId = useRef(newRequestId())
   const missingRef = useRef<HTMLDivElement>(null)
 
@@ -221,16 +226,8 @@ export function JobWorkOrderDialog({
     return gaps
   }
 
-  const save = async (release: boolean) => {
-    const gaps = check()
-    setMissing(gaps)
-    if (gaps.length) {
-      setTimeout(() => missingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0)
-      return
-    }
-    setSaving(release ? 'release' : 'draft')
-    setError(null)
-    const body = {
+  /** The order as the server is sent it: by the preview, and by the save. */
+  const bodyOf = () => ({
       jobWorkerId,
       operationId,
       moId: forKind === 'MO' ? moId : null,
@@ -249,7 +246,48 @@ export function JobWorkOrderDialog({
           ...(converts ? { outputItemId: l.outputItemId, yieldPerInput: l.yieldPerInput ? Number(l.yieldPerInput) : null } : {}),
           notes: l.notes.trim() || null,
         })),
+      })
+
+  /**
+   * Save changes: the form's checks, then the order as it will print (16 Dec
+   * 2026). The server runs this very save and rolls it back to draw it —
+   * nothing is kept — so what it would refuse is said here, before any
+   * preview. Confirm & Save there sends exactly what was previewed. A new
+   * order (made from Send out since #179) saves as before.
+   */
+  const attempt = async (release: boolean) => {
+    if (!editing) return void save(release)
+    if (saving || drawing) return
+    const gaps = check()
+    setMissing(gaps)
+    if (gaps.length) {
+      setTimeout(() => missingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0)
+      return
     }
+    setError(null)
+    setDrawing(true)
+    try {
+      const body = bodyOf()
+      const res = await api.post<{ data: JobWorkOrderPrint }>(`/inventory/job-work/orders/${order!.id}/preview`, body)
+      sheetPreview.open({ release, sheet: res.data, body })
+    } catch (err) {
+      setError(apiErrorMessage(err))
+    } finally {
+      setDrawing(false)
+    }
+  }
+
+  /** `previewed`: exactly what the preview showed. */
+  const save = async (release: boolean, previewed?: ReturnType<typeof bodyOf>) => {
+    const gaps = previewed ? [] : check()
+    setMissing(gaps)
+    if (gaps.length) {
+      setTimeout(() => missingRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 0)
+      return
+    }
+    setSaving(release ? 'release' : 'draft')
+    setError(null)
+    const body = previewed ?? bodyOf()
     try {
       const res = editing
         ? await api.patch<{ data: JobWorkOrder; message: string }>(`/inventory/job-work/orders/${order!.id}`, body)
@@ -289,15 +327,15 @@ export function JobWorkOrderDialog({
             Cancel
           </button>
           {!editing && (
-            <button type="button" className="btn-secondary" onClick={() => void save(false)} disabled={!!saving || loading}>
+            <button type="button" className="btn-secondary" onClick={() => void attempt(false)} disabled={!!saving || drawing || loading}>
               {saving === 'draft' ? <Loader2 size={15} className="animate-spin" /> : null} Save draft
             </button>
           )}
         </>
       }
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save(!editing)} disabled={!!saving || loading}>
-          {saving && saving !== 'draft' ? <Loader2 size={15} className="animate-spin" /> : null} {editing ? 'Save changes' : 'Save and release'}
+        <button type="button" className="btn-primary" onClick={() => void attempt(!editing)} disabled={!!saving || drawing || loading}>
+          {(saving && saving !== 'draft') || drawing ? <Loader2 size={15} className="animate-spin" /> : null} {editing ? 'Save changes' : 'Save and release'}
         </button>
       }
     >
@@ -541,6 +579,16 @@ export function JobWorkOrderDialog({
           )}
         </div>
       )}
+      <PreviewConfirmDialog
+        preview={sheetPreview}
+        docName="Job Work Order"
+        docType="JWO"
+        number={order?.orderNumber}
+        actionNote="Saves the changes to this draft order."
+        onConfirm={(a) => save(a.release, a.body)}
+      >
+        {(_header, a) => <JobWorkOrderDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }

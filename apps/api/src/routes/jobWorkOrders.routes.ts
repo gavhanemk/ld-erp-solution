@@ -11,6 +11,7 @@ import { cancelScrap, recordScrap, recordScrapSchema, scrapView } from '../servi
 import { jobWorkAlerts, notifyJobWorkAlerts } from '../services/jobWork/alerts.service'
 import { floorOrderFigures, orderLineFigures } from '../services/jobWork/lineFigures.service'
 import { getPrintHeader } from '../lib/printData'
+import { dryRun } from '../lib/dryRun'
 import {
   amendJobWorkOrderSchema,
   amendOrder,
@@ -508,15 +509,26 @@ router.post('/:id/close', requirePermission(MODULE, 'approve'), async (req: Auth
 })
 
 router.get('/:id/print', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
-  const o = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
-  if (!o) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
-  const jobWorker = await prisma.supplier.findUniqueOrThrow({
+  const data = await jobWorkOrderPrintData(prisma, req.params.id, req)
+  if (!data) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
+})
+
+/**
+ * What a job work order prints, read through `db`: the print page's, and the
+ * preview's inside the transaction its save runs in. Its rate shows only to
+ * whoever may see money. Null when there is none.
+ */
+async function jobWorkOrderPrintData(db: Prisma.TransactionClient | typeof prisma, id: string, req: AuthRequest) {
+  const o = await db.jobWorkOrder.findUnique({ where: { id }, include: orderInclude })
+  if (!o) return null
+  const jobWorker = await db.supplier.findUniqueOrThrow({
     where: { id: o.vendorId },
     select: { name: true, code: true, gstin: true, phone: true, address: true, city: true, state: true, stateCode: true, pincode: true },
   })
   const header = await getPrintHeader('JWO')
-  res.json({ success: true, data: { ...header, order: await shaped(o, req), jobWorker } })
-})
+  return { ...header, order: shapeOrder(o, seesMoney(req), await sentByLine(db, [o.id])), jobWorker }
+}
 
 /**
  * GET /:id/history — what was done to the order and by whom, newest first,
@@ -673,6 +685,20 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
     data: order,
     repeat,
   })
+})
+
+/**
+ * POST /api/inventory/job-work/orders/:id/preview — a draft order as it will
+ * print once changed, before it is saved (16 Dec 2026, preview before save):
+ * the form's own save runs and is rolled back (lib/dryRun), so nothing is kept.
+ * What the save would refuse is refused here, before the preview. A draft
+ * keeps its own number.
+ */
+router.post('/:id/preview', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = editJobWorkOrderSchema.parse(req.body)
+  const sheet = await dryRun(async (tx) => jobWorkOrderPrintData(tx, (await editDraft(tx, req.params.id, data)).id, req))
+  if (!sheet) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  res.json({ success: true, data: sheet })
 })
 
 /** PATCH /:id — a draft changed. */

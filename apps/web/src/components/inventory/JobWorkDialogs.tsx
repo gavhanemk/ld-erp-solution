@@ -30,6 +30,9 @@ import { BY_COUNT_REASONS, ScanBox, StickersBackBlock, emptyStickers, findSticke
 import { SupplierVehicleInput } from '@/components/purchase/SupplierVehicleInput'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { transporterFormFields } from '@/components/masters/transporterFormFields'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { JobWorkChallanDocument, type JobWorkChallanPrint } from '@/components/print/docs/JobWorkChallanDocument'
+import { JobWorkReceiveDocument, type JobWorkReceivePrint } from '@/components/print/docs/JobWorkReceiveDocument'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 
 /**
@@ -495,6 +498,9 @@ export function SendJobWorkDialog({
   const [eWay, setEWay] = useState<EWayCheck | null>(null)
 
   const [saving, setSaving] = useState(false)
+  /** The challan is being drawn on the server for the preview. */
+  const [previewing, setPreviewing] = useState(false)
+  const preview = usePreviewConfirm<{ sheet: JobWorkChallanPrint; body: ReturnType<typeof bodyOf> }>()
   const [error, setError] = useState<string | null>(null)
   // One id for this form until it saves: a double click or a retry reaches
   // the server as the same request and sends the goods out once.
@@ -870,80 +876,123 @@ export function SendJobWorkDialog({
   const eWayNo = eWayBillNo.replace(/\s+/g, '')
   const eWayNoBad = eWayNo !== '' && !/^\d{12}$/.test(eWayNo)
 
-  const save = async () => {
-    setError(null)
-    if (!jobWorkerId) return setError('Pick the job worker.')
-    if (!sending) return setError(`Still loading ${workerName}'s orders and store. Try again in a moment.`)
-    if (!order && !quick) return setError('Pick the job work order, or leave it as a new order made with this challan.')
+  /** What stops the send, said in words; null when it can go. */
+  const problem = (): string | null => {
+    if (!jobWorkerId) return 'Pick the job worker.'
+    if (!sending) return `Still loading ${workerName}'s orders and store. Try again in a moment.`
+    if (!order && !quick) return 'Pick the job work order, or leave it as a new order made with this challan.'
     if (quick) {
-      if (!operation) return setError('Pick the process.')
-      if (converts) return setError(`${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`)
-      if (forKind === 'MO' && !moId) return setError('Pick the manufacturing order it is for.')
-      if (forKind === 'SO' && !soId) return setError('Pick the sales order it is for.')
+      if (!operation) return 'Pick the process.'
+      if (converts) return `${operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.`
+      if (forKind === 'MO' && !moId) return 'Pick the manufacturing order it is for.'
+      if (forKind === 'SO' && !soId) return 'Pick the sales order it is for.'
     }
-    if (!fromWarehouseId) return setError('Which store does it leave?')
+    if (!fromWarehouseId) return 'Which store does it leave?'
     // No store yet: the server makes theirs as it sends (owner, 14 Dec 2026).
-    if (toWarehouseId && fromWarehouseId === toWarehouseId) return setError('It has to leave from a different store from the one it goes to.')
-    if (atStore.length && !fromJobWorkerId) return setError(`${fromName} is a job worker's floor. Say which job worker it is being sent on from.`)
-    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return setError('It is already with that job worker. Pick the one it goes on to.')
-    if (filled.length === 0) return setError(order ? 'Type how much goes now on at least one line.' : 'Add at least one item with a quantity.')
+    if (toWarehouseId && fromWarehouseId === toWarehouseId) return 'It has to leave from a different store from the one it goes to.'
+    if (atStore.length && !fromJobWorkerId) return `${fromName} is a job worker's floor. Say which job worker it is being sent on from.`
+    if (fromJobWorkerId && fromJobWorkerId === jobWorkerId) return 'It is already with that job worker. Pick the one it goes on to.'
+    if (filled.length === 0) return (order ? 'Type how much goes now on at least one line.' : 'Add at least one item with a quantity.')
     const over = filled.find((l) => qtyOf(l) > onHand(l) + 1e-9)
-    if (over) return setError(`${fromName} has only ${fmt(onHand(over))} ${uomOf(over)} of ${nameOf(over)} for that owner.`)
+    if (over) return `${fromName} has only ${fmt(onHand(over))} ${uomOf(over)} of ${nameOf(over)} for that owner.`
     // A customer's material goes out only for one of their own orders; an order's lines already say whose.
     if (quick) {
       const wrong = filled.find((l) => theirs(l) && parseWhose(l.whose).ownerCustomerId !== forCustomer?.id)
       if (wrong) {
-        return setError(
+        return (
           forCustomer
             ? `${forCustomer.doc} is ${forCustomer.name}'s order; another customer's material cannot go out against it.`
-            : "A customer's material goes out only for one of their orders. Under For, pick the MO or sales order it is for.",
+            : "A customer's material goes out only for one of their orders. Under For, pick the MO or sales order it is for."
         )
       }
     }
     // A customer's fabric in stickered rolls goes out roll by roll.
     const unpicked = active.find((l) => l.itemId && theirs(l) && rollsOf(l) && !l.rolls.length && num(l.qty) > 0)
-    if (unpicked) return setError(`Pick the rolls of ${nameOf(unpicked)} going out — tick them or scan their barcodes.`)
+    if (unpicked) return `Pick the rolls of ${nameOf(unpicked)} going out — tick them or scan their barcodes.`
     // Never sent without a value: type one where none is known.
     const noValue = filled.find((l) => knownValue(l).value == null && num(l.value) <= 0)
-    if (noValue) return setError(`No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`)
-    if (eWayNoBad) return setError(`${eWayNo} is not an e-way bill number: it is 12 digits.`)
-    if (eWay?.required && eWay.blocks && !eWayNo) return setError(`${eWay.reason}. Type the e-way bill number to send it out.`)
+    if (noValue) return `No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`
+    if (eWayNoBad) return `${eWayNo} is not an e-way bill number: it is 12 digits.`
+    if (eWay?.required && eWay.blocks && !eWayNo) return `${eWay.reason}. Type the e-way bill number to send it out.`
 
+    return null
+  }
+
+  /** The challan as the server is sent it: by the preview, and by the save. */
+  const bodyOf = () => ({
+    jobWorkerId,
+    // On an order, or a Quick order made with the challan: its process and what it is for.
+    orderId: order ? order.id : null,
+    operationId: quick ? operationId : null,
+    moId: quick && forKind === 'MO' ? moId : null,
+    soId: quick && forKind === 'SO' ? soId : null,
+    fromWarehouseId,
+    toWarehouseId: toWarehouseId || null,
+    fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
+    fifoReason: fifoReason.trim() || null,
+    expectedBackOn: expectedBackOn || null,
+    vehicleNo: vehicleNo || null,
+    transporter: transporter.trim() || null,
+    lrNumber: lrNumber || null,
+    lrDate: lrDate || null,
+    eWayBillNo: eWayNo || null,
+    eWayBillDate: eWayBillDate || null,
+    notes: notes || null,
+    lines: filled.map((l) => {
+      const known = knownValue(l).value
+      const typed = num(l.value)
+      return {
+        itemId: l.itemId,
+        qty: qtyOf(l),
+        ...parseWhose(l.whose),
+        ...(l.orderLineId ? { orderLineId: l.orderLineId } : {}),
+        // Sent only when typed: where none is known, or to change it — a manager then approves.
+        ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
+        ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
+        ...(!l.rolls.length && l.byCountReason ? { byCountReason: l.byCountReason } : {}),
+      }
+    }),
+  })
+
+  /**
+   * Send out / Save for approval: the form's checks, then the challan as it
+   * will print (16 Dec 2026). The server runs this very save and rolls it back
+   * to draw it — nothing is kept, nothing leaves — so what it would refuse is
+   * said here, before any preview. Confirm & Save there sends exactly what
+   * was previewed.
+   */
+  const attempt = async () => {
+    if (saving || previewing) return
+    setError(null)
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    setPreviewing(true)
+    const body = bodyOf()
+    try {
+      const res = await api.post<{ data: JobWorkChallanPrint }>('/inventory/job-work/preview', { ...body, requestId: requestId.current })
+      preview.open({ sheet: res.data, body })
+    } catch (err) {
+      // Saved already — its answer got lost on the way back (16 Dec 2026): the save itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
+      if (err instanceof ApiError && err.code === 'PICK_ROLLS_OR_BY_COUNT') setAskByCount(true)
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setPreviewing(false)
+    }
+  }
+
+  /** Sends it: `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof bodyOf>) => {
+    setError(null)
+    const wrong = previewed ? null : problem()
+    if (wrong) return setError(wrong)
     setSaving(true)
     try {
       const res = await api.post<{ message?: string; data: { id: string; challanNumber: string; status: string } }>('/inventory/job-work', {
-        jobWorkerId,
-        // On an order, or a Quick order made with the challan: its process and what it is for.
-        orderId: order ? order.id : null,
-        operationId: quick ? operationId : null,
-        moId: quick && forKind === 'MO' ? moId : null,
-        soId: quick && forKind === 'SO' ? soId : null,
-        fromWarehouseId,
-        toWarehouseId: toWarehouseId || null,
-        fromJobWorkerId: atStore.length ? fromJobWorkerId || null : null,
-        fifoReason: fifoReason.trim() || null,
-        expectedBackOn: expectedBackOn || null,
-        vehicleNo: vehicleNo || null,
-        transporter: transporter.trim() || null,
-        lrNumber: lrNumber || null,
-        lrDate: lrDate || null,
-        eWayBillNo: eWayNo || null,
-        eWayBillDate: eWayBillDate || null,
-        notes: notes || null,
-        lines: filled.map((l) => {
-          const known = knownValue(l).value
-          const typed = num(l.value)
-          return {
-            itemId: l.itemId,
-            qty: qtyOf(l),
-            ...parseWhose(l.whose),
-            ...(l.orderLineId ? { orderLineId: l.orderLineId } : {}),
-            // Sent only when typed: where none is known, or to change it — a manager then approves.
-            ...((known == null || l.changeValue) && typed > 0 ? { declaredUnitValue: typed } : {}),
-            ...(l.rolls.length ? { rolls: l.rolls.map((r) => ({ packageId: r.packageId, qty: num(r.qty), baleNo: r.baleNo.trim() || null })) } : {}),
-            ...(!l.rolls.length && l.byCountReason ? { byCountReason: l.byCountReason } : {}),
-          }
-        }),
+        ...(previewed ?? bodyOf()),
         requestId: requestId.current,
       })
       requestId.current = newRequestId()
@@ -958,8 +1007,8 @@ export function SendJobWorkDialog({
   }
 
   const sendButton = (
-    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
-      {saving ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || previewing || loadingLists}>
+      {saving || previewing ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
       {forApproval ? 'Save for approval' : 'Send out'}
     </button>
   )
@@ -1733,6 +1782,20 @@ export function SendJobWorkDialog({
         title="Transporter"
         stacked
       />
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Job Work Challan"
+        docType="JW"
+        actionNote={
+          // The server's word, not only the form's (16 Dec 2026): it also holds a challan that sends more than the order plans.
+          forApproval || preview.value?.sheet.challan.status === 'PENDING_APPROVAL'
+            ? 'Saves the challan for a manager to approve; nothing leaves until then.'
+            : 'Saves the challan and sends the goods out to the job worker.'
+        }
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, a) => <JobWorkChallanDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }
@@ -1874,6 +1937,9 @@ export function ReceiveJobWorkDialog({
   const [notes, setNotes] = useState('')
 
   const [saving, setSaving] = useState(false)
+  /** The receive is being drawn on the server for the preview. */
+  const [drawing, setDrawing] = useState(false)
+  const receivePreview = usePreviewConfirm<{ sheet: JobWorkReceivePrint; body: ReturnType<typeof receiveBody> }>()
   const [error, setError] = useState<string | null>(null)
   const [done, setDone] = useState<Received | null>(null)
   const [inspecting, setInspecting] = useState(false)
@@ -2015,71 +2081,112 @@ export function ReceiveJobWorkDialog({
   const filled = sorted.filter((p) => filledRow(rowOf(p)))
   const legacy = Boolean(challan && pending && jobWorkerId === challan.jobWorker.id && !pending.some(onOpened) && challan.lines.some((l) => l.outstanding > 0))
 
-  const save = async () => {
-    setError(null)
-    if (!jobWorkerId) return setError('Pick the job worker.')
-    if (!pending) return setError(`Still loading what is out with ${workerName}. Try again in a moment.`)
+  /** What stops the receive, said in words; null when it can go. */
+  const problem = (): string | null => {
+    if (!jobWorkerId) return 'Pick the job worker.'
+    if (!pending) return `Still loading what is out with ${workerName}. Try again in a moment.`
     if (noDocument ? noDocumentReason.trim().length < 5 : !theirChallanNo.trim())
-      return setError(noDocument ? 'Say why there is no challan — an unregistered unit with no paper. One line is enough.' : 'Type their challan number — or tick No document and say why there is none.')
-    if (!filled.length) return setError('Type what came back on at least one line.')
+      return (noDocument ? 'Say why there is no challan — an unregistered unit with no paper. One line is enough.' : 'Type their challan number — or tick No document and say why there is none.')
+    if (!filled.length) return 'Type what came back on at least one line.'
     for (const p of filled) {
       const r = rowOf(p)
       const name = `${backName(p)} on ${p.order.orderNumber}`
-      if (!storeOf(p, r)) return setError(`${name}: pick the store it comes into.`)
+      if (!storeOf(p, r)) return `${name}: pick the store it comes into.`
       if (onStickers(p)) {
         const problem = stickerProblem(r.st, p, converts(p))
-        if (problem) return setError(`${name}: ${problem}`)
+        if (problem) return `${name}: ${problem}`
         continue
       }
       const f = figuresOf(p, r)
       // Better yield rests on a setting not every role can read: when it is not known here, the server decides.
-      if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return setError(`${name}: ${f.problem.message}`)
-      if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return setError(`${name}: say why the input used differs from the yield — one line is enough.`)
-      if (num(r.damaged) > 0 && !r.damagedReason) return setError(`${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`)
-      if (mixedRounds(p) && !r.challanLineId) return setError(`${name}: it is out on a rework challan and another one. Pick which challan these came back on, under Against challan.`)
+      if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return `${name}: ${f.problem.message}`
+      if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return `${name}: say why the input used differs from the yield — one line is enough.`
+      if (num(r.damaged) > 0 && !r.damagedReason) return `${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`
+      if (mixedRounds(p) && !r.challanLineId) return `${name}: it is out on a rework challan and another one. Pick which challan these came back on, under Against challan.`
     }
 
+    return null
+  }
+
+  /** The receive as the server is sent it: by the preview, and by the save. */
+  const receiveBody = () => ({
+    jobWorkerId,
+    returnDate: returnDate || undefined,
+    theirChallanNo: noDocument ? null : theirChallanNo.trim(),
+    theirChallanDate: noDocument ? null : theirChallanDate || null,
+    noDocumentReason: noDocument ? noDocumentReason.trim() : null,
+    vehicleNo: vehicleNo.trim() || null,
+    lrNumber: lrNumber.trim() || null,
+    eWayBillNo: eWayBillNo.trim() || null,
+    notes: notes.trim() || null,
+    lines: filled.map((p) => {
+      const r = rowOf(p)
+      // By sticker: the server works the quantities out from the rolls (docs/15 §24).
+      if (onStickers(p)) {
+        const t = stickerTotals(r.st, converts(p))
+        const came = converts(p) ? t.madeInto : t.back
+        return {
+          orderLineId: p.orderLineId,
+          receivedQty: 0,
+          ...(r.their != null || came > 0 ? { theirQty: num(r.their ?? String(came)) } : {}),
+          warehouseId: storeOf(p, r),
+          stickers: stickerPayload(r.st, converts(p)),
+        }
+      }
+      return {
+        orderLineId: p.orderLineId,
+        ...(r.challanLineId ? { challanLineId: r.challanLineId } : {}),
+        receivedQty: num(r.received),
+        // Their count, kept as it is: a difference is held against the job worker, never written over.
+        ...(r.their != null || num(r.received) > 0 ? { theirQty: num(r.their ?? r.received) } : {}),
+        ...(converts(p) ? { unworkedQty: num(r.unworked) } : {}),
+        processLossQty: num(r.loss),
+        damagedNotReturnedQty: num(r.damaged),
+        damagedReasonId: num(r.damaged) > 0 ? r.damagedReason : null,
+        ...(converts(p) && num(r.actualUse) > 0 ? { actualUseQty: num(r.actualUse), actualUseReason: r.actualUseReason.trim() } : {}),
+        warehouseId: storeOf(p, r),
+      }
+    }),
+  })
+
+  /**
+   * Receive back: the form's checks, then the receive note as it will print
+   * (16 Dec 2026). The server runs this very save and rolls it back to draw it
+   * — nothing is kept, no stickers made — so what it would refuse is said here,
+   * before any preview. Confirm & Save sends exactly what was previewed.
+   */
+  const attempt = async () => {
+    if (saving || drawing) return
+    setError(null)
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    setDrawing(true)
+    const body = receiveBody()
+    try {
+      const res = await api.post<{ data: JobWorkReceivePrint }>('/inventory/job-work/receipts/preview', { ...body, requestId: requestId.current })
+      receivePreview.open({ sheet: res.data, body })
+    } catch (err) {
+      // Saved already — its answer got lost on the way back (16 Dec 2026): the save itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
+      setError(apiErrorMessage(err))
+    } finally {
+      setDrawing(false)
+    }
+  }
+
+  /** Receives it: `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof receiveBody>) => {
+    setError(null)
+    const wrong = previewed ? null : problem()
+    if (wrong) return setError(wrong)
     setSaving(true)
     try {
       const res = await api.post<{ message: string; data: { jobWorker: string; receiveNumber: string; receipts: Received['receipts']; flags: string[]; toInspect: number } }>('/inventory/job-work/receipts', {
-        jobWorkerId,
-        returnDate: returnDate || undefined,
-        theirChallanNo: noDocument ? null : theirChallanNo.trim(),
-        theirChallanDate: noDocument ? null : theirChallanDate || null,
-        noDocumentReason: noDocument ? noDocumentReason.trim() : null,
-        vehicleNo: vehicleNo.trim() || null,
-        lrNumber: lrNumber.trim() || null,
-        eWayBillNo: eWayBillNo.trim() || null,
-        notes: notes.trim() || null,
+        ...(previewed ?? receiveBody()),
         requestId: requestId.current,
-        lines: filled.map((p) => {
-          const r = rowOf(p)
-          // By sticker: the server works the quantities out from the rolls (docs/15 §24).
-          if (onStickers(p)) {
-            const t = stickerTotals(r.st, converts(p))
-            const came = converts(p) ? t.madeInto : t.back
-            return {
-              orderLineId: p.orderLineId,
-              receivedQty: 0,
-              ...(r.their != null || came > 0 ? { theirQty: num(r.their ?? String(came)) } : {}),
-              warehouseId: storeOf(p, r),
-              stickers: stickerPayload(r.st, converts(p)),
-            }
-          }
-          return {
-            orderLineId: p.orderLineId,
-            ...(r.challanLineId ? { challanLineId: r.challanLineId } : {}),
-            receivedQty: num(r.received),
-            // Their count, kept as it is: a difference is held against the job worker, never written over.
-            ...(r.their != null || num(r.received) > 0 ? { theirQty: num(r.their ?? r.received) } : {}),
-            ...(converts(p) ? { unworkedQty: num(r.unworked) } : {}),
-            processLossQty: num(r.loss),
-            damagedNotReturnedQty: num(r.damaged),
-            damagedReasonId: num(r.damaged) > 0 ? r.damagedReason : null,
-            ...(converts(p) && num(r.actualUse) > 0 ? { actualUseQty: num(r.actualUse), actualUseReason: r.actualUseReason.trim() } : {}),
-            warehouseId: storeOf(p, r),
-          }
-        }),
       })
       requestId.current = newRequestId()
       // Each receipt has its stickers made; the window opens on the first, the rest wait in Ready to print.
@@ -2168,8 +2275,8 @@ export function ReceiveJobWorkDialog({
   }
 
   const saveButton = (
-    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
-      {saving ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
+    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing || loadingLists}>
+      {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
       Receive back
     </button>
   )
@@ -2533,6 +2640,15 @@ export function ReceiveJobWorkDialog({
           </div>
         )}
       </Section>
+      <PreviewConfirmDialog
+        preview={receivePreview}
+        docName="Receive Note"
+        docType="JWB"
+        actionNote="Receives the goods back into the store; its numbers are given when you save."
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, a) => <JobWorkReceiveDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }
@@ -2694,6 +2810,9 @@ function ReceiveChallanDialog({
   const [notes, setNotes] = useState('')
   const [loadingLists, setLoadingLists] = useState(true)
   const [saving, setSaving] = useState(false)
+  /** The receipt is being drawn on the server for the preview. */
+  const [drawing, setDrawing] = useState(false)
+  const receivePreview = usePreviewConfirm<{ sheet: JobWorkReceivePrint; body: ReturnType<typeof returnBody> }>()
   const [error, setError] = useState<string | null>(null)
   // A double click or a retry is the same return, saved once.
   const requestId = useRef(newRequestId())
@@ -2727,43 +2846,89 @@ function ReceiveChallanDialog({
 
   const settling = challan.lines.filter((l) => num(entries[l.id]?.consumed ?? '') > 0)
 
-  const save = async () => {
-    setError(null)
-    const lines = challan.lines.map((l) => ({ line: l, e: entries[l.id] })).filter(({ e }) => e && num(e.consumed) > 0)
+  /** The lines being received: those with something settled on them. */
+  const receiving = () => challan.lines.map((l) => ({ line: l, e: entries[l.id] })).filter(({ e }) => e && num(e.consumed) > 0)
 
-    if (lines.length === 0) return setError('Enter what came back on at least one line.')
-    if (lines.some(({ e }) => !e.warehouseId)) return setError('Every line needs a store to go into.')
+  /** What stops the receipt, said in words; null when it can go. */
+  const problem = (): string | null => {
+    const lines = receiving()
+
+    if (lines.length === 0) return 'Enter what came back on at least one line.'
+    if (lines.some(({ e }) => !e.warehouseId)) return 'Every line needs a store to go into.'
     const over = lines.find(({ line, e }) => num(e.consumed) > line.outstanding + 1e-9)
-    if (over) return setError(`Only ${fmt(over.line.outstanding)} ${over.line.item.uom?.symbol ?? ''} of ${named(over.line.item)} is still out.`)
+    if (over) return `Only ${fmt(over.line.outstanding)} ${over.line.item.uom?.symbol ?? ''} of ${named(over.line.item)} is still out.`
     const unbalanced = lines.find(({ line, e }) => balanceOf(e, line.item.id)?.ok === false)
     if (unbalanced) {
       const e = unbalanced.e
-      return setError(
-        `${named(unbalanced.line.item)}: ${fmt(num(e.received))} good + ${fmt(num(e.rejected))} rejected + ${fmt(num(e.damaged))} damaged + ${fmt(num(e.wasted))} wasted has to come to the ${fmt(num(e.consumed))} being settled.`,
+      return (
+        `${named(unbalanced.line.item)}: ${fmt(num(e.received))} good + ${fmt(num(e.rejected))} rejected + ${fmt(num(e.damaged))} damaged + ${fmt(num(e.wasted))} wasted has to come to the ${fmt(num(e.consumed))} being settled.`
       )
     }
 
+    return null
+  }
+
+  /** The receipt as the server is sent it: by the preview, and by the save. */
+  const returnBody = () => {
+    const lines = receiving()
+    return {
+      theirChallanNo: theirChallanNo || null,
+      theirChallanDate: theirChallanDate || null,
+      ...(returnDate ? { returnDate } : {}),
+      vehicleNo: vehicleNo.trim() || null,
+      lrNumber: lrNumber.trim() || null,
+      eWayBillNo: eWayBillNo.trim() || null,
+      notes: notes || null,
+      lines: lines.map(({ line, e }) => ({
+        challanLineId: line.id,
+        consumedQty: num(e.consumed),
+        itemId: e.itemId,
+        receivedQty: num(e.received),
+        rejectedQty: num(e.rejected),
+        damagedQty: num(e.damaged),
+        wastedQty: num(e.wasted),
+        warehouseId: e.warehouseId,
+      })),
+    }
+  }
+
+  /**
+   * Receive back on one challan: the form's checks, then the receipt as it
+   * will print (16 Dec 2026), drawn by the server running this very save and
+   * rolling it back. Confirm & Save sends exactly what was previewed.
+   */
+  const attempt = async () => {
+    if (saving || drawing) return
+    setError(null)
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    setDrawing(true)
+    const body = returnBody()
+    try {
+      const res = await api.post<{ data: JobWorkReceivePrint }>(`/inventory/job-work/${challan.id}/returns/preview`, { ...body, requestId: requestId.current })
+      receivePreview.open({ sheet: res.data, body })
+    } catch (err) {
+      // Saved already — its answer got lost on the way back (16 Dec 2026): the save itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
+      setError(apiErrorMessage(err))
+    } finally {
+      setDrawing(false)
+    }
+  }
+
+  /** Receives it: `previewed`, exactly what the preview showed. */
+  const save = async (previewed?: ReturnType<typeof returnBody>) => {
+    setError(null)
+    const wrong = previewed ? null : problem()
+    if (wrong) return setError(wrong)
     setSaving(true)
     try {
       const res = await api.post<{ message?: string; data: { challanNumber: string }; returnId?: string }>(`/inventory/job-work/${challan.id}/returns`, {
-        theirChallanNo: theirChallanNo || null,
-        theirChallanDate: theirChallanDate || null,
-        ...(returnDate ? { returnDate } : {}),
-        vehicleNo: vehicleNo.trim() || null,
-        lrNumber: lrNumber.trim() || null,
-        eWayBillNo: eWayBillNo.trim() || null,
-        notes: notes || null,
+        ...(previewed ?? returnBody()),
         requestId: requestId.current,
-        lines: lines.map(({ line, e }) => ({
-          challanLineId: line.id,
-          consumedQty: num(e.consumed),
-          itemId: e.itemId,
-          receivedQty: num(e.received),
-          rejectedQty: num(e.rejected),
-          damagedQty: num(e.damaged),
-          wastedQty: num(e.wasted),
-          warehouseId: e.warehouseId,
-        })),
       })
       requestId.current = newRequestId()
       onSaved(res.message ?? 'Return saved.', res.returnId ? { type: 'JOB_WORK_RETURN', id: res.returnId } : undefined)
@@ -2775,8 +2940,8 @@ function ReceiveChallanDialog({
   }
 
   const takeButton = (
-    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loadingLists}>
-      {saving ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
+    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing || loadingLists}>
+      {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <Undo2 size={15} />}
       Receive back
     </button>
   )
@@ -2964,6 +3129,15 @@ function ReceiveChallanDialog({
           </table>
         </div>
       </Section>
+      <PreviewConfirmDialog
+        preview={receivePreview}
+        docName="Receive Note"
+        docType="JWB"
+        actionNote="Receives the goods back into the store; its number is given when you save."
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, a) => <JobWorkReceiveDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }

@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ChevronDown, ChevronRight, History, Loader2, Lock, PackageCheck, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
   FileText, CircleAlert, ClipboardList, type LucideIcon,
@@ -19,6 +19,8 @@ import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
 import { isAdminRole } from '@/lib/access'
 import { itemShade } from '@/lib/items'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { MaterialIssueDocument, type MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
 
 /**
@@ -208,20 +210,70 @@ export function ProcessDialog({
     return { problems, work }
   }, [rows, qty, tab, canIssue, needsMo, mr.mrNumber])
 
-  const save = async () => {
+  /** What stops the press, said in words; null when it can go. */
+  const problem = (): string | null => {
+    if (check.problems.length) return check.problems[0]
+    if (!check.work.length) return tab === 'issue' ? 'Enter a quantity to issue.' : tab === 'reserve' ? 'Nothing changed in what is reserved.' : 'Nothing changed on the indent.'
+    return null
+  }
+
+  /** The issue as the server is sent it: by the preview, and by the save. */
+  const issueBody = () => ({
+    lines: check.work.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q }))),
+  })
+  // One id for this issue until it saves (16 Dec 2026): a press again after
+  // a lost answer is told it went through, never issued twice.
+  const issueId = useRef(newRequestId())
+  /** The slip is being drawn on the server for the preview. */
+  const [drawing, setDrawing] = useState(false)
+  const preview = usePreviewConfirm<{ sheet: MaterialIssuePrint; body: ReturnType<typeof issueBody> }>()
+
+  /**
+   * Issue: the checks, then the material issue slip as it will print with this
+   * hand-over on it (16 Dec 2026). The server runs this very issue and rolls
+   * it back to draw it — nothing leaves the store — so what it would refuse is
+   * said here, before any preview. Confirm & Save sends exactly what was
+   * previewed. Keep aside and the indent save as before.
+   */
+  const attempt = async () => {
+    if (tab !== 'issue') return void save()
+    if (saving || drawing) return
     setError(null)
     setNotice(null)
-    if (check.problems.length) return setError(check.problems[0])
-    if (!check.work.length)
-      return setError(tab === 'issue' ? 'Enter a quantity to issue.' : tab === 'reserve' ? 'Nothing changed in what is reserved.' : 'Nothing changed on the indent.')
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    setDrawing(true)
+    const body = issueBody()
+    try {
+      const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue/preview`, { ...body, requestId: issueId.current })
+      preview.open({ sheet: res.data, body })
+    } catch (err) {
+      // Issued already — its answer got lost on the way back: the issue itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setDrawing(false)
+    }
+  }
+
+  /** `previewed`: an issue exactly as the preview showed it. */
+  const save = async (previewed?: ReturnType<typeof issueBody>) => {
+    setError(null)
+    setNotice(null)
+    const wrong = previewed ? null : problem()
+    if (wrong) return setError(wrong)
     setSaving(true)
     try {
       let message = 'Saved.'
       let outward: OutwardRef | undefined
       if (tab === 'issue') {
-        const lines = check.work.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q })))
-        // One id for this press of Issue: a retry of it never issues twice.
-        const res = await api.post<{ message?: string }>(`/inventory/requisitions/${mr.id}/issue`, { lines, requestId: newRequestId() })
+        const { lines } = previewed ?? issueBody()
+        // The one id for this issue: a retry of it never issues twice.
+        const res = await api.post<{ message?: string }>(`/inventory/requisitions/${mr.id}/issue`, { lines, requestId: issueId.current })
+        issueId.current = newRequestId()
         message = res.message ?? 'Issued.'
         // This issue's own lines: a requisition can be issued against more than once.
         outward = { type: 'MR', id: mr.id, q: lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') }
@@ -252,8 +304,8 @@ export function ProcessDialog({
 
   const current = TABS.find((t) => t.key === tab)!
   const saveButton = (
-    <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || loading || !data}>
-      {saving ? <Loader2 size={15} className="animate-spin" /> : <current.icon size={15} />}
+    <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing || loading || !data}>
+      {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <current.icon size={15} />}
       {current.button}
     </button>
   )
@@ -1319,6 +1371,16 @@ export function ProcessDialog({
           )}
         </div>
       )}
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Material Issue Slip"
+        docType="MR"
+        number={mr.mrNumber}
+        actionNote="Hands the material over: it leaves the store now."
+        onConfirm={(a) => save(a.body)}
+      >
+        {(_header, a) => <MaterialIssueDocument data={a.sheet} />}
+      </PreviewConfirmDialog>
     </FormFrame>
   )
 }

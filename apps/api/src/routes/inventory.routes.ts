@@ -74,7 +74,7 @@ import { lockChallans } from '../services/jobWork/locks'
 import { applyStickersBack, assertBalanceKept, BACK_REF, BY_COUNT_WORDS, closeSentOnByCount, emptyPlan, SENT_ON_BY_COUNT_REF, stickerLines, undoStickersBack, UNUSED_REF, type StickerLine, type StickerPlan } from '../services/jobWork/rollsBack.service'
 import { kindOf as lossKindOf, namedReasons } from '../services/jobWork/lossReasons'
 import { chargeFor, chargeTerms, propose, recordCharge, undoChargesOf, type ChargeTerms } from '../services/jobWork/charges.service'
-import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
+import { assertNotSavedAlready, createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
 import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
@@ -88,6 +88,8 @@ import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
 import { dryRun } from '../lib/dryRun'
+import { receiveOf, unnumbered } from '../services/jobWork/receive.service'
+import { PREVIEW_NUMBER } from '@ld-erp/shared'
 
 /**
  * An item's design no. and colour, flat on a row the screens read (27 Nov
@@ -1238,6 +1240,22 @@ export async function createTransfer(
  * godown is still that customer's when it arrives, and is taken only from
  * their balance — never from ours of the same cloth.
  */
+/**
+ * POST /transfers/preview — the stock transfer note as it will print, before
+ * it is saved (16 Dec 2026, preview before save): the form's own save runs and
+ * is rolled back (lib/dryRun), so nothing is kept — no transfer, no stock
+ * moved, no number. What the save would refuse is refused here, before the
+ * preview. Its number reads "Assigned on save".
+ */
+router.post('/transfers/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = transferSchema.parse(req.body)
+  await assertNotSavedAlready(req.body, 'STOCK_TRANSFER')
+  await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Transfer' })))
+  const sheet = await dryRun(async (tx) => stockTransferPrintData(tx, (await createTransfer(tx, data, req.user?.id ?? null)).id))
+  if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
+  res.json({ success: true, data: { ...sheet, transfer: { ...sheet.transfer, transferNumber: PREVIEW_NUMBER } } })
+})
+
 router.post('/transfers', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = transferSchema.parse(req.body)
   await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Transfer' })))
@@ -2095,6 +2113,20 @@ export async function createRequisition(
     include: mrInclude,
   })
 }
+
+/**
+ * POST /requisitions/preview — the material issue slip of a new requisition as
+ * it will print, before it is saved (16 Dec 2026, preview before save): the
+ * form's own save runs and is rolled back (lib/dryRun), so nothing is kept and
+ * no number is taken. What the save would refuse is refused here, before the
+ * preview. Its number reads "Assigned on save".
+ */
+router.post('/requisitions/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createRequisitionSchema.parse(req.body)
+  const sheet = await dryRun(async (tx) => requisitionPrintData(tx, (await createRequisition(tx, data, req.user!.id)).id))
+  if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
+  res.json({ success: true, data: { ...sheet, mr: { ...sheet.mr, mrNumber: PREVIEW_NUMBER } } })
+})
 
 router.post('/requisitions', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = createRequisitionSchema.parse(req.body)
@@ -2962,6 +2994,24 @@ export async function issueRequisition(
  * Within one issue, if any line is short on the rack the whole issue is
  * refused rather than half-done, so what the person pressed is what happened.
  */
+/**
+ * POST /requisitions/:id/issue/preview — the material issue slip as it will
+ * print once this hand-over is saved, before it is (16 Dec 2026, preview
+ * before save): the issue runs and is rolled back (lib/dryRun), so no stock
+ * leaves. What the issue would refuse (short on the rack, more than is owed) is
+ * refused here, before the preview. The slip keeps the requisition's number.
+ */
+router.post('/requisitions/:id/issue/preview', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const body = issueRequisitionSchema.parse(req.body ?? {})
+  await assertNotSavedAlready(req.body, 'MR_ISSUE')
+  const sheet = await dryRun(async (tx) => {
+    await issueRequisition(tx, req.params.id, body, req.user)
+    return requisitionPrintData(tx, req.params.id)
+  })
+  if (!sheet) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data: sheet })
+})
+
 router.post(
   '/requisitions/:id/issue',
   requirePermission(MODULE, 'edit'),
@@ -3459,16 +3509,20 @@ router.patch(
 // sheet a keeper carries to the rack for a count. Each route gives the page
 // everything it prints, letterhead included, in one call.
 
-/** The material issue slip for a requisition: what was asked, given and still owed. */
-router.get('/requisitions/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const mr = await prisma.materialRequisition.findUnique({
-    where: { id: req.params.id },
+/**
+ * The material issue slip as its page prints it, letterhead included: read by
+ * the print route, and by the previews (`db` = their rolled-back transaction).
+ * Null when there is no such requisition.
+ */
+async function requisitionPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const mr = await db.materialRequisition.findUnique({
+    where: { id },
     include: mrInclude,
   })
-  if (!mr) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  if (!mr) return null
 
   // Each part handed over, with its date: the slip is signed for these.
-  const handovers = await prisma.stockLedger.findMany({
+  const handovers = await db.stockLedger.findMany({
     where: { referenceType: 'MATERIAL_REQUISITION', referenceId: mr.id, outQty: { gt: 0 } },
     select: {
       transactionDate: true,
@@ -3480,13 +3534,24 @@ router.get('/requisitions/:id/print', requirePermission(MODULE, 'view'), async (
   })
 
   const header = await getPrintHeader('MR')
-  res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: mr.moId, soId: mr.soId }), mr, handovers } })
+  return { ...header, brand: await orderBrand(db, { moId: mr.moId, soId: mr.soId }), mr, handovers }
+}
+
+/** The material issue slip for a requisition: what was asked, given and still owed. */
+router.get('/requisitions/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await requisitionPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
 })
 
-/** The stock transfer note that goes with the goods. */
-router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const transfer = await prisma.stockTransfer.findUnique({
-    where: { id: req.params.id },
+/**
+ * The stock transfer note as its page prints it, letterhead included: read
+ * by the print route, and by the preview (`db` = its rolled-back
+ * transaction). Null when there is no such transfer.
+ */
+async function stockTransferPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const transfer = await db.stockTransfer.findUnique({
+    where: { id },
     include: {
       ...transferInclude,
       fromWarehouse: { select: { id: true, name: true, address: true } },
@@ -3506,10 +3571,16 @@ router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req
       },
     },
   })
-  if (!transfer) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
-
+  if (!transfer) return null
   const header = await getPrintHeader('STN')
-  res.json({ success: true, data: { ...header, transfer } })
+  return { ...header, transfer }
+}
+
+/** The stock transfer note that goes with the goods. */
+router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await stockTransferPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
 })
 
 /**
@@ -4126,6 +4197,67 @@ router.post('/customer-grn', requirePermission(MODULE, 'create'), async (req: Au
 })
 
 /**
+ * Changing what was received on a receipt QC has not checked yet, inside the
+ * caller's transaction: the edit route's, and the preview's (16 Dec 2026,
+ * moved here unchanged so both run the same save).
+ */
+async function editCustomerGrn(tx: Prisma.TransactionClient, id: string, data: z.infer<typeof createCustomerGrnSchema>, action: string, user: AuthRequest['user']) {
+  const userId = user?.id ?? null
+  await lockRow(tx, 'customerGrn', id)
+  const was = await tx.customerGRN.findUnique({
+    where: { id },
+    select: { id: true, grnNumber: true, status: true, receivedById: true, transporterId: true, receiptDate: true, lotNo: true, lotSeq: true },
+  })
+  if (!was) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+  if (was.status !== 'DRAFT' && was.status !== 'SUBMITTED') {
+    throw new AppError(
+      was.status === 'POSTED'
+        ? `${was.grnNumber} is in stock, so it is not edited. Use "Cancel & correct" to replace it with a corrected copy.`
+        : was.status === 'INSPECTED'
+          ? `QC has already checked ${was.grnNumber}. Send it back to receiving first if the count is wrong.`
+          : `${was.grnNumber} was cancelled, so it cannot be changed.`,
+      409,
+      'NOT_EDITABLE',
+    )
+  }
+  if (was.status === 'SUBMITTED' && was.receivedById !== userId && !userCan(user, MODULE, 'approve')) {
+    throw new AppError(`${was.grnNumber} is waiting for QC; only whoever entered it, or an approver, can change what was received now.`, 403, 'NOT_YOURS')
+  }
+  await checkCustomerGrnParties(tx, data)
+  await checkRollBarcodes(tx, data, was.id)
+  await checkPackUnits(tx, data.lines)
+  const header = customerGrnHeader(await withTransporterName(tx, data, was.transporterId))
+  await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
+  // Handed over now, or already waiting for QC: its Lot Configuration is complete and adds up.
+  if (was.status === 'SUBMITTED' || action === 'SUBMIT') await assertLotsComplete(tx, data.lines)
+  // Its lots stay with their items, and their rolls keep their keys.
+  const keep = await keptLotsOf(tx, was.id)
+  const { lines: lotted, receipt: lot } = await withLots(tx, data.lines, {
+    customerId: data.customerId,
+    when: data.receiptDate ?? was.receiptDate,
+    userId,
+    keep,
+    receipt: { lotNo: was.lotNo, lotSeq: was.lotSeq },
+  })
+  await tx.customerGRNLine.deleteMany({ where: { grnId: was.id } })
+  await tx.customerGRN.update({
+    where: { id: was.id },
+    data: {
+      ...header,
+      ...(data.receiptDate ? { receiptDate: data.receiptDate } : {}),
+      ...(action === 'SUBMIT' && was.status === 'DRAFT' ? { status: 'SUBMITTED', submittedAt: new Date(), submittedById: userId } : {}),
+      lotNo: lot.lotNo,
+      lotSeq: lot.lotSeq,
+      lines: { create: lotted.map(customerGrnLine) },
+    },
+  })
+  await lotsCameIn(tx, lotted, was.id)
+  // An item taken off takes its lot with it.
+  await dropLooseLots(tx, [...keep.values()].map((l) => l.id))
+  return tx.customerGRN.findUniqueOrThrow({ where: { id: was.id }, include: customerGrnInclude })
+}
+
+/**
  * Changing what was received on a receipt QC has not checked yet: a draft by
  * whoever entered it, one waiting for QC by them or by someone who can
  * approve. With `action` SUBMIT it is handed over for QC in the same step.
@@ -4137,63 +4269,9 @@ router.patch('/customer-grn/:id', requirePermission(MODULE, 'create'), async (re
   await assertQtyFitsUnits(prisma, customerGrnQtys(data))
   const action = data.action ?? 'DRAFT'
   assertNotPostedOnReceipt(action)
-  const userId = req.user?.id ?? null
 
   const before = await prisma.customerGRN.findUnique({ where: { id: req.params.id }, include: { lines: true } })
-  const grn = await prisma.$transaction(async (tx) => {
-    await lockRow(tx, 'customerGrn', req.params.id)
-    const was = await tx.customerGRN.findUnique({
-      where: { id: req.params.id },
-      select: { id: true, grnNumber: true, status: true, receivedById: true, transporterId: true, receiptDate: true, lotNo: true, lotSeq: true },
-    })
-    if (!was) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
-    if (was.status !== 'DRAFT' && was.status !== 'SUBMITTED') {
-      throw new AppError(
-        was.status === 'POSTED'
-          ? `${was.grnNumber} is in stock, so it is not edited. Use "Cancel & correct" to replace it with a corrected copy.`
-          : was.status === 'INSPECTED'
-            ? `QC has already checked ${was.grnNumber}. Send it back to receiving first if the count is wrong.`
-            : `${was.grnNumber} was cancelled, so it cannot be changed.`,
-        409,
-        'NOT_EDITABLE',
-      )
-    }
-    if (was.status === 'SUBMITTED' && was.receivedById !== userId && !userCan(req.user, MODULE, 'approve')) {
-      throw new AppError(`${was.grnNumber} is waiting for QC; only whoever entered it, or an approver, can change what was received now.`, 403, 'NOT_YOURS')
-    }
-    await checkCustomerGrnParties(tx, data)
-    await checkRollBarcodes(tx, data, was.id)
-    await checkPackUnits(tx, data.lines)
-    const header = customerGrnHeader(await withTransporterName(tx, data, was.transporterId))
-    await assertNoVariantParents(tx, data.lines.map((l) => l.itemId))
-    // Handed over now, or already waiting for QC: its Lot Configuration is complete and adds up.
-    if (was.status === 'SUBMITTED' || action === 'SUBMIT') await assertLotsComplete(tx, data.lines)
-    // Its lots stay with their items, and their rolls keep their keys.
-    const keep = await keptLotsOf(tx, was.id)
-    const { lines: lotted, receipt: lot } = await withLots(tx, data.lines, {
-      customerId: data.customerId,
-      when: data.receiptDate ?? was.receiptDate,
-      userId,
-      keep,
-      receipt: { lotNo: was.lotNo, lotSeq: was.lotSeq },
-    })
-    await tx.customerGRNLine.deleteMany({ where: { grnId: was.id } })
-    await tx.customerGRN.update({
-      where: { id: was.id },
-      data: {
-        ...header,
-        ...(data.receiptDate ? { receiptDate: data.receiptDate } : {}),
-        ...(action === 'SUBMIT' && was.status === 'DRAFT' ? { status: 'SUBMITTED', submittedAt: new Date(), submittedById: userId } : {}),
-        lotNo: lot.lotNo,
-        lotSeq: lot.lotSeq,
-        lines: { create: lotted.map(customerGrnLine) },
-      },
-    })
-    await lotsCameIn(tx, lotted, was.id)
-    // An item taken off takes its lot with it.
-    await dropLooseLots(tx, [...keep.values()].map((l) => l.id))
-    return tx.customerGRN.findUniqueOrThrow({ where: { id: was.id }, include: customerGrnInclude })
-  })
+  const grn = await prisma.$transaction((tx) => editCustomerGrn(tx, req.params.id, data, action, req.user))
 
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'CustomerGRN', entityId: grn.id, before, after: grn })
   res.json({ success: true, message: customerGrnMessage(grn, 0), data: grn, made: { count: 0, ids: [], sourceRef: null } })
@@ -4650,8 +4728,18 @@ router.get('/customer-grn/:id', requirePermission(MODULE, 'view'), async (req, r
  * received and who approved it, and the sticker numbers on the rolls.
  */
 router.get('/customer-grn/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const doc = await prisma.customerGRN.findUnique({
-    where: { id: req.params.id },
+  const data = await customerGrnPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
+})
+
+/**
+ * What a receipt prints, read through `db`: the print page's, and the
+ * preview's inside the transaction its save runs in. Null when there is none.
+ */
+async function customerGrnPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const doc = await db.customerGRN.findUnique({
+    where: { id },
     include: {
       ...customerGrnInclude,
       customer: {
@@ -4663,16 +4751,59 @@ router.get('/customer-grn/:id/print', requirePermission(MODULE, 'view'), async (
       warehouse: { select: { id: true, name: true, address: true } },
     },
   })
-  if (!doc) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+  if (!doc) return null
   const [header, packages] = await Promise.all([
     getPrintHeader('CGRN'),
-    prisma.stockPackage.findMany({
+    db.stockPackage.findMany({
       where: { sourceId: doc.id, sourceType: { in: ['CUSTOMER_GRN', 'SPLIT'] }, status: { not: 'VOID' } },
       select: { code: true, itemId: true, qty: true, initialQty: true, grade: true, status: true },
       orderBy: { createdAt: 'asc' },
     }),
   ])
-  res.json({ success: true, data: { ...header, doc: { ...doc, statusLabel: CGRN_STATUS_LABEL[doc.status] ?? doc.status, packages } } })
+  return { ...header, doc: { ...doc, statusLabel: CGRN_STATUS_LABEL[doc.status] ?? doc.status, packages } }
+}
+
+/**
+ * POST /api/inventory/customer-grn/preview — the receipt as it will print,
+ * before it is saved (16 Dec 2026, preview before save): the form's own save —
+ * a new receipt, or the draft being changed (`id`) — runs and is rolled back
+ * (lib/dryRun), so nothing is kept: no receipt, no lot, no number. What the
+ * save would refuse is refused here, before the preview. Every number the save
+ * would take — the receipt's, its lot's, a new item's lot — reads "Assigned on
+ * save"; an edited receipt keeps its own and its lots'.
+ */
+router.post('/customer-grn/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  // `id`: the draft being changed; the rest is the save's own body.
+  const { id: draft, ...body } = (req.body ?? {}) as Record<string, unknown>
+  const id = typeof draft === 'string' && draft ? draft : undefined
+  const data = asReceived(createCustomerGrnSchema.parse(body))
+  await assertQtyFitsUnits(prisma, customerGrnQtys(data))
+  const action = data.action ?? (id ? 'DRAFT' : 'SUBMIT')
+  assertNotPostedOnReceipt(action)
+  const had = id
+    ? await prisma.customerGRN.findUnique({ where: { id }, select: { grnNumber: true, lotNo: true, lines: { select: { lot: { select: { lotNumber: true } } } } } })
+    : null
+  const kept = new Set([had?.grnNumber, had?.lotNo, ...(had?.lines ?? []).map((l) => l.lot?.lotNumber)].filter((n): n is string => !!n))
+  const sheet = await dryRun(async (tx) => {
+    const grn = id
+      ? await editCustomerGrn(tx, id, data, action, req.user)
+      : await createCustomerGrn(tx, data, req.user?.id ?? null, action === 'DRAFT' ? 'DRAFT' : 'SUBMITTED')
+    return customerGrnPrintData(tx, grn.id)
+  })
+  if (!sheet) throw new AppError('That receipt does not exist', 404, 'NOT_FOUND')
+  const given = <T extends string | null | undefined>(n: T) => (n && !kept.has(n) ? PREVIEW_NUMBER : n)
+  res.json({
+    success: true,
+    data: {
+      ...sheet,
+      doc: {
+        ...sheet.doc,
+        grnNumber: given(sheet.doc.grnNumber),
+        lotNo: given(sheet.doc.lotNo),
+        lines: sheet.doc.lines.map((l) => (l.lot ? { ...l, lot: { ...l.lot, lotNumber: given(l.lot.lotNumber) } } : l)),
+      },
+    },
+  })
 })
 
 /**
@@ -6457,8 +6588,18 @@ router.get('/job-work/lines', requirePermission(MODULE, 'view'), async (_req, re
  * one call, letterhead included.
  */
 router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const challan = await prisma.jobWorkChallan.findUnique({
-    where: { id: req.params.id },
+  const data = await jobWorkChallanPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
+})
+
+/**
+ * What a job work challan prints, read through `db`: the print page's, and the
+ * preview's inside the transaction its save runs in. Null when there is none.
+ */
+async function jobWorkChallanPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const challan = await db.jobWorkChallan.findUnique({
+    where: { id },
     include: {
       jobWorker: {
         select: {
@@ -6498,13 +6639,15 @@ router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req,
       },
     },
   })
-  if (!challan) throw new AppError('That challan does not exist', 404, 'NOT_FOUND')
+  if (!challan) return null
   // A rework challan prints the first challan it is a rework of (docs/15 §9 E).
-  const reworkOf = challan.purpose === 'REWORK' && challan.reworkOfReturnId ? (await firstChallanOf(prisma, challan.id)).challanNumber : null
+  const reworkOf = challan.purpose === 'REWORK' && challan.reworkOfReturnId ? (await firstChallanOf(db, challan.id)).challanNumber : null
   // Each roll's own sticker, read from the sticker that went (a part sent is its cut piece), so a
   // challan saved before the snapshot was put right still prints the right number (owner, 16 Dec 2026).
+  // Read through `db`: inside a preview's dry run, a roll only partly sent gets a new sticker split
+  // right there in the same transaction, and only `db` (not a separate `prisma` call) can see it yet.
   const packageIds = challan.lines.flatMap((l) => l.rolls.map((r) => r.packageId).filter((x): x is string => !!x))
-  const packages = packageIds.length ? await prisma.stockPackage.findMany({ where: { id: { in: packageIds } }, select: { id: true, code: true, barcode: true } }) : []
+  const packages = packageIds.length ? await db.stockPackage.findMany({ where: { id: { in: packageIds } }, select: { id: true, code: true, barcode: true } }) : []
   const byId = new Map(packages.map((p) => [p.id, p]))
   const lines = challan.lines.map((l) => ({
     ...l,
@@ -6515,7 +6658,28 @@ router.get('/job-work/:id/print', requirePermission(MODULE, 'view'), async (req,
   }))
 
   const header = await getPrintHeader('JW')
-  res.json({ success: true, data: { ...header, challan: { ...challan, lines, reworkOf } } })
+  return { ...header, challan: { ...challan, lines, reworkOf } }
+}
+
+/**
+ * POST /api/inventory/job-work/preview — the challan as it will print, before
+ * it is saved (16 Dec 2026, preview before save): the form's own save runs and
+ * is rolled back (lib/dryRun), so nothing is kept — no challan, no order, no
+ * job worker's store, no stock moved, no number. What the save would refuse
+ * (stock, an older roll picked without a reason) is refused here, before the
+ * preview. The challan's number reads "Assigned on save", and so does its
+ * order's when the save would make the order. One known trace: a roll only
+ * partly sent takes a new sticker code from a sequence a rollback does not
+ * give back, so a preview of one leaves a gap in sticker codes.
+ */
+router.post('/job-work/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createJobWorkChallanSchema.parse(req.body)
+  await assertNotSavedAlready(req.body, 'JOB_WORK_CHALLAN')
+  await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Sent' })))
+  const sheet = await dryRun(async (tx) => jobWorkChallanPrintData(tx, (await createJobWorkChallan(tx, data, req.user?.id ?? null, req.user)).id))
+  if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
+  const order = sheet.challan.order && !data.orderId ? { ...sheet.challan.order, orderNumber: PREVIEW_NUMBER } : sheet.challan.order
+  res.json({ success: true, data: { ...sheet, challan: { ...sheet.challan, challanNumber: PREVIEW_NUMBER, order } } })
 })
 
 router.get('/job-work/:id', requirePermission(MODULE, 'view'), async (req, res) => {
@@ -6905,6 +7069,29 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     returnId: created.id,
   }
 }
+
+/**
+ * POST /api/inventory/job-work/:id/returns/preview — what receiving back on
+ * one challan will print, before it is saved (16 Dec 2026, preview before
+ * save): the save runs and is rolled back (lib/dryRun), so nothing is kept and
+ * no stickers are made; its receipt number reads "Assigned on save".
+ */
+router.post('/job-work/:id/returns/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createJobWorkReturnSchema.parse({ ...req.body, challanId: req.params.id })
+  await assertNotSavedAlready(req.body, 'JOB_WORK_RETURN')
+  await assertLineQtyFitsUnits(prisma, 'jobWorkLine', data.lines.map((l) => ({ lineId: l.challanLineId, qty: l.consumedQty, what: 'Used' })))
+  await assertQtyFitsUnits(
+    prisma,
+    data.lines.flatMap((l) => [
+      { itemId: l.itemId, qty: l.receivedQty, what: 'Came back' },
+      { itemId: l.itemId, qty: l.wastedQty, what: 'Wasted' },
+      { itemId: l.itemId, qty: l.damagedQty, what: 'Damaged' },
+    ]),
+  )
+  const receive = await dryRun(async (tx) => receiveOf(tx, (await createJobWorkReturn(tx, data, req.user?.id ?? null)).returnNumber))
+  const header = await getPrintHeader('JWB')
+  res.json({ success: true, data: { ...header, receive: unnumbered(receive) } })
+})
 
 /**
  * Goods coming back from an outside unit.

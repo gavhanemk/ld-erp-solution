@@ -7,6 +7,8 @@ import { AppError } from '../middleware/errorHandler'
 import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { getPrintHeader } from '../lib/printData'
+import { dryRun } from '../lib/dryRun'
+import { PREVIEW_NUMBER } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { applyRouting, assertSameStages, editRoute, editRouteSchema, passedBy, routeFromRouting, routeStepSchema, routingsFor } from '../services/route.service'
 import {
@@ -443,13 +445,18 @@ router.get('/transfers/:id', requirePermission(MODULE, 'view'), async (req, res)
  * GET /transfers/:id/print — the transfer card; to an outside unit, the
  * job-work challan, with the goods' HSN and a value for the challan.
  */
-router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
-  const t = await prisma.processTransfer.findUnique({ where: { id: req.params.id }, include: transferInclude })
-  if (!t) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
+/**
+ * The transfer card — to an outside unit, the job-work challan — as its page
+ * prints it: read by the print route, and by the preview (`db` = its
+ * rolled-back transaction). Null when there is no such transfer.
+ */
+async function processTransferPrintData(db: Prisma.TransactionClient | typeof prisma, id: string) {
+  const t = await db.processTransfer.findUnique({ where: { id }, include: transferInclude })
+  if (!t) return null
   const header = await getPrintHeader(t.vendorId ? 'JW' : 'PTC')
   // What a garment of each line is carried at for the challan: its BOM cost,
   // else the item's standard rate; and the HSN it is billed under.
-  const lines = await prisma.mOLine.findMany({
+  const lines = await db.mOLine.findMany({
     where: { moId: t.moId },
     select: {
       color: true,
@@ -460,7 +467,7 @@ router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req
     },
   })
   // A direct order (stock or samples) has no order line: its finished item is the style's in that colour.
-  const own = await prisma.item.findMany({
+  const own = await db.item.findMany({
     where: { type: 'FINISHED_GOOD', variants: { none: {} }, styleId: { in: lines.filter((l) => !l.soLine).map((l) => l.styleId) } },
     select: { styleId: true, color: true, name: true, hsnCode: true, standardRate: true },
   })
@@ -479,7 +486,13 @@ router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req
     }
   })
   const value = { perPiece: frozen, source: t.valueSource, awaitingApproval: !!t.valueTypedById && !t.valueApprovedById }
-  res.json({ success: true, data: { ...header, brand: await orderBrand(prisma, { moId: t.moId }), transfer: t, goods, value } })
+  return { ...header, brand: await orderBrand(db, { moId: t.moId }), transfer: t, goods, value }
+}
+
+router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await processTransferPrintData(prisma, req.params.id)
+  if (!data) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data })
 })
 
 /**
@@ -565,6 +578,33 @@ router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), asyn
         : null,
     },
   })
+})
+
+/**
+ * POST /orders/:id/transfers/preview — the transfer card (to an outside unit,
+ * the job-work challan) as it will print, before it is saved (16 Dec 2026,
+ * preview before save): the send runs and is rolled back (lib/dryRun), so
+ * nothing is kept — no transfer, no bundle moved, no number, no job work
+ * order. What the send would refuse is refused here, before the preview. Its
+ * number reads "Assigned on save", and so does a job work order the send
+ * would make. Pieces moving between two steps of one department print no
+ * card: `data` is null and the form sends them on as before.
+ */
+router.post('/orders/:id/transfers/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = dispatchSchema.parse(req.body)
+  const sheet = await dryRun(async (tx) => {
+    const ordersBefore = await tx.jobWorkOrder.count()
+    const out = await dispatch(tx, req.params.id, data, req.user!.id)
+    // The same request again: it went through, and its answer was lost on the way back.
+    if (out.duplicate) throw new AppError('This was already saved.', 409, 'ALREADY_SAVED')
+    if ('sameDepartment' in out && out.sameDepartment) return null
+    const printed = await processTransferPrintData(tx, out.transfer.id)
+    return printed && { printed, newOrder: (await tx.jobWorkOrder.count()) > ordersBefore }
+  }, T.timeout)
+  if (!sheet) return res.json({ success: true, data: null })
+  const { printed, newOrder } = sheet
+  const order = printed.transfer.jobWorkOrder && newOrder ? { ...printed.transfer.jobWorkOrder, orderNumber: PREVIEW_NUMBER } : printed.transfer.jobWorkOrder
+  res.json({ success: true, data: { ...printed, transfer: { ...printed.transfer, transferNumber: PREVIEW_NUMBER, jobWorkOrder: order } } })
 })
 
 router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
