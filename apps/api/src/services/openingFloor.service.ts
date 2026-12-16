@@ -8,6 +8,7 @@ import { routingProblem } from './route.service'
 import { ensureJobCards } from './jobCard.service'
 import { balancesOf, keyOf as placeKey, lockMo, PLACE, postEvent, reverseEvent, sizeBalancesOf } from './wip.service'
 import { syncProgress } from './floor.service'
+import { closedPeriodWords, indianDay, stockLockedUpTo } from './stock.service'
 import { reverseLinks, writeLinks, type LinkInput } from './sticker/traceLinks.service'
 import { logger } from '../utils/logger'
 
@@ -30,7 +31,8 @@ import { logger } from '../utils/logger'
  * gets an opening cut record (cutting in name only, so bundles keep their
  * cutting link), each row a bundle and an OPENING event at its stage, and the
  * MO's cut total and progress follow. Everything runs in the caller's
- * transaction; one refused row stops the lot.
+ * transaction; one refused row stops the lot. A row dated in the closed period
+ * (the books' lock) is refused, in the words a stock movement there is.
  */
 
 type Db = PrismaClient | Prisma.TransactionClient
@@ -166,6 +168,8 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
   const customerOf = new Map(customers.map((c) => [c.id, c]))
   const tracked = await trackedRoutings(db, styles.map((s) => ({ id: s.id, category: s.category })))
   const fallbackBrand = await defaultBrand(db as Tx).catch(() => null)
+  // The books' lock, read once: the same day outsideLock (stock.service) refuses stock up to.
+  const lock = await stockLockedUpTo(db as Tx)
 
   // The references: MO numbers, sales order numbers, opening MOs' old references — each as typed,
   // and, after an "MO" or "SO" in front, the number that follows.
@@ -217,6 +221,8 @@ async function decide(db: Db, rows: OpeningFloorRow[]): Promise<Decision[]> {
     const style = styleOf.get(row.styleId)
     const size = sizeOf.get(row.sizeId)
     const dept = deptOf.get(row.departmentId)
+    // Dated in the closed period: refused as any opening stock is (spec §12), by the India day, though no stock moves.
+    if (lock && indianDay(row.openingDate) <= lock) problems.push(closedPeriodWords(lock))
     if (!style) problems.push('Give the style the pieces are of.')
     if (!size) problems.push('Give the size of the pieces.')
     if (!dept) problems.push('Give the process the pieces are at.')

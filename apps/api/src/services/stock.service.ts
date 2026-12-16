@@ -310,7 +310,7 @@ export async function lockedBalanceOf(
 }
 
 /** The calendar day in India, as YYYY-MM-DD: what "dated the 28th" means at the mill. */
-const indianDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
+export const indianDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
 
 /**
  * The day the books are locked up to (Accounts → Chart of Accounts → Books),
@@ -329,6 +329,14 @@ const readableDay = (d: Date) =>
     year: 'numeric',
     timeZone: 'Asia/Kolkata',
   })
+
+/**
+ * What is said for anything dated in the closed period (`lock` as
+ * `stockLockedUpTo` gives it): a stock movement, or opening pieces placed on
+ * the production floor, which move no stock but are refused the same way.
+ */
+export const closedPeriodWords = (lock: string) =>
+  `Stock up to ${readableDay(new Date(`${lock}T00:00:00+05:30`))} is closed: the books are locked to that day (Accounts → Chart of Accounts → Books). Date this after it, or reopen the period first.`
 
 /**
  * The date a movement is written with, or a refusal.
@@ -408,11 +416,7 @@ async function outsideLock(tx: Prisma.TransactionClient, when: Date, earlierDate
   if (!lock || indianDay(when) > lock) return when
   const now = new Date()
   if (earlierDate === 'move-up' && indianDay(now) > lock) return now
-  throw new AppError(
-    `Stock up to ${readableDay(new Date(`${lock}T00:00:00+05:30`))} is closed: the books are locked to that day (Accounts → Chart of Accounts → Books). Date this after it, or reopen the period first.`,
-    400,
-    'PERIOD_LOCKED',
-  )
+  throw new AppError(closedPeriodWords(lock), 400, 'PERIOD_LOCKED')
 }
 
 /**

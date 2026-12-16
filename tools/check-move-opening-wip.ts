@@ -12,6 +12,9 @@
  *     Production Floor, or why it is not moved (no approved BOM, a stage off
  *     the route, at a store or a job worker's store, not a garment);
  *   - a rehearsal changes nothing; --apply without --user is refused;
+ *   - with the books locked up to the first entry's day (rolled back), its
+ *     rows are not moved, each saying the period is closed, the second
+ *     entry's still go, and the totals still close;
  *   - --apply: opening pieces at the floors before = pieces placed + pieces
  *     refused; the floors' stock for those pieces is nought after, the refused
  *     ones untouched; each whole line became its own bundle (the line carries
@@ -36,10 +39,10 @@ import type { Prisma } from '@prisma/client'
 import { prisma } from '../packages/database/src/index'
 import { runAs } from '../apps/api/src/lib/requestContext'
 import { nextDocumentNumber } from '../apps/api/src/lib/docNumber'
-import { balanceOf, lockedBalanceOf, recordMovement, sharesOf, transferStock } from '../apps/api/src/services/stock.service'
+import { balanceOf, closedPeriodWords, lockedBalanceOf, recordMovement, sharesOf, transferStock } from '../apps/api/src/services/stock.service'
 import { floorFor } from '../apps/api/src/services/processFloor.service'
 import { approveChangeIn, requestChangeIn } from '../apps/api/src/services/openingControl.service'
-import { planMove } from './move-opening-wip-to-floor'
+import { applyMove, planMove, printPlan } from './move-opening-wip-to-floor'
 import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0
@@ -394,6 +397,41 @@ async function main() {
     rehearse.code === 0 && /Rehears/i.test(rehearse.out) && /rolled back/i.test(rehearse.out) && (await mosOfStyle()) === mosBefore && (await piecesAt(itemA.id, sewF.id, S.id, 'A', R1)) === 42,
     rehearse.out.slice(-1500),
   )
+
+  // ── The books locked up to the first entry's day (rolled back): its rows and balances are not moved, each
+  // saying the period is closed, in a stock movement's words; the second entry's still go; the totals close. ──
+  try {
+    await prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const co = await tx.company.findFirstOrThrow({ select: { id: true } })
+        const lockDay = D1.toISOString().slice(0, 10)
+        await tx.company.update({ where: { id: co.id }, data: { booksLockedUpTo: new Date(`${lockDay}T00:00:00+05:30`) } })
+        const lockWords = closedPeriodWords(lockDay)
+        const locked = await planMove(tx, { entries: [e1.number, e2.number] })
+        const [ofE1, ofE2] = [locked.rows.filter((r) => r.entry.id === e1.id), locked.rows.filter((r) => r.entry.id === e2.id)]
+        check(
+          "books locked to the first entry's day: its 3 lines and 3 balances are not moved, each saying the period is closed; the second entry's 3 still go",
+          ofE1.length === 6 && ofE1.every((r) => !r.goesTo && r.problems[0] === lockWords) && ofE2.length === 3 && ofE2.every(ok),
+          { lockWords, ofE1: ofE1.map((r) => ({ refs: r.lineRefs, problems: r.problems })), ofE2: ofE2.map((r) => r.problems) },
+        )
+        check('…and the totals still close: 101 at the floors = 28 to move + 73 not moved', locked.totals.atFloors === 101 && locked.totals.toMove === 28 && locked.totals.refusedAtFloors === 73, locked.totals)
+        const printed: string[] = []
+        printPlan(locked, null, (s) => printed.push(s))
+        const text = printed.join('\n')
+        check('the dry run lists them under "Not moved", with the reason', text.indexOf('Not moved\n') > 0 && text.slice(text.indexOf('Not moved\n')).includes(`${e1.number} row 1 · `) && text.includes(`at Stitching Floor: ${lockWords}`), text.slice(-1500))
+        const done = await applyMove(tx, { entries: [e1.number, e2.number], userId: admin.id })
+        check(
+          'applied with the lock: only the second entry moves, and its checks agree (101 = 28 placed + 73 left; 73 left at the floors)',
+          done.placed.length === 3 && done.placed.every((p) => p.row.entry.id === e2.id) && done.totals.before === 101 && done.totals.placed === 28 && done.totals.left === 73 && done.totals.atFloorsAfter === 73 && done.totals.againToMove === 0,
+          done.totals,
+        )
+        throw ROLLBACK
+      },
+      { timeout: 300_000, maxWait: 20_000 },
+    )
+  } catch (e) {
+    if (e !== ROLLBACK) throw e
+  }
 
   // ── The move. ──
   const started = new Date()

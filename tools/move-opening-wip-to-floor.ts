@@ -535,7 +535,7 @@ const rowWhat = (r: MoveRow) =>
 const leftWhat = (x: NotMoved) =>
   `${x.where} · ${x.itemCode}${x.sizeCode ? ` · size ${x.sizeCode}` : ''} · ${pcs(x.qty, x.unit || 'pcs')}${x.orderNo ? ` · ref ${x.orderNo}` : ''}${x.lineRefs.length ? ` (${x.lineRefs.slice(0, 4).join(', ')}${x.lineRefs.length > 4 ? ` and ${x.lineRefs.length - 4} more` : ''})` : ''}`
 
-function printPlan(plan: MovePlan, applied: Applied | null, out: (s: string) => void) {
+export function printPlan(plan: MovePlan, applied: Applied | null, out: (s: string) => void) {
   const ok = plan.rows.filter(isOk)
   const refused = plan.rows.filter((r) => !isOk(r))
   const own = ok.filter((r) => r.kind === 'LINE')

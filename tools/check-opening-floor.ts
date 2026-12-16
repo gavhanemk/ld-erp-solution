@@ -51,6 +51,7 @@ import { applyRouting } from '../apps/api/src/services/route.service'
 import { changeSizes, destinationsOf, dispatch, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress, workFigures } from '../apps/api/src/services/floor.service'
 import { approveChangeIn, requestChangeIn, setOpeningRateIn } from '../apps/api/src/services/openingControl.service'
 import { postEvent, reverseEvent } from '../apps/api/src/services/wip.service'
+import { closedPeriodWords } from '../apps/api/src/services/stock.service'
 import { planOpeningFloor, placeOpeningFloor, type OpeningFloorRow } from '../apps/api/src/services/openingFloor.service'
 import { materialPlan, workStarted } from '../apps/api/src/services/manufacturing.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
@@ -370,6 +371,30 @@ async function main() {
           "placed: the bundle is linked to its opening cut, as a lay's bundles are (trace)",
           (await tx.traceLink.count({ where: { parentKind: 'LAY', parentCode: b1Row.cuttingOrder.cutOrderNumber, childKind: 'BUNDLE', childCode: b1.code, eventType: 'BUNDLE', eventId: b1.bundleId, reversedAt: null } })) === 1,
         )
+
+        // §12: a date in a locked period is refused, as for any opening entry — the books' lock, by the India day,
+        // in a stock movement's words — though floor rows move no stock; a day after the lock is not. The lock is
+        // put back at once, so nothing else in this transaction meets it.
+        {
+          const co = await tx.company.findFirstOrThrow({ select: { id: true, booksLockedUpTo: true } })
+          const lockDay = '2026-03-31'
+          await tx.company.update({ where: { id: co.id }, data: { booksLockedUpTo: new Date(`${lockDay}T00:00:00+05:30`) } })
+          const lockWords = closedPeriodWords(lockDay)
+          const onLock = opening({ orderRef: `ZZLOCK1-${stamp}`, openingDate: new Date('2026-03-31T00:00:00.000Z') })
+          const beforeLock = opening({ orderRef: `ZZLOCK2-${stamp}`, openingDate: new Date('2026-03-15T00:00:00.000Z') })
+          const afterLock = opening({ orderRef: `ZZLOCK3-${stamp}`, openingDate: openedOn })
+          const pLock = await planOpeningFloor(tx, [onLock, beforeLock, afterLock])
+          const [pOn, pBefore, pAfter] = [pLock.get(onLock.key)!, pLock.get(beforeLock.key)!, pLock.get(afterLock.key)!]
+          check(
+            'a floor row dated on or before the books’ lock is refused, in the closed-period words; one after it is not',
+            !pOn.goesTo && words(pOn) === lockWords && !pBefore.goesTo && words(pBefore) === lockWords && pAfter.goesTo?.way === 'NEW_OPENING_MO' && !pAfter.problems.length && /^Stock up to 31 Mar 2026 is closed/.test(lockWords),
+            { pOn, pBefore, pAfter, lockWords },
+          )
+          const mosBefore = await tx.manufacturingOrder.count()
+          const placedLocked = await refused(() => placeOpeningFloor(tx, [onLock], entry1, user.id))
+          check('placing it is refused too, saying so, and nothing is made', placedLocked.code === 'OPENING_NOT_PLACED' && placedLocked.message === `Row ${onLock.rowNo}: ${lockWords}` && (await tx.manufacturingOrder.count()) === mosBefore, placedLocked)
+          await tx.company.update({ where: { id: co.id }, data: { booksLockedUpTo: co.booksLockedUpTo } })
+        }
 
         // §6.4 and §6.3: an unknown reference makes an opening MO that keeps it; the same reference
         // later (another entry, same brand and customer) grows that MO.
