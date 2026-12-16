@@ -93,6 +93,29 @@ The owner approved the audit's proposal ("ok", 16 Dec). It is in two parts, each
 - **Old samples** keep their current rows, read as today.
 - A database change (link from the sample material row to the BOM line) runs on live before the merge.
 
+### Part 2 — decisions after reading the code (16 Dec, owner said "start part 2")
+
+- **This reverses docs/10-sampling-handover.md §3.4.** That section kept the sample BOM out of the `bom` table so it could not feed quotations, finished-goods valuation or style-edit guards. That risk no longer applies, because every one of those reads APPROVED BOMs only:
+  - MO `findBom`;
+  - finished goods;
+  - job work;
+  - the MO cost sheet;
+  - sampling lookups;
+  - quotations, which list production styles only.
+
+  A sample's BOMs stay DRAFT until handover, and approving a BOM of a style still in sampling is refused.
+- **Which BOMs a round is made from.** The specification lists them: `boms: [{ bomId, version, colours }]`. Each colour the round makes needs exactly one of them.
+- **The round's material rows.** These are the existing `SampleMaterial` rows, now each with `bomId`. In a DRAFT round they are rebuilt from the BOMs' lines on every save, because BOM line ids change on every BOM save.
+  - Rebuilding keeps a row's id, source, override, reason, estimated rate and remarks when the same BOM, item, colour and part are found again.
+  - Colours: a BOM covering every colour the round makes gives "all colours" rows; otherwise a row per colour.
+  - Part: a line with no part takes the item's category name.
+  - Per-size quantities: a BOM line's per-size quantities are used for the required quantity.
+- **Frozen once released.** A BOM a released round was made from is kept as that round's record, so editing it in Masters makes a new version, as for an approved BOM. A new round starts on the same BOMs; the first edit makes the next version, which the new round then uses.
+- **Who can make or edit the sample's BOM.** Whoever can make or edit BOMs in Masters (Masters → BOM rights). The BOM form reads the Masters lists, so someone with Sampling rights only sees the BOM read only, with a note. (Builder's call; the owner can give merchandisers Masters → BOM rights.)
+- **Handover adopts the sample's BOM.** For each approved colour it hands over the BOM that colour was made from, with no copy made, and Masters approves it as usual. A round made before part 2, with typed lines, still gets "make a draft from round N".
+- **Old samples.** A round with typed lines and no BOM keeps the old table. A draft round like that offers "Make the BOM from these lines".
+- **Masters screens.** The BOM list, the BOM Register and "similar BOMs" also show sample BOMs, with an "In sampling" badge.
+
 ## Approaches considered (BOM)
 
 - **A. The sample uses the Masters BOM itself** (chosen). One record from sample to production. Nothing is copied at handover. It needs the sampling block lifted and a link from the sample rows to the BOM lines.
