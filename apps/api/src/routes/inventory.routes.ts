@@ -71,7 +71,7 @@ import { assertOwnersFitOrder } from '../services/ownership.service'
 import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { lockChallans } from '../services/jobWork/locks'
-import { applyStickersBack, assertBalanceKept, stickerLines, undoStickersBack, type StickerLine, type StickerPlan } from '../services/jobWork/rollsBack.service'
+import { applyStickersBack, assertBalanceKept, BY_COUNT_WORDS, closeSentOnByCount, emptyPlan, SENT_ON_BY_COUNT_REF, stickerLines, undoStickersBack, type StickerLine, type StickerPlan } from '../services/jobWork/rollsBack.service'
 import { kindOf as lossKindOf, namedReasons } from '../services/jobWork/lossReasons'
 import { chargeFor, chargeTerms, propose, recordCharge, undoChargesOf, type ChargeTerms } from '../services/jobWork/charges.service'
 import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
@@ -5520,6 +5520,24 @@ async function dispatchJobWorkChallan(
       where: { id: line.id },
       data: { unitRate: carried.avgRate },
     })
+    // Sent on from a job worker by count: their stickers on the lines it settles are closed for it (docs/15 §24 B12-1).
+    if (c.fromJobWorkerId && !line.rolls.length) {
+      const srcs = await tx.jobWorkChallanSource.findMany({ where: { lineId: line.id }, select: { parentLineId: true, qty: true } })
+      if (srcs.length) {
+        const fromName = (await tx.supplier.findUnique({ where: { id: c.fromJobWorkerId }, select: { name: true } }))?.name ?? 'the job worker'
+        const before = await stickerLines(tx, srcs.map((x) => x.parentLineId))
+        await closeSentOnByCount(tx, {
+          challanId: c.id,
+          challanNumber: c.challanNumber,
+          fromName,
+          toName: c.jobWorker.name,
+          why: c.notes ?? 'sent on by count',
+          userId: by.user?.id ?? c.sentById ?? '',
+          sources: srcs.map((x) => ({ parentLineId: x.parentLineId, qty: Number(x.qty) })),
+        })
+        await assertBalanceKept(tx, before, fromName)
+      }
+    }
 
     // The picked rolls' stickers move to the job worker's store with the
     // stock — a whole roll keeps its sticker, part of one goes as a new one —
@@ -5755,17 +5773,28 @@ export async function createJobWorkChallan(
       },
     })
     const sources: Array<{ parentLineId: string; qty: number; base: Date; value: number | null }> = []
+    // Rolls picked: each settles the challan line it went out on, and its value and GST date
+    // follow the same split (docs/15 §24 B12-1) — never the oldest challan first.
+    const byRoll = new Map<string, number>()
     if (fromWorker && l.rolls?.length) {
-      // Rolls picked: the challans they went out on come first, whatever their age.
-      const carried = new Set(
-        (
-          await tx.jobWorkChallanRoll.findMany({
-            where: { packageId: { in: l.rolls.map((r) => r.packageId) }, lineId: { in: openHere.map((x) => x.id) } },
-            select: { lineId: true },
-          })
-        ).map((x) => x.lineId),
-      )
-      openHere.sort((a, b) => Number(carried.has(b.id)) - Number(carried.has(a.id)))
+      const rollRows = await tx.jobWorkChallanRoll.findMany({ where: { lineId: { in: openHere.map((x) => x.id) }, packageId: { not: null } }, select: { lineId: true, packageId: true } })
+      for (const r of l.rolls) {
+        const pkg = await tx.stockPackage.findUnique({ where: { id: r.packageId }, select: { id: true, parentId: true } })
+        const row = rollRows.find((x) => x.packageId === pkg?.id) ?? rollRows.find((x) => pkg?.parentId != null && x.packageId === pkg.parentId)
+        if (row) byRoll.set(row.lineId, round3((byRoll.get(row.lineId) ?? 0) + r.qty))
+      }
+    }
+    if (fromWorker && !l.rolls?.length) {
+      // A line that went to them on stickers goes on by its rolls, or by count with a reason.
+      const onRolls = [...(await stickerLines(tx, openHere.map((p) => p.id))).values()].filter((x) => x.withStickers && x.open.length)
+      if (onRolls.length && !l.byCountReason) {
+        const codes = onRolls.flatMap((x) => x.open.map((s) => s.code))
+        throw new AppError(
+          `${it.name} went to ${fromWorker.name} on stickers (${codes.slice(0, 6).join(', ')}${codes.length > 6 ? ` and ${codes.length - 6} more` : ''}): pick the rolls going on, or send it on by count with a reason.`,
+          400,
+          'PICK_ROLLS_OR_BY_COUNT',
+        )
+      }
     }
     if (fromWorker) {
       const left = new Map<string, number>()
@@ -5773,6 +5802,21 @@ export async function createJobWorkChallan(
         for (const o of await stillOut(tx, id)) left.set(o.line.id, o.outstanding)
       }
       let need = l.qty
+      for (const p of openHere) {
+        const t = byRoll.get(p.id) ?? 0
+        if (t <= 1e-9) continue
+        const out = left.get(p.id) ?? 0
+        if (t > out + 1e-9) throw new AppError(`${it.name}: the rolls picked from one challan come to ${t}, but only ${out} of it is still out at ${fromWorker.name}.`, 400, 'NOT_AT_JOB_WORKER')
+        sources.push({
+          parentLineId: p.id,
+          qty: t,
+          base: p.gstBaseDate ?? p.challan.challanDate,
+          value: p.declaredUnitValue != null ? Number(p.declaredUnitValue) : p.ownership === 'OWNED' && Number(p.unitRate ?? 0) > 0 ? Number(p.unitRate) : null,
+        })
+        left.set(p.id, round3(out - t))
+        need = round3(need - t)
+      }
+      // What is left (no roll of theirs picked for it): their open challans, oldest first.
       for (const p of openHere) {
         if (need <= 1e-9) break
         const out = left.get(p.id) ?? 0
@@ -5905,8 +5949,15 @@ export async function createJobWorkChallan(
       lrDate: data.lrDate ?? null,
       eWayBillNo: eWayNo,
       eWayBillDate: data.eWayBillDate ?? null,
-      // Over the order: said on the challan, for the manager approving it.
-      notes: [jwo.overSend.length ? `Over the order: ${jwo.overSend.join('; ')}` : null, data.notes].filter(Boolean).join(' · ') || null,
+      // Over the order: said on the challan, for the manager approving it. Sent on by count: why.
+      notes:
+        [
+          jwo.overSend.length ? `Over the order: ${jwo.overSend.join('; ')}` : null,
+          ...data.lines.filter((l) => fromWorker && !l.rolls?.length && l.byCountReason).map((l) => `Sent on by count (${BY_COUNT_WORDS[l.byCountReason!]})`),
+          data.notes,
+        ]
+          .filter(Boolean)
+          .join(' · ') || null,
       status: waits ? 'PENDING_APPROVAL' : 'SENT',
       fromJobWorkerId: fromWorker?.id ?? null,
       soId: order?.id ?? jwo.soId ?? null,
@@ -7492,6 +7543,11 @@ router.patch(
         },
         include: jobWorkInclude,
       })
+      // Sent on by count: the first job worker's stickers it closed are open again (docs/15 §24 B12-1).
+      const parentLines = (await tx.jobWorkChallanSource.findMany({ where: { line: { challanId: before.id } }, select: { parentLineId: true } })).map((x) => x.parentLineId)
+      if (parentLines.length) {
+        await undoStickersBack(tx, { returnId: before.id, returnNumber: before.challanNumber, userId: req.user?.id ?? null, refs: [SENT_ON_BY_COUNT_REF] })
+      }
       // Sent on from another job worker: it is back at that unit, out on their challans again.
       for (const parent of await parentChallansOf(tx, before.id)) await settleStatus(tx, parent)
       // Nothing else out on its order: back to released.
@@ -7610,6 +7666,17 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
       )
       for (const o of out) check(lossReasonId, nameWithShade(o.line.item), lossKindOf(cats.get(o.line.itemId) ?? { category: null }), 'loss')
       const why = reasons.get(lossReasonId)!
+      // Lines sent with stickers: every sticker still there is closed as lost, and the short held
+      // cleared as lost, with the same reason (docs/15 §24 B11-6, B12-2) — no other roll touched.
+      const onStickers = await stickerLines(tx, out.map((o) => o.line.id))
+      const planFor = (lineId: string) => {
+        const l = onStickers.get(lineId)
+        if (!l?.withStickers || (!l.open.length && l.shortHeld <= 0)) return {}
+        const plan = emptyPlan()
+        plan.closures = l.open.map((s) => ({ packageId: s.id, code: s.code, qty: s.qty, outcome: 'LOST' as const, reasonId: why.id, why: `closed by hand: ${reason}` }))
+        if (l.shortHeld > 0) plan.shortCleared = [{ qty: l.shortHeld, as: 'LOST', reasonId: why.id }]
+        return { stickerPlan: { plan, line: l } }
+      }
       const written = await createJobWorkReturn(
         tx,
         {
@@ -7617,6 +7684,7 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
           returnDate: new Date(),
           notes: `Closed by hand: ${reason}`,
           lines: out.map((o) => ({
+            ...planFor(o.line.id),
             challanLineId: o.line.id,
             consumedQty: o.outstanding,
             itemId: o.line.itemId,
@@ -7647,6 +7715,8 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
           'LOST_LIMIT',
         )
       }
+      // The balance rule kept on its lines sent with stickers (docs/15 §24).
+      await assertBalanceKept(tx, onStickers)
       const challan = await tx.jobWorkChallan.update({
         where: { id: c.id },
         data: { status: 'CLOSED', closedById: req.user?.id ?? null, closedAt: new Date(), closeReason: reason },

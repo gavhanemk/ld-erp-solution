@@ -46,6 +46,8 @@ export const SHORT_CLEARED_REF = 'JOB_WORK_SHORT_CLEARED'
 export const CANCELLED_REF = 'JOB_WORK_RETURN_CANCELLED'
 /** An inspection's mark on the stickers it held for rework: what Send back for rework sends (B5). */
 export const REWORK_HOLD_REF = 'JOB_WORK_REWORK_HOLD'
+/** Sent on to another job worker by count (B12-1): the parent line's stickers closed for what went. */
+export const SENT_ON_BY_COUNT_REF = 'JOB_WORK_SENT_ON_BY_COUNT'
 /** Every reference a receipt's own sticker moves carry: what its cancel takes back. */
 export const RECEIPT_REFS = [BACK_REF, UNUSED_REF, BY_COUNT_REF, REOPEN_REF]
 /** The trace link events this module writes; every event id starts with the receipt's id. */
@@ -293,6 +295,8 @@ export interface ClosureOp {
   outcome: 'BY_COUNT' | 'LOSS' | 'LOST' | 'USED'
   reasonId?: string | null
   why: string
+  /** The reference its moves carry, when not the receipt's own (sent on by count). */
+  ref?: string
 }
 export interface SwapOp {
   /** A sticker closed by count, scanned now: opened again (B11-2). */
@@ -741,6 +745,39 @@ export async function stickersOfReturnLine(db: Tx, returnLineId: string, at: { w
   return db.stockPackage.findMany({ where: { id: { in: ids }, status: 'IN_STOCK', warehouseId: at.warehouseId, grade: at.grade }, orderBy: [{ createdAt: 'asc' }, { code: 'asc' }], select: { id: true, code: true, qty: true } })
 }
 
+/**
+ * Sent on to another job worker by count (B12-1): the parent lines' stickers at the first
+ * job worker are closed for what went, oldest first, as the challan leaves — the goods reach
+ * the next one without stickers. The onward challan's cancel opens them again.
+ */
+export async function closeSentOnByCount(
+  tx: Tx,
+  a: { challanId: string; challanNumber: string; fromName: string; toName: string; why: string; userId: string; sources: Array<{ parentLineId: string; qty: number }> },
+) {
+  const lines = await stickerLines(tx, a.sources.map((s) => s.parentLineId))
+  const taken = new Map<string, number>()
+  for (const s of a.sources) {
+    const l = lines.get(s.parentLineId)
+    if (!l?.withStickers || !l.open.length) continue
+    const { closures } = closeFromOpen(l.open, s.qty, { lotKnown: false }, 'BY_COUNT', `to ${a.toName}: ${a.why}`, null, taken)
+    const unit = (await tx.item.findUnique({ where: { id: l.itemId }, select: { uom: { select: { symbol: true } } } }))?.uom?.symbol ?? ''
+    const ctx: ApplyCtx = {
+      returnId: a.challanId,
+      returnNumber: a.challanNumber,
+      returnLineId: '',
+      line: l,
+      jobWorkerName: a.fromName,
+      storeId: l.unitStoreId,
+      grade: 'A',
+      spot: { itemId: l.itemId, ownership: 'OWNED', ownerCustomerId: null, brandId: null },
+      unit,
+      userId: a.userId,
+    }
+    for (const c of closures) await closeSticker(tx, ctx, { ...c, ref: SENT_ON_BY_COUNT_REF })
+  }
+  return lines
+}
+
 // ─── Carrying the plan out (after the receipt has written the stock) ───
 
 export interface ApplyCtx {
@@ -810,11 +847,18 @@ async function closeSticker(tx: Tx, ctx: ApplyCtx, c: ClosureOp) {
   const pkg = await lockPackage(tx, c.packageId)
   if (pkg.status !== 'IN_STOCK' || pkg.warehouseId !== ctx.line.unitStoreId) throw new AppError(`${pkg.code} is no longer at ${ctx.jobWorkerName}.`, 409, 'NOT_AT_UNIT')
   const has = round3(Number(pkg.qty))
-  const target = c.qty < has - TOL ? await cutAtUnit(tx, ctx, pkg.id, c.qty, c.outcome === 'BY_COUNT' ? 'came back by count' : 'closed', c.outcome === 'BY_COUNT' ? BY_COUNT_REF : BACK_REF, 'SPLIT') : { id: pkg.id, code: pkg.code, qty: has }
+  const refType = c.ref ?? (c.outcome === 'BY_COUNT' ? BY_COUNT_REF : BACK_REF)
+  const target = c.qty < has - TOL ? await cutAtUnit(tx, ctx, pkg.id, c.qty, c.ref === SENT_ON_BY_COUNT_REF ? 'sent on' : c.outcome === 'BY_COUNT' ? 'came back by count' : 'closed', refType, 'SPLIT') : { id: pkg.id, code: pkg.code, qty: has }
   await tx.stockPackage.update({ where: { id: target.id }, data: { status: 'EMPTY', qty: 0, rack: null } })
   const base = { packageId: target.id, balanceAfter: 0, warehouseId: ctx.line.unitStoreId, userId: ctx.userId, holderKind: 'VENDOR' as const, holderId: ctx.line.jobWorkerId }
   if (c.outcome === 'BY_COUNT') {
-    await recordPackageMove(tx, { ...base, type: 'CORRECTED', qty: -target.qty, ...moveRef(ctx, BY_COUNT_REF), notes: `Closed by count on ${ctx.returnNumber} (${c.why}): came back as new stickers` })
+    await recordPackageMove(tx, {
+      ...base,
+      type: 'CORRECTED',
+      qty: -target.qty,
+      ...moveRef(ctx, refType),
+      notes: c.ref === SENT_ON_BY_COUNT_REF ? `Sent on by count on ${ctx.returnNumber} (${c.why})` : `Closed by count on ${ctx.returnNumber} (${c.why}): came back as new stickers`,
+    })
   } else if (c.outcome === 'USED') {
     await recordPackageMove(tx, { ...base, type: 'CONSUMED', qty: -target.qty, ...moveRef(ctx, BACK_REF), notes: `Used at ${ctx.jobWorkerName}: ${target.qty} ${ctx.unit}` })
   } else {
@@ -1114,9 +1158,9 @@ export async function applyStickersBack(tx: Tx, ctx: ApplyCtx, plan: StickerPlan
  * reversed (B6). Refused once one of them has moved since. The stickers it made
  * (by count, made into) are withdrawn by the receipt's cancel (withdrawStickers).
  */
-export async function undoStickersBack(tx: Tx, a: { returnId: string; returnNumber: string; userId: string | null }) {
+export async function undoStickersBack(tx: Tx, a: { returnId: string; returnNumber: string; userId: string | null; refs?: string[] }) {
   const moves = await tx.stockPackageMove.findMany({
-    where: { referenceId: a.returnId, referenceType: { in: RECEIPT_REFS } },
+    where: { referenceId: a.returnId, referenceType: { in: a.refs ?? RECEIPT_REFS } },
     orderBy: { createdAt: 'asc' },
     select: { id: true, packageId: true, type: true, qty: true, warehouseId: true, relatedPackageId: true, createdAt: true },
   })
