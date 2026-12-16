@@ -367,14 +367,14 @@ export const itemFormFields: FormField[] = [
   // From Units of Measure, with "Add new unit"; kept by the unit's name.
   {
     name: 'packUnit',
-    label: 'Sticker package',
+    label: 'Sticker Package',
     type: 'select',
     optionsFrom: packUnitOptions,
     createFrom: createUomFrom,
     noneLabel: 'As the category says',
     section: 'Costing & Stock',
     showIf: (v) => v.group !== 'FINISHED_GOODS',
-    help: 'What one stickered package of it is',
+    help: 'What one sticker goes on — Packet, Box, Roll and so on. Leave blank to use its category’s usual package',
   },
   {
     name: 'packQty',
@@ -383,9 +383,11 @@ export const itemFormFields: FormField[] = [
     section: 'Costing & Stock',
     placeholder: '100',
     showIf: (v) => v.group !== 'FINISHED_GOODS',
-    help: 'Empty: a sticker per roll or box, else one for the lot',
+    help: 'How much one sticker covers — 50 for a packet of 50 buttons. Empty: a roll or box gets one sticker each; anything else gets one sticker for everything received',
   },
   // What is inside one unit, so a sticker on a box says how many pieces.
+  // Printed on the sticker only — unlike Qty per Sticker, it never changes
+  // how many stickers are made (16 Dec 2026, the owner: the two looked alike).
   {
     name: 'contentQty',
     label: 'One Unit Holds',
@@ -393,16 +395,16 @@ export const itemFormFields: FormField[] = [
     section: 'Costing & Stock',
     placeholder: '144',
     showIf: (v) => v.group !== 'FINISHED_GOODS',
-    help: 'A box of 144 buttons: 144. Printed on its stickers',
+    help: 'Only printed on the sticker as extra information — a box of 144 buttons is 144. It does not change how many stickers print',
   },
   {
     name: 'contentUnit',
-    label: 'Of',
+    label: 'Counted In',
     type: 'text',
     section: 'Costing & Stock',
     placeholder: 'pcs',
     showIf: (v) => v.group !== 'FINISHED_GOODS',
-    help: 'pcs, m, gross… Empty means pcs',
+    help: 'What those pieces are counted in: pcs, m, gross… Left empty, it reads pcs',
   },
   // Two stickers on every carton (one each side): copies of each of its stickers.
   {
@@ -421,7 +423,7 @@ export const itemFormFields: FormField[] = [
     nullWhenEmpty: true,
     initial: (r) => (r.labelCopies == null ? '' : String(r.labelCopies)),
     showIf: (v) => v.group !== 'FINISHED_GOODS',
-    help: 'How many copies of each of its stickers print',
+    help: 'How many of each sticker print — two if a carton needs one on each side',
   },
   // Whether 2.5 of it can be asked for, issued or bought; normally its unit decides.
   {
@@ -434,7 +436,7 @@ export const itemFormFields: FormField[] = [
     nullWhenEmpty: true,
     initial: (r) => (r.decimalPlaces == null ? '' : String(r.decimalPlaces)),
     showIf: (v) => v.group !== 'FINISHED_GOODS',
-    help: 'Leave as its unit unless this one item is counted differently',
+    help: 'Whole numbers, or decimals like 2.5 — normally set by its Unit of Measure. Change this only if this one item is counted differently',
   },
   // Sent to a job worker, a mould, die, screen or frame has no GST return-by date (R11).
   {
