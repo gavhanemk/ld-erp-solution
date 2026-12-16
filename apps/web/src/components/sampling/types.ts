@@ -71,6 +71,8 @@ export interface Lookups {
   uoms: Array<Choice & { symbol: string }>
   /** Masters → Measurement Parameters, active, in their order: what Measurements picks from. */
   measurementPoints: MeasurementPointOption[]
+  /** Masters → Dropdown Lists → Garment types in use, as the style form offers them (16 Dec 2026). */
+  garmentTypes?: string[]
 }
 export interface LookupOperation {
   id: string

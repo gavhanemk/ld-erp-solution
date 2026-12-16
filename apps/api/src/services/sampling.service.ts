@@ -105,6 +105,12 @@ export const sampleStyleSelect = {
   sizeGroupId: true,
   colors: true,
   isActive: true,
+  // How it is made, shown above the construction table and on the tech pack's cover (16 Dec 2026).
+  collarType: true,
+  sleeveType: true,
+  fit: true,
+  gsm: true,
+  fabricItem: { select: { name: true } },
 } satisfies Prisma.StyleSelect
 /** An item as the sample BOM's picker reads it (sampleItemOption). */
 export const sampleItemSelect = {
@@ -1384,6 +1390,17 @@ export async function actOnSample(
         season: next(d.season, request.season),
         garmentCategory: next(d.garmentCategory, request.garmentCategory),
       }
+      // Once the request has its style, the style holds its season and garment type (16 Dec 2026).
+      const word = (v: string | null | undefined) => (v ?? '').trim().toLowerCase()
+      if (
+        request.style &&
+        ((d.season !== undefined && word(intake.season) !== word(request.style.season)) ||
+          (d.garmentCategory !== undefined && word(intake.garmentCategory) !== word(request.style.category)))
+      )
+        fail(
+          `Season and garment type come from style ${request.style.code}. Change them with Edit style.`,
+          'FROM_STYLE'
+        )
       await tx.sampleRequest.update({
         where: { id },
         data: { ...d, ...intake, requiredAt: d.requiredAt ? new Date(d.requiredAt) : null },
@@ -2112,7 +2129,11 @@ export async function actOnSample(
       )
       const made = await createStyleRecord(tx, { ...prepared, stage: 'DEVELOPMENT' }, undefined, actor.id)
       const style = await tx.style.findUniqueOrThrow({ where: { id: made.created.id }, select: sampleStyleSelect })
-      await tx.sampleRequest.update({ where: { id }, data: { styleId: style.id } })
+      // From now the style holds the season and garment type; the request shows its (16 Dec 2026).
+      await tx.sampleRequest.update({
+        where: { id },
+        data: { styleId: style.id, season: style.season, garmentCategory: style.category },
+      })
       const refit = await refitDrafts(tx, request.rounds, style, request.customerId, { colours: style.colors })
       const route =
         (await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId })) ??
@@ -2171,7 +2192,11 @@ export async function actOnSample(
             'STYLE_TAKEN'
           )
       }
-      await tx.sampleRequest.update({ where: { id }, data: { styleId: style?.id ?? null } })
+      // A style linked holds the season and garment type; taken off, the request keeps what it had.
+      await tx.sampleRequest.update({
+        where: { id },
+        data: style ? { styleId: style.id, season: style.season, garmentCategory: style.category } : { styleId: null },
+      })
       const refit = await refitDrafts(tx, request.rounds, style, request.customerId, {
         colours: style?.colors ?? [],
         onlyWhenEmpty: true,
@@ -2261,6 +2286,10 @@ export async function actOnSample(
       const updated = await tx.style.update({
         where: { id: style.id },
         data: prepared as Prisma.StyleUncheckedUpdateInput,
+      })
+      await tx.sampleRequest.update({
+        where: { id },
+        data: { season: updated.season, garmentCategory: updated.category },
       })
       // A colour added to the style joins the drafts' grids; one taken off a grid by hand stays off.
       const had = new Set(style.colors.map((c) => c.toLowerCase()))
@@ -2534,8 +2563,17 @@ export async function sampleLookups(tx: Tx) {
       }),
     ])
   const opName = new Map(operations.map((o) => [o.id, o.name]))
+  // The request's garment, from the same list as the style form (16 Dec 2026).
+  const garmentTypes = (
+    await tx.dropdownValue.findMany({
+      where: { list: 'GARMENT_TYPE', isActive: true },
+      select: { label: true },
+      orderBy: { label: 'asc' },
+    })
+  ).map((v) => v.label)
   return {
     customers,
+    garmentTypes,
     brands,
     styles,
     sizes,

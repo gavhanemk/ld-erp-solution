@@ -724,6 +724,12 @@ export interface SampleRequestStyle {
   sizeGroupId: string | null
   colors: string[]
   isActive: boolean
+  /** How it is made (16 Dec 2026): shown above the construction table and on the tech pack. */
+  collarType?: string | null
+  sleeveType?: string | null
+  fit?: string | null
+  gsm?: number | null
+  fabricItem?: { name: string } | null
 }
 
 // ── Sourcing: buying for a sample (phase 3) ───────────────────────────────────

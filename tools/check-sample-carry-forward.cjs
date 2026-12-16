@@ -343,7 +343,75 @@ async function main() {
   await db.routing.updateMany({ where: { code: { startsWith: 'ZZCF-' } }, data: { isActive: false } })
   await db.dropdownValue.updateMany({ where: { list: 'GARMENT_TYPE', label: garment }, data: { isActive: false } })
 
-  // ── Later checks go here (task 5) ───────────────────────────────────────────
+  // ── The style is the one home of season and garment type ────────────────────
+  const fabricItem = await db.item.findUniqueOrThrow({ where: { id: 'sample-fabric' }, select: { id: true, name: true } })
+  // The style's lists hold the words it is made with (Masters → Dropdown Lists).
+  const listed = await Promise.all(
+    [['COLLAR_TYPE', zz('Button-down')], ['SLEEVE_TYPE', zz('Full sleeve')], ['FIT', zz('Relaxed')]].map(([list, label]) =>
+      db.dropdownValue.create({ data: { list, label } })
+    )
+  )
+  const homed = await newRequest({ season: 'SS-26', garmentCategory: 'Shirt' })
+  const homedStyle = await act(homed.id, 'CREATE_STYLE', {
+    name: zz('homed shirt'),
+    category: 'Shirt',
+    season: 'SS-27',
+    sizeGroupId: sizeRun,
+    colors: ['White'],
+    collarType: zz('Button-down'),
+    sleeveType: zz('Full sleeve'),
+    fit: zz('Relaxed'),
+    gsm: 120,
+    fabricItemId: fabricItem.id,
+  })
+  const reseasoned = await act(homed.id, 'UPDATE_STYLE', { season: 'AW-27' })
+  check('the request follows its style’s season and garment type', () => {
+    assert.equal(homedStyle.status, 200, JSON.stringify(homedStyle.body))
+    assert.equal(homedStyle.body.data.season, 'SS-27')
+    assert.equal(homedStyle.body.data.garmentCategory, 'Shirt')
+    assert.equal(reseasoned.status, 200, JSON.stringify(reseasoned.body))
+    assert.equal(reseasoned.body.data.season, 'AW-27')
+  })
+  const editOf = (doc, over) => ({
+    title: doc.title,
+    customerId: doc.customerId,
+    brandId: doc.brandId,
+    buyerRef: doc.buyerRef ?? '',
+    owner: doc.owner,
+    brief: doc.brief,
+    requiredAt: null,
+    buyerStyleRef: doc.buyerStyleRef ?? '',
+    season: doc.season ?? '',
+    garmentCategory: doc.garmentCategory ?? '',
+    reason: 'Carry-forward check edit',
+    ...over,
+  })
+  const homedNow = await read(homed.id)
+  const otherSeason = await act(homed.id, 'UPDATE_REQUEST', editOf(homedNow, { season: 'XX-99' }))
+  const sameSeason = await act(homed.id, 'UPDATE_REQUEST', editOf(homedNow, { title: zz('homed, renamed') }))
+  check('editing the request cannot change what the style holds', () => {
+    assert.notEqual(otherSeason.status, 200, JSON.stringify(otherSeason.body))
+    assert.match(otherSeason.body.message, new RegExp(`${homedNow.style.code}.*Edit style`))
+    assert.equal(sameSeason.status, 200, JSON.stringify(sameSeason.body))
+    assert.equal(sameSeason.body.data.season, 'AW-27')
+  })
+  const kurtaType = await db.dropdownValue.create({ data: { list: 'GARMENT_TYPE', label: zz('Kaftan'), behavesAs: 'ZF' } })
+  const offType = await db.dropdownValue.create({ data: { list: 'GARMENT_TYPE', label: zz('Cape'), behavesAs: 'ZC', isActive: false } })
+  const typeLookups = (await lookups()).garmentTypes
+  check('lookups offer the garment types of Dropdown Lists', () => {
+    assert.ok(Array.isArray(typeLookups), JSON.stringify(typeLookups))
+    assert.ok(typeLookups.includes(kurtaType.label))
+    assert.ok(!typeLookups.includes(offType.label))
+  })
+  await db.dropdownValue.deleteMany({ where: { id: { in: [kurtaType.id, offType.id] } } })
+  check('the request’s style carries its construction facts', () => {
+    const st = homedStyle.body.data.style
+    assert.deepEqual(
+      [st.collarType, st.sleeveType, st.fit, st.gsm, st.fabricItem?.name],
+      [zz('Button-down'), zz('Full sleeve'), zz('Relaxed'), 120, fabricItem.name]
+    )
+  })
+  await db.dropdownValue.deleteMany({ where: { id: { in: listed.map((x) => x.id) } } })
 
   console.log(`\n${passed} carry-forward checks passed on local lderp_sampling.`)
 }
