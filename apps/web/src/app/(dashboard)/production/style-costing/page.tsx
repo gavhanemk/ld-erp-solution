@@ -457,7 +457,7 @@ export default function StyleCostingPage() {
         <FormFrame
           icon={HelpCircle}
           title="How Style Costing is calculated"
-          subtitle="Every figure is what was actually spent on the MO, worked out as below."
+          subtitle="Every figure is real money spent on the MO."
           width="max-w-3xl"
           onClose={() => setShowHelp(false)}
           primary={
