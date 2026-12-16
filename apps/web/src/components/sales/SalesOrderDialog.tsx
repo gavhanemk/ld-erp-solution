@@ -402,7 +402,7 @@ function Field({
 function Mini({ label, className = '', children }: { label: string; className?: string; children: React.ReactNode }) {
   return (
     <label className={`block min-w-0 ${className}`}>
-      <span className="text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider">{label}</span>
+      <span className="text-muted-foreground mb-1 block text-xs font-medium">{label}</span>
       {children}
     </label>
   )
@@ -2098,7 +2098,7 @@ export function SalesOrderDialog({
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div
         ref={dialogRef}
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+        className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="so-dialog-title"
@@ -2461,7 +2461,7 @@ export function SalesOrderDialog({
                 icon={Package}
                 title="Item Details"
                 actions={
-                  <span className="text-muted-foreground text-xs tabular-nums">
+                  <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">
                     {totals.pieces.toLocaleString('en-IN')} pcs
                   </span>
                 }
@@ -2490,7 +2490,7 @@ export function SalesOrderDialog({
                           ['Disc %', COL.discount, 'right'],
                           ['GST', COL.tax, 'right'],
                           ['Amount', COL.amount, 'right'],
-                          ['', COL.actions, 'right'],
+                          ['Actions', COL.actions, 'right'],
                         ].map(([label, width, align], i) => (
                           <th
                             key={`${label}-${i}`}
@@ -2508,7 +2508,7 @@ export function SalesOrderDialog({
                         const f = boxes(p, i, true)
                         const zebra = i % 2 === 1 ? 'zebra-row' : 'bg-card'
                         const picked = !!(p.line.itemId || p.line.parentItemId)
-                        const label = 'text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider'
+                        const label = 'text-muted-foreground mb-1 block text-xs font-medium'
                         return (
                           // Keyed by the garment on a garment's row, so ticking a colour that comes first does not redraw it.
                           <Fragment key={p.line.parentItemId ? `g-${p.line.parentItemId}` : p.line.key}>
@@ -2593,10 +2593,11 @@ export function SalesOrderDialog({
                                 <td className="sticky left-0 z-10 bg-inherit" />
                                 <td colSpan={9} className="px-2 pb-3 pt-0">
                                   <div className="border-border bg-card rounded-lg border">
-                                    <div className="flex flex-wrap items-end gap-x-4 gap-y-2 px-3 py-2.5">
-                                      <Mini label="Size run" className="w-48 shrink-0">
+                                    <div className="bg-primary/[0.05] flex flex-wrap items-end gap-x-4 gap-y-2 rounded-t-lg px-3 py-2.5">
+                                      <div className="w-48 shrink-0">
+                                        <span className="text-primary mb-1 block text-xs font-semibold">Size Run</span>
                                         {f.runPicker}
-                                      </Mini>
+                                      </div>
                                       {f.colourGrid && <div className="min-w-0 basis-full">{f.colourGrid}</div>}
                                       {!f.colourGrid && p.run && (
                                         <>
@@ -2635,7 +2636,7 @@ export function SalesOrderDialog({
                                       }}
                                     >
                                       <Mini label="Fabric">{f.fabric}</Mini>
-                                      <Mini label="Print / design name">{f.printName}</Mini>
+                                      <Mini label="Print / Design Name">{f.printName}</Mini>
                                       <Mini label="Gender">{f.gender}</Mini>
                                       <Mini label="Description">{f.description}</Mini>
                                       {isJobWork && (
@@ -2644,7 +2645,7 @@ export function SalesOrderDialog({
                                           <Mini label="GST %">{f.jobGst}</Mini>
                                         </>
                                       )}
-                                      <Mini label="B-grade rate">{f.bRate}</Mini>
+                                      <Mini label="B-Grade Rate">{f.bRate}</Mini>
                                       <div className="min-w-0">
                                         <span className={label}>GST</span>
                                         {f.exempt}
@@ -2705,7 +2706,7 @@ export function SalesOrderDialog({
                               {f.colour}
                               {f.gender}
                             </div>
-                            <Mini label="Size run">{f.runPicker}</Mini>
+                            <Mini label="Size Run">{f.runPicker}</Mini>
                             {f.colourGrid ? (
                               f.colourGrid
                             ) : p.run ? (
@@ -2734,13 +2735,13 @@ export function SalesOrderDialog({
                           <>
                             <div className="grid grid-cols-2 gap-2">
                               <Mini label="Fabric">{f.fabric}</Mini>
-                              <Mini label="Print / design name">{f.printName}</Mini>
+                              <Mini label="Print / Design Name">{f.printName}</Mini>
                             </div>
                             <Mini label="Description">{f.description}</Mini>
                             <div className="grid grid-cols-3 gap-2">
                               {isJobWork && <Mini label="SAC / HSN">{f.jobHsn}</Mini>}
                               {isJobWork && <Mini label="GST %">{f.jobGst}</Mini>}
-                              <Mini label="B-grade rate">{f.bRate}</Mini>
+                              <Mini label="B-Grade Rate">{f.bRate}</Mini>
                             </div>
                             {f.exempt}
                           </>

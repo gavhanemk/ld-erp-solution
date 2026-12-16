@@ -543,7 +543,7 @@ export function DirectMoLines({
                             </>
                           ) : (
                             <label className="block">
-                              <span className="text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider">Pieces</span>
+                              <span className="text-muted-foreground mb-1 block text-xs font-medium">Pieces</span>
                               <StepInput
                                 className="form-input h-9 w-28 px-2 text-right text-sm tabular-nums"
                                 value={first.qty}

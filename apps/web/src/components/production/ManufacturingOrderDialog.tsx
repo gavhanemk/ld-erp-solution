@@ -576,7 +576,7 @@ export function ManufacturingOrderDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
-      <div ref={dialogRef} className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="mo-title">
+      <div ref={dialogRef} className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="mo-title">
         <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
@@ -768,10 +768,10 @@ export function ManufacturingOrderDialog({
                 title="What to make"
                 actions={
                   direct ? (
-                    <span className="text-muted-foreground text-xs tabular-nums">{pcs(total)} pcs</span>
+                    <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{pcs(total)} pcs</span>
                   ) : plan ? (
                     <div className="flex items-center gap-2">
-                      <span className="text-muted-foreground text-xs tabular-nums">{pcs(total)} pcs</span>
+                      <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{pcs(total)} pcs</span>
                       <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={fillLeft}>
                         <Wand2 size={13} /> Fill what&apos;s left
                       </button>

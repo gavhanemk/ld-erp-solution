@@ -255,7 +255,7 @@ function Field({
 function Mini({ label, className = '', children }: { label: string; className?: string; children: React.ReactNode }) {
   return (
     <label className={`block min-w-0 ${className}`}>
-      <span className="text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider">{label}</span>
+      <span className="text-muted-foreground mb-1 block text-xs font-medium">{label}</span>
       {children}
     </label>
   )
@@ -1035,7 +1035,7 @@ export function QuotationDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
-      <div ref={dialogRef} className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="qt-title">
+      <div ref={dialogRef} className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="qt-title">
         <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
@@ -1229,7 +1229,7 @@ export function QuotationDialog({
                 </div>
               </Section>
 
-              <Section icon={Package} title="Garments and rates" actions={<span className="text-muted-foreground text-xs tabular-nums">{totals.pieces.toLocaleString('en-IN')} pcs</span>}>
+              <Section icon={Package} title="Garments and rates" actions={<span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{totals.pieces.toLocaleString('en-IN')} pcs</span>}>
                 <p className="text-muted-foreground mb-2.5 text-xs">
                   {isJobWork ? (
                     <>Job work: the customer sends the fabric, so type the job charge per piece. The BOM&apos;s selling price is for our own garments and is not used here.</>
@@ -1447,7 +1447,7 @@ export function QuotationDialog({
                                 <td />
                                 <td colSpan={8} className="px-2 pb-2.5 pt-0">
                                   <div data-qt-sizes={p.l.group ?? p.l.key} className="border-border bg-secondary/40 flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border px-3 py-2">
-                                    <Mini label="Size run">
+                                    <Mini label="Size Run">
                                       {p.fixed ? (
                                         <span className="text-muted-foreground flex h-8 items-center text-[11px]">{groupById.get(p.groupId ?? '')?.name ?? 'The style’s own'}</span>
                                       ) : (
