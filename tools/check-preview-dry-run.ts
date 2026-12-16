@@ -266,6 +266,34 @@ async function main() {
     check('a send-out the save would refuse (more than the roll holds) is refused, and keeps nothing', over.status >= 400 && over.status < 500 && !!over.body?.message && (await jwState()) === jwBefore, { status: over.status, msg: over.body?.message })
   }
 
+  // ── Job work order: Save changes of a draft ──
+  {
+    const [worker, wash, poplin] = await Promise.all([
+      zzJobWorker(),
+      prisma.operation.findFirst({ where: { code: 'OP-WSH' }, select: { id: true } }),
+      prisma.item.findFirst({ where: { code: 'FAB-COT-001' }, select: { id: true } }),
+    ])
+    const orderBody = (qty: number, notes: string) => ({ jobWorkerId: worker.id, operationId: wash!.id, notes, lines: [{ inputItemId: poplin!.id, plannedQty: qty }] })
+    const made = await call('POST', '/inventory/job-work/orders', { ...orderBody(10, 'ZZTEST dry run'), release: false, requestId: `zz-dry-${Date.now()}` })
+    const draft = made.body?.data
+    try {
+      if (!draft?.id) throw new Error(`could not make a draft order: ${made.body?.message}`)
+      const orderState = async () =>
+        JSON.stringify({
+          orders: await prisma.jobWorkOrder.count(),
+          it: await prisma.jobWorkOrder.findUnique({ where: { id: draft.id }, select: { notes: true, updatedAt: true, lines: { select: { plannedQty: true } } } }),
+          series: await prisma.numberSeries.findMany({ where: { docType: 'JWO' }, select: { id: true, lastNumber: true } }),
+        })
+      const before = await orderState()
+      const e = await call('POST', `/inventory/job-work/orders/${draft.id}/preview`, orderBody(12, 'ZZTEST dry run edited'))
+      const o = e.body?.data?.order
+      check("a draft order's preview shows its own number and the edited order", e.status === 200 && o?.orderNumber === draft.orderNumber && o?.notes === 'ZZTEST dry run edited' && Number(o?.lines?.[0]?.plannedQty) === 12, { status: e.status, msg: e.body?.message, no: o?.orderNumber, notes: o?.notes, qty: o?.lines?.[0]?.plannedQty })
+      check('…and the saved draft is as it was, no number taken', (await orderState()) === before, { before, after: await orderState() })
+    } finally {
+      if (draft?.id) await call('POST', `/inventory/job-work/orders/${draft.id}/cancel`, { reason: 'ZZTEST dry run' })
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 
