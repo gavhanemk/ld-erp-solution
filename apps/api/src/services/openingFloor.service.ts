@@ -739,9 +739,15 @@ async function stillPlaced(tx: Tx, lineIds: string[], whole: boolean) {
   const lines = await tx.openingStockLine.findMany({
     where: { id: { in: uniq(lineIds) } },
     orderBy: { rowNo: 'asc' },
-    select: { id: true, rowNo: true, openingStockId: true, openingStock: { select: { number: true } }, bundle: { select: { id: true, code: true, moId: true } } },
+    select: { id: true, rowNo: true, openingStockId: true, openingStock: { select: { number: true } }, bundle: { select: { id: true, code: true, moId: true } }, mo: { select: { moNumber: true } } },
   })
-  for (const l of lines) if (!l.bundle) throw new AppError(`Row ${l.rowNo} is not on the production floor.`, 400, 'NOT_ON_FLOOR')
+  for (const l of lines) {
+    if (l.bundle) continue
+    // Moved from Process Stock as part of a balance (tools/move-opening-wip-to-floor.ts): on the floor
+    // with other pieces, in no bundle of its own.
+    if (l.mo) throw new AppError(`Row ${l.rowNo} went onto the production floor with other pieces of ${l.mo.moNumber}, so it cannot be taken back on its own.`, 400, 'PLACED_TOGETHER')
+    throw new AppError(`Row ${l.rowNo} is not on the production floor.`, 400, 'NOT_ON_FLOOR')
+  }
   const bundleOf = new Map(lines.map((l) => [l.bundle!.id, l]))
   const moIds = uniq(lines.map((l) => l.bundle!.moId)).sort()
   const events = lines.length

@@ -138,6 +138,7 @@ const MOVEMENT: Record<string, { label: string; cls: string }> = {
 const DOCUMENT: Record<string, string> = {
   OPENING_STOCK: 'Opening stock',
   OPENING_IMPORT: 'Opening stock',
+  OPENING_TO_FLOOR: 'Opening moved to the production floor',
   GRN: 'Goods receipt',
   GRN_EDITED: 'Goods receipt edited',
   GRN_CANCELLED: 'Goods receipt cancelled',
