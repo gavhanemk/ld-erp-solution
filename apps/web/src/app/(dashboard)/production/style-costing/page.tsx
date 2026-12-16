@@ -1,15 +1,33 @@
 'use client'
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, AlertTriangle, Calculator, ClipboardList, HelpCircle, IndianRupee, Package, RefreshCw, Search } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  AlertCircle,
+  AlertTriangle,
+  Calculator,
+  ChevronDown,
+  ChevronRight,
+  ClipboardList,
+  Download,
+  FileSpreadsheet,
+  FileText,
+  HelpCircle,
+  IndianRupee,
+  Loader2,
+  Package,
+  Printer,
+  RefreshCw,
+  Search,
+} from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { ExportButton } from '@/components/tables/ExportButton'
 import { ColumnsButton } from '@/components/tables/ColumnsButton'
 import { ScrollBothEnds } from '@/components/tables/ScrollBothEnds'
+import { useEscape } from '@/lib/useEscape'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import { describeReport, downloadReport } from '@/lib/reportDownload'
-import { STYLE_COSTING_EXAMPLE, STYLE_COSTING_GUIDE, STYLE_COSTING_SUMMARY } from '@ld-erp/shared'
+import { STYLE_COSTING_EXAMPLE, STYLE_COSTING_GUIDE, STYLE_COSTING_SUMMARY, styleCostingRollup, type StyleCostingStyle } from '@ld-erp/shared'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 
@@ -21,7 +39,7 @@ const GUIDE_ICON: Record<string, React.ElementType> = {
   Losses: AlertTriangle,
   Totals: Calculator,
 }
-import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
+import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, stylePeriod, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
 
 /**
  * The columns somebody may turn off on their own screen, as on the purchase
@@ -64,6 +82,164 @@ function figure(key: string, f: RegisterFigures): React.ReactNode {
   return kind === 'int' ? int(v ?? 0) : two(v ?? 0)
 }
 
+/** A column a style row and an MO row show the same way — everything but Sr., Style Code, SO No., MO No. and Production Date. */
+function commonCell(c: { key: string }, obj: RegisterFigures & { styleName: string; customer: string; colours: string; bomVersion: string; status: string }) {
+  switch (c.key) {
+    case 'styleName':
+      return (
+        <td key={c.key} className="min-w-[180px]">
+          {obj.styleName}
+        </td>
+      )
+    case 'customer':
+      return (
+        <td key={c.key} className="min-w-[150px]">
+          {obj.customer}
+        </td>
+      )
+    case 'colours':
+    case 'bomVersion':
+      return (
+        <td key={c.key} className="whitespace-nowrap">
+          {obj[c.key]}
+        </td>
+      )
+    case 'status':
+      return (
+        <td key={c.key} className="whitespace-nowrap">
+          <span className={STATUS_PILL[obj.status] ?? 'badge-neutral'}>{obj.status}</span>
+        </td>
+      )
+    default:
+      return (
+        <td key={c.key} className={`whitespace-nowrap text-right tabular-nums ${c.key === 'actual' ? 'font-semibold' : ''}`}>
+          {figure(c.key, obj)}
+        </td>
+      )
+  }
+}
+
+/**
+ * Export, with the owner's two options (16 Dec 2026, Style Costing: "when we
+ * export give two options detail mo wise or style wise users will select
+ * whatever they want") — asked every time, rather than tied to whatever the
+ * screen happens to have expanded.
+ */
+function StyleExportMenu({
+  onExport,
+  onPdf,
+  disabled,
+  label,
+}: {
+  onExport: (format: ExportFormat, view: 'style' | 'mo') => Promise<void>
+  onPdf: (view: 'style' | 'mo') => void
+  disabled?: boolean
+  label: string
+}) {
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState<string | null>(null)
+  const btnRef = useRef<HTMLButtonElement>(null)
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null)
+
+  // Same reasoning as the plain export menu: measured off the button at the
+  // moment of the press and drawn into the body, because `.glass-card`'s
+  // backdrop-filter makes it the containing block for anything `fixed` inside it.
+  const place = () => {
+    const r = btnRef.current?.getBoundingClientRect()
+    if (!r) return
+    const needed = 2 * 28 + 6 * 34 + 20
+    const below = window.innerHeight - r.bottom - 12
+    setPos({
+      top: below < needed && r.top > needed ? r.top - needed - 6 : r.bottom + 6,
+      right: Math.max(8, window.innerWidth - r.right),
+    })
+  }
+
+  useEscape(() => setOpen(false), open)
+  useEffect(() => {
+    if (!open) return
+    const shut = () => setOpen(false)
+    window.addEventListener('resize', shut)
+    window.addEventListener('scroll', shut, true)
+    return () => {
+      window.removeEventListener('resize', shut)
+      window.removeEventListener('scroll', shut, true)
+    }
+  }, [open])
+
+  const run = async (view: 'style' | 'mo', format: ExportFormat | 'pdf') => {
+    setOpen(false)
+    setBusy(`${view}-${format}`)
+    try {
+      if (format === 'pdf') onPdf(view)
+      else await onExport(format, view)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const ITEM = 'text-foreground hover:bg-secondary flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-sm transition-colors'
+  const group = (view: 'style' | 'mo', heading: string) => (
+    <div key={view}>
+      <div className="text-muted-foreground px-3 pb-1 pt-2 text-xs font-semibold uppercase tracking-wider">{heading}</div>
+      <button type="button" role="menuitem" className={ITEM} onClick={() => void run(view, 'pdf')}>
+        <Printer size={15} className="text-primary shrink-0" /> PDF / Print
+      </button>
+      <button type="button" role="menuitem" className={ITEM} onClick={() => void run(view, 'xlsx')}>
+        <FileSpreadsheet size={15} className="shrink-0 text-emerald-400" /> Excel (.xlsx)
+      </button>
+      <button type="button" role="menuitem" className={ITEM} onClick={() => void run(view, 'csv')}>
+        <FileText size={15} className="text-muted-foreground shrink-0" /> CSV (.csv)
+      </button>
+    </div>
+  )
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        disabled={disabled || busy !== null}
+        onClick={() => {
+          if (open) {
+            setOpen(false)
+            return
+          }
+          place()
+          setOpen(true)
+        }}
+        className="btn-ghost"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={busy ? 'Preparing...' : label}
+      >
+        {busy ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+        <span className="hidden sm:inline">{busy ? 'Preparing...' : label}</span>
+        {!busy && <ChevronDown size={13} className="hidden sm:block" />}
+      </button>
+
+      {open &&
+        pos &&
+        createPortal(
+          <>
+            <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
+            <div
+              role="menu"
+              aria-label={label}
+              className="border-border bg-card fixed z-50 min-w-[15rem] overflow-hidden rounded-xl border py-1 shadow-xl"
+              style={{ top: pos.top, right: pos.right }}
+            >
+              {group('style', 'Style-wise · one row per style')}
+              <div className="border-border my-1 border-t" role="separator" />
+              {group('mo', 'Detail · one row per MO')}
+            </div>
+          </>,
+          document.body
+        )}
+    </>
+  )
+}
+
 /**
  * Production → Style Costing: the master style-wise production costing
  * register, laid out as the owner's own sample (14 Dec 2026, "Master Style
@@ -95,6 +271,17 @@ export default function StyleCostingPage() {
   const [showHelp, setShowHelp] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+  // Which styles are open to their MOs (owner, 16 Dec 2026: "overall costing against
+  // that style … sub rows will contain all MOs created under that style"). Collapsed
+  // to start — a style's own total is the point of the row.
+  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const toggleExpand = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   // The columns on, kept in this browser. Every column until somebody turns one off;
   // read after the first paint so the server's page and the browser's agree.
@@ -205,6 +392,8 @@ export default function StyleCostingPage() {
 
   const rows = data?.rows ?? []
   const total = registerTotal(rows)
+  // One row per style, each MO rolled into it (owner, 16 Dec 2026) — the screen's only view now.
+  const styleRows = useMemo(() => styleCostingRollup(rows), [rows])
   const cols = REGISTER_GROUPS.flatMap((g) => g.cols.map((c) => ({ ...c, tone: g.tone })))
   // What the screen's table shows: the columns left on, and each group over those of its own.
   const shownCols = cols.filter((c) => isShown(c.key))
@@ -225,18 +414,39 @@ export default function StyleCostingPage() {
     return parts.join('   |   ')
   }, [data])
 
-  /** Excel: the sample's design, every style on one sheet. CSV: the same rows, for another system. */
-  const exportList = async (format: ExportFormat) => {
+  /**
+   * Excel: the sample's design, every style (or every MO) on one sheet. CSV:
+   * the same rows, for another system. Style-wise is built here from the
+   * same rolled-up rows the screen shows; MO-wise (detail) is the full
+   * register, unrolled.
+   */
+  const exportList = async (format: ExportFormat, view: 'style' | 'mo') => {
     setError(null)
     setMessage(null)
     try {
       if (format === 'xlsx') {
-        setMessage(describeReport(await downloadReport('style-costing', 'xlsx', params)))
+        setMessage(describeReport(await downloadReport('style-costing', 'xlsx', { ...params, view })))
+        return
+      }
+      if (view === 'style') {
+        await downloadRows({
+          rows: styleRows,
+          name: picked ? `style-costing-${picked.code}` : 'style-costing',
+          format,
+          columns: cols.map((c) => ({
+            header: c.head,
+            value: (s: StyleCostingStyle<RegisterRow>) => {
+              if (c.key === 'date') return s.dateFrom === s.dateTo ? new Date(s.dateFrom) : stylePeriod(s.dateFrom, s.dateTo)
+              const v = s[c.key as keyof StyleCostingStyle<RegisterRow>]
+              return v == null ? '' : (v as string | number)
+            },
+          })),
+        })
         return
       }
       await downloadRows({
         rows,
-        name: picked ? `style-costing-${picked.code}` : 'style-costing',
+        name: picked ? `style-costing-${picked.code}-detail` : 'style-costing-detail',
         format,
         columns: cols.map((c) => ({
           header: c.head,
@@ -253,9 +463,11 @@ export default function StyleCostingPage() {
     }
   }
 
-  /** The PDF: the same table, as filtered, on an A3 sheet on its side. */
-  const openPrint = () => {
-    window.open(`/print/style-costing${qs ? `?${qs}` : ''}`, '_blank', 'noopener')
+  /** The PDF: the same table, as filtered, on an A3 sheet on its side — one row per style or the full MO detail. */
+  const openPrint = (view: 'style' | 'mo') => {
+    const p = new URLSearchParams(params)
+    p.set('view', view)
+    window.open(`/print/style-costing?${p.toString()}`, '_blank', 'noopener')
   }
 
   if (!allowed) {
@@ -280,7 +492,7 @@ export default function StyleCostingPage() {
       <div className="page-header gap-3">
         <div className="min-w-0">
           <h1 className="page-title text-xl sm:text-2xl">Style Costing</h1>
-          <p className="page-subtitle">Master style-wise production costing: one row per MO — material, labour, job work, overhead, losses and the total actual cost.</p>
+          <p className="page-subtitle">Master style-wise production costing: one row per style, its MOs underneath — material, labour, job work, overhead, losses and the total actual cost.</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button type="button" className="btn-ghost" onClick={() => setShowHelp(true)} title="How the report is worked out">
@@ -288,7 +500,7 @@ export default function StyleCostingPage() {
             <span className="hidden sm:inline">How it&rsquo;s calculated</span>
           </button>
           <ColumnsButton columns={TOGGLEABLE_COLS} visible={visibleCols} onToggle={toggleColumn} onReset={resetColumns} disabled={!data} />
-          {mayExport && data && <ExportButton onExport={exportList} onPdf={openPrint} disabled={loading} label={picked ? `Export ${picked.code}` : 'Export'} />}
+          {mayExport && data && <StyleExportMenu onExport={exportList} onPdf={openPrint} disabled={loading} label={picked ? `Export ${picked.code}` : 'Export'} />}
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh" title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>
@@ -387,6 +599,15 @@ export default function StyleCostingPage() {
           <div className="border-border flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b px-4 py-3">
             <h2 className="text-sm font-semibold">Master Style-wise Production Costing Report</h2>
             <span className="text-muted-foreground text-xs">{covers}</span>
+            {styleRows.length > 0 && (
+              <button
+                type="button"
+                className="text-primary text-xs hover:underline"
+                onClick={() => setExpanded(expanded.size === styleRows.length ? new Set() : new Set(styleRows.map((s) => s.styleId)))}
+              >
+                {expanded.size === styleRows.length ? 'Collapse all' : 'Expand all'}
+              </button>
+            )}
             <span className="text-muted-foreground ml-auto hidden text-xs sm:inline">
               {picked ? (
                 <>
@@ -423,81 +644,106 @@ export default function StyleCostingPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {rows.map((r) => (
-                    <tr key={r.moId}>
-                      {shownCols.map((c) => {
-                        switch (c.key) {
-                          case 'sr':
-                            return (
-                              <td key={c.key} className="text-right tabular-nums">
-                                {r.sr}
-                              </td>
-                            )
-                          case 'styleCode':
-                            return (
-                              <td key={c.key} className="whitespace-nowrap font-mono">
-                                {styleId ? (
-                                  r.styleCode
-                                ) : (
-                                  <button type="button" className="text-primary hover:underline" onClick={() => setStyleId(r.styleId)} title="Show and export this style only">
-                                    {r.styleCode}
-                                  </button>
-                                )}
-                              </td>
-                            )
-                          case 'styleName':
-                            return (
-                              <td key={c.key} className="min-w-[180px]">
-                                {r.styleName}
-                              </td>
-                            )
-                          case 'customer':
-                            return (
-                              <td key={c.key} className="min-w-[150px]">
-                                {r.customer}
-                              </td>
-                            )
-                          case 'soNumber':
-                            return (
-                              <td key={c.key} className="whitespace-nowrap">
-                                {r.soNumber ?? '—'}
-                              </td>
-                            )
-                          case 'moNumber':
-                            return (
-                              <td key={c.key} className="whitespace-nowrap font-semibold">
-                                {r.moNumber}
-                              </td>
-                            )
-                          case 'date':
-                            return (
-                              <td key={c.key} className="whitespace-nowrap">
-                                {dmyOf(r.date)}
-                              </td>
-                            )
-                          case 'colours':
-                          case 'bomVersion':
-                            return (
-                              <td key={c.key} className="whitespace-nowrap">
-                                {r[c.key]}
-                              </td>
-                            )
-                          case 'status':
-                            return (
-                              <td key={c.key} className="whitespace-nowrap">
-                                <span className={STATUS_PILL[r.status] ?? 'badge-neutral'}>{r.status}</span>
-                              </td>
-                            )
-                          default:
-                            return (
-                              <td key={c.key} className={`whitespace-nowrap text-right tabular-nums ${c.key === 'actual' ? 'font-semibold' : ''}`}>
-                                {figure(c.key, r)}
-                              </td>
-                            )
-                        }
-                      })}
-                    </tr>
-                  ))}
+                  {styleRows.map((s) => {
+                    const isOpen = expanded.has(s.styleId)
+                    return (
+                      <Fragment key={s.styleId}>
+                        <tr className="bg-secondary/50 font-medium">
+                          {shownCols.map((c) => {
+                            switch (c.key) {
+                              case 'sr':
+                                return (
+                                  <td key={c.key} className="text-right tabular-nums">
+                                    {s.sr}
+                                  </td>
+                                )
+                              case 'styleCode':
+                                return (
+                                  <td key={c.key} className="whitespace-nowrap font-mono">
+                                    {styleId ? (
+                                      s.styleCode
+                                    ) : (
+                                      <button type="button" className="text-primary hover:underline" onClick={() => setStyleId(s.styleId)} title="Show and export this style only">
+                                        {s.styleCode}
+                                      </button>
+                                    )}
+                                  </td>
+                                )
+                              case 'soNumber':
+                                return (
+                                  <td key={c.key} className="whitespace-nowrap">
+                                    {s.soNumber}
+                                  </td>
+                                )
+                              case 'moNumber':
+                                return (
+                                  <td key={c.key} className="whitespace-nowrap">
+                                    <button
+                                      type="button"
+                                      className="text-primary inline-flex items-center gap-1 font-semibold hover:underline"
+                                      onClick={() => toggleExpand(s.styleId)}
+                                      title={isOpen ? "Hide this style's MOs" : "Show this style's MOs"}
+                                    >
+                                      {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                      {s.moNumber}
+                                    </button>
+                                  </td>
+                                )
+                              case 'date':
+                                return (
+                                  <td key={c.key} className="whitespace-nowrap">
+                                    {stylePeriod(s.dateFrom, s.dateTo)}
+                                  </td>
+                                )
+                              default:
+                                return commonCell(c, s)
+                            }
+                          })}
+                        </tr>
+                        {isOpen &&
+                          s.mos.map((r) => (
+                            <tr key={r.moId} className="text-muted-foreground">
+                              {shownCols.map((c) => {
+                                switch (c.key) {
+                                  case 'sr':
+                                    return (
+                                      <td key={c.key} className="text-right text-[11px] opacity-0">
+                                        —
+                                      </td>
+                                    )
+                                  case 'styleCode':
+                                    return (
+                                      <td key={c.key} className="text-muted-foreground whitespace-nowrap pl-5 font-mono text-[11px]">
+                                        {r.styleCode}
+                                      </td>
+                                    )
+                                  case 'soNumber':
+                                    return (
+                                      <td key={c.key} className="whitespace-nowrap">
+                                        {r.soNumber ?? '—'}
+                                      </td>
+                                    )
+                                  case 'moNumber':
+                                    return (
+                                      <td key={c.key} className="text-foreground whitespace-nowrap font-semibold">
+                                        {r.moNumber}
+                                      </td>
+                                    )
+                                  case 'date':
+                                    return (
+                                      <td key={c.key} className="whitespace-nowrap">
+                                        {dmyOf(r.date)}
+                                      </td>
+                                    )
+                                  default:
+                                    return commonCell(c, r)
+                                }
+                              })}
+                            </tr>
+                          ))}
+                      </Fragment>
+                    )
+                  })}
                 </tbody>
                 <tfoot>
                   <tr className="bg-secondary font-semibold">
@@ -505,7 +751,7 @@ export default function StyleCostingPage() {
                     <td />
                     <td className="whitespace-nowrap">Grand Total</td>
                     <td colSpan={recordSpan - 2} className="whitespace-nowrap">
-                      {rows.length} record{rows.length === 1 ? '' : 's'}
+                      {styleRows.length} style{styleRows.length === 1 ? '' : 's'} · {rows.length} MO{rows.length === 1 ? '' : 's'}
                     </td>
                     {shownCols.slice(recordSpan).map((c) => (
                       <td key={c.key} className="whitespace-nowrap text-right tabular-nums">

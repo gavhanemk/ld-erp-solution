@@ -103,6 +103,23 @@ export const dmy = (day: string) => {
 /** A moment, as its day reads in India: 14-Dec-2026. */
 export const dmyOf = (iso: string) => dmy(new Date(new Date(iso).getTime() + 330 * 60_000).toISOString())
 
+/**
+ * A style's earliest and latest production date, as one short line — the
+ * same month stays written once: "12–15 Dec 2026", not two full dates
+ * fighting the Production Date column for room.
+ */
+export function stylePeriod(fromIso: string, toIso: string): string {
+  if (!fromIso) return '—'
+  if (fromIso === toIso) return dmyOf(fromIso)
+  const ist = (iso: string) => new Date(new Date(iso).getTime() + 330 * 60_000)
+  const a = ist(fromIso)
+  const b = ist(toIso)
+  if (a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth()) {
+    return `${a.getUTCDate()}–${b.getUTCDate()} ${MONTHS[a.getUTCMonth()]} ${a.getUTCFullYear()}`
+  }
+  return `${dmyOf(fromIso)} – ${dmyOf(toIso)}`
+}
+
 /** The sample's six column groups, and the columns under each, in order. */
 export const REGISTER_GROUPS: Array<{ label: string; tone: string; cols: Array<{ key: string; head: string; kind: 'int' | 'text' | 'mtr' | 'money' }> }> = [
   {
