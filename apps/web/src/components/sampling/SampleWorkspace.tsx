@@ -802,6 +802,10 @@ export function SampleWorkspace({
                     lookups={lookups}
                     techPackShown={techPackRefFrom(request.attachments ?? [], round.specification.techPackRef)}
                     bomsById={request.bomsById ?? {}}
+                    makeBom={async () => {
+                      const updated = await act('MAKE_SAMPLE_BOM', {})
+                      return updated?.rounds.find((r) => r.id === round.id)?.specification ?? null
+                    }}
                     requestStyle={request.style}
                     onChooseStyle={() => setTab('Brief')}
                     requestId={request.id}

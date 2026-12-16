@@ -230,6 +230,67 @@ async function main() {
     assert.equal(b.lines[0].itemName, 'Example Cotton')
   })
 
+  // ── Handover hands the sample's own BOM to Masters ─────────────────────────
+  const white = [{ colour: 'White', sizes: [{ sizeId: M, qty: 2 }] }]
+  const toHand = await styled(['White'])
+  const handBom = (await bomFor(toHand.styleId, ['White'], [bomLine('sample-fabric', 1.5)])).body.data
+  const handRel = await act(toHand.id, 'RELEASE', fullSpec(toHand.styleId, { colours: white, boms: [ref(handBom, ['White'])] }))
+  assert.equal(handRel.status, 200, JSON.stringify(handRel.body))
+  // Judged and costed, straight in the database: the checks before this one cover those steps.
+  const handRound = newest(handRel.body.data)
+  await db.sampleRound.update({
+    where: { id: handRound.id },
+    data: { state: 'APPROVED', decision: { colours: { white: { colour: 'White', result: 'APPROVED', conditions: '', buyerName: 'Buyer', evidence: 'mail' } } } },
+  })
+  await db.sampleRequest.update({ where: { id: toHand.id }, data: { costFinalisedAt: new Date(), costSheet: { total: 0, perPiece: 0, pieces: 2, rounds: [] } } })
+  const bomsBefore = await db.bOM.count({ where: { styleId: toHand.styleId } })
+  const handed = await act(toHand.id, 'HANDOVER', { boms: [{ colour: 'White', bomId: null }], routingId: null, notes: 'Handed over in the sample BOM check' })
+  const bomsAfter = await db.bOM.count({ where: { styleId: toHand.styleId } })
+  check('handover links the sample’s own BOM and makes no copy', () => {
+    assert.equal(handed.status, 200, JSON.stringify(handed.body))
+    assert.equal(bomsAfter, bomsBefore)
+    const record = newest(handed.body.data).handover
+    assert.equal(record.boms[0].bomId, handBom.id)
+    assert.equal(record.boms[0].made, false)
+  })
+  const earlyAccept = await act(toHand.id, 'ACCEPT_HANDOVER', { notes: 'Accept' })
+  const lateApprove = await call('PATCH', `/masters/bom/${handBom.id}/approve`, {})
+  const accepted = await act(toHand.id, 'ACCEPT_HANDOVER', { notes: 'Accept' })
+  check('accept waits for that BOM, which approves once the style is in production', () => {
+    assert.notEqual(earlyAccept.status, 200, JSON.stringify(earlyAccept.body))
+    assert.equal(earlyAccept.body.code, 'BOM_NOT_APPROVED')
+    assert.equal(lateApprove.status, 200, JSON.stringify(lateApprove.body))
+    assert.equal(accepted.status, 200, JSON.stringify(accepted.body))
+  })
+
+  // ── Old typed lines become a BOM in one step ────────────────────────────────
+  const typedLine = (itemId, component, qtyPerPiece, colour = null) => ({
+    component, itemId, colour, departmentId: null, qtyPerPiece, wastagePct: 0, requiredQty: 0,
+    requiredOverride: false, overrideReason: '', source: 'PURCHASE', estRate: 80, remarks: '',
+  })
+  const typedAll = await styled()
+  await act(typedAll.id, 'SAVE_DRAFT', { colours: twoColours, materials: [typedLine('sample-fabric', 'Body', 1.5)] })
+  const madeOne = await act(typedAll.id, 'MAKE_SAMPLE_BOM', {})
+  check('old typed lines become a BOM in one step', () => {
+    assert.equal(madeOne.status, 200, JSON.stringify(madeOne.body))
+    const r = newest(madeOne.body.data)
+    assert.equal(r.specification.boms.length, 1)
+    assert.deepEqual(r.materials.map((m) => [m.itemId, m.colour, Number(m.qtyPerPiece), m.bomId]), [['sample-fabric', null, 1.5, r.specification.boms[0].bomId]])
+  })
+  const typedEach = await styled()
+  await act(typedEach.id, 'SAVE_DRAFT', {
+    colours: twoColours,
+    materials: [typedLine('sample-fabric', 'Body', 1.5), typedLine('sample-button', 'Front', 6, 'Navy')],
+  })
+  const madeTwo = await act(typedEach.id, 'MAKE_SAMPLE_BOM', {})
+  check('per-colour typed lines become a BOM per colour', () => {
+    assert.equal(madeTwo.status, 200, JSON.stringify(madeTwo.body))
+    const r = newest(madeTwo.body.data)
+    assert.deepEqual(r.specification.boms.map((b) => b.colours.join(',')).sort(), ['Navy', 'White'])
+    const navy = r.materials.filter((m) => m.colour === 'Navy').map((m) => m.itemId).sort()
+    assert.deepEqual(navy, ['sample-button', 'sample-fabric'])
+  })
+
   // ── Later checks (tasks 3, 6, 7) ────────────────────────────────────────────
 
   console.log(`\n${passed} sample BOM checks passed on local lderp_sampling.`)

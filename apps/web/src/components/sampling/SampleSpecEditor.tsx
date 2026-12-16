@@ -7,6 +7,7 @@ import type {
   SampleSpecContext,
   SampleSpecification,
 } from '@ld-erp/shared'
+import { can } from '@/lib/api'
 import { keyLabel, matches } from '@/lib/keys'
 import { cn } from '@/lib/utils'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
@@ -63,7 +64,10 @@ export function SampleSpecEditor({
   onItemsFound,
   techPackShown = '',
   bomsById = {},
+  makeBom,
 }: {
+  /** A round of typed lines made into Masters BOMs (MAKE_SAMPLE_BOM); the saved specification back. */
+  makeBom?: () => Promise<SampleSpecification | null>
   /** The Masters BOMs the request's rounds are made from (16 Dec 2026, part 2). */
   bomsById?: Record<string, SampleBomInfo>
   /** The newest tech pack made or uploaded (techPackRefFrom), shown in Round details. */
@@ -246,6 +250,25 @@ export function SampleSpecEditor({
                 bomsById={bomsById}
                 madeColours={draft.colours.filter((r) => Object.values(r.qty).some((q) => Number(q) > 0)).map((r) => r.colour)}
               />
+            )}
+            {draft.boms.length === 0 && draft.lines.some(lineHasData) && makeBom && can('masters', 'create') && (
+              <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5 text-sm">
+                <span className="min-w-0 flex-1">
+                  These lines were typed before the sample BOM became the style’s Masters BOM. Make them its BOM, then
+                  change them in the BOM form.
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary h-8 px-3 text-xs"
+                  disabled={busy}
+                  onClick={async () => {
+                    const result = await makeBom()
+                    if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
+                  }}
+                >
+                  Make the BOM from these lines
+                </button>
+              </div>
             )}
             {(draft.boms.length > 0 || draft.lines.some(lineHasData)) && (
               <MaterialsTab

@@ -244,6 +244,7 @@ export const sampleActionSchema = z.object({
   roundId: id.optional(),
   action: z.enum([
     'SAVE_DRAFT',
+    'MAKE_SAMPLE_BOM',
     'UPDATE_REQUEST',
     'SAVE_SPEC',
     'RELEASE',

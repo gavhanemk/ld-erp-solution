@@ -31,7 +31,8 @@ import type { Lookups, SampleRequest, SampleRound } from './types'
 const joinAnd = (list: string[]) =>
   list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
 
-type Plan = Array<{ colour: string; revision: number; lines: number }>
+/** Per approved colour: its round, the lines a draft would be made from, and the sample's own BOM's version when the round was made from Masters BOMs (16 Dec 2026). */
+type Plan = Array<{ colour: string; revision: number; lines: number; ownBom: string | null }>
 
 export function SampleHandoverSection({
   request,
@@ -72,6 +73,10 @@ export function SampleHandoverSection({
     revision: f.round.revision,
     lines: handoverBomLines(f.round, f.colour, sheet?.rounds.find((r) => r.roundId === f.round.id) ?? null).lines
       .length,
+    ownBom:
+      (normaliseSpec(f.round.specification).boms ?? []).find(
+        (b) => !b.colours.length || b.colours.some((c) => colourKey(c) === colourKey(f.colour))
+      )?.version ?? null,
   }))
   // What the server would refuse before anything is chosen.
   const offStyle = style ? from.filter((f) => !style.colors.some((c) => colourKey(c) === colourKey(f.colour))) : []
@@ -128,7 +133,9 @@ export function SampleHandoverSection({
             {plan.map((p) => (
               <li key={p.colour}>
                 {p.colour}:{' '}
-                {p.lines
+                {p.ownBom
+                  ? `its sample BOM v${p.ownBom}, which Masters approves after the handover — no copy is made.`
+                  : p.lines
                   ? `a draft BOM from round ${p.revision} (${plural(p.lines, 'line')}), priced at what the sample paid, or a BOM Masters has approved.`
                   : `round ${p.revision} has no material for it, so it needs a BOM Masters has approved.`}
               </li>
@@ -236,7 +243,7 @@ function HandoverWindow({
   const [notes, setNotes] = useState('')
   const { busy, error, run } = useSave()
   const latestMade = plan.reduce((a, p) => Math.max(a, p.revision), 0)
-  const empty = plan.filter((p) => !boms[p.colour] && p.lines === 0)
+  const empty = plan.filter((p) => !boms[p.colour] && p.lines === 0 && !p.ownBom)
   const noRoute = !routingId && !routeOk
   return (
     <MakingWindow
@@ -284,8 +291,10 @@ function HandoverWindow({
                   autoFocus={i === 0}
                   onChange={(e) => setBoms({ ...boms, [p.colour]: e.target.value })}
                 >
-                  <option value="" disabled={!p.lines}>
-                    {p.lines
+                  <option value="" disabled={!p.lines && !p.ownBom}>
+                    {p.ownBom
+                      ? `Its sample BOM v${p.ownBom} (approved in Masters after handover)`
+                      : p.lines
                       ? `Make a draft from round ${p.revision} (${plural(p.lines, 'line')})`
                       : `Round ${p.revision} has no material for it: pick an approved BOM`}
                   </option>
@@ -297,7 +306,9 @@ function HandoverWindow({
                 </SmartSelect>
               ) : (
                 <p className="form-input bg-transparent text-sm">
-                  {p.lines
+                  {p.ownBom
+                    ? `Its sample BOM v${p.ownBom} (approved in Masters after handover)`
+                    : p.lines
                     ? `A draft made from round ${p.revision} (${plural(p.lines, 'line')})`
                     : `Round ${p.revision} has no material for ${p.colour}, and no BOM of the style is approved for it.`}
                 </p>

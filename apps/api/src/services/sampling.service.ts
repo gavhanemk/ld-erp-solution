@@ -27,6 +27,7 @@ export const storeLineStores: Prisma.WarehouseWhereInput = {
   kind: { notIn: [...NOT_OFFERED_KINDS, ...STORE_LINE_REFUSED_KINDS] },
 }
 import { checkRouteSteps, routingsFor } from './route.service'
+import { nextBomVersion } from './bom.service'
 import { assertContractorsFit } from './routing.service'
 import { liveSampleOrders, sampleOrderLine, sampleOrderSelect } from './sampleSourcing.service'
 import { MAKING_COST_ACTIONS, actOnMaking, makingSteps, syncMaking } from './sampleMaking.service'
@@ -1551,6 +1552,74 @@ export async function actOnSample(
         data: { ...d, ...intake, requiredAt: d.requiredAt ? new Date(d.requiredAt) : null },
       })
       detail = { reason, before, after: { ...d, ...intake } }
+      break
+    }
+    case 'MAKE_SAMPLE_BOM': {
+      // A round typed before the sample BOM was the Masters BOM (16 Dec 2026, part 2): its
+      // lines become DRAFT BOMs of its style — one for every colour when no line names a
+      // colour, else one per colour it makes — and the round is made from them.
+      if (round.state !== 'DRAFT') fail('Released specifications are frozen. Make a new round to change them.')
+      if ((spec.boms ?? []).length) fail('This round is already made from a BOM.', 'HAS_BOM')
+      if (!userCan(actor, 'masters', 'create')) fail('Making a BOM needs Masters → BOM rights.', 'FORBIDDEN')
+      const styleId = request.styleId
+      if (!styleId) fail('Make or link the style first: the BOM is the style’s.', 'NO_STYLE')
+      const typed = currentLines(round).filter((l) => l.itemId)
+      if (!typed.length) fail('This round has no material lines to make a BOM from.', 'NO_LINES')
+      const made = spec.colours
+        .filter((c) => c.colour.trim() && c.sizes.some((z) => Number(z.qty) > 0))
+        .map((c) => c.colour)
+      const groups = typed.every((l) => !l.colour)
+        ? [{ colours: made, lines: typed }]
+        : made
+            .map((c) => ({ colours: [c], lines: typed.filter((l) => !l.colour || l.colour.toLowerCase() === c.toLowerCase()) }))
+            .filter((g) => g.lines.length)
+      const refs: SampleRoundBom[] = []
+      for (const g of groups) {
+        const version = await nextBomVersion(tx, styleId!, g.colours[0] ?? null)
+        const bom = await tx.bOM.create({
+          data: {
+            styleId: styleId!,
+            version,
+            color: g.colours[0] ?? null,
+            colors: g.colours,
+            status: 'DRAFT',
+            notes: `Made from sample ${request.number} round ${round.revision}'s material lines.`,
+            lines: {
+              create: g.lines.map((l, i) => {
+                const effective = Math.round(l.qtyPerPiece * (1 + l.wastagePct / 100) * 10000) / 10000
+                return {
+                  componentItemId: l.itemId,
+                  component: l.component.trim() || null,
+                  departmentId: l.departmentId,
+                  qtyPerUnit: l.qtyPerPiece,
+                  wastagePercent: l.wastagePct,
+                  effectiveQty: effective,
+                  unitCost: l.estRate,
+                  totalCost: l.estRate === null ? null : Math.round(effective * l.estRate * 10000) / 10000,
+                  sortOrder: i,
+                }
+              }),
+            },
+          },
+        })
+        refs.push({ bomId: bom.id, version, colours: g.colours })
+      }
+      // What was set for this sample stays where a line is found again in its BOM.
+      const previous = typed.map((l) => ({
+        ...l,
+        bomId: (refs.find((r) => !l.colour || r.colours.some((c) => c.toLowerCase() === l.colour!.toLowerCase())) ?? refs[0]).bomId,
+      }))
+      const nextSpec = { ...spec, boms: refs }
+      const built = await fromRoundBoms(tx, nextSpec, styleId, previous, undefined)
+      const materials = await syncBomRows(tx, round, nextSpec, built!.materials, {
+        draft: true,
+        customerId: request.customerId,
+      })
+      await tx.sampleRound.update({
+        where: { id: round.id },
+        data: { specification: json({ ...nextSpec, boms: built!.boms, materials }) },
+      })
+      detail = { boms: refs }
       break
     }
     case 'SAVE_DRAFT': {
