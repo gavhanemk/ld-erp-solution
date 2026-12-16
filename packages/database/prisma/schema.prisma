@@ -873,6 +873,8 @@ model User {
   uploadedNoteFiles    PurchaseNoteAttachment[]    @relation("NoteAttachmentUploadedBy")
   approvedBOMs         BOM[]                       @relation("BOMApprovedBy")
   pricedBOMs           BOM[]                       @relation("BOMPricedBy")
+  bomsCreated          BOM[]                       @relation("BOMCreatedBy")
+  bomsUpdated          BOM[]                       @relation("BOMUpdatedBy")
   styleStepsStarted    StyleStepRun[]              @relation("StyleStepStartedBy")
   styleStepsStopped    StyleStepRun[]              @relation("StyleStepStoppedBy")
   styleStepsSkipped    StyleStepRun[]              @relation("StyleStepSkippedBy")
@@ -1696,7 +1698,16 @@ model BOM {
   pricedAt      DateTime?
   notes         String?
   createdAt     DateTime  @default(now())
+  /// Who made it, and who changed it last — shown beside updatedAt, the same
+  /// as a routing's. Any save counts: the components, the costing, the
+  /// routing or base size, notes, or switching it off the dropdown. Empty on
+  /// BOMs from before 16 Dec 2026 that nobody has changed since (filled from
+  /// the audit log, which already recorded every one of them).
+  createdById   String?
+  createdBy     User?     @relation("BOMCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   updatedAt     DateTime  @updatedAt
+  updatedById   String?
+  updatedBy     User?     @relation("BOMUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
   lines     BOMLine[]
   /// Sample material rows built from this BOM (a sample's draft BOM, 16 Dec 2026).

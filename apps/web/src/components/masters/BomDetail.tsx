@@ -1,11 +1,36 @@
 'use client'
 
-import { Fragment, useMemo } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { Archive, CheckCircle2, Equal, PencilLine, Plus } from 'lucide-react'
-import { can } from '@/lib/api'
+import { api, can } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { itemShade } from '@/lib/items'
 import type { Bom } from '@/components/masters/BomFormDialog'
+
+/** One other BOM of this style and colour — a version to compare this one against. */
+interface SiblingVersion {
+  id: string
+  version: string
+  color: string | null
+  colors: string[]
+  status: string
+  createdAt: string
+  createdBy: { id: string; name: string } | null
+  approvedBy: { id: string; name: string } | null
+  approvedAt: string | null
+  isThis: boolean
+}
+/** One entry of a BOM's change log: who did what to it, and when. */
+interface HistoryEntry {
+  id: string
+  at: string
+  by: string | null
+  what: string
+  changes: string[]
+}
+
+const when = (iso: string) =>
+  new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
 
 /*
  * One BOM in full, read-only: what its status means, the cost of one piece as
@@ -39,6 +64,25 @@ export function BomDetail({ bom }: { bom: Bom }) {
   // Labour, overhead, cost and price reach only those who may approve masters;
   // the API leaves them out for everyone else, who see material alone.
   const canCost = can('masters', 'approve')
+  // Who changed it, and when, and its other versions — fetched once, quietly: a
+  // history that failed to load should never be why the rest of this BOM does not show.
+  const [history, setHistory] = useState<HistoryEntry[] | null>(null)
+  const [versions, setVersions] = useState<SiblingVersion[] | null>(null)
+  useEffect(() => {
+    setHistory(null)
+    setVersions(null)
+    api
+      .get<{ data: { history: HistoryEntry[]; versions: SiblingVersion[] } }>(`/masters/bom/${bom.id}/history`)
+      .then((res) => {
+        setHistory(res.data.history)
+        setVersions(res.data.versions)
+      })
+      .catch(() => {
+        setHistory([])
+        setVersions([])
+      })
+  }, [bom.id])
+
   const material = num(bom.totalCost)
   const labour = num(bom.labourCost)
   const jobWork = num(bom.jobWorkCost)
@@ -116,6 +160,18 @@ export function BomDetail({ bom }: { bom: Bom }) {
                 </p>
               )}
               <p className="text-xs text-muted-foreground">{note.body}</p>
+              {bom.createdBy && (
+                <p className="text-xs text-muted-foreground">
+                  Made by <span className="text-foreground">{bom.createdBy.name}</span>
+                  {bom.createdAt && ` on ${formatDate(bom.createdAt)}`}
+                  {bom.updatedBy && bom.updatedAt && bom.createdAt && Math.abs(new Date(bom.updatedAt).getTime() - new Date(bom.createdAt).getTime()) > 5000 && (
+                    <>
+                      {' '}
+                      · last changed by <span className="text-foreground">{bom.updatedBy.name}</span> on {formatDate(bom.updatedAt)}
+                    </>
+                  )}
+                </p>
+              )}
               {bom.approvedBy && (
                 <p className="text-xs text-muted-foreground">
                   Approved by <span className="text-foreground">{bom.approvedBy.name}</span>
@@ -449,6 +505,94 @@ export function BomDetail({ bom }: { bom: Bom }) {
               <p className="whitespace-pre-line text-sm text-foreground">{bom.notes}</p>
             </section>
           )}
+
+          {/* Every version of this style and colour, so this one's place among them is plain to see. */}
+          {(versions === null || versions.length > 1) && (
+            <section className="space-y-2">
+              <h3 className={sectionTitle}>Other versions of {bom.style?.code ?? 'this style'}{bom.color ? ` — ${bom.color}` : ''}</h3>
+              {versions === null ? (
+                <div className="skeleton h-16 w-full rounded-lg" />
+              ) : (
+                <div className="overflow-x-auto rounded-lg border border-border">
+                  <table className="w-full text-sm">
+                    <thead className="bg-secondary/60">
+                      <tr className="border-b border-border">
+                        <th className={cn(th, 'text-left')}>Version</th>
+                        <th className={cn(th, 'text-left')}>Status</th>
+                        <th className={cn(th, 'text-left')}>Made by</th>
+                        <th className={cn(th, 'text-left')}>Approved by</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {versions.map((v) => (
+                        <tr key={v.id} className={cn('border-b border-border/50 last:border-0', v.isThis && 'bg-primary/5')}>
+                          <td className={cn(td, 'font-mono')}>
+                            v{v.version}
+                            {v.isThis && <span className="text-primary ml-1.5 text-xs font-semibold">(this one)</span>}
+                          </td>
+                          <td className={cn(td, 'text-xs text-muted-foreground')}>{v.status === 'DRAFT' ? 'Draft' : v.status === 'APPROVED' ? 'Approved' : 'Obsolete'}</td>
+                          <td className={cn(td, 'text-xs text-muted-foreground')}>
+                            {v.createdBy ? <span className="text-foreground">{v.createdBy.name}</span> : '—'}
+                            {v.createdAt && ` · ${formatDate(v.createdAt)}`}
+                          </td>
+                          <td className={cn(td, 'text-xs text-muted-foreground')}>
+                            {v.approvedBy ? (
+                              <>
+                                <span className="text-foreground">{v.approvedBy.name}</span>
+                                {v.approvedAt && ` · ${formatDate(v.approvedAt)}`}
+                              </>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Who changed what on it, and when — the audit trail (owner, 16 Dec 2026: "every
+              change made in BOM should get logged properly"). */}
+          <section className="space-y-2">
+            <h3 className={sectionTitle}>History</h3>
+            {history === null ? (
+              <div className="space-y-2">
+                {Array.from({ length: 2 }).map((_, i) => (
+                  <div key={i} className="skeleton h-9 w-full rounded-lg" />
+                ))}
+              </div>
+            ) : history.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Nothing recorded for it yet.</p>
+            ) : (
+              <ol className="relative space-y-3 border-l border-border pl-4">
+                {history.map((h, i) => (
+                  <li key={h.id} className="relative">
+                    <span
+                      className={cn('absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-card', i === 0 ? 'bg-primary' : 'bg-muted-foreground/50')}
+                      aria-hidden
+                    />
+                    <p className="text-sm">
+                      <span className="font-semibold text-foreground">{h.what}</span>
+                      <span className="text-muted-foreground">
+                        {' '}
+                        · {h.by ?? 'Someone'} · {when(h.at)}
+                      </span>
+                    </p>
+                    {h.changes.length > 0 && (
+                      <ul className="mt-0.5 space-y-0.5 text-xs text-muted-foreground">
+                        {h.changes.map((c, j) => (
+                          <li key={j}>{c}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </section>
     </div>
   )
 }
