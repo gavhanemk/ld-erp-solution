@@ -49,7 +49,15 @@ export interface Lookups {
   /** The materials a sample BOM line can name, as the BOM's picker shows them. */
   items: SampleItemOption[]
   boms: Array<{ id: string; styleId: string; color: string | null; version: string }>
-  routings: Array<Choice & { styleId: string | null; category: string | null; version: number }>
+  routings: Array<
+    Choice & {
+      styleId: string | null
+      category: string | null
+      version: number
+      /** Its steps in order, to tell a sample's route that is still this routing (16 Dec 2026). */
+      steps?: Array<{ operationId: string | null; execution: string }>
+    }
+  >
   /** What a round's making route is built from: the Operation master, in floor order. */
   operations: LookupOperation[]
   departments: Array<Choice & { code: string }>

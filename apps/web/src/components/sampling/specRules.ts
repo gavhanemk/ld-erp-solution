@@ -26,6 +26,7 @@ import {
   type SampleSpecGap,
   type SampleSpecSection,
   type SampleSpecification,
+  type SampleConstructionRow,
 } from '@ld-erp/shared'
 import type { Lookups, LookupOperation } from './types'
 
@@ -117,7 +118,12 @@ export interface SpecDraft {
   points: MeasurePoint[]
   lines: EditLine[]
   route: EditStep[]
+  /** The routing the route was filled from (16 Dec 2026); null for the usual route or one typed. */
+  routeFrom: string | null
+  /** The construction table, each row keyed for the screen. */
+  constructionRows: ConstructionEditRow[]
 }
+export type ConstructionEditRow = SampleConstructionRow & { key: string }
 export type SpecDetail = 'milestone' | 'construction' | 'techPackRef' | 'patternRef' | 'notes'
 
 let seq = 0
@@ -297,6 +303,8 @@ export function toSpec(d: SpecDraft): SampleSpecification {
     route: d.route.filter((s) => !blankStep(s)).map(({ key: _key, ...s }) => s),
     materials: d.lines.filter((l) => !blankLine(l)).map((l) => bomLineOf(l, { colours })),
     notes: d.notes,
+    constructionRows: d.constructionRows.map(({ key: _key, ...r }) => r),
+    routeFrom: d.routeFrom,
   }
 }
 
@@ -363,6 +371,11 @@ export function fromSpec(
     points: keyed(pointsOf(spec.measurements), prev?.points),
     lines: keyed(lines, prev?.lines),
     route: keyed(stepsOf(processDepartments(spec.route, opts.operations)), prev?.route),
+    routeFrom: spec.routeFrom ?? null,
+    constructionRows: keyed(
+      (spec.constructionRows ?? []).map((r) => ({ ...r, key: nextKey('c') })),
+      prev?.constructionRows
+    ),
   }
 }
 /** Each step with a process in use done by that process's own department. */
@@ -389,12 +402,13 @@ export function changedTabs(now: SampleSpecification, saved: SampleSpecification
     s.patternRef,
     s.notes,
     s.colours,
+    s.constructionRows,
   ]
   return {
     style: !same(details(now), details(saved)),
     measurements: !same(now.measurements, saved.measurements),
     materials: !same(now.materials, saved.materials),
-    route: !same(now.route, saved.route),
+    route: !same(now.route, saved.route) || (now.routeFrom ?? null) !== (saved.routeFrom ?? null),
   } satisfies Record<SpecTab, boolean>
 }
 

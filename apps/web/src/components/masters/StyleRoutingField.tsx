@@ -276,7 +276,7 @@ export function StyleRoutingField({
         // Once one is made here, the line above already says where it goes.
         !draft && (
           <p className="text-muted-foreground text-xs">
-            A routing picked or made here fills this sample’s route in the specification when you save, where it can still be changed. Left as it is, the route stays as it is. The production routing is made from the route at handover.
+            A routing picked or made here fills this sample’s route in the specification when you save, where it can still be changed. Left as it is on a new style, the sample’s route follows the routing shown, unless the route was already changed. The production routing is made from the route at handover.
           </p>
         )
       ) : (

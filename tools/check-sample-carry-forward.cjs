@@ -292,7 +292,58 @@ async function main() {
     assert.equal(newest(relTyped.body.data).specification.techPackRef, 'BY-TP-7')
   })
 
-  // ── Later checks go here (tasks 4–5) ────────────────────────────────────────
+  // ── The route fills from the routing the style already has ──────────────────
+  // A garment of the check's own, so no other check's styles take its routing.
+  await db.routing.updateMany({ where: { code: { startsWith: 'ZZCF-' } }, data: { isActive: false } })
+  const garment = `Zz Kurta ${stamp}`
+  await db.dropdownValue.create({ data: { list: 'GARMENT_TYPE', label: garment, behavesAs: 'ZK' } })
+  const routeOps = [opOf['EX-CUT'], opOf['OP-STI'], opOf['OP-FIN']]
+  const routingFor = (code, data) =>
+    db.routing.create({
+      data: {
+        code,
+        name: zz(code),
+        ...data,
+        steps: { create: routeOps.map((op, i) => ({ sequence: i + 1, operationId: op.id, departmentId: op.departmentId, execution: 'IN_HOUSE' })) },
+      },
+    })
+  const garmentRouting = await routingFor(`ZZCF-G-${stamp}`, { category: garment })
+  const kurta = await newRequest()
+  const autoRoute = await act(kurta.id, 'CREATE_STYLE', { name: zz('kurta'), category: garment, sizeGroupId: sizeRun, colors: ['White'] })
+  check('a new style with no routing picked takes its garment type’s routing', () => {
+    assert.equal(autoRoute.status, 200, JSON.stringify(autoRoute.body))
+    const s = newest(autoRoute.body.data).specification
+    assert.deepEqual(s.route.map((x) => x.operationId), routeOps.map((o) => o.id))
+    assert.equal(s.routeFrom, garmentRouting.id)
+  })
+  const typedFirst = await newRequest()
+  await act(typedFirst.id, 'SAVE_DRAFT', { route: [step(opOf['EX-CUT']), step(opOf['OP-STI'])] })
+  const keptRoute = await act(typedFirst.id, 'CREATE_STYLE', { name: zz('kurta 2'), category: garment, sizeGroupId: sizeRun, colors: ['White'] })
+  check('a route already changed is not replaced', () => {
+    assert.equal(keptRoute.status, 200, JSON.stringify(keptRoute.body))
+    const s = newest(keptRoute.body.data).specification
+    assert.deepEqual(s.route.map((x) => x.operationId), [opOf['EX-CUT'].id, opOf['OP-STI'].id])
+    assert.equal(s.routeFrom, null)
+  })
+  const ownRouting = await routingFor(`ZZCF-S-${stamp}`, { styleId: prodStyle.id })
+  const linkOwn = await newRequest()
+  const linkedOwn = await act(linkOwn.id, 'LINK_STYLE', { styleId: prodStyle.id })
+  check('linking a production style takes its own routing', () => {
+    assert.equal(linkedOwn.status, 200, JSON.stringify(linkedOwn.body))
+    const s = newest(linkedOwn.body.data).specification
+    assert.deepEqual(s.route.map((x) => x.operationId), routeOps.map((o) => o.id))
+    assert.equal(s.routeFrom, ownRouting.id)
+  })
+  const routingLookups = (await lookups()).routings
+  check('lookups carry each routing’s steps', () => {
+    const r = routingLookups.find((x) => x.id === garmentRouting.id)
+    assert.deepEqual(r.steps, routeOps.map((o) => ({ operationId: o.id, execution: 'IN_HOUSE' })))
+  })
+  // Out of the way of the other checks.
+  await db.routing.updateMany({ where: { code: { startsWith: 'ZZCF-' } }, data: { isActive: false } })
+  await db.dropdownValue.updateMany({ where: { list: 'GARMENT_TYPE', label: garment }, data: { isActive: false } })
+
+  // ── Later checks go here (task 5) ───────────────────────────────────────────
 
   console.log(`\n${passed} carry-forward checks passed on local lderp_sampling.`)
 }

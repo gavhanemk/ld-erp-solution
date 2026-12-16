@@ -676,6 +676,12 @@ const sample = () => ({
     }),
   ],
   notes: '',
+  // The construction table and where the route came from (16 Dec 2026).
+  constructionRows: [
+    { area: 'Collar', seam: '301 lockstitch', spi: 12, finish: '', notes: '' },
+    { area: 'Cuff', seam: '', spi: null, finish: '', notes: '' },
+  ],
+  routeFrom: 'routing-1',
 })
 const ctxOf = (hasBuyer = true) => ({
   style: { colors: ['White', 'Navy', 'Sky'], sizeIds: run },
@@ -685,6 +691,9 @@ const ctxOf = (hasBuyer = true) => ({
 check('the editor keeps a saved round exactly as the server has it', () => {
   const s = sample()
   const draft = spec2.fromSpec(s, { runSizeIds: run })
+  // Each construction row has a key on screen, and goes back without it.
+  assert.ok(draft.constructionRows.every((r) => typeof r.key === 'string' && r.key))
+  assert.equal(draft.routeFrom, 'routing-1')
   assert.deepEqual(draft.sizeIds, ['m', 'l'])
   assert.deepEqual(spec2.toSpec(draft), s)
   // Every line goes back with its own row id.
@@ -3622,6 +3631,17 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.equal(reads, 3)
     assert.deepEqual(later, { items: ['read 3'] })
     assert.deepEqual(cache.held(), { items: ['read 3'] })
+  })
+  // Handover reuses the routing a route was filled from while the route still matches it (16 Dec 2026).
+  const { routeMatchesRouting } = require('../packages/shared/src/sampleHandover.ts')
+  check('a route matches its routing only with the same processes, in order, done the same way', () => {
+    const a = { operationId: 'a', execution: 'IN_HOUSE' }
+    const b = { operationId: 'b', execution: 'IN_HOUSE' }
+    assert.equal(routeMatchesRouting([a, b], [a, b]), true)
+    assert.equal(routeMatchesRouting([a, b], [a, { ...b, execution: 'OUTSOURCED' }]), false)
+    assert.equal(routeMatchesRouting([a, b], [b, a]), false)
+    assert.equal(routeMatchesRouting([a], [a, b]), false)
+    assert.equal(routeMatchesRouting([], []), false)
   })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {

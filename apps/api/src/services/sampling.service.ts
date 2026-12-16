@@ -26,7 +26,8 @@ export const storeLineStores: Prisma.WarehouseWhereInput = {
   isActive: true,
   kind: { notIn: [...NOT_OFFERED_KINDS, ...STORE_LINE_REFUSED_KINDS] },
 }
-import { checkRouteSteps } from './route.service'
+import { checkRouteSteps, routingsFor } from './route.service'
+import { routeMatchesRouting } from '../../../../packages/shared/src/sampleHandover'
 import { assertContractorsFit } from './routing.service'
 import { liveSampleOrders, sampleOrderLine, sampleOrderSelect } from './sampleSourcing.service'
 import { MAKING_COST_ACTIONS, actOnMaking, makingSteps, syncMaking } from './sampleMaking.service'
@@ -773,7 +774,36 @@ async function routeFromStyleForm(
   if (!draft) return null
   const spec = normaliseSpec(draft.specification)
   const route = await fitRoute(tx, steps)
-  await tx.sampleRound.update({ where: { id: draft.id }, data: { specification: json({ ...spec, route }) } })
+  // A routing picked is remembered, for handover to use it again; one made here is not a routing yet.
+  const routeFrom = from.newRouting ? null : (from.assignedRoutingId ?? null)
+  await tx.sampleRound.update({ where: { id: draft.id }, data: { specification: json({ ...spec, route, routeFrom }) } })
+  return 'filled'
+}
+/**
+ * The routing the style already has, as the draft round's route (owner, 16 Dec
+ * 2026: "automatically prefill previously configured routing"): the first that
+ * fits of its own, the one chosen for it, its garment type's and any style's,
+ * as orders are offered them (routingsFor). Only a route nobody has changed
+ * yet is filled: none, or the usual one a new request starts on.
+ */
+async function routeFromStyle(tx: Tx, requestId: string, styleId: string): Promise<'filled' | null> {
+  const draft = await tx.sampleRound.findFirst({
+    where: { requestId, state: 'DRAFT' },
+    orderBy: { revision: 'desc' },
+    select: { id: true, specification: true },
+  })
+  if (!draft) return null
+  const spec = normaliseSpec(draft.specification)
+  const untouched = !spec.route.length || routeMatchesRouting(spec.route, await routeTemplate(tx))
+  if (!untouched) return null
+  const routing = (await routingsFor(tx, [styleId])).find((r) => !r.problem)
+  if (!routing) return null
+  const route = await fitRoute(tx, await routingAsRoute(tx, routing.id))
+  if (!route.length) return null
+  await tx.sampleRound.update({
+    where: { id: draft.id },
+    data: { specification: json({ ...spec, route, routeFrom: routing.id }) },
+  })
   return 'filled'
 }
 /**
@@ -2084,7 +2114,9 @@ export async function actOnSample(
       const style = await tx.style.findUniqueOrThrow({ where: { id: made.created.id }, select: sampleStyleSelect })
       await tx.sampleRequest.update({ where: { id }, data: { styleId: style.id } })
       const refit = await refitDrafts(tx, request.rounds, style, request.customerId, { colours: style.colors })
-      const route = await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId })
+      const route =
+        (await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId })) ??
+        (await routeFromStyle(tx, id, style.id))
       detail = {
         styleId: style.id,
         code: style.code,
@@ -2146,7 +2178,13 @@ export async function actOnSample(
       })
       const named = (x: { id: string; code: string; stage: string } | null) =>
         x ? { id: x.id, code: x.code, stage: x.stage } : null
-      detail = { before: named(request.style), after: named(style), ...(refit ? { refit } : {}) }
+      const route = style ? await routeFromStyle(tx, id, style.id) : null
+      detail = {
+        before: named(request.style),
+        after: named(style),
+        ...(refit ? { refit } : {}),
+        ...(route ? { route } : {}),
+      }
       eventRoundId = undefined
       break
     }
@@ -2427,7 +2465,15 @@ export async function sampleLookups(tx: Tx) {
     }),
     tx.routing.findMany({
       where: { isActive: true },
-      select: { id: true, name: true, styleId: true, category: true, version: true },
+      // With its steps, so handover can tell a route still the routing it came from (16 Dec 2026).
+      select: {
+        id: true,
+        name: true,
+        styleId: true,
+        category: true,
+        version: true,
+        steps: { orderBy: { sequence: 'asc' }, select: { operationId: true, execution: true } },
+      },
     }),
   ])
   // The size runs a style made for a request can be cut in.
