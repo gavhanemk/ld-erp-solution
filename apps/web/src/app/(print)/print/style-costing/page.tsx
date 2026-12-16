@@ -5,12 +5,11 @@ import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { StoreSheet, Note, longDate, INK, type SheetColumn } from '@/components/print/StoreSheet'
 import type { DocRow } from '@/components/print/doc'
-import { STYLE_COSTING_NOTES, whyText } from '@ld-erp/shared'
+import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
 import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
 const two = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${two(Math.abs(n))}`
 
 /**
  * Each column's share of the sheet's width: wide enough for the longest word
@@ -23,7 +22,7 @@ const WEIGHT: Record<string, number> = {
   fabricIssuedMtr: 7, fabricConsumedMtr: 7.5, materialIssued: 9.5, materialConsumed: 9.5,
   fabric: 9.5, trims: 8, accessories: 10, labour: 9.5, jobWork: 8, overhead: 8,
   wastageMtr: 6.5, wastageCost: 8, damagedQty: 6.5, damagedCost: 8, rejectedQty: 7.5, rejectedCost: 8, shortageMtr: 7.5, shortageCost: 8,
-  estimate: 10, actual: 10.5, costPerPc: 8, variance: 9, variancePct: 7.5, why: 13,
+  actual: 10.5, costPerPc: 8,
 }
 
 /** The headings as the sample types them ("Order Qty"), smaller, broken only between words. */
@@ -31,11 +30,8 @@ const HEAD: React.CSSProperties = { textTransform: 'none', letterSpacing: 0, fon
 
 /** A figure of a row or of the Grand Total, as its column prints it. */
 function figure(key: string, kind: string, f: RegisterFigures): React.ReactNode {
-  if (key === 'why') return whyText(f.why)
-  const v = f[key as keyof Omit<RegisterFigures, 'why'>]
+  const v = f[key as keyof RegisterFigures]
   if (key === 'costPerPc') return v == null ? '' : two(v)
-  if (key === 'variance') return v == null ? '' : signed(v)
-  if (key === 'variancePct') return v == null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}%`
   return kind === 'int' ? int(v ?? 0) : two(v ?? 0)
 }
 
