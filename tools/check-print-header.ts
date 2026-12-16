@@ -40,7 +40,7 @@ async function header(token: string, code: string) {
 
 async function main() {
   const token = await login(process.env.E2E_EMAIL!, process.env.E2E_PASSWORD!)
-  for (const code of ['INV', 'QT', 'SO', 'DC', 'CN', 'RCPT', 'CMR', 'PO']) {
+  for (const code of ['INV', 'QT', 'SO', 'DC', 'CN', 'RCPT', 'CMR', 'PO', 'CGRN', 'JW', 'JWO', 'JWB']) {
     const r = await header(token, code)
     check(`${code}: the letterhead and its own template`, r.status === 200 && r.body?.data?.template?.docType === code && !!r.body?.data?.company?.name, { status: r.status, msg: r.body?.message, docType: r.body?.data?.template?.docType })
   }

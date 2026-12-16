@@ -20,6 +20,11 @@ export const PREVIEW_DOC_MODULE: Record<string, 'purchase' | 'sales' | 'inventor
   CN: 'sales',
   RCPT: 'sales',
   CMR: 'inventory',
+  // Job Work In and Out (16 Dec 2026, phase 2): receipt, send-out challan, order, receive note.
+  CGRN: 'inventory',
+  JW: 'inventory',
+  JWO: 'inventory',
+  JWB: 'inventory',
 }
 
 /**
