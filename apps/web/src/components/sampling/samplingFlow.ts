@@ -1721,6 +1721,7 @@ export const SAMPLE_EVENT_LABEL: Record<string, string> = {
   BIN: 'Moved to the recycle bin',
   RESTORE: 'Restored from the recycle bin',
   ATTACH: 'File attached',
+  MAKE_TECH_PACK: 'Tech pack made',
   DETACH: 'File removed',
   CREATE_STYLE: 'Development style created',
   LINK_STYLE: 'Style for this sample changed',
@@ -1940,6 +1941,8 @@ export function eventNote(
       return text(d.roundId) ? `${text(d.fileName)} · ${fileScope({ roundId: text(d.roundId) }, rounds)}` : text(d.fileName)
     case 'DETACH':
       return `${text(d.fileName)} · Reason: ${text(d.reason)}`
+    case 'MAKE_TECH_PACK':
+      return `v${String(d.version ?? "")} · ${text(d.fileName)}`
     // A style action refits the draft: what that cleared follows the change.
     case 'CREATE_STYLE':
       return [

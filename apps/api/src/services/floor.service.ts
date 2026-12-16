@@ -188,19 +188,28 @@ async function takeBackCount(tx: Tx, t: TakeBackFacts, reason: string, userId: s
  * fresh, for the transfer form and for the check when it is saved.
  */
 export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient, mo: { id: string; steps: T[] }, fromId: string) {
-  const [bundles, sent] = await Promise.all([
+  const [bundles, sent, opened] = await Promise.all([
     db.productionBundle.findMany({ where: { moId: mo.id }, select: { id: true, qty: true, parentId: true, splitAtStepId: true } }),
     db.processTransferLine.findMany({
       where: { transfer: { moId: mo.id, isRework: false, status: { not: 'CANCELLED' } } },
       select: { bundleId: true, dispatchedQty: true, transfer: { select: { toStepId: true } } },
     }),
+    db.wipEntry.groupBy({ by: ['bundleId', 'stepId'], where: { moId: mo.id, eventType: 'OPENING', event: { reversedAt: null } }, _sum: { qty: true } }),
   ])
-  return destinationsFrom(
-    mo.steps,
-    fromId,
-    bundles,
-    sent.map((l) => ({ bundleId: l.bundleId, toStepId: l.transfer.toStepId, qty: l.dispatchedQty })),
-  )
+  // An opening bundle was placed at its stage having been through every stage before it, before
+  // go-live (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md §7): it reads as sent
+  // to each stage after cutting up to its own, though no transfer card was made. Worked out here,
+  // never stored.
+  const seqOf = new Map(mo.steps.map((s) => [s.id, s.sequence]))
+  const passed = opened.flatMap((o) => {
+    const at = seqOf.get(o.stepId)
+    if (at == null) return []
+    return mo.steps.filter((s) => s.kind !== 'CUTTING' && s.sequence <= at).map((s) => ({ bundleId: o.bundleId, toStepId: s.id, qty: o._sum.qty ?? 0 }))
+  })
+  return destinationsFrom(mo.steps, fromId, bundles, [
+    ...sent.map((l) => ({ bundleId: l.bundleId, toStepId: l.transfer.toStepId, qty: l.dispatchedQty })),
+    ...passed,
+  ])
 }
 
 /**
@@ -1702,6 +1711,36 @@ export async function stepFigures(db: Db, moId: string, steps: FigureStep[], pla
   return figuresFrom(steps, planned, held, flows)
 }
 
+/**
+ * The work done on the floor in the ERP, for the reports that measure it —
+ * Floor Performance's stage yield and Style-wise Costing — which leave opening
+ * pieces out (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md
+ * §7): the same figures without the OPENING events, so opening pieces are
+ * never cut, done, rejected or B-grade, and not passed at the stages before
+ * their own. One thing is kept (ruling, 15 Dec 2026): pieces placed in hand
+ * at a stage other than cutting are work still to do there, which the floor
+ * does after go-live — they count as received at that stage, so its yield
+ * (done ÷ in) stays true; `openedIn` is that count per step. Placed done (at
+ * cutting), rejected or B-grade, they count nowhere. Work done on them since
+ * (sent on, stitched, packed) counts as any. An opening taken back is gone
+ * either way: its event is undone and the undoing is never a flow. `opened`:
+ * every opening piece on the order (or line).
+ */
+export async function workFigures(db: Db, moId: string, steps: FigureStep[], planned: number, moLineId?: string) {
+  const [held, flows] = await Promise.all([balancesOf(db as Tx, moId, moLineId), flowsOf(db as Tx, moId, moLineId)])
+  const own = (rows: FlowRow[]) => rows.filter((r) => r.eventType !== 'OPENING')
+  const placedInHand = (s: FigureStep) =>
+    s.kind === 'CUTTING' ? 0 : sum(flows.ins.filter((r) => r.eventType === 'OPENING' && r.stepId === s.id && r.bucket === 'WIP'), (r) => r.qty)
+  const stepById = new Map(steps.map((s) => [s.id, s]))
+  return {
+    figures: figuresFrom(steps, planned, held, { ins: own(flows.ins), outs: own(flows.outs) }).map((f) => {
+      const openedIn = placedInHand(stepById.get(f.stepId)!)
+      return { ...f, received: f.received + openedIn, openedIn }
+    }),
+    opened: sum(flows.ins.filter((r) => r.eventType === 'OPENING'), (r) => r.qty),
+  }
+}
+
 /** The same figures, from balances and flows already read — for many job cards at once. */
 export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pick<BalanceRow, 'stepId' | 'bucket' | 'vendorId' | 'qty'>>, flows: Flows) {
   const sorted = [...steps].sort((a, b) => a.sequence - b.sequence)
@@ -1713,27 +1752,45 @@ export function figuresFrom(steps: FigureStep[], planned: number, held: Array<Pi
       (r) => r.qty,
     )
 
+  // Opening pieces (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md §7) were put
+  // on the floor at their stage, having been through every stage before it before go-live. They
+  // count as cut, as received, done and sent on at each earlier stage, and as received at their
+  // own; there they are in hand, done, rejected or B-grade as they were placed. None on an order
+  // without opening pieces, whose figures are as before.
+  const opened = flows.ins.filter((r) => r.eventType === 'OPENING')
+  const seqOf = new Map(sorted.map((s) => [s.id, s.sequence]))
+  const openedAll = sum(opened, (r) => r.qty)
+
   let lostBefore = 0
   return sorted.map((s) => {
-    const cut = s.kind === 'CUTTING' ? inOf(s.id, 'DONE', ['CUT']) : 0
-    const received = s.kind === 'CUTTING' ? cut : inOf(s.id, 'WIP', ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH'])
+    const openedPast = sum(opened.filter((r) => (seqOf.get(r.stepId) ?? -Infinity) > s.sequence), (r) => r.qty)
+    const openedHere = sum(opened.filter((r) => r.stepId === s.id), (r) => r.qty)
+    const cut = s.kind === 'CUTTING' ? inOf(s.id, 'DONE', ['CUT']) + openedAll : 0
+    const received = s.kind === 'CUTTING' ? cut : inOf(s.id, 'WIP', ['RECEIVE', 'EXCESS', 'SETTLE', 'DISPATCH']) + openedHere + openedPast
     // A working step sends pieces on, and packs them, straight from in hand:
     // those were done there too.
     const straightOn = outOf(s.id, 'WIP', ['DISPATCH', 'EXCESS', 'PACK'])
     // Done pieces made as another size here count as done in the size they
     // are made as; for a job card or an order the two sides cancel out.
+    // Opening pieces at a cutting step were cut before go-live whatever they
+    // are now (done, rejected, B-grade): all of them are cutting's work there.
+    // At any other step only those placed as done are.
     const completed =
-      inOf(s.id, 'DONE', ['CUT', 'PROCESS', 'VENDOR_RETURN', 'REWORK_DONE', 'DECIDE', 'SIZE_CHANGE']) - outOf(s.id, 'DONE', ['DECIDE', 'SIZE_CHANGE']) + straightOn
-    const sentOn = outOf(s.id, 'DONE', ['DISPATCH', 'EXCESS']) + outOf(s.id, 'WIP', ['DISPATCH', 'EXCESS']) - inOf(s.id, 'DONE', ['SETTLE'])
+      inOf(s.id, 'DONE', ['CUT', 'PROCESS', 'VENDOR_RETURN', 'REWORK_DONE', 'DECIDE', 'SIZE_CHANGE']) +
+      (s.kind === 'CUTTING' ? openedHere : inOf(s.id, 'DONE', ['OPENING'])) -
+      outOf(s.id, 'DONE', ['DECIDE', 'SIZE_CHANGE']) +
+      straightOn +
+      openedPast
+    const sentOn = outOf(s.id, 'DONE', ['DISPATCH', 'EXCESS']) + outOf(s.id, 'WIP', ['DISPATCH', 'EXCESS']) - inOf(s.id, 'DONE', ['SETTLE']) + openedPast
     const figures = {
       received,
       completed,
       sentOn,
       packed: outOf(s.id, 'DONE', ['PACK']) + outOf(s.id, 'WIP', ['PACK']),
       damaged: inOf(s.id, 'DAMAGED', ['PROCESS', 'VENDOR_RETURN', 'DECIDE']),
-      rejected: inOf(s.id, 'REJECTED', ['PROCESS', 'VENDOR_RETURN', 'DECIDE']),
+      rejected: inOf(s.id, 'REJECTED', ['PROCESS', 'VENDOR_RETURN', 'DECIDE', 'OPENING']),
       rework: inOf(s.id, 'REWORK', ['PROCESS', 'DECIDE', 'DISPATCH']),
-      bGrade: inOf(s.id, 'B_GRADE', ['PROCESS', 'DECIDE']),
+      bGrade: inOf(s.id, 'B_GRADE', ['PROCESS', 'DECIDE', 'OPENING']),
       scrapped: now(s.id, 'SCRAPPED', 'any'),
       inTransit: now(s.id, 'TRANSIT'),
       inHand: now(s.id, 'WIP'),
@@ -1780,7 +1837,8 @@ export async function syncProgress(tx: Tx, moId: string) {
     select: { totalPlannedQty: true, actualStartDate: true, steps: { select: { id: true, sequence: true, kind: true, isQcStep: true, skippedAt: true, name: true, execution: true } } },
   })
   if (!mo.steps.length) return
-  const figs = await stepFigures(tx, moId, mo.steps, mo.totalPlannedQty)
+  const [held, flows] = await Promise.all([balancesOf(tx, moId), flowsOf(tx, moId)])
+  const figs = figuresFrom(mo.steps, mo.totalPlannedQty, held, flows)
   const byId = new Map(figs.map((f) => [f.stepId, f]))
   const cut = sum(mo.steps.filter((s) => s.kind === 'CUTTING'), (s) => byId.get(s.id)!.received)
   const flags = new Set(figs.flatMap((f) => f.flags))
@@ -1798,13 +1856,21 @@ export async function syncProgress(tx: Tx, moId: string) {
               ? 'DONE'
               : 'IN_PROGRESS'
   const lastIds = new Set(mo.steps.filter((s) => isLastStep(mo.steps, s.id)).map((s) => s.id))
+  // An order with opening pieces started on the opening date — their cutting was before go-live —
+  // unless it started earlier still. Read only for such an order; any other starts the day it is first cut.
+  const openedOn =
+    cut > 0 && flows.ins.some((r) => r.eventType === 'OPENING')
+      ? (await tx.wipEvent.aggregate({ where: { moId, type: 'OPENING', reversedAt: null }, _min: { eventDate: true } }))._min.eventDate
+      : null
+  const startedOn =
+    openedOn && (!mo.actualStartDate || openedOn < mo.actualStartDate) ? openedOn : cut > 0 && !mo.actualStartDate ? new Date() : null
   await tx.manufacturingOrder.update({
     where: { id: moId },
     data: {
       progress,
       totalStitchedQty: sum(mo.steps.filter((s) => s.kind === 'STITCHING'), (s) => byId.get(s.id)!.completed),
       totalFinishedQty: sum(mo.steps.filter((s) => lastIds.has(s.id)), (s) => byId.get(s.id)!.completed),
-      ...(cut > 0 && !mo.actualStartDate ? { actualStartDate: new Date() } : {}),
+      ...(startedOn ? { actualStartDate: startedOn } : {}),
     },
   })
 }

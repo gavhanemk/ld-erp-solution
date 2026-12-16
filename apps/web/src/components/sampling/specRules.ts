@@ -26,6 +26,8 @@ import {
   type SampleSpecGap,
   type SampleSpecSection,
   type SampleSpecification,
+  type SampleConstructionRow,
+  type SampleRoundBom,
 } from '@ld-erp/shared'
 import type { Lookups, LookupOperation } from './types'
 
@@ -89,6 +91,9 @@ export interface EditLine {
   key: string
   /** The material row's own id once saved: sent back unchanged, so the row stays the same row. */
   id?: string
+  /** The BOM the row was built from, and that line's per-size quantities (16 Dec 2026). */
+  bomId?: string | null
+  sizeQty?: Record<string, number> | null
   component: string
   itemId: string
   colour: string | null
@@ -117,7 +122,14 @@ export interface SpecDraft {
   points: MeasurePoint[]
   lines: EditLine[]
   route: EditStep[]
+  /** The routing the route was filled from (16 Dec 2026); null for the usual route or one typed. */
+  routeFrom: string | null
+  /** The construction table, each row keyed for the screen. */
+  constructionRows: ConstructionEditRow[]
+  /** The Masters BOMs the round's materials come from (16 Dec 2026, part 2); none for typed lines. */
+  boms: SampleRoundBom[]
 }
+export type ConstructionEditRow = SampleConstructionRow & { key: string }
 export type SpecDetail = 'milestone' | 'construction' | 'techPackRef' | 'patternRef' | 'notes'
 
 let seq = 0
@@ -276,6 +288,8 @@ export function bomLineOf(l: EditLine, spec: Pick<SampleSpecification, 'colours'
     estRate: l.estRate.trim() === '' ? null : num(l.estRate),
     remarks: l.remarks,
   }
+  if (l.bomId) line.bomId = l.bomId
+  if (l.sizeQty) line.sizeQty = l.sizeQty
   line.requiredQty = l.requiredOverride ? num(l.requiredQty) : requiredQtyFor(line, spec)
   return line
 }
@@ -297,6 +311,9 @@ export function toSpec(d: SpecDraft): SampleSpecification {
     route: d.route.filter((s) => !blankStep(s)).map(({ key: _key, ...s }) => s),
     materials: d.lines.filter((l) => !blankLine(l)).map((l) => bomLineOf(l, { colours })),
     notes: d.notes,
+    constructionRows: d.constructionRows.map(({ key: _key, ...r }) => r),
+    routeFrom: d.routeFrom,
+    boms: d.boms,
   }
 }
 
@@ -321,7 +338,9 @@ export function fromSpec(
   const listed: string[] = []
   for (const r of spec.colours)
     for (const z of r.sizes) if (!listed.includes(z.sizeId)) listed.push(z.sizeId)
-  const sizeIds = spec.colours.length
+  // Colours put in by the style with no pieces yet list no sizes: the run is switched on for them
+  // too, so only the pieces are typed (review, 16 Dec 2026).
+  const sizeIds = listed.length
     ? [
         ...opts.runSizeIds.filter((id) => listed.includes(id)),
         // Sizes outside the run (an old round's) stay, at the end, until taken off.
@@ -335,6 +354,8 @@ export function fromSpec(
   const lines: EditLine[] = spec.materials.map((m) => ({
     key: nextKey('l'),
     ...(m.id ? { id: m.id } : {}),
+    ...(m.bomId ? { bomId: m.bomId } : {}),
+    ...(m.sizeQty ? { sizeQty: m.sizeQty } : {}),
     component: m.component,
     itemId: m.itemId,
     colour: m.colour,
@@ -363,6 +384,12 @@ export function fromSpec(
     points: keyed(pointsOf(spec.measurements), prev?.points),
     lines: keyed(lines, prev?.lines),
     route: keyed(stepsOf(processDepartments(spec.route, opts.operations)), prev?.route),
+    routeFrom: spec.routeFrom ?? null,
+    boms: spec.boms ?? [],
+    constructionRows: keyed(
+      (spec.constructionRows ?? []).map((r) => ({ ...r, key: nextKey('c') })),
+      prev?.constructionRows
+    ),
   }
 }
 /** Each step with a process in use done by that process's own department. */
@@ -389,12 +416,13 @@ export function changedTabs(now: SampleSpecification, saved: SampleSpecification
     s.patternRef,
     s.notes,
     s.colours,
+    s.constructionRows,
   ]
   return {
     style: !same(details(now), details(saved)),
     measurements: !same(now.measurements, saved.measurements),
-    materials: !same(now.materials, saved.materials),
-    route: !same(now.route, saved.route),
+    materials: !same(now.materials, saved.materials) || !same(now.boms ?? [], saved.boms ?? []),
+    route: !same(now.route, saved.route) || (now.routeFrom ?? null) !== (saved.routeFrom ?? null),
   } satisfies Record<SpecTab, boolean>
 }
 

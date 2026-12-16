@@ -66,12 +66,14 @@ export async function fabricTrace(db: Db, soLineIds: string[]): Promise<Map<stri
     select: { id: true, soLineId: true, moId: true, mo: { select: { id: true, moNumber: true } } },
   })
   const moIds = [...new Set(moLines.map((m) => m.moId))]
-  const [cuts, siblings, mrs] = await Promise.all([
+  const [cuts, opened, siblings, mrs] = await Promise.all([
+    // Real lays only: an opening cut record (spec 2026-12-15 §7) stands for pieces cut before the ERP, with no fabric.
     db.cuttingOrder.findMany({
-      where: { moLineId: { in: moLines.map((m) => m.id) }, status: { not: 'CANCELLED' } },
+      where: { moLineId: { in: moLines.map((m) => m.id) }, status: { not: 'CANCELLED' }, isOpening: false },
       select: { moLineId: true, cutOrderNumber: true, lotNo: true, cutterName: true, fabricItemId: true, fabricIssued: true, fabricUsed: true, wastage: true, actualPieces: true },
       orderBy: { cutDate: 'asc' },
     }),
+    db.cuttingOrder.findMany({ where: { moLineId: { in: moLines.map((m) => m.id) }, status: { not: 'CANCELLED' }, isOpening: true }, select: { moLineId: true }, distinct: ['moLineId'] }),
     // Every line of those MOs, to know when an MO makes more than one garment.
     db.mOLine.findMany({ where: { moId: { in: moIds } }, select: { id: true, moId: true } }),
     db.materialRequisition.findMany({ where: { moId: { in: moIds } }, select: { id: true, mrNumber: true, moId: true } }),
@@ -188,7 +190,15 @@ export async function fabricTrace(db: Db, soLineIds: string[]): Promise<Map<stri
       if (shared && !fabricsCut.size && issuedOnMo > 0) {
         t.gaps.push({ text: `${mo.moNumber} makes more than one garment and this one is not cut yet, so its rolls are not known.`, moId: mo.id, moNumber: mo.moNumber })
       }
-      if (!myCuts.length) t.gaps.push({ text: `This garment is not cut yet on ${mo.moNumber}.`, moId: mo.id, moNumber: mo.moNumber })
+      if (!myCuts.length) {
+        t.gaps.push({
+          text: opened.some((o) => o.moLineId === ml.id)
+            ? `This garment's pieces on ${mo.moNumber} came in as opening stock, cut before the ERP, so its rolls are not known.`
+            : `This garment is not cut yet on ${mo.moNumber}.`,
+          moId: mo.id,
+          moNumber: mo.moNumber,
+        })
+      }
     }
     t.rolls.sort((a, b) => (a.receiptDate?.getTime() ?? 0) - (b.receiptDate?.getTime() ?? 0) || a.barcode.localeCompare(b.barcode))
   }

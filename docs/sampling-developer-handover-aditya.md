@@ -1,0 +1,303 @@
+# Sampling — developer handover for Aditya (16 Dec 2026)
+
+You are taking over the **Sampling** module. This file covers four things:
+- what is there;
+- where it lives;
+- how it connects to Masters, Inventory, Production, Purchase and Material Requisition;
+- the rules that keep your work from clashing with the people working on those modules.
+
+Read §5 and §6 before your first change.
+
+---
+
+## 1. Where things stand
+
+- **Live:** Sampling has been live since PR #95/#99, with later merges #150, #172, #177 and #178. It sits behind the switch `SAMPLING_ENABLED` (API) and `NEXT_PUBLIC_SAMPLING_ENABLED` (web).
+- **This PR** (branch `feat/sample-files-tech-pack`, rebased on main at #185) adds:
+  1. **Files:** a preview of uploaded files (pictures and PDFs only, always shown under our own type, so an uploaded HTML or SVG file can't run).
+  2. **Tech pack form:** 10 sections, one page each. It has drafts and made versions (v1, v2…), each filed in Files with a "what changed" log.
+  3. **Masters → Measurement Parameters:** a list of measurement points that a sample picks from, starting with 20 standard Shirt and T-shirt points.
+  4. **Routing on the sample's style form:** a routing picked or made there fills the sample's route.
+  5. **"Enter once, carry forward":**
+     - colours fill from the style;
+     - a colour at 0 pieces is not made;
+     - one construction table;
+     - the tech pack reference fills itself;
+     - the route fills from the style's routing;
+     - the style holds season and garment type;
+     - the tech pack reads the sample instead of keeping its own copies.
+  6. **The sample BOM is the Masters BOM.** A sample's materials are DRAFT BOMs of its development style, made in the real Masters BOM form. The sample's "For this sample" rows are built from those BOMs. Handover hands the same BOM to Masters, without making a copy.
+- **Designs and plans** (read these for the why):
+  - `docs/superpowers/specs/2026-12-16-sampling-simplify-design.md` (parts 1 and 2)
+  - `docs/superpowers/specs/2026-12-15-tech-pack-form-design.md`
+  - `docs/superpowers/specs/2026-12-15-measurement-parameters-design.md`
+  - `docs/superpowers/plans/2026-12-16-*.md`, `docs/superpowers/plans/2026-12-15-*.md`
+  - The original module design is `docs/10-sampling-handover.md`. §3.4's "the sample BOM lives in sampling tables until handover" is **replaced** by part 2 (see §3 below).
+
+---
+
+## 2. Where the code lives (Sampling owns these)
+
+**API (`apps/api/src`)**
+
+| File | What it does |
+|---|---|
+| `routes/sampling.routes.ts` | Every `/api/sampling/*` route: list, detail, actions, lookups, upload links, tech packs, materials batch, measurement points |
+| `services/sampling.service.ts` | Request create, the action switch (`SAVE_DRAFT`, `RELEASE`, `NEW_ROUND`, `CREATE_STYLE`, `LINK_STYLE`, `UPDATE_STYLE`, `MAKE_SAMPLE_BOM`, `MATERIAL`, …), `syncBomRows`, `roundBoms`/`fromRoundBoms`, `refitDrafts`, `routeFromStyle`, `sampleDetail`, `sampleLookups` |
+| `services/sampleSourcing.service.ts` | Buying for a sample: `sampleNeeds`, purchase-order line checks (`assertSampleLines`) |
+| `services/samplePool.service.ts` | The request's own material in sample stores, worked out from documents and never stored as a counter |
+| `services/sampleMaking.service.ts` | Making steps, the floor, job work for samples |
+| `services/sampleReview.service.ts` | QC, buyer submission and decision |
+| `services/sampleCost.service.ts` | The cost sheet: finalise and reopen |
+| `services/sampleHandover.service.ts` | `HANDOVER` / `ACCEPT_HANDOVER`; `handoverBomStatus` |
+| `services/sampleTechPack.service.ts` | Tech pack drafts and versions |
+| `services/sampleLists.service.ts` | The menu lists (materials, floor, with buyer…) |
+| `services/sampleBin.service.ts` | Recycle bin for a request |
+| `schemas/sampling.schemas.ts` | zod rules for every sampling payload. The specification (`specFields`) is **strict**, so a new spec field must be added here |
+
+**Shared (`packages/shared/src`, used by both API and web)**
+
+| File | What it does |
+|---|---|
+| `sampling.ts` | Types (`SampleSpecification`, `SampleBomLine`, `SampleRoundBom`, `SampleConstructionRow`); `normaliseSpec` (reads any old round in today's shape); `sampleSpecGaps` (the release rules: the screen and server use the same list); quantity maths (`piecesFor`, `requiredQtyFor` including per-size quantities, `lineRequiredQty`); `bomCoverGaps`, `techPackRefFrom`, `withoutUnmadeColours`, `constructionLines` |
+| `sampleBom.ts` | `materialsFromBoms`: the round's rows built from its BOMs |
+| `sampleHandover.ts` | `handoverBomLines` (for older typed rounds), `routeMatchesRouting` |
+| `sampleCost.ts`, `sampleMaking.ts`, `sampleReview.ts` | Their own maths |
+| `techPack.ts` | Tech pack content shape and `normaliseTechPackContent` |
+| `garment.ts` | `sameGarment` ("Shirts" = "Shirt") |
+
+**Web (`apps/web/src`)**
+- `components/sampling/*`
+  - `SampleWorkspace.tsx`: the request page.
+  - `SampleSpecEditor.tsx`: Specification, with parts in `spec/`: `StyleColoursTab`, `ConstructionTable`, `MeasurementsTab`, `MaterialsTab`, `SampleBoms`, `RouteTab`.
+  - `specRules.ts`: the editor's draft ↔ spec conversion.
+  - `techPack/*`, `techPackForm.ts`, `techPackPages.ts`: the tech pack.
+  - `SampleHandover.tsx`, `SampleFiles.tsx`, `measurePoints.ts`, `samplingFlow.ts`.
+- `app/(dashboard)/sampling/*` (pages) and `app/(print)/print/sample*` (prints).
+- `app/(dashboard)/masters/measurement-parameters/page.tsx`: owned by Sampling.
+
+**Checks (`tools/`)** — plain Node scripts against a **local** database. Each one refuses to run on anything but local `lderp_sampling`:
+- `check-sampling.cjs` (541)
+- `check-sample-sourcing.cjs`, `check-sample-pool.cjs`, `check-sample-making.cjs`, `check-sample-review.cjs`, `check-sample-cost.cjs`, `check-sample-handover.cjs`, `check-sample-store-material.cjs`, `check-sample-bin.cjs`, `check-sample-lists.cjs`
+- `check-sampling-ui.cjs` (206, pure functions, no DB)
+- `check-local-storage.cjs`, `check-storage-settings.cjs`, `check-style-codes.cjs`
+- `check-measurement-parameters.cjs`, `check-tech-pack.cjs`, `check-sample-carry-forward.cjs`, `check-sample-bom.cjs`
+
+All 18 sets pass on this branch (1,072 checks).
+
+---
+
+## 3. Data model
+
+| Table | Owner | Notes |
+|---|---|---|
+| `sample_requests` | Sampling | `styleId` (the request's style), `season`/`garmentCategory` (copied from the style once there is one), cost sheet |
+| `sample_rounds` | Sampling | `specification` JSON (see below); `state` DRAFT → RELEASED → …; `qc`, `decision`, `handover` JSON |
+| `sample_materials` | Sampling | The round's material rows: what to arrange for this sample. Issue/return/use/waste quantities and values. **New:** `bomId` (FK → `bom`, RESTRICT) and `sizeQty` (JSON) |
+| `sample_stages` | Sampling | The released route, step by step |
+| `sample_attachments`, `sample_tech_packs` | Sampling | Files; tech pack draft (version 0) and made versions |
+| `measurement_parameters` | Sampling | Masters → Measurement Parameters |
+| `styles` | **Masters** | `stage` DEVELOPMENT (in sampling) / PRODUCTION. Sampling creates and edits DEVELOPMENT styles through its own actions (`lib/styleSave.ts`) |
+| `bom`, `bom_lines`, `bom_line_sizes` | **Masters** | A sample's BOMs are DRAFT rows here (see §5) |
+| `routings` | **Masters** | A sample keeps its own route in the spec. Handover makes or links a routing |
+| `warehouses` | **Inventory** | Sample stores are warehouses with `purpose = SAMPLING` |
+| `purchase_order_lines` | **Purchase** | `sampleMaterialId` links a PO line to a sample row |
+
+**`specification` JSON fields** (`SampleSpecification`). They are always read through `normaliseSpec`, never raw:
+- `milestone`, `styleId`
+- `construction` (now "construction notes"), `constructionRows`
+- `techPackRef` (filled at release), `patternRef`
+- `colours` (the grid; 0 pieces = not made; dropped at release), `measurements`
+- `route`, `routeFrom` (the routing the route came from)
+- `materials` (a copy of the rows)
+- `boms` (`[{ bomId, version, colours }]`; empty = an older round with typed lines)
+- `notes`, `reason` (why the round was started; set by the server only, never accepted from the client)
+
+---
+
+## 4. The flow, end to end
+
+1. **New request** (buyer brief). Round 1 starts with the usual route, the construction table rows, and no BOMs.
+2. **Style:** Create development style, or Link an existing style.
+   - The colour grid fills with the style's colours.
+   - The route fills from the style's routing: its own, then the chosen one, its garment type's, then any style's (`routingsFor`). This happens only on round 1, and only if nobody changed the usual route.
+   - The request's season and garment come from the style.
+3. **Specification:**
+   - pieces per colour and size;
+   - construction table and notes;
+   - measurement points from the master;
+   - **Materials: "Make a BOM"** opens the Masters BOM form preset to the style. Saving puts the BOM in `spec.boms`, and the server rebuilds the rows from its lines. "For this sample" sets the source (buy / buyer sends / store), a quantity typed by hand with its reason, the expected rate and remarks;
+   - route.
+4. **Release** (sampling approve).
+   - Refused until every gap in `sampleSpecGaps` is closed, including every colour made being in exactly one BOM.
+   - Release freezes the rows and records the tech pack.
+   - The round's BOMs become its record: Masters edits them only as a new version, while the style is in sampling.
+5. **Sourcing:** PO lines link to rows, and goods arrive in a sample store.
+6. **Issue and use:** the `MATERIAL` action, from the sample store.
+7. **Making:** steps and job work. **QC → buyer → decision.**
+8. **Further rounds:** `NEW_ROUND` copies the spec and BOMs. Editing a record BOM makes v1.1, and the round moves to it; the row settings are kept through `copiedFromId`.
+9. **Cost sheet** finalised.
+10. **Handover** (sampling approve):
+    - the style becomes PRODUCTION;
+    - each approved colour goes with its sample BOM (DRAFT, no copy) or an approved BOM;
+    - a routing is linked or made.
+11. **Masters approves the BOM. Production accepts the handover** (`ACCEPT_HANDOVER`, production approve).
+
+---
+
+## 5. Boundaries with other modules — read before changing anything shared
+
+The rule: **Sampling reads other modules' masters and writes only through their existing rules.** If you need a change in another module's file, keep it small, add only (no rewrites), date the comment, and tell that module's owner.
+
+### 5.1 Masters
+- **Styles**
+  - Never change `stage` handling outside `lib/styleStage.ts`.
+  - `assertStylesInProduction` and `styleInDevelopment` are what stop orders, MOs, routings, finished goods and tags for a style in sampling.
+  - Sampling edits a DEVELOPMENT style only through `CREATE_STYLE` / `UPDATE_STYLE` in `sampling.service.ts`. The Masters style screen refuses production-only things for it.
+- **BOM** (`routes/master.routes.ts`, BOM section ~3800–4950). This PR changed these rules, so keep them:
+  - A style in sampling **may** have DRAFT BOMs: `assertBomRefsExist` no longer refuses DEVELOPMENT.
+  - **Approve is refused** while the style is DEVELOPMENT (`bomNotYetApprovable`, 409 `STYLE_IN_DEVELOPMENT`).
+  - `BOM_SAMPLE_RECORD` (409): a DRAFT BOM that a released sample round was made from can't have its lines or costing changed **while the style is in sampling**, so a new version is made instead (the form does it). After handover the lock lifts.
+  - `BOM_IN_SAMPLE` (409): delete or obsolete is refused while a DRAFT sample round uses the BOM.
+  - Every BOM response carries `sampleRecord: boolean`; the form treats `true` like APPROVED, i.e. it revises.
+  - The BOM list and the BOM Register show sample BOMs with "In sampling" / Stage.
+  - Only APPROVED BOMs feed MOs (`findBom`), finished goods, job work, the MO cost sheet and sampling lookups. **Keep it that way**: the whole design depends on sample BOMs staying DRAFT until handover.
+- **`BomFormDialog.tsx`** (Masters component used by Sampling, the BOM page and quotations). It has optional props for Sampling: `presetStyle`, `lockStyle`, `presetColours`, `onSavedBom`, `forSample`. Main's #185 added `forStyleId` / `forColours` for order lines, and both are kept. Don't remove either set.
+- **Routing:** `StyleRoutingField` / `RoutingFormDialog` have a `forSample` prop. A style in sampling can't own a routing (`routing.service.ts`), so its route lives in the spec.
+- **Measurement Parameters:** owned by Sampling (`crudRouter` in `master.routes.ts`, screen key `masters.measurement-parameters` in `lib/accessCatalog.ts`, Sidebar entry).
+- **`MasterFormDialog.tsx`** chip fields now show a word the record has that the list lacks (`chipChoices.ts`). This is a shared component: test any chip field after changing it.
+- **Dropdown Lists** (garment, collar, sleeve, fit, wash care): read only. Sampling lookups return `garmentTypes`.
+
+### 5.2 Inventory
+- **Sample stores:**
+  - warehouses with `purpose = SAMPLING`;
+  - stock in them is moved only by sampling issues, returns and GRNs (`stock.service.ts` ~478 `sampleStoreMayMove`);
+  - inventory reports already handle them (`reports/definitions/inventory-*.ts`, `stock-*.ts`, `material-consumption.ts`, `reorder-status.ts`). **Don't add a stock-key dimension.** The pool is worked out from documents (`samplePool.service.ts`).
+- The `MATERIAL` action posts through the normal stock writer. Change stock behaviour only in `stock.service.ts`, with the Inventory owner.
+- Item variants: `lib/variants.ts` blocks variant changes while a sample line is open. A sample row can't use a variant parent (`PICK_A_VARIANT`).
+
+### 5.3 Production
+- A sample is **not** an MO. Process transfers, bundles, WIP and job-work orders all need an MO, so samples run on their own making steps (`sampleMaking.service.ts`), reusing processes, departments, contractors and job workers.
+- `production.routes.ts`, `sales.routes.ts` and `finishedGoods.routes.ts` call `assertStylesInProduction`: a style in sampling can't be ordered or made in bulk. Don't loosen this.
+- At handover the style becomes PRODUCTION. Only from then can Masters approve its BOM and Production use it.
+
+### 5.4 Material Requisition
+- **Sampling does not use requisitions.** Material for a sample is issued straight from the sample store with the `MATERIAL` action (`sampling.routes.ts` ~526 notes this).
+- The production rule "a requisition needs a released MO" (NEEDS_MO) stays as it is. Don't route sample issues through requisitions, and don't let requisitions draw from sample stores.
+
+### 5.5 Purchase
+- **PO lines:** `purchase_order_lines.sampleMaterialId` links a PO line to a sample row. `assertSampleLines` refuses DRAFT rounds, so only released rows are bought for.
+- **Purchase UI:** `PurchaseOrderDialog`, `BookGrnDialog`, `ReceiveGoodsDialog`, `receiving/*` show sample lines. `purchaseShortfall.service.ts` reads them.
+- Changing PO or GRN payloads needs a check run of `check-sample-sourcing.cjs`.
+
+### 5.6 Shared "hot" files (several people edit these — keep hunks small and additive)
+- `packages/database/prisma/schema.prisma`
+- `apps/api/src/lib/accessCatalog.ts`
+- `apps/web/src/components/layout/Sidebar.tsx`
+- `apps/api/src/routes/master.routes.ts`
+- `apps/api/src/schemas/master.schemas.ts`
+- `packages/shared/src/index.ts`
+- `apps/web/src/lib/api.ts`
+- `apps/web/src/components/masters/BomFormDialog.tsx`, `MasterFormDialog.tsx`
+- `apps/web/src/components/ui/FilePreview.tsx`, `fileKinds.ts`, `purchase/AttachmentsBox.tsx`
+
+---
+
+## 6. Working rules (these prevent most clashes)
+
+1. **Your own worktree.** Never switch branches in the main folder (`Desktop/LD Cotton ERP`) and never restart its servers. Other sessions use it. Work in a worktree, e.g.
+
+   ```
+   git worktree add "../LD ERP Sampling Aditya" -b feat/sampling-<topic> origin/main
+   ```
+
+2. **Before every PR, and each morning:**
+   - `git fetch origin`, then rebase on `origin/main`;
+   - run all 18 checks;
+   - for every other open branch, check `git merge-tree --write-tree --name-only --no-messages <yours> <theirs>`, and name any overlap in the PR text.
+3. **Migrations:**
+   - Create one by writing the SQL file by hand (additive and nullable where possible). **Never** `prisma migrate dev`, `db push`, `migrate reset` or `prisma format`, and never point a shadow database at the real one.
+   - Apply with `migrate status`, then `migrate deploy`: on local databases while working, and on live **before** the PR is merged. On live, take a backup first (`tools/backup-db.ts`).
+   - The API build refuses to deploy when a migration is missing (`tools/check-migrations-applied.ts`).
+4. **Test data never goes on live.** Checks refuse non-local databases. No VHAGAR data in tests.
+5. **Screens:**
+   - plain English;
+   - every window in `FormFrame`;
+   - Save stays enabled and says what's missing;
+   - `StepInput` on number boxes;
+   - no `dark:` classes (use theme tokens);
+   - date, person and note at the top of process windows.
+6. **Commits:** local commits only; push and PR only when the owner says so. PR text in plain business words.
+
+### Local test stack (how this branch was tested)
+- **Embedded Postgres** binary: `C:\Users\Admin\Desktop\LD ERP CGRN\e2e\node_modules\@embedded-postgres\windows-x64\native\bin\postgres.exe -D <data dir> -p <port> -h 127.0.0.1`.
+- **Databases:**
+  - `55439`: the owner's test copy, data in `Desktop/LD ERP Sampling/.local-sampling/data`;
+  - `55440`: the scratch copy for checks;
+  - `55441`: the guide copy.
+
+  Each has a database `lderp_sampling`, schema `ld_erp`.
+- **Servers:**
+  - test web on 3302 (`tools/sampling-web.cjs`, dev mode, `SAMPLING_WEB_DIST=.next-sampling`);
+  - test API on 5102 (`node --require tools/register-ts.cjs apps/api/src/index.ts` with local env: `STORAGE_DRIVER=local`, `SAMPLING_ENABLED=true`, throwaway JWT secrets).
+- **Running the checks:**
+
+  ```
+  export DATABASE_URL='postgresql://postgres@127.0.0.1:55440/lderp_sampling?schema=ld_erp'
+  for t in check-sampling check-sample-sourcing check-sample-pool check-sample-making check-sample-review \
+    check-sample-cost check-sample-handover check-sample-store-material check-sample-bin check-sample-lists \
+    check-sampling-ui check-local-storage check-storage-settings check-style-codes check-measurement-parameters \
+    check-tech-pack check-sample-carry-forward check-sample-bom; do node tools/$t.cjs > /tmp/$t.log 2>&1; echo "$t $?"; done
+  ```
+
+- **Regenerating the Prisma client:** a running API locks the client file, so stop the local APIs first.
+
+---
+
+## 7. Migrations in this PR (all additive)
+
+| Migration | What |
+|---|---|
+| `20261215140000_measurement_parameters` | New table `measurement_parameters` |
+| `20261215160000_sample_tech_packs` | New table `sample_tech_packs` |
+| `20261216100000_measurement_points_starter` | Data only: 20 standard points; keeps a point of the same name |
+| `20261216140000_sample_material_bom` | `sample_materials.bomId` (FK → bom, RESTRICT) + `sizeQty` jsonb + index |
+
+These were applied to live on 16 Dec 2026, before the PR. A backup was taken first (see the PR text).
+
+---
+
+## 8. Open items and known small issues
+
+**Waiting for the owner**
+- A point added from a sample with no garment type yet is saved for every garment.
+- The merchandiser's own tech pack format, if they want it matched.
+
+**Deferred small issues (safe to pick up)**
+
+*Sample BOM*
+1. Two BOMs covering the same colour with the same item fail the draft save with "Line N" (`DUPLICATE_MATERIAL`) before the plainer "in two BOMs" message. "Make a BOM" presets every colour once all are covered.
+2. A row's expected rate stops following the BOM's rate after the first build.
+3. In a one-colour round, rows are "every colour"; adding a second colour re-keys them and loses their settings.
+4. `MAKE_SAMPLE_BOM`:
+   - can write zero-quantity lines;
+   - sets no header `totalCost`;
+   - doesn't check for a version clash;
+   - writes no Masters audit row;
+   - some typed settings don't carry over;
+   - lines for a 0-piece colour are dropped silently.
+5. A size-run change doesn't check draft BOMs' per-size quantities.
+6. If the form's copy-then-save fails, an unused next version is left behind. A new BOM joins the round only through a draft save.
+7. The handover message for an inactive own BOM says "Pick an approved BOM".
+
+*Part 1*
+8. Linking style B straight over style A leaves the grid empty.
+9. Older drafts start with an empty construction table.
+10. An old open tech pack tab shows "Validation error" on save.
+11. A garment word in different capitals shows as unpicked on the request.
+12. The "Construction" star shows even though notes alone are enough.
+
+*Files and tech pack*
+13. Thumbnails load the full-size picture.
+14. Logo placement with a long address.
+15. Accessibility labels on a few tech pack controls.

@@ -122,21 +122,122 @@ export interface SampleBomLine {
   /** What we expect to pay for one unit, before anything is bought. */
   estRate: number | null
   remarks: string
+  /** The BOM the row was built from (16 Dec 2026, part 2); none on a line typed before. */
+  bomId?: string | null
+  /** That BOM line's quantity a piece for a size that differs, by size id. */
+  sizeQty?: Record<string, number> | null
+}
+/** A BOM a round is made from (16 Dec 2026, part 2): its version and colours as last read; none = every colour. */
+export interface SampleRoundBom {
+  bomId: string
+  version: string
+  colours: string[]
+}
+/**
+ * One row of how a sample is made (owner, 16 Dec 2026): the one construction
+ * table, kept with the specification and read by the tech pack.
+ */
+export interface SampleConstructionRow {
+  area: string
+  seam: string
+  /** Stitches per inch, a whole number. */
+  spi: number | null
+  finish: string
+  notes: string
 }
 export interface SampleSpecification {
   milestone: string
   styleId: string
+  /** Construction notes: what the table does not say (the whole instructions before 16 Dec 2026). */
   construction: string
+  /** Kept as released: filled from the newest tech pack (techPackRefFrom), typed only on older rounds. */
   techPackRef: string
   patternRef: string
+  /** The construction table. */
+  constructionRows: SampleConstructionRow[]
   /** The colour x size grid. */
   colours: SampleColourRow[]
   /** Per size, shared by every colour. */
   measurements: SampleMeasurement[]
   route: SampleRouteStep[]
+  /** The routing the route was filled from, if it was; null for the usual route or one typed. */
+  routeFrom: string | null
   /** A copy of the round's material rows, kept by the server. */
   materials: SampleBomLine[]
+  /** The Masters BOMs the round's materials come from (16 Dec 2026, part 2); none on a round with typed lines. */
+  boms?: SampleRoundBom[]
   notes: string
+  /** Why the round was started (NEW_ROUND); '' for round 1. Set by the server only, never sent. */
+  reason?: string
+}
+
+/**
+ * How a round is made, line by line (review, 16 Dec 2026): each filled
+ * construction row ("Collar: 301 lockstitch, 12 SPI, Top-stitch"), then the
+ * construction notes. For the released record and its print.
+ */
+export function constructionLines(spec: Pick<SampleSpecification, 'construction' | 'constructionRows'>): string[] {
+  const rows = (spec.constructionRows ?? []).filter(constructionFilled).map((r) => {
+    const parts = [r.seam.trim(), r.spi ? `${r.spi} SPI` : '', r.finish.trim(), r.notes.trim()].filter(Boolean)
+    return `${r.area.trim() || 'Construction'}: ${parts.join(', ')}`
+  })
+  return spec.construction.trim() ? [...rows, spec.construction.trim()] : rows
+}
+
+/** The specification as released: a colour with no pieces is not made, so it is left out. */
+export function withoutUnmadeColours(spec: SampleSpecification): SampleSpecification {
+  return { ...spec, colours: spec.colours.filter((row) => piecesFor({ colours: [row] }, null) > 0) }
+}
+
+/**
+ * The tech pack a round is made from, in words (16 Dec 2026): the newest
+ * version made in the ERP, else the newest tech pack file uploaded, else what
+ * was typed on a round from before.
+ */
+export function techPackRefFrom(
+  attachments: Array<{
+    fileName: string
+    kind: string
+    createdAt: string | Date
+    techPack?: { version: number } | null
+  }>,
+  typed: string
+): string {
+  const made = attachments
+    .filter((a) => a.techPack)
+    .sort((a, b) => b.techPack!.version - a.techPack!.version)[0]
+  if (made) return made.fileName
+  const uploaded = attachments
+    .filter((a) => !a.techPack && a.kind === 'TECH_PACK')
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())[0]
+  return uploaded ? uploaded.fileName : typed.trim()
+}
+
+/** The areas a new round's construction table starts with. */
+export const STARTING_CONSTRUCTION_AREAS = ['Collar', 'Sleeve', 'Cuff', 'Placket', 'Pocket'] as const
+export const SAMPLE_CONSTRUCTION_MAX_ROWS = 60
+/** A new round's construction table: one empty row per starting area. */
+export function startingConstruction(): SampleConstructionRow[] {
+  return STARTING_CONSTRUCTION_AREAS.map((area) => ({ area, seam: '', spi: null, finish: '', notes: '' }))
+}
+/** Whether a construction row says anything beyond its area. */
+export function constructionFilled(row: SampleConstructionRow): boolean {
+  return !!(row.seam.trim() || row.finish.trim() || row.notes.trim() || (row.spi ?? 0) > 0)
+}
+
+/**
+ * A point of Masters → Measurement Parameters as a sample's Measurements part
+ * offers it (15 Dec 2026): the garment types it is for (none = every garment),
+ * its default tolerance and unit, and how to measure it.
+ */
+export interface MeasurementPointOption {
+  id: string
+  name: string
+  garmentTypes: string[]
+  tolerance: number | null
+  unit: 'cm' | 'in'
+  howToMeasure: string | null
+  sortOrder: number
 }
 
 /** An item as the sample BOM's picker shows it. */
@@ -161,7 +262,7 @@ export interface SampleItemOption {
 
 // ── One arithmetic for the grid and the BOM, used by the API and the screens ──
 
-const sameColour = (a: string | null | undefined, b: string | null | undefined) =>
+export const sameColour = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase()
 const num = (v: unknown) => {
   const x = Number(v)
@@ -213,17 +314,46 @@ export function cellCount(spec: Pick<SampleSpecification, 'colours'>): number {
  * made from it at handover ask the store for the same quantity.
  */
 export function requiredQtyFor(
-  line: Pick<SampleBomLine, 'colour' | 'qtyPerPiece' | 'wastagePct'>,
+  line: Pick<SampleBomLine, 'colour' | 'qtyPerPiece' | 'wastagePct'> & { sizeQty?: Record<string, number> | null },
   spec: Pick<SampleSpecification, 'colours'>
 ): number {
-  const perPiece = round4(num(line.qtyPerPiece) * (1 + num(line.wastagePct) / 100))
-  return round3(piecesFor(spec, line.colour) * perPiece)
+  const grow = 1 + num(line.wastagePct) / 100
+  const perPiece = round4(num(line.qtyPerPiece) * grow)
+  const sized = line.sizeQty && Object.keys(line.sizeQty).length ? line.sizeQty : null
+  if (!sized) return round3(piecesFor(spec, line.colour) * perPiece)
+  // A BOM line's per-size quantities (16 Dec 2026, part 2): each size at its own.
+  const rows = line.colour?.trim() ? spec.colours.filter((r) => sameColour(r.colour, line.colour)) : spec.colours
+  let total = 0
+  for (const r of rows)
+    for (const z of r.sizes) {
+      const each = sized[z.sizeId] !== undefined ? round4(num(sized[z.sizeId]) * grow) : perPiece
+      total += num(z.qty) * each
+    }
+  return round3(total)
+}
+
+/**
+ * What a round's BOMs still lack (16 Dec 2026, part 2): every colour it makes
+ * in exactly one of them. A BOM with no colours covers every colour.
+ */
+export function bomCoverGaps(spec: Pick<SampleSpecification, 'colours' | 'boms'>): string[] {
+  const boms = spec.boms ?? []
+  if (!boms.length) return []
+  const gaps: string[] = []
+  const made = spec.colours.filter((r) => r.colour.trim() && piecesFor({ colours: [r] }, null) > 0)
+  for (const row of made) {
+    const inBoms = boms.filter((b) => !b.colours.length || b.colours.some((c) => sameColour(c, row.colour)))
+    if (!inBoms.length) gaps.push(`${row.colour} has no BOM yet. Make one, or add ${row.colour} to a BOM.`)
+    else if (inBoms.length > 1)
+      gaps.push(`${row.colour} is in two BOMs (${inBoms.map((b) => `v${b.version}`).join(', ')}). Keep it in one.`)
+  }
+  return gaps
 }
 /** The quantity a line stands for: typed by hand when overridden, else worked out. */
 export function lineRequiredQty(
   line: Pick<
     SampleBomLine,
-    'colour' | 'qtyPerPiece' | 'wastagePct' | 'requiredQty' | 'requiredOverride'
+    'colour' | 'qtyPerPiece' | 'wastagePct' | 'requiredQty' | 'requiredOverride' | 'sizeQty'
   >,
   spec: Pick<SampleSpecification, 'colours'>
 ): number {
@@ -315,13 +445,18 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
 
   if (!spec.styleId) add('style', 'Make or link the style this request samples.')
   if (!spec.milestone.trim()) add('details', 'Name the milestone, such as Fit sample.')
-  if (!spec.construction.trim()) add('details', 'Describe how the sample is made.')
-  if (!spec.techPackRef.trim()) add('details', 'Give the tech pack reference.')
+  // How it is made: the construction table, or notes (16 Dec 2026). The tech pack
+  // reference is no longer typed: release records the newest tech pack.
+  if (!(spec.constructionRows ?? []).some(constructionFilled) && !spec.construction.trim())
+    add('details', 'Fill in how the sample is made: a construction row, or notes.')
   if (!spec.patternRef.trim()) add('details', 'Give the pattern reference.')
 
   // The grid.
   const named = spec.colours.filter((r) => r.colour.trim())
-  if (!named.length) add('colours', 'Add at least one colour to make.')
+  // A colour at 0 pieces is not made in this round (16 Dec 2026): the grid starts
+  // with every colour of the style, and only the pieces are typed.
+  if (!named.length || named.every((row) => piecesFor({ colours: [row] }, null) <= 0))
+    add('colours', 'Enter the pieces of at least one colour.')
   if (spec.colours.some((r) => !r.colour.trim()))
     add('colours', 'Pick the colour for every row of the colour and size grid.')
   const runSizes = ctx.style ? new Set(ctx.style.sizeIds) : null
@@ -336,8 +471,6 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
     if (listed.has(c.toLowerCase()))
       add('colours', `${c} is listed twice. Put all its sizes in one row.`)
     listed.add(c.toLowerCase())
-    if (piecesFor({ colours: [row] }, null) <= 0)
-      add('colours', `${c} has no pieces. Enter how many of each size, or take the colour off.`)
     const ids = row.sizes.map((z) => z.sizeId).filter(Boolean)
     if (new Set(ids).size !== ids.length) add('colours', `${c} has the same size twice.`)
   }
@@ -387,16 +520,24 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
     measured.add(key)
   }
 
-  // The sample BOM.
-  if (!spec.materials.length) add('materials', 'Add the materials the sample needs.')
+  // The sample BOM. A round made from Masters BOMs needs every colour in one (16 Dec 2026).
+  for (const message of bomCoverGaps(spec)) add('materials', message)
+  if (!spec.materials.length && !(spec.boms ?? []).length) add('materials', 'Add the materials the sample needs.')
+  else if (!spec.materials.length) add('materials', 'The BOM has no lines yet. Add its materials in the BOM.')
   const repeated = repeatedBomLines(spec.materials)
+  // A colour at 0 pieces is not made, so no line may be for it, worked out or typed (review, 16 Dec 2026).
+  const madeRows = named.filter((r) => piecesFor({ colours: [r] }, null) > 0)
   spec.materials.forEach((l, i) => {
     const at = `Line ${i + 1}:`
     if (!l.itemId) add('materials', `${at} pick the material.`)
     if (!l.component.trim())
       add('materials', `${at} say which part of the garment it is for, such as Body or Collar.`)
-    if (l.colour?.trim() && !named.some((r) => sameColour(r.colour, l.colour)))
+    const listedColour = !!l.colour?.trim() && named.some((r) => sameColour(r.colour, l.colour))
+    const unmade = listedColour && !madeRows.some((r) => sameColour(r.colour, l.colour))
+    if (l.colour?.trim() && !listedColour)
       add('materials', `${at} ${l.colour} is not one of this round’s colours.`)
+    if (unmade)
+      add('materials', `${at} ${l.colour} is not made in this round (0 pieces). Enter its pieces, or take the line off.`)
     // A total typed by hand replaces the round's figure, not what one piece
     // takes: costing per piece and the production BOM made at handover
     // (qtyPerUnit, never nought) still need it.
@@ -408,7 +549,7 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
           'materials',
           `${at} say why the quantity is typed by hand (${OVERRIDE_REASON_MIN} characters or more).`
         )
-    } else if (num(l.qtyPerPiece) > 0 && !(requiredQtyFor(l, spec) > 0))
+    } else if (!unmade && num(l.qtyPerPiece) > 0 && !(requiredQtyFor(l, spec) > 0))
       add(
         'materials',
         `${at} works out to no quantity. Check its colour and how much one piece takes.`
@@ -533,6 +674,10 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
               ? null
               : num(m.estRate),
           remarks: text(m.remarks),
+          ...(text(m.bomId) ? { bomId: text(m.bomId) } : {}),
+          ...(m.sizeQty && typeof m.sizeQty === 'object'
+            ? { sizeQty: Object.fromEntries(Object.entries(m.sizeQty as Record<string, unknown>).map(([k, v]) => [k, num(v)])) }
+            : {}),
         }
   )
 
@@ -542,6 +687,17 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
     construction: text(s.construction),
     techPackRef: text(s.techPackRef),
     patternRef: text(s.patternRef),
+    // A round saved before the table (16 Dec 2026) has none: its text says how it is made.
+    constructionRows: list(s.constructionRows).map((r) => {
+      const spi = Number(r.spi)
+      return {
+        area: text(r.area),
+        seam: text(r.seam),
+        spi: r.spi === null || r.spi === undefined || r.spi === '' || !Number.isInteger(spi) || spi < 0 || spi > 30 ? null : spi,
+        finish: text(r.finish),
+        notes: text(r.notes),
+      }
+    }),
     colours,
     measurements: list(s.measurements).map((m) => ({
       name: text(m.name),
@@ -551,8 +707,15 @@ export function normaliseSpec(raw: unknown): SampleSpecification {
       unit: m.unit === 'in' ? 'in' : 'cm',
     })),
     route,
+    routeFrom: text(s.routeFrom) || null,
     materials,
+    boms: list(s.boms).map((b) => ({
+      bomId: text(b.bomId),
+      version: text(b.version),
+      colours: Array.isArray(b.colours) ? b.colours.map(text).filter(Boolean) : [],
+    })),
     notes: text(s.notes),
+    reason: text(s.reason),
   }
 }
 
@@ -604,6 +767,8 @@ export interface SampleAttachment {
   removable?: boolean
   /** Why it can no longer be removed, in words; null while it can. */
   lockedReason?: string | null
+  /** The tech pack version this file is the PDF of (15 Dec 2026): kept, and apart from the file limit. */
+  techPack?: { version: number } | null
 }
 
 /**
@@ -630,6 +795,12 @@ export interface SampleRequestStyle {
   sizeGroupId: string | null
   colors: string[]
   isActive: boolean
+  /** How it is made (16 Dec 2026): shown above the construction table and on the tech pack. */
+  collarType?: string | null
+  sleeveType?: string | null
+  fit?: string | null
+  gsm?: number | null
+  fabricItem?: { name: string } | null
 }
 
 // ── Sourcing: buying for a sample (phase 3) ───────────────────────────────────

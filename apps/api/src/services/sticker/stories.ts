@@ -1,5 +1,5 @@
 import type { Prisma, PrismaClient, WipEventType } from '@prisma/client'
-import type { Phase, Step } from '../trace.service'
+import { openingSteps, type Phase, type Step } from '../trace.service'
 import { PLACE } from '../wip.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './floorCapture'
 import { dataWords } from './captureFields'
@@ -15,6 +15,7 @@ type Db = Prisma.TransactionClient | PrismaClient
 
 const EVENT: Record<WipEventType, { title: string; phase: Phase; minor?: boolean }> = {
   CUT: { title: 'Cut', phase: 'cutting' },
+  OPENING: { title: 'Opening stock', phase: 'cutting' },
   DISPATCH: { title: 'Sent on', phase: 'production' },
   RECEIVE: { title: 'Counted in', phase: 'production' },
   SHORT: { title: 'Short when counted in', phase: 'production' },
@@ -34,7 +35,12 @@ const EVENT: Record<WipEventType, { title: string; phase: Phase; minor?: boolean
 
 const pcs = (n: number) => `${n} ${n === 1 ? 'pc' : 'pcs'}`
 
-/** Every floor event that moved a piece of these bundles, as steps. */
+/**
+ * Every floor event that moved a piece of these bundles, as steps. Opening
+ * stock put on the floor, and its take-back, read as Track & Trace's own
+ * (openingSteps): "Opening: 10 at Stitching" with the opening stock entry,
+ * "Opening taken back: …" with the change that took it back.
+ */
 async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Promise<Step[]> {
   if (!bundleIds.length) return []
   const entries = await db.wipEntry.findMany({
@@ -54,6 +60,7 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
           reason: true,
           data: true,
           reversedAt: true,
+          reversalOf: { select: { type: true } },
           createdBy: { select: { name: true } },
           transfer: { select: { transferNumber: true } },
           cuttingOrder: { select: { cutOrderNumber: true } },
@@ -66,8 +73,12 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
     orderBy: { createdAt: 'asc' },
   })
   const byEvent = new Map<string, typeof entries>()
-  for (const e of entries) byEvent.set(e.event.id, [...(byEvent.get(e.event.id) ?? []), e])
-  return [...byEvent.values()].map((list) => {
+  for (const e of entries) {
+    if (e.event.type === 'OPENING' || (e.event.type === 'REVERSAL' && e.event.reversalOf?.type === 'OPENING')) continue
+    byEvent.set(e.event.id, [...(byEvent.get(e.event.id) ?? []), e])
+  }
+  const opening = await openingSteps(db, { bundleIds })
+  return [...opening, ...[...byEvent.values()].map((list) => {
     const ev = list[0].event
     const kind = EVENT[ev.type]
     // Where the pieces went in this event: the places they arrived at.
@@ -89,7 +100,7 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
       undone: !!ev.reversedAt || ev.type === 'REVERSAL',
       minor: kind.minor ?? false,
     }
-  })
+  })]
 }
 
 /** A bundle's history: its cutting, every step on the floor, and the tags made from it. */
@@ -152,6 +163,7 @@ export async function layStory(db: Db, cuttingOrderId: string): Promise<{ steps:
       updatedAt: true,
       cutterName: true,
       plannedPieces: true,
+      isOpening: true,
       createdBy: { select: { name: true } },
       bundles: { select: { id: true, code: true, qty: true, size: { select: { code: true } } }, orderBy: { bundleNo: 'asc' } },
     },
@@ -160,8 +172,9 @@ export async function layStory(db: Db, cuttingOrderId: string): Promise<{ steps:
     {
       at: c.createdAt,
       phase: 'cutting',
-      title: c.cutterName ? `Given to ${c.cutterName} to cut` : 'Cutting order made',
-      detail: c.plannedPieces ? `${pcs(c.plannedPieces)} planned` : null,
+      // An opening cut record: no lay was made — opening stock was put on the floor (spec 2026-12-15 §7).
+      title: c.isOpening ? 'Opening stock put on the floor' : c.cutterName ? `Given to ${c.cutterName} to cut` : 'Cutting order made',
+      detail: c.plannedPieces ? `${pcs(c.plannedPieces)} ${c.isOpening ? 'placed' : 'planned'}` : null,
       ref: c.cutOrderNumber,
       by: c.createdBy?.name ?? null,
     },

@@ -19,15 +19,22 @@ import {
   sendCells,
 } from '@ld-erp/shared'
 import { getPrintHeader } from '../lib/printData'
+import { saveTechPackDraft, techPackView } from '../services/sampleTechPack.service'
 import {
   createSampleSchema,
   sampleActionSchema,
   sampleAttachmentListSchema,
+  techPackDraftSchema,
   sampleItemSearchSchema,
   sampleMaterialBatchSchema,
   sampleStepDoneSchema,
   sampleUploadUrlSchema,
 } from '../schemas/sampling.schemas'
+import {
+  measurementPointName,
+  measurementTolerance,
+  measurementUnit,
+} from '../schemas/master.schemas'
 import {
   SAMPLE_FILE_FOLDER,
   actOnMaterials,
@@ -36,6 +43,7 @@ import {
   attachmentLock,
   createSample,
   fileLimitProblem,
+  measurementPointOption,
   routeTemplate,
   routingAsRoute,
   sampleDetail,
@@ -143,6 +151,10 @@ function withoutAmounts<E extends { action: string; detail: unknown }>(e: E, lab
 router.get('/lookups', async (_req, res) =>
   res.json({ success: true, data: await prisma.$transaction(sampleLookups, T) })
 )
+/** The company's letterhead for the tech pack's pages, with Sampling rights (the purchase one needs Purchase). */
+router.get('/print-header', async (_req, res) =>
+  res.json({ success: true, data: await getPrintHeader('STP') })
+)
 /**
  * What still has to be bought for samples (one request with ?requestId=):
  * the lines "Raise purchase order" puts on an order, with the sample stores
@@ -212,6 +224,58 @@ router.post(
       after: { ...colour, parameter: 'Colour', from: 'sample style form' },
     })
     res.status(201).json({ success: true, data: colour })
+  }
+)
+/**
+ * A measurement point typed on a sample's Measurements part and not in
+ * Masters → Measurement Parameters yet (owner, 15 Dec 2026): added there, for
+ * the sample's garment type, by whoever may make or edit a sample. A name the
+ * master already has, in any capitals, is the master's point: given back, not
+ * added twice — with whether it is switched on, so a switched-off one is not
+ * called one every sample is offered.
+ */
+router.post(
+  '/measurement-points',
+  requireAnyPermission([
+    ['sampling', 'create'],
+    ['sampling', 'edit'],
+  ]),
+  async (req: AuthRequest, res) => {
+    const d = z
+      .object({
+        name: measurementPointName,
+        tolerance: measurementTolerance,
+        unit: measurementUnit.optional(),
+        garmentType: z.string().trim().max(100).nullable().optional(),
+      })
+      .strict()
+      .parse(req.body)
+    const { point, made } = await prisma.$transaction(async (tx) => {
+      const found = await tx.measurementParameter.findFirst({
+        where: { name: { equals: d.name, mode: 'insensitive' } },
+      })
+      if (found) return { point: found, made: false }
+      const point = await tx.measurementParameter.create({
+        data: {
+          name: d.name,
+          tolerance: d.tolerance ?? null,
+          unit: d.unit ?? 'cm',
+          garmentTypes: d.garmentType ? [d.garmentType] : [],
+        },
+      })
+      return { point, made: true }
+    })
+    if (made)
+      await writeAuditLog(req, {
+        module: 'masters',
+        action: 'CREATE',
+        entityType: 'MeasurementParameter',
+        entityId: point.id,
+        after: { ...point, from: 'sample measurements' },
+      })
+    res
+      .status(made ? 201 : 200)
+      .json({ success: true, data: measurementPointOption(point), isActive: point.isActive })
   }
 )
 router.post('/items', requirePermission('sampling', 'edit'), async (req: AuthRequest, res) => {
@@ -620,6 +684,32 @@ const lockFacts = {
   },
 } as const
 
+/**
+ * The sample's tech pack (owner, 15 Dec 2026): its draft, its made versions
+ * and the newest one's content. The draft is saved here, apart from the
+ * sample, by whoever may make or edit a sample; a version is made by the
+ * MAKE_TECH_PACK action.
+ */
+router.get('/:id/tech-packs', async (req, res) => {
+  const found = await prisma.sampleRequest.findUnique({ where: { id: req.params.id }, select: { id: true } })
+  if (!found) throw new AppError('Sample request not found', 404, 'NOT_FOUND')
+  res.json({ success: true, data: await prisma.$transaction((tx) => techPackView(tx, found.id), T) })
+})
+router.put(
+  '/:id/tech-packs/draft',
+  requireAnyPermission([
+    ['sampling', 'create'],
+    ['sampling', 'edit'],
+  ]),
+  async (req: AuthRequest, res) => {
+    const d = techPackDraftSchema.parse(req.body)
+    const draft = await prisma.$transaction(
+      (tx) => saveTechPackDraft(tx, req.params.id, d, { name: req.user!.name }),
+      T
+    )
+    res.json({ success: true, data: { draft } })
+  }
+)
 router.get('/:id/attachments', async (req, res) => {
   const q = sampleAttachmentListSchema.parse(req.query)
   const request = await prisma.sampleRequest.findUnique({
@@ -633,7 +723,7 @@ router.get('/:id/attachments', async (req, res) => {
       ...(q.roundId ? { roundId: q.roundId === 'none' ? null : q.roundId } : {}),
       ...(q.kind ? { kind: q.kind } : {}),
     },
-    include: { uploadedBy: { select: { id: true, name: true } } },
+    include: { uploadedBy: { select: { id: true, name: true } }, techPack: { select: { version: true } } },
     orderBy: { createdAt: 'asc' },
   })
   // Whether each can still be removed, by the rule DETACH applies.
@@ -649,7 +739,14 @@ router.get('/:id/attachments', async (req, res) => {
 /** Step one: a one-use link to send the file to. Nothing is recorded yet. */
 router.post(
   '/:id/attachments/upload-url',
-  requirePermission('sampling', 'edit'),
+  // A tech pack's PDF is sent by whoever may make or edit a sample; any other file needs edit.
+  (req, res, next) =>
+    (req.body as { forTechPack?: unknown } | undefined)?.forTechPack === true
+      ? requireAnyPermission([
+          ['sampling', 'create'],
+          ['sampling', 'edit'],
+        ])(req, res, next)
+      : requirePermission('sampling', 'edit')(req, res, next),
   async (req, res) => {
     const d = sampleUploadUrlSchema.parse(req.body)
     const request = await prisma.sampleRequest.findUnique({
@@ -660,7 +757,9 @@ router.post(
     if (request.deletedAt)
       throw new AppError(`${request.number} is in the recycle bin.`, 404, 'SAMPLE_BINNED')
     if (request.cancelledAt) throw new AppError('This request is cancelled.', 409, 'SAMPLE_RULE')
-    if (request.rounds.some((x) => x.handover))
+    // A tech pack version's PDF is made after a handover too, and kept apart
+    // from the file limit (MAKE_TECH_PACK files it; 15 Dec 2026).
+    if (!d.forTechPack && request.rounds.some((x) => x.handover))
       throw new AppError(
         'This request has a production handover. Its details are now frozen.',
         409,
@@ -673,9 +772,9 @@ router.post(
     // Every file of the request counts, whatever it is (12 Dec 2026).
     const here = await prisma.sampleAttachment.findMany({
       where: { requestId: request.id },
-      select: { roundId: true, kind: true, createdAt: true },
+      select: { roundId: true, kind: true, createdAt: true, techPack: { select: { version: true } } },
     })
-    const full = fileLimitProblem(request, here)
+    const full = d.forTechPack ? null : fileLimitProblem(request, here)
     if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
     const path = storagePathFor(SAMPLE_FILE_FOLDER, request.id, d.fileName)
     const { uploadUrl } = await signedUploadUrl(path)

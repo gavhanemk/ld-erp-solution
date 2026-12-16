@@ -5,8 +5,6 @@
  * printed copy both make of it, so the two can never disagree.
  */
 
-import type { WhyPart } from '@ld-erp/shared'
-
 /** A style to pick, as GET /production/style-costing/styles gives it. */
 export interface StyleChoice {
   id: string
@@ -44,15 +42,9 @@ export interface RegisterFigures {
   rejectedCost: number
   shortageMtr: number
   shortageCost: number
-  estimate: number
   actual: number
   /** Closed MOs only (Completed, Short-Closed); null for an open one. */
   costPerPc: number | null
-  variance: number | null
-  /** A fraction: 0.021 is 2.1%. */
-  variancePct: number | null
-  /** Where a finished MO's variance comes from, part by part; null for an open one. */
-  why: Array<{ part: WhyPart; amount: number }> | null
 }
 
 /** One MO. */
@@ -84,28 +76,21 @@ const SUMMED = [
   'orderQty', 'producedQty', 'pendingQty', 'fabricIssuedMtr', 'fabricConsumedMtr', 'materialIssued', 'materialConsumed',
   'fabric', 'trims', 'accessories', 'labour', 'jobWork', 'overhead',
   'wastageMtr', 'wastageCost', 'damagedQty', 'damagedCost', 'rejectedQty', 'rejectedCost', 'shortageMtr', 'shortageCost',
-  'estimate', 'actual',
+  'actual',
 ] as const
 
 /**
  * The Grand Total, as the sample works it out: every column summed; cost per
- * piece, variance and variance % from closed MOs only.
+ * piece from closed MOs only.
  */
 export function registerTotal(rows: RegisterRow[]): RegisterFigures {
   const t = Object.fromEntries(SUMMED.map((k) => [k, rows.reduce((s, r) => s + (r[k] ?? 0), 0)])) as Record<(typeof SUMMED)[number], number>
   const closed = rows.filter((r) => r.closed)
   const cActual = closed.reduce((s, r) => s + r.actual, 0)
   const cProduced = closed.reduce((s, r) => s + r.producedQty, 0)
-  const cEst = closed.reduce((s, r) => s + r.estimate, 0)
-  // The parts of every finished MO's difference, added up part by part.
-  const parts = new Map<WhyPart, number>()
-  for (const r of closed) for (const p of r.why ?? []) parts.set(p.part, (parts.get(p.part) ?? 0) + p.amount)
   return {
     ...t,
-    why: closed.length ? [...parts.entries()].map(([part, amount]) => ({ part, amount: Math.round(amount * 100) / 100 })).filter((p) => Math.abs(p.amount) >= 1) : null,
     costPerPc: cProduced > 0 ? cActual / cProduced : null,
-    variance: closed.length ? cActual - cEst : null,
-    variancePct: cEst > 0 ? (cActual - cEst) / cEst : null,
   }
 }
 
@@ -117,6 +102,23 @@ export const dmy = (day: string) => {
 }
 /** A moment, as its day reads in India: 14-Dec-2026. */
 export const dmyOf = (iso: string) => dmy(new Date(new Date(iso).getTime() + 330 * 60_000).toISOString())
+
+/**
+ * A style's earliest and latest production date, as one short line — the
+ * same month stays written once: "12–15 Dec 2026", not two full dates
+ * fighting the Production Date column for room.
+ */
+export function stylePeriod(fromIso: string, toIso: string): string {
+  if (!fromIso) return '—'
+  if (fromIso === toIso) return dmyOf(fromIso)
+  const ist = (iso: string) => new Date(new Date(iso).getTime() + 330 * 60_000)
+  const a = ist(fromIso)
+  const b = ist(toIso)
+  if (a.getUTCFullYear() === b.getUTCFullYear() && a.getUTCMonth() === b.getUTCMonth()) {
+    return `${a.getUTCDate()}–${b.getUTCDate()} ${MONTHS[a.getUTCMonth()]} ${a.getUTCFullYear()}`
+  }
+  return `${dmyOf(fromIso)} – ${dmyOf(toIso)}`
+}
 
 /** The sample's six column groups, and the columns under each, in order. */
 export const REGISTER_GROUPS: Array<{ label: string; tone: string; cols: Array<{ key: string; head: string; kind: 'int' | 'text' | 'mtr' | 'money' }> }> = [
@@ -182,15 +184,11 @@ export const REGISTER_GROUPS: Array<{ label: string; tone: string; cols: Array<{
     ],
   },
   {
-    label: 'Totals & Variance',
+    label: 'Totals',
     tone: 'indigo',
     cols: [
-      { key: 'estimate', head: 'Total Est. Cost ₹', kind: 'money' },
       { key: 'actual', head: 'Total Actual Cost ₹', kind: 'money' },
       { key: 'costPerPc', head: 'Cost per Pc ₹', kind: 'money' },
-      { key: 'variance', head: 'Cost Variance ₹', kind: 'money' },
-      { key: 'variancePct', head: 'Variance %', kind: 'money' },
-      { key: 'why', head: 'Why Different', kind: 'text' },
     ],
   },
 ]

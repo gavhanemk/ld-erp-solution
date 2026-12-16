@@ -173,8 +173,8 @@ const gstLabels = (warn: number): Record<string, string> => ({
 })
 
 /** The settings the dashboard bands and flags by, until the server's arrive. */
-type Thresholds = { ageing: [number, number, number]; gstWarnDays: number }
-const DEFAULT_THRESHOLDS: Thresholds = { ageing: [30, 60, 90], gstWarnDays: 60 }
+type Thresholds = { ageing: [number, number, number]; gstWarnDays: number; inspectWaitDays: number }
+const DEFAULT_THRESHOLDS: Thresholds = { ageing: [30, 60, 90], gstWarnDays: 60, inspectWaitDays: 3 }
 
 /** Today's job work alerts (docs/15 §17). */
 type JobWorkAlert = { key: string; tone: 'bad' | 'warn'; title: string; message: string; count: number; href: string }
@@ -240,7 +240,7 @@ function JobWorkScreen() {
     let alive = true
     api
       .get<{ data: Thresholds }>('/inventory/job-work/orders/thresholds')
-      .then((r) => alive && setThr({ ageing: r.data.ageing, gstWarnDays: r.data.gstWarnDays }))
+      .then((r) => alive && setThr({ ageing: r.data.ageing, gstWarnDays: r.data.gstWarnDays, inspectWaitDays: r.data.inspectWaitDays }))
       .catch(() => undefined)
     api
       .get<{ data: JobWorkAlert[] }>('/inventory/job-work/orders/alerts')
@@ -1165,6 +1165,7 @@ function JobWorkScreen() {
           data={inspect}
           loading={inspectLoading}
           error={inspectError}
+          waitDays={thr.inspectWaitDays}
           onSaved={(m) => {
             setMessage(m)
             reloadAll()
@@ -1172,9 +1173,9 @@ function JobWorkScreen() {
         />
       )}
 
-      {/* The search, the period and the dropdowns, the same on both tabs.
-          Raised so an open dropdown lies over the cards and charts. */}
-      {view !== 'inspect' && <div className="glass-card relative z-30 p-0">{filterBar}</div>}
+      {/* The search, the period and the dropdowns of Challans and the Dashboard, the same on both.
+          Orders, To inspect and Settle & bills have their own. Raised so an open dropdown lies over the cards and charts. */}
+      {(view === 'challans' || view === 'dashboard') && <div className="glass-card relative z-30 p-0">{filterBar}</div>}
 
       {view === 'challans' && (
         <>
@@ -1366,7 +1367,7 @@ function JobWorkScreen() {
                                 href={`/print/job-work/${r.challanId}`}
                                 target="_blank"
                                 rel="noreferrer"
-                                className="teal-ink font-mono text-xs hover:underline"
+                                className="font-mono text-xs font-semibold text-foreground hover:underline"
                                 title="Open the printed challan"
                               >
                                 {r.challanNumber}
@@ -1382,7 +1383,7 @@ function JobWorkScreen() {
                             </td>
                             <td className="whitespace-nowrap text-xs">
                               {r.orderNumber ? (
-                                <Link href={`/inventory/job-work/orders/${r.orderId}`} className="badge-info font-mono hover:underline" title="Open the job work order">
+                                <Link href={`/inventory/job-work/orders/${r.orderId}`} className="font-mono text-[11px] text-foreground hover:underline" title="Open the job work order">
                                   {r.orderNumber}
                                 </Link>
                               ) : (
@@ -1415,14 +1416,14 @@ function JobWorkScreen() {
                             </td>
                             <td className="text-right tabular-nums">
                               {stack(sent)}
-                              {sentValue > 0 && <div className="text-[10px] text-muted-foreground">{inr(sentValue)}</div>}
+                              {sentValue > 0 && <div className="text-[11px] text-muted-foreground">{inr(sentValue)}</div>}
                             </td>
                             <td className="text-right tabular-nums">{back.length ? stack(back) : <span className="text-muted-foreground">—</span>}</td>
                             <td className="text-right tabular-nums">
                               {f.out ? (
                                 <>
                                   {stack(stillOut, true)}
-                                  {f.valueOut > 0 && <div className="text-[10px] text-muted-foreground">{inr(f.valueOut)}</div>}
+                                  {f.valueOut > 0 && <div className="text-[11px] text-muted-foreground">{inr(f.valueOut)}</div>}
                                 </>
                               ) : r.status === 'CANCELLED' ? (
                                 <span className="text-muted-foreground">—</span>
@@ -1458,17 +1459,17 @@ function JobWorkScreen() {
                             <td className="whitespace-nowrap">
                               <span className={STATUS_CLASS[r.status]}>{STATUS_LABEL[r.status]}</span>
                               {onward.length > 0 && (
-                                <div className="max-w-[180px] truncate text-[10px] text-muted-foreground" title={onward.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
+                                <div className="max-w-[180px] truncate text-[11px] text-muted-foreground" title={onward.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
                                   sent on to {[...new Set(onward.map((x) => x.jobWorkerName))].join(', ')}
                                 </div>
                               )}
                               {r.bills.length > 0 && (
-                                <div className="max-w-[180px] truncate text-[10px] text-muted-foreground" title="The job worker's processing bills">
+                                <div className="max-w-[180px] truncate text-[11px] text-muted-foreground" title="The job worker's processing bills">
                                   Billed: {r.bills.map((b) => `${b.billNumber} ${inr(b.totalAmount)}`).join(', ')}
                                 </div>
                               )}
                               {r.cancelReason && (
-                                <div className="max-w-[160px] truncate text-[10px] text-muted-foreground" title={r.cancelReason}>
+                                <div className="max-w-[160px] truncate text-[11px] text-muted-foreground" title={r.cancelReason}>
                                   {r.cancelReason}
                                 </div>
                               )}
@@ -1550,7 +1551,7 @@ function JobWorkScreen() {
                                                 </div>
                                               ))}
                                               {l.onwardQty > 0 && (
-                                                <div className="text-[10px] text-muted-foreground" title={l.onwardTo.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
+                                                <div className="text-[11px] text-muted-foreground" title={l.onwardTo.map((x) => `${qtyFmt(x.qty)} to ${x.jobWorkerName} on ${x.challanNumber}`).join('\n')}>
                                                   {qtyFmt(l.onwardQty)} sent on to {[...new Set(l.onwardTo.map((x) => x.jobWorkerName))].join(', ')}
                                                 </div>
                                               )}
@@ -1572,7 +1573,7 @@ function JobWorkScreen() {
                                               {l.stillOutQty > 0 ? (
                                                 <>
                                                   <span className="font-semibold">{qtyFmt(l.stillOutQty)}</span>
-                                                  {fact(l).valueOut > 0 && <div className="text-[10px] text-muted-foreground">{inr(fact(l).valueOut)}</div>}
+                                                  {fact(l).valueOut > 0 && <div className="text-[11px] text-muted-foreground">{inr(fact(l).valueOut)}</div>}
                                                 </>
                                               ) : l.status === 'CANCELLED' || l.status === 'PENDING_APPROVAL' ? (
                                                 <span className="text-muted-foreground">—</span>

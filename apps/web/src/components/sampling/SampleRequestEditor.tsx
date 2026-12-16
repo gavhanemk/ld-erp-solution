@@ -28,18 +28,26 @@ export interface RequestEdits {
 /**
  * The tech-pack details asked for when a request is made and when it is
  * edited: the buyer's own style number, the season and the garment. Season
- * and garment suggest what the Styles master already uses, so the same
- * season is not typed three ways.
+ * suggests what the Styles master already uses, so the same season is not
+ * typed three ways; the garment is picked from the same Garment Type list as
+ * the style form (16 Dec 2026). Once the request has its style, the style holds
+ * season and garment: shown here, changed with Edit style.
  */
 export function TechPackFields({
   lookups,
   value,
   onChange,
+  fromStyle = null,
 }: {
   lookups: Lookups
   value: { buyerStyleRef: string; season: string; garmentCategory: string }
   onChange: (key: 'buyerStyleRef' | 'season' | 'garmentCategory', text: string) => void
+  fromStyle?: { code: string; season: string | null; category: string | null } | null
 }) {
+  const garments = lookups.garmentTypes ?? []
+  const word = value.garmentCategory.trim()
+  const unlisted = word && !garments.some((g) => g.toLowerCase() === word.toLowerCase())
+  const styleNote = fromStyle ? `From style ${fromStyle.code}. Change them with Edit style.` : ''
   return (
     <>
       <Field label="Buyer style reference">
@@ -51,29 +59,42 @@ export function TechPackFields({
           onChange={(e) => onChange('buyerStyleRef', e.target.value)}
         />
       </Field>
-      <Field label="Season">
-        <SuggestInput
-          className="form-input"
-          maxLength={50}
-          placeholder="e.g. SS-27"
-          value={value.season}
-          onValueChange={(text) => onChange('season', text)}
-          suggestions={distinctValues(lookups.styles.map((s) => s.season)).map((v) => ({
-            value: v,
-          }))}
-        />
+      <Field label="Season" hint={styleNote || undefined}>
+        {fromStyle ? (
+          <input className="form-input" readOnly value={fromStyle.season ?? ''} placeholder="—" aria-label="Season, from the style" />
+        ) : (
+          <SuggestInput
+            className="form-input"
+            maxLength={50}
+            placeholder="e.g. SS-27"
+            value={value.season}
+            onValueChange={(text) => onChange('season', text)}
+            suggestions={distinctValues(lookups.styles.map((s) => s.season)).map((v) => ({
+              value: v,
+            }))}
+          />
+        )}
       </Field>
-      <Field label="Garment category">
-        <SuggestInput
-          className="form-input"
-          maxLength={100}
-          placeholder="e.g. Shirt"
-          value={value.garmentCategory}
-          onValueChange={(text) => onChange('garmentCategory', text)}
-          suggestions={distinctValues(lookups.styles.map((s) => s.category)).map((v) => ({
-            value: v,
-          }))}
-        />
+      <Field label="Garment category" hint={styleNote || undefined}>
+        {fromStyle ? (
+          <input className="form-input" readOnly value={fromStyle.category ?? ''} placeholder="—" aria-label="Garment category, from the style" />
+        ) : (
+          <SmartSelect
+            className="form-input"
+            value={value.garmentCategory}
+            aria-label="Garment category"
+            onChange={(e) => onChange('garmentCategory', e.target.value)}
+          >
+            <option value="">Pick the garment…</option>
+            {/* A word from before the list, kept as it was until another is picked. */}
+            {unlisted && <option value={word}>{`${word} (not in Dropdown Lists)`}</option>}
+            {garments.map((g) => (
+              <option key={g} value={g}>
+                {g}
+              </option>
+            ))}
+          </SmartSelect>
+        )}
       </Field>
     </>
   )
@@ -102,8 +123,9 @@ export function SampleRequestEditor({
     brief: request.brief,
     requiredAt: request.requiredAt?.slice(0, 10) ?? null,
     buyerStyleRef: request.buyerStyleRef ?? '',
-    season: request.season ?? '',
-    garmentCategory: request.garmentCategory ?? '',
+    // With a style, its own season and garment: what the request shows, and saves (16 Dec 2026).
+    season: (request.style ? request.style.season : request.season) ?? '',
+    garmentCategory: (request.style ? request.style.category : request.garmentCategory) ?? '',
     reason: '',
   })
   const set = <K extends keyof RequestEdits>(key: K, value: RequestEdits[K]) =>
@@ -210,7 +232,12 @@ export function SampleRequestEditor({
           </Section>
           <Section icon={FileText} title="From the tech pack">
             <div className={FORM_GRID_3}>
-              <TechPackFields lookups={lookups} value={draft} onChange={(key, text) => set(key, text)} />
+              <TechPackFields
+                lookups={lookups}
+                value={draft}
+                onChange={(key, text) => set(key, text)}
+                fromStyle={request.style}
+              />
             </div>
           </Section>
           <Section icon={UserCheck} title="Owner & brief">

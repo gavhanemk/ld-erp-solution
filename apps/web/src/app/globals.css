@@ -281,6 +281,9 @@
      it off either way. */
   .preview-desk { background: #5a5a5f; }
   .light .preview-desk { background: #e4e7ec; }
+  /* The order forms — Quotation, Sales Order, MO (owner's template, 16 Dec 2026): white boxes
+     with a soft edge on the light theme, the colours otherwise the app's own. */
+  .light .order-form { --field: 0 0% 100%; --field-border: 220 14% 80%; }
 
   /* Navigation Item */
   .nav-item {

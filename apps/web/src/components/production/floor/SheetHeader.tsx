@@ -2,6 +2,7 @@
 
 import { formatDate } from '@/lib/utils'
 import { lotOf, pcs, refNo, type FlowStep, type JobCardDetail } from './types'
+import { moWithRef } from '@/components/production/moRef'
 
 /**
  * The top of a department's sheet, as the paper ones had it: the order and
@@ -29,7 +30,7 @@ export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) 
     ['Order qty', `${pcs(d.line?.totalQty ?? 0)} pcs`],
     ['Cutting qty', `${pcs(cut)} pcs`],
     ['Style', d.line ? `${d.line.style.code} · ${d.line.style.name}` : '—'],
-    ['Order', `${d.mo.moNumber}${d.mo.so ? ` · ${d.mo.so.soNumber} · ${d.mo.so.customer.name}` : ''}`],
+    ['Order', `${moWithRef(d.mo)}${d.mo.so ? ` · ${d.mo.so.soNumber} · ${d.mo.so.customer.name}` : ''}`],
   ]
   return (
     <div className="border-border bg-card rounded-lg border p-3">

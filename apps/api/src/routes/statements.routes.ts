@@ -462,7 +462,7 @@ router.get('/job-worker/:supplierId', requirePermission(MODULE, 'view'), async (
         sent: f?.sent ?? 0,
         passed: f?.passed ?? 0,
         failed: f?.rejected ?? 0,
-        damaged: f?.damaged ?? 0,
+        damaged: f?.damagedThere ?? 0,
         pending: f?.pending ?? 0,
         pendingValue: valued && f ? r2(f.pending * Number(valued.valuePerPiece)) : null,
       }

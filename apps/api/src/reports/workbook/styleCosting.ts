@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { STYLE_COSTING_HEAD_NOTES, STYLE_COSTING_NOTES, whyText, type WhyPart } from '@ld-erp/shared'
+import { STYLE_COSTING_DETAIL_NOTES, STYLE_COSTING_HEAD_NOTES, STYLE_COSTING_NOTES, styleCostingRollup, type StyleCostingMoLike } from '@ld-erp/shared'
 
 /**
  * The Style Costing register as a workbook, laid out as the owner's own
@@ -27,7 +27,8 @@ const GROUPS = [
   { label: 'Material Issue & Consumption', fill: 'D9ECE9' },
   { label: 'Actual Cost Break-up', fill: 'E0ECDB' },
   { label: 'Wastage, Damage, Rejection & Shortage', fill: 'F3E1DC' },
-  { label: 'Totals & Variance', fill: 'DCDCEC' },
+  // Actual cost only (owner, 16 Dec 2026): no estimate or variance.
+  { label: 'Totals', fill: 'DCDCEC' },
 ]
 
 /** The sample's columns, A to AM, in its order, widths and kinds. */
@@ -63,17 +64,11 @@ export const REGISTER_COLUMNS: Col[] = [
   { key: 'rejectedCost', head: 'Rejected Cost ₹', width: 10, kind: 'money', group: 4 },
   { key: 'shortageMtr', head: 'Shortage Qty (Mtr)', width: 9, kind: 'mtr', group: 4 },
   { key: 'shortageCost', head: 'Shortage Cost ₹', width: 10, kind: 'money', group: 4 },
-  { key: 'estimate', head: 'Total Est. Cost ₹', width: 14, kind: 'money', group: 5 },
   { key: 'actual', head: 'Total Actual Cost ₹', width: 14, kind: 'moneyBold', group: 5 },
   { key: 'costPerPc', head: 'Cost per Pc ₹', width: 10, kind: 'money', group: 5 },
-  { key: 'variance', head: 'Cost Variance ₹', width: 12, kind: 'signed', group: 5 },
-  { key: 'variancePct', head: 'Variance %', width: 9, kind: 'pct', group: 5 },
-  // Where a finished MO's variance comes from, in one line (owner, 14 Dec 2026).
-  { key: 'why', head: 'Why Different', width: 60, kind: 'text', group: 5 },
-  // Hidden: what the Grand Total's cost per piece and variance % are worked out from.
+  // Hidden: what the Grand Total's cost per piece is worked out from.
   { key: 'closedActual', head: 'Closed Actual ₹', width: 13, kind: 'helper' },
   { key: 'closedProduced', head: 'Closed Produced', width: 13, kind: 'helper' },
-  { key: 'closedEst', head: 'Closed Est. ₹', width: 13, kind: 'helper' },
 ]
 
 /** An MO's status, as a pill: its ground and its ink. */
@@ -109,6 +104,15 @@ export const dmy = (day: string) => {
 }
 /** Today as the day reads in India. */
 const todayIst = () => new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)
+/** A style's earliest and latest production date, the same month written once: "12–15 Dec 2026". */
+const stylePeriod = (from: string, to: string): string => {
+  if (!from) return ''
+  if (from === to) return dmy(from)
+  const [ya, ma, da] = from.slice(0, 10).split('-')
+  const [yb, mb, db] = to.slice(0, 10).split('-')
+  if (ya === yb && ma === mb) return `${Number(da)}–${Number(db)} ${MONTHS[Number(ma) - 1]} ${ya}`
+  return `${dmy(from)} to ${dmy(to)}`
+}
 
 const num = (v: unknown) => (v == null || v === '' ? 0 : Number(v))
 const letter = (i: number) => {
@@ -212,7 +216,6 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     const closed = r.status === 'Completed' || r.status === 'Short-Closed'
     const isClosed = `OR(${L.status}${at}="Completed",${L.status}${at}="Short-Closed")`
     const produced = num(r.producedQty)
-    const estimate = num(r.estimate)
     const actual = num(r.actual)
     REGISTER_COLUMNS.forEach((c, i) => {
       const cell = row.getCell(i + 1)
@@ -233,23 +236,11 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
         case 'costPerPc':
           cell.value = { formula: `IF(AND(${isClosed},${L.producedQty}${at}>0),${L.actual}${at}/${L.producedQty}${at},"")`, result: closed && produced > 0 ? actual / produced : '' }
           break
-        case 'variance':
-          cell.value = { formula: `IF(${isClosed},${L.actual}${at}-${L.estimate}${at},"")`, result: closed ? actual - estimate : '' }
-          break
-        case 'variancePct':
-          cell.value = { formula: `IF(AND(${isClosed},${L.estimate}${at}>0),${L.variance}${at}/${L.estimate}${at},"")`, result: closed && estimate > 0 ? (actual - estimate) / estimate : '' }
-          break
-        case 'why':
-          cell.value = whyText(v as Array<{ part: WhyPart; amount: number }> | null)
-          break
         case 'closedActual':
           cell.value = { formula: `IF(${isClosed},${L.actual}${at},0)`, result: closed ? actual : 0 }
           break
         case 'closedProduced':
           cell.value = { formula: `IF(${isClosed},${L.producedQty}${at},0)`, result: closed ? produced : 0 }
-          break
-        case 'closedEst':
-          cell.value = { formula: `IF(${isClosed},${L.estimate}${at},0)`, result: closed ? estimate : 0 }
           break
         default:
           cell.value = ['int', 'mtr', 'money', 'moneyBold', 'signed', 'pct'].includes(c.kind) ? num(v) : v == null ? '' : String(v)
@@ -283,17 +274,13 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     const closedRows = rows.filter((r) => r.status === 'Completed' || r.status === 'Short-Closed')
     const cActual = closedRows.reduce((t, r) => t + num(r.actual), 0)
     const cProduced = closedRows.reduce((t, r) => t + num(r.producedQty), 0)
-    const cEst = closedRows.reduce((t, r) => t + num(r.estimate), 0)
     REGISTER_COLUMNS.forEach((c, i) => {
       const cell = row.getCell(i + 1)
       if (c.key === 'styleCode') cell.value = 'Grand Total'
       else if (c.key === 'styleName') cell.value = { formula: `SUBTOTAL(103,${L.moNumber}${first}:${L.moNumber}${end})&" records"`, result: `${rows.length} records` }
       else if (c.key === 'costPerPc') cell.value = { formula: `IF(${sub('closedProduced')}>0,${sub('closedActual')}/${sub('closedProduced')},"")`, result: cProduced > 0 ? cActual / cProduced : '' }
-      else if (c.key === 'variance') cell.value = { formula: sub('variance'), result: cActual - cEst }
-      else if (c.key === 'variancePct') cell.value = { formula: `IF(${sub('closedEst')}>0,${sub('variance')}/${sub('closedEst')},"")`, result: cEst > 0 ? (cActual - cEst) / cEst : '' }
       else if (c.key === 'closedActual') cell.value = { formula: sub('closedActual'), result: cActual }
       else if (c.key === 'closedProduced') cell.value = { formula: sub('closedProduced'), result: cProduced }
-      else if (c.key === 'closedEst') cell.value = { formula: sub('closedEst'), result: cEst }
       else if (i >= REGISTER_COLUMNS.findIndex((x) => x.key === 'orderQty') && c.kind !== 'helper') cell.value = { formula: sub(c.key), result: sum(c.key) }
       if (c.kind === 'helper') return
       cell.font = font({ bold: true, color: '1B2A3C' })
@@ -307,16 +294,6 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     })
     next = at + 1
 
-    // Red over the BOM, green under.
-    for (const key of ['variance', 'variancePct']) {
-      ws.addConditionalFormatting({
-        ref: `${L[key]}${first}:${L[key]}${at}`,
-        rules: [
-          { type: 'cellIs', operator: 'greaterThan', formulae: ['0.004'], priority: 1, style: { font: { color: { argb: 'FFA3261A' } } } },
-          { type: 'cellIs', operator: 'lessThan', formulae: ['-0.004'], priority: 2, style: { font: { color: { argb: 'FF1B6B35' } } } },
-        ],
-      })
-    }
     ws.autoFilter = `A5:${lastShown}${end}`
   } else {
     ws.getCell(`A${first}`).value = 'No MO matches these filters.'
@@ -324,12 +301,13 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     next = first + 1
   }
 
-  // How the figures are worked out.
+  // How the figures are worked out. This is the detail sheet (one row per
+  // MO) — its Grand Total sums rows, not styles, so it uses the detail wording.
   let at = next + 1
   ws.getCell(`A${at}`).value = 'How figures are calculated'
   ws.getCell(`A${at}`).font = font({ bold: true, color: '1F3A5F' })
   // Each term in bold, then what it means.
-  for (const [term, meaning] of STYLE_COSTING_NOTES) {
+  for (const [term, meaning] of STYLE_COSTING_DETAIL_NOTES) {
     at += 1
     ws.getCell(`A${at}`).value = {
       richText: [
@@ -340,6 +318,178 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
   }
   ws.pageSetup.printArea = `A1:${lastShown}${at}`
   // One style: the file is named after it.
+  const stem = styles.length === 1 ? `style-costing-${String(styles[0].styleCode).replace(/[^A-Za-z0-9_-]+/g, '-')}` : undefined
+  return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), stem }
+}
+
+/**
+ * One row per style, its MOs rolled into it (owner, 16 Dec 2026: "overall
+ * costing against that style"), as the Excel's style-wise export. Same look
+ * as the detail sheet above — Arial 9, the same coloured groups, a Grand
+ * Total that follows the AutoFilter — but without a Production Date column
+ * (a style covers a period, not one day) and with SO No., MO No., Colour,
+ * BOM Ver. and Status rolled up (`styleCostingRollup`, packages/shared).
+ */
+const STYLE_ROLLUP_COLUMNS: Col[] = REGISTER_COLUMNS.map((c) => (c.key === 'date' ? { ...c, head: 'Period', width: 17 } : c))
+
+export async function buildStyleCostingStyleWorkbook({ rows, params, company, runBy }: CostingWorkbookInput): Promise<{ buffer: Buffer; stem?: string }> {
+  // `rows` here are still live objects inside the server (never round-tripped through JSON, unlike
+  // the screen's own fetch of this same register) — `date` is a real Date, not the ISO string the
+  // rollup expects. `day` is already the correct yyyy-mm-dd (istDay, set in the report's `run`).
+  const styles = styleCostingRollup(rows.map((r) => ({ ...r, date: r.day ?? r.date })) as unknown as StyleCostingMoLike[])
+  const wb = new ExcelJS.Workbook()
+  wb.creator = 'LD ERP'
+  wb.created = new Date()
+  const ws = wb.addWorksheet('Style Costing', {
+    views: [{ state: 'frozen', xSplit: 6, ySplit: 5, topLeftCell: 'G6', zoomScale: 90 }],
+    pageSetup: { orientation: 'landscape', paperSize: 8 as unknown as ExcelJS.PaperSize, fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '4:5' },
+  })
+  ws.columns = STYLE_ROLLUP_COLUMNS.map((c) => ({ key: c.key, width: c.width, hidden: c.kind === 'helper' }))
+  const lastShown = letter(STYLE_ROLLUP_COLUMNS.findIndex((c) => c.kind === 'helper') - 1)
+  const Lr = Object.fromEntries(STYLE_ROLLUP_COLUMNS.map((c, i) => [c.key, letter(i)])) as Record<string, string>
+
+  ws.getCell('A1').value = `${(company?.name ?? 'LD Cotton Mills').toUpperCase()}  ·  Master Style-wise Production Costing Report`
+  ws.getCell('A1').font = font({ bold: true, size: 14, color: '1F3A5F' })
+  const from = params.from || [...rows].map((r) => String(r.day)).sort()[0]
+  const to = params.to || todayIst()
+  const parts: string[] = [`Styles: ${styles.length}${styles.length && styles.length <= 6 ? ` (${styles.map((s) => s.styleCode).join(', ')})` : ''}`]
+  if (params.colour) parts.push(`Colour: ${params.colour}`)
+  if (params.customer) parts.push(`Customer: ${rows.find((r) => r.customerId === params.customer)?.customer ?? 'one customer'}`)
+  if (params.so) parts.push(`SO No.: ${params.so}`)
+  if (params.mo) parts.push(`MO No.: ${params.mo}`)
+  parts.push(`Period: ${from ? `${dmy(from)} to ${dmy(to)}` : `up to ${dmy(to)}`}`)
+  parts.push(`Printed: ${dmy(todayIst())} · ${runBy}`)
+  ws.getCell('A2').value = parts.join('   |   ')
+  ws.getCell('A2').font = font({ size: 10, color: '3E4856' })
+
+  const groupRow = ws.getRow(4)
+  groupRow.height = 20
+  GROUPS.forEach((g, gi) => {
+    const colsOfGroup = STYLE_ROLLUP_COLUMNS.map((c, i) => ({ c, i })).filter((x) => x.c.group === gi)
+    const a = letter(colsOfGroup[0].i)
+    const b = letter(colsOfGroup[colsOfGroup.length - 1].i)
+    for (const { i } of colsOfGroup) {
+      const cell = groupRow.getCell(i + 1)
+      cell.fill = solid(g.fill)
+      cell.border = ruled
+    }
+    ws.mergeCells(`${a}4:${b}4`)
+    const cell = ws.getCell(`${a}4`)
+    cell.value = g.label
+    cell.font = font({ bold: true, size: 10, color: '1B2A3C' })
+    cell.alignment = { horizontal: 'center', vertical: 'middle' }
+  })
+
+  const headRow = ws.getRow(5)
+  headRow.height = 40
+  STYLE_ROLLUP_COLUMNS.forEach((c, i) => {
+    const cell = headRow.getCell(i + 1)
+    cell.value = c.head
+    if (c.kind === 'helper') {
+      cell.font = font({ bold: true, color: '56606E' })
+      return
+    }
+    const left = ['text', 'wrap', 'bold', 'date', 'status'].includes(c.kind)
+    cell.font = font({ bold: true, color: '1B2A3C' })
+    cell.fill = solid(GROUPS[c.group ?? 0].fill)
+    cell.alignment = { horizontal: left ? 'left' : 'right', vertical: 'bottom', wrapText: true }
+    cell.border = { ...ruled, bottom: { style: 'medium', color: { argb: NAVY } } }
+    if (STYLE_COSTING_HEAD_NOTES[c.key]) cell.note = STYLE_COSTING_HEAD_NOTES[c.key]
+  })
+
+  const first = 6
+  styles.forEach((s, n) => {
+    const at = first + n
+    const row = ws.getRow(at)
+    row.height = 18
+    const zebra = n % 2 === 1
+    STYLE_ROLLUP_COLUMNS.forEach((c, i) => {
+      const cell = row.getCell(i + 1)
+      switch (c.key) {
+        case 'date':
+          cell.value = stylePeriod(s.dateFrom, s.dateTo)
+          break
+        case 'costPerPc':
+          cell.value = s.costPerPc == null ? '' : s.costPerPc
+          break
+        case 'closedActual':
+          cell.value = s.closedActual
+          break
+        case 'closedProduced':
+          cell.value = s.closedProduced
+          break
+        default:
+          cell.value = (s as unknown as Record<string, unknown>)[c.key] as ExcelJS.CellValue
+      }
+      if (c.kind === 'helper') return
+      cell.border = ruled
+      if (c.kind === 'status') {
+        const look = STATUS_LOOK[s.status] ?? STATUS_LOOK.Planned
+        cell.fill = solid(look.fill)
+        cell.font = font({ bold: true, color: look.ink })
+        cell.alignment = { vertical: 'middle' }
+        return
+      }
+      if (zebra) cell.fill = solid('F7F9FB')
+      cell.font = font({ bold: c.kind === 'bold' || c.kind === 'moneyBold' })
+      const right = ['int', 'mtr', 'money', 'moneyBold', 'signed', 'pct'].includes(c.kind)
+      cell.alignment = { horizontal: right ? 'right' : undefined, vertical: 'middle', wrapText: c.kind === 'wrap' || undefined }
+      cell.numFmt =
+        c.kind === 'int' ? '#,##0' : c.kind === 'mtr' ? '#,##0.00' : c.kind === 'money' || c.kind === 'moneyBold' ? INDIAN : c.kind === 'date' ? '@' : '@'
+    })
+  })
+
+  const end = first + styles.length - 1
+  let next = first + styles.length
+  if (styles.length) {
+    const at = next
+    const row = ws.getRow(at)
+    const sub = (key: string) => `SUBTOTAL(109,${Lr[key]}${first}:${Lr[key]}${end})`
+    const sum = (key: string) => styles.reduce((t, s) => t + num((s as unknown as Record<string, unknown>)[key]), 0)
+    const cActual = sum('closedActual')
+    const cProduced = sum('closedProduced')
+    STYLE_ROLLUP_COLUMNS.forEach((c, i) => {
+      const cell = row.getCell(i + 1)
+      if (c.key === 'styleCode') cell.value = 'Grand Total'
+      else if (c.key === 'styleName') {
+        const mos = rows.length
+        cell.value = `${styles.length} style${styles.length === 1 ? '' : 's'} · ${mos} MO${mos === 1 ? '' : 's'}`
+      } else if (c.key === 'costPerPc') cell.value = { formula: `IF(${sub('closedProduced')}>0,${sub('closedActual')}/${sub('closedProduced')},"")`, result: cProduced > 0 ? cActual / cProduced : '' }
+      else if (c.key === 'closedActual') cell.value = { formula: sub('closedActual'), result: cActual }
+      else if (c.key === 'closedProduced') cell.value = { formula: sub('closedProduced'), result: cProduced }
+      else if (i >= STYLE_ROLLUP_COLUMNS.findIndex((x) => x.key === 'orderQty') && c.kind !== 'helper') cell.value = { formula: sub(c.key), result: sum(c.key) }
+      if (c.kind === 'helper') return
+      cell.font = font({ bold: true, color: '1B2A3C' })
+      cell.fill = solid('E3E9F1')
+      cell.border = { left: thin, right: thin, top: { style: 'medium', color: { argb: NAVY } }, bottom: { style: 'medium', color: { argb: NAVY } } }
+      const right = ['int', 'mtr', 'money', 'moneyBold', 'signed', 'pct'].includes(c.kind)
+      if (right) {
+        cell.alignment = { horizontal: 'right' }
+        cell.numFmt = c.kind === 'int' ? '#,##0' : c.kind === 'mtr' ? '#,##0.00' : INDIAN
+      }
+    })
+    next = at + 1
+    ws.autoFilter = `A5:${lastShown}${end}`
+  } else {
+    ws.getCell(`A${first}`).value = 'No MO matches these filters.'
+    ws.getCell(`A${first}`).font = font({ color: '3E4856' })
+    next = first + 1
+  }
+
+  // How the figures are worked out — the style-wise sheet's own wording (its Grand Total adds styles, not MOs).
+  let at = next + 1
+  ws.getCell(`A${at}`).value = 'How figures are calculated'
+  ws.getCell(`A${at}`).font = font({ bold: true, color: '1F3A5F' })
+  for (const [term, meaning] of STYLE_COSTING_NOTES) {
+    at += 1
+    ws.getCell(`A${at}`).value = {
+      richText: [
+        { text: `${term}: `, font: font({ bold: true, color: '1B2A3C' }) },
+        { text: meaning, font: font({ color: '3E4856' }) },
+      ],
+    }
+  }
+  ws.pageSetup.printArea = `A1:${lastShown}${at}`
   const stem = styles.length === 1 ? `style-costing-${String(styles[0].styleCode).replace(/[^A-Za-z0-9_-]+/g, '-')}` : undefined
   return { buffer: Buffer.from(await wb.xlsx.writeBuffer()), stem }
 }

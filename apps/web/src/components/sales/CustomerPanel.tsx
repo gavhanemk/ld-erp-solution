@@ -1,6 +1,6 @@
 'use client'
 
-import { AlertCircle, Loader2 } from 'lucide-react'
+import { AlertCircle, CalendarDays, CheckCircle2, Coins, FileText, Loader2, ShoppingCart, Wallet, type LucideIcon } from 'lucide-react'
 import { formatRupees } from '@/lib/utils'
 import { GST_STATES } from '@/lib/gstStates'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -153,26 +153,32 @@ export function CustomerPanel({
 
       {credit && (
         <div className="border-border bg-border grid grid-cols-2 gap-px overflow-hidden rounded-lg border text-xs sm:grid-cols-5">
-          {[
-            ['Credit limit', credit.limit != null ? formatRupees(credit.limit) : 'No limit set'],
+          {(
             [
-              'Unpaid invoices',
-              credit.overdue > 0
-                ? `${formatRupees(credit.unpaid)} (${formatRupees(credit.overdue)} overdue)`
-                : formatRupees(credit.unpaid),
-            ],
-            ['Other open orders', formatRupees(credit.openOrders)],
-            (credit.onAccount ?? 0) > 0
-              ? ['Paid in advance', formatRupees(credit.onAccount ?? 0)]
-              : ['Credit days', `${credit.creditDays} days`],
-          ].map(([label, value]) => (
-            <div key={label} className="bg-card px-3 py-2">
-              <p className="text-muted-foreground text-[11px]">{label}</p>
-              <p className="text-foreground font-medium tabular-nums">{value}</p>
+              [Coins, 'Credit limit', credit.limit != null ? formatRupees(credit.limit) : 'No limit set'],
+              [
+                FileText,
+                'Unpaid invoices',
+                credit.overdue > 0
+                  ? `${formatRupees(credit.unpaid)} (${formatRupees(credit.overdue)} overdue)`
+                  : formatRupees(credit.unpaid),
+              ],
+              [ShoppingCart, 'Other open orders', formatRupees(credit.openOrders)],
+              (credit.onAccount ?? 0) > 0
+                ? [Wallet, 'Paid in advance', formatRupees(credit.onAccount ?? 0)]
+                : [CalendarDays, 'Credit days', `${credit.creditDays} days`],
+            ] as Array<[LucideIcon, string, string]>
+          ).map(([Icon, label, value]) => (
+            <div key={label} className="bg-card flex items-start gap-2.5 px-3 py-2.5">
+              <Icon size={18} className="text-primary mt-0.5 shrink-0" aria-hidden />
+              <div className="min-w-0">
+                <p className="text-muted-foreground text-[11px]">{label}</p>
+                <p className="text-foreground text-sm font-semibold tabular-nums">{value}</p>
+              </div>
             </div>
           ))}
-          <div className="bg-card col-span-2 px-3 py-2 sm:col-span-1">
-            <p className="text-muted-foreground text-[11px]">Credit check</p>
+          <div className="bg-card col-span-2 px-3 py-2.5 sm:col-span-1">
+            <p className="text-muted-foreground mb-0.5 text-[11px]">Credit check</p>
             {credit.isBlacklisted ? (
               <span className="badge-danger">Blacklisted · needs release</span>
             ) : credit.limit != null && overBy > 0 ? (
@@ -180,7 +186,9 @@ export function CustomerPanel({
                 Over by {formatRupees(overBy)} · needs release
               </span>
             ) : (
-              <span className="badge-success">Within limit</span>
+              <span className="badge-success inline-flex items-center gap-1">
+                Within limit <CheckCircle2 size={12} aria-hidden />
+              </span>
             )}
           </div>
         </div>

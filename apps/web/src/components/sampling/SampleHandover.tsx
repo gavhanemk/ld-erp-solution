@@ -3,7 +3,15 @@
 import { useState } from 'react'
 import Link from 'next/link'
 import { LockKeyhole, PackageCheck } from 'lucide-react'
-import { approvedFrom, colourKey, handoverBomLines, handoverReady } from '@ld-erp/shared'
+import {
+  approvedFrom,
+  colourKey,
+  handoverBomLines,
+  handoverReady,
+  normaliseSpec,
+  routeMatchesRouting,
+  sameGarment,
+} from '@ld-erp/shared'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { Field } from './SampleSpecEditor'
@@ -23,7 +31,8 @@ import type { Lookups, SampleRequest, SampleRound } from './types'
 const joinAnd = (list: string[]) =>
   list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
 
-type Plan = Array<{ colour: string; revision: number; lines: number }>
+/** Per approved colour: its round, the lines a draft would be made from, and the sample's own BOM's version when the round was made from Masters BOMs (16 Dec 2026). */
+type Plan = Array<{ colour: string; revision: number; lines: number; ownBom: string | null }>
 
 export function SampleHandoverSection({
   request,
@@ -64,6 +73,10 @@ export function SampleHandoverSection({
     revision: f.round.revision,
     lines: handoverBomLines(f.round, f.colour, sheet?.rounds.find((r) => r.roundId === f.round.id) ?? null).lines
       .length,
+    ownBom:
+      (normaliseSpec(f.round.specification).boms ?? []).find(
+        (b) => !b.colours.length || b.colours.some((c) => colourKey(c) === colourKey(f.colour))
+      )?.version ?? null,
   }))
   // What the server would refuse before anything is chosen.
   const offStyle = style ? from.filter((f) => !style.colors.some((c) => colourKey(c) === colourKey(f.colour))) : []
@@ -120,7 +133,9 @@ export function SampleHandoverSection({
             {plan.map((p) => (
               <li key={p.colour}>
                 {p.colour}:{' '}
-                {p.lines
+                {p.ownBom
+                  ? `its sample BOM v${p.ownBom}, which Masters approves after the handover — no copy is made.`
+                  : p.lines
                   ? `a draft BOM from round ${p.revision} (${plural(p.lines, 'line')}), priced at what the sample paid, or a BOM Masters has approved.`
                   : `round ${p.revision} has no material for it, so it needs a BOM Masters has approved.`}
               </li>
@@ -151,6 +166,16 @@ export function SampleHandoverSection({
               null
             )
             return !!made && made.stages.length > 0 && made.stages.every((s) => s.operationId && s.departmentId)
+          })()}
+          // The routing that route was filled from, with the route as made (16 Dec 2026).
+          madeRoute={(() => {
+            const made = from.reduce<(typeof from)[number]['round'] | null>(
+              (a, f) => (!a || f.round.revision > a.revision ? f.round : a),
+              null
+            )
+            if (!made) return null
+            const steps = [...made.stages].sort((a, b) => a.sequence - b.sequence)
+            return { routeFrom: normaliseSpec(made.specification).routeFrom, steps }
           })()}
           onClose={() => setPreparing(false)}
           save={async (d) => {
@@ -183,6 +208,7 @@ function HandoverWindow({
   styleId,
   styleCategory,
   routeOk,
+  madeRoute,
   onClose,
   save,
 }: {
@@ -193,6 +219,8 @@ function HandoverWindow({
   styleCategory: string | null
   /** Every step of the sample's route was picked from the routing masters. */
   routeOk: boolean
+  /** The route the approved colours were last made on, and the routing it was filled from. */
+  madeRoute: { routeFrom: string | null; steps: Array<{ operationId: string | null; execution: string }> } | null
   onClose: () => void
   save: (d: { boms: Array<{ colour: string; bomId: string | null }>; routingId: string | null; notes: string }) => Promise<void>
 }) {
@@ -200,18 +228,22 @@ function HandoverWindow({
   const bomsFor = (colour: string) =>
     lookups.boms.filter((b) => b.styleId === styleId && (!b.color || colourKey(b.color) === colourKey(colour)))
   // Routings that fit the style, as the server judges them (routingProblem).
-  const category = (styleCategory ?? '').trim().toLowerCase()
+  // Garment types match as the server matches them: "Shirts" is "Shirt" (16 Dec 2026).
   const routings = lookups.routings.filter((r) =>
-    r.styleId ? r.styleId === styleId : !r.category?.trim() || r.category.trim().toLowerCase() === category
+    r.styleId ? r.styleId === styleId : !r.category?.trim() || sameGarment(r.category, styleCategory)
   )
   const own = routings.filter((r) => r.styleId === styleId).sort((a, b) => b.version - a.version)[0]
+  // The routing the route was filled from, while the route as made is still that routing: used
+  // again rather than copied into a new one.
+  const cameFrom = madeRoute?.routeFrom ? routings.find((r) => r.id === madeRoute.routeFrom) : undefined
+  const reuse = cameFrom?.steps && madeRoute && routeMatchesRouting(madeRoute.steps, cameFrom.steps) ? cameFrom : undefined
   const [boms, setBoms] = useState<Record<string, string>>({})
   // The style's own routing when it has one; otherwise one made from the sample, if its route allows.
-  const [routingId, setRouting] = useState(own?.id ?? (routeOk ? '' : (routings[0]?.id ?? '')))
+  const [routingId, setRouting] = useState(own?.id ?? reuse?.id ?? (routeOk ? '' : (routings[0]?.id ?? '')))
   const [notes, setNotes] = useState('')
   const { busy, error, run } = useSave()
   const latestMade = plan.reduce((a, p) => Math.max(a, p.revision), 0)
-  const empty = plan.filter((p) => !boms[p.colour] && p.lines === 0)
+  const empty = plan.filter((p) => !boms[p.colour] && p.lines === 0 && !p.ownBom)
   const noRoute = !routingId && !routeOk
   return (
     <MakingWindow
@@ -259,8 +291,10 @@ function HandoverWindow({
                   autoFocus={i === 0}
                   onChange={(e) => setBoms({ ...boms, [p.colour]: e.target.value })}
                 >
-                  <option value="" disabled={!p.lines}>
-                    {p.lines
+                  <option value="" disabled={!p.lines && !p.ownBom}>
+                    {p.ownBom
+                      ? `Its sample BOM v${p.ownBom} (approved in Masters after handover)`
+                      : p.lines
                       ? `Make a draft from round ${p.revision} (${plural(p.lines, 'line')})`
                       : `Round ${p.revision} has no material for it: pick an approved BOM`}
                   </option>
@@ -272,7 +306,9 @@ function HandoverWindow({
                 </SmartSelect>
               ) : (
                 <p className="form-input bg-transparent text-sm">
-                  {p.lines
+                  {p.ownBom
+                    ? `Its sample BOM v${p.ownBom} (approved in Masters after handover)`
+                    : p.lines
                     ? `A draft made from round ${p.revision} (${plural(p.lines, 'line')})`
                     : `Round ${p.revision} has no material for ${p.colour}, and no BOM of the style is approved for it.`}
                 </p>

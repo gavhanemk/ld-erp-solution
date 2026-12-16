@@ -10,6 +10,7 @@ import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } fro
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
+import { assertBalanceKept, lineLabel, makeNewRolls, planStickersBack, stickerLines, stickersBackSchema } from './rollsBack.service'
 
 /**
  * Receive back, by job worker (docs/15 Phase 3, R20–R26).
@@ -64,6 +65,11 @@ export const receiveBackSchema = z
           actualUseQty: z.number().positive('Input used is more than nothing').max(9_999_999).optional().nullable(),
           actualUseReason: z.string().trim().max(300).optional().nullable(),
           warehouseId: z.string().min(1, 'Pick the store it comes into'),
+          /**
+           * A line that went out on stickers comes back by them (docs/15 §24): each roll scanned
+           * or picked, what cannot be read by count, shorts cleared. Its quantities are the sums.
+           */
+          stickers: stickersBackSchema.optional().nullable(),
         }),
       )
       .min(1, 'Add what came back')
@@ -77,7 +83,8 @@ export const receiveBackSchema = z
       if (l.actualUseQty != null && (l.actualUseReason?.trim().length ?? 0) < 5) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'actualUseReason'], message: 'Say why the input used differs from the yield — one line is enough.' })
       }
-      if (![l.receivedQty, l.unworkedQty ?? 0, l.processLossQty ?? 0, l.damagedNotReturnedQty ?? 0].some((n) => n > 0)) {
+      const byRolls = l.stickers && (l.stickers.rolls.length || l.stickers.byCount || l.stickers.shorts.length)
+      if (!byRolls && ![l.receivedQty, l.unworkedQty ?? 0, l.processLossQty ?? 0, l.damagedNotReturnedQty ?? 0].some((n) => n > 0)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'receivedQty'], message: 'Nothing on this line: type what came back.' })
       }
     })
@@ -113,13 +120,34 @@ export async function pendingFor(db: Tx, jobWorkerId: string) {
   })
   const out = new Map<string, number>()
   for (const id of [...new Set(lines.map((l) => l.challanId))]) for (const o of await stillOut(db, id)) out.set(o.line.id, o.outstanding)
-  const byLine = new Map<string, { orderLine: NonNullable<(typeof lines)[number]['orderLine']>; challanLines: Array<{ id: string; challanNumber: string; challanDate: Date; purpose: string; reworkRound: number; out: number }> }>()
-  for (const l of lines) {
+  // The lines sent on stickers (docs/15 §24): their stickers still there, those closed by count, the short held.
+  const openLines = lines.filter((l) => (out.get(l.id) ?? 0) > 0.0005 && l.orderLine)
+  const stickered = await stickerLines(db, openLines.map((l) => l.id))
+  const sentRows = await db.jobWorkChallanRoll.findMany({ where: { lineId: { in: openLines.map((l) => l.id) }, packageId: { not: null } }, select: { lineId: true, packageId: true, qty: true } })
+  const sentOf = new Map(sentRows.map((r) => [`${r.lineId}:${r.packageId}`, round3(Number(r.qty))]))
+  type OnStickers = {
+    /** "JW-2627-0012/1": how messages and links name the line. */
+    label: string
+    open: Array<{ id: string; code: string; lotNo: string | null; sent: number; qty: number }>
+    closedByCount: Array<{ id: string; code: string; lotNo: string | null; qty: number }>
+    shortHeld: number
+  }
+  const stickersOf = (lineId: string): OnStickers | null => {
+    const s = stickered.get(lineId)
+    if (!s?.withStickers) return null
+    return {
+      label: lineLabel(s),
+      open: s.open.map((o) => ({ id: o.id, code: o.code, lotNo: o.lotNo, sent: sentOf.get(`${lineId}:${o.id}`) ?? o.qty, qty: o.qty })),
+      closedByCount: s.closedByCount.map((c) => ({ id: c.id, code: c.code, lotNo: c.lotNo, qty: c.qty })),
+      shortHeld: round3(s.shortHeld),
+    }
+  }
+  const byLine = new Map<string, { orderLine: NonNullable<(typeof lines)[number]['orderLine']>; challanLines: Array<{ id: string; challanNumber: string; challanDate: Date; purpose: string; reworkRound: number; out: number; stickers: OnStickers | null }> }>()
+  for (const l of openLines) {
     const left = out.get(l.id) ?? 0
-    if (left <= 0.0005 || !l.orderLine) continue
-    const g = byLine.get(l.orderLine.id) ?? { orderLine: l.orderLine, challanLines: [] }
-    g.challanLines.push({ id: l.id, challanNumber: l.challan.challanNumber, challanDate: l.challan.challanDate, purpose: l.challan.purpose, reworkRound: l.reworkRound, out: left })
-    byLine.set(l.orderLine.id, g)
+    const g = byLine.get(l.orderLine!.id) ?? { orderLine: l.orderLine!, challanLines: [] }
+    g.challanLines.push({ id: l.id, challanNumber: l.challan.challanNumber, challanDate: l.challan.challanDate, purpose: l.challan.purpose, reworkRound: l.reworkRound, out: left, stickers: stickersOf(l.id) })
+    byLine.set(l.orderLine!.id, g)
   }
   return [...byLine.values()].map(({ orderLine: ol, challanLines }) => {
     challanLines.sort((a, b) => a.challanDate.getTime() - b.challanDate.getTime() || a.challanNumber.localeCompare(b.challanNumber))
@@ -194,12 +222,98 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   // The places each input is counted in: the loss allowance is rounded down to them (whole pieces).
   const places = await placesOfItems(tx, [...new Set(read.map((r) => r.ol.inputItemId))])
   // Damaged there and not returned says why, and so who pays (Loss Reasons), as at inspection.
-  const { reasons, check: reasonFor } = await namedReasons(tx, read.map((r) => ((r.l.damagedNotReturnedQty ?? 0) > 0 ? r.l.damagedReasonId : null)))
+  const { reasons, check: reasonFor } = await namedReasons(tx, [
+    ...read.map((r) => ((r.l.damagedNotReturnedQty ?? 0) > 0 ? r.l.damagedReasonId : null)),
+    // By sticker: each roll's loss and damage, by count's loss, and each short cleared.
+    ...read.flatMap((r) => [
+      ...(r.l.stickers?.rolls ?? []).flatMap((x) => [x.lossReasonId, x.damagedReasonId]),
+      r.l.stickers?.byCount?.lossReasonId,
+      ...(r.l.stickers?.shorts ?? []).map((x) => x.reasonId),
+    ]),
+  ])
   const taken = new Map<string, number>()
   const byChallan = new Map<string, Array<Parameters<typeof createJobWorkReturn>[1]['lines'][number]>>()
   const flags: string[] = []
+  // The balance rule (docs/15 §24): every line sent with stickers this receipt may touch, before it.
+  const before = await stickerLines(tx, read.flatMap((r) => r.challanLines.map((c) => c.id)))
   for (const { l, ol, challanLines } of read) {
     const name = ol.order.mode === 'CONVERTS' ? ol.outputItem.name : ol.inputItem.name
+    const openOnStickers = challanLines.filter((c) => before.get(c.id)?.withStickers && (before.get(c.id)?.open.length ?? 0) > 0)
+    if (!l.stickers && openOnStickers.length) {
+      const codes = openOnStickers.flatMap((c) => before.get(c.id)!.open.map((s) => s.code))
+      throw new AppError(
+        `${name} on ${ol.order.orderNumber} went out on stickers (${codes.slice(0, 6).join(', ')}${codes.length > 6 ? ` and ${codes.length - 6} more` : ''}): scan or pick the rolls that came back, or receive them by count with a reason.`,
+        400,
+        'STICKERS_EXPECTED',
+      )
+    }
+    if (l.stickers) {
+      // By sticker: each roll settles its own challan line — no spreading oldest first (docs/15 §24).
+      const planned = await planStickersBack(tx, {
+        jobWorkerId: data.jobWorkerId,
+        jobWorkerName: worker.name,
+        orderNumber: ol.order.orderNumber,
+        mode: ol.order.mode,
+        yieldPerInput: Number(ol.yieldPerInput),
+        openLineIds: challanLines.map((c) => c.id),
+        lossNormPct: Number(ol.order.lossNormPct),
+        input: l.stickers,
+        reasonFor: (id, what) => reasonFor(id, what, kindOf(ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem), 'damage'),
+      })
+      flags.push(...planned.flags)
+      // A roll from another challan of the job worker brings its line into the balance check too.
+      for (const [id, l] of planned.lines) if (!before.has(id)) before.set(id, l)
+      const receivedAll = round3(planned.parts.reduce((t, p) => t + p.received, 0))
+      // A conversion: what came back against the input used, at the order's yield (R23).
+      if (ol.order.mode === 'CONVERTS' && receivedAll > 0) {
+        const usedAll = round3(planned.parts.reduce((t, p) => t + p.used, 0))
+        const f = settleFigures({ mode: 'CONVERTS', yieldPerInput: Number(ol.yieldPerInput), pending: Number.MAX_SAFE_INTEGER, received: receivedAll, unworked: 0, processLoss: 0, damagedNotReturned: 0, actualUse: usedAll, overReceiptPct: overPct })
+        if (f.problem) throw new AppError(`${name} on ${ol.order.orderNumber}: ${f.problem.message}`, 400, f.problem.code)
+        if (f.betterYield) flags.push(`Better yield on ${name} (${ol.order.orderNumber})`)
+      }
+      if (l.theirQty != null && Math.abs(l.theirQty - receivedAll) > 0.0005) {
+        flags.push(`${l.theirQty > receivedAll ? 'Short' : 'Excess'} in transit: their challan says ${round3(l.theirQty)} ${name}, ${receivedAll} counted`)
+      }
+      const inPlaces = places.get(ol.inputItemId)?.places ?? 3
+      planned.parts.forEach((p, k) => {
+        const line = planned.lines.get(p.challanLineId)!
+        const challanId = line.challanId
+        const loss = lossAgainstNorm({ processLoss: p.processLoss, processed: p.used + p.processLoss + p.damaged, normPct: Number(ol.order.lossNormPct), places: inPlaces })
+        if (loss.excess > 0) flags.push(`Excess loss on ${ol.inputItem.name} (${ol.order.orderNumber}): ${loss.excess} above the ${Number(ol.order.lossNormPct)}% allowed (${loss.allowed}), marked for the job worker's bill`)
+        const rows = byChallan.get(challanId) ?? []
+        // Damage there needs its reason on the line: the first roll's.
+        const damagedRoll = p.plan.rolls.find((r) => r.damaged)
+        const reason = damagedRoll?.damaged ? reasons.get(damagedRoll.damaged.reasonId) ?? null : null
+        const lostClear = p.plan.shortCleared.find((x) => x.as === 'LOST')
+        const lostReason = lostClear?.reasonId ? reasons.get(lostClear.reasonId) ?? null : null
+        rows.push({
+          challanLineId: p.challanLineId,
+          orderLineId: p.orderLineId ?? ol.id,
+          consumedQty: p.consumed,
+          itemId: ol.order.mode === 'CONVERTS' && (p.orderLineId ?? ol.id) === ol.id ? ol.outputItemId : line.itemId,
+          receivedQty: p.received,
+          wastedQty: p.processLoss,
+          excessLossQty: loss.excess,
+          damagedQty: p.damaged,
+          damagedReasonId: reason?.id ?? null,
+          damagedPaidBy: reason?.paidBy ?? null,
+          lostQty: p.lost,
+          lostReasonId: p.lost > 0 ? (lostReason?.id ?? null) : null,
+          lostPaidBy: p.lost > 0 ? (lostReason?.paidBy ?? null) : null,
+          rejectedQty: 0,
+          unworkedQty: p.unworked,
+          theirQty: l.theirQty == null ? null : k === 0 ? round3(l.theirQty - (receivedAll - p.received)) : p.received,
+          actualUseReason: l.actualUseReason ?? null,
+          warehouseId: l.warehouseId,
+          notes: null,
+          byCountQty: p.byCountQty,
+          byCountReason: p.plan.byCount?.reason ?? null,
+          stickerPlan: { plan: p.plan, line },
+        })
+        byChallan.set(challanId, rows)
+      })
+      continue
+    }
     const rooms = challanLines.map((c) => ({ id: c.id, out: round3((out.get(c.id) ?? 0) - (taken.get(c.id) ?? 0)) })).filter((r) => r.out > 0.0005)
     const pending = round3(rooms.reduce((t, r) => t + r.out, 0))
     if (pending <= 0) throw new AppError(`Nothing of ${ol.inputItem.name} is still out on ${ol.order.orderNumber}${l.challanLineId ? ' on that challan' : ''}.`, 400, 'NOTHING_OUT')
@@ -299,8 +413,52 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
       },
       userId,
     )
-    receipts.push({ id: r.returnId, returnNumber: r.returnNumber, challanNumber: r.challan.challanNumber, challanStatus: r.challan.status })
+    // What needs new stickers by the usual rule: lines that came back by quantity only. By sticker,
+    // the rolls kept their own or were given new ones on the receipt (docs/15 §24 B4).
+    const byRolls = new Set(lines.filter((x) => x.stickerPlan).map((x) => x.challanLineId))
+    const back = await tx.jobWorkReturnLine.findMany({
+      where: { returnId: r.returnId },
+      select: { challanLineId: true, itemId: true, warehouseId: true, receivedQty: true, rejectedQty: true, unworkedQty: true, challanLine: { select: { itemId: true, ownership: true, ownerCustomerId: true } } },
+    })
+    const autoLines = back
+      .filter((x) => !byRolls.has(x.challanLineId))
+      .flatMap((x) => [
+        { itemId: x.itemId, warehouseId: x.warehouseId, ownership: x.challanLine.ownership, ownerCustomerId: x.challanLine.ownerCustomerId, qty: round3(Number(x.receivedQty) + Number(x.rejectedQty)) },
+        { itemId: x.challanLine.itemId, warehouseId: x.warehouseId, ownership: x.challanLine.ownership, ownerCustomerId: x.challanLine.ownerCustomerId, qty: Number(x.unworkedQty) },
+      ])
+      .filter((x) => x.qty > 0)
+    receipts.push({ id: r.returnId, returnNumber: r.returnNumber, challanId, challanNumber: r.challan.challanNumber, challanStatus: r.challan.status, byRolls: byRolls.size > 0, autoLines })
   }
+  // Rolls joined from two challan lines: their stickers now every receipt is written (docs/15 §24 B11-5).
+  for (const rows of byChallan.values()) {
+    for (const row of rows) {
+      const later = row.stickerPlan?.plan.newRolls.filter((n) => n.later) ?? []
+      if (!later.length) continue
+      const receipt = receipts.find((x) => x.challanId === row.stickerPlan!.line.challanId)!
+      const rl = await tx.jobWorkReturnLine.findFirstOrThrow({ where: { returnId: receipt.id, challanLineId: row.challanLineId }, select: { id: true, itemId: true, warehouseId: true } })
+      const inRow = await tx.stockLedger.findFirst({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: receipt.id, itemId: rl.itemId, inQty: { gt: 0 } }, select: { brandId: true, grade: true, ownership: true, ownerCustomerId: true } })
+      const unit = (await tx.item.findUnique({ where: { id: rl.itemId }, select: { uom: { select: { symbol: true } } } }))?.uom?.symbol ?? ''
+      await makeNewRolls(
+        tx,
+        {
+          returnId: receipt.id,
+          returnNumber: receipt.returnNumber,
+          returnLineId: rl.id,
+          line: row.stickerPlan!.line,
+          jobWorkerName: worker.name,
+          storeId: rl.warehouseId,
+          grade: inRow?.grade === 'Q' ? 'Q' : 'A',
+          spot: { itemId: rl.itemId, ownership: inRow?.ownership ?? 'OWNED', ownerCustomerId: inRow?.ownerCustomerId ?? null, brandId: inRow?.brandId ?? null },
+          unit,
+          userId: userId ?? '',
+        },
+        later,
+        row.stickerPlan!.plan,
+      )
+    }
+  }
+  // The balance rule kept on every line sent with stickers (docs/15 §24).
+  await assertBalanceKept(tx, before, worker.name)
   // One receive number for all of them, in the series of the year it is dated.
   const receiveNumber = await nextDocumentNumber(tx, 'JWB', data.returnDate ?? new Date())
   await tx.jobWorkReturn.updateMany({ where: { id: { in: receipts.map((r) => r.id) } }, data: { receiveNumber } })

@@ -1,7 +1,7 @@
 import { prisma } from '@ld-erp/database'
 import { cuttingByMo, jobWorkByMo, materialFlowByMo, materialIssuedByMo, materialIssuedByMoItem, materialIssuedByMoKind } from '../lib/moCost'
-import { stepFigures } from './floor.service'
-import { qtyPlaces, type WhyPart } from '@ld-erp/shared'
+import { workFigures } from './floor.service'
+import { qtyPlaces } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { materialPlan } from './manufacturing.service'
 
@@ -60,7 +60,7 @@ async function styleOrders(
 ) {
   const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
   const lines = await prisma.mOLine.findMany({
-    where: { styleId },
+    where: { styleId, mo: { deletedAt: null } },
     select: {
       id: true,
       color: true,
@@ -128,11 +128,14 @@ async function styleOrders(
   // The production floor, line by line (this style's own pieces): what each
   // step has done, and what was damaged, rejected, set aside as B-grade or
   // scrapped there. A few lines at a time: each reads the order's entries.
-  const floorOf = new Map<string, Awaited<ReturnType<typeof stepFigures>>>()
+  // The floor's own work only (spec 2026-12-15 §7): opening stock put on the
+  // floor was cut and worked before go-live, so it is not cut, labour or a
+  // loss here; work done on it since is. Its pieces are counted apart.
+  const floorOf = new Map<string, Awaited<ReturnType<typeof workFigures>>>()
   const withSteps = kept.filter((l) => l.mo.steps.length)
   for (let i = 0; i < withSteps.length; i += 5) {
     const part = withSteps.slice(i, i + 5)
-    const figs = await Promise.all(part.map((l) => stepFigures(prisma, l.mo.id, l.mo.steps, Number(l.totalQty), l.id)))
+    const figs = await Promise.all(part.map((l) => workFigures(prisma, l.mo.id, l.mo.steps, Number(l.totalQty), l.id)))
     part.forEach((l, j) => floorOf.set(l.id, figs[j]))
   }
 
@@ -149,8 +152,10 @@ async function styleOrders(
     colours: string[]
     versions: string[]
     planned: number
-    /** Pieces cut on the production floor (none on an MO not run step by step there). */
+    /** Pieces cut on the production floor (none on an MO not run step by step there), not opening pieces. */
     cut: number
+    /** Opening pieces put on the floor for it at go-live (spec 2026-12-15 §7): on the floor, not cut in the ERP. */
+    openingPieces: number
     made: number
     madeB: number
     estimate: number
@@ -223,6 +228,7 @@ async function styleOrders(
         versions: [],
         planned: 0,
         cut: 0,
+        openingPieces: 0,
         made: 0,
         madeB: 0,
         estimate: 0,
@@ -283,7 +289,9 @@ async function styleOrders(
     perPiece.set(mo.id, pp)
 
     // The floor: pieces done step by step, and the losses on the way.
-    const figs = floorOf.get(l.id) ?? []
+    const floor = floorOf.get(l.id)
+    const figs = floor?.figures ?? []
+    row.openingPieces += floor?.opened ?? 0
     const bomRate = new Map((l.bom?.costLines ?? []).filter((c) => c.departmentId).map((c) => [c.departmentId as string, Number(c.amount)]))
     const costPc = Number(l.bom?.costPerPiece ?? 0)
     for (const f of figs) {
@@ -493,37 +501,6 @@ export interface MasterFilter {
   to?: string
 }
 
-/**
- * Why a finished MO cost more or less than its BOM (the owner, 14 Dec 2026:
- * "we issue as per the BOM, so why is actual different?"): the difference
- * in parts that add up to it — material bought at another price (Price),
- * more or less material used (Quantity: wastage, extra issues, returns),
- * labour, job work and overhead. Where the material was not estimated size
- * by size it stays one part (Material). Parts under ₹1 are left out.
- */
-function whyDifferent(
-  o: { estMaterial: number; estLabour: number; estJobWork: number; estOverhead: number; estimate: number; labour: number; jobWorkBilled: number; overhead: number; matRateVar: number; sizeWise: boolean },
-  material: number,
-  actual: number,
-): Array<{ part: WhyPart; amount: number }> {
-  const parts: Array<{ part: WhyPart; amount: number }> = []
-  const materialDiff = round2(material - o.estMaterial)
-  if (o.sizeWise) {
-    const price = round2(o.matRateVar)
-    parts.push({ part: 'PRICE', amount: price }, { part: 'QUANTITY', amount: round2(materialDiff - price) })
-  } else parts.push({ part: 'MATERIAL', amount: materialDiff })
-  parts.push(
-    { part: 'LABOUR', amount: round2(o.labour - o.estLabour) },
-    // Against the BOM's own job work lines; a BOM costed before them carries outside work as labour.
-    { part: 'JOB_WORK', amount: round2(o.jobWorkBilled - o.estJobWork) },
-    { part: 'OVERHEAD', amount: round2(o.overhead - o.estOverhead) },
-  )
-  // Whatever the parts leave of the whole difference (a BOM's own rounding).
-  const rest = round2(actual - o.estimate - parts.reduce((t, p) => t + p.amount, 0))
-  parts.push({ part: 'OTHER', amount: rest })
-  return parts.filter((p) => Math.abs(p.amount) >= 1)
-}
-
 /** An MO's status as the register names it. */
 const REGISTER_STATUS: Record<string, string> = {
   DRAFT: 'Planned',
@@ -542,8 +519,9 @@ const REGISTER_STATUS: Record<string, string> = {
  * Style Costing - Sample Export.xlsx": "create exact same report"): one row
  * per MO of every style the filters leave — the order and its production,
  * material issued and consumed, the actual cost head by head, wastage,
- * damage, rejection and shortage, and the total against the BOM. Cost per
- * piece and the variance are for closed MOs (Completed, Short-Closed) only.
+ * damage, rejection and shortage, and the total actual cost (owner, 16 Dec
+ * 2026: actual cost only, no estimate). Cost per piece is for closed MOs
+ * (Completed, Short-Closed) only.
  * The screen, the Excel and the PDF all read these rows.
  *
  *   - Accessories = packing material; trims = every other material but fabric.
@@ -577,6 +555,8 @@ export async function costingRegister(f: MasterFilter) {
   type Order = Awaited<ReturnType<typeof styleOrders>>['orders'][number]
   const found: Array<{ st: (typeof styles)[number]; o: Order }> = []
   for (const st of styles) {
+    // The material plan is read for the BOM estimate size by size: Style Costing shows actual cost only
+    // (owner, 16 Dec 2026), but Sales → profit per order compares its orders with that estimate.
     const r = await styleOrders(st.id, st.code, colour, { keep: keepMo, materials: true })
     for (const o of [...r.orders].sort((a, b) => a.date.getTime() - b.date.getTime())) found.push({ st, o })
   }
@@ -602,7 +582,6 @@ export async function costingRegister(f: MasterFilter) {
     const actual = round2(material + o.labour + o.jobWorkBilled + o.overhead)
     const cutPcs = o.cut || (cut?.pieces ?? 0) * sh
     const perCut = cutPcs > 0 ? actual / cutPcs : 0
-    const variance = closed ? round2(actual - o.estimate) : null
     return {
       sr: i + 1,
       styleId: st.id,
@@ -616,8 +595,8 @@ export async function costingRegister(f: MasterFilter) {
       date: o.date,
       colours: o.colours.join(', '),
       bomVersion: o.versions.map((v) => `v${v}`).join(', '),
-      // Released, but cutting or making begun: in production.
-      status: o.status === 'RELEASED' && (cutPcs > 0 || produced > 0) ? 'In Production' : (REGISTER_STATUS[o.status] ?? o.status),
+      // Released, but cutting or making begun, or opening pieces on the floor for it: in production.
+      status: o.status === 'RELEASED' && (cutPcs > 0 || produced > 0 || o.openingPieces > 0) ? 'In Production' : (REGISTER_STATUS[o.status] ?? o.status),
       closed,
       orderQty: o.planned,
       producedQty: produced,
@@ -640,12 +619,10 @@ export async function costingRegister(f: MasterFilter) {
       rejectedCost: round2(o.rejected * perCut),
       shortageMtr: round2(shortageMtr),
       shortageCost,
-      estimate: o.estimate,
       actual,
       costPerPc: closed && produced > 0 ? round2(actual / produced) : null,
-      variance,
-      variancePct: variance != null && o.estimate > 0 ? variance / o.estimate : null,
-      why: closed ? whyDifferent(o, material, actual) : null,
+      // The BOM estimate: not shown in Style Costing (actual cost only), read by Sales → profit per order.
+      estimate: o.estimate,
     }
   })
 

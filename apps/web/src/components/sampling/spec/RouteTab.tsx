@@ -80,8 +80,9 @@ export function RouteTab({
 
   const setStep = (key: string, change: (s: EditStep) => EditStep) =>
     update((d) => ({ ...d, route: d.route.map((s) => (s.key === key ? change(s) : s)) }))
-  const replaceRoute = (steps: SampleRouteStep[]) =>
-    update((d) => ({ ...d, route: stepsOf(steps) }))
+  // The routing it came from is remembered, so handover can use it again (16 Dec 2026).
+  const replaceRoute = (steps: SampleRouteStep[], routeFrom: string | null = null) =>
+    update((d) => ({ ...d, route: stepsOf(steps), routeFrom }))
   const addStep = () => update((d) => ({ ...d, route: [...d.route, newStep()] }))
   const removeStep = (s: EditStep, i: number) => {
     const go = () => update((d) => ({ ...d, route: d.route.filter((x) => x.key !== s.key) }))
@@ -472,9 +473,9 @@ export function RouteTab({
           styleCode={styleCode}
           stepsNow={filled ? draft.route.length : 0}
           onClose={() => setPicking(false)}
-          onPicked={(steps) => {
+          onPicked={(steps, routingId) => {
             setPicking(false)
-            replaceRoute(steps)
+            replaceRoute(steps, routingId)
           }}
         />
       )}
@@ -507,7 +508,7 @@ function RoutingPicker({
   /** Steps on the route now, which the routing's replace. */
   stepsNow: number
   onClose: () => void
-  onPicked: (steps: SampleRouteStep[]) => void
+  onPicked: (steps: SampleRouteStep[], routingId: string) => void
 }) {
   const [list, setList] = useState<RoutingChoice[] | null>(null)
   const [error, setError] = useState('')
@@ -540,7 +541,7 @@ function RoutingPicker({
       const res = await api.get<{ data: SampleRouteStep[] }>(
         `/sampling/${requestId}/routings/${chosen}/steps`
       )
-      onPicked(res.data)
+      onPicked(res.data, chosen)
     } catch (e) {
       setError(apiErrorMessage(e, 'Could not read that routing’s steps. Try again.'))
       setCopying(false)

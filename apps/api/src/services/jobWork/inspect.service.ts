@@ -14,6 +14,7 @@ import { ensureScrapStore } from './stores'
 import { chargeFor, chargeTerms, earnsCharge, propose, recordCharge, undoChargesOf, type ChargeTerms } from './charges.service'
 import { partsForValue } from '../stock.service'
 import { afterChallanRollsSent, rollsSentOn } from '../sticker/custody.service'
+import { REWORK_HOLD_REF, stickersOfReturnLine } from './rollsBack.service'
 
 /**
  * Inspection of what came back, and rework (docs/15 Phase 3, R27–R33).
@@ -74,6 +75,15 @@ export const inspectSchema = z.object({
         /** Why damaged: as for rejected pieces. */
         damagedReasonId: z.string().min(1).optional().nullable(),
         bGradeQty: qty.default(0),
+        /**
+         * By sticker (docs/15 §24 B5): which stickers ended where, and how much of each — whole by
+         * default, a sticker split between outcomes cut. Left out, each outcome takes this receipt
+         * line's own stickers, oldest first, never another receipt's or another owner's.
+         */
+        stickers: z
+          .array(z.object({ packageId: z.string().min(1), outcome: z.enum(['PASSED', 'REWORK', 'REJECTED', 'DAMAGED', 'B_GRADE']), qty: z.number().positive().max(9_999_999) }))
+          .max(500)
+          .optional(),
         /** Passed goods go here; left out, they stay in the store they came into. */
         passedWarehouseId: z.string().min(1).optional().nullable(),
         /** The process's checklist (R28): every check answered; a failure says on how many, and why. */
@@ -90,7 +100,17 @@ export const inspectSchema = z.object({
 export const cancelInspectionSchema = z.object({ reason: z.string().trim().min(5, 'Say why — one line is enough').max(500) })
 
 export const reworkSchema = z.object({
-  lines: z.array(z.object({ returnLineId: z.string().min(1), qty: z.number().positive('Send more than nothing').max(9_999_999) })).min(1).max(50),
+  lines: z
+    .array(
+      z.object({
+        returnLineId: z.string().min(1),
+        qty: z.number().positive('Send more than nothing').max(9_999_999),
+        /** The stickers held for rework that go (docs/15 §24 B5); left out, this line's, oldest first. */
+        packageIds: z.array(z.string().min(1)).max(500).optional(),
+      }),
+    )
+    .min(1)
+    .max(50),
   expectedBackOn: z.coerce.date().optional().nullable(),
   vehicleNo: z.string().max(20).optional().nullable(),
   transporter: z.string().max(120).optional().nullable(),
@@ -123,18 +143,43 @@ async function shiftStickers(
     notes: string
     ref: { referenceType: string; referenceId: string; referenceNumber: string }
     userId: string | null
+    /** Whose stock it is: a customer's roll is never regraded for ours, or the other way (docs/15 §24 B5). */
+    owner: { ownership: 'OWNED' | 'CUSTOMER_OWNED'; ownerCustomerId: string | null }
+    /** The stickers named, and how much of each: exactly these. */
+    exact?: Array<{ id: string; qty: number }>
+    /** This receipt line's own stickers: taken first, oldest first. */
+    pool?: string[]
   },
 ) {
-  const pkgs = await tx.stockPackage.findMany({
-    where: { itemId: a.itemId, warehouseId: a.warehouseId, grade: a.fromGrade, status: 'IN_STOCK' },
-    orderBy: { createdAt: 'asc' },
-    select: { id: true, code: true, qty: true, itemId: true, warehouseId: true, ownership: true, ownerCustomerId: true, packType: true, packUnit: true, lotNo: true, rack: true, sourceId: true, sourceRef: true, grnLineId: true, grade: true },
-  })
+  const select = { id: true, code: true, qty: true, itemId: true, warehouseId: true, ownership: true, ownerCustomerId: true, packType: true, packUnit: true, lotNo: true, rack: true, sourceId: true, sourceRef: true, grnLineId: true, grade: true, status: true } as const
+  let pkgs: Array<Prisma.StockPackageGetPayload<{ select: typeof select }> & { want?: number }>
+  if (a.exact?.length) {
+    const found = await tx.stockPackage.findMany({ where: { id: { in: a.exact.map((e) => e.id) } }, select })
+    pkgs = a.exact.map((e) => {
+      const p = found.find((x) => x.id === e.id)
+      if (!p || p.status !== 'IN_STOCK' || p.warehouseId !== a.warehouseId || p.grade !== a.fromGrade || p.itemId !== a.itemId) {
+        throw new AppError(`${p?.code ?? 'A sticker named'} is not ${a.fromGrade === 'Q' ? 'waiting for inspection' : `grade ${a.fromGrade}`} in that store.`, 409, 'STICKER_NOT_THERE')
+      }
+      if (p.ownership !== a.owner.ownership || (p.ownerCustomerId ?? null) !== (a.owner.ownerCustomerId ?? null)) throw new AppError(`${p.code} is another owner's stock.`, 409, 'OTHER_OWNER')
+      if (e.qty > Number(p.qty) + 0.0005) throw new AppError(`${p.code} holds ${Number(p.qty)}, not ${e.qty}.`, 400, 'OVER_PACKAGE')
+      return { ...p, want: e.qty }
+    })
+  } else {
+    pkgs = await tx.stockPackage.findMany({
+      where: { itemId: a.itemId, warehouseId: a.warehouseId, grade: a.fromGrade, status: 'IN_STOCK', ownership: a.owner.ownership, ownerCustomerId: a.owner.ownerCustomerId },
+      orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+      select,
+    })
+    if (a.pool?.length) {
+      const pool = new Set(a.pool)
+      pkgs = [...pkgs.filter((p) => pool.has(p.id)), ...pkgs.filter((p) => !pool.has(p.id))]
+    }
+  }
   let left = round3(a.qty)
   for (const p of pkgs) {
     if (left <= 0.0005) break
     const has = round3(Number(p.qty))
-    const take = Math.min(has, left)
+    const take = round3(Math.min(p.want ?? has, has, left))
     left = round3(left - take)
     if (a.toGrade === null) {
       await takeFromPackage(tx, p, take, { notes: a.notes, userId: a.userId, ...a.ref })
@@ -207,9 +252,19 @@ export async function toInspect(db: Tx, q: { jobWorkerId?: string | null }) {
     },
   })
   const { inspected } = await inspectedOf(db, lines.map((l) => l.id))
+  // The stickers each line's goods wait on, to name at inspection (docs/15 §24 B5): not those held for rework.
+  const stickersOf = new Map<string, Array<{ id: string; code: string; qty: number }>>()
+  for (const l of lines) {
+    const pool = await stickersOfReturnLine(db, l.id, { warehouseId: l.warehouse.id, grade: 'Q' })
+    if (!pool.length) continue
+    const held = new Set((await reworkHeldStickers(db, l.jobWorkReturn.id, l.id, l.warehouse.id)).map((p) => p.id))
+    stickersOf.set(l.id, pool.filter((p) => !held.has(p.id)).map((p) => ({ id: p.id, code: p.code, qty: round3(Number(p.qty)) })))
+  }
   return lines
     .map((l) => ({
       returnLineId: l.id,
+      /** Its stickers waiting there, oldest first: say which passed, went for rework or failed. */
+      stickers: stickersOf.get(l.id) ?? [],
       returnId: l.jobWorkReturn.id,
       returnNumber: l.jobWorkReturn.returnNumber,
       returnDate: l.jobWorkReturn.returnDate,
@@ -261,8 +316,11 @@ export async function reworkHeld(db: Tx, q: { jobWorkerId?: string | null }) {
     const sent = (await reworkSentOf(db, l.returnId)).get(l.itemId) ?? 0
     const held = round3((rework.get(l.id) ?? 0) - sent)
     if (held > 0.0005) {
+      // The stickers held for rework on it: what Send back for rework sends (docs/15 §24 B5).
+      const stickers = (await reworkHeldStickers(db, l.returnId, l.id, l.warehouse.id)).map((p) => ({ id: p.id, code: p.code, qty: round3(Number(p.qty)) }))
       out.push({
         returnLineId: l.id,
+        stickers,
         returnId: l.returnId,
         returnNumber: l.jobWorkReturn.returnNumber,
         jobWorker: l.jobWorkReturn.jobWorker,
@@ -358,6 +416,28 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
       }
     }
     if (l.passedWarehouseId && l.passedQty > 0) await assertOurStore(tx, l.passedWarehouseId, 'Passed goods')
+    // By sticker: each outcome's stickers add up to it, each one of this line's own (docs/15 §24 B5).
+    if (l.stickers?.length) {
+      const pool = await stickersOfReturnLine(tx, line.id, { warehouseId: line.warehouseId, grade: 'Q' })
+      const byId = new Map(pool.map((p) => [p.id, p]))
+      const per = new Map<string, number>()
+      for (const x of l.stickers) {
+        const p = byId.get(x.packageId)
+        if (!p) throw new AppError(`A sticker named is not waiting for inspection on ${line.item.name} of ${r.returnNumber}.`, 400, 'NOT_ON_LINE')
+        per.set(p.id, round3((per.get(p.id) ?? 0) + x.qty))
+        if ((per.get(p.id) ?? 0) > Number(p.qty) + 0.0005) throw new AppError(`${p.code} holds ${Number(p.qty)}; more than that is named for it.`, 400, 'OVER_PACKAGE')
+      }
+      const sumOf = (o: string) => round3(l.stickers!.filter((x) => x.outcome === o).reduce((t, x) => t + x.qty, 0))
+      for (const [o, want, words] of [
+        ['PASSED', l.passedQty, 'passed'],
+        ['REWORK', l.reworkQty, 'rework'],
+        ['REJECTED', l.rejectedQty, 'rejected'],
+        ['DAMAGED', l.damagedQty, 'damaged'],
+        ['B_GRADE', l.bGradeQty, 'B-grade'],
+      ] as const) {
+        if (Math.abs(sumOf(o) - round3(want)) > 0.0005) throw new AppError(`${line.item.name}: the stickers named ${words} come to ${sumOf(o)}, but ${want} is ${words}.`, 400, 'STICKERS_NOT_ACCOUNTED')
+      }
+    }
   }
 
   // Damaged pieces go to the scrap store (owner, 12 Dec 2026), made with the first of them when there is none (14 Dec 2026).
@@ -422,6 +502,12 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     // Out of the hold and in where it ended, in exactly the parts it went out in.
     // Out of the hold and in where it ended: in exactly the parts it went out in, or,
     // when the job worker earned a charge on it (our own goods), at that value + the charge (R46).
+    // This line's own stickers, and those named per outcome (docs/15 §24 B5).
+    const pool = (await stickersOfReturnLine(tx, line.id, { warehouseId: line.warehouseId, grade: 'Q' })).map((p) => p.id)
+    const owner = { ownership: line.challanLine.ownership, ownerCustomerId: line.challanLine.ownerCustomerId }
+    const named = (o: string) => (l.stickers ?? []).filter((x) => x.outcome === o).map((x) => ({ id: x.packageId, qty: x.qty }))
+    const stickersFor = (o: string) => ({ owner, ...(named(o).length ? { exact: named(o) } : { pool }) })
+    let outcome = 'PASSED'
     const regrade = async (q: number, to: string, words: string, into?: string | null, atRate?: number, earns = false) => {
       if (q <= 0) return
       const out = await recordMovement(tx, { ...key, brandId, transactionType: 'TRANSFER', direction: 'OUT', qty: q, grade: 'Q', ...(atRate !== undefined ? { atRate } : {}), referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}`, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
@@ -429,7 +515,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
       const add = ours && charge?.amount != null ? charge.amount : 0
       const parts = add > 0 ? partsForValue(q, out.parts.reduce((t, p) => t + p.qty * p.unitRate, 0) + add) : out.parts
       await recordMovement(tx, { ...key, brandId, warehouseId: into ?? line.warehouseId, transactionType: 'TRANSFER', direction: 'IN', qty: q, parts, grade: to, referenceType: ref.referenceType, referenceId: made.id, transactionDate: when, notes: `${inspectionNumber}: ${words}${add > 0 ? ` + ₹${add.toFixed(2)} job work charge` : ''}`, earlierDate: 'move-up' })
-      await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: q, fromGrade: 'Q', toGrade: to, toWarehouseId: into ?? null, notes: `${inspectionNumber}: ${words}`, ref, userId })
+      await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: q, fromGrade: 'Q', toGrade: to, toWarehouseId: into ?? null, notes: `${inspectionNumber}: ${words}`, ref, userId, ...stickersFor(outcome) })
       if (earns && terms) {
         const made2 = await recordCharge(tx, { terms, source: 'INSPECTION', pieces: q, returnLineId: line.id, inspectionLineId, warehouseId: into ?? line.warehouseId, grade: to, chargeDate: when, valueAdded: add })
         if (made2?.amount != null) charged += Number(made2.amount)
@@ -442,10 +528,19 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     const frozen = line.challanLine.ownership === 'OWNED' && line.valuePerUnit != null ? Number(line.valuePerUnit) : undefined
     const damagedPaidBy = l.damagedQty > 0 ? reasons.get(l.damagedReasonId!)!.paidBy : null
     const rejectPaidBy = l.rejectedQty > 0 ? reasons.get(l.rejectReasonId!)!.paidBy : null
+    outcome = 'DAMAGED'
     await regrade(l.damagedQty, 'R', `damaged at ${r.jobWorker?.name ?? 'the job worker'} (${reasons.get(l.damagedReasonId ?? '')?.name ?? 'no reason'}), to ${scrap?.name ?? 'the scrap store'}`, scrap?.id, frozen, earnsCharge(damagedPaidBy))
+    outcome = 'REJECTED'
     await regrade(l.rejectedQty, 'R', `rejected (${reasons.get(l.rejectReasonId ?? '')?.name ?? 'no reason'})`, null, undefined, earnsCharge(rejectPaidBy))
+    outcome = 'B_GRADE'
     await regrade(l.bGradeQty, 'B', 'accepted as B-grade', null, undefined, true)
+    outcome = 'PASSED'
     await regrade(l.passedQty, 'A', 'passed', l.passedWarehouseId, undefined, true)
+    // Held for rework, last: what the outcomes above left of this line's stickers (or those named) stay
+    // in the hold, marked, so Send back for rework sends exactly these (docs/15 §24 B5).
+    if (l.reworkQty > 0) {
+      await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: l.reworkQty, fromGrade: 'Q', toGrade: 'Q', toWarehouseId: null, notes: `${inspectionNumber}: held for rework`, ref: { referenceType: REWORK_HOLD_REF, referenceId: made.id, referenceNumber: inspectionNumber }, userId, ...stickersFor('REWORK') })
+    }
     // What the job worker pays for: a debit-note proposal at the value frozen on the receipt line (D1).
     // A customer's goods carry none of our value, so there is nothing of ours to charge.
     if (terms && frozen !== undefined) {
@@ -499,7 +594,20 @@ export async function cancelInspection(tx: Tx, id: string, reason: string, userI
   for (const x of rows.filter((x) => Number(x.inQty) > 0)) {
     await recordMovement(tx, { brandId: x.brandId, itemId: x.itemId, warehouseId: x.warehouseId, sizeId: x.sizeId, grade: x.grade, ownership: x.ownership, ownerCustomerId: x.ownerCustomerId, transactionType: 'TRANSFER', direction: 'OUT', qty: Number(x.inQty), referenceType: ref.referenceType, referenceId: q.id, notes: why, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
     const hold = holdOf.get(x.itemId)
-    await shiftStickers(tx, { itemId: x.itemId, warehouseId: x.warehouseId, qty: Number(x.inQty), fromGrade: x.grade, toGrade: 'Q', toWarehouseId: hold && hold !== x.warehouseId ? hold : null, notes: why, ref, userId })
+    // Exactly the stickers this inspection moved there, back to the hold (docs/15 §24 B6).
+    const movedHere = await tx.stockPackage.findMany({
+      where: { itemId: x.itemId, warehouseId: x.warehouseId, grade: x.grade, status: 'IN_STOCK', ownership: x.ownership, ownerCustomerId: x.ownerCustomerId, moves: { some: { referenceType: 'JOB_WORK_INSPECTION', referenceId: q.id } } },
+      orderBy: { createdAt: 'asc' },
+      select: { id: true, qty: true },
+    })
+    let need = Number(x.inQty)
+    const exact = movedHere.flatMap((p) => {
+      if (need <= 0.0005) return []
+      const t = Math.min(Number(p.qty), need)
+      need = round3(need - t)
+      return [{ id: p.id, qty: t }]
+    })
+    await shiftStickers(tx, { itemId: x.itemId, warehouseId: x.warehouseId, qty: Number(x.inQty), fromGrade: x.grade, toGrade: 'Q', toWarehouseId: hold && hold !== x.warehouseId ? hold : null, notes: why, ref, userId, owner: { ownership: x.ownership, ownerCustomerId: x.ownerCustomerId }, ...(exact.length ? { exact } : {}) })
   }
   for (const x of rows.filter((x) => Number(x.outQty) > 0)) {
     await recordMovement(tx, { brandId: x.brandId, itemId: x.itemId, warehouseId: x.warehouseId, sizeId: x.sizeId, grade: x.grade, ownership: x.ownership, ownerCustomerId: x.ownerCustomerId, transactionType: 'TRANSFER', direction: 'IN', qty: Number(x.outQty), unitRate: Number(x.unitRate ?? 0), referenceType: ref.referenceType, referenceId: q.id, notes: why, earlierDate: 'move-up' })
@@ -511,6 +619,21 @@ export async function cancelInspection(tx: Tx, id: string, reason: string, userI
 }
 
 // ── Send back for rework ─────────────────────────────────────────────────────
+
+/**
+ * The stickers an inspection of this receipt (not cancelled) held for rework on one of its lines,
+ * still in the hold: what Send back for rework sends (docs/15 §24 B5).
+ */
+async function reworkHeldStickers(tx: Tx, returnId: string, returnLineId: string, warehouseId: string) {
+  const pool = await stickersOfReturnLine(tx, returnLineId, { warehouseId, grade: 'Q' })
+  if (!pool.length) return []
+  const marks = await tx.stockPackageMove.findMany({ where: { packageId: { in: pool.map((p) => p.id) }, referenceType: REWORK_HOLD_REF }, select: { packageId: true, referenceId: true } })
+  const live = new Set(
+    (await tx.jobWorkInspection.findMany({ where: { id: { in: [...new Set(marks.map((m) => m.referenceId!).filter(Boolean))] }, returnId, cancelledAt: null }, select: { id: true } })).map((q) => q.id),
+  )
+  const held = new Set(marks.filter((m) => m.referenceId && live.has(m.referenceId)).map((m) => m.packageId))
+  return pool.filter((p) => held.has(p.id))
+}
 
 /** A calendar year after a day: section 143's "within one year". */
 function yearAfter(d: Date) {
@@ -564,7 +687,7 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
     if (round > limit) {
       throw new AppError(`${line.item.name} has been back for rework ${line.challanLine.reworkRound} times, the most allowed. Reject these pieces or accept them as B-grade at inspection.`, 400, 'REWORK_LIMIT')
     }
-    return { line, qty: x.qty, round }
+    return { line, qty: x.qty, round, packageIds: x.packageIds ?? null }
   })
   const from = [...new Set(picked.map((p) => p.line.warehouseId))]
   if (from.length > 1) throw new AppError('Rework that is held in two stores goes on two challans: one store a challan.', 400, 'ONE_STORE')
@@ -644,11 +767,47 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
       stickers: 'caller',
       ignoreReservations: true,
     })
-    await shiftStickers(tx, { itemId: p.line.itemId, warehouseId: from[0], qty: p.qty, fromGrade: 'Q', toGrade: 'A', toWarehouseId, notes: `${challanNumber}: rework`, ref: { referenceType: 'JOB_WORK_CHALLAN', referenceId: challan.id, referenceNumber: challanNumber }, userId: user.id })
+    // The stickers held for rework on this line (or those named): never another receipt's, or another owner's (B5).
+    const heldForRework = await reworkHeldStickers(tx, r.id, p.line.id, from[0])
+    const owner = { ownership: p.line.challanLine.ownership, ownerCustomerId: p.line.challanLine.ownerCustomerId }
+    let exact: Array<{ id: string; qty: number }> | undefined
+    if (p.packageIds?.length) {
+      const ok = new Map(heldForRework.map((h) => [h.id, h]))
+      exact = p.packageIds.map((id) => {
+        const h = ok.get(id)
+        if (!h) throw new AppError('A sticker named is not held for rework on this receipt.', 400, 'NOT_HELD_FOR_REWORK')
+        return { id, qty: Number(h.qty) }
+      })
+      const sum = round3(exact.reduce((t, e) => t + e.qty, 0))
+      if (Math.abs(sum - p.qty) > 0.0005) throw new AppError(`The stickers named hold ${sum}, and ${p.qty} is being sent.`, 400, 'STICKERS_NOT_ACCOUNTED')
+    }
+    await shiftStickers(tx, {
+      itemId: p.line.itemId,
+      warehouseId: from[0],
+      qty: p.qty,
+      fromGrade: 'Q',
+      toGrade: 'A',
+      toWarehouseId,
+      notes: `${challanNumber}: rework`,
+      ref: { referenceType: 'JOB_WORK_CHALLAN', referenceId: challan.id, referenceNumber: challanNumber },
+      userId: user.id,
+      owner,
+      ...(exact ? { exact } : { pool: heldForRework.map((h) => h.id) }),
+    })
     const line = challan.lines.find((l) => l.itemId === p.line.itemId && Number(l.qty) === p.qty)
     if (line) await tx.jobWorkChallanLine.update({ where: { id: line.id }, data: { unitRate: t.unitRate } })
   }
+  // The stickers that went back are on the rework challan, so they come back by sticker too (docs/15 §24 B5).
+  const wentBack = await rollsSentOn(tx, challan.id)
+  if (wentBack.length) {
+    const pkgs = await tx.stockPackage.findMany({ where: { id: { in: wentBack } }, select: { id: true, code: true, qty: true, itemId: true, lotNo: true, grade: true } })
+    for (const [n, pkg] of pkgs.entries()) {
+      const onLine = challan.lines.find((l) => l.itemId === pkg.itemId)
+      if (!onLine) continue
+      await tx.jobWorkChallanRoll.create({ data: { lineId: onLine.id, packageId: pkg.id, barcode: pkg.code, qty: pkg.qty, lotNo: pkg.lotNo, grade: pkg.grade, sortOrder: n } })
+    }
+  }
   // Sticker tracking (docs/16 §7 rule 8, E35): the tracked rolls that went back are the job worker's again.
-  await afterChallanRollsSent(tx, { challanId: challan.id, challanNumber, jobWorkerId: r.challan.jobWorkerId, packageIds: await rollsSentOn(tx, challan.id), userId: user.id })
+  await afterChallanRollsSent(tx, { challanId: challan.id, challanNumber, jobWorkerId: r.challan.jobWorkerId, packageIds: wentBack, userId: user.id })
   return { id: challan.id, challanNumber, eWayRequired: eWay.required, eWayReason: eWay.reason, eWayBillNo: eWayNo }
 }

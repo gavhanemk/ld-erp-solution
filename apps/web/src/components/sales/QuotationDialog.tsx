@@ -24,6 +24,8 @@ import { JOB_WORK_SAC, orderTotals } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft, type SaleChargeType } from './SaleCharges'
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
 import { CustomerMasterDialog } from './CustomerMasterDialog'
+import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
+import { outsideBrandFormFields } from '@/components/masters/brandFormFields'
 import { ColourPicker } from './ColourPicker'
 import { ColourSizeGrid } from './ColourSizeGrid'
 import { useSalespersonPicker } from './SalespersonSelect'
@@ -122,6 +124,8 @@ const groupColours = (lines: LineDraft[]): LineDraft[] => {
 
 interface SavedQuote {
   id: string
+  /** The customer's brand it is quoted for, a reference only (Masters → Outside Brands). */
+  outsideBrandId?: string | null
   quoteNumber: string
   status: string
   /** Who made it: the name its printout signs with. */
@@ -251,7 +255,7 @@ function Field({
 function Mini({ label, className = '', children }: { label: string; className?: string; children: React.ReactNode }) {
   return (
     <label className={`block min-w-0 ${className}`}>
-      <span className="text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider">{label}</span>
+      <span className="text-muted-foreground mb-1 block text-xs font-medium">{label}</span>
       {children}
     </label>
   )
@@ -312,6 +316,16 @@ export function QuotationDialog({
   const [brandId, setBrandId] = useState('')
   /** Picked by hand, or from the saved quotation: no longer follows the styles. */
   const [brandPicked, setBrandPicked] = useState(false)
+  /**
+   * The customer's brand it is quoted for (Masters → Outside Brands): a
+   * reference only, carried to the order — the number follows the in house
+   * brand (16 Dec 2026, the owner). Follows the styles until picked.
+   */
+  const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
+  const [outsideBrandId, setOutsideBrandId] = useState('')
+  const [outsidePicked, setOutsidePicked] = useState(false)
+  /** "+ Add new" in the Outside brand box: what was typed. */
+  const [outsideForm, setOutsideForm] = useState<string | null>(null)
   const [quoteDate, setQuoteDate] = useState(today())
   // The number a new quotation will take, shown before it is saved (9 Dec 2026); given on save.
   const [nextNumber, setNextNumber] = useState('')
@@ -372,6 +386,9 @@ export function QuotationDialog({
     setIsJobWork(false)
     setTypeTouched(false)
     setCustomerRef('')
+    setOutsideBrandId('')
+    setOutsidePicked(false)
+    setOutsideForm(null)
     setSalesperson('')
     setBillDiscount('')
     setTerms('')
@@ -382,7 +399,7 @@ export function QuotationDialog({
     setLoading(true)
     void (async () => {
       try {
-        const [c, it, st, sg, q, ct, hsn, ownBrands] = await Promise.all([
+        const [c, it, st, sg, q, ct, hsn, ownBrands, outside] = await Promise.all([
           fetchEveryPage<CustomerOption>((p) => `/masters/customers?active=true&limit=200&page=${p}`),
           fetchEveryPage<ItemOption>((p) => `/masters/items?type=FINISHED_GOOD&active=true&limit=200&page=${p}&sort=name&order=asc`),
           api.get<{ data: StyleOption[] }>('/sales/quotations/styles'),
@@ -395,10 +412,12 @@ export function QuotationDialog({
             rows: [] as Array<{ code: string; gstRate: string | number; isActive?: boolean }>,
           })),
           loadInHouseBrands().catch(() => [] as OwnBrand[]),
+          fetchEveryPage<{ id: string; name: string }>((p) => `/masters/brands?active=true&type=CUSTOM&limit=200&page=${p}`).catch(() => ({ rows: [] as Array<{ id: string; name: string }> })),
         ])
         if (!alive) return
         setCustomers([...c.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setBrands(ownBrands)
+        setOutsideBrands([...outside.rows].sort((a, b) => a.name.localeCompare(b.name)))
         setItems(it.rows)
         setStyles(st.data)
         setSizeGroups(sg.rows)
@@ -410,6 +429,8 @@ export function QuotationDialog({
           setCustomerId(s.customerId)
           setBrandId(s.brandId)
           setBrandPicked(true)
+          setOutsideBrandId(s.outsideBrandId ?? '')
+          setOutsidePicked(true)
           setQuoteDate(day(s.quoteDate))
           setValidUntil(day(s.validUntil))
           setIsJobWork(s.isJobWork)
@@ -521,6 +542,13 @@ export function QuotationDialog({
     const next = suggestedBrand(brands, lineBrandIds, isJobWork)
     if (next && next !== brandId) setBrandId(next)
   }, [brandPicked, brands, lineBrandIds, isJobWork, brandId])
+  // The outside brand follows the styles until picked: a customer's brand every garment's style is made under.
+  useEffect(() => {
+    if (outsidePicked) return
+    const first = lineBrandIds[0] ?? null
+    const theirs = first && lineBrandIds.every((id) => id === first) && outsideBrands.some((b) => b.id === first) ? first : ''
+    if (theirs !== outsideBrandId) setOutsideBrandId(theirs)
+  }, [outsidePicked, lineBrandIds, outsideBrands, outsideBrandId])
   const brand = brands.find((b) => b.id === brandId)
   const otherBrand = otherBrandLines(brand, lineBrandIds, brands)
   /** The style picker's groups: one per brand, by name, a style with none last. */
@@ -960,6 +988,7 @@ export function QuotationDialog({
     const body = {
       customerId,
       brandId: brandId || null,
+      outsideBrandId: outsideBrandId || null,
       quoteDate,
       validUntil: validUntil || null,
       isJobWork,
@@ -1006,7 +1035,7 @@ export function QuotationDialog({
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
-      <div ref={dialogRef} className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="qt-title">
+      <div ref={dialogRef} className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="qt-title">
         <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
@@ -1132,6 +1161,48 @@ export function QuotationDialog({
                       ))}
                     </SmartSelect>
                   </Field>
+                  <Field
+                    label="Outside brand"
+                    icon={Tag}
+                    htmlFor="qt-outside"
+                    help={!outsidePicked && outsideBrandId ? "The styles' brand: change it if need be" : 'For reference: the number follows the in house brand'}
+                  >
+                    <SmartSelect
+                      id="qt-outside"
+                      className="form-input pl-9"
+                      value={outsideBrandId}
+                      onChange={(e) => {
+                        setOutsideBrandId(e.target.value)
+                        setOutsidePicked(true)
+                      }}
+                      createNoun="outside brand"
+                      onCreate={can('masters.brands', 'create') ? (typed) => setOutsideForm(typed) : undefined}
+                    >
+                      <option value="">None — not for a customer&apos;s brand</option>
+                      {outsideBrands.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  </Field>
+                  {outsideForm !== null && (
+                    <MasterQuickDialog<{ id: string; name: string; isActive?: boolean }>
+                      resource="brands"
+                      fields={outsideBrandFormFields}
+                      title="Outside Brand"
+                      columns={3}
+                      typed={outsideForm}
+                      onClose={() => setOutsideForm(null)}
+                      onDone={(row) => {
+                        setOutsideForm(null)
+                        if (row.isActive === false) return
+                        setOutsideBrands((list) => [...list.filter((b) => b.id !== row.id), { id: row.id, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+                        setOutsideBrandId(row.id)
+                        setOutsidePicked(true)
+                      }}
+                    />
+                  )}
                   <Field label="Type" htmlFor="qt-type">
                     <SmartSelect
                       id="qt-type"
@@ -1158,7 +1229,7 @@ export function QuotationDialog({
                 </div>
               </Section>
 
-              <Section icon={Package} title="Garments and rates" actions={<span className="text-muted-foreground text-xs tabular-nums">{totals.pieces.toLocaleString('en-IN')} pcs</span>}>
+              <Section icon={Package} title="Garments and rates" actions={<span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{totals.pieces.toLocaleString('en-IN')} pcs</span>}>
                 <p className="text-muted-foreground mb-2.5 text-xs">
                   {isJobWork ? (
                     <>Job work: the customer sends the fabric, so type the job charge per piece. The BOM&apos;s selling price is for our own garments and is not used here.</>
@@ -1170,7 +1241,7 @@ export function QuotationDialog({
                   )}
                 </p>
                 <div className="border-border overflow-x-auto rounded-lg border">
-                  <table className="w-full min-w-[1080px] table-fixed border-collapse text-sm">
+                  <table className="w-full min-w-[1112px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
@@ -1182,7 +1253,7 @@ export function QuotationDialog({
                           [isJobWork ? 'Job charge ₹/pc' : 'Rate ₹/pc', 'w-40 text-right'],
                           ['Disc %', 'w-20 text-right'],
                           ['GST', 'w-14 text-right'],
-                          ['Amount', 'w-28 text-right'],
+                          ['Amount', 'w-36 text-right'],
                         ].map(([label, cls], i) => (
                           <th key={i} className={`${cls} border-border text-muted-foreground border-b px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider ${cls.includes('right') ? '' : 'text-left'}`}>
                             {label}
@@ -1376,7 +1447,7 @@ export function QuotationDialog({
                                 <td />
                                 <td colSpan={8} className="px-2 pb-2.5 pt-0">
                                   <div data-qt-sizes={p.l.group ?? p.l.key} className="border-border bg-secondary/40 flex flex-wrap items-end gap-x-4 gap-y-2 rounded-lg border px-3 py-2">
-                                    <Mini label="Size run">
+                                    <Mini label="Size Run">
                                       {p.fixed ? (
                                         <span className="text-muted-foreground flex h-8 items-center text-[11px]">{groupById.get(p.groupId ?? '')?.name ?? 'The style’s own'}</span>
                                       ) : (
@@ -1407,6 +1478,13 @@ export function QuotationDialog({
                                           showRates={byColourRate}
                                           canSameRate={row.some((x) => !x.bom)}
                                           onSameRate={(same) => p.l.group && setSameRate(p.l.group, same)}
+                                          onRemove={(key) => {
+                                            const gone = row.find((x) => x.l.key === key)?.l.color ?? ''
+                                            pickColours(
+                                              p.l.key,
+                                              st!.colors.filter((c) => row.some((x) => same(x.l.color, c)) && !same(c, gone)),
+                                            )
+                                          }}
                                           rows={row.map((x) => ({
                                             key: x.l.key,
                                             colour: x.l.color,
@@ -1425,7 +1503,7 @@ export function QuotationDialog({
                                       </div>
                                     ) : p.run ? (
                                       <>
-                                        <SizeQtyGrid sizes={p.run} values={p.l.sizes} name={`Row ${i + 1}`} onChange={(sizeId, v) => setLine(p.l.key, { sizes: { ...p.l.sizes, [sizeId]: v } })} />
+                                        <SizeQtyGrid pick sizes={p.run} values={p.l.sizes} name={`Row ${i + 1}`} onChange={(sizeId, v) => setLine(p.l.key, { sizes: { ...p.l.sizes, [sizeId]: v } })} />
                                         <span className={`ml-auto self-center text-xs font-semibold tabular-nums ${p.qty <= 0 ? 'warn-text' : 'text-foreground'}`}>
                                           {p.qty > 0 ? `= ${p.qty.toLocaleString('en-IN')} pcs` : 'Type the pieces under each size'}
                                         </span>

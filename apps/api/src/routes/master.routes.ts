@@ -36,7 +36,7 @@ import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan,
 import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
 import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
-import { styleInDevelopment } from '../lib/styleStage'
+import { bomNotYetApprovable } from '../lib/styleStage'
 import { colourCheck, colourMaster, useMasterSpelling } from '../lib/styleColours'
 import {
   addUsedOnStyles,
@@ -51,6 +51,7 @@ import {
 } from '../lib/styleLists'
 import { onStyles, saveWashCareOption, someCodes, stylesWithWashCare } from '../lib/washCare'
 import { ensureJobWorkerStore } from '../services/jobWork/stores'
+import { bomHistory } from '../services/bomHistory.service'
 import { createStyleRecord, newStyleRoutingSchema, prepareStyleInput, styleInclude, type NewStyleRouting } from '../lib/styleSave'
 import { parameterValueClash } from '../lib/parameterValues'
 import {
@@ -93,6 +94,8 @@ import {
   createHsnCodeSchema,
   createDropdownValueSchema,
   updateDropdownValueSchema,
+  createMeasurementParameterSchema,
+  updateMeasurementParameterSchema,
   createBankAccountSchema,
   createWarehouseSchema,
   createWorkstationSchema,
@@ -1409,7 +1412,7 @@ router.get('/styles/colours', readStyleForm, async (req, res) => {
   // With a style: the colours its finished-goods items are in, which stay on it.
   const styleId = typeof req.query.styleId === 'string' ? req.query.styleId : ''
   const items = styleId
-    ? await prisma.item.findMany({ where: { styleId, color: { not: null } }, select: { id: true, code: true, color: true, parentItemId: true }, orderBy: { code: 'asc' } })
+    ? await prisma.item.findMany({ where: { styleId, color: { not: null } }, select: { id: true, code: true, color: true, parentItemId: true, isActive: true }, orderBy: { code: 'asc' } })
     : []
   res.json({
     success: true,
@@ -1419,7 +1422,8 @@ router.get('/styles/colours', readStyleForm, async (req, res) => {
       // Switched off: a style colour spelt so is "in the master, switched off", not unknown.
       switchedOff: values.filter((v) => !v.isActive).map((v) => v.name),
       // Each with its id and its item's (a colour variant's parent), for "Use …" on New Item (8 Dec 2026).
-      items: items.map((i) => ({ id: i.id, code: i.code, color: i.color as string, parentItemId: i.parentItemId })),
+      // Switched off too (16 Dec 2026): it still holds its colour, so the form says so.
+      items: items.map((i) => ({ id: i.id, code: i.code, color: i.color as string, parentItemId: i.parentItemId, isActive: i.isActive })),
     },
   })
 })
@@ -2451,6 +2455,28 @@ router.use(
     // Spaces tidied, and one its list already has (capitals and extra spaces
     // ignored) refused; a garment type gets its short code (lib/styleLists).
     beforeSave: async (data, before) => ({ data: await dropdownValueOnSave(data, before) }),
+  }),
+)
+
+/*
+ * Measurement points (owner, 15 Dec 2026): what a sample's Measurements part
+ * picks from, with the garment types each is for, a default tolerance and
+ * unit, and how to measure it. Read by whoever makes samples; a sample keeps
+ * a point by its name, so deleting one leaves every sample as it was.
+ */
+router.use(
+  '/measurement-parameters',
+  crudRouter({
+    model: 'measurementParameter',
+    readableAlsoBy: SAMPLE_STYLE_MAKERS,
+    module: MODULE,
+    entityType: 'MeasurementParameter',
+    createSchema: createMeasurementParameterSchema,
+    updateSchema: updateMeasurementParameterSchema,
+    uniqueFields: ['name'],
+    searchFields: ['name', 'howToMeasure'],
+    sortableFields: ['sortOrder', 'name', 'createdAt'],
+    defaultSort: { field: 'sortOrder', order: 'asc' },
   }),
 )
 
@@ -3782,12 +3808,16 @@ const bomInclude = {
       brandType: true,
       sizeGroupId: true,
       colors: true,
+      // In sampling or production: a sample's BOM is marked (16 Dec 2026, part 2).
+      stage: true,
       brand: { select: { id: true, name: true } },
     },
   },
   baseSize: { select: { id: true, code: true, label: true } },
   approvedBy: { select: { id: true, name: true } },
   pricedBy: { select: { id: true, name: true } },
+  createdBy: { select: { id: true, name: true } },
+  updatedBy: { select: { id: true, name: true } },
   costLines: {
     orderBy: { sortOrder: 'asc' as const },
     include: { department: { select: { id: true, code: true, name: true } } },
@@ -3884,6 +3914,32 @@ async function assertCostDepartmentsExist(rows: IncomingCostLine[] | undefined) 
  * labour, overhead, cost per piece, margin or price — left out of the answer,
  * not merely hidden on the screen.
  */
+/**
+ * The sample round a BOM is the record of (16 Dec 2026, part 2): a round
+ * released from it keeps it as it was, so a change is made on a new version.
+ * Null when no released round was made from it.
+ */
+async function sampleRecordOf(bomId: string) {
+  return prisma.sampleMaterial.findFirst({
+    // Once handed over (the style in production) Masters may change it as any draft (review, 16 Dec 2026).
+    where: { bomId, round: { state: { not: 'DRAFT' } }, bom: { style: { stage: 'DEVELOPMENT' } } },
+    select: { round: { select: { revision: true, request: { select: { number: true } } } } },
+  })
+}
+/** Each BOM with `sampleRecord`: whether a released sample round was made from it. */
+async function withSampleRecord<T extends { id: string }>(boms: T[]): Promise<Array<T & { sampleRecord: boolean }>> {
+  const ids = boms.map((b) => b.id)
+  const kept = ids.length
+    ? await prisma.sampleMaterial.findMany({
+        where: { bomId: { in: ids }, round: { state: { not: 'DRAFT' } }, bom: { style: { stage: 'DEVELOPMENT' } } },
+        select: { bomId: true },
+        distinct: ['bomId'],
+      })
+    : []
+  const set = new Set(kept.map((k) => k.bomId))
+  return boms.map((b) => ({ ...b, sampleRecord: set.has(b.id) }))
+}
+
 function forViewer<T extends object>(req: AuthRequest, bom: T): T {
   if (maySeeCosts(req.user)) return bom
   const {
@@ -4005,9 +4061,8 @@ async function assertBomRefsExist(
     select: { id: true, code: true, sizeGroupId: true, colors: true, stage: true },
   })
   if (!style) throw new AppError('That style no longer exists', 400, 'INVALID_STYLE')
-  // A production BOM is made when a sample is handed over, never while the
-  // style is still being sampled and can change.
-  if (style.stage === 'DEVELOPMENT') throw styleInDevelopment(style.code)
+  // A style still in sampling may have DRAFT BOMs: they are its sample's
+  // materials (16 Dec 2026, part 2). Approving one waits for the handover.
 
   if (colour) {
     const value = colour.value?.trim() || null
@@ -4180,7 +4235,7 @@ router.get('/bom', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
 
   res.json({
     success: true,
-    data: rows.map((row) => forViewer(req, row)),
+    data: (await withSampleRecord(rows)).map((row) => forViewer(req, row)),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   })
 })
@@ -4217,7 +4272,44 @@ router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthR
 router.get('/bom/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const bom = await prisma.bOM.findUnique({ where: { id: req.params.id }, include: bomInclude })
   if (!bom) throw new AppError('BOM not found', 404, 'NOT_FOUND')
-  res.json({ success: true, data: forViewer(req, bom) })
+  res.json({ success: true, data: forViewer(req, (await withSampleRecord([bom]))[0]) })
+})
+
+/**
+ * A BOM's version history (the owner, 16 Dec 2026: "bom version history
+ * should get saved, who updated what and when"): its own change log, read
+ * from the audit trail (bomHistory.service), and the other versions of this
+ * style and colour, newest first, so the two can be read side by side —
+ * which version this is among, and what happened on this one.
+ */
+router.get('/bom/:id/history', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const bom = await prisma.bOM.findUnique({ where: { id: req.params.id }, select: { id: true, styleId: true, color: true, colors: true } })
+  if (!bom) throw new AppError('BOM not found', 404, 'NOT_FOUND')
+
+  const colours = bomColoursOf(bom)
+  const siblings = await prisma.bOM.findMany({
+    where: { styleId: bom.styleId, ...(colours.length ? bomForAnyColour(colours) : { color: null }) },
+    select: {
+      id: true,
+      version: true,
+      color: true,
+      colors: true,
+      status: true,
+      createdAt: true,
+      createdBy: { select: { id: true, name: true } },
+      approvedBy: { select: { id: true, name: true } },
+      approvedAt: true,
+    },
+    orderBy: { createdAt: 'desc' },
+  })
+
+  res.json({
+    success: true,
+    data: {
+      versions: siblings.map((s) => ({ ...s, isThis: s.id === bom.id })),
+      history: await bomHistory(prisma, bom.id),
+    },
+  })
 })
 
 router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
@@ -4295,6 +4387,8 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
         baseSizeId: copyBaseSize,
         notes: notes ?? null,
         isActive: isActive ?? true,
+        createdById: req.user!.id,
+        updatedById: req.user!.id,
         totalCost,
         labourCost: costing.labourCost,
         jobWorkCost: costing.jobWorkCost,
@@ -4321,7 +4415,7 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
   res.status(201).json({
     success: true,
     ...(warnings.length > 0 ? { message: rateWarning(warnings) } : {}),
-    data: forViewer(req, created!),
+    data: forViewer(req, (await withSampleRecord([created!]))[0]),
   })
 })
 
@@ -4346,6 +4440,15 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     baseSizeId !== undefined ||
     version !== undefined
   const changesContent = changesCosting || changesNotes
+  if (before.status === 'DRAFT' && changesCosting) {
+    const kept = await sampleRecordOf(before.id)
+    if (kept)
+      throw new AppError(
+        `This BOM is the record of sample ${kept.round.request.number} round ${kept.round.revision}. Save your change as a new version.`,
+        409,
+        'BOM_SAMPLE_RECORD',
+      )
+  }
   if (before.status !== 'DRAFT' && changesContent) {
     throw new AppError(
       before.status === 'OBSOLETE'
@@ -4438,6 +4541,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         ...(routingId !== undefined ? { routingId: routingId ?? null } : {}),
         ...(baseSizeId !== undefined ? { baseSizeId: baseSizeId ?? null } : {}),
         ...costs,
+        updatedById: req.user!.id,
       },
       include: bomInclude,
     })
@@ -4455,7 +4559,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   res.json({
     success: true,
     ...(warnings.length > 0 ? { message: rateWarning(warnings) } : {}),
-    data: forViewer(req, updated),
+    data: forViewer(req, (await withSampleRecord([updated]))[0]),
   })
 })
 
@@ -4504,8 +4608,9 @@ router.patch(
     })
     const styleNow = await prisma.style.findUnique({
       where: { id: before.styleId },
-      select: { isActive: true, code: true },
+      select: { isActive: true, code: true, stage: true },
     })
+    if (styleNow?.stage === 'DEVELOPMENT') throw bomNotYetApprovable(styleNow.code)
     if (styleNow && !styleNow.isActive) {
       throw new AppError(
         `${styleNow.code} is deactivated, so a BOM for it cannot be approved.`,
@@ -4552,7 +4657,7 @@ router.patch(
         const theirs = bomColoursOf(o)
         if (mine.length === 0) {
           if (bomColourless(o)) {
-            await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE' } })
+            await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE', updatedById: req.user!.id } })
             madeObsolete.push({ id: o.id, version: o.version, colours: [] })
           }
           continue
@@ -4560,7 +4665,7 @@ router.patch(
         if (!theirs.some((c) => mineKeys.has(ck(c)))) continue
         const left = theirs.filter((c) => !mineKeys.has(ck(c)))
         if (left.length === 0) {
-          await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE' } })
+          await tx.bOM.update({ where: { id: o.id }, data: { status: 'OBSOLETE', updatedById: req.user!.id } })
           madeObsolete.push({ id: o.id, version: o.version, colours: theirs })
           continue
         }
@@ -4583,12 +4688,12 @@ router.patch(
             'BOM_SPLIT_CLASH',
           )
         }
-        await tx.bOM.update({ where: { id: o.id }, data: { color: primary, colors: [primary, ...left.filter((c) => c !== primary)] } })
+        await tx.bOM.update({ where: { id: o.id }, data: { color: primary, colors: [primary, ...left.filter((c) => c !== primary)], updatedById: req.user!.id } })
         split.push({ id: o.id, version: o.version, was: theirs, left: [primary, ...left.filter((c) => c !== primary)] })
       }
       return tx.bOM.update({
         where: { id: before.id },
-        data: { status: 'APPROVED', approvedById: req.user!.id, approvedAt: new Date() },
+        data: { status: 'APPROVED', approvedById: req.user!.id, approvedAt: new Date(), updatedById: req.user!.id },
         include: bomInclude,
       })
     })
@@ -4686,6 +4791,7 @@ router.patch(
         sellingPrice: price,
         pricedById: req.user!.id,
         pricedAt: new Date(),
+        updatedById: req.user!.id,
       },
       include: bomInclude,
     })
@@ -4761,6 +4867,8 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
         isActive: true,
         status: 'DRAFT',
         copiedFromId: source.id,
+        createdById: req.user!.id,
+        updatedById: req.user!.id,
         totalCost: source.totalCost,
         labourCost: source.labourCost,
         jobWorkCost: source.jobWorkCost,
@@ -4830,7 +4938,7 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
   res.status(201).json({
     success: true,
     message: `Copied to ${bomName(created!.style.code, targetColour)} v${targetVersion}. It is a draft until you approve it.`,
-    data: forViewer(req, created!),
+    data: forViewer(req, (await withSampleRecord([created!]))[0]),
   })
 })
 
@@ -4840,6 +4948,14 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
     include: { style: { select: { code: true } } },
   })
   if (!before) throw new AppError('BOM not found', 404, 'NOT_FOUND')
+  // A sample's materials are built from it (16 Dec 2026, part 2): it stays while one is.
+  const inSample = await prisma.sampleMaterial.findFirst({
+    // A released round keeps its own rows; only a draft round still being made from it holds it.
+    where: { bomId: before.id, round: { state: 'DRAFT' } },
+    select: { round: { select: { request: { select: { number: true } } } } },
+  })
+  if (inSample)
+    throw new AppError(`Sample ${inSample.round.request.number} is made from this BOM.`, 409, 'BOM_IN_SAMPLE')
 
   /*
    * Deleted for good (3 Dec 2026, the owner: delete on every master, Admin
@@ -4865,7 +4981,7 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
   // the version an order is costed against.
   const after = await prisma.bOM.update({
     where: { id: before.id },
-    data: { isActive: false, status: 'OBSOLETE' },
+    data: { isActive: false, status: 'OBSOLETE', updatedById: req.user!.id },
   })
 
   await writeAuditLog(req, {

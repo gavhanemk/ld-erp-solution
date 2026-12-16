@@ -35,6 +35,7 @@ import {
   Users,
   Warehouse,
   type LucideIcon,
+  Check,
 } from 'lucide-react'
 import { ApiError, can, masterResource, type Paginated, type Single } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
@@ -45,6 +46,7 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
 import { StepInput } from '@/components/ui/StepInput'
+import { chipChoices } from './chipChoices'
 
 /** The tile in the form's title bar, by master. */
 const RESOURCE_ICONS: Record<string, LucideIcon> = {
@@ -1357,20 +1359,26 @@ function Field({
       {/* Any number of fixed choices, each a chip to tick: wash-care symbols. */}
       {type === 'chips' && (
         <div className="flex flex-wrap gap-1.5" role="group" aria-labelledby={id}>
-          {options?.map((o) => {
+          {chipChoices(options ?? [], Array.isArray(value) ? (value as string[]) : []).map((o) => {
             const list = Array.isArray(value) ? (value as string[]) : []
-            const on = list.includes(o.value)
+            // Ticked whatever its capitals; a word the list lacks shows ticked and marked (16 Dec 2026).
+            const on = list.some((v) => v.trim().toLowerCase() === o.value.trim().toLowerCase())
             return (
               <button
                 key={o.value}
                 type="button"
                 aria-pressed={on}
-                onClick={() => onChange(on ? list.filter((v) => v !== o.value) : [...list, o.value])}
-                className={`rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                title={o.unlisted ? `"${o.value}" is not in Dropdown Lists. Click to take it off.` : undefined}
+                onClick={() =>
+                  onChange(on ? list.filter((v) => v.trim().toLowerCase() !== o.value.trim().toLowerCase()) : [...list, o.value])
+                }
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
                   on ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground hover:text-foreground'
                 }`}
               >
+                {on && <Check size={12} aria-hidden />}
                 {o.label}
+                {o.unlisted && <span className="font-normal opacity-75">(not in Dropdown Lists)</span>}
               </button>
             )
           })}

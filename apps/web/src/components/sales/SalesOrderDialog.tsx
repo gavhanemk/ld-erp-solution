@@ -47,6 +47,7 @@ import { loadInHouseBrands, numberHint, otherBrandLines, suggestedBrand, type Ow
 import { SizeQtyGrid, type SizeOption } from './SizeQtyGrid'
 import { ColourPicker } from './ColourPicker'
 import { ColourSizeGrid } from './ColourSizeGrid'
+import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 import { JOB_WORK_SAC, orderTotals, sacRateIn } from './orderTotals'
 import { SaleCharges, chargeDraftsOf, chargesToPrice, chargesToSave, type SaleChargeDraft } from './SaleCharges'
 import {
@@ -61,6 +62,7 @@ import { isAdminRole } from '@/lib/access'
 import { CustomerMasterDialog } from './CustomerMasterDialog'
 import { useSalespersonPicker } from './SalespersonSelect'
 import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
+import { outsideBrandFormFields } from '@/components/masters/brandFormFields'
 import { brokerFormFields } from '@/components/masters/brokerFormFields'
 
 interface ItemOption {
@@ -144,6 +146,14 @@ interface ChargeTypeOption {
  * BOM's (null: none with a price or cost). A draft comes back with its version
  * and no figures, only so the line can say it waits for approval.
  */
+/** A line's BOMs to open from the order: its style and colour, the approved one, and one waiting for approval. */
+interface BomLinkInfo {
+  styleId: string
+  colour: string | null
+  approved: { id: string; version: string; color: string | null } | null
+  draft: { id: string; version: string; color: string | null } | null
+}
+
 interface BomPrice {
   version: string
   status: string
@@ -209,6 +219,8 @@ type ChargeDraft = SaleChargeDraft
 /** A saved order as the detail returns it — what the form reopens from. */
 interface SavedOrder {
   id: string
+  /** The customer's brand it is made for, a reference only (Masters → Outside Brands). */
+  outsideBrandId?: string | null
   soNumber: string
   status: string
   version: number
@@ -318,20 +330,23 @@ const round2 = (n: number) => Math.round(n * 100) / 100
 const inr = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 const num = (v: string | number | null | undefined) => (v == null || v === '' ? '' : String(Number(v)))
 
-/** Column widths of the line table, as on the purchase order form. */
+/**
+ * Column widths of the line table, as on the purchase order form: the item and
+ * where it is filed in one column that takes the room left, the row's buttons
+ * at its end.
+ */
 const COL = {
-  num: 'w-8',
-  remove: 'w-16',
-  category: 'w-40',
-  item: 'w-64',
-  style: 'w-32',
+  num: 'w-10',
+  item: '',
+  style: 'w-28',
   colour: 'w-32',
-  gender: 'w-24',
-  qty: 'w-20',
+  // Lakhs of pieces and crores of rupees fit without running onto the next column (16 Dec 2026).
+  qty: 'w-24',
   rate: 'w-28',
   discount: 'w-16',
   tax: 'w-14',
-  amount: 'w-28',
+  amount: 'w-36',
+  actions: 'w-16',
 } as const
 
 function TotalRow({ label, value, quiet = false }: { label: string; value: string; quiet?: boolean }) {
@@ -387,7 +402,7 @@ function Field({
 function Mini({ label, className = '', children }: { label: string; className?: string; children: React.ReactNode }) {
   return (
     <label className={`block min-w-0 ${className}`}>
-      <span className="text-muted-foreground mb-0.5 block text-[10px] font-semibold uppercase tracking-wider">{label}</span>
+      <span className="text-muted-foreground mb-1 block text-xs font-medium">{label}</span>
       {children}
     </label>
   )
@@ -467,6 +482,16 @@ export function SalesOrderDialog({
   const [brandId, setBrandId] = useState('')
   /** Picked by hand (or from a saved order or quotation): no longer follows the styles. */
   const [brandPicked, setBrandPicked] = useState(false)
+  /**
+   * The customer's brand the order is for (Masters → Outside Brands): a
+   * reference only — the number comes from the in house brand (16 Dec 2026,
+   * the owner). Follows the styles until picked; its MOs take it.
+   */
+  const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
+  const [outsideBrandId, setOutsideBrandId] = useState('')
+  const [outsidePicked, setOutsidePicked] = useState(false)
+  /** "+ Add new" in the Outside brand box: what was typed. */
+  const [outsideForm, setOutsideForm] = useState<string | null>(null)
   const [orderDate, setOrderDate] = useState(today())
   // The number a new order will take, shown before it is saved (9 Dec 2026); given on save.
   const [nextNumber, setNextNumber] = useState('')
@@ -506,6 +531,10 @@ export function SalesOrderDialog({
   /** Each line's BOM price, by item, style and colour; read once each. */
   const [bomPrices, setBomPrices] = useState<Record<string, BomPrice | null>>({})
   const bomAsked = useRef(new Set<string>())
+  /** Each line's BOMs to open, by the same key. */
+  const [bomLinkMap, setBomLinkMap] = useState<Record<string, BomLinkInfo | null>>({})
+  /** A line's BOM opened over the order (16 Dec 2026): made, changed or approved here; then the line reads its BOM again. */
+  const [bomAsk, setBomAsk] = useState<{ ask: OrderBomAsk; line: LineDraft } | null>(null)
   /** The order type the last time it was looked at, so a change to job work can be seen. */
   const wasJobWork = useRef(false)
   const bomKey = (l: LineDraft) => `${l.itemId}|${l.styleCode.trim().toLowerCase()}|${l.color.trim().toLowerCase()}`
@@ -566,6 +595,12 @@ export function SalesOrderDialog({
     const next = suggestedBrand(brands, lineBrandIds, isJobWork)
     if (next && next !== brandId) setBrandId(next)
   }, [brandPicked, brands, lineBrandIds, isJobWork, brandId])
+  useEffect(() => {
+    if (outsidePicked) return
+    const first = lineBrandIds[0] ?? null
+    const theirs = first && lineBrandIds.every((id) => id === first) && outsideBrands.some((b) => b.id === first) ? first : ''
+    if (theirs !== outsideBrandId) setOutsideBrandId(theirs)
+  }, [outsidePicked, lineBrandIds, outsideBrands, outsideBrandId])
   const brand = brands.find((b) => b.id === brandId)
   const otherBrand = otherBrandLines(brand, lineBrandIds, brands)
   const sizesOfGroup = useMemo(
@@ -614,6 +649,9 @@ export function SalesOrderDialog({
     setPoRef('')
     setPoDate('')
     setReference('')
+    setOutsideBrandId('')
+    setOutsidePicked(false)
+    setOutsideForm(null)
     setBrokerId('')
     setBrokerPct('')
     setSalesperson('')
@@ -634,6 +672,7 @@ export function SalesOrderDialog({
     setContext(null)
     setLastRates({})
     setBomPrices({})
+    setBomLinkMap({})
     bomAsked.current.clear()
     setAmendReason('')
     setFromQuote(null)
@@ -641,7 +680,7 @@ export function SalesOrderDialog({
 
     void (async () => {
       try {
-        const [c, br, it, cat, st, sg, ct, hsn, order, ownBrands] = await Promise.all([
+        const [c, br, it, cat, st, sg, ct, hsn, order, ownBrands, outside] = await Promise.all([
           fetchEveryPage<CustomerOption>((p) => `/masters/customers?active=true&limit=200&page=${p}`),
           fetchEveryPage<BrokerOption>((p) => `/masters/brokers?active=true&limit=200&page=${p}`),
           fetchEveryPage<ItemOption>(
@@ -660,6 +699,7 @@ export function SalesOrderDialog({
           fetchEveryPage<HsnOption>((p) => `/masters/hsn-codes?limit=200&page=${p}`).catch(() => ({ rows: [] as HsnOption[] })),
           orderId ? api.get<{ data: SavedOrder }>(`/sales/orders/${orderId}`) : Promise.resolve(null),
           loadInHouseBrands().catch(() => [] as OwnBrand[]),
+          fetchEveryPage<{ id: string; name: string }>((p) => `/masters/brands?active=true&type=CUSTOM&limit=200&page=${p}`).catch(() => ({ rows: [] as Array<{ id: string; name: string }> })),
         ])
         const quote =
           !orderId && fromQuoteId
@@ -670,6 +710,7 @@ export function SalesOrderDialog({
                     quoteNumber: string
                     customerId: string
                     brandId: string
+                    outsideBrandId?: string | null
                     isJobWork: boolean
                     customerRef: string | null
                     salesperson: string | null
@@ -699,6 +740,7 @@ export function SalesOrderDialog({
         const customerList = [...c.rows].sort((x, y) => x.name.localeCompare(y.name))
         setCustomers(customerList)
         setBrands(ownBrands)
+        setOutsideBrands([...outside.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setBrokers([...br.rows].sort((x, y) => x.name.localeCompare(y.name)))
         setItems(it.rows)
         setCategories([...cat.rows].sort((x, y) => x.name.localeCompare(y.name)))
@@ -715,6 +757,8 @@ export function SalesOrderDialog({
           setSaved(o)
           setBrandId(o.brandId)
           setBrandPicked(true)
+          setOutsideBrandId(o.outsideBrandId ?? '')
+          setOutsidePicked(true)
           setIsJobWork(o.isJobWork)
           setOwnBilling(o.ownMaterialBilling ?? 'IN_JOB_CHARGE')
           setCustomerId(o.customerId)
@@ -797,6 +841,11 @@ export function SalesOrderDialog({
           if (quote.brandId) {
             setBrandId(quote.brandId)
             setBrandPicked(true)
+          }
+          // And its outside brand, a reference, as quoted.
+          if (quote.outsideBrandId) {
+            setOutsideBrandId(quote.outsideBrandId)
+            setOutsidePicked(true)
           }
           setReference(quote.quoteNumber)
           setSalesperson(quote.salesperson ?? '')
@@ -948,8 +997,21 @@ export function SalesOrderDialog({
   }
 
   // ── Finding a line's item: every box tied to the others ───────────────
-  const topCategories = useMemo(() => categories.filter((c) => !c.parentId), [categories])
-  const subCategoriesOf = (categoryId: string) => (categoryId ? categories.filter((c) => c.parentId === categoryId) : [])
+  /**
+   * The categories the order's items are filed under, with the groups above
+   * them (16 Dec 2026, the owner): a sales order sells finished goods, so
+   * Expenses, Fixed Assets and empty categories are not offered.
+   */
+  const filed = useMemo(() => {
+    const byId = new Map(categories.map((c) => [c.id, c]))
+    const ids = new Set<string>()
+    for (const it of items) {
+      for (let c = it.categoryId ? byId.get(it.categoryId) : undefined; c && !ids.has(c.id); c = c.parentId ? byId.get(c.parentId) : undefined) ids.add(c.id)
+    }
+    return ids
+  }, [categories, items])
+  const topCategories = useMemo(() => categories.filter((c) => !c.parentId && filed.has(c.id)), [categories, filed])
+  const subCategoriesOf = (categoryId: string) => (categoryId ? categories.filter((c) => c.parentId === categoryId && filed.has(c.id)) : [])
 
   /** The items a row's category and sub-category allow, before its style narrows them. */
   const itemsInFiling = (line: Pick<LineDraft, 'categoryId' | 'subcategoryId'>) => {
@@ -961,6 +1023,12 @@ export function SalesOrderDialog({
       if (line.categoryId) return it.categoryId === line.categoryId || children.has(it.categoryId ?? '')
       return true
     })
+  }
+
+  /** The styles a row's Style no. offers: those with an item its category and sub-category allow, A to Z. */
+  const styleChoices = (line: Pick<LineDraft, 'categoryId' | 'subcategoryId'>) => {
+    const have = new Set(itemsInFiling(line).map((it) => it.styleId).filter(Boolean))
+    return styles.filter((st) => have.has(st.id)).sort((a, b) => a.code.localeCompare(b.code))
   }
 
   /** The items one row may choose from: its filing, then its style. */
@@ -1388,6 +1456,7 @@ export function SalesOrderDialog({
     const body = {
       customerId,
       brandId: brandId || null,
+      outsideBrandId: outsideBrandId || null,
       isJobWork,
       ownMaterialBilling: isJobWork ? ownBilling : 'IN_JOB_CHARGE',
       orderDate,
@@ -1469,6 +1538,21 @@ export function SalesOrderDialog({
     }
   }
 
+  /** A line's BOM price, and its BOMs to open, read from the server. */
+  const readBom = (l: LineDraft) => {
+    const k = bomKey(l)
+    const q = new URLSearchParams({ itemId: l.itemId })
+    if (l.styleCode.trim()) q.set('styleCode', l.styleCode.trim())
+    if (l.color.trim()) q.set('color', l.color.trim())
+    api
+      .get<{ data: BomPrice | null; links?: BomLinkInfo | null }>(`/sales/quotations/bom-price?${q.toString()}`)
+      .then((r) => {
+        setBomPrices((m) => ({ ...m, [k]: r.data }))
+        setBomLinkMap((m) => ({ ...m, [k]: r.links ?? null }))
+      })
+      .catch(() => setBomPrices((m) => ({ ...m, [k]: null })))
+  }
+
   // Each line's BOM price, read once per item, style and colour.
   useEffect(() => {
     for (const l of lines) {
@@ -1476,13 +1560,7 @@ export function SalesOrderDialog({
       const k = bomKey(l)
       if (bomAsked.current.has(k)) continue
       bomAsked.current.add(k)
-      const q = new URLSearchParams({ itemId: l.itemId })
-      if (l.styleCode.trim()) q.set('styleCode', l.styleCode.trim())
-      if (l.color.trim()) q.set('color', l.color.trim())
-      api
-        .get<{ data: BomPrice | null }>(`/sales/quotations/bom-price?${q.toString()}`)
-        .then((r) => setBomPrices((m) => ({ ...m, [k]: r.data })))
-        .catch(() => setBomPrices((m) => ({ ...m, [k]: null })))
+      readBom(l)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lines])
@@ -1562,6 +1640,17 @@ export function SalesOrderDialog({
       </button>
     )
   }
+  /** Under the rate: make, open or change the line's BOM over the order, as the person may. */
+  const bomLinksHint = (line: LineDraft) => {
+    if (!line.itemId) return null
+    const L = bomLinkMap[bomKey(line)]
+    if (!L) return null
+    return (
+      <span className="mt-0.5 block text-right text-[10px] leading-tight">
+        <BomLinks bom={L.approved} draft={L.draft} styleId={L.styleId} colour={L.colour} noBomText="No BOM yet" actionsOnly onAsk={(ask) => setBomAsk({ ask, line })} />
+      </span>
+    )
+  }
   const taxMode = taxModeWords(context)
   const cell = 'form-input h-8 px-2 text-xs'
 
@@ -1613,6 +1702,11 @@ export function SalesOrderDialog({
       const copy: LineDraft = { ...ls[at], key: blankLine().key, id: undefined, sizes: { ...ls[at].sizes } }
       return [...ls.slice(0, at + 1), copy, ...ls.slice(at + 1)]
     })
+
+  /** The fabrics a line can pick: those its styles are made in, A to Z. */
+  const fabricChoices = [...new Set(styles.map((s) => s.fabricItem?.name ?? s.fabricType).filter((f): f is string => !!f?.trim()))].sort((a, b) =>
+    a.localeCompare(b),
+  )
 
   /** The boxes of one row, shared by the table and the phone cards. */
   const boxes = (p: (typeof totals.lines)[number], i: number, compact: boolean) => {
@@ -1692,22 +1786,27 @@ export function SalesOrderDialog({
           ))}
         </SmartSelect>
       ),
+      // The styles to pick from, searchable (16 Dec 2026, the owner): those with an item the
+      // line's category allows. Picking one narrows the items to it, or picks its only one. A
+      // buyer's style no. that is not in Masters is typed in the search and used as it is.
       style: (
-        <input
+        <SmartSelect
           className={`${c} font-mono`}
           value={line.styleCode}
-          maxLength={50}
-          placeholder="Style no."
           title={line.styleId ? styleById.get(line.styleId)?.name : undefined}
           onChange={(e) => typeStyle(line.key, e.target.value)}
-          // An item that belongs to a style keeps that style's number: an
-          // unknown code typed over it goes back when the box is left.
-          onBlur={() => {
-            const own = style?.code
-            if (own && line.styleCode.trim().toLowerCase() !== own.toLowerCase()) setLine(line.key, { styleCode: own })
-          }}
+          onCreate={(typed) => typed && typeStyle(line.key, typed.slice(0, 50))}
+          createText={(typed) => (typed ? `Use “${typed}”` : 'Type a style no. not in the list')}
           aria-label={`Row ${i + 1} style number`}
-        />
+        >
+          <option value="">Style no.</option>
+          {styleChoices(line).map((st) => (
+            <option key={st.id} value={st.code} data-sub={st.name}>
+              {st.code}
+            </option>
+          ))}
+          {line.styleCode && !styleChoices(line).some((st) => st.code === line.styleCode) && <option value={line.styleCode}>{line.styleCode}</option>}
+        </SmartSelect>
       ),
       // An item that is one colour of a style switches to another colour's
       // item; a garment with no colour of its own takes one typed here.
@@ -1829,6 +1928,10 @@ export function SalesOrderDialog({
           run={p.run}
           sameRate={!own}
           onSameRate={(same) => setSameRate(parent, same)}
+          onRemove={(key) => {
+            const gone = picked.find((x) => x.line.key === key)?.line.itemId
+            pickColours(parent, picked.map((x) => x.line.itemId).filter((id) => id && id !== gone))
+          }}
           rows={picked.map((x) => ({
             key: x.line.key,
             colour: x.item?.color || x.item?.code || '',
@@ -1848,10 +1951,12 @@ export function SalesOrderDialog({
       rowAmount: row.reduce((s, x) => s + x.amount, 0),
       // The size run: the style's own, or one picked here.
       runPicker: p.fixed ? (
-        <span className="text-muted-foreground text-[11px]">{groupById.get(p.groupId ?? '')?.name}</span>
+        <div className="text-foreground flex h-9 items-center truncate text-xs" title="The style's own size run">
+          {groupById.get(p.groupId ?? '')?.name}
+        </div>
       ) : (
         <SmartSelect
-          className={`${cell} w-48`}
+          className="form-input h-9 w-full px-2 text-xs"
           value={line.sizeGroupId}
           onChange={(e) => pickRun(line.key, e.target.value)}
           aria-label={`Row ${i + 1} size run`}
@@ -1873,24 +1978,33 @@ export function SalesOrderDialog({
         </SmartSelect>
       ),
       fabric: (
-        <SuggestInput
+        // The ERP's searchable dropdown (owner, 16 Dec 2026): the styles' fabrics to pick from, and
+        // one not in the list typed in the search and used as it is.
+        <SmartSelect
           className={cell}
           value={line.fabric}
-          maxLength={80}
-          placeholder="Cotton poplin"
-          suggestions={[...new Set(styles.map((s) => s.fabricItem?.name ?? s.fabricType).filter((f): f is string => !!f))].map((v) => ({ value: v }))}
-          onValueChange={(v) => setLine(line.key, { fabric: v })}
+          onChange={(e) => setLine(line.key, { fabric: e.target.value })}
+          onCreate={(typed) => typed && setLine(line.key, { fabric: typed.slice(0, 80) })}
+          createText={(typed) => (typed ? `Use “${typed}”` : 'Type a fabric that is not in the list')}
           aria-label={`Row ${i + 1} fabric`}
-        />
+        >
+          <option value="">Select fabric</option>
+          {[...new Set([...fabricChoices, ...(line.fabric ? [line.fabric] : [])])].map((v) => (
+            <option key={v} value={v}>
+              {v}
+            </option>
+          ))}
+        </SmartSelect>
       ),
       printName: (
         <input
           className={cell}
           value={line.printName}
           maxLength={80}
-          placeholder="As the buyer calls it"
+          placeholder="e.g. Paisley Blue"
+          title="The print or design name the buyer orders by. It prints on the order, challan, invoice and job card, and on the buyer's sticker."
           onChange={(e) => setLine(line.key, { printName: e.target.value })}
-          aria-label={`Row ${i + 1} print name`}
+          aria-label={`Row ${i + 1} print or design name`}
         />
       ),
       description: (
@@ -1984,7 +2098,7 @@ export function SalesOrderDialog({
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div
         ref={dialogRef}
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+        className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="so-dialog-title"
@@ -2146,6 +2260,31 @@ export function SalesOrderDialog({
                     </SmartSelect>
                   </Field>
                   <Field
+                    label="Outside brand"
+                    icon={Tag}
+                    htmlFor="so-outside"
+                    help={!outsidePicked && outsideBrandId ? "The styles' brand: change it if need be" : 'For reference: the number follows the in house brand'}
+                  >
+                    <SmartSelect
+                      id="so-outside"
+                      className="form-input pl-9"
+                      value={outsideBrandId}
+                      onChange={(e) => {
+                        setOutsideBrandId(e.target.value)
+                        setOutsidePicked(true)
+                      }}
+                      createNoun="outside brand"
+                      onCreate={can('masters.brands', 'create') ? (typed) => setOutsideForm(typed) : undefined}
+                    >
+                      <option value="">None — not for a customer&apos;s brand</option>
+                      {outsideBrands.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </SmartSelect>
+                  </Field>
+                  <Field
                     label="Order type"
                     icon={Package}
                     htmlFor="so-type"
@@ -2289,7 +2428,7 @@ export function SalesOrderDialog({
                     />
                   </Field>
                   {isJobWork && salespersonField}
-                  <Field label="Reference" icon={Hash} htmlFor="so-reference" className={isJobWork ? '' : '2xl:col-span-2'}>
+                  <Field label="Reference" icon={Hash} htmlFor="so-reference">
                     <input
                       id="so-reference"
                       className="form-input pl-9"
@@ -2322,7 +2461,7 @@ export function SalesOrderDialog({
                 icon={Package}
                 title="Item Details"
                 actions={
-                  <span className="text-muted-foreground text-xs tabular-nums">
+                  <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">
                     {totals.pieces.toLocaleString('en-IN')} pcs
                   </span>
                 }
@@ -2334,29 +2473,29 @@ export function SalesOrderDialog({
                   </p>
                 )}
 
-                {/* At a desk, one table. */}
+                {/* At a desk, one table laid out as the purchase order's: a line is
+                  one row, the item and where it is filed in one wide column, and
+                  under it a panel with its sizes, then its details. */}
                 <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                  <table className="w-full min-w-[1240px] table-fixed border-collapse text-sm">
+                  <table className="w-full min-w-[1300px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
-                          ['#', `${COL.num} sticky left-0 z-20 bg-secondary`, 'left'],
-                          ['', `${COL.remove} sticky left-8 z-20 bg-secondary`, 'left'],
-                          ['Category', COL.category, 'left'],
-                          ['Item', COL.item, 'left'],
+                          ['#', `${COL.num} sticky left-0 z-20 bg-secondary`, 'center'],
+                          ['Item & description', COL.item, 'left'],
                           ['Style no.', COL.style, 'left'],
                           ['Colour', COL.colour, 'left'],
-                          ['Gender', COL.gender, 'left'],
                           ['Pieces', COL.qty, 'right'],
                           [`${rateLabel} ₹/pc`, COL.rate, 'right'],
                           ['Disc %', COL.discount, 'right'],
                           ['GST', COL.tax, 'right'],
                           ['Amount', COL.amount, 'right'],
+                          ['Actions', COL.actions, 'right'],
                         ].map(([label, width, align], i) => (
                           <th
                             key={`${label}-${i}`}
-                            className={`${width} border-border text-muted-foreground border-b px-2 py-1.5 align-bottom text-[10px] font-semibold uppercase tracking-wider ${
-                              align === 'right' ? 'text-right' : 'text-left'
+                            className={`${width} border-border text-muted-foreground border-b px-2 py-2 align-bottom text-[10px] font-semibold uppercase tracking-wider ${
+                              align === 'right' ? 'text-right' : align === 'center' ? 'text-center' : 'text-left'
                             }`}
                           >
                             {label}
@@ -2368,66 +2507,34 @@ export function SalesOrderDialog({
                       {tableRows.map((p, i) => {
                         const f = boxes(p, i, true)
                         const zebra = i % 2 === 1 ? 'zebra-row' : 'bg-card'
+                        const picked = !!(p.line.itemId || p.line.parentItemId)
+                        const label = 'text-muted-foreground mb-1 block text-xs font-medium'
                         return (
                           // Keyed by the garment on a garment's row, so ticking a colour that comes first does not redraw it.
                           <Fragment key={p.line.parentItemId ? `g-${p.line.parentItemId}` : p.line.key}>
-                            <tr data-grid-row className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top`}>
+                            <tr data-grid-row className={`${zebra} [&>td]:px-2 [&>td]:pt-2 ${picked ? '[&>td]:pb-1.5' : '[&>td]:pb-2'} [&>td]:align-top`}>
                               <td className={`${COL.num} sticky left-0 z-10 bg-inherit`}>
-                                <div className="text-muted-foreground flex h-8 items-center justify-center text-xs tabular-nums">
-                                  {i + 1}
-                                </div>
-                              </td>
-                              <td className={`${COL.remove} sticky left-8 z-10 bg-inherit`}>
-                                <div className="flex h-8 items-center">
-                                  <button
-                                    type="button"
-                                    onClick={() => removeLine(p.line.key)}
-                                    className="btn-ghost text-muted-foreground hover:text-destructive p-1"
-                                    aria-label={`Remove row ${i + 1}`}
-                                    aria-keyshortcuts="Alt+Delete"
-                                    data-grid-remove
-                                  >
-                                    <Trash2 size={13} />
-                                  </button>
-                                  {/* A garment is on an order once; its colours are added in its row. */}
-                                  {!p.line.parentItemId && (
-                                    <button
-                                      type="button"
-                                      onClick={() => copyLine(p.line.key)}
-                                      className="btn-ghost text-muted-foreground hover:text-primary p-1"
-                                      aria-label={`Copy row ${i + 1}`}
-                                      title="Copy this line (Alt+C)"
-                                      aria-keyshortcuts="Alt+C"
-                                      data-grid-copy
-                                    >
-                                      <Copy size={13} />
-                                    </button>
-                                  )}
-                                </div>
-                              </td>
-                              <td className={COL.category}>
-                                <div className="space-y-1">
-                                  {f.category}
-                                  {f.subcategory}
-                                </div>
+                                <div className="text-foreground flex h-8 items-center justify-center text-sm font-semibold tabular-nums">{i + 1}</div>
                               </td>
                               <td className={COL.item}>
-                                <div className="space-y-1">
+                                <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1.7fr)] gap-1.5">
+                                  {f.category}
+                                  {f.subcategory}
                                   {f.code}
                                   {f.name}
                                 </div>
                                 {p.item?.hsnCode && (
-                                  <p className="text-muted-foreground mt-0.5 font-mono text-[10px]">HSN {p.item.hsnCode}</p>
+                                  <p className="text-muted-foreground mt-1 font-mono text-[10px] leading-tight">HSN {p.item.hsnCode}</p>
                                 )}
                               </td>
                               <td className={COL.style}>{f.style}</td>
                               <td className={COL.colour}>{f.colour}</td>
-                              <td className={COL.gender}>{f.gender}</td>
                               <td className={COL.qty}>{f.pieces}</td>
                               <td className={COL.rate}>
                                 {f.rate}
                                 {lastRateHint(p.line.itemId)}
                                 {bomHint(p.line)}
+                                {bomLinksHint(p.line)}
                               </td>
                               <td className={COL.discount}>{f.discount}</td>
                               <td className={COL.tax}>
@@ -2446,25 +2553,55 @@ export function SalesOrderDialog({
                                 </div>
                               </td>
                               <td className={COL.amount}>
-                                <div className="text-foreground flex h-8 items-center justify-end text-xs font-semibold tabular-nums">
+                                <div className="text-foreground flex h-8 items-center justify-end text-sm font-semibold tabular-nums">
                                   {f.rowAmount ? inr(f.rowAmount) : '—'}
                                 </div>
                               </td>
+                              <td className={COL.actions}>
+                                <div className="flex h-8 items-center justify-end gap-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => removeLine(p.line.key)}
+                                    className="btn-ghost text-muted-foreground hover:text-destructive p-1"
+                                    aria-label={`Remove row ${i + 1}`}
+                                    aria-keyshortcuts="Alt+Delete"
+                                    data-grid-remove
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                  {/* A garment is on an order once; its colours are added in its row. */}
+                                  {!p.line.parentItemId && (
+                                    <button
+                                      type="button"
+                                      onClick={() => copyLine(p.line.key)}
+                                      className="btn-ghost text-muted-foreground hover:text-primary p-1"
+                                      aria-label={`Copy row ${i + 1}`}
+                                      title="Copy this line (Alt+C)"
+                                      aria-keyshortcuts="Alt+C"
+                                      data-grid-copy
+                                    >
+                                      <Copy size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
                             </tr>
-                            {/* The rest of the line, under it: sizes first, then
+                            {/* The rest of the line, in a panel under it: its sizes, then
                               what the old system's columns held. */}
-                            {(p.line.itemId || p.line.parentItemId) && (
+                            {picked && (
                               <tr data-grid-row="sizes" className={zebra}>
                                 <td className="sticky left-0 z-10 bg-inherit" />
-                                <td className="sticky left-8 z-10 bg-inherit" />
-                                <td colSpan={10} className="px-2 pb-2.5 pt-0">
-                                  <div className="border-border bg-secondary/40 space-y-2 rounded-lg border px-3 py-2">
-                                    <div className="flex flex-wrap items-end gap-x-4 gap-y-2">
-                                      <Mini label="Size run">{f.runPicker}</Mini>
+                                <td colSpan={9} className="px-2 pb-3 pt-0">
+                                  <div className="border-border bg-card rounded-lg border">
+                                    <div className="bg-primary/[0.05] flex flex-wrap items-end gap-x-4 gap-y-2 rounded-t-lg px-3 py-2.5">
+                                      <div className="w-48 shrink-0">
+                                        <span className="text-primary mb-1 block text-xs font-semibold">Size Run</span>
+                                        {f.runPicker}
+                                      </div>
                                       {f.colourGrid && <div className="min-w-0 basis-full">{f.colourGrid}</div>}
                                       {!f.colourGrid && p.run && (
                                         <>
-                                          <SizeQtyGrid
+                                          <SizeQtyGrid pick
                                             sizes={p.run}
                                             values={p.line.sizes}
                                             name={`Row ${i + 1}`}
@@ -2472,9 +2609,14 @@ export function SalesOrderDialog({
                                               setLine(p.line.key, { sizes: { ...p.line.sizes, [sizeId]: v } })
                                             }
                                           />
-                                          <span className="text-foreground ml-auto self-center text-xs font-semibold tabular-nums">
-                                            = {p.qty.toLocaleString('en-IN')} pcs
-                                          </span>
+                                          <div className="ml-auto shrink-0 text-right">
+                                            <span className={label}>Total</span>
+                                            <div
+                                              className={`flex h-9 items-center justify-end text-sm font-semibold tabular-nums ${p.qty <= 0 ? 'warn-text' : 'text-foreground'}`}
+                                            >
+                                              {p.qty.toLocaleString('en-IN')} pcs
+                                            </div>
+                                          </div>
                                         </>
                                       )}
                                       {p.dropped.length > 0 && (
@@ -2485,30 +2627,29 @@ export function SalesOrderDialog({
                                         </span>
                                       )}
                                     </div>
-                                    <div className="flex flex-wrap items-end gap-x-3 gap-y-2">
-                                      <Mini label="Fabric" className="w-44">
-                                        {f.fabric}
-                                      </Mini>
-                                      <Mini label="Print name" className="w-40">
-                                        {f.printName}
-                                      </Mini>
-                                      <Mini label="Description" className="min-w-[14rem] flex-1">
-                                        {f.description}
-                                      </Mini>
+                                    <div
+                                      className="border-border grid items-end gap-3 border-t px-3 py-2.5"
+                                      style={{
+                                        gridTemplateColumns: isJobWork
+                                          ? '11rem 11rem 7rem minmax(0, 1fr) 6rem 5rem 7rem auto'
+                                          : '11rem 11rem 7rem minmax(0, 1fr) 7rem auto',
+                                      }}
+                                    >
+                                      <Mini label="Fabric">{f.fabric}</Mini>
+                                      <Mini label="Print / Design Name">{f.printName}</Mini>
+                                      <Mini label="Gender">{f.gender}</Mini>
+                                      <Mini label="Description">{f.description}</Mini>
                                       {isJobWork && (
                                         <>
-                                          <Mini label="SAC / HSN" className="w-24">
-                                            {f.jobHsn}
-                                          </Mini>
-                                          <Mini label="GST %" className="w-20">
-                                            {f.jobGst}
-                                          </Mini>
+                                          <Mini label="SAC / HSN">{f.jobHsn}</Mini>
+                                          <Mini label="GST %">{f.jobGst}</Mini>
                                         </>
                                       )}
-                                      <Mini label="B-grade rate" className="w-28">
-                                        {f.bRate}
-                                      </Mini>
-                                      {f.exempt}
+                                      <Mini label="B-Grade Rate">{f.bRate}</Mini>
+                                      <div className="min-w-0">
+                                        <span className={label}>GST</span>
+                                        {f.exempt}
+                                      </div>
                                     </div>
                                   </div>
                                 </td>
@@ -2565,11 +2706,11 @@ export function SalesOrderDialog({
                               {f.colour}
                               {f.gender}
                             </div>
-                            <Mini label="Size run">{f.runPicker}</Mini>
+                            <Mini label="Size Run">{f.runPicker}</Mini>
                             {f.colourGrid ? (
                               f.colourGrid
                             ) : p.run ? (
-                              <SizeQtyGrid
+                              <SizeQtyGrid pick
                                 layout="grid"
                                 sizes={p.run}
                                 values={p.line.sizes}
@@ -2586,6 +2727,7 @@ export function SalesOrderDialog({
                             {f.rate}
                             {lastRateHint(p.line.itemId)}
                             {bomHint(p.line)}
+                            {bomLinksHint(p.line)}
                           </Mini>
                           <Mini label="Disc %">{f.discount}</Mini>
                         </div>
@@ -2593,13 +2735,13 @@ export function SalesOrderDialog({
                           <>
                             <div className="grid grid-cols-2 gap-2">
                               <Mini label="Fabric">{f.fabric}</Mini>
-                              <Mini label="Print name">{f.printName}</Mini>
+                              <Mini label="Print / Design Name">{f.printName}</Mini>
                             </div>
                             <Mini label="Description">{f.description}</Mini>
                             <div className="grid grid-cols-3 gap-2">
                               {isJobWork && <Mini label="SAC / HSN">{f.jobHsn}</Mini>}
                               {isJobWork && <Mini label="GST %">{f.jobGst}</Mini>}
-                              <Mini label="B-grade rate">{f.bRate}</Mini>
+                              <Mini label="B-Grade Rate">{f.bRate}</Mini>
                             </div>
                             {f.exempt}
                           </>
@@ -2843,6 +2985,26 @@ export function SalesOrderDialog({
       >
         {(header, a) => <SalesOrderDocument data={buildPreview(header, a)} />}
       </PreviewConfirmDialog>
+      {/* A line's BOM over the order: made, changed or approved here; closed, the line reads its BOM price again. */}
+      <OrderBomWindow ask={bomAsk?.ask ?? null} onClose={() => setBomAsk(null)} onChanged={() => bomAsk && readBom(bomAsk.line)} />
+      {/* "+ Add new" in the Outside brand box: Masters → Outside Brands' own form over the order; saved, picked here. */}
+      {outsideForm !== null && (
+        <MasterQuickDialog<{ id: string; name: string; isActive?: boolean }>
+          resource="brands"
+          fields={outsideBrandFormFields}
+          title="Outside Brand"
+          columns={3}
+          typed={outsideForm}
+          onClose={() => setOutsideForm(null)}
+          onDone={(row) => {
+            setOutsideForm(null)
+            if (row.isActive === false) return
+            setOutsideBrands((list) => [...list.filter((b) => b.id !== row.id), { id: row.id, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+            setOutsideBrandId(row.id)
+            setOutsidePicked(true)
+          }}
+        />
+      )}
       {customerForm && (
         <CustomerMasterDialog
           editId={customerForm.editId}

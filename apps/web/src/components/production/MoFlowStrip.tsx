@@ -111,7 +111,10 @@ export function MoFlowStrip({
     )
 
   let next: { text: string; action?: ReactNode }
-  if (f.orderClosed) {
+  // Cancelled comes first: none of the steps below are asked of it any more.
+  if (f.status === 'CLOSED') {
+    next = { text: 'This order is cancelled: nothing more is issued, cut or packed on it. Undo cancel at the top puts it back; Delete removes it.' }
+  } else if (f.orderClosed) {
     next = { text: 'Its sales order is closed and nothing was made on this order, so nothing more is asked or made: cancel it with "Cancel this MO" below.' }
   } else if (f.status === 'DRAFT') {
     next = {
@@ -125,8 +128,6 @@ export function MoFlowStrip({
         : 'Ask the store for the fabric and trims: tick them on Materials and press "Raise requisitions".',
       action: go('materials', 'Materials'),
     }
-  } else if (f.status === 'CLOSED') {
-    next = { text: 'This order is closed: nothing more is issued, cut or packed on it.' }
   } else if (!f.stagesSetUp && !isFinished(f) && f.cutWithoutStages?.length) {
     // The server refuses stages for it (CUT_WITHOUT_ROUTE): its pieces have no bundles to move.
     next = { text: oldCutNote(f.cutWithoutStages, f.packed), action: go('stages', 'Cutting') }

@@ -382,6 +382,9 @@ check('history reads file and style actions in words', () => {
   assert.equal(eventNote(at('ATTACH', { fileName: 'pack.pdf', kind: 'TECH_PACK', roundId: null }), rounds), 'pack.pdf')
   assert.equal(eventNote(at('ATTACH', { fileName: 'fit.pdf', kind: 'PHOTO', roundId: 'r1' }), rounds), 'fit.pdf · Round 1')
   assert.equal(eventNote(at('DETACH', { fileName: 'fit.pdf', kind: 'PHOTO', reason: 'Wrong file' }), rounds), 'fit.pdf · Reason: Wrong file')
+  // A tech pack version (15 Dec 2026).
+  assert.equal(eventLabel('MAKE_TECH_PACK'), 'Tech pack made')
+  assert.equal(eventNote(at('MAKE_TECH_PACK', { version: 2, fileName: 'Tech pack SMP-1 R1 v2 15-Dec-2026.pdf', roundId: 'r1' }), rounds), 'v2 · Tech pack SMP-1 R1 v2 15-Dec-2026.pdf')
   assert.equal(
     eventNote(at('LINK_STYLE', { before: null, after: { code: 'EX-SH-2701' } }), rounds),
     'No style → EX-SH-2701'
@@ -673,6 +676,14 @@ const sample = () => ({
     }),
   ],
   notes: '',
+  // The construction table and where the route came from (16 Dec 2026).
+  constructionRows: [
+    { area: 'Collar', seam: '301 lockstitch', spi: 12, finish: '', notes: '' },
+    { area: 'Cuff', seam: '', spi: null, finish: '', notes: '' },
+  ],
+  routeFrom: 'routing-1',
+  // The Masters BOMs it is made from (16 Dec 2026, part 2): none for typed lines.
+  boms: [],
 })
 const ctxOf = (hasBuyer = true) => ({
   style: { colors: ['White', 'Navy', 'Sky'], sizeIds: run },
@@ -682,6 +693,9 @@ const ctxOf = (hasBuyer = true) => ({
 check('the editor keeps a saved round exactly as the server has it', () => {
   const s = sample()
   const draft = spec2.fromSpec(s, { runSizeIds: run })
+  // Each construction row has a key on screen, and goes back without it.
+  assert.ok(draft.constructionRows.every((r) => typeof r.key === 'string' && r.key))
+  assert.equal(draft.routeFrom, 'routing-1')
   assert.deepEqual(draft.sizeIds, ['m', 'l'])
   assert.deepEqual(spec2.toSpec(draft), s)
   // Every line goes back with its own row id.
@@ -3005,7 +3019,9 @@ check('a sample’s style is made on the Masters style form: brand, code and col
   const fields = read('apps/web/src/components/sampling/sampleStyleFields.ts')
   assert.match(fields, /styleFormFields\.filter\(\(f\) => f\.name !== 'isActive'\)\.map\(/)
   const swapped = [...fields.matchAll(/f\.name === '(\w+)'/g)].map((m) => m[1]).sort()
-  assert.deepEqual(swapped, ['brandId', 'codePreview', 'colors', 'sizeGroupId'])
+  assert.deepEqual(swapped, ['assignedRoutingId', 'brandId', 'codePreview', 'colors', 'sizeGroupId'])
+  // A routing picked or made on it fills the sample's route, not Routing Masters (15 Dec 2026).
+  assert.match(fields, /createElement\(StyleRoutingField, \{ \.\.\.p, forSample: true \}\)/)
   assert.match(fields, /\/sampling\/colours/)
   assert.match(fields, /next-style-code/)
   // A sample's style is never switched off from its form (spec saves would refuse it).
@@ -3016,8 +3032,574 @@ check('a sample’s style is made on the Masters style form: brand, code and col
   assert.match(card, /useMemo\(\s*\(\) => sampleStyleFields\(/)
   assert.doesNotMatch(card, /function StyleWindow/)
 })
+// ── Sample files: our own tech pack (owner, 15 Dec 2026) ─────────────────────
+const techPack = require('../apps/web/src/components/sampling/techPack.ts')
+const packInput = () => ({
+  request: {
+    number: 'SMP-2627-0009',
+    title: 'Test Shirt',
+    customer: { name: 'Example Buyer' },
+    brand: { name: 'Example Studio' },
+    buyerRef: 'TEST-01',
+    buyerStyleRef: 'BS-01',
+    season: 'SS-27',
+    garmentCategory: 'Shirt',
+    owner: 'Priya',
+    requiredAt: '2026-12-21T00:00:00.000Z',
+    style: { code: 'LDCM-SH-2701', name: 'Camp shirt' },
+  },
+  round: { revision: 1, state: 'DRAFT', specification: sample(), materials: [] },
+  lookups: {
+    sizes: runSizes,
+    items: [{ id: 'fab', code: 'FAB-1', name: 'Poplin', uom: { symbol: 'm' } }],
+    operations: [
+      { id: 'op-cut', name: 'Cutting' },
+      { id: 'op-emb', name: 'Embroidery' },
+    ],
+    departments: [],
+    contractors: [],
+    jobWorkers: [{ id: 'sup-emb', name: 'Example Embroiderers' }],
+  },
+  pictures: [],
+  madeBy: 'Priya',
+  madeOn: new Date('2026-12-15T06:30:00.000Z'),
+})
+check('the tech pack names its sample and holds every part of the specification', () => {
+  const c = techPack.techPackContent(packInput())
+  assert.equal(c.title, 'TECH PACK')
+  const facts = Object.fromEntries(c.facts)
+  assert.equal(facts['Sample No'], 'SMP-2627-0009')
+  assert.equal(facts['Style No'], 'LDCM-SH-2701 · Camp shirt')
+  assert.equal(facts['Buyer'], 'Example Buyer')
+  assert.equal(facts['Season'], 'SS-27')
+  const notes = Object.fromEntries(c.notes)
+  assert.equal(notes['Construction'], 'Single-needle side seams')
+  assert.equal(notes['Tech pack ref'], 'TP-27-01')
+  assert.equal(notes['Pattern'], 'PAT v2')
+  assert.deepEqual(c.tables.map((t) => t.title), ['Colours and pieces', 'Measurements', 'Materials and trims', 'Making route'])
+  const [colours, measures, materials, route] = c.tables
+  assert.deepEqual(colours.head, ['Colour', 'M', 'L', 'Total'])
+  assert.deepEqual(colours.rows, [['White', '2', '1', '3'], ['Navy', '1', '—', '1']])
+  assert.deepEqual(colours.foot, ['Total', '3', '1', '4'])
+  assert.deepEqual(measures.rows.map((r) => r[0]), ['Chest', 'Length'])
+  assert.deepEqual(measures.rows[0].slice(2), ['52', '54'])
+  assert.ok(materials.rows.some((r) => r.some((cell) => cell.includes('Poplin (FAB-1)'))))
+  assert.ok(route.rows.some((r) => r.includes('Embroidery') && r.some((cell) => cell.includes('Example Embroiderers'))))
+  // No style yet: said plainly.
+  const none = techPack.techPackContent({ ...packInput(), request: { ...packInput().request, style: null } })
+  assert.equal(Object.fromEntries(none.facts)['Style No'], 'Not made yet')
+})
+check('a tech pack is filed under a plain name with what it was made from, and says when that has moved on', () => {
+  const print = techPack.techPackFingerprint(packInput())
+  assert.match(print, /^[0-9A-F]{6}$/)
+  // Who made it, when, and its pictures are not what it says.
+  assert.equal(techPack.techPackFingerprint({ ...packInput(), madeBy: 'Someone else', madeOn: new Date('2027-01-01') }), print)
+  const changed = packInput()
+  changed.round.specification.construction = 'Twin-needle side seams'
+  assert.notEqual(techPack.techPackFingerprint(changed), print)
+  assert.equal(
+    techPack.techPackFileName('SMP-2627-0009', 1, new Date('2026-12-15T06:30:00.000Z'), print),
+    `Tech pack SMP-2627-0009 R1 15-Dec-2026 ${print}.pdf`
+  )
+  const file = (fileName, h) => ({ fileName, createdAt: `2026-12-15T${h}:00:00.000Z` })
+  const ours = file(`Tech pack SMP-2627-0009 R1 15-Dec-2026 ${print}.pdf`, '10')
+  assert.equal(techPack.techPackOutdated([ours], print), false)
+  assert.equal(techPack.techPackOutdated([ours], 'ABC123'), true)
+  // The newest of ours decides; a file named so by hand is not ours.
+  assert.equal(techPack.techPackOutdated([file('Tech pack SMP-2627-0009 R1 14-Dec-2026 ABC123.pdf', '09'), ours], print), false)
+  assert.equal(techPack.techPackOutdated([file('Tech pack from the buyer.pdf', '11')], print), false)
+  assert.equal(techPack.techPackOutdated([], print), false)
+})
+check('the tech pack’s words are ones its font can print: no line turns to gibberish', () => {
+  assert.equal(techPack.pdfText('Price ₹ 1,200 → 52″ ≤ 54′ ✓'), 'Price Rs 1,200 -> 52" <= 54\' Yes')
+  assert.equal(techPack.pdfText('Chest ± 1 cm · White — “soft” × 2'), 'Chest ± 1 cm · White — “soft” × 2')
+  assert.equal(techPack.pdfText('नमस्ते shirt'), '?????? shirt')
+})
+check('only pictures and PDFs are shown inside the ERP; any other file opens from storage as before', () => {
+  const kinds = require('../apps/web/src/components/ui/fileKinds.ts')
+  const k = (fileName, mimeType) => kinds.previewKind({ fileName, mimeType })
+  assert.equal(k('front.png', 'image/png'), 'picture')
+  assert.equal(k('front.JPG', null), 'picture')
+  assert.equal(k('brief.pdf', 'application/octet-stream'), 'pdf')
+  for (const [n, m] of [['logo.svg', 'image/svg+xml'], ['page.html', 'text/html'], ['scan.tif', 'image/tiff'], ['photo.heic', 'image/heic'], ['art.psd', 'image/vnd.adobe.photoshop'], ['sheet.xlsx', null], ['page.png', 'text/html']])
+    assert.equal(k(n, m), n === 'page.png' ? 'picture' : null, n)
+  // What is shown is always given a type that cannot run: never the type the uploader sent.
+  assert.equal(kinds.safeType({ fileName: 'page.png', mimeType: 'text/html' }), 'image/png')
+  assert.equal(kinds.safeType({ fileName: 'brief.pdf', mimeType: 'text/html' }), 'application/pdf')
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const preview = read('apps/web/src/components/ui/FilePreview.tsx')
+  // The app's own dialog keys: Escape and focus.
+  assert.match(preview, /useEscape\(/)
+  assert.match(preview, /useDialogFocus\(/)
+  assert.match(preview, /revokeObjectURL/)
+  // Two blocks (owner, 15 Dec 2026): upload a tech pack, or create one (the form; the quick one went in stage 2).
+  const filesBox = read('apps/web/src/components/sampling/SampleFiles.tsx')
+  assert.match(filesBox, /Upload tech pack/)
+  assert.match(filesBox, /Create tech pack/)
+  // The tech pack's Make PDF waits for unsaved specification changes.
+  assert.match(read('apps/web/src/components/sampling/techPack/TechPackWindow.tsx'), /disabled=\{!content \|\| !!busy \|\| !!held\}/)
+})
+// ── Masters → Measurement Parameters (owner, 15 Dec 2026) ────────────────────
+check('the Measurement Parameters page lists and edits the master', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const page = read('apps/web/src/app/(dashboard)/masters/measurement-parameters/page.tsx')
+  assert.match(page, /resource="measurement-parameters"/)
+  assert.match(page, /title="Measurement Parameters"/)
+  // Garment types ticked from Dropdown Lists → Garment Type, as the words.
+  assert.match(page, /name: 'garmentTypes'[\s\S]*?type: 'chips'[\s\S]*?resource: 'dropdown-values'[\s\S]*?valueKey: 'label'[\s\S]*?list: 'GARMENT_TYPE'/)
+  assert.match(page, /name: 'unit'[\s\S]*?value: 'cm'[\s\S]*?value: 'in'/)
+  assert.match(page, /name: 'howToMeasure'[\s\S]*?type: 'textarea'/)
+  assert.match(page, /name: 'tolerance'[\s\S]*?type: 'number'/)
+  assert.match(page, /All garments/)
+  assert.match(read('apps/web/src/components/layout/Sidebar.tsx'), /\{ label: 'Measurement Parameters', href: '\/masters\/measurement-parameters' \}/)
+})
+// ── The tech pack form's facts (owner, 15 Dec 2026) ─────────────────────────
+const tpf = require('../apps/web/src/components/sampling/techPackForm.ts')
+const tpShared = require('../packages/shared/src/techPack.ts')
+const bomLine = (id, component, itemId, colour) => ({
+  id, component, itemId, colour, departmentId: null, qtyPerPiece: 1.5, wastagePct: 5, requiredQty: 0,
+  requiredOverride: false, overrideReason: '', source: 'PURCHASE', estRate: 0, remarks: '',
+})
+const decided = (result, colour) => ({ colour, result, conditions: result === 'CHANGES_REQUIRED' ? 'Shorten sleeve 1 cm' : '', buyerName: 'Buyer', evidence: 'mail' })
+const tpRound1 = {
+  id: 'r1', revision: 1, state: 'CHANGES_REQUIRED',
+  specification: {
+    ...sample(),
+    colours: [
+      { colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] },
+      { colour: 'Navy', sizes: [{ sizeId: 'm', qty: 1 }] },
+      { colour: 'Black', sizes: [{ sizeId: 'm', qty: 1 }] },
+    ],
+    materials: [bomLine('w1', 'Body fabric', 'fab-w', 'White'), bomLine('n1', 'Body fabric', 'fab-n', 'Navy'), bomLine('a1', 'Labels', 'lab', null)],
+  },
+  decision: { colours: { white: decided('APPROVED', 'White'), navy: decided('CHANGES_REQUIRED', 'Navy'), black: decided('DROPPED', 'Black') } },
+}
+const tpRound2 = {
+  id: 'r2', revision: 2, state: 'DRAFT',
+  specification: {
+    ...sample(),
+    colours: [{ colour: 'Navy', sizes: [{ sizeId: 'm', qty: 1 }, { sizeId: 'l', qty: 1 }] }],
+    materials: [bomLine('n2', 'Body fabric', 'fab-n2', 'Navy'), bomLine('a2', 'Labels', 'lab', null)],
+  },
+  decision: null,
+}
+const tpRounds = [tpRound2, tpRound1]
+const tpItems = [
+  { id: 'fab-w', code: 'FAB-W', name: 'Poplin', color: 'White', designNo: null, uom: { symbol: 'm' } },
+  { id: 'fab-n', code: 'FAB-N', name: 'Poplin', color: 'Navy', designNo: null, uom: { symbol: 'm' } },
+  { id: 'fab-n2', code: 'FAB-N2', name: 'Oxford', color: 'Navy', designNo: 'D-12', uom: { symbol: 'm' } },
+  { id: 'lab', code: 'LAB', name: 'Main label', color: null, designNo: null, uom: { symbol: 'pc' } },
+]
+check('a tech pack covers every colour of the style, each from the newest round that makes it', () => {
+  const colours = tpf.styleColours(tpRounds)
+  assert.deepEqual(colours.map((c) => [c.colour, c.revision]), [['Navy', 2], ['White', 1]])
+  assert.deepEqual(colours[0].sizes, [{ sizeId: 'm', qty: 1 }, { sizeId: 'l', qty: 1 }])
+})
+check('the bill of materials takes each colour’s lines from its round and the all-colour lines once', () => {
+  const rows = tpf.techPackMaterials(tpRounds, tpf.styleColours(tpRounds))
+  assert.deepEqual(rows.map((r) => [r.line.id, r.revision, r.colour]), [['n2', 2, 'Navy'], ['w1', 1, 'White'], ['a2', 2, null]])
+})
+check('supplier and placement typed on a line are found again in a new round', () => {
+  const rows = tpf.techPackMaterials(tpRounds, tpf.styleColours(tpRounds))
+  const notes = [
+    { lineId: 'a1', component: 'Labels', itemId: 'lab', colour: null, supplierRef: 'LBL-77', placement: 'Centre back neck' },
+    { lineId: 'gone', component: 'Thread', itemId: 'thr', colour: null, supplierRef: 'T-1', placement: '' },
+  ]
+  assert.deepEqual(tpf.rematchMaterialNotes(notes, rows), [{ ...notes[0], lineId: 'a2' }])
+})
+check('a colourway cell comes from the materials, and only a cell with no line is typed', () => {
+  const colours = tpf.styleColours(tpRounds)
+  const rows = tpf.techPackMaterials(tpRounds, colours)
+  const content = { ...tpShared.emptyTechPackContent(), colourways: [{ key: 'p', component: 'Print', cells: { navy: 'Pantone 19-4052' } }] }
+  const grid = tpf.colourwayGrid(content, rows, colours, tpItems)
+  assert.deepEqual(grid.map((g) => [g.component, g.typed]), [['Body fabric', false], ['Labels', false], ['Print', true]])
+  assert.deepEqual(grid[0].cells.navy, { text: 'Oxford · Navy · D-12', fromMaterials: true })
+  assert.deepEqual(grid[0].cells.white, { text: 'Poplin · White', fromMaterials: true })
+  assert.deepEqual(grid[1].cells.white, { text: 'Main label', fromMaterials: true })
+  assert.deepEqual(grid[2].cells.navy, { text: 'Pantone 19-4052', fromMaterials: false })
+})
+check('a new draft starts from the facts, or from the last version without sketches whose picture is gone', () => {
+  const request = { ...packInput().request, rounds: tpRounds, attachments: [{ id: 'pic-1', kind: 'PHOTO', fileName: 'front.jpg' }] }
+  const fresh = tpf.startDraft(request, 'Priya', null)
+  assert.equal(fresh.cover.madeBy, 'Priya')
+  // 16 Dec 2026: construction and the buyer's style ref are read from the sample, not kept here.
+  assert.equal('construction' in fresh, false)
+  assert.equal('buyerStyleRef' in fresh.cover, false)
+  // All ten sections in, but Artwork, which waits for a row (stage 2).
+  assert.deepEqual(Object.keys(fresh.include).sort(), [...tpShared.TECH_PACK_SECTIONS].sort())
+  assert.deepEqual(tpShared.TECH_PACK_SECTIONS.filter((s) => !fresh.include[s]), ['artwork'])
+  const last = {
+    ...tpShared.emptyTechPackContent(),
+    cover: { ...fresh.cover, madeBy: 'Asha', frontSketch: 'k2' },
+    sketches: [
+      { key: 'k1', attachmentId: 'pic-1', view: 'FRONT', title: 'Front', callouts: [] },
+      { key: 'k2', attachmentId: 'pic-gone', view: 'BACK', title: 'Back', callouts: [] },
+    ],
+  }
+  const next = tpf.startDraft(request, 'Priya', last)
+  assert.equal(next.cover.madeBy, 'Asha')
+  assert.deepEqual(next.sketches.map((s) => s.key), ['k1'])
+  assert.equal(next.cover.frontSketch, null)
+})
+check('a draft carried into a new round keeps its supplier notes and drops sketches whose picture is gone', () => {
+  const request = { ...packInput().request, rounds: tpRounds, attachments: [{ id: 'pic-1' }] }
+  const draft = {
+    ...tpShared.emptyTechPackContent(),
+    materials: [{ lineId: 'a1', component: 'Labels', itemId: 'lab', colour: null, supplierRef: 'LBL-77', placement: 'Centre back neck' }],
+    sketches: [
+      { key: 'k1', attachmentId: 'pic-1', view: 'FRONT', title: '', callouts: [] },
+      { key: 'k2', attachmentId: 'pic-gone', view: 'BACK', title: '', callouts: [] },
+    ],
+  }
+  const fresh = tpf.freshenDraft(request, draft)
+  assert.deepEqual(fresh.materials.map((m) => [m.lineId, m.supplierRef]), [['a2', 'LBL-77']])
+  assert.deepEqual(fresh.sketches.map((s) => s.key), ['k1'])
+})
+check('a new version’s draft starts with what changed empty and keeps the log and only the sizes made', () => {
+  const request = { ...packInput().request, rounds: tpRounds, attachments: [] }
+  const last = {
+    ...tpShared.emptyTechPackContent(),
+    revision: { changed: 'Sleeve shortened 1 cm' },
+    log: [{ version: 1, date: '2026-12-15', revision: 1, changed: 'First version', by: 'Priya' }],
+    labels: { ...tpShared.emptyTechPackLabels(), ratio: { m: 2, l: 1, xl: 1 } },
+  }
+  const next = tpf.startDraft(request, 'Priya', last)
+  assert.equal(next.revision.changed, '')
+  assert.equal(next.log.length, 1)
+  // Navy (R2) makes M and L; White (R1) makes M: XL is no size the style makes now.
+  assert.deepEqual(next.labels.ratio, { m: 2, l: 1 })
+})
+check('the buyer’s comments of every round are there to copy from', () => {
+  assert.deepEqual(tpf.buyerComments(tpRounds), [{ revision: 1, colour: 'Navy', result: 'CHANGES_REQUIRED', comments: 'Shorten sleeve 1 cm' }])
+})
+check('a version’s log line says what changed, and v1 is the first version', () => {
+  const base = { ...tpShared.emptyTechPackContent(), revision: { changed: '  Sleeve shortened  ' } }
+  const two = tpf.withLogLine(base, { version: 2, date: '2026-12-15', revision: 2, by: 'Priya' })
+  assert.deepEqual(two.log, [{ version: 2, date: '2026-12-15', revision: 2, changed: 'Sleeve shortened', by: 'Priya' }])
+  const one = tpf.withLogLine({ ...base, revision: { changed: '' } }, { version: 1, date: '2026-12-15', revision: 1, by: 'Priya' })
+  assert.equal(one.log[0].changed, 'First version')
+})
+check('from v2 on, Make PDF asks what changed', () => {
+  const blank = tpShared.emptyTechPackContent()
+  assert.equal(tpf.makeProblem(blank, 1), null)
+  assert.equal(tpf.makeProblem(blank, 2), 'Say what changed in this version, at the top of the tech pack.')
+  assert.equal(tpf.makeProblem({ ...blank, revision: { changed: 'Collar changed' } }, 2), null)
+})
+check('the sample has changed since the last version only when what the tech pack prints has', () => {
+  const printed = { colours: [{ colour: 'Navy' }], materials: [], measurements: [{ name: 'Chest' }] }
+  assert.equal(tpf.techPackChangedSince(printed, null), false)
+  assert.equal(tpf.techPackChangedSince({ ...printed, route: ['other'] }, printed), false)
+  assert.equal(tpf.techPackChangedSince({ ...printed, measurements: [{ name: 'Length' }] }, printed), true)
+  // The database keeps the printed snapshot with its keys in its own order: that is no change.
+  const fromDb = { measurements: [{ unit: 'cm', name: 'Chest' }], materials: [], colours: [{ revision: 2, colour: 'Navy' }] }
+  assert.equal(tpf.techPackChangedSince({ colours: [{ colour: 'Navy', revision: 2 }], materials: [], measurements: [{ name: 'Chest', unit: 'cm' }] }, fromDb), false)
+})
+check('the care label lists every wash care in words, and the symbols it has', () => {
+  const care = tpf.careLines(['Machine wash 30°', 'Hand dry flat'], [{ label: 'Machine wash 30°', behavesAs: 'WASH_30' }])
+  assert.deepEqual(care, { words: ['Machine wash 30°', 'Hand dry flat'], symbols: ['WASH_30'] })
+})
+check('the cover says which round and milestone the tech pack is for', () => {
+  const request = { ...packInput().request, rounds: tpRounds }
+  const facts = Object.fromEntries(tpf.coverFacts(request, tpRound2, tpf.styleColours(tpRounds)))
+  assert.equal(facts['Round'], '2')
+  assert.equal(facts['Milestone'], 'Fit sample')
+  assert.equal(facts['Colours'], 'Navy, White')
+  assert.equal(facts['Style No'], 'LDCM-SH-2701')
+})
+// ── The tech pack's PDF pages (owner, 15 Dec 2026) ───────────────────────────
+const tpPages = require('../apps/web/src/components/sampling/techPackPages.ts')
+const tpPagesInput = (over = {}) => {
+  const colours = tpf.styleColours(tpRounds)
+  const request = { ...packInput().request, rounds: tpRounds, attachments: [] }
+  const content = {
+    ...tpf.startDraft(request, 'Priya', null),
+    sketches: [
+      { key: 'k1', attachmentId: 'pic-1', view: 'FRONT', title: 'Front view', callouts: ['Patch pocket 2 cm below yoke', ''] },
+      { key: 'k2', attachmentId: 'pic-gone', view: 'BACK', title: 'Back view', callouts: [] },
+    ],
+  }
+  return {
+    request,
+    round: { ...tpRound2, materials: [] },
+    lookups: { ...packInput().lookups, items: tpItems },
+    content,
+    colours,
+    materials: tpf.techPackMaterials(tpRounds, colours),
+    pictures: { k1: { name: 'front.jpg', dataUrl: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQ==', width: 10, height: 20 }, k2: null },
+    ...over,
+  }
+}
+check('the tech pack has one page per section it includes, in order', () => {
+  const pages = tpPages.techPackPages(tpPagesInput())
+  // Artwork waits for a row (stage 2); the other nine are in.
+  assert.deepEqual(pages.map((p) => p.section), ['cover', 'sketches', 'construction', 'materials', 'colourways', 'measurements', 'labels', 'revisions', 'quality'])
+  const all = tpPagesInput()
+  all.content = { ...all.content, include: { ...all.content.include, artwork: true } }
+  assert.deepEqual(tpPages.techPackPages(all).map((p) => p.section), [...tpShared.TECH_PACK_SECTIONS])
+  const input = tpPagesInput()
+  input.content = { ...input.content, include: { ...input.content.include, construction: false } }
+  assert.ok(!tpPages.techPackPages(input).some((p) => p.section === 'construction'))
+})
+check('the bill of materials says which round each line is from', () => {
+  const page = tpPages.techPackPages(tpPagesInput()).find((p) => p.section === 'materials')
+  assert.equal(page.tables[0].head[0], 'Round')
+  assert.deepEqual(page.tables[0].rows.map((r) => r[0]), ['2', '1', '2'])
+})
+check('an empty part says None yet, and a sketch whose picture is gone says so', () => {
+  const input = tpPagesInput()
+  input.round = { ...input.round, specification: { ...input.round.specification, measurements: [] } }
+  const pages = tpPages.techPackPages(input)
+  assert.equal(pages.find((p) => p.section === 'measurements').tables[0].empty, 'None yet.')
+  assert.deepEqual(pages.find((p) => p.section === 'measurements').tables[0].rows, [])
+  const sketches = pages.find((p) => p.section === 'sketches').pictures
+  assert.equal(sketches[1].picture, null)
+  assert.equal(sketches[1].caption, 'Picture no longer in Files')
+  assert.deepEqual(sketches[0].notes, ['1. Patch pocket 2 cm below yoke'])
+})
+check('the last four pages: artwork, labels and packing, revisions, quality', () => {
+  const input = tpPagesInput()
+  input.content = {
+    ...input.content,
+    include: { ...input.content.include, artwork: true },
+    artwork: [{ key: 'a1', placement: 'Left chest', technique: 'EMBROIDERY', widthCm: 6, heightCm: 4.5, colours: 'Navy thread', attachmentId: null, notes: 'Logo' }],
+    labels: { ...tpShared.emptyTechPackLabels(), hangtag: { placement: 'Left sleeve', notes: '' }, folding: 'Folded with board', piecesPerPolybag: 1, ratio: { m: 2, l: 1 } },
+    log: [{ version: 1, date: '2026-12-15', revision: 1, changed: 'First version', by: 'Priya' }],
+    quality: { shrinkagePct: 3, colourFastness: '4', aql: '2.5', otherTests: '', notes: '' },
+  }
+  input.style = { composition: '100% Cotton', mrp: 1499 }
+  input.care = { words: ['Machine wash 30°', 'Hand dry flat'], symbols: ['WASH_30'] }
+  input.rounds = tpRounds
+  const pages = Object.fromEntries(tpPages.techPackPages(input).map((p) => [p.section, p]))
+  assert.deepEqual(pages.artwork.tables[0].rows, [['1', 'Left chest', 'Embroidery', '6 × 4.5 cm', 'Navy thread', 'Logo']])
+  const care = Object.fromEntries(pages.labels.facts)
+  assert.deepEqual([care['Wash care'], care['Composition'], care['Country of origin'], care['MRP']], ['Machine wash 30°, Hand dry flat', '100% Cotton', 'India', 'Rs 1499'])
+  assert.deepEqual(pages.labels.symbols, ['WASH_30'])
+  assert.deepEqual(pages.labels.tables[0].rows.find((r) => r[0] === 'Hangtag'), ['Hangtag', 'Left sleeve', '—'])
+  assert.deepEqual(pages.labels.tables[1].head, ['Size', 'M', 'L'])
+  assert.deepEqual(pages.labels.tables[1].rows, [['Pieces per carton', '2', '1']])
+  assert.deepEqual(pages.revisions.tables[0].rows, [['v1', '15 Dec 2026', '1', 'First version', 'Priya']])
+  assert.deepEqual(pages.revisions.tables[1].rows, [['1', 'Navy', 'Changes required', 'Shorten sleeve 1 cm']])
+  const quality = Object.fromEntries(pages.quality.facts)
+  assert.deepEqual([quality['Shrinkage allowed'], quality['Colour fastness'], quality['AQL level']], ['3%', 'Grade 4', '2.5'])
+  // A style with no wash care, composition or MRP still prints.
+  const bare = tpPagesInput()
+  const bareCare = Object.fromEntries(tpPages.techPackPages({ ...bare, style: null }).find((p) => p.section === 'labels').facts)
+  assert.deepEqual([bareCare['Wash care'], bareCare['Composition'], bareCare['MRP']], ['—', '—', '—'])
+})
+check('a tech pack version’s file is named for its sample, round and version', () => {
+  assert.equal(tpPages.techPackVersionFileName('SMP-2627-0009', 2, 3, new Date('2026-12-15T06:30:00.000Z')), 'Tech pack SMP-2627-0009 R2 v3 15-Dec-2026.pdf')
+  const printed = tpPages.techPackPrinted(tpPagesInput())
+  assert.deepEqual(printed.colours.map((c) => c.colour), ['Navy', 'White'])
+  assert.equal(printed.materials.length, 3)
+})
+check('the tech pack window saves a draft, makes the PDF, and waits for unsaved specification changes', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const win = read('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+  assert.match(win, /<FormFrame/)
+  assert.match(win, /title=\{`Tech pack — /)
+  assert.match(win, /Save draft/)
+  assert.match(win, /Make PDF/)
+  assert.match(win, /disabled=\{[^}]*!!held/)
+  assert.match(win, /forTechPack: true/)
+  assert.match(win, /post\('MAKE_TECH_PACK'/)
+  assert.match(win, /STALE_TECH_PACK/)
+  const files = read('apps/web/src/components/sampling/SampleFiles.tsx')
+  assert.match(files, /Create tech pack/)
+  assert.match(files, /Continue tech pack \(draft\)/)
+  assert.match(files, /versions\.map\(/)
+  // Stage 2 took the quick one away; the box says when the sample has moved on since the newest version.
+  assert.doesNotMatch(files, /Quick tech pack from the specification/)
+  assert.match(files, /techPackChangedSince\(/)
+  assert.match(files, /has changed since v/)
+  // Review fixes: the latest round and the printed version go with Make PDF; a draft is freshened when opened;
+  // a new tech pack is not "unsaved" before anything is typed.
+  assert.match(win, /post\('MAKE_TECH_PACK', \{[\s\S]*?version,[\s\S]*?\}, round\.id\)/)
+  assert.match(win, /freshenDraft\(request, res\.data\.draft\.content\)/)
+  assert.match(win, /setSaved\(JSON\.stringify\(start\)\)/)
+  assert.match(read('apps/web/src/components/sampling/SampleWorkspace.tsx'), /post=\{\(action, data, roundId\) => post\(action, data, roundId\)\}/)
+  // A tech pack version's PDF is kept apart from the 20 files, on the screen as on the server.
+  assert.match(files, /limitFilter=\{countsTowardLimit\}/)
+  assert.match(files, /filesFullText\(files\.filter\(countsTowardLimit\)\)/)
+})
+check('the tech pack window is laid out like the other modules’ forms (owner, 15 Dec 2026)', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const win = read('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+  const parts = read('apps/web/src/components/sampling/techPack/TechPackParts.tsx')
+  // Section cards, as the purchase order and the style form are made of.
+  assert.match(win, /<Section\b[\s\S]*?foldable/)
+  assert.doesNotMatch(win, /aria-label="Tech pack sections"/)
+  // Who, when and what changed at the top, as every process window.
+  assert.match(win, /Made by/)
+  assert.match(win, /What changed in this version/)
+  // From v2 on, Make PDF says what is missing; each version adds its log line.
+  assert.match(win, /makeProblem\(/)
+  assert.match(win, /withLogLine\(/)
+  for (const part of ['ArtworkPart', 'LabelsPart', 'RevisionsPart', 'QualityPart']) assert.match(parts, new RegExp(`export function ${part}\\b`))
+  // Review (stage 2): the log is the made versions', never a draft's; decimals keep the point as it is typed.
+  assert.match(win, /log: res\.data\.lastContent\?\.log \?\? \[\]/)
+  assert.match(parts, /function DecimalBox\b/)
+  assert.doesNotMatch(parts, /onValueChange=\{\(v\) => row\(a\.key, \{ widthCm: decimal\(v, 500\) \}\)\}/)
+  // The symbols' renderer loads only when a PDF is made; a logo host that hangs is given up on.
+  const pics = read('apps/web/src/components/sampling/techPack/pdfPictures.ts')
+  assert.doesNotMatch(pics, /^import .* from 'react-dom\/server'/m)
+  assert.match(pics, /await import\('react-dom\/server'\)/)
+  assert.match(pics, /AbortSignal\.timeout\(/)
+})
+// ── Picking measurement points on a sample (owner, 15 Dec 2026) ──────────────
+const measure = require('../apps/web/src/components/sampling/measurePoints.ts')
+const mp = (name, garmentTypes, sortOrder, extra = {}) => ({
+  id: name,
+  name,
+  garmentTypes,
+  tolerance: null,
+  unit: 'cm',
+  howToMeasure: null,
+  sortOrder,
+  ...extra,
+})
+const measureMaster = [
+  mp('Chest ½', ['Shirt'], 1, { tolerance: 1, howToMeasure: '1 cm below armhole' }),
+  mp('Length', [], 2),
+  mp('Waist', ['Trouser'], 1),
+]
+const onRound = (names) => names.map((name, i) => ({ key: `r${i}`, name, tolerance: '', unit: 'cm', targets: {} }))
+check('the point list offers the sample’s garment points first, then the rest', () => {
+  assert.deepEqual(measure.pointChoices(measureMaster, 'shirt').map((p) => p.name), ['Chest ½', 'Length', 'Waist'])
+  assert.deepEqual(measure.pointChoices(measureMaster, null).map((p) => p.name), ['Length', 'Chest ½', 'Waist'])
+})
+check('Add all adds the garment’s points the round does not have yet, in the master’s order', () => {
+  const r = measure.pointsToAdd(onRound(['chest ½']), measureMaster, 'Shirt')
+  assert.deepEqual([r.add.map((p) => p.name), r.leftOut], [['Length'], 0])
+  const all = measure.pointsToAdd([], measureMaster, 'Shirt')
+  assert.deepEqual(all.add.map((p) => [p.name, p.tolerance, p.unit]), [['Chest ½', '1', 'cm'], ['Length', '', 'cm']])
+  // No garment type: only the points for every garment.
+  assert.deepEqual(measure.pointsToAdd([], measureMaster, null).add.map((p) => p.name), ['Length'])
+})
+check('Add all never goes past the 200 points a round can hold, and says how many it left out', () => {
+  const full = onRound(Array.from({ length: 199 }, (_, i) => `Point ${i}`))
+  const r = measure.pointsToAdd(full, measureMaster, 'Shirt')
+  assert.deepEqual([r.add.map((p) => p.name), r.leftOut], [['Chest ½'], 1])
+})
+check('picking a point fills its name, tolerance and unit; its note is found by name', () => {
+  assert.deepEqual(measure.fromMaster(measureMaster[0]), { name: 'Chest ½', tolerance: '1', unit: 'cm' })
+  assert.deepEqual(measure.fromMaster(measureMaster[1]), { name: 'Length', tolerance: '', unit: 'cm' })
+  assert.equal(measure.howToOf('CHEST  ½', measureMaster), '1 cm below armhole')
+  assert.equal(measure.howToOf('Hip', measureMaster), null)
+  assert.equal(measure.inMaster('chest ½', measureMaster), true)
+  assert.equal(measure.inMaster('Typed before', measureMaster), false)
+})
+check('picking a point never changes the unit or a typed tolerance under figures already there', () => {
+  const row = (unit, tolerance, targets = {}) => ({ key: 'x', name: 'Chest', tolerance, unit, targets })
+  const chestCm = measureMaster[0]
+  // An empty row takes everything the master gives.
+  assert.deepEqual(measure.pickInto(row('in', ''), chestCm), { name: 'Chest ½', tolerance: '1', unit: 'cm' })
+  // Targets typed in inches stay inches, and the typed tolerance stays.
+  assert.deepEqual(measure.pickInto(row('in', '0.5', { M: '40' }), chestCm), { name: 'Chest ½' })
+  // No tolerance yet, same unit: the master's fills it.
+  assert.deepEqual(measure.pickInto(row('cm', '', { M: '52' }), chestCm), { name: 'Chest ½', tolerance: '1' })
+  // No tolerance yet, other unit: a cm tolerance is not put on an inch row.
+  assert.deepEqual(measure.pickInto(row('in', '', { M: '40' }), chestCm), { name: 'Chest ½' })
+  // A tolerance typed with no targets yet stays, in its own unit.
+  assert.deepEqual(measure.pickInto(row('cm', '2'), chestCm), { name: 'Chest ½' })
+  // A master point with no tolerance never blanks one typed.
+  assert.deepEqual(measure.pickInto(row('cm', '2'), measureMaster[1]), { name: 'Length' })
+  const tab = require('node:fs').readFileSync(require('node:path').join(__dirname, '../apps/web/src/components/sampling/spec/MeasurementsTab.tsx'), 'utf8')
+  assert.match(tab, /setPoint\(p\.key, point \? pickInto\(p, point\) : \{ name \}\)/)
+  // A switched-off point found by + New point is used here and said to be switched off.
+  assert.match(tab, /res\.isActive === false/)
+  assert.match(tab, /is switched off in Measurement Parameters/)
+})
+check('the Add all button names the garment, or says any garment without one', () => {
+  assert.equal(measure.addAllLabel('Shirt'), 'Add all Shirt points')
+  assert.equal(measure.addAllLabel(null), 'Add the points for any garment')
+  assert.equal(measure.addAllLabel('  '), 'Add the points for any garment')
+})
+check('the tech pack prints how to measure under a point that has a note', () => {
+  const input = packInput()
+  const withNotes = { ...input, lookups: { ...input.lookups, measurementPoints: [mp('Chest', ['Shirt'], 1, { howToMeasure: '1 cm below armhole' })] } }
+  const rows = techPack.techPackContent(withNotes).tables.find((t) => t.title === 'Measurements').rows
+  assert.deepEqual(rows.map((r) => r[0]), ['Chest\n1 cm below armhole', 'Length'])
+})
+check('a view-only user is offered neither + New point nor Add all', () => {
+  const read = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  const tab = read('apps/web/src/components/sampling/spec/MeasurementsTab.tsx')
+  assert.match(tab, /onCreate=\{canAdd \? /)
+  assert.match(tab, /\{canAdd && adding\.add\.length > 0 && \(/)
+  assert.match(read('apps/web/src/components/sampling/SampleSpecEditor.tsx'), /<MeasurementsTab[\s\S]*?garment=\{requestStyle\?\.category \?\? null\}/)
+})
 // The sampling lists, kept between samples (11 Dec 2026): read once while fresh, shown at once after.
 ;(async () => {
+  // The tech pack form's PDF: one section a page, each page saying where it came from.
+  const formPdf = Buffer.from(
+    await tpPages.buildTechPackFormPdf(tpPages.techPackPages({ ...tpPagesInput(), pictures: { k1: null, k2: null } }), {
+      company: 'Example Garment Workshop',
+      address: 'Mumbai',
+      sampleNo: 'SMP-2627-0009',
+      styleNo: 'LDCM-SH-2701',
+      revision: 2,
+      version: 3,
+      madeOn: new Date('2026-12-15T06:30:00.000Z'),
+    })
+  ).toString('latin1')
+  // TP_DUMP=<file> keeps a copy to look at.
+  if (process.env.TP_DUMP) require('node:fs').writeFileSync(process.env.TP_DUMP, formPdf, 'latin1')
+  // A long note prints whole, wrapped, not cut to one line.
+  const longNote = tpPagesInput()
+  longNote.content = {
+    ...longNote.content,
+    sketches: [{ ...longNote.content.sketches[0], callouts: ['Patch pocket two centimetres below the yoke seam, bar-tacked at both top corners, edge-stitched all round ZZEND'] }],
+  }
+  const longPdf2 = Buffer.from(
+    await tpPages.buildTechPackFormPdf(tpPages.techPackPages({ ...longNote, pictures: { k1: null, k2: null } }), {
+      company: 'Example Garment Workshop', address: 'Mumbai', sampleNo: 'SMP-2627-0009', styleNo: 'LDCM-SH-2701', revision: 2, version: 3, madeOn: new Date('2026-12-15T06:30:00.000Z'),
+    })
+  ).toString('latin1')
+  check('a long sketch note prints whole in the PDF', () => assert.match(longPdf2, /ZZEND/))
+  // All ten, with no logo to draw: the PDF is still made.
+  const allTen = tpPagesInput()
+  allTen.content = { ...allTen.content, include: { ...allTen.content.include, artwork: true } }
+  const tenPdf = Buffer.from(
+    await tpPages.buildTechPackFormPdf(tpPages.techPackPages({ ...allTen, pictures: { k1: null, k2: null } }), {
+      company: 'Example Garment Workshop', address: 'Mumbai', sampleNo: 'SMP-2627-0009', styleNo: 'LDCM-SH-2701', revision: 2, version: 3, madeOn: new Date('2026-12-15T06:30:00.000Z'), logo: null, washSymbols: {},
+    })
+  ).toString('latin1')
+  check('Make PDF writes all ten sections, a page each, with no logo to draw', () => {
+    assert.equal(tenPdf.split('/Type /Page\n').length - 1, 10)
+    assert.match(tenPdf, /page 10 of 10/)
+    assert.match(tenPdf, /Fit comments and revisions/)
+  })
+  check('Make PDF writes one page per section with the tech pack’s heading on each', () => {
+    assert.ok(formPdf.startsWith('%PDF-'))
+    assert.equal(formPdf.split('/Type /Page\n').length - 1, 9)
+    assert.match(formPdf, /\(TECH PACK\)/)
+    assert.match(formPdf, /Bill of materials/)
+    assert.match(formPdf, /Labels and packing/)
+    assert.match(formPdf, /page 9 of 9/)
+  })
+  // A real PDF comes out, with the tech pack's own words in it.
+  const pdf = await techPack.buildTechPackPdf(packInput())
+  check('Make tech pack writes a PDF with the sample in it', () => {
+    const text = Buffer.from(pdf).toString('latin1')
+    assert.ok(text.startsWith('%PDF-'), 'a PDF')
+    assert.match(text, /\(TECH PACK\)/)
+    assert.match(text, /SMP-2627-0009/)
+    assert.match(text, /Single-needle side seams/)
+  })
+  // A measurement chart longer than a page: its headings start every page it is on, before its rows.
+  const long = packInput()
+  long.round.specification.measurements = Array.from({ length: 70 }, (_, i) => ({ name: `Point ${i + 1}`, sizeId: 'm', target: 50 + i, tolerance: 1, unit: 'cm' }))
+  const longPdf = Buffer.from(await techPack.buildTechPackPdf(long)).toString('latin1')
+  check('a long table repeats its headings at the top of each page it runs onto', () => {
+    const pages = longPdf.split('/Type /Page\n').length - 1
+    assert.ok(pages >= 2, `pages ${pages}`)
+    const heads = longPdf.match(/\(Tolerance\) Tj/g) ?? []
+    assert.ok(heads.length >= 2, `headings drawn ${heads.length} times`)
+    // On the second page the headings come before that page's first row.
+    const second = longPdf.indexOf('(Tolerance) Tj', longPdf.indexOf('(Tolerance) Tj') + 1)
+    const nextRow = longPdf.slice(second).match(/\(Point (\d+)\) Tj/)
+    const before = longPdf.slice(0, second).match(/\(Point (\d+)\) Tj/g) ?? []
+    assert.ok(nextRow && Number(nextRow[1]) === before.length + 1, 'the row after the headings is the next one')
+  })
   let reads = 0
   let fail = false
   const cache = flow.lookupsCache(async () => {
@@ -3052,6 +3634,175 @@ check('a sample’s style is made on the Masters style form: brand, code and col
     assert.equal(reads, 3)
     assert.deepEqual(later, { items: ['read 3'] })
     assert.deepEqual(cache.held(), { items: ['read 3'] })
+  })
+  // Handover reuses the routing a route was filled from while the route still matches it (16 Dec 2026).
+  const { routeMatchesRouting } = require('../packages/shared/src/sampleHandover.ts')
+  check('a route matches its routing only with the same processes, in order, done the same way', () => {
+    const a = { operationId: 'a', execution: 'IN_HOUSE' }
+    const b = { operationId: 'b', execution: 'IN_HOUSE' }
+    assert.equal(routeMatchesRouting([a, b], [a, b]), true)
+    assert.equal(routeMatchesRouting([a, b], [a, { ...b, execution: 'OUTSOURCED' }]), false)
+    assert.equal(routeMatchesRouting([a, b], [b, a]), false)
+    assert.equal(routeMatchesRouting([a], [a, b]), false)
+    assert.equal(routeMatchesRouting([], []), false)
+  })
+  // The specification shows the tech pack, never asks for it (16 Dec 2026).
+  const { techPackRefFrom } = require('../packages/shared/src/sampling.ts')
+  check('the tech pack shown is the newest made, else the newest uploaded, else what was typed', () => {
+    const v1 = { fileName: 'Tech pack R1 v1.pdf', kind: 'TECH_PACK', createdAt: '2026-12-16T09:00:00Z', techPack: { version: 1 } }
+    const v2 = { fileName: 'Tech pack R2 v2.pdf', kind: 'TECH_PACK', createdAt: '2026-12-15T09:00:00Z', techPack: { version: 2 } }
+    const old = { fileName: 'buyer old.pdf', kind: 'TECH_PACK', createdAt: '2026-12-01T09:00:00Z' }
+    const fresh = { fileName: 'buyer new.pdf', kind: 'TECH_PACK', createdAt: '2026-12-10T09:00:00Z' }
+    const photo = { fileName: 'front.png', kind: 'PHOTO', createdAt: '2026-12-16T10:00:00Z' }
+    assert.equal(techPackRefFrom([v1, v2, fresh], 'typed'), 'Tech pack R2 v2.pdf')
+    assert.equal(techPackRefFrom([old, fresh, photo], 'typed'), 'buyer new.pdf')
+    assert.equal(techPackRefFrom([photo], '  typed  '), 'typed')
+    assert.equal(techPackRefFrom([], ''), '')
+  })
+  // The tech pack reads what the sample already says (16 Dec 2026).
+  check('“What changed” starts from the reason of the round after the last version', () => {
+    const rounds = [{ revision: 1, specification: {} }, { revision: 2, specification: { reason: 'Sleeve shortened' } }]
+    assert.equal(tpf.roundReasonSince(rounds, 1), 'Sleeve shortened')
+    assert.equal(tpf.roundReasonSince(rounds, 2), '')
+    assert.equal(tpf.roundReasonSince(rounds, null), 'Sleeve shortened')
+    assert.equal(tpf.roundReasonSince([{ revision: 3, specification: { reason: '  ' } }, ...rounds], 1), 'Sleeve shortened')
+  })
+  check('the cover reads season and garment from the style, with how it is made', () => {
+    const request = {
+      ...packInput().request,
+      rounds: tpRounds,
+      season: 'SS-27',
+      style: { code: 'LDCM-SH-2701', name: 'Camp shirt', season: 'AW-27', category: 'Shirt', collarType: 'Cuban', sleeveType: 'Half', fit: 'Boxy', gsm: 140, fabricItem: { name: 'Poplin' } },
+    }
+    const facts = Object.fromEntries(tpf.coverFacts(request, tpRound2, tpf.styleColours(tpRounds)))
+    assert.equal(facts['Season'], 'AW-27')
+    assert.equal(facts['Garment type'], 'Shirt')
+    assert.deepEqual([facts['Fabric'], facts['GSM'], facts['Collar'], facts['Sleeve'], facts['Fit']], ['Poplin', '140', 'Cuban', 'Half', 'Boxy'])
+    assert.equal(facts['Buyer’s style ref'], 'BS-01')
+  })
+  check('a tech pack saved before keeps nothing of its own construction or buyer’s style ref', () => {
+    const old = tpShared.normaliseTechPackContent({ construction: [{ area: 'Collar' }], cover: { buyerStyleRef: 'X', description: 'D' } })
+    assert.equal('construction' in old, false)
+    assert.equal(old.cover.buyerStyleRef, undefined)
+    assert.equal(old.cover.description, 'D')
+  })
+  check('the construction page prints the specification’s filled rows', () => {
+    const input = tpPagesInput()
+    input.round = {
+      ...input.round,
+      specification: {
+        ...input.round.specification,
+        constructionRows: [
+          { area: 'Collar', seam: '301 lockstitch', spi: 12, finish: '', notes: '' },
+          { area: 'Cuff', seam: '', spi: null, finish: '', notes: '' },
+        ],
+      },
+    }
+    const page = tpPages.techPackPages(input).find((p) => p.section === 'construction')
+    assert.deepEqual(page.tables[0].rows, [['Collar', '301 lockstitch', '12', '—', '—']])
+    assert.deepEqual(tpPages.techPackPrinted(input).construction, [{ area: 'Collar', seam: '301 lockstitch', spi: 12, finish: '', notes: '' }])
+  })
+  check('“changed since” counts construction only once a version recorded it', () => {
+    const before = { colours: [], materials: [], measurements: [] }
+    const now = { ...before, construction: [{ area: 'Collar', seam: '301', spi: 12, finish: '', notes: '' }] }
+    assert.equal(tpf.techPackChangedSince(now, before), false)
+    assert.equal(tpf.techPackChangedSince(now, { ...before, construction: [] }), true)
+    assert.equal(tpf.techPackChangedSince(now, now), false)
+  })
+  // Review, 16 Dec 2026.
+  check('a grid of colours with no pieces yet starts with every size of the run switched on', () => {
+    const d = spec2.fromSpec({ ...sample(), colours: [{ colour: 'White', sizes: [] }, { colour: 'Navy', sizes: [] }], materials: [] }, { runSizeIds: ['m', 'l'] })
+    assert.deepEqual(d.sizeIds, ['m', 'l'])
+    // Opened and not touched is still no change.
+    const saved = spec2.toSpec(d)
+    assert.equal(spec2.changedTabs(spec2.toSpec(spec2.fromSpec(saved, { runSizeIds: ['m', 'l'] })), saved).style, false)
+  })
+  const { constructionLines } = require('../packages/shared/src/sampling.ts')
+  check('a released round says how it is made: its filled construction rows, then its notes', () => {
+    const lines = constructionLines({
+      construction: 'Press all seams open',
+      constructionRows: [
+        { area: 'Collar', seam: '301 lockstitch', spi: 12, finish: 'Top-stitch 1/16 in', notes: '' },
+        { area: 'Cuff', seam: '', spi: null, finish: '', notes: '' },
+        { area: 'Hem', seam: '', spi: null, finish: '', notes: 'Double turned' },
+      ],
+    })
+    assert.deepEqual(lines, ['Collar: 301 lockstitch, 12 SPI, Top-stitch 1/16 in', 'Hem: Double turned', 'Press all seams open'])
+    assert.deepEqual(constructionLines({ construction: '', constructionRows: [] }), [])
+  })
+  check('the tech pack leaves out a colour at 0 pieces, taking it from a round that made it', () => {
+    const r1 = { id: 'a', revision: 1, state: 'APPROVED', specification: { ...sample(), colours: [{ colour: 'Navy', sizes: [{ sizeId: 'm', qty: 1 }] }] }, decision: null }
+    const r2 = {
+      id: 'b',
+      revision: 2,
+      state: 'DRAFT',
+      specification: { ...sample(), colours: [{ colour: 'Navy', sizes: [] }, { colour: 'Teal', sizes: [{ sizeId: 'm', qty: 0 }] }, { colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] }] },
+      decision: null,
+    }
+    assert.deepEqual(tpf.styleColours([r2, r1]).map((c) => [c.colour, c.revision]), [['White', 2], ['Navy', 1]])
+  })
+  // ── The sample BOM is the Masters BOM (16 Dec 2026, part 2) ─────────────────
+  const sbom = require('../packages/shared/src/sampleBom.ts')
+  const sbShared = require('../packages/shared/src/sampling.ts')
+  const grid = { colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }, { sizeId: 'l', qty: 1 }] }, { colour: 'Navy', sizes: [{ sizeId: 'm', qty: 1 }] }] }
+  const bomLine = (componentItemId, qtyPerUnit, over = {}) => ({ componentItemId, component: null, departmentId: null, qtyPerUnit, wastagePercent: 0, unitCost: 50, categoryName: 'Fabric', sizes: [], ...over })
+  const bomOf = (id, colors, lines) => ({ id, version: '1.0', colors, color: colors[0] ?? null, lines })
+  check('a BOM for every colour gives all-colour rows', () => {
+    const rows = sbom.materialsFromBoms(grid, [bomOf('b1', ['White', 'Navy'], [bomLine('fab', 1.5)])], [])
+    assert.deepEqual(rows.map((r) => [r.itemId, r.colour, r.qtyPerPiece, r.bomId, r.source]), [['fab', null, 1.5, 'b1', 'PURCHASE']])
+  })
+  check('a BOM for some colours gives a row per colour', () => {
+    const rows = sbom.materialsFromBoms(grid, [bomOf('b1', ['White'], [bomLine('fab', 1.5)]), bomOf('b2', ['Navy'], [bomLine('fab2', 1.4)])], [])
+    assert.deepEqual(rows.map((r) => [r.bomId, r.itemId, r.colour]), [['b1', 'fab', 'White'], ['b2', 'fab2', 'Navy']])
+  })
+  check('per-size quantities count each size at its own quantity', () => {
+    const line = { colour: 'White', qtyPerPiece: 1.5, wastagePct: 0, sizeQty: { l: 1.8 } }
+    assert.equal(sbShared.requiredQtyFor(line, grid), 4.8)
+    assert.equal(sbShared.requiredQtyFor({ ...line, sizeQty: null }, grid), 4.5)
+  })
+  check('a row found again keeps its source, override and remarks', () => {
+    const before = sbom.materialsFromBoms(grid, [bomOf('b1', ['White', 'Navy'], [bomLine('fab', 1.5)])], [])
+    const kept = [{ ...before[0], id: 'row-1', source: 'STORE', requiredOverride: true, requiredQty: 9, overrideReason: 'Spare for the buyer', remarks: 'Roll 7' }]
+    const after = sbom.materialsFromBoms(grid, [bomOf('b1', ['White', 'Navy'], [bomLine('fab', 1.6)])], kept)
+    assert.deepEqual(
+      [after[0].id, after[0].source, after[0].requiredOverride, after[0].requiredQty, after[0].overrideReason, after[0].remarks, after[0].qtyPerPiece],
+      ['row-1', 'STORE', true, 9, 'Spare for the buyer', 'Roll 7', 1.6]
+    )
+  })
+  check('a line with no part takes its category', () => {
+    const rows = sbom.materialsFromBoms(grid, [bomOf('b1', [], [bomLine('fab', 1), bomLine('btn', 6, { component: 'Front', categoryName: 'Buttons' }), bomLine('x', 1, { categoryName: null })])], [])
+    assert.deepEqual(rows.map((r) => r.component), ['Fabric', 'Front', 'Material'])
+  })
+  check('cover gaps name the colour with no BOM and the colour in two', () => {
+    const spec = { ...grid, boms: [{ bomId: 'b1', version: '1.0', colours: ['White'] }, { bomId: 'b2', version: '1.1', colours: ['White'] }] }
+    assert.deepEqual(sbShared.bomCoverGaps(spec), ['White is in two BOMs (v1.0, v1.1). Keep it in one.', 'Navy has no BOM yet. Make one, or add Navy to a BOM.'])
+    assert.deepEqual(sbShared.bomCoverGaps({ ...grid, boms: [{ bomId: 'b1', version: '1.0', colours: [] }] }), [])
+  })
+  check('an old spec reads with no BOMs', () => {
+    assert.deepEqual(sbShared.normaliseSpec({}).boms, [])
+  })
+  check('the BOM form opens preset to a sample’s style, and revises a sample’s record BOM', () => {
+    const form = require('node:fs').readFileSync(require('node:path').join(__dirname, '..', 'apps/web/src/components/masters/BomFormDialog.tsx'), 'utf8')
+    for (const prop of ['presetStyle?:', 'lockStyle?:', 'presetColours?:', 'onSavedBom?:', 'forSample?:']) assert.ok(form.includes(prop), prop)
+    assert.match(form, /const revising = current\?\.status === 'APPROVED' \|\| !!current\?\.sampleRecord/)
+    assert.match(form, /disabled=\{isEdit \|\| lockStyle\}/)
+  })
+  check('the editor keeps the round’s BOMs, and a change to them marks Materials', () => {
+    const boms = [{ bomId: 'b1', version: '1.0', colours: [] }]
+    const d = spec2.fromSpec({ ...sample(), boms }, { runSizeIds: run })
+    assert.deepEqual(spec2.toSpec(d).boms, boms)
+    const moved = spec2.toSpec({ ...d, boms: [{ bomId: 'b2', version: '1.1', colours: [] }] })
+    assert.equal(spec2.changedTabs(moved, spec2.toSpec(d)).materials, true)
+  })
+  check('a chip list shows a word the record has that the list does not, ticked and marked', () => {
+    const { chipChoices } = require('../apps/web/src/components/masters/chipChoices.ts')
+    const out = chipChoices([{ value: 'Shirt', label: 'Shirt' }], ['T-Shirt', 'shirt'])
+    assert.deepEqual(out, [{ value: 'Shirt', label: 'Shirt', unlisted: false }, { value: 'T-Shirt', label: 'T-Shirt', unlisted: true }])
+  })
+  check('the screen works out a BOM row’s per-size quantity as the server does', () => {
+    const s = { ...sample(), colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }, { sizeId: 'l', qty: 1 }] }], materials: [{ ...sample().materials[0], id: 'r1', colour: null, qtyPerPiece: 1.5, wastagePct: 0, requiredOverride: false, requiredQty: 4.8, bomId: 'b1', sizeQty: { l: 1.8 } }] }
+    const out = spec2.toSpec(spec2.fromSpec(s, { runSizeIds: run })).materials[0]
+    assert.deepEqual([out.requiredQty, out.bomId, out.sizeQty], [4.8, 'b1', { l: 1.8 }])
   })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {

@@ -466,6 +466,18 @@ export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: st
       orderBy: { createdAt: 'desc' },
       select: {
         ...proposalSelect,
+        // For the Settle screen only: each quantity's unit, and what an excess loss is measured against.
+        order: { select: { orderNumber: true, lossNormPct: true, operation: { select: { name: true } } } },
+        item: { select: { name: true, hsnCode: true, uom: { select: { symbol: true } } } },
+        returnLine: {
+          select: {
+            ...proposalSelect.returnLine.select,
+            wastedQty: true,
+            excessLossQty: true,
+            item: { select: { name: true, hsnCode: true, uom: { select: { symbol: true } } } },
+            challanLine: { select: { ...proposalSelect.returnLine.select.challanLine.select, item: { select: { name: true, hsnCode: true, uom: { select: { symbol: true } } } } } },
+          },
+        },
         createdAt: true,
         dismissReason: true,
         decidedAt: true,
@@ -515,6 +527,12 @@ export async function settleView(db: Tx, q: { orderId?: string; jobWorkerId?: st
       jobWorker: { id: p.jobWorkerId, name: p.jobWorker.name },
       reason: p.reason?.name ?? null,
       item: p.returnLine ? (p.kind === 'LOST' || p.kind === 'EXCESS_LOSS' ? p.returnLine.challanLine.item.name : p.returnLine.item.name) : (p.item?.name ?? null),
+      unit: (p.returnLine ? (p.kind === 'LOST' || p.kind === 'EXCESS_LOSS' ? p.returnLine.challanLine.item.uom?.symbol : p.returnLine.item.uom?.symbol) : p.item?.uom?.symbol) ?? null,
+      // Excess loss, explained: wasted at the job worker, of which the order allowed this much (its loss %).
+      loss:
+        p.kind === 'EXCESS_LOSS' && p.returnLine
+          ? { wasted: Number(p.returnLine.wastedQty), allowed: round3(Number(p.returnLine.wastedQty) - Number(p.returnLine.excessLossQty)), pct: Number(p.order.lossNormPct) }
+          : null,
       receipt: p.returnLine?.jobWorkReturn.returnNumber ?? (p.wipEvent ? `Floor return${p.wipEvent.theirChallanNo ? ` (their ${p.wipEvent.theirChallanNo})` : ''}` : null),
       challan: p.returnLine?.jobWorkReturn.challan.challanNumber ?? null,
       store: p.warehouse?.name ?? null,

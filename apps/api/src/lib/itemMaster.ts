@@ -349,6 +349,18 @@ export function itemUniqueScope(data: Record<string, unknown>, before?: Record<s
 }
 
 /** An item's own colour first, then the ones ticked, each once: one made the old way becoming the style's item. */
+/**
+ * A name without its colour at the end: "Shirts-dcsh01-Brown", "Formal Shirt (Brown)" and
+ * "Formal Shirt Brown" become "Shirts-dcsh01" and "Formal Shirt". A name that does not end in
+ * the colour, or is nothing but it, is kept.
+ */
+export function withoutColour(name: string, colour: string): string {
+  const c = colour.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (!c) return name
+  const plain = name.replace(new RegExp(`\\s*[-–—_/]?\\s*\\(?\\s*${c}\\s*\\)?\\s*$`, 'i'), '').trim()
+  return plain || name
+}
+
 export function withOwnColour(own: string, colours: string[]): string[] {
   return [own, ...colours.filter((c) => c.trim().toLowerCase() !== own.trim().toLowerCase())]
 }
@@ -460,6 +472,18 @@ export async function itemAfterSave(saved: Record<string, any>, input: Record<st
   // One made the old way (the style in one colour) became the style's item: its own colour is a variant too.
   const colours = before?.color && !before?.parentItemId ? withOwnColour(String(before.color), coloursOf(input.variantColours)) : coloursOf(input.variantColours)
   if (before && coloursOf(input.variantColours).length && saved.type === 'FINISHED_GOOD' && !saved.parentItemId) {
+    // One made the old way carries its colour in its name ("Shirts-…-Brown"). As the style's item it is
+    // every colour, so the colour comes off its name before its variants take it (16 Dec 2026): a Navy
+    // shirt is never named "…-Brown". Kept as it was when the plain name is another item's.
+    if (before.color && !before.parentItemId) {
+      const plain = withoutColour(String(saved.name), String(before.color))
+      if (plain !== saved.name && !(await prisma.item.findFirst({ where: { name: plain, NOT: { id: String(saved.id) } }, select: { id: true } }))) {
+        await prisma.item.update({ where: { id: String(saved.id) }, data: { name: plain } })
+        await writeAuditLog(req, { module: 'masters', action: 'UPDATE', entityType: 'Item', entityId: String(saved.id), before: { name: saved.name }, after: { name: plain } })
+        saved.name = plain
+        await followParentName(prisma, String(saved.id), plain)
+      }
+    }
     const values = await fgColourValues(String(saved.styleId), colours, String(saved.id))
     const out = await prisma.$transaction((tx) => makeVariantsIn(tx, String(saved.id), values), { timeout: 60_000, maxWait: 15_000 })
     for (const v of out.made) await writeAuditLog(req, { module: 'masters', action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: String(saved.id) } })

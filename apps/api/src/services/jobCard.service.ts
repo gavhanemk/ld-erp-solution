@@ -298,6 +298,8 @@ const cardSelect = {
     select: {
       id: true,
       moNumber: true,
+      // The old order reference an opening gave it, shown beside its number.
+      openingRef: true,
       status: true,
       heldAt: true,
       plannedEndDate: true,
@@ -337,7 +339,8 @@ async function loadCards(db: Db, where: Prisma.JobCardWhereInput) {
   const [ledger, withCutters, lays] = await Promise.all([
     ledgerBy(db, { moLineId: { in: lineIds } }, 'moLineId'),
     db.cuttingOrder.groupBy({ by: ['moLineId'], where: { moLineId: { in: lineIds }, status: 'IN_PROGRESS' }, _sum: { plannedPieces: true }, _count: true }),
-    db.cuttingOrder.findMany({ where: { moLineId: { in: lineIds }, status: { not: 'CANCELLED' } }, select: layFabricSelect }),
+    // Real lays: an opening cut record took no fabric.
+    db.cuttingOrder.findMany({ where: { moLineId: { in: lineIds }, status: { not: 'CANCELLED' }, isOpening: false }, select: layFabricSelect }),
   ])
   return cards.map((c) => {
     const { held, flows } = ledger(c.moLine.id)
@@ -429,7 +432,7 @@ async function stageRows(db: Db, q: { q?: string }) {
           designNo: c.designNo,
           lotNo: c.lotNo,
           line: c.moLine,
-          mo: { id: c.mo.id, moNumber: c.mo.moNumber, brand: c.mo.brand, customer: c.mo.customer, held: !!c.mo.heldAt, due: c.mo.plannedEndDate, so: c.mo.so },
+          mo: { id: c.mo.id, moNumber: c.mo.moNumber, openingRef: c.mo.openingRef, brand: c.mo.brand, customer: c.mo.customer, held: !!c.mo.heldAt, due: c.mo.plannedEndDate, so: c.mo.so },
         },
         step: {
           id: s.id,
@@ -552,7 +555,7 @@ export async function boardCards(db: Db, q: BoardFilters) {
       jobCardNumber: c.jobCardNumber,
       designNo: c.designNo,
       line: c.moLine,
-      mo: { id: c.mo.id, moNumber: c.mo.moNumber, brand: c.mo.brand, customer: c.mo.customer, held: !!c.mo.heldAt, due: c.mo.plannedEndDate, so: c.mo.so },
+      mo: { id: c.mo.id, moNumber: c.mo.moNumber, openingRef: c.mo.openingRef, brand: c.mo.brand, customer: c.mo.customer, held: !!c.mo.heldAt, due: c.mo.plannedEndDate, so: c.mo.so },
       state: c.state,
       withCutters: c.withCutters,
       fabric: c.fabric,
@@ -695,8 +698,9 @@ export async function jobCardDetail(db: Db, id: string) {
 
   const [flow, cuttings, bySize, log, requisitions, sizeChanges] = await Promise.all([
     flowSummary(db, card.moId, { moLineId: card.moLineId, jobCardId: card.id }),
+    // The cutting sheet's lays: not an opening cut record, which only ties opening pieces to the order.
     db.cuttingOrder.findMany({
-      where: { moLineId: card.moLineId },
+      where: { moLineId: card.moLineId, isOpening: false },
       orderBy: { createdAt: 'asc' },
       select: {
         id: true,

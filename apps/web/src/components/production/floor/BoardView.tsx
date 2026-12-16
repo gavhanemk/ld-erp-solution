@@ -36,6 +36,7 @@ import type { TransferRow } from './TransferDetailDialog'
 import { useJobCard } from './useFlow'
 import { fabricRecordLines, isCheck, pcs, type FabricRecord, type FlowTransfer, type JobCardDetail, type StepFigures } from './types'
 import { moCustomer } from '@/components/production/moCustomer'
+import { moWithRef } from '@/components/production/moRef'
 
 /**
  * The board: every open job card with its route drawn as a line of stages —
@@ -78,7 +79,8 @@ export interface BoardCard {
   jobCardNumber: string
   designNo: string | null
   line: { id: string; color: string; totalQty: number; style: { code: string; name: string } }
-  mo: { id: string; moNumber: string; brand?: { name: string; type: string } | null; held: boolean; due: string | null; so: { soNumber: string; customer: { name: string } } | null }
+  /** openingRef: the old order reference an opening gave the order, shown beside its number. */
+  mo: { id: string; moNumber: string; openingRef?: string | null; brand?: { name: string; type: string } | null; held: boolean; due: string | null; so: { soNumber: string; customer: { name: string } } | null }
   state: 'NO_STAGES' | 'DONE' | 'IN_PROGRESS' | 'NOT_STARTED'
   withCutters: number
   /** Fabric given to its cutting contractors, used, wasted and left over. */
@@ -221,7 +223,7 @@ function BoardRow({ c, h }: { c: BoardCard; h: Handlers }) {
             {c.state === 'DONE' && <span className="badge-success">All through</span>}
           </p>
           <p className="text-muted-foreground mt-0.5 text-xs">
-            {c.mo.moNumber}
+            {moWithRef(c.mo)}
             {c.mo.so ? ` · ${c.mo.so.soNumber} · ${c.mo.so.customer.name}` : moCustomer(c.mo) ? ` · ${moCustomer(c.mo)}` : ''}
             {c.mo.brand ? ` · ${c.mo.brand.name}` : ''}
             {c.mo.due ? ` · due ${formatDate(c.mo.due)}` : ''} · cut {pcs(c.cut)} · packed {pcs(c.packed)} of {pcs(c.line.totalQty)}
@@ -302,7 +304,7 @@ function RowsTable({ rows, handlers }: { rows: BoardCard[]; handlers: (c: BoardC
                   {c.mo.held && <span className="badge-warning mt-0.5 inline-block">On hold</span>}
                 </td>
                 <td className="text-xs">
-                  <span className="text-foreground block">{c.mo.moNumber}</span>
+                  <span className="text-foreground block">{moWithRef(c.mo)}</span>
                   <span className="text-muted-foreground block text-[11px]">
                     {moCustomer(c.mo) ?? ''}
                     {c.mo.due ? `${moCustomer(c.mo) ? ' · ' : ''}due ${formatDate(c.mo.due)}` : ''}

@@ -51,10 +51,20 @@ export function settleFigures(i: SettleInput): SettleFigures {
   if ([i.received, i.unworked, i.processLoss, i.damagedNotReturned].some((n) => n < 0)) return none('NEGATIVE', 'A quantity cannot be below nothing.')
 
   if (i.mode === 'SAME_ITEM') {
-    if (i.unworked > 0) return none('UNWORKED_SAME_ITEM', 'Unworked is for a process that makes something else. The same item back is counted as received.')
-    const settled = round3(i.received + i.processLoss + i.damagedNotReturned)
+    // Back unused (not worked on) is allowed on the same item too (owner, 16 Dec 2026): it
+    // comes back usable, with no inspection and no charge, and settles what went out.
+    const settled = round3(i.received + i.unworked + i.processLoss + i.damagedNotReturned)
     if (settled > i.pending + 1e-9) {
-      return { inputUsed: round3(i.received), damagedInput: round3(i.damagedNotReturned), settled, betterYield: false, problem: { code: 'OVER_RETURN', message: `${fmt(settled)} settled (${fmt(i.received)} received + ${fmt(i.processLoss)} process loss + ${fmt(i.damagedNotReturned)} damaged), but only ${fmt(i.pending)} is still out.` } }
+      return {
+        inputUsed: round3(i.received),
+        damagedInput: round3(i.damagedNotReturned),
+        settled,
+        betterYield: false,
+        problem: {
+          code: 'OVER_RETURN',
+          message: `${fmt(settled)} settled (${fmt(i.received)} received${i.unworked > 0 ? ` + ${fmt(i.unworked)} back unused` : ''} + ${fmt(i.processLoss)} process loss + ${fmt(i.damagedNotReturned)} damaged), but only ${fmt(i.pending)} is still out.`,
+        },
+      }
     }
     return { inputUsed: round3(i.received), damagedInput: round3(i.damagedNotReturned), settled, betterYield: false, problem: null }
   }

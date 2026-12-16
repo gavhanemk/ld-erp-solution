@@ -8,6 +8,7 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { scanWhere } from './package.service'
 import { rollChangesInWords, rollPlace } from './purchaseRolls.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
+import { BACK_REF, BY_COUNT_EVENT, BY_COUNT_REF, CANCELLED_REF, JOB_WORK_OUT_REF, MADE_INTO_EVENT, REOPEN_REF, REWORK_HOLD_REF, SENT_ON_BY_COUNT_REF, UNUSED_REF } from './jobWork/rollsBack.service'
 
 /*
  * Track & trace: one place to look anything up — a garment by its tag, an
@@ -79,8 +80,9 @@ export async function search(raw: string): Promise<Hit[]> {
       take: 5,
     }),
     prisma.manufacturingOrder.findMany({
-      where: { moNumber: like },
-      select: { id: true, moNumber: true, status: true, so: { select: { customer: { select: { name: true } } } }, lines: { select: { style: { select: { code: true } }, color: true }, take: 2 } },
+      // An opening order by the old order reference it came in with, too.
+      where: { OR: [{ moNumber: like }, { openingRef: like }], deletedAt: null },
+      select: { id: true, moNumber: true, openingRef: true, status: true, so: { select: { customer: { select: { name: true } } } }, lines: { select: { style: { select: { code: true } }, color: true }, take: 2 } },
       orderBy: { createdAt: 'desc' },
       take: 5,
     }),
@@ -117,7 +119,8 @@ export async function search(raw: string): Promise<Hit[]> {
       : [],
     q.length >= 3
       ? prisma.cuttingOrder.findMany({
-          where: { cutOrderNumber: { contains: q, mode: 'insensitive' } },
+          // A lay: an opening cut record is none (its bundles' opening steps tell the story).
+          where: { cutOrderNumber: { contains: q, mode: 'insensitive' }, isOpening: false },
           select: { cutOrderNumber: true, cutterName: true, mo: { select: { moNumber: true } } },
           orderBy: { cutOrderNumber: 'asc' },
           take: 5,
@@ -138,7 +141,7 @@ export async function search(raw: string): Promise<Hit[]> {
       kind: 'MO' as const,
       id: m.id,
       title: m.moNumber,
-      sub: [m.so?.customer.name ?? 'For stock', ...m.lines.map((l) => `${l.style.code} ${l.color}`)].join(' · '),
+      sub: [m.openingRef ? `old ref ${m.openingRef}` : null, m.so?.customer.name ?? 'For stock', ...m.lines.map((l) => `${l.style.code} ${l.color}`)].filter(Boolean).join(' · '),
     })),
     ...receipts.map((r) => ({ kind: 'MO' as const, id: r.moId!, title: r.fgrNumber, sub: `Finished goods in for ${r.mo?.moNumber ?? 'an order'}` })),
     ...customers.map((c) => ({ kind: 'CUSTOMER' as const, id: c.id, title: c.name, sub: [c.code, c.billingCity].filter(Boolean).join(' · ') })),
@@ -216,6 +219,86 @@ const PACKAGE_MOVE: Record<string, { phase: Phase; title: string; minor?: boolea
   CONSUMED: { phase: 'cutting', title: 'Laid on a lay' },
   LOSS: { phase: 'cutting', title: 'Lost' },
   RETURNED: { phase: 'return', title: 'Back in a store' },
+}
+
+type PackageMoveRow = { type: string; qty: unknown; notes: string | null; referenceType: string | null; referenceId: string | null; referenceNumber: string | null }
+type JobWorkDocs = {
+  challans: Map<string, { number: string; worker: string; onward: boolean; rework: boolean; cancelled: boolean }>
+  receipts: Map<string, { number: string; worker: string; cancelled: boolean }>
+  inspections: Map<string, { number: string; cancelled: boolean }>
+}
+
+/** The job-work documents a sticker's moves name: challans, receipts, inspections — with who and whether since cancelled. */
+async function jobWorkDocsOf(moves: PackageMoveRow[]): Promise<JobWorkDocs> {
+  const ids = (refs: string[]) => [...new Set(moves.filter((m) => m.referenceId && refs.includes(m.referenceType ?? '')).map((m) => m.referenceId!))]
+  const challanIds = ids([JOB_WORK_OUT_REF, 'JOB_WORK_CHALLAN_CANCELLED', SENT_ON_BY_COUNT_REF, CANCELLED_REF])
+  const receiptIds = ids([BACK_REF, UNUSED_REF, BY_COUNT_REF, REOPEN_REF, CANCELLED_REF])
+  const inspectionIds = ids(['JOB_WORK_INSPECTION', 'JOB_WORK_INSPECTION_CANCELLED', REWORK_HOLD_REF])
+  const [challans, receipts, inspections] = await Promise.all([
+    challanIds.length
+      ? prisma.jobWorkChallan.findMany({ where: { id: { in: challanIds } }, select: { id: true, challanNumber: true, status: true, purpose: true, fromJobWorkerId: true, jobWorker: { select: { name: true } } } })
+      : [],
+    receiptIds.length
+      ? prisma.jobWorkReturn.findMany({ where: { id: { in: receiptIds } }, select: { id: true, returnNumber: true, cancelledAt: true, challan: { select: { jobWorker: { select: { name: true } } } } } })
+      : [],
+    inspectionIds.length ? prisma.jobWorkInspection.findMany({ where: { id: { in: inspectionIds } }, select: { id: true, inspectionNumber: true, cancelledAt: true } }) : [],
+  ])
+  return {
+    challans: new Map(challans.map((c) => [c.id, { number: c.challanNumber, worker: c.jobWorker.name, onward: !!c.fromJobWorkerId, rework: c.purpose === 'REWORK', cancelled: c.status === 'CANCELLED' }])),
+    receipts: new Map(receipts.map((r) => [r.id, { number: r.returnNumber, worker: r.challan.jobWorker.name, cancelled: !!r.cancelledAt }])),
+    inspections: new Map(inspections.map((q) => [q.id, { number: q.inspectionNumber, cancelled: !!q.cancelledAt }])),
+  }
+}
+
+/**
+ * A job-work move in words, by the document behind it (docs/15 §24 B9): sent,
+ * back, inspected, held for rework, used or lost at the job worker, closed by
+ * count — greyed once that document was cancelled. Null: worded as any move.
+ */
+function jobWorkWords(m: PackageMoveRow, docs: JobWorkDocs): { phase: Phase; title: string; undone?: boolean } | null {
+  const id = m.referenceId
+  if (!id) return null
+  const ch = docs.challans.get(id)
+  const rc = docs.receipts.get(id)
+  const q = docs.inspections.get(id)
+  const after = (m.notes ?? '').split(': ').slice(1).join(': ')
+  switch (m.referenceType) {
+    case JOB_WORK_OUT_REF:
+      if (!ch || m.type !== 'TRANSFERRED' || Number(m.qty) <= 0) return null
+      return { phase: 'material', title: `${ch.rework ? 'Sent again for rework to' : ch.onward ? 'Sent on to' : 'Sent to'} ${ch.worker} on ${ch.number}`, undone: ch.cancelled }
+    case 'JOB_WORK_CHALLAN_CANCELLED':
+      return ch ? { phase: 'store', title: `${ch.number} cancelled: back from ${ch.worker}` } : null
+    case BACK_REF:
+    case UNUSED_REF:
+      if (!rc) return null
+      if (m.type === 'RETURNED') return { phase: 'return', title: `Back${m.referenceType === UNUSED_REF ? ' unused' : ''} from ${rc.worker} on ${rc.number}`, undone: rc.cancelled }
+      // Part of the roll back (cut off as a new sticker), the rest still there on this one.
+      if (m.type === 'TRANSFERRED' && Number(m.qty) < 0) return { phase: 'return', title: `Part back${m.referenceType === UNUSED_REF ? ' unused' : ''} from ${rc.worker} on ${rc.number}`, undone: rc.cancelled }
+      if (m.type === 'CONSUMED') return { phase: 'production', title: `Used at ${rc.worker}`, undone: rc.cancelled }
+      if (m.type === 'LOSS') return { phase: 'production', title: `Lost at ${rc.worker}`, undone: rc.cancelled }
+      if (m.type === 'VOIDED') return { phase: 'tag', title: `Withdrawn: ${rc.number} cancelled` }
+      if (m.type === 'EDITED' && /label is on another roll/.test(m.notes ?? '')) return { phase: 'tag', title: 'Its label is on another roll: reprint when it comes back', undone: rc.cancelled }
+      return null
+    case BY_COUNT_REF:
+      return rc ? { phase: 'return', title: `Closed by count on ${rc.number}`, undone: rc.cancelled } : null
+    case SENT_ON_BY_COUNT_REF:
+      return ch ? { phase: 'material', title: `Closed by count: sent on to ${ch.worker} on ${ch.number}`, undone: ch.cancelled } : null
+    case REOPEN_REF:
+      return rc ? { phase: 'return', title: `Found after all on ${rc.number}: open again`, undone: rc.cancelled } : null
+    case CANCELLED_REF: {
+      const doc = rc?.number ?? ch?.number
+      if (!doc) return null
+      return { phase: 'store', title: m.type === 'ISSUED' ? `Taken out: ${doc} cancelled` : `${doc} cancelled: back as it was` }
+    }
+    case 'JOB_WORK_INSPECTION':
+      return q ? { phase: 'qc', title: `Inspected on ${q.number}${after ? `: ${after}` : ''}`, undone: q.cancelled } : null
+    case REWORK_HOLD_REF:
+      return q ? { phase: 'qc', title: `Held for rework on ${q.number}`, undone: q.cancelled } : null
+    case 'JOB_WORK_INSPECTION_CANCELLED':
+      return q ? { phase: 'qc', title: `${q.number} cancelled: back to inspect` } : null
+    default:
+      return null
+  }
 }
 
 /**
@@ -311,19 +394,34 @@ export async function packageTrace(id: string) {
     })
   }
 
-  // Every move of the package.
+  // Every move of the package; job work worded by its document (docs/15 §24 B9).
+  const jw = await jobWorkDocsOf(pkg.moves)
   for (const m of pkg.moves) {
     const kind = PACKAGE_MOVE[m.type] ?? { phase: 'store' as Phase, title: m.type }
-    const qty = Math.abs(Number(m.qty))
+    const words = jobWorkWords(m, jw)
+    // Back from a job worker: what came back on it (the sticker's new balance), not the change.
+    const qty = words && m.type === 'RETURNED' && m.balanceAfter != null ? Math.abs(Number(m.balanceAfter)) : Math.abs(Number(m.qty))
     steps.push({
       at: m.createdAt,
-      phase: kind.phase,
-      title: kind.title,
+      phase: words?.phase ?? kind.phase,
+      title: words?.title ?? kind.title,
       detail: [qty ? `${qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${unit}` : null, m.notes].filter(Boolean).join(' · ') || null,
       ref: m.referenceNumber,
       by: m.createdBy?.name ?? null,
-      minor: kind.minor,
+      minor: words ? false : kind.minor,
+      undone: words?.undone || undefined,
     })
+  }
+  // What came back from job work: made from a roll, or by count on a challan line; and a roll made into another.
+  const links = await prisma.traceLink.findMany({
+    where: { eventType: { in: [BY_COUNT_EVENT, MADE_INTO_EVENT] }, OR: [{ childKind: 'PACKAGE', childCode: pkg.code }, { parentKind: 'PACKAGE', parentCode: pkg.code }] },
+    select: { parentKind: true, parentCode: true, childCode: true, qty: true, uom: true, eventType: true, reversedAt: true, createdAt: true },
+  })
+  for (const l of links) {
+    const many = `${Number(l.qty).toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${l.uom}`
+    const title =
+      l.childCode === pkg.code ? (l.eventType === BY_COUNT_EVENT ? `Came back by count on ${l.parentCode}` : `Made from ${l.parentCode}`) : `Made into ${l.childCode}`
+    steps.push({ at: l.createdAt, phase: 'return', title, detail: many, ref: l.childCode === pkg.code ? l.parentCode : l.childCode, undone: !!l.reversedAt || undefined })
   }
   // Its first print (later ones are moves of their own).
   if (pkg.lastPrintedAt && !pkg.moves.some((m) => m.type === 'PRINTED')) {
@@ -733,6 +831,8 @@ async function piecesOf(where: { moId?: { in: string[] }; item?: { styleId: stri
 const moSelect = {
   id: true,
   moNumber: true,
+  // The old order reference an opening gave it (spec 2026-12-15 §6), shown beside its number.
+  openingRef: true,
   purpose: true,
   brand: { select: { name: true, type: true } },
   customer: { select: { id: true, name: true } },
@@ -883,7 +983,7 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
   if (kind === 'SO') {
     so = await loadSo(id)
     if (!so) throw new AppError('That order does not exist', 404, 'NOT_FOUND')
-    mos = await prisma.manufacturingOrder.findMany({ where: { soId: id }, select: moSelect, orderBy: { createdAt: 'asc' } })
+    mos = await prisma.manufacturingOrder.findMany({ where: { soId: id, deletedAt: null }, select: moSelect, orderBy: { createdAt: 'asc' } })
   } else {
     const mo = await prisma.manufacturingOrder.findUnique({ where: { id }, select: { ...moSelect, soId: true } })
     if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
@@ -892,7 +992,7 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
   }
   const moIds = mos.map((m) => m.id)
 
-  const [stages, pieces, materials, cuts, transfers, qcEvents, receipts, challans, items, sizeChanges, stockSteps] = await Promise.all([
+  const [stages, pieces, materials, cuts, transfers, qcEvents, receipts, challans, items, sizeChanges, stockSteps, openings] = await Promise.all([
     Promise.all(
       mos.map(async (m) => ({
         moId: m.id,
@@ -920,8 +1020,9 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
     ),
     piecesOf({ moId: { in: moIds } }),
     materialsOf(moIds, so?.id ?? null),
+    // Its lays. An opening cut record is no cutting: its pieces show as their opening steps.
     prisma.cuttingOrder.findMany({
-      where: { moId: { in: moIds }, status: { not: 'CANCELLED' } },
+      where: { moId: { in: moIds }, status: { not: 'CANCELLED' }, isOpening: false },
       select: { cutOrderNumber: true, cutDate: true, createdAt: true, actualPieces: true, plannedPieces: true, lotNo: true, cutterName: true, createdBy: { select: { name: true } }, moLine: { select: { color: true, style: { select: { code: true } } } } },
     }),
     prisma.processTransfer.findMany({
@@ -976,6 +1077,8 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
     Promise.all(mos.map(async (m) => ({ mo: m, history: await sizeChangeHistory(prisma, { moId: m.id }) }))),
     // Opening stock against the order, and pieces moved process to process.
     processStockSteps([so?.soNumber, so?.customerPORef, ...mos.map((m) => m.moNumber)]),
+    // Opening stock put on the production floor for it, and taken back.
+    openingSteps(prisma, { moIds }),
   ])
 
   const steps: Step[] = []
@@ -1108,7 +1211,7 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
       steps.push({ at: inv.invoiceDate, phase: 'despatch', title: 'Invoiced', detail: `₹${n(inv.totalAmount).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`, ref: inv.invoiceNumber, by: inv.createdBy?.name })
     }
   }
-  steps.push(...stockSteps)
+  steps.push(...stockSteps, ...openings)
   steps.sort(byTime)
 
   const ordered = so ? so.lines.reduce((s, l) => s + n(l.totalQty), 0) : mos.reduce((s, m) => s + m.totalPlannedQty, 0)
@@ -1129,6 +1232,7 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
     mos: mos.map((m) => ({
       id: m.id,
       moNumber: m.moNumber,
+      openingRef: m.openingRef,
       // A direct order (no sales order): what it is for, and its own brand.
       purpose: m.purpose,
       brand: m.brand,
@@ -1157,11 +1261,105 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
   }
 }
 
+/** An opening line taken back keeps "|reversed:<the change that took it back>" on its key. */
+const REVERSED = /\|reversed:([^|]+)/
+const takenBack = (l: { dedupeKey: string }) => REVERSED.test(l.dedupeKey)
+/** "Opening stock OPS-2627-0001 · Hold": the entry an OPENING event was placed by, as its note says. */
+const OPENING_NOTE = /^Opening stock (\S+)/
+
+/**
+ * Opening stock put on the production floor (docs/superpowers/specs/
+ * 2026-12-15-opening-wip-on-floor-design.md §7), as Track & Trace steps:
+ * "Opening: 10 at Stitching" with the opening stock entry that placed it,
+ * on the day it was opening stock; and, once taken back, the opening greyed
+ * and "Opening taken back: 10 at Stitching" with the change that took it back.
+ * For orders (`moIds`) one step per entry and stage; for bundles (`bundleIds`,
+ * the floor stories) one per row. An order the take-back removed has nothing
+ * left to read — never an error.
+ */
+export async function openingSteps(db: Prisma.TransactionClient | typeof prisma, scope: { moIds?: string[]; bundleIds?: string[] }): Promise<Step[]> {
+  const moIds = scope.moIds ?? []
+  const bundleIds = scope.bundleIds ?? []
+  if (!moIds.length && !bundleIds.length) return []
+  const events = await db.wipEvent.findMany({
+    where: {
+      AND: [
+        { OR: [...(moIds.length ? [{ moId: { in: moIds } }] : []), ...(bundleIds.length ? [{ entries: { some: { bundleId: { in: bundleIds } } } }] : [])] },
+        { OR: [{ type: 'OPENING' }, { type: 'REVERSAL', reversalOf: { is: { type: 'OPENING' } } }] },
+      ],
+    },
+    orderBy: { createdAt: 'asc' },
+    select: {
+      id: true,
+      type: true,
+      eventDate: true,
+      notes: true,
+      reason: true,
+      reversedAt: true,
+      createdBy: { select: { name: true } },
+      step: { select: { name: true } },
+      reversalOf: { select: { notes: true } },
+      entries: { select: { bundleId: true, qty: true, bundle: { select: { code: true } } } },
+    },
+  })
+  if (!events.length) return []
+  const lines = await db.openingStockLine.findMany({
+    where: { bundleId: { in: [...new Set(events.flatMap((e) => e.entries.map((x) => x.bundleId)))] } },
+    select: { bundleId: true, dedupeKey: true, openingStock: { select: { number: true } } },
+  })
+  const lineOf = new Map(lines.map((l) => [l.bundleId, l]))
+  const changeIds = [...new Set(lines.map((l) => REVERSED.exec(l.dedupeKey)?.[1]).filter((c): c is string => !!c))]
+  const changeNo = new Map((changeIds.length ? await db.openingStockChange.findMany({ where: { id: { in: changeIds } }, select: { id: true, number: true } }) : []).map((c) => [c.id, c.number]))
+  const perRow = !moIds.length
+  const oneBundle = perRow && bundleIds.length === 1
+  const out = new Map<string, Step & { pieces: number; bundles: Set<string>; back: boolean; stage: string }>()
+  for (const e of events) {
+    const back = e.type === 'REVERSAL'
+    const own = e.entries.filter((x) => (back ? x.qty < 0 : x.qty > 0))
+    if (!own.length) continue
+    const line = lineOf.get(own[0].bundleId)
+    // The entry by the event's own note (the entry that placed it); else by its line.
+    const entry = OPENING_NOTE.exec((back ? e.reversalOf?.notes : e.notes) ?? '')?.[1] ?? line?.openingStock.number ?? null
+    const change = line ? changeNo.get(REVERSED.exec(line.dedupeKey)?.[1] ?? '') : undefined
+    const ref = back ? (change ?? entry) : entry
+    const stage = e.step?.name ?? 'its stage'
+    const undone = !back && !!e.reversedAt
+    // The row's status (on hold, rejected, B-grade), as its note keeps it; a take-back's reason as given.
+    const detail = back ? (e.reason ?? '').replace(/^.*? taken back: /, '') : (e.notes ?? '').split(' · ').slice(1).join(' · ')
+    const key = perRow ? e.id : `${back}|${ref}|${stage}|${undone}|${back ? '' : detail}`
+    const step = out.get(key) ?? {
+      // An opening is stock as on its day: the start of that day in India, not 5:30 am. A take-back, when it was done.
+      at: back ? e.eventDate : new Date(e.eventDate.getTime() - 330 * 60 * 1000),
+      phase: 'production' as Phase,
+      title: '',
+      detail: detail || null,
+      ref,
+      by: e.createdBy?.name ?? null,
+      undone,
+      pieces: 0,
+      bundles: new Set<string>(),
+      back,
+      stage,
+    }
+    step.pieces += own.reduce((t, x) => t + Math.abs(x.qty), 0)
+    for (const x of own) step.bundles.add(x.bundle.code)
+    out.set(key, step)
+  }
+  return [...out.values()].map(({ pieces, bundles, back, stage, ...s }) => ({
+    ...s,
+    title: `${back ? 'Opening taken back' : 'Opening'}: ${pieces} at ${stage}`,
+    detail: [oneBundle ? null : bundles.size === 1 ? [...bundles][0] : `${bundles.size} bundles`, s.detail].filter(Boolean).join(' · ') || null,
+  }))
+}
+
 /**
  * Stock brought in on an opening-stock sheet against the order, and pieces
  * moved from one process to the next on Process Stock — found by the order's
  * own numbers (ours, its MOs', the buyer's PO), as the sheet and the moves
- * carry them. One step per sheet, place and unit; one per move.
+ * carry them. One step per sheet, place and unit; one per move. A line put on
+ * the production floor is told by its opening steps (openingSteps), not here;
+ * a line taken back shows greyed, as taken back — the only trace left of a
+ * floor line whose order the take-back removed.
  */
 async function processStockSteps(refs: Array<string | null | undefined>): Promise<Step[]> {
   const wanted = [...new Set(refs.map((r) => r?.trim()).filter((r): r is string => Boolean(r)))]
@@ -1174,6 +1372,9 @@ async function processStockSteps(refs: Array<string | null | undefined>): Promis
         openingDate: true,
         qty: true,
         status: true,
+        moId: true,
+        bundleId: true,
+        dedupeKey: true,
         item: { select: { code: true, type: true, uom: { select: { symbol: true } } } },
         size: { select: { code: true, sequence: true } },
         warehouse: { select: { name: true, departmentId: true } },
@@ -1208,11 +1409,14 @@ async function processStockSteps(refs: Array<string | null | undefined>): Promis
   const steps: Step[] = []
   const groups = new Map<string, typeof openings>()
   for (const l of openings) {
-    const k = `${l.openingStock.number}|${l.warehouse.name}|${l.item.uom?.symbol ?? ''}`
+    // On the production floor: its own steps tell it.
+    if (l.moId || l.bundleId) continue
+    const k = `${l.openingStock.number}|${l.warehouse.name}|${l.item.uom?.symbol ?? ''}|${takenBack(l)}`
     groups.set(k, [...(groups.get(k) ?? []), l])
   }
   for (const list of groups.values()) {
     const first = list[0]
+    const back = takenBack(first)
     const unit = first.item.uom?.symbol ?? 'pcs'
     const qty = list.reduce((t, l) => t + n(l.qty), 0)
     const notOk = ['HOLD', 'REJECTED', 'B_GRADE']
@@ -1224,10 +1428,11 @@ async function processStockSteps(refs: Array<string | null | undefined>): Promis
       // Stock as on a day: the start of that day in India, not 5:30 am.
       at: new Date(first.openingDate.getTime() - 330 * 60 * 1000),
       phase: first.warehouse.departmentId ? 'production' : first.item.type === 'SEMI_FINISHED' || first.item.type === 'FINISHED_GOOD' ? 'store' : 'material',
-      title: `Opening stock: ${qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${unit} at ${first.warehouse.name}`,
+      title: `Opening stock${back ? ' taken back' : ''}: ${qty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${unit} at ${first.warehouse.name}`,
       detail: [items.join(', '), sizesSaid(list.map((l) => ({ size: l.size, qty: n(l.qty) }))), ...notOk].filter(Boolean).join(' · ') || null,
       ref: first.openingStock.number,
       by: first.openingStock.createdBy?.name,
+      undone: back,
     })
   }
   for (const t of moves) {
@@ -1286,7 +1491,7 @@ async function orderRows(soIds: string[]) {
         customerPORef: true,
         customer: { select: { id: true, name: true } },
         lines: { select: { totalQty: true, deliveredQty: true, styleCode: true, color: true } },
-        manufacturingOrders: { select: { id: true, moNumber: true, totalCutQty: true, totalPackedQty: true, status: true } },
+        manufacturingOrders: { where: { deletedAt: null }, select: { id: true, moNumber: true, totalCutQty: true, totalPackedQty: true, status: true } },
         deliveryChallans: { where: { dispatchedAt: { not: null }, cancelledAt: null }, select: { lines: { select: { qty: true } } } },
       },
       orderBy: { orderDate: 'desc' },

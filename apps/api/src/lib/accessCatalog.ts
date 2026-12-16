@@ -103,8 +103,8 @@ export const ACCESS_CATALOG: AccessModule[] = [
       s('masters.units', 'Units of Measure', MASTER, ['/masters/units'], ['/api/masters/uoms']),
       s('masters.expense-heads', 'Expense Heads', MASTER, ['/masters/expense-heads']),
       s('masters.styles', 'Styles & SKU', MASTER, ['/masters/styles'], ['/api/masters/styles', '/api/masters/style-orders', '/api/masters/style-tracking']),
-      // One set of brand records: the mill's own (In House Brands) and customers' (Brands).
-      s('masters.brands', 'Brands', MASTER, ['/masters/brands', '/masters/in-house-brands'], ['/api/masters/brands'], "Customers' brands, and In House Brands"),
+      // One set of brand records: the mill's own (In House Brands) and customers' (Outside Brands).
+      s('masters.brands', 'In House & Outside Brands', MASTER, ['/masters/brands', '/masters/in-house-brands'], ['/api/masters/brands'], "In House Brands, and customers' brands under Outside Brands"),
       s('masters.bom', 'Bill of Materials', DOC, ['/masters/bom'], ['/api/masters/bom']),
       // Who sees what a garment costs to make (12 Dec 2026, the owner): a tick of its own.
       {
@@ -137,6 +137,14 @@ export const ACCESS_CATALOG: AccessModule[] = [
       s('masters.routings', 'Routings', MASTER, ['/masters/routings'], ['/api/masters/routings'], 'Listed under Production in the menu'),
       s('masters.charges', 'Extra Charges', MASTER, ['/masters/charges'], ['/api/masters/charge-types']),
       s('masters.dropdowns', 'Dropdown Lists', MASTER, ['/masters/dropdown-lists'], ['/api/masters/dropdown-values']),
+      // The points a sample's Measurements part picks from (owner, 15 Dec 2026).
+      s(
+        'masters.measurement-parameters',
+        'Measurement Parameters',
+        MASTER,
+        ['/masters/measurement-parameters'],
+        ['/api/masters/measurement-parameters'],
+      ),
       s('masters.warehouses', 'Warehouses', MASTER, ['/masters/warehouses'], ['/api/masters/warehouses']),
       s('masters.bank-accounts', 'Bank Accounts', MASTER, ['/masters/bank-accounts'], ['/api/masters/bank-accounts']),
     ],

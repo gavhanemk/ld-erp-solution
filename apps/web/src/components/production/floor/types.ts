@@ -225,6 +225,8 @@ export interface Flow {
   mo: {
     id: string
     moNumber: string
+    /** The old order reference an opening gave it (spec 2026-12-15 §6), shown beside its number. */
+    openingRef?: string | null
     /** The own brand the order is made under. */
     brand?: { name: string; type: string } | null
     status: string

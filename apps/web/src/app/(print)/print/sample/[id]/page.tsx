@@ -22,6 +22,7 @@ import {
   normaliseQc,
   SAMPLE_COLOUR_RESULT_LABEL,
   SAMPLE_DISPATCH_MODE_LABEL,
+  constructionLines,
 } from '@ld-erp/shared'
 import {
   colourGrid,
@@ -98,7 +99,7 @@ export default function PrintSample() {
     add(
       round.revision,
       'Technical specification',
-      `Construction: ${s.construction || 'Pending'}\nTech pack: ${s.techPackRef || 'Pending'}\nPattern: ${s.patternRef || 'Pending'}\n${s.notes}`,
+      `Construction: ${constructionLines(s).join('; ') || 'Pending'}\nTech pack: ${s.techPackRef || 'Pending'}\nPattern: ${s.patternRef || 'Pending'}\n${s.notes}`,
       `Round ${round.revision} specification below`
     )
     // What was issued and accounted for; a draft has issued nothing.

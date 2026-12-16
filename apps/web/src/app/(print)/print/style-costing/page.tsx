@@ -5,12 +5,11 @@ import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { StoreSheet, Note, longDate, INK, type SheetColumn } from '@/components/print/StoreSheet'
 import type { DocRow } from '@/components/print/doc'
-import { STYLE_COSTING_NOTES, whyText } from '@ld-erp/shared'
-import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures } from '@/lib/styleCosting'
+import { STYLE_COSTING_DETAIL_NOTES, STYLE_COSTING_NOTES, styleCostingRollup } from '@ld-erp/shared'
+import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, stylePeriod, type CostingRegister, type RegisterFigures } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
 const two = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${two(Math.abs(n))}`
 
 /**
  * Each column's share of the sheet's width: wide enough for the longest word
@@ -18,12 +17,12 @@ const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${two(Math.abs
  * A3 page on its side.
  */
 const WEIGHT: Record<string, number> = {
-  sr: 4, styleCode: 10, styleName: 8.5, customer: 9, soNumber: 11, moNumber: 11.5, date: 10, colours: 7, bomVersion: 5.5, status: 9,
+  sr: 4, styleCode: 10, styleName: 8.5, customer: 9, soNumber: 11, moNumber: 11.5, date: 13, colours: 7, bomVersion: 5.5, status: 9,
   orderQty: 6, producedQty: 7.5, pendingQty: 6.5,
   fabricIssuedMtr: 7, fabricConsumedMtr: 7.5, materialIssued: 9.5, materialConsumed: 9.5,
   fabric: 9.5, trims: 8, accessories: 10, labour: 9.5, jobWork: 8, overhead: 8,
   wastageMtr: 6.5, wastageCost: 8, damagedQty: 6.5, damagedCost: 8, rejectedQty: 7.5, rejectedCost: 8, shortageMtr: 7.5, shortageCost: 8,
-  estimate: 10, actual: 10.5, costPerPc: 8, variance: 9, variancePct: 7.5, why: 13,
+  actual: 10.5, costPerPc: 8,
 }
 
 /** The headings as the sample types them ("Order Qty"), smaller, broken only between words. */
@@ -31,19 +30,18 @@ const HEAD: React.CSSProperties = { textTransform: 'none', letterSpacing: 0, fon
 
 /** A figure of a row or of the Grand Total, as its column prints it. */
 function figure(key: string, kind: string, f: RegisterFigures): React.ReactNode {
-  if (key === 'why') return whyText(f.why)
-  const v = f[key as keyof Omit<RegisterFigures, 'why'>]
+  const v = f[key as keyof RegisterFigures]
   if (key === 'costPerPc') return v == null ? '' : two(v)
-  if (key === 'variance') return v == null ? '' : signed(v)
-  if (key === 'variancePct') return v == null ? '' : `${v > 0 ? '+' : v < 0 ? '−' : ''}${Math.abs(v * 100).toFixed(1)}%`
   return kind === 'int' ? int(v ?? 0) : two(v ?? 0)
 }
 
 /**
- * Style Costing on paper: the register as the screen shows it — one row per
- * MO in the owner's sample's six column groups, the Grand Total and how the
- * figures are worked out — on an A3 page on its side, in black and white.
- * The rows are the screen's own (GET /production/style-costing/register).
+ * Style Costing on paper: the register as the screen shows it — the owner's
+ * sample's six column groups, the Grand Total and how the figures are worked
+ * out — on an A3 page on its side, in black and white. The rows are the
+ * screen's own (GET /production/style-costing/register), rolled up one per
+ * style when `?view=style` asks for it (16 Dec 2026: "two options detail mo
+ * wise or style wise"), one per MO otherwise.
  */
 export default function StyleCostingPrintPage() {
   // Reading the address needs a boundary to wait inside, as the other printed sheets have.
@@ -75,6 +73,9 @@ function StyleCostingPrint() {
   const total = registerTotal(rows)
   const cols = REGISTER_GROUPS.flatMap((g) => g.cols)
 
+  const view = search.get('view') === 'style' ? 'style' : 'mo'
+  const styleRows = view === 'style' ? styleCostingRollup(rows) : []
+
   // What the paper covers, in words, as the Excel's second line says it.
   const s = (k: string) => search.get(k) ?? ''
   const covers: string[] = []
@@ -98,35 +99,65 @@ function StyleCostingPrint() {
     align: c.kind === 'text' ? 'left' : 'right',
   }))
 
-  const docRows: DocRow[] = rows.map((r) => ({
-    key: r.moId,
-    cells: Object.fromEntries(
-      cols.map((c) => {
-        switch (c.key) {
-          case 'sr':
-            return [c.key, r.sr]
-          // Numbers and dates kept whole on one line.
-          case 'moNumber':
-            return [c.key, <strong key="mo" style={{ whiteSpace: 'nowrap' }}>{r.moNumber}</strong>]
-          case 'soNumber':
-            return [c.key, <span key="so" style={{ whiteSpace: 'nowrap' }}>{r.soNumber ?? '—'}</span>]
-          case 'date':
-            return [c.key, <span key="date" style={{ whiteSpace: 'nowrap' }}>{dmyOf(r.date)}</span>]
-          case 'styleCode':
-          case 'styleName':
-          case 'customer':
-          case 'colours':
-          case 'bomVersion':
-          case 'status':
-            return [c.key, r[c.key]]
-          case 'actual':
-            return [c.key, <strong key="actual">{two(r.actual)}</strong>]
-          default:
-            return [c.key, figure(c.key, c.kind, r)]
-        }
-      }),
-    ),
-  }))
+  const docRows: DocRow[] =
+    view === 'style'
+      ? styleRows.map((st) => ({
+          key: st.styleId,
+          cells: Object.fromEntries(
+            cols.map((c) => {
+              switch (c.key) {
+                case 'sr':
+                  return [c.key, st.sr]
+                case 'moNumber':
+                  return [c.key, <strong key="mo" style={{ whiteSpace: 'nowrap' }}>{st.moNumber}</strong>]
+                case 'soNumber':
+                  return [c.key, <span key="so" style={{ whiteSpace: 'nowrap' }}>{st.soNumber}</span>]
+                case 'date':
+                  return [c.key, <span key="date" style={{ whiteSpace: 'nowrap' }}>{stylePeriod(st.dateFrom, st.dateTo)}</span>]
+                case 'styleCode':
+                case 'styleName':
+                case 'customer':
+                case 'colours':
+                case 'bomVersion':
+                case 'status':
+                  return [c.key, st[c.key]]
+                case 'actual':
+                  return [c.key, <strong key="actual">{two(st.actual)}</strong>]
+                default:
+                  return [c.key, figure(c.key, c.kind, st)]
+              }
+            }),
+          ),
+        }))
+      : rows.map((r) => ({
+          key: r.moId,
+          cells: Object.fromEntries(
+            cols.map((c) => {
+              switch (c.key) {
+                case 'sr':
+                  return [c.key, r.sr]
+                // Numbers and dates kept whole on one line.
+                case 'moNumber':
+                  return [c.key, <strong key="mo" style={{ whiteSpace: 'nowrap' }}>{r.moNumber}</strong>]
+                case 'soNumber':
+                  return [c.key, <span key="so" style={{ whiteSpace: 'nowrap' }}>{r.soNumber ?? '—'}</span>]
+                case 'date':
+                  return [c.key, <span key="date" style={{ whiteSpace: 'nowrap' }}>{dmyOf(r.date)}</span>]
+                case 'styleCode':
+                case 'styleName':
+                case 'customer':
+                case 'colours':
+                case 'bomVersion':
+                case 'status':
+                  return [c.key, r[c.key]]
+                case 'actual':
+                  return [c.key, <strong key="actual">{two(r.actual)}</strong>]
+                default:
+                  return [c.key, figure(c.key, c.kind, r)]
+              }
+            }),
+          ),
+        }))
   if (rows.length) {
     docRows.push({
       key: 'total',
@@ -134,7 +165,7 @@ function StyleCostingPrint() {
       shade: true,
       cells: {
         styleCode: 'Grand Total',
-        styleName: `${rows.length} record${rows.length === 1 ? '' : 's'}`,
+        styleName: view === 'style' ? `${styleRows.length} style${styleRows.length === 1 ? '' : 's'} · ${rows.length} MO${rows.length === 1 ? '' : 's'}` : `${rows.length} record${rows.length === 1 ? '' : 's'}`,
         ...Object.fromEntries(cols.slice(10).map((c) => [c.key, figure(c.key, c.kind, total)])),
       },
     })
@@ -146,7 +177,11 @@ function StyleCostingPrint() {
       landscape
       paper="A3"
       title="Master Style-wise Production Costing Report"
-      number={`${data.styles.length === 1 ? `${data.styles[0].styleCode} · ` : ''}${rows.length} MO${rows.length === 1 ? '' : 's'}`}
+      number={
+        view === 'style'
+          ? `${styleRows.length} style${styleRows.length === 1 ? '' : 's'}${data.styles.length === 1 ? '' : ` · ${rows.length} MO${rows.length === 1 ? '' : 's'}`}`
+          : `${data.styles.length === 1 ? `${data.styles[0].styleCode} · ` : ''}${rows.length} MO${rows.length === 1 ? '' : 's'}`
+      }
       dateLabel="As on"
       date={longDate(new Date().toISOString()) ?? ''}
       backHref="/production/style-costing"
@@ -160,7 +195,7 @@ function StyleCostingPrint() {
       after={
         <div style={{ marginTop: '10px' }}>
           <Note title="How figures are calculated">
-            {STYLE_COSTING_NOTES.map(([term, meaning]) => (
+            {(view === 'style' ? STYLE_COSTING_NOTES : STYLE_COSTING_DETAIL_NOTES).map(([term, meaning]) => (
               <div key={term}>
                 <strong>{term}:</strong> {meaning}
               </div>

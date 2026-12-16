@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import { nextDocumentNumber, peekDocumentNumber } from './docNumber'
+import { formatDocumentNumber, nextDocumentNumber, peekDocumentNumber } from './docNumber'
 import { numbersInUse } from './numberSeries'
 
 /**
@@ -127,4 +127,39 @@ export async function brandNumberForms(tx: Prisma.TransactionClient, seriesPrefi
     if (DOC_PREFIX_PATTERN.test(code)) prefixes.add(code)
   }
   return [...prefixes]
+}
+
+/**
+ * After the newest document of a brand-numbered series is deleted for good
+ * (MO, 16 Dec 2026): as `stepBackDocumentNumber`, but a running number counts
+ * as held under any brand's prefix — LDC-2627-0041 holds 0041 for every
+ * brand. Deleting LDC-2627-0042, the newest, makes 0042 the next number,
+ * under whichever brand takes it. A number from the middle stays a gap.
+ * Returns whether the count moved.
+ */
+export async function stepBackBrandDocumentNumber(tx: Prisma.TransactionClient, docType: string, number: string): Promise<boolean> {
+  for (const s of await tx.numberSeries.findMany({ where: { docType } })) {
+    if (s.lastNumber < 1) continue
+    const prefixes = await brandNumberForms(tx, s.prefix)
+    // Every form running number k takes: under each brand's prefix and the series' own.
+    const formsOf = (k: number) => prefixes.map((prefix) => formatDocumentNumber({ ...s, prefix, lastNumber: k }))
+    if (!formsOf(s.lastNumber).includes(number)) continue
+    await tx.$queryRaw`SELECT id FROM ld_erp.number_series WHERE id = ${s.id} FOR UPDATE`
+    const locked = await tx.numberSeries.findUniqueOrThrow({ where: { id: s.id } })
+    // A document saved a moment ago has moved the count on: this one is a gap now.
+    if (locked.lastNumber !== s.lastNumber) return false
+    let last = locked.reuseFloor
+    for (let top = locked.lastNumber - 1; top > locked.reuseFloor; top -= 1000) {
+      const ks = Array.from({ length: Math.min(1000, top - locked.reuseFloor) }, (_, i) => top - i)
+      const held = new Set(await numbersInUse(tx, docType, ks.flatMap(formsOf)))
+      const k = ks.find((k) => formsOf(k).some((f) => held.has(f)))
+      if (k !== undefined) {
+        last = k
+        break
+      }
+    }
+    await tx.numberSeries.update({ where: { id: locked.id }, data: { lastNumber: last } })
+    return true
+  }
+  return false
 }

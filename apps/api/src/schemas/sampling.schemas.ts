@@ -9,11 +9,18 @@ import {
   SAMPLE_MEASURE_MAX_POINTS,
   SAMPLE_ROUTE_MAX_STEPS,
   SAMPLE_ROUTE_MIN_STEPS,
+  SAMPLE_CONSTRUCTION_MAX_ROWS,
   STEP_EXECUTIONS,
   SAMPLE_MONEY_MAX,
   SAMPLE_DECISION_RESULTS,
   SAMPLE_DISPATCH_MODES,
   SAMPLE_CHARGE_KINDS,
+  SKETCH_VIEWS,
+  ARTWORK_TECHNIQUES,
+  TECH_PACK_MAX_ARTWORK,
+  TECH_PACK_MAX_CALLOUTS,
+  TECH_PACK_MAX_SKETCHES,
+  TECH_PACK_SECTIONS,
 } from '@ld-erp/shared'
 import { MAX_FILE_BYTES } from '../lib/storage'
 import { createStyleSchema, newStyleRoutingSchema } from './master.schemas'
@@ -135,12 +142,39 @@ const measurementList = z
 const pointsWithin = (list: Array<{ name: string }>) =>
   new Set(list.map((m) => m.name.trim().toLowerCase())).size <= SAMPLE_MEASURE_MAX_POINTS
 const POINTS_LIMIT = `Up to ${SAMPLE_MEASURE_MAX_POINTS} measurement points in one round.`
+// One row of the construction table (16 Dec 2026).
+const constructionRow = z
+  .object({
+    area: draftText(60),
+    seam: draftText(200),
+    spi: z.number().int().min(0).max(30).nullable(),
+    finish: draftText(200),
+    notes: draftText(500),
+  })
+  .strict()
 const specFields = {
   milestone: draftText(80),
   styleId: draftText(100),
   construction: draftText(4000),
   techPackRef: draftText(1000),
   patternRef: draftText(1000),
+  constructionRows: z
+    .array(constructionRow)
+    .max(SAMPLE_CONSTRUCTION_MAX_ROWS, `Up to ${SAMPLE_CONSTRUCTION_MAX_ROWS} construction rows`),
+  // The routing the route was filled from; checked against the masters at handover only.
+  routeFrom: z.string().trim().max(100).nullable(),
+  // The Masters BOMs the round's materials come from (16 Dec 2026, part 2).
+  boms: z
+    .array(
+      z
+        .object({
+          bomId: z.string().trim().min(1).max(100),
+          version: z.string().trim().max(20),
+          colours: z.array(z.string().trim().max(60)).max(30),
+        })
+        .strict()
+    )
+    .max(30, 'Up to 30 BOMs in one round'),
   colours: z.array(colourRow).max(30, 'Up to 30 colours in one round'),
   measurements: measurementList.refine(pointsWithin, POINTS_LIMIT),
   route: z
@@ -165,9 +199,14 @@ export const sampleSpecificationSchema = z
     ...specFields,
     milestone: text(80),
     styleId: id,
-    construction: text(4000),
-    techPackRef: text(1000),
+    // How it is made is the table or these notes (sampleSpecGaps); the tech pack
+    // reference is filled from the newest tech pack at release (16 Dec 2026).
+    construction: draftText(4000).default(''),
+    techPackRef: draftText(1000).default(''),
     patternRef: text(1000),
+    constructionRows: specFields.constructionRows.default([]),
+    routeFrom: specFields.routeFrom.default(null),
+    boms: specFields.boms.default([]),
     colours: specFields.colours.min(1, 'Add at least one colour to make.'),
     measurements: measurementList
       .min(1, 'Add at least one measurement point.')
@@ -176,7 +215,8 @@ export const sampleSpecificationSchema = z
       SAMPLE_ROUTE_MIN_STEPS,
       'The making route needs at least two steps, starting with cutting.'
     ),
-    materials: specFields.materials.min(1, 'Add the materials the sample needs.'),
+    // Lines may come from the round's BOMs (16 Dec 2026, part 2); sampleSpecGaps asks for them.
+    materials: specFields.materials,
     notes: draftText(4000).default(''),
   })
   .strict()
@@ -204,6 +244,7 @@ export const sampleActionSchema = z.object({
   roundId: id.optional(),
   action: z.enum([
     'SAVE_DRAFT',
+    'MAKE_SAMPLE_BOM',
     'UPDATE_REQUEST',
     'SAVE_SPEC',
     'RELEASE',
@@ -237,6 +278,7 @@ export const sampleActionSchema = z.object({
     'UPDATE_STYLE',
     'WAIVE_MATERIAL',
     'CLOSE_MATERIAL',
+    'MAKE_TECH_PACK',
   ]),
   data: z.unknown(),
 })
@@ -561,6 +603,9 @@ export const sampleUploadUrlSchema = z.object({
     .max(MAX_FILE_BYTES, `Files have to be ${MAX_FILE_BYTES / 1024 / 1024}MB or smaller`),
   kind: sampleAttachmentKindSchema.optional(),
   roundId: id.nullable().optional(),
+  // A tech pack version's PDF (15 Dec 2026): kept apart from the file limit,
+  // and made after a handover too (the final production tech pack).
+  forTechPack: z.boolean().optional(),
 })
 /** Step three: the file is in storage, so it is filed against the request. */
 export const sampleAttachSchema = z
@@ -608,6 +653,7 @@ export const sampleCreateStyleSchema = sampleStyleFields
 export const sampleLinkStyleSchema = z.object({ styleId: id.nullable() }).strict()
 export const sampleUpdateStyleSchema = sampleStyleFields
   .partial()
+  .extend({ newRouting: newStyleRoutingSchema.optional() })
   .strict()
   .refine(
     (d) => Object.values(d).some((v) => v !== undefined),
@@ -619,3 +665,152 @@ export const sampleItemSearchSchema = z.object({
   q: z.string().trim().max(100, 'Keep the search to 100 characters').default(''),
   limit: z.coerce.number().int().min(1).max(50).default(20),
 })
+
+// ── The tech pack form (owner, 15 Dec 2026) ─────────────────────────────────
+// What the merchandiser types; materials, measurements and colours are the
+// specification's and never sent. Blank boxes are allowed in a draft.
+const tpText = (max = 500) => z.string().trim().max(max, `Keep this to ${max} characters`).default('')
+const tpKey = z.string().trim().min(1).max(60)
+/** A size on a garment, in cm: none, or above 0 and at most 500. */
+const tpCm = z.number().positive('A size is above 0').max(500, 'A size is 500 cm at most').nullable()
+const tpLabel = z.object({ placement: tpText(200), notes: tpText() }).strict()
+export const techPackContentSchema = z
+  .object({
+    include: z.object(Object.fromEntries(TECH_PACK_SECTIONS.map((s) => [s, z.boolean().optional()]))).strict().default({}),
+    cover: z
+      .object({
+        madeBy: tpText(120),
+        description: tpText(1000),
+        frontSketch: tpKey.nullable().default(null),
+        backSketch: tpKey.nullable().default(null),
+      })
+      .strict(),
+    sketches: z
+      .array(
+        z
+          .object({
+            key: tpKey,
+            attachmentId: z.string().trim().min(1).max(100),
+            view: z.enum(SKETCH_VIEWS),
+            title: tpText(120),
+            callouts: z
+              .array(z.string().trim().max(200, 'Keep a note to 200 characters'))
+              .max(TECH_PACK_MAX_CALLOUTS, `A sketch takes up to ${TECH_PACK_MAX_CALLOUTS} notes`),
+          })
+          .strict()
+      )
+      .max(TECH_PACK_MAX_SKETCHES, `A tech pack takes up to ${TECH_PACK_MAX_SKETCHES} sketches`),
+    // Construction is the specification's table (16 Dec 2026), not kept with the tech pack.
+    materials: z
+      .array(
+        z
+          .object({
+            lineId: z.string().trim().max(100),
+            component: tpText(100),
+            itemId: z.string().trim().max(100),
+            colour: z.string().trim().max(60).nullable(),
+            supplierRef: tpText(120),
+            placement: tpText(200),
+          })
+          .strict()
+      )
+      .max(300),
+    colourways: z
+      .array(
+        z
+          .object({
+            key: tpKey,
+            component: tpText(100),
+            cells: z.record(z.string().max(60), z.string().trim().max(120, 'Keep a colour to 120 characters')),
+          })
+          .strict()
+      )
+      .max(40, 'Up to 40 colourway rows'),
+    // Stage 2 (15 Dec 2026). Left out by an older form: empty, as a new tech pack starts.
+    artwork: z
+      .array(
+        z
+          .object({
+            key: tpKey,
+            placement: tpText(120),
+            technique: z.enum(ARTWORK_TECHNIQUES),
+            widthCm: tpCm,
+            heightCm: tpCm,
+            colours: tpText(200),
+            attachmentId: z.string().trim().min(1).max(100).nullable(),
+            notes: tpText(),
+          })
+          .strict()
+      )
+      .max(TECH_PACK_MAX_ARTWORK, `A tech pack takes up to ${TECH_PACK_MAX_ARTWORK} artwork rows`)
+      .default([]),
+    labels: z
+      .object({
+        countryOfOrigin: tpText(60),
+        mainLabel: tpLabel,
+        sizeLabel: tpLabel,
+        hangtag: tpLabel,
+        priceTicket: tpLabel,
+        folding: tpText(200),
+        polybag: tpText(200),
+        piecesPerPolybag: z.number().int('Pieces per polybag is a whole number').min(1).max(500, 'Up to 500 pieces per polybag').nullable(),
+        cartonMarking: tpText(),
+        ratio: z
+          .record(z.string().max(100), z.number().int('A ratio is a whole number').min(0, 'A ratio cannot be below 0').max(999))
+          .refine((r) => Object.keys(r).length <= 40, 'Up to 40 sizes in a ratio'),
+      })
+      .strict()
+      .default(() => ({
+        countryOfOrigin: 'India',
+        mainLabel: { placement: '', notes: '' },
+        sizeLabel: { placement: '', notes: '' },
+        hangtag: { placement: '', notes: '' },
+        priceTicket: { placement: '', notes: '' },
+        folding: '',
+        polybag: '',
+        piecesPerPolybag: null,
+        cartonMarking: '',
+        ratio: {},
+      })),
+    revision: z.object({ changed: tpText(1000) }).strict().default({ changed: '' }),
+    log: z
+      .array(
+        z
+          .object({
+            version: z.number().int().min(1),
+            date: z.string().trim().max(10),
+            revision: z.number().int().min(1),
+            changed: tpText(1000),
+            by: tpText(120),
+          })
+          .strict()
+      )
+      .max(200)
+      .default([]),
+    quality: z
+      .object({
+        shrinkagePct: z.number().min(0).max(100, 'Shrinkage is 100% at most').nullable(),
+        colourFastness: tpText(60),
+        aql: tpText(20),
+        otherTests: tpText(),
+        notes: tpText(),
+      })
+      .strict()
+      .default({ shrinkagePct: null, colourFastness: '', aql: '2.5', otherTests: '', notes: '' }),
+  })
+  .strict()
+/** Saving the tech pack's draft: `base` is when the draft was last read (null when there was none). */
+export const techPackDraftSchema = z
+  .object({ roundId: id, content: techPackContentSchema, base: z.string().datetime().nullable() })
+  .strict()
+/** Make PDF: the PDF is in storage; it becomes the next version, with the content and what was printed. */
+export const makeTechPackSchema = z
+  .object({
+    storagePath: z.string().min(1).max(1024),
+    fileName: z.string().trim().min(1, 'The file needs a name').max(255),
+    // The number the browser printed on every page: refused if another version came first.
+    version: z.number().int().min(1),
+    content: techPackContentSchema,
+    printed: z.record(z.string(), z.unknown()),
+  })
+  .strict()

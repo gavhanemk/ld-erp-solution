@@ -22,14 +22,15 @@ export const INVENTORY_SECTIONS: InventorySection[] = [
     label: 'Stock',
     tabs: [
       { label: 'Stock', href: '/inventory/stock' },
+      // Where every order's pieces are on the production floor now, stage by stage and size by size
+      // (read-only). A tab beside Stock, not its own menu entry (owner, 16 Dec 2026: a separate entry confused users).
+      { label: 'Process Stock', href: '/inventory/process-stock' },
       { label: 'Stock Documents', href: '/inventory/documents' },
       { label: 'Brand Stock', href: '/inventory/brand-stock' },
       { label: 'Stock Count', href: '/inventory/count' },
       { label: 'Opening Stock', href: '/inventory/opening-stock' },
     ],
   },
-  // Work in progress and finished goods by process and size, moved process to process.
-  { label: 'Process Stock', tabs: [{ label: 'Process Stock', href: '/inventory/process-stock' }] },
   // Every movement in and out, with its document and party: its own line, so
   // "where did it go" is one click from anywhere.
   { label: 'Inward & Outward', tabs: [{ label: 'Inward & Outward', href: '/inventory/ledger' }] },

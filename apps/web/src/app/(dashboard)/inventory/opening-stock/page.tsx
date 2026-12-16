@@ -77,6 +77,8 @@ interface Line {
   openingStock: { id: string; number: string; fileName: string | null; reversedAt?: string | null }
   /** Came in without a rate: valued at nought until its rate is set. */
   valuationPending?: boolean
+  /** Taken back, on its own row or with its whole entry. */
+  takenBack?: boolean
   /** Whose (1 Dec 2026): a customer's material is named; ours has none. */
   ownership?: 'OWNED' | 'CUSTOMER_OWNED'
   ownerCustomer?: { id: string; name: string } | null
@@ -230,9 +232,15 @@ const COLUMNS: Array<{ head: string; right?: boolean; pin?: 'style' | 'code' | '
     head: 'Stock Status',
     cell: (l) => {
       const s = STATUS[l.status] ?? { label: l.status, cls: 'badge-neutral' }
-      return <span className={s.cls}>{s.label}</span>
+      return (
+        <>
+          <span className={s.cls}>{s.label}</span>
+          {/* A row taken back on its own (spec §9) — or with its entry — is history now. */}
+          {l.takenBack && <span className="badge-neutral ml-1">Taken back</span>}
+        </>
+      )
     },
-    out: (l) => STATUS[l.status]?.label ?? l.status,
+    out: (l) => [STATUS[l.status]?.label ?? l.status, l.takenBack ? 'Taken back' : null].filter(Boolean).join(' · '),
   },
   { head: 'Stickers', cell: (l) => <StickersCell line={l} />, out: stickersText },
   { head: 'Order No.', cell: (l) => l.orderNo ?? muted, out: (l) => l.orderNo },

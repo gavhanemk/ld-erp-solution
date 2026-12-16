@@ -60,6 +60,7 @@ model SampleRequest {
   attachments SampleAttachment[]
   closeOuts   SampleCloseOut[]
   charges     SampleCharge[]
+  techPacks   SampleTechPack[]
   @@index([state, createdAt])
   @@index([styleId])
   @@index([deletedAt])
@@ -89,6 +90,7 @@ model SampleRound {
   jobWorks     SampleJobWork[]
   dispatches   SampleDispatch[]
   charges      SampleCharge[]
+  techPacks    SampleTechPack[]
   @@unique([requestId, revision])
   @@map("sample_rounds")
 }
@@ -263,6 +265,32 @@ model SampleCharge {
   @@map("sample_charges")
 }
 
+/// A sample's tech pack (owner, 15 Dec 2026): the request's draft (version 0,
+/// for its latest round) and its made versions (1, 2… across rounds), each
+/// with the PDF filed in Files. The typed sections are `content`; what was
+/// read from the specification as printed is `printed`.
+model SampleTechPack {
+  id            String            @id @default(cuid())
+  requestId     String
+  request       SampleRequest     @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  roundId       String
+  round         SampleRound       @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  version       Int
+  content       Json
+  printed       Json?
+  attachmentId  String?           @unique
+  attachment    SampleAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  madeById      String?
+  madeByName    String?
+  madeAt        DateTime?
+  updatedByName String
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  @@unique([requestId, version])
+  @@index([roundId])
+  @@map("sample_tech_packs")
+}
+
 /// Sample pieces sent to the buyer on a Sample Delivery Challan (the SDC
 /// series): which colours and sizes, how and to whom (DISPATCH). Samples are
 /// not stock and not a sale: nothing moves and nothing is billed. Cancelled
@@ -378,7 +406,13 @@ model SampleMaterial {
   waivedBy     String?
   /// The purchase order lines buying it (PurchaseOrderLine.sampleMaterialId).
   poLines     PurchaseOrderLine[]
+  /// The BOM the row was built from (16 Dec 2026, part 2); none on rows typed before.
+  bomId       String?
+  bom         BOM?    @relation(fields: [bomId], references: [id], onDelete: Restrict)
+  /// That BOM line's quantity a piece per size, by size id, when it has them.
+  sizeQty     Json?
   @@index([roundId])
+  @@index([bomId])
   @@map("sample_materials")
 }
 
@@ -447,6 +481,8 @@ model SampleAttachment {
   uploadedById String
   uploadedBy   User @relation("SampleAttachmentUploadedBy", fields: [uploadedById], references: [id])
   createdAt    DateTime @default(now())
+  /// A made tech pack version that keeps this file (never removed while it does).
+  techPack     SampleTechPack?
   @@index([requestId])
   @@index([roundId])
   @@map("sample_attachments")
@@ -837,6 +873,8 @@ model User {
   uploadedNoteFiles    PurchaseNoteAttachment[]    @relation("NoteAttachmentUploadedBy")
   approvedBOMs         BOM[]                       @relation("BOMApprovedBy")
   pricedBOMs           BOM[]                       @relation("BOMPricedBy")
+  bomsCreated          BOM[]                       @relation("BOMCreatedBy")
+  bomsUpdated          BOM[]                       @relation("BOMUpdatedBy")
   styleStepsStarted    StyleStepRun[]              @relation("StyleStepStartedBy")
   styleStepsStopped    StyleStepRun[]              @relation("StyleStepStoppedBy")
   styleStepsSkipped    StyleStepRun[]              @relation("StyleStepSkippedBy")
@@ -1074,9 +1112,15 @@ model Brand {
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
 
-  salesOrders         SalesOrder[]
-  manufacturingOrders ManufacturingOrder[]
+  salesOrders         SalesOrder[] @relation("SOBrand")
+  /// Sales orders made for this customer's brand (an Outside Brand): a reference only.
+  outsideBrandSOs     SalesOrder[] @relation("SOOutsideBrand")
+  manufacturingOrders ManufacturingOrder[] @relation("MOBrand")
+  /// Manufacturing orders made under this customer's brand (an Outside Brand).
+  outsideBrandMOs     ManufacturingOrder[] @relation("MOOutsideBrand")
   quotations          SalesQuotation[] @relation("QuoteBrand")
+  /// Quotations made for this customer's brand (an Outside Brand): a reference only.
+  outsideBrandQuotes  SalesQuotation[] @relation("QuoteOutsideBrand")
   styles              Style[]
   costCentre          CostCentre?
   purchaseOrders      PurchaseOrder[]  @relation("PurchaseOrderBrand")
@@ -1654,9 +1698,20 @@ model BOM {
   pricedAt      DateTime?
   notes         String?
   createdAt     DateTime  @default(now())
+  /// Who made it, and who changed it last — shown beside updatedAt, the same
+  /// as a routing's. Any save counts: the components, the costing, the
+  /// routing or base size, notes, or switching it off the dropdown. Empty on
+  /// BOMs from before 16 Dec 2026 that nobody has changed since (filled from
+  /// the audit log, which already recorded every one of them).
+  createdById   String?
+  createdBy     User?     @relation("BOMCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
   updatedAt     DateTime  @updatedAt
+  updatedById   String?
+  updatedBy     User?     @relation("BOMUpdatedBy", fields: [updatedById], references: [id], onDelete: SetNull)
 
   lines     BOMLine[]
+  /// Sample material rows built from this BOM (a sample's draft BOM, 16 Dec 2026).
+  sampleMaterials SampleMaterial[]
   costLines BOMCostLine[]
   copies    BOM[]         @relation("BOMCopy")
   moLines   MOLine[]
@@ -2152,7 +2207,11 @@ model SalesOrder {
   /// Cartons packed for this order: its buyer and number on their stickers.
   fgCartons         FgCarton[]       @relation("FgCartonOrder")
   brandId           String
-  brand             Brand            @relation(fields: [brandId], references: [id])
+  brand             Brand            @relation("SOBrand", fields: [brandId], references: [id])
+  /// A customer's brand the order is made for (Masters → Outside Brands), when
+  /// there is one: a reference only — the number comes from brandId, our own.
+  outsideBrandId    String?
+  outsideBrand      Brand?           @relation("SOOutsideBrand", fields: [outsideBrandId], references: [id])
   customerId        String
   customer          Customer         @relation(fields: [customerId], references: [id])
   customerPORef     String?
@@ -3988,6 +4047,9 @@ model OpeningStock {
 
   lines   OpeningStockLine[]
   changes OpeningStockChange[]
+  /// The production orders it made for pieces at a process (docs/superpowers/specs/
+  /// 2026-12-15-opening-wip-on-floor-design.md §6): one per old reference, brand and customer.
+  mos     ManufacturingOrder[] @relation("OpeningEntryMO")
 
   @@map("opening_stocks")
 }
@@ -4087,10 +4149,18 @@ model OpeningStockLine {
   ownership       StockOwnership @default(OWNED)
   ownerCustomerId String?
   ownerCustomer   Customer?      @relation("OpeningLineOwner", fields: [ownerCustomerId], references: [id])
+  /// A garment row at a process (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md
+  /// §6, §7): the production order it was placed on, and the bundle it became on the floor. No
+  /// stock-ledger row is posted for it — its rate and value stay on this line alone.
+  moId            String?
+  mo              ManufacturingOrder? @relation("OpeningLineMO", fields: [moId], references: [id])
+  bundleId        String?             @unique
+  bundle          ProductionBundle?   @relation("OpeningLineBundle", fields: [bundleId], references: [id])
 
   @@index([openingStockId])
   @@index([itemId, warehouseId])
   @@index([orderNo])
+  @@index([moId])
   @@index([ownerCustomerId])
   @@map("opening_stock_lines")
 }
@@ -5156,12 +5226,24 @@ model JobWorkReturnLine {
   lostReasonId String?
   lostReason   LossReason? @relation("JobWorkReturnLostReason", fields: [lostReasonId], references: [id], onDelete: Restrict)
   lostPaidBy   LossPaidBy?
+  /// Of what came back on this line, how much was received by count: rolls whose
+  /// stickers could not be read, given new stickers (docs/15 §24 B11). 0 when every
+  /// roll was scanned or picked. With its one reason, picked by the clerk.
+  byCountQty    Decimal               @default(0) @db.Decimal(10, 3)
+  byCountReason JobWorkByCountReason?
   charges      JobWorkCharge[]
   proposals    JobWorkProposal[]
   scraps       JobWorkScrap[]
   @@index([orderLineId])
   @@index([damagedReasonId])
   @@map("job_work_return_lines")
+}
+
+/// Why rolls came back from a job worker by count, not by their stickers (docs/15 §24 B11).
+enum JobWorkByCountReason {
+  TORN_OR_MISSING
+  REROLLED_OR_JOINED
+  CANT_TELL
 }
 
 /// Material sent on from one job worker to another (29 Nov 2026): how much of
@@ -5227,7 +5309,11 @@ model ManufacturingOrder {
   soId             String?
   so               SalesOrder? @relation(fields: [soId], references: [id])
   brandId          String
-  brand            Brand       @relation(fields: [brandId], references: [id])
+  brand            Brand       @relation("MOBrand", fields: [brandId], references: [id])
+  /// A customer's brand the garments are made under (Masters → Outside Brands),
+  /// when there is one: whose label they carry. Optional; our own brand stays brandId.
+  outsideBrandId   String?
+  outsideBrand     Brand?      @relation("MOOutsideBrand", fields: [outsideBrandId], references: [id])
   /// ORDER when raised from a sales order; STOCK, SAMPLE or CUSTOMER for a
   /// direct one. A direct order linked to a sales order later keeps what it
   /// was raised for.
@@ -5261,6 +5347,14 @@ model ManufacturingOrder {
   closedById       String?
   closedBy         User?       @relation("MOClosedBy", fields: [closedById], references: [id])
   closeReason      String?
+  /// The status it had when it was called off, so "Undo cancel" puts it back
+  /// as it was. Empty on orders called off before 16 Dec 2026.
+  cancelledFromStatus MOStatus?
+  /// In the recycle bin (Settings → Recycle bin): a called-off order nothing
+  /// was issued, bought, cut or made for. Lists pass over it; its number stays
+  /// reserved until it is restored or deleted permanently.
+  deletedAt        DateTime?
+  deletedById      String?
 
   lines                MOLine[]
   /// Packed garments booked in against it, which count as its packed pieces.
@@ -5291,6 +5385,15 @@ model ManufacturingOrder {
   heldById       String?
   heldBy         User?     @relation("MOHeldBy", fields: [heldById], references: [id])
   holdReason     String?
+  /// The old order reference the opening sheet gave for this order (docs/superpowers/specs/
+  /// 2026-12-15-opening-wip-on-floor-design.md §6): the same reference with a different brand or
+  /// customer makes a separate opening order, never joins this one.
+  openingRef      String?
+  /// The opening-stock entry that made this order, when it was made for opening pieces rather
+  /// than raised from a sales order. Set null if that entry is ever deleted.
+  openingEntryId  String?
+  openingEntry    OpeningStock? @relation("OpeningEntryMO", fields: [openingEntryId], references: [id], onDelete: SetNull)
+  openingLines    OpeningStockLine[] @relation("OpeningLineMO")
 
   steps          MOStep[]
   bundles        ProductionBundle[]
@@ -5301,6 +5404,7 @@ model ManufacturingOrder {
   jobCards       JobCard[]
   @@index([moNumber])
   @@index([status])
+  @@index([openingEntryId])
   @@map("manufacturing_orders")
   /// This order's finished garments get a QR label each, piece by piece.
   tagGarments Boolean @default(false)
@@ -5401,6 +5505,10 @@ model CuttingOrder {
   /// Several colours of one order laid together on one table (docs/16 §23): every colour's cut of
   /// that lay carries the lay's number, its first colour's cut number. Empty for a lay of one colour.
   layGroup        String?
+  /// Opening semi-finished garments put onto the floor at their stage (docs/superpowers/specs/
+  /// 2026-12-15-opening-wip-on-floor-design.md §7): a cutting order in name only, so its bundles
+  /// keep the required cutting link; it cuts nothing and its pieces are never costed as fabric.
+  isOpening       Boolean            @default(false)
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
@@ -5564,6 +5672,9 @@ enum ContractorSource {
 
 enum WipEventType {
   CUT
+  /// Opening semi-finished garments added to the floor at their stage (docs/superpowers/specs/
+  /// 2026-12-15-opening-wip-on-floor-design.md §7): like CUT, it only ever adds pieces.
+  OPENING
   DISPATCH
   RECEIVE
   SHORT
@@ -5753,6 +5864,9 @@ model ProductionBundle {
   /// The wash lot it was made out of, when the washer mixed the bundles (docs/16 §4.0, R26).
   washLotId      String?
   washLot        WashLot?           @relation("WashLotBundles", fields: [washLotId], references: [id], onDelete: Restrict)
+  /// An opening bundle's own reference as the opening line said it (an old lot, bundle or roll
+  /// number): kept for the floor and the sticker, never used to find it — its code does that.
+  oldRef         String?
   createdAt      DateTime           @default(now())
 
   wipEntries     WipEntry[]
@@ -5760,6 +5874,8 @@ model ProductionBundle {
   /// Size changes of its pieces (inside it since 12 Nov 2026), and the one that made it (before).
   sizeChangesOut SizeChange[]       @relation("SizeChangeFrom")
   sizeChangeIn   SizeChange?        @relation("SizeChangeTo")
+  /// The opening line that placed it on the floor, when it is an opening bundle.
+  openingLine    OpeningStockLine?  @relation("OpeningLineBundle")
 
   @@unique([moId, bundleNo])
   @@index([cuttingOrderId])
@@ -7577,6 +7693,10 @@ model SalesQuotation {
   customer          Customer  @relation("QuoteCustomer", fields: [customerId], references: [id])
   brandId           String
   brand             Brand     @relation("QuoteBrand", fields: [brandId], references: [id])
+  /// A customer's brand it is quoted for (Masters → Outside Brands), when there
+  /// is one: a reference only, carried to the order — the number is brandId's.
+  outsideBrandId    String?
+  outsideBrand      Brand?    @relation("QuoteOutsideBrand", fields: [outsideBrandId], references: [id])
   quoteDate         DateTime  @default(now())
   validUntil        DateTime?
   /// DRAFT, SENT, WON (a sales order was made from it), LOST.
@@ -8963,6 +9083,28 @@ model LossReason {
   jobWorkLostLines JobWorkReturnLine[] @relation("JobWorkReturnLostReason")
   jobWorkProposals JobWorkProposal[]   @relation("JobWorkProposalReason")
   @@map("loss_reasons")
+}
+
+/// Masters → Measurement Parameters (owner, 15 Dec 2026): the points a
+/// sample's Measurements part picks from — Chest ½, Length, Sleeve — with the
+/// garment types each is for (none = every garment), a default tolerance and
+/// unit, and how to measure it. A sample keeps a point by its name, so
+/// nothing points at a row here.
+model MeasurementParameter {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  /// Words from Dropdown Lists → Garment Type; empty = every garment.
+  garmentTypes String[] @default([])
+  tolerance    Decimal? @db.Decimal(6, 2)
+  /// "cm" or "in".
+  unit         String   @default("cm")
+  howToMeasure String?
+  sortOrder    Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("measurement_parameters")
 }
 
 /// One roll laid on a rolls-recorded lay (docs/16 R8–R14). The roll must

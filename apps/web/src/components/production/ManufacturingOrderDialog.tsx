@@ -1,19 +1,23 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, CheckCircle2, ClipboardList, Factory, FileText, Hash, Info, Loader2, Save, Tag, Wand2, X } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, can } from '@/lib/api'
+import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
+import { inHouseBrandFormFields, outsideBrandFormFields } from '@/components/masters/brandFormFields'
+import { CustomerMasterDialog } from '@/components/sales/CustomerMasterDialog'
 import { formatDate } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { StepInput } from '@/components/ui/StepInput'
 import { loadInHouseBrands, numberHint, suggestedBrand, type OwnBrand } from '@/components/sales/brand'
 import { fetchEveryPage } from '@/lib/export'
 import { DIRECT_PURPOSES, type DirectPurpose } from '@/components/production/moCustomer'
-import { DirectMoLines, directProblem, directTotal, newDirectLine, type DirectLine, type DirectStyle, type StyleInfo } from '@/components/production/DirectMoLines'
+import { DirectMoLines, directProblem, directTotal, groupDirectLines, newDirectLine, type DirectLine, type DirectStyle, type StyleInfo } from '@/components/production/DirectMoLines'
+import { ColourSizeGrid } from '@/components/sales/ColourSizeGrid'
+import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 
 interface Plannable {
   id: string
@@ -31,6 +35,8 @@ interface PlanLine {
   style: { id: string; code: string; name: string } | null
   color: string | null
   bom: { id: string; version: string; color: string | null } | null
+  /** A BOM for the line still waiting for approval. */
+  draft?: { id: string; version: string; color: string | null } | null
   problem: string | null
   ordered: number
   planned: number
@@ -46,7 +52,9 @@ interface Plan {
     isJobWork: boolean
     deliveryDate: string | null
     customer: { name: string }
-    brand: { name: string }
+    brand: { id: string; name: string }
+    /** The customer's brand the order is for, a reference the MO takes by default. */
+    outsideBrand?: { id: string; name: string } | null
   }
   lines: PlanLine[]
 }
@@ -57,6 +65,8 @@ interface SavedMo {
   status: string
   soId: string | null
   brandId: string
+  /** The customer's brand it is made under, when it has one (Masters → Outside Brands). */
+  outsideBrandId?: string | null
   /** ORDER from a sales order; STOCK, SAMPLE or CUSTOMER for a direct one. */
   purpose: 'ORDER' | DirectPurpose
   /** A direct order made for a customer: who. */
@@ -79,11 +89,29 @@ type Draft = Record<string, { sizes: Record<string, string>; qty: string }>
 const day = (iso: string | null | undefined) => (iso ? iso.slice(0, 10) : '')
 const pcs = (n: number) => n.toLocaleString('en-IN')
 
-function Field({ label, icon: Icon, htmlFor, className = '', children }: { label: string; icon?: React.ElementType; htmlFor?: string; className?: string; children: React.ReactNode }) {
+/** A box and its label, as on the sales order and quotation: a star when it must be filled, a note under it. */
+function Field({
+  label,
+  icon: Icon,
+  htmlFor,
+  required,
+  className = '',
+  help,
+  children,
+}: {
+  label: string
+  icon?: React.ElementType
+  htmlFor?: string
+  required?: boolean
+  className?: string
+  help?: React.ReactNode
+  children: React.ReactNode
+}) {
   return (
     <div className={`min-w-0 ${className}`}>
       <label className="form-label" htmlFor={htmlFor}>
         {label}
+        {required && <span className="text-destructive ml-0.5">*</span>}
       </label>
       {Icon ? (
         <div className="relative">
@@ -93,8 +121,27 @@ function Field({ label, icon: Icon, htmlFor, className = '', children }: { label
       ) : (
         children
       )}
+      {help && <p className="text-muted-foreground mt-1 text-[11px] leading-snug">{help}</p>}
     </div>
   )
+}
+
+const TH = 'border-border text-muted-foreground border-b px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider'
+
+/**
+ * An order line group's sizes, in order: the sizes each colour was ordered
+ * in, merged so a size missing from one colour still falls where it belongs.
+ */
+function unionSizes(lines: PlanLine[]) {
+  const order: Array<{ id: string; code: string; label: string }> = []
+  for (const l of [...lines].sort((a, b) => b.sizes.length - a.sizes.length)) {
+    l.sizes.forEach((s, i) => {
+      if (order.some((o) => o.id === s.sizeId)) return
+      const prev = l.sizes.slice(0, i).reverse().find((p) => order.some((o) => o.id === p.sizeId))
+      order.splice(prev ? order.findIndex((o) => o.id === prev.sizeId) + 1 : 0, 0, { id: s.sizeId, code: s.code, label: s.code })
+    })
+  }
+  return order.length ? order : null
 }
 
 /**
@@ -147,6 +194,35 @@ export function ManufacturingOrderDialog({
   const [customers, setCustomers] = useState<Array<{ id: string; name: string; code: string | null; billingCity: string | null }>>([])
   const [customerId, setCustomerId] = useState('')
   const [isJobWork, setIsJobWork] = useState(false)
+  // The customer's brand it is made under (Masters → Outside Brands): follows the styles until picked.
+  const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
+  const [outsideBrandId, setOutsideBrandId] = useState('')
+  const [outsidePicked, setOutsidePicked] = useState(false)
+
+  // A new MO: the number it will take under its brand, shown before saving as the
+  // sales order and quotation show theirs (16 Dec 2026, the owner). Read again when
+  // the brand changes; the number itself is given on save.
+  const [nextNumber, setNextNumber] = useState('')
+  const numberBrand = mode === 'direct' ? brandId : (plan?.order.brand.id ?? '')
+  useEffect(() => {
+    if (!open || moId || saved || !numberBrand) {
+      setNextNumber('')
+      return
+    }
+    let alive = true
+    api
+      .get<{ data: { number: string | null } }>(`/production/orders/next-number?brandId=${encodeURIComponent(numberBrand)}`)
+      .then((r) => alive && setNextNumber(r.data.number ?? ''))
+      // Without it the box keeps its "given when saved" hint.
+      .catch(() => alive && setNextNumber(''))
+    return () => {
+      alive = false
+    }
+  }, [open, moId, saved, numberBrand])
+  /** A master's form over this one, from "+ Add new" in a box: which, and what was typed. */
+  const [quick, setQuick] = useState<{ kind: 'own' | 'outside' | 'customer'; typed: string } | null>(null)
+  // A line's BOM opened over the order: made, changed or approved here.
+  const [bomAsk, setBomAsk] = useState<OrderBomAsk | null>(null)
   const [directStyles, setDirectStyles] = useState<DirectStyle[]>([])
   const [directLines, setDirectLines] = useState<DirectLine[]>([newDirectLine()])
   const [infos, setInfos] = useState<Record<string, StyleInfo>>({})
@@ -154,6 +230,8 @@ export function ManufacturingOrderDialog({
   const [loadingPlan, setLoadingPlan] = useState(false)
   const [saving, setSaving] = useState<'draft' | 'release' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  /** Save was pressed with something still missing: the note in the footer says what, in red. */
+  const [tried, setTried] = useState(false)
 
   // Escape closes this window only — not the ones behind it.
   useEscape(() => {
@@ -176,6 +254,7 @@ export function ManufacturingOrderDialog({
     if (!open) return
     let alive = true
     setError(null)
+    setTried(false)
     setSaved(null)
     setPlan(null)
     setDraft({})
@@ -190,11 +269,14 @@ export function ManufacturingOrderDialog({
     setPurpose('STOCK')
     setCustomerId('')
     setIsJobWork(false)
+    setOutsideBrandId('')
+    setOutsidePicked(false)
+    setQuick(null)
     setDirectLines([newDirectLine()])
     setLoading(true)
     void (async () => {
       try {
-        const [list, mo, styles, own, custs] = await Promise.all([
+        const [list, mo, styles, own, custs, outside] = await Promise.all([
           api.get<{ data: Plannable[] }>('/production/plannable'),
           moId ? api.get<{ data: SavedMo }>(`/production/orders/${moId}`) : Promise.resolve(null),
           api.get<{ data: DirectStyle[] }>('/production/direct/styles').catch(() => ({ data: [] as DirectStyle[] })),
@@ -202,14 +284,18 @@ export function ManufacturingOrderDialog({
           fetchEveryPage<{ id: string; name: string; code: string | null; billingCity: string | null }>((p) => `/masters/customers?active=true&limit=200&page=${p}`).catch(() => ({
             rows: [] as Array<{ id: string; name: string; code: string | null; billingCity: string | null }>,
           })),
+          fetchEveryPage<{ id: string; name: string }>((p) => `/masters/brands?active=true&type=CUSTOM&limit=200&page=${p}`).catch(() => ({ rows: [] as Array<{ id: string; name: string }> })),
         ])
         if (!alive) return
         setOrders(list.data)
         setDirectStyles(styles.data)
         setBrands(own)
         setCustomers([...custs.rows].sort((a, b) => a.name.localeCompare(b.name)))
+        setOutsideBrands([...outside.rows].sort((a, b) => a.name.localeCompare(b.name)))
         if (mo) {
           setSaved(mo.data)
+          setOutsideBrandId(mo.data.outsideBrandId ?? '')
+          setOutsidePicked(true)
           setSoId(mo.data.soId ?? '')
           // No sales order: a direct one, opened at its own brand, purpose and styles.
           if (!mo.data.soId) {
@@ -219,12 +305,15 @@ export function ManufacturingOrderDialog({
             setPurpose(mo.data.purpose === 'ORDER' ? 'STOCK' : mo.data.purpose)
             setCustomerId(mo.data.customerId ?? '')
             setIsJobWork(!!mo.data.isJobWork)
+            // A style's colours, saved one after another, come back as one row.
             setDirectLines(
-              mo.data.lines.map((l) => ({
-                ...newDirectLine(l.styleId, l.color),
-                sizes: Object.fromEntries(l.sizes.map((z) => [z.sizeId, String(z.qty)])),
-                qty: l.sizes.length ? '' : String(l.totalQty),
-              }))
+              groupDirectLines(
+                mo.data.lines.map((l) => ({
+                  ...newDirectLine(l.styleId, l.color),
+                  sizes: Object.fromEntries(l.sizes.map((z) => [z.sizeId, String(z.qty)])),
+                  qty: l.sizes.length ? '' : String(l.totalQty),
+                })),
+              ),
             )
           }
           setStart(day(mo.data.plannedStartDate))
@@ -261,6 +350,8 @@ export function ManufacturingOrderDialog({
         if (!alive) return
         setPlan(res.data)
         if (!saved) setFinish((f) => f || day(res.data.order.deliveryDate))
+        // A new MO for an order carries the order's outside brand, unless one is picked here.
+        if (!saved && !outsidePicked) setOutsideBrandId(res.data.order.outsideBrand?.id ?? '')
         // A draft opens at its own pieces; a new one at what is left.
         const next: Draft = {}
         for (const l of res.data.lines) {
@@ -295,6 +386,17 @@ export function ManufacturingOrderDialog({
       }),
     [plan, draft]
   )
+  // The order's lines by style, as the sales order shows them: a style's colours one row.
+  const groups = useMemo(() => {
+    const out: Array<{ key: string; rows: typeof rows }> = []
+    for (const r of rows) {
+      const k = r.l.style ? `s:${r.l.style.id}` : `l:${r.l.soLineId}`
+      const g = out.find((x) => x.key === k)
+      if (g) g.rows.push(r)
+      else out.push({ key: k, rows: [r] })
+    }
+    return out
+  }, [rows])
   const direct = mode === 'direct'
   const directTotals = directLines.map((l) => directTotal(l, infos[l.styleId]))
   const total = direct ? directTotals.reduce((t, n) => t + n, 0) : rows.reduce((t, r) => t + r.make, 0)
@@ -312,6 +414,14 @@ export function ManufacturingOrderDialog({
     const next = suggestedBrand(brands, lineBrandIds, false)
     if (next && next !== brandId) setBrandId(next)
   }, [direct, brandPicked, brands, lineBrandIds, brandId])
+  // Until someone picks one, the outside brand follows the styles: a customer's brand all of them are made under.
+  useEffect(() => {
+    if (!direct || outsidePicked) return
+    const picked = directLines.map((l) => directStyles.find((x) => x.id === l.styleId)).filter((x): x is DirectStyle => !!x)
+    const theirs = picked.length && picked.every((x) => x.brand?.type === 'CUSTOM' && x.brandId === picked[0].brandId) ? (picked[0].brandId ?? '') : ''
+    const next = theirs && outsideBrands.some((b) => b.id === theirs) ? theirs : ''
+    if (next !== outsideBrandId) setOutsideBrandId(next)
+  }, [direct, outsidePicked, directLines, directStyles, outsideBrands, outsideBrandId])
   const addInfo = useMemo(() => (id: string, info: StyleInfo) => setInfos((m) => ({ ...m, [id]: info })), [])
 
 
@@ -324,6 +434,17 @@ export function ManufacturingOrderDialog({
         : { sizes: {}, qty: '' }
     }
     setDraft(next)
+  }
+
+  // A BOM made, changed or approved over the order: the plan read again for its BOMs, the pieces typed kept.
+  const refreshPlan = () => {
+    if (!soId) return
+    const qs = new URLSearchParams({ soId })
+    if (saved) qs.set('moId', saved.id)
+    api
+      .get<{ data: Plan }>(`/production/plan?${qs}`)
+      .then((res) => setPlan(res.data))
+      .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the order again.'))
   }
 
   const setLine = (id: string, patch: Partial<Draft[string]>) => setDraft((d) => ({ ...d, [id]: { ...(d[id] ?? { sizes: {}, qty: '' }), ...patch } }))
@@ -355,7 +476,11 @@ export function ManufacturingOrderDialog({
   const releaseBlocker = blocker
 
   const save = async (release: boolean) => {
-    if ((release ? releaseBlocker : blocker) || !ready) return
+    // Save stays pressable: pressed too early, it says what is missing, in red.
+    if ((release ? releaseBlocker : blocker) || !ready) {
+      setTried(true)
+      return
+    }
     setSaving(release ? 'release' : 'draft')
     setError(null)
     const head = {
@@ -363,6 +488,7 @@ export function ManufacturingOrderDialog({
       plannedEndDate: finish || null,
       notes: notes.trim() || null,
       routingId: routingId || null,
+      outsideBrandId: outsideBrandId || null,
     }
     const body = direct
       ? {
@@ -424,9 +550,33 @@ export function ManufacturingOrderDialog({
   /** Already on the floor: its plan is changed in place, not saved as a draft or released again. */
   const released = !!saved && saved.status !== 'DRAFT'
 
+  /** The customer's brand it is made under: on a direct order and one for a sales order alike. */
+  const outsideField = (
+    <Field label="Outside brand" icon={Tag} htmlFor="mo-outside" help={!outsidePicked && outsideBrandId ? "The styles' brand: change it if need be" : undefined}>
+      <SmartSelect
+        id="mo-outside"
+        className="form-input pl-9"
+        value={outsideBrandId}
+        onChange={(e) => {
+          setOutsideBrandId(e.target.value)
+          setOutsidePicked(true)
+        }}
+        onCreate={can('masters.brands', 'create') ? (typed) => setQuick({ kind: 'outside', typed }) : undefined}
+        createNoun="outside brand"
+      >
+        <option value="">None — not for a customer&apos;s brand</option>
+        {outsideBrands.map((b) => (
+          <option key={b.id} value={b.id}>
+            {b.name}
+          </option>
+        ))}
+      </SmartSelect>
+    </Field>
+  )
+
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
-      <div ref={dialogRef} className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="mo-title">
+      <div ref={dialogRef} className="glass-card po-form order-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="mo-title">
         <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
@@ -451,11 +601,11 @@ export function ManufacturingOrderDialog({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {released ? (
-              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save(false)} disabled={busy || !!blocker || !ready}>
+              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save(false)} disabled={busy}>
                 {saving === 'draft' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save changes
               </button>
             ) : (
-              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save(true)} disabled={busy || !!releaseBlocker || !ready} title={releaseBlocker ?? undefined}>
+              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save(true)} disabled={busy} title={releaseBlocker ?? undefined}>
                 {saving === 'release' ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Save &amp; release
               </button>
             )}
@@ -511,11 +661,16 @@ export function ManufacturingOrderDialog({
                 */}
                 <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
                   <Field label="MO no." icon={Hash}>
-                    <div className="form-input text-muted-foreground truncate pl-9 font-mono">{saved?.moNumber ?? numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name))}</div>
+                    <div
+                      className={`form-input truncate pl-9 font-mono ${saved?.moNumber || nextNumber ? 'text-foreground' : 'text-muted-foreground'}`}
+                      title={saved ? undefined : 'The next MO number. It is given when the MO is saved: if another MO is saved first, this one takes the next.'}
+                    >
+                      {saved?.moNumber ?? (nextNumber || numberHint(direct ? brands.find((b) => b.id === brandId) : brands.find((b) => b.name === o?.brand.name)))}
+                    </div>
                   </Field>
                   {direct ? (
                     <>
-                      <Field label="Brand" icon={Tag} htmlFor="mo-brand">
+                      <Field label="In house brand" icon={Tag} htmlFor="mo-brand" required help={brandPicked ? undefined : 'Follows the styles until you pick one'}>
                         <SmartSelect
                           id="mo-brand"
                           className="form-input pl-9"
@@ -524,8 +679,10 @@ export function ManufacturingOrderDialog({
                             setBrandId(e.target.value)
                             setBrandPicked(true)
                           }}
+                          onCreate={can('masters.brands', 'create') ? (typed) => setQuick({ kind: 'own', typed }) : undefined}
+                          createNoun="in house brand"
                         >
-                          {!brandId && <option value="">Choose the brand</option>}
+                          {!brandId && <option value="">Choose the in house brand</option>}
                           {brands.map((b) => (
                             <option key={b.id} value={b.id} data-sub={b.isDefault ? 'B2B and job work' : (b.code ?? undefined)}>
                               {b.name}
@@ -533,6 +690,7 @@ export function ManufacturingOrderDialog({
                           ))}
                         </SmartSelect>
                       </Field>
+                      {outsideField}
                       <Field label="Purpose" htmlFor="mo-purpose">
                         <SmartSelect id="mo-purpose" className="form-input" value={purpose} onChange={(e) => setPurpose((DIRECT_PURPOSES.find((x) => x.value === e.target.value)?.value ?? 'STOCK') as DirectPurpose)}>
                           {DIRECT_PURPOSES.map((x) => (
@@ -542,27 +700,9 @@ export function ManufacturingOrderDialog({
                           ))}
                         </SmartSelect>
                       </Field>
-                      {purpose === 'CUSTOMER' && (
-                        <Field label="Customer" htmlFor="mo-customer" className="sm:col-span-2">
-                          <SmartSelect id="mo-customer" className="form-input" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-                            <option value="">Choose the customer</option>
-                            {customers.map((c) => (
-                              <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
-                                {c.code ? `${c.code} — ${c.name}` : c.name}
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        </Field>
-                      )}
-                      {purpose === 'CUSTOMER' && (
-                        <label className="flex items-center gap-2 text-sm sm:col-span-2">
-                          <input type="checkbox" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
-                          Made from the customer&apos;s own material (job work)
-                        </label>
-                      )}
                     </>
                   ) : (
-                  <Field label="Sales order" icon={ClipboardList} htmlFor="mo-so" className="sm:col-span-2">
+                  <Field label="Sales order" icon={ClipboardList} htmlFor="mo-so" className="sm:col-span-2" required>
                     <SmartSelect id="mo-so" className="form-input pl-9" value={soId} onChange={(e) => setSoId(e.target.value)} disabled={!!saved}>
                       <option value="">Choose an order to make</option>
                       {/* The order being changed stays pickable even when nothing is left to plan on it. */}
@@ -575,13 +715,41 @@ export function ManufacturingOrderDialog({
                     </SmartSelect>
                   </Field>
                   )}
+                  {!direct && outsideField}
                   <Field label="Planned start" htmlFor="mo-start">
                     <input id="mo-start" type="date" className="form-input" value={start} onChange={(e) => setStart(e.target.value)} />
                   </Field>
                   <Field label="Planned finish" htmlFor="mo-finish">
                     <input id="mo-finish" type="date" className="form-input" value={finish} min={start || undefined} onChange={(e) => setFinish(e.target.value)} />
                   </Field>
-                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2 2xl:col-span-3">
+                  {direct && purpose === 'CUSTOMER' && (
+                    <Field label="Customer" htmlFor="mo-customer" className="sm:col-span-2" required>
+                      <SmartSelect
+                        id="mo-customer"
+                        className="form-input"
+                        value={customerId}
+                        onChange={(e) => setCustomerId(e.target.value)}
+                        onCreate={can('masters.customers', 'create') ? (typed) => setQuick({ kind: 'customer', typed }) : undefined}
+                        createNoun="customer"
+                      >
+                        <option value="">Choose the customer</option>
+                        {customers.map((c) => (
+                          <option key={c.id} value={c.id} data-sub={c.billingCity ?? undefined}>
+                            {c.code ? `${c.code} — ${c.name}` : c.name}
+                          </option>
+                        ))}
+                      </SmartSelect>
+                    </Field>
+                  )}
+                  {direct && purpose === 'CUSTOMER' && (
+                    <Field label="Material" htmlFor="mo-jobwork" className="sm:col-span-2">
+                      <label className="form-input flex cursor-pointer items-center gap-2">
+                        <input id="mo-jobwork" type="checkbox" className="accent-primary h-4 w-4" checked={isJobWork} onChange={(e) => setIsJobWork(e.target.checked)} />
+                        <span className="truncate">The customer&apos;s own material (job work)</span>
+                      </label>
+                    </Field>
+                  )}
+                  <Field label="Notes for the floor" htmlFor="mo-notes" className="sm:col-span-2">
                     <input id="mo-notes" className="form-input" maxLength={1000} value={notes} placeholder="Cutting priority, special checks" onChange={(e) => setNotes(e.target.value)} />
                   </Field>
                 </div>
@@ -600,10 +768,10 @@ export function ManufacturingOrderDialog({
                 title="What to make"
                 actions={
                   direct ? (
-                    <span className="text-muted-foreground text-xs tabular-nums">{pcs(total)} pcs</span>
+                    <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{pcs(total)} pcs</span>
                   ) : plan ? (
                     <div className="flex items-center gap-2">
-                      <span className="text-muted-foreground text-xs tabular-nums">{pcs(total)} pcs</span>
+                      <span className="bg-primary/10 text-primary rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums">{pcs(total)} pcs</span>
                       <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={fillLeft}>
                         <Wand2 size={13} /> Fill what&apos;s left
                       </button>
@@ -612,126 +780,192 @@ export function ManufacturingOrderDialog({
                 }
               >
                 {direct ? (
-                  <DirectMoLines styles={directStyles} lines={directLines} infos={infos} onChange={setDirectLines} onInfo={addInfo} disabled={saving !== null} />
+                  <DirectMoLines styles={directStyles} lines={directLines} infos={infos} onChange={setDirectLines} onInfo={addInfo} onStyles={setDirectStyles} disabled={saving !== null} />
                 ) : !soId ? (
                   <p className="text-muted-foreground text-sm">Pick a confirmed sales order. Its lines come in with what is still to make.</p>
                 ) : loadingPlan || !plan ? (
                   <div className="skeleton h-40 w-full rounded-lg" />
                 ) : (
-                  <div className="space-y-3" data-grid>
-                    {rows.map(({ l, d, make, over }) => (
-                      <div key={l.soLineId} data-grid-row className={`border-border bg-card rounded-lg border p-3 ${!l.style ? 'opacity-80' : ''}`}>
-                        <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
-                          <div className="min-w-0">
-                            <p className="text-foreground text-sm font-medium">
-                              <span className="font-mono text-xs">{l.item.code}</span> — {l.item.name}
-                            </p>
-                            <p className="text-muted-foreground text-[11px]">
-                              {l.style ? (
-                                <>
-                                  Style <span className="font-mono">{l.style.code}</span>
-                                  {l.color ? ` · ${l.color}` : ''} ·{' '}
-                                  {l.bom ? (
-                                    <span className="text-primary">
-                                      BOM v{l.bom.version}
-                                      {l.bom.color ? ` ${l.bom.color}` : ' (all colours)'}
+                  // The order's lines as the direct ones show: a row per style, its colours by size under it,
+                  // each box with what is still left to make of that size under it.
+                  <div className="border-border overflow-x-auto rounded-lg border">
+                    <table className="w-full min-w-[900px] table-fixed border-collapse text-sm">
+                      <thead>
+                        <tr className="bg-secondary">
+                          {[
+                            ['Style', 'w-72'],
+                            ['Colours', 'w-48'],
+                            ['Item & BOM', ''],
+                            ['Ordered · Left', 'w-44 text-right'],
+                            ['Make now', 'w-24 text-right'],
+                          ].map(([label, cls], i) => (
+                            <th key={i} className={`${cls} ${TH} ${cls.includes('right') ? '' : 'text-left'}`}>
+                              {label}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody data-grid>
+                        {groups.map((g, i) => {
+                          const first = g.rows[0].l
+                          const made = g.rows.filter((r) => r.l.style)
+                          const run = unionSizes(made.map((r) => r.l))
+                          const ordered = g.rows.reduce((t, r) => t + r.l.ordered, 0)
+                          const left = g.rows.reduce((t, r) => t + r.l.remaining, 0)
+                          const make = g.rows.reduce((t, r) => t + r.make, 0)
+                          const noBom = made.filter((r) => !r.l.bom).length
+                          const zebra = i % 2 ? 'zebra-row' : 'bg-card'
+                          const itemBom = (l: PlanLine) => (
+                            <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                              <span className="text-primary shrink-0 font-mono" title={`${l.item.code} — ${l.item.name}`}>
+                                {l.item.code}
+                              </span>
+                              {l.style && <BomLinks bom={l.bom} draft={l.draft} styleId={l.style.id} colour={l.color} onAsk={setBomAsk} />}
+                            </div>
+                          )
+                          return (
+                            <Fragment key={g.key}>
+                              <tr data-grid-row className={`${zebra} [&>td]:px-2 [&>td]:py-1.5 [&>td]:align-top ${!first.style ? 'opacity-80' : ''}`}>
+                                <td>
+                                  <div className="flex min-h-9 flex-col justify-center text-xs">
+                                    {first.style ? (
+                                      <span className="text-foreground truncate" title={first.style.name}>
+                                        <span className="font-mono font-medium">{first.style.code}</span> — {first.style.name}
+                                      </span>
+                                    ) : (
+                                      <span className="warn-text">No style</span>
+                                    )}
+                                  </div>
+                                </td>
+                                <td>
+                                  <span className="text-foreground flex min-h-9 items-center text-xs" title={g.rows.map((r) => r.l.color || r.l.item.code).join(', ')}>
+                                    <span className="truncate">{g.rows.map((r) => r.l.color || '—').join(', ')}</span>
+                                  </span>
+                                </td>
+                                <td>
+                                  {g.rows.length === 1 ? (
+                                    itemBom(first)
+                                  ) : (
+                                    <span className={`flex min-h-9 items-center text-xs ${noBom ? 'warn-text' : 'text-primary'}`}>
+                                      {noBom ? `${noBom} of ${made.length} colours without an approved BOM — see below` : 'Every colour has its BOM'}
                                     </span>
-                                  ) : (
-                                    <span className="warn-text">no approved BOM</span>
                                   )}
-                                </>
-                              ) : (
-                                <span className="warn-text">No style</span>
-                              )}
-                            </p>
-                          </div>
-                          <p className="text-muted-foreground text-xs tabular-nums">
-                            Ordered {pcs(l.ordered)} · Planned {pcs(l.planned)} · <span className="text-foreground font-medium">Left {pcs(l.remaining)}</span>
-                          </p>
-                        </div>
-                        {l.problem && (
-                          <p className={`mt-1.5 flex items-start gap-1.5 text-xs ${l.style ? 'text-muted-foreground' : 'warn-text'}`}>
-                            <Info size={13} className="mt-px shrink-0" />
-                            {l.problem}
-                          </p>
-                        )}
-                        {l.style && (
-                          <div className="mt-2 overflow-x-auto">
-                            <table className="subtable w-auto">
-                              <thead>
-                                <tr>
-                                  <th className="text-left" />
-                                  {l.sizes.length ? (
-                                    l.sizes.map((s) => (
-                                      <th key={s.sizeId} className="w-16 text-center">
-                                        {s.code}
-                                      </th>
-                                    ))
-                                  ) : (
-                                    <th className="w-24 text-center">Pieces</th>
-                                  )}
-                                  <th className="w-16 text-right">Total</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                <tr>
-                                  <td className="text-muted-foreground pr-4 text-xs">Left to make</td>
-                                  {l.sizes.length ? (
-                                    l.sizes.map((s) => (
-                                      <td key={s.sizeId} className="text-center text-xs tabular-nums">
-                                        {pcs(s.remaining)}
-                                      </td>
-                                    ))
-                                  ) : (
-                                    <td className="text-center text-xs tabular-nums">{pcs(l.remaining)}</td>
-                                  )}
-                                  <td className="text-right text-xs tabular-nums">{pcs(l.remaining)}</td>
-                                </tr>
-                                <tr>
-                                  <td className="text-foreground pr-4 text-xs font-medium">Make now</td>
-                                  {l.sizes.length ? (
-                                    l.sizes.map((s) => (
-                                      <td key={s.sizeId} className="px-1 py-1">
-                                        <StepInput
-                                          className={`form-input h-8 w-14 px-1 text-center text-xs tabular-nums ${(Number(d.sizes[s.sizeId]) || 0) > s.remaining ? 'border-primary/60' : ''}`}
-                                          value={d.sizes[s.sizeId] ?? ''}
-                                          placeholder="0"
-                                          aria-label={`${l.item.code} size ${s.code}, make now`}
-                                          onValueChange={(v) => setLine(l.soLineId, { sizes: { ...d.sizes, [s.sizeId]: v } })}
-                                        />
-                                      </td>
-                                    ))
-                                  ) : (
-                                    <td className="px-1 py-1">
-                                      <StepInput
-                                        className="form-input h-8 w-20 px-1 text-center text-xs tabular-nums"
-                                        value={d.qty}
-                                        placeholder="0"
-                                        aria-label={`${l.item.code}, make now`}
-                                        onValueChange={(v) => setLine(l.soLineId, { qty: v })}
+                                </td>
+                                <td className="text-right">
+                                  <span className="text-muted-foreground flex min-h-9 items-center justify-end text-xs tabular-nums">
+                                    {pcs(ordered)} ·&nbsp;<span className="text-foreground font-medium">{pcs(left)} left</span>
+                                  </span>
+                                </td>
+                                <td className="text-right">
+                                  <span className={`flex min-h-9 items-center justify-end text-sm font-semibold tabular-nums ${make > left ? 'text-primary' : 'text-foreground'}`}>{pcs(make)}</span>
+                                </td>
+                              </tr>
+                              <tr data-grid-row="sizes" className={zebra}>
+                                <td colSpan={5} className="px-2 pb-2.5 pt-0">
+                                  <div className="border-border bg-secondary/40 space-y-2 rounded-lg border px-3 py-2">
+                                    {made.length > 0 && (
+                                      <ColourSizeGrid
+                                        name={first.style?.code ?? first.item.code}
+                                        money={false}
+                                        run={run}
+                                        disabled={saving !== null}
+                                        rows={made.map(({ l, d, make: n }) => ({
+                                          key: l.soLineId,
+                                          colour: l.color || l.item.code,
+                                          code: l.item.code,
+                                          sizes: d.sizes,
+                                          qty: d.qty,
+                                          pieces: n,
+                                          rate: '',
+                                          amount: 0,
+                                          only: run ? l.sizes.map((s) => s.sizeId) : undefined,
+                                          hints: run ? Object.fromEntries(l.sizes.map((s) => [s.sizeId, `left ${pcs(s.remaining)}`])) : { qty: `left ${pcs(l.remaining)}` },
+                                          marked: run ? Object.fromEntries(l.sizes.map((s) => [s.sizeId, (Number(d.sizes[s.sizeId]) || 0) > s.remaining])) : { qty: n > l.remaining },
+                                        }))}
+                                        onSize={(key, sizeId, v) => setDraft((dr) => ({ ...dr, [key]: { ...(dr[key] ?? { sizes: {}, qty: '' }), sizes: { ...(dr[key]?.sizes ?? {}), [sizeId]: v } } }))}
+                                        onQty={(key, v) => setLine(key, { qty: v })}
+                                        extra={g.rows.length > 1 ? { head: 'Item & BOM', cell: (key) => itemBom(made.find((r) => r.l.soLineId === key)!.l) } : undefined}
                                       />
-                                    </td>
-                                  )}
-                                  <td className="text-foreground text-right text-xs font-semibold tabular-nums">{pcs(make)}</td>
-                                </tr>
-                              </tbody>
-                            </table>
-                          </div>
-                        )}
-                        {over && <p className="text-muted-foreground mt-1.5 text-xs">More than is left on the order — an allowance for cutting losses is fine.</p>}
-                      </div>
-                    ))}
+                                    )}
+                                    {g.rows
+                                      .filter((r) => r.l.problem)
+                                      .map((r) => (
+                                        <p key={r.l.soLineId} className={`flex items-start gap-1.5 text-xs ${r.l.style ? 'text-muted-foreground' : 'warn-text'}`}>
+                                          <Info size={13} className="mt-px shrink-0" />
+                                          {g.rows.length > 1 && <span className="font-medium">{r.l.color || r.l.item.code}:</span>} {r.l.problem}
+                                        </p>
+                                      ))}
+                                    {g.rows.some((r) => r.over) && <p className="text-muted-foreground text-xs">More than is left on the order — an allowance for cutting losses is fine.</p>}
+                                  </div>
+                                </td>
+                              </tr>
+                            </Fragment>
+                          )
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 )}
               </Section>
 
+              <OrderBomWindow ask={bomAsk} onClose={() => setBomAsk(null)} onChanged={refreshPlan} />
+              {/* "+ Add new" in a box: the master's own form over this order. Saved, it is picked here. */}
+              {quick?.kind === 'own' && (
+                <MasterQuickDialog<{ id: string; name: string }>
+                  resource="brands"
+                  fields={inHouseBrandFormFields('')}
+                  title="In House Brand"
+                  typed={quick.typed}
+                  onClose={() => setQuick(null)}
+                  onDone={(row) => {
+                    setQuick(null)
+                    void loadInHouseBrands()
+                      .then((list) => {
+                        setBrands(list)
+                        if (list.some((b) => b.id === row.id)) {
+                          setBrandId(row.id)
+                          setBrandPicked(true)
+                        }
+                      })
+                      .catch(() => {})
+                  }}
+                />
+              )}
+              {quick?.kind === 'outside' && (
+                <MasterQuickDialog<{ id: string; name: string; isActive?: boolean }>
+                  resource="brands"
+                  fields={outsideBrandFormFields}
+                  title="Outside Brand"
+                  columns={3}
+                  typed={quick.typed}
+                  onClose={() => setQuick(null)}
+                  onDone={(row) => {
+                    setQuick(null)
+                    if (row.isActive === false) return
+                    setOutsideBrands((list) => [...list.filter((b) => b.id !== row.id), { id: row.id, name: row.name }].sort((a, b) => a.name.localeCompare(b.name)))
+                    setOutsideBrandId(row.id)
+                    setOutsidePicked(true)
+                  }}
+                />
+              )}
+              {quick?.kind === 'customer' && (
+                <CustomerMasterDialog
+                  typed={quick.typed}
+                  onClose={() => setQuick(null)}
+                  onDone={(c) => {
+                    setQuick(null)
+                    setCustomers((list) => [...list.filter((x) => x.id !== c.id), { id: c.id, name: c.name, code: c.code, billingCity: c.billingCity }].sort((a, b) => a.name.localeCompare(b.name)))
+                    setCustomerId(c.id)
+                  }}
+                />
+              )}
             </>
           )}
         </div>
 
         <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5">
           {(blocker ?? (ready ? releaseBlocker : null)) && !loading && (
-            <p className="warn-text mr-auto flex max-w-xl basis-full items-start gap-1.5 text-xs sm:basis-auto">
+            <p className={`${tried ? 'text-destructive' : 'warn-text'} mr-auto flex max-w-xl basis-full items-start gap-1.5 text-xs sm:basis-auto`}>
               <AlertCircle size={13} className="mt-px shrink-0" />
               <span>{blocker ?? releaseBlocker}</span>
             </p>
@@ -744,7 +978,7 @@ export function ManufacturingOrderDialog({
               type="button"
               className="btn-primary"
               onClick={() => void save(false)}
-              disabled={busy || !!blocker || !ready}
+              disabled={busy}
               data-hotkey="save"
               aria-keyshortcuts="Control+S Meta+S"
               title="Save the changes (Ctrl+S)"
@@ -757,7 +991,7 @@ export function ManufacturingOrderDialog({
                 type="button"
                 className="btn-secondary"
                 onClick={() => void save(false)}
-                disabled={busy || !!blocker || !ready}
+                disabled={busy}
                 data-hotkey="save"
                 aria-keyshortcuts="Control+S Meta+S"
                 title="Save as draft (Ctrl+S)"
@@ -766,7 +1000,7 @@ export function ManufacturingOrderDialog({
                 <span className="sm:hidden">Draft</span>
                 <span className="hidden sm:inline">Save as draft</span>
               </button>
-              <button type="button" className="btn-primary" onClick={() => void save(true)} disabled={busy || !!releaseBlocker || !ready} title={releaseBlocker ?? undefined}>
+              <button type="button" className="btn-primary" onClick={() => void save(true)} disabled={busy} title={releaseBlocker ?? undefined}>
                 {saving === 'release' ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Save &amp; release
               </button>
             </>

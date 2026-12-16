@@ -9,6 +9,7 @@ import { Pagination } from '@/components/tables/Pagination'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { pcs, type Stage, type StepFigures } from './types'
 import { moCustomer } from '@/components/production/moCustomer'
+import { moWithRef } from '@/components/production/moRef'
 
 /**
  * One stage's work: a table row for each job card at that stage — its order,
@@ -23,7 +24,7 @@ export interface StageRow {
     jobCardNumber: string
     designNo: string | null
     line: { id: string; color: string; totalQty: number; style: { code: string; name: string } }
-    mo: { id: string; moNumber: string; held: boolean; due: string | null; so: { soNumber: string; customer: { name: string } } | null }
+    mo: { id: string; moNumber: string; openingRef?: string | null; held: boolean; due: string | null; so: { soNumber: string; customer: { name: string } } | null }
   }
   step: { id: string; name: string; kind: string; isQcStep: boolean; execution: string; department: { name: string }; unit: { name: string } | null; skipped: boolean; last: boolean }
   stage: Stage
@@ -222,7 +223,7 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
                       <span className="text-muted-foreground block text-[11px]">{r.card.line.color}</span>
                     </td>
                     <td>
-                      <span className="whitespace-nowrap font-mono text-xs">{r.card.mo.moNumber}</span>
+                      <span className="whitespace-nowrap font-mono text-xs">{moWithRef(r.card.mo)}</span>
                       <span className="text-muted-foreground block text-[11px]">
                         {moCustomer(r.card.mo) ? `${moCustomer(r.card.mo)} · ` : ''}
                         {pcs(r.card.line.totalQty)} pcs
@@ -266,7 +267,7 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
                   {r.card.mo.held && <span className="badge-warning ml-2">On hold</span>}
                 </p>
                 <p className="text-muted-foreground text-xs">
-                  {r.card.mo.moNumber}
+                  {moWithRef(r.card.mo)}
                   {moCustomer(r.card.mo) ? ` · ${moCustomer(r.card.mo)}` : ''} · {pcs(r.card.line.totalQty)} pcs
                   {r.card.mo.due ? ` · due ${formatDate(r.card.mo.due)}` : ''}
                 </p>

@@ -9,6 +9,7 @@ import { cn, newRequestId } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { KINDS, kindOf, money, num, STATUSES, todayInIndia, cellKey, styleRows, type FormOptions, type Kind } from '@/components/inventory/opening/kinds'
 import { Readiness } from '@/components/inventory/opening/Readiness'
+import { FloorPlaced, type FloorDone } from '@/components/inventory/opening/FloorPlaced'
 import { FinishedGoods, RawMaterials, SemiFinished, stockQtyOfLot, type Garment, type Material } from '@/components/inventory/opening/Workspaces'
 import { packInputOf } from '@/components/packages/PackagingEditor'
 import { Banner, ChoiceCard, DoneCard, FormField, PageHead, Panel, StatTile, Stats } from '@/components/inventory/opening/Frame'
@@ -71,9 +72,11 @@ interface PlanRow {
   valuationPending?: boolean
   /** Entered in another of the item's units: "50 kg (1 kg = 4.2 mtr)"; qty, unit and rate are its own. */
   entered?: string | null
+  /** A garment at a process: the production order its pieces go on, and the stage. */
+  goesTo?: string | null
 }
 type EntryLine = Record<string, string | number | ReturnType<typeof packInputOf>>
-interface Saved {
+interface Saved extends FloorDone {
   id: string
   number: string
   /** Whose it is, when a customer's: named on the saved card. */
@@ -668,7 +671,8 @@ function AddOpeningStock() {
               {saved.message}{' '}
               <span className="text-foreground">
                 {saved.lines} {saved.lines === 1 ? 'line' : 'lines'} of {k?.label.toLowerCase()} ·{' '}
-                {saved.customer ? `${saved.customer}'s material, at nought` : money(saved.value)} — in stock now, by item, size and place
+                {saved.customer ? `${saved.customer}'s material, at nought` : money(saved.value)} —{' '}
+                {saved.bundles?.length ? 'on the production floor now, as bundles at their stages' : 'in stock now, by item, size and place'}
                 {saved.customer ? ', kept apart from our own stock' : ''}.
                 {(saved.kept ?? 0) > 0 && ` ${saved.kept} ${saved.kept === 1 ? 'package keeps its' : 'packages keep their'} own barcode: nothing to print for ${saved.kept === 1 ? 'it' : 'them'}.`}
               </span>
@@ -680,9 +684,10 @@ function AddOpeningStock() {
               {saved.customer ? (
                 <StatTile label="Customer" value={<span className="text-base">{saved.customer}</span>} />
               ) : (
-                <StatTile label="Stock value" value={money(saved.value)} />
+                // Pieces on the floor carry no stock value until packed (spec §8): their value is the lines' alone.
+                <StatTile label={saved.bundles?.length ? 'Value on the lines' : 'Stock value'} value={money(saved.value)} />
               )}
-              <StatTile label="Stickers to print" value={num(saved.stickers)} />
+              {saved.bundles?.length ? <StatTile label="Bundles on the floor" value={num(saved.bundles.length)} /> : <StatTile label="Stickers to print" value={num(saved.stickers)} />}
               <StatTile label="Kind" value={<span className="text-base">{k?.label}</span>} />
             </Stats>
           }
@@ -705,6 +710,7 @@ function AddOpeningStock() {
             </>
           }
         >
+          <FloorPlaced done={saved} />
           {printing && <StickersReady source={{ type: 'OPENING', id: saved.id }} onClose={() => setPrinting(false)} />}
         </DoneCard>
       )}
@@ -759,7 +765,9 @@ function ReviewPanel({
   }
   const garments = kind !== 'RM' && kind !== 'FA'
   const stickers = plan.reduce((t, r) => t + (r.stickers ?? 0), 0)
-  const places = [...new Set(plan.map((r) => r.location))]
+  // Garments at a process go onto the Production Floor, on a production order (spec §5): each says where.
+  const onFloor = plan.filter((r) => r.goesTo).length
+  const places = [...new Set(plan.filter((r) => !r.goesTo).map((r) => r.location))]
   return (
     <Panel
       icon={CheckCircle2}
@@ -770,6 +778,7 @@ function ReviewPanel({
       }
       description={
         <>
+          {onFloor > 0 && `${onFloor} ${onFloor === 1 ? 'line goes' : 'lines go'} onto the production floor, as Goes to says${places.length ? '; ' : ''}`}
           {places.map((l, i) => (
             <span key={l}>
               {i > 0 && ', '}into {l}
@@ -806,6 +815,7 @@ function ReviewPanel({
                   <th className="px-3 py-2">Colour</th>
                   <th className="px-3 py-2">Size</th>
                   {kind === 'SFG' && <th className="px-3 py-2">Process</th>}
+                  {onFloor > 0 && <th className="px-3 py-2">Goes to</th>}
                 </>
               ) : (
                 <>
@@ -835,6 +845,7 @@ function ReviewPanel({
                       <td className="px-3 py-1.5">{String(l.colour ?? '')}</td>
                       <td className="text-foreground px-3 py-1.5 font-semibold">{r.size}</td>
                       {kind === 'SFG' && <td className="px-3 py-1.5">{r.process}</td>}
+                      {onFloor > 0 && <td className={cn('px-3 py-1.5', !r.goesTo && 'text-muted-foreground')}>{r.goesTo ?? '—'}</td>}
                     </>
                   ) : (
                     <>

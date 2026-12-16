@@ -1,9 +1,9 @@
 import type { ReportColumn, ReportDefinition, ReportFilter, ReportParams } from '../types'
 import { round2 } from './shared'
 import { rupees } from './inventory-shared'
-import { STYLE_COSTING_NOTES, whyText } from '@ld-erp/shared'
+import { STYLE_COSTING_DETAIL_NOTES } from '@ld-erp/shared'
 import { costingRegister } from '../../services/styleCosting.service'
-import { buildStyleCostingWorkbook, dmy } from '../workbook/styleCosting'
+import { buildStyleCostingStyleWorkbook, buildStyleCostingWorkbook, dmy } from '../workbook/styleCosting'
 
 /**
  * Style Costing — the register, as the owner's own sample lays it out
@@ -87,12 +87,8 @@ export const styleCostingReport: ReportDefinition = {
     money('rejectedCost', 'Rejected Cost ₹'),
     mtr('shortageMtr', 'Shortage Qty (Mtr)'),
     money('shortageCost', 'Shortage Cost ₹'),
-    money('estimate', 'Total Est. Cost ₹'),
     money('actual', 'Total Actual Cost ₹'),
     money('costPerPc', 'Cost per Pc ₹', 'none'),
-    money('variance', 'Cost Variance ₹'),
-    { key: 'variancePct', label: 'Variance %', type: 'percent', total: 'none' },
-    { key: 'whyText', label: 'Why Different', type: 'text', width: 60 },
   ],
   grids: false,
   register: {
@@ -114,13 +110,13 @@ export const styleCostingReport: ReportDefinition = {
       { key: 'labour' },
       { key: 'jobWork' },
       { key: 'overhead' },
-      { key: 'estimate' },
       { key: 'actual' },
-      { key: 'variance' },
     ],
     monthKey: false,
   },
-  workbook: (ctx) => buildStyleCostingWorkbook(ctx),
+  // Style-wise (one row per style, its MOs rolled in) or the full MO detail — the
+  // owner's two export options, asked for at export time (16 Dec 2026).
+  workbook: (ctx) => (ctx.params.view === 'style' ? buildStyleCostingStyleWorkbook(ctx) : buildStyleCostingWorkbook(ctx)),
   async run({ params, rowCap }) {
     const reg = await costingRegister(filterOf(params))
     const bomOf = new Map(
@@ -131,32 +127,32 @@ export const styleCostingReport: ReportDefinition = {
       day: istDay(r.date),
       soText: r.soNumber ?? '—',
       activeBom: bomOf.get(r.styleId) ?? '',
-      whyText: whyText(r.why),
     }))
-    const sum = (k: 'actual' | 'estimate') => round2(rows.reduce((t, r) => t + r[k], 0))
+    const sum = (k: 'actual' | 'producedQty') => round2(rows.reduce((t, r) => t + r[k], 0))
     const closed = rows.filter((r) => r.closed)
-    const variance = round2(closed.reduce((t, r) => t + (r.variance ?? 0), 0))
+    const closedMade = closed.reduce((t, r) => t + r.producedQty, 0)
+    const closedCost = closed.reduce((t, r) => t + r.actual, 0)
     return {
       rows: rows.slice(0, rowCap),
       totalRows: rows.length > rowCap ? rows.length : undefined,
       analysis: {
         headline: rows.length
-          ? `${rows.length} ${rows.length === 1 ? 'MO' : 'MOs'} of ${reg.styles.length} ${reg.styles.length === 1 ? 'style' : 'styles'}: actual cost ${rupees(sum('actual'))} against an estimate of ${rupees(sum('estimate'))}.`
+          ? `${rows.length} ${rows.length === 1 ? 'MO' : 'MOs'} of ${reg.styles.length} ${reg.styles.length === 1 ? 'style' : 'styles'}: actual cost ${rupees(sum('actual'))} on ${sum('producedQty')} pieces produced.`
           : 'No MO matches these filters.',
         kpis: [
           { label: 'MOs', value: rows.length, format: 'integer', basis: `${closed.length} closed` },
-          { label: 'Total actual cost', value: sum('actual'), format: 'money', basis: `estimated ${rupees(sum('estimate'))}` },
+          { label: 'Total actual cost', value: sum('actual'), format: 'money', basis: `${sum('producedQty')} pieces produced` },
           {
-            label: 'Cost variance (closed MOs)',
-            value: closed.length ? variance : null,
+            label: 'Cost per piece (finished MOs)',
+            value: closedMade > 0 ? round2(closedCost / closedMade) : null,
             format: 'money',
-            basis: closed.length ? 'actual − estimated' : 'no MO closed yet',
-            tone: closed.length ? (variance > 0 ? 'bad' : 'good') : undefined,
+            basis: closedMade > 0 ? `${closedMade} pieces made on ${closed.length} finished MO${closed.length === 1 ? '' : 's'}` : 'no finished MO has made pieces yet',
           },
         ],
         panels: [],
         insights: [],
-        caveats: STYLE_COSTING_NOTES.map(([term, meaning]) => `${term}: ${meaning}`),
+        // This analysis is always the MO detail (the catalogue has no style/MO choice), so the detail wording.
+        caveats: STYLE_COSTING_DETAIL_NOTES.map(([term, meaning]) => `${term}: ${meaning}`),
       },
     }
   },

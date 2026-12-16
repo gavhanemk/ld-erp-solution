@@ -771,6 +771,11 @@ export const createJobWorkChallanSchema = z
               )
               .max(500)
               .optional(),
+            /**
+             * Sent on from a job worker without picking its rolls: why they cannot be picked (docs/15
+             * §24 B12-1). The first job worker's stickers are closed for what goes, oldest first.
+             */
+            byCountReason: z.enum(['TORN_OR_MISSING', 'REROLLED_OR_JOINED', 'CANT_TELL']).optional().nullable(),
           })
           .refine(ownerNamed, ownerNamedMessage)
           .refine(

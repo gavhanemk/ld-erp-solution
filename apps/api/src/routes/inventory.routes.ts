@@ -1,7 +1,7 @@
 import { Router } from 'express'
 import type { z } from 'zod'
 import { prisma, Prisma } from '@ld-erp/database'
-import type { ItemType, LossPaidBy, MOStatus } from '@prisma/client'
+import type { ItemType, JobWorkByCountReason, LossPaidBy, MOStatus } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
@@ -24,7 +24,7 @@ import * as customerMaterialImport from '../services/customerMaterialImport.serv
 import * as openingStock from '../services/openingStock.service'
 import * as openingControl from '../services/openingControl.service'
 import * as processStock from '../services/processStock.service'
-import { floorFor, processLadder } from '../services/processFloor.service'
+import { processLadder } from '../services/processFloor.service'
 import { trackedRoutings } from '../services/styleTrack.service'
 import { z as zod } from 'zod'
 import { inventoryDashboard } from '../services/inventoryDashboard.service'
@@ -71,6 +71,7 @@ import { assertOwnersFitOrder } from '../services/ownership.service'
 import { firstChallanOf, markOrderSent, markOrderUnsent, orderForChallan, unitStoreFor } from '../services/jobWork/sendOut'
 import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { lockChallans } from '../services/jobWork/locks'
+import { applyStickersBack, assertBalanceKept, BACK_REF, BY_COUNT_WORDS, closeSentOnByCount, emptyPlan, SENT_ON_BY_COUNT_REF, stickerLines, undoStickersBack, UNUSED_REF, type StickerLine, type StickerPlan } from '../services/jobWork/rollsBack.service'
 import { kindOf as lossKindOf, namedReasons } from '../services/jobWork/lossReasons'
 import { chargeFor, chargeTerms, propose, recordCharge, undoChargesOf, type ChargeTerms } from '../services/jobWork/charges.service'
 import { assertNotSavedAlready, createOnce, onceFor, requestIdOf } from '../lib/onceFor'
@@ -5557,13 +5558,25 @@ async function rollsOnChallans(db: Prisma.TransactionClient, pkgs: Array<{ id: s
   if (!pkgs.length) return new Map<string, string>()
   const rows = await db.jobWorkChallanRoll.findMany({
     where: { packageId: { in: pkgs.map((p) => p.id) }, line: { challan: { status: { not: 'CANCELLED' } } } },
-    select: { packageId: true, line: { select: { challan: { select: { challanNumber: true, fromWarehouseId: true } } } } },
+    select: { packageId: true, line: { select: { challan: { select: { id: true, challanNumber: true, fromWarehouseId: true } } } } },
   })
-  // Only while it is still in the store that challan sent it from.
+  if (!rows.length) return new Map<string, string>()
+  // A roll already back once under a challan has settled that challan's claim on it, even though it is
+  // now, again, sitting in the store that challan sent it from (a whole round trip, normal work).
+  const backMoves = await db.stockPackageMove.findMany({
+    where: { packageId: { in: rows.map((r) => r.packageId!) }, type: 'RETURNED', referenceType: { in: [BACK_REF, UNUSED_REF] } },
+    select: { packageId: true, referenceId: true },
+  })
+  const returnIds = [...new Set(backMoves.map((m) => m.referenceId).filter((x): x is string => !!x))]
+  const challanOfReturn = new Map(
+    (returnIds.length ? await db.jobWorkReturn.findMany({ where: { id: { in: returnIds }, cancelledAt: null }, select: { id: true, challanId: true } }) : []).map((r) => [r.id, r.challanId]),
+  )
+  const settled = new Set(backMoves.filter((m) => m.referenceId && challanOfReturn.has(m.referenceId)).map((m) => `${m.packageId}:${challanOfReturn.get(m.referenceId!)}`))
+  // Only while it is still in the store that challan sent it from, and that challan has not already had it back.
   const whereNow = new Map(pkgs.map((p) => [p.id, p.warehouseId]))
   return new Map(
     rows
-      .filter((r) => whereNow.get(r.packageId!) === r.line.challan.fromWarehouseId)
+      .filter((r) => whereNow.get(r.packageId!) === r.line.challan.fromWarehouseId && !settled.has(`${r.packageId}:${r.line.challan.id}`))
       .map((r) => [r.packageId!, r.line.challan.challanNumber]),
   )
 }
@@ -5650,6 +5663,24 @@ async function dispatchJobWorkChallan(
       where: { id: line.id },
       data: { unitRate: carried.avgRate },
     })
+    // Sent on from a job worker by count: their stickers on the lines it settles are closed for it (docs/15 §24 B12-1).
+    if (c.fromJobWorkerId && !line.rolls.length) {
+      const srcs = await tx.jobWorkChallanSource.findMany({ where: { lineId: line.id }, select: { parentLineId: true, qty: true } })
+      if (srcs.length) {
+        const fromName = (await tx.supplier.findUnique({ where: { id: c.fromJobWorkerId }, select: { name: true } }))?.name ?? 'the job worker'
+        const before = await stickerLines(tx, srcs.map((x) => x.parentLineId))
+        await closeSentOnByCount(tx, {
+          challanId: c.id,
+          challanNumber: c.challanNumber,
+          fromName,
+          toName: c.jobWorker.name,
+          why: c.notes ?? 'sent on by count',
+          userId: by.user?.id ?? c.sentById ?? '',
+          sources: srcs.map((x) => ({ parentLineId: x.parentLineId, qty: Number(x.qty) })),
+        })
+        await assertBalanceKept(tx, before, fromName)
+      }
+    }
 
     // The picked rolls' stickers move to the job worker's store with the
     // stock — a whole roll keeps its sticker, part of one goes as a new one —
@@ -5706,8 +5737,9 @@ async function dispatchJobWorkChallan(
         ...ref,
         ...(cut ? {} : fifo),
       })
-      // The challan names the sticker that actually went.
-      if (cut) await tx.jobWorkChallanRoll.update({ where: { id: r.id }, data: { packageId: cut.id } })
+      // The challan names the sticker that actually went: the cut piece, and its number. A customer's
+      // roll keeps the customer's own barcode beside it (the print shows both, owner 16 Dec 2026).
+      if (cut) await tx.jobWorkChallanRoll.update({ where: { id: r.id }, data: { packageId: cut.id, ...(r.customerGrnId ? {} : { barcode: cut.code }) } })
     }
   }
   // Sent on from another job worker: their challans count it as settled now.
@@ -5884,17 +5916,28 @@ export async function createJobWorkChallan(
       },
     })
     const sources: Array<{ parentLineId: string; qty: number; base: Date; value: number | null }> = []
+    // Rolls picked: each settles the challan line it went out on, and its value and GST date
+    // follow the same split (docs/15 §24 B12-1) — never the oldest challan first.
+    const byRoll = new Map<string, number>()
     if (fromWorker && l.rolls?.length) {
-      // Rolls picked: the challans they went out on come first, whatever their age.
-      const carried = new Set(
-        (
-          await tx.jobWorkChallanRoll.findMany({
-            where: { packageId: { in: l.rolls.map((r) => r.packageId) }, lineId: { in: openHere.map((x) => x.id) } },
-            select: { lineId: true },
-          })
-        ).map((x) => x.lineId),
-      )
-      openHere.sort((a, b) => Number(carried.has(b.id)) - Number(carried.has(a.id)))
+      const rollRows = await tx.jobWorkChallanRoll.findMany({ where: { lineId: { in: openHere.map((x) => x.id) }, packageId: { not: null } }, select: { lineId: true, packageId: true } })
+      for (const r of l.rolls) {
+        const pkg = await tx.stockPackage.findUnique({ where: { id: r.packageId }, select: { id: true, parentId: true } })
+        const row = rollRows.find((x) => x.packageId === pkg?.id) ?? rollRows.find((x) => pkg?.parentId != null && x.packageId === pkg.parentId)
+        if (row) byRoll.set(row.lineId, round3((byRoll.get(row.lineId) ?? 0) + r.qty))
+      }
+    }
+    if (fromWorker && !l.rolls?.length) {
+      // A line that went to them on stickers goes on by its rolls, or by count with a reason.
+      const onRolls = [...(await stickerLines(tx, openHere.map((p) => p.id))).values()].filter((x) => x.withStickers && x.open.length)
+      if (onRolls.length && !l.byCountReason) {
+        const codes = onRolls.flatMap((x) => x.open.map((s) => s.code))
+        throw new AppError(
+          `${it.name} went to ${fromWorker.name} on stickers (${codes.slice(0, 6).join(', ')}${codes.length > 6 ? ` and ${codes.length - 6} more` : ''}): pick the rolls going on, or send it on by count with a reason.`,
+          400,
+          'PICK_ROLLS_OR_BY_COUNT',
+        )
+      }
     }
     if (fromWorker) {
       const left = new Map<string, number>()
@@ -5902,6 +5945,21 @@ export async function createJobWorkChallan(
         for (const o of await stillOut(tx, id)) left.set(o.line.id, o.outstanding)
       }
       let need = l.qty
+      for (const p of openHere) {
+        const t = byRoll.get(p.id) ?? 0
+        if (t <= 1e-9) continue
+        const out = left.get(p.id) ?? 0
+        if (t > out + 1e-9) throw new AppError(`${it.name}: the rolls picked from one challan come to ${t}, but only ${out} of it is still out at ${fromWorker.name}.`, 400, 'NOT_AT_JOB_WORKER')
+        sources.push({
+          parentLineId: p.id,
+          qty: t,
+          base: p.gstBaseDate ?? p.challan.challanDate,
+          value: p.declaredUnitValue != null ? Number(p.declaredUnitValue) : p.ownership === 'OWNED' && Number(p.unitRate ?? 0) > 0 ? Number(p.unitRate) : null,
+        })
+        left.set(p.id, round3(out - t))
+        need = round3(need - t)
+      }
+      // What is left (no roll of theirs picked for it): their open challans, oldest first.
       for (const p of openHere) {
         if (need <= 1e-9) break
         const out = left.get(p.id) ?? 0
@@ -6034,8 +6092,15 @@ export async function createJobWorkChallan(
       lrDate: data.lrDate ?? null,
       eWayBillNo: eWayNo,
       eWayBillDate: data.eWayBillDate ?? null,
-      // Over the order: said on the challan, for the manager approving it.
-      notes: [jwo.overSend.length ? `Over the order: ${jwo.overSend.join('; ')}` : null, data.notes].filter(Boolean).join(' · ') || null,
+      // Over the order: said on the challan, for the manager approving it. Sent on by count: why.
+      notes:
+        [
+          jwo.overSend.length ? `Over the order: ${jwo.overSend.join('; ')}` : null,
+          ...data.lines.filter((l) => fromWorker && !l.rolls?.length && l.byCountReason).map((l) => `Sent on by count (${BY_COUNT_WORDS[l.byCountReason!]})`),
+          data.notes,
+        ]
+          .filter(Boolean)
+          .join(' · ') || null,
       status: waits ? 'PENDING_APPROVAL' : 'SENT',
       fromJobWorkerId: fromWorker?.id ?? null,
       soId: order?.id ?? jwo.soId ?? null,
@@ -6176,6 +6241,46 @@ router.get('/job-work/vehicles/:jobWorkerId', requirePermission(MODULE, 'view'),
 router.get('/job-work/next-number', requirePermission(MODULE, 'view'), async (req, res) => {
   const date = typeof req.query.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.date) ? new Date(req.query.date) : new Date()
   res.json({ success: true, data: { number: await peekDocumentNumber(prisma, 'JW', date) } })
+})
+
+/*
+ * GET /job-work/mo-material?moId=&itemIds= — what of an MO's material has
+ * already gone out, item by item: issued to its departments on requisitions,
+ * and sent to job workers on challans (rework challans left out: the same
+ * pieces again). Send out and the requisition issue windows warn with it
+ * (owner, 15 Dec 2026): the same fabric going out both ways is sent twice.
+ * A warning only; nothing is refused. Ahead of /job-work/:id.
+ */
+router.get('/job-work/mo-material', requirePermission(MODULE, 'view'), async (req, res) => {
+  const moId = typeof req.query.moId === 'string' ? req.query.moId : ''
+  const itemIds = [...new Set((typeof req.query.itemIds === 'string' ? req.query.itemIds : '').split(',').filter(Boolean))].slice(0, 200)
+  if (!moId || !itemIds.length) return res.json({ success: true, data: [] })
+  const item = { select: { name: true, uom: { select: { symbol: true } } } }
+  const [issued, sent] = await Promise.all([
+    prisma.materialRequisitionLine.findMany({
+      where: { itemId: { in: itemIds }, issuedQty: { gt: 0 }, mr: { moId } },
+      select: { itemId: true, issuedQty: true, item, mr: { select: { mrNumber: true, issuedAt: true, updatedAt: true } } },
+    }),
+    prisma.jobWorkChallanLine.findMany({
+      where: { itemId: { in: itemIds }, challan: { status: { not: 'CANCELLED' }, reworkOfReturnId: null, OR: [{ moId }, { order: { moId } }] } },
+      select: { itemId: true, qty: true, item, challan: { select: { challanNumber: true, challanDate: true, jobWorker: { select: { name: true } } } } },
+    }),
+  ])
+  const data = itemIds
+    .map((id) => {
+      const mine = issued.filter((l) => l.itemId === id)
+      const out = sent.filter((l) => l.itemId === id)
+      const first = mine[0]?.item ?? out[0]?.item
+      return {
+        itemId: id,
+        name: first?.name ?? '',
+        unit: first?.uom?.symbol ?? '',
+        requisitions: mine.map((l) => ({ number: l.mr.mrNumber, qty: Number(l.issuedQty), on: l.mr.issuedAt ?? l.mr.updatedAt })),
+        challans: out.map((l) => ({ number: l.challan.challanNumber, qty: Number(l.qty), on: l.challan.challanDate, jobWorker: l.challan.jobWorker.name })),
+      }
+    })
+    .filter((x) => x.requisitions.length || x.challans.length)
+  res.json({ success: true, data })
 })
 
 /*
@@ -6537,9 +6642,23 @@ async function jobWorkChallanPrintData(db: Prisma.TransactionClient | typeof pri
   if (!challan) return null
   // A rework challan prints the first challan it is a rework of (docs/15 §9 E).
   const reworkOf = challan.purpose === 'REWORK' && challan.reworkOfReturnId ? (await firstChallanOf(db, challan.id)).challanNumber : null
+  // Each roll's own sticker, read from the sticker that went (a part sent is its cut piece), so a
+  // challan saved before the snapshot was put right still prints the right number (owner, 16 Dec 2026).
+  // Read through `db`: inside a preview's dry run, a roll only partly sent gets a new sticker split
+  // right there in the same transaction, and only `db` (not a separate `prisma` call) can see it yet.
+  const packageIds = challan.lines.flatMap((l) => l.rolls.map((r) => r.packageId).filter((x): x is string => !!x))
+  const packages = packageIds.length ? await db.stockPackage.findMany({ where: { id: { in: packageIds } }, select: { id: true, code: true, barcode: true } }) : []
+  const byId = new Map(packages.map((p) => [p.id, p]))
+  const lines = challan.lines.map((l) => ({
+    ...l,
+    rolls: l.rolls.map((r) => {
+      const p = r.packageId ? byId.get(r.packageId) : undefined
+      return { ...r, packageCode: p?.code ?? null, ownBarcode: r.customerGrnId ? r.barcode : (p?.barcode ?? null) }
+    }),
+  }))
 
   const header = await getPrintHeader('JW')
-  return { ...header, challan: { ...challan, reworkOf } }
+  return { ...header, challan: { ...challan, lines, reworkOf } }
 }
 
 /**
@@ -6643,6 +6762,11 @@ type JobWorkReturnIn = Omit<z.infer<typeof createJobWorkReturnSchema>, 'lines'> 
       lostQty?: number
       lostReasonId?: string | null
       lostPaidBy?: LossPaidBy | null
+      /** Received by count, and why (docs/15 §24 B11). */
+      byCountQty?: number
+      byCountReason?: JobWorkByCountReason | null
+      /** Came back by sticker: what happens to the line's stickers, carried out after the stock is written. */
+      stickerPlan?: { plan: StickerPlan; line: StickerLine }
     }
   >
 }
@@ -6696,7 +6820,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     // The same thing back: every piece settled is good, rejected, damaged,
     // wasted or lost. "600 sent, 597 back" must say where the other 3 went.
     if (line.itemId === o.line.itemId) {
-      const accounted = round3(line.receivedQty + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0) + (line.lostQty ?? 0))
+      const accounted = round3(line.receivedQty + (line.unworkedQty ?? 0) + (line.rejectedQty ?? 0) + (line.damagedQty ?? 0) + (line.wastedQty ?? 0) + (line.lostQty ?? 0))
       if (accounted !== round3(line.consumedQty)) {
         throw new AppError(
           `${nameWithShade(o.line.item)}: ${line.receivedQty} good + ${line.rejectedQty ?? 0} rejected + ${line.damagedQty ?? 0} damaged + ${line.wastedQty ?? 0} wasted${line.lostQty ? ` + ${line.lostQty} lost` : ''} is ${accounted}, but ${line.consumedQty} is being settled. They have to add up.`,
@@ -6755,6 +6879,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
           unworkedQty: l.unworkedQty ?? 0,
           actualUseReason: l.actualUseReason?.trim() || null,
           inspectionStatus: hold && l.receivedQty > 0 ? 'TO_INSPECT' : 'NOT_REQUIRED',
+          byCountQty: l.byCountQty ?? 0,
+          byCountReason: l.byCountReason ?? null,
         })),
       },
     },
@@ -6770,6 +6896,8 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
   }
   for (const line of created.lines) {
     const o = outstanding.get(line.challanLineId)!
+    // Came back by sticker (docs/15 §24): the stock moves leave the stickers to the plan, which moves exactly the ones named.
+    const byRolls = data.lines.find((x) => x.challanLineId === line.challanLineId && x.stickerPlan)?.stickerPlan ?? null
     const consumed = Number(line.consumedQty)
     const received = Number(line.receivedQty)
     const damaged = Number(line.damagedQty)
@@ -6796,6 +6924,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       referenceId: created.id,
       transactionDate: when,
       notes: `${returnNumber} against ${challan.challanNumber}`,
+      ...(byRolls ? { stickers: 'caller' as const } : {}),
     })
     // What the input used was worth as it left the unit's floor, to the paisa: its parts, when the
     // movement out split (the last piece carrying the remainder), not just the first part's rate.
@@ -6832,8 +6961,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
         notes: `${returnNumber}: back unworked from ${challan.jobWorker.name}`,
       })
     }
-    if (received <= 0 && rejected <= 0 && damaged <= 0) continue
-
+    if (received > 0 || rejected > 0 || damaged > 0) {
     // Whatever arrived comes into our store, carrying the value of the
     // material it was made from. Forty metres at ₹200 returning as three
     // hundred panels makes each panel worth ₹26.6667 (to four places), and
@@ -6894,6 +7022,30 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
         grade: 'R',
         notes: `${returnNumber}: rejected on return from ${challan.jobWorker.name}`,
       })
+    }
+    }
+
+    // The line's stickers, now the stock is written: back as themselves, cut, closed, made new (docs/15 §24).
+    if (byRolls) {
+      const backItem = await tx.item.findUniqueOrThrow({ where: { id: line.itemId }, select: { uom: { select: { symbol: true } } } })
+      const by = userId ?? challan.sentById
+      if (!by) throw new AppError('Say who received it back.', 400, 'NO_USER')
+      await applyStickersBack(
+        tx,
+        {
+          returnId: created.id,
+          returnNumber,
+          returnLineId: line.id,
+          line: byRolls.line,
+          jobWorkerName: challan.jobWorker.name,
+          storeId: line.warehouseId,
+          grade: hold ? 'Q' : 'A',
+          spot: { itemId: line.itemId, ownership: o.line.ownership, ownerCustomerId: o.line.ownerCustomerId, brandId: share },
+          unit: backItem.uom?.symbol ?? '',
+          userId: by,
+        },
+        byRolls.plan,
+      )
     }
   }
 
@@ -7320,6 +7472,10 @@ export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: stri
   const why = `${before.returnNumber} cancelled: ${reason}`
   // Its stickers come off first, so taking the goods out does not take another receipt's down instead.
   await withdrawStickers(tx, { type: 'JOB_WORK_RETURN', id: before.id, ref: before.returnNumber }, why, user.id)
+  // Rolls it took back by sticker go back as they were — at the job worker, closed ones open again,
+  // pieces it cut put back (docs/15 §24 B6) — before the stock comes out, so nothing is taken oldest first.
+  const balanceBefore = await stickerLines(tx, before.lines.map((l) => l.challanLineId))
+  await undoStickersBack(tx, { returnId: before.id, returnNumber: before.returnNumber, userId: user.id })
   const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: before.id }, orderBy: { createdAt: 'asc' } })
   // What came into our store goes out first; then what it settled is back on the unit's floor.
   for (const r of rows.filter((x) => Number(x.inQty) > 0)) {
@@ -7377,6 +7533,8 @@ export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: stri
       ...(reopened ? { closedAt: null, closedById: null, closeReason: null } : {}),
     },
   })
+  // The balance rule kept on its lines sent with stickers (docs/15 §24).
+  await assertBalanceKept(tx, balanceBefore, before.challan.jobWorker.name)
   return { before, cancelled, reopened }
 }
 
@@ -7556,7 +7714,7 @@ router.patch(
         })
         if (asRolls) {
           for (const pkg of rolls) {
-            await tx.stockPackage.update({ where: { id: pkg.id }, data: { warehouseId: before.fromWarehouseId, rack: null } })
+            await tx.stockPackage.update({ where: { id: pkg.id }, data: { warehouseId: before.fromWarehouseId, rack: null, ...(before.purpose === 'REWORK' ? { grade: 'Q' as const } : {}) } })
             await recordPackageMove(tx, {
               packageId: pkg.id,
               type: 'TRANSFERRED',
@@ -7584,6 +7742,11 @@ router.patch(
         },
         include: jobWorkInclude,
       })
+      // Sent on by count: the first job worker's stickers it closed are open again (docs/15 §24 B12-1).
+      const parentLines = (await tx.jobWorkChallanSource.findMany({ where: { line: { challanId: before.id } }, select: { parentLineId: true } })).map((x) => x.parentLineId)
+      if (parentLines.length) {
+        await undoStickersBack(tx, { returnId: before.id, returnNumber: before.challanNumber, userId: req.user?.id ?? null, refs: [SENT_ON_BY_COUNT_REF] })
+      }
       // Sent on from another job worker: it is back at that unit, out on their challans again.
       for (const parent of await parentChallansOf(tx, before.id)) await settleStatus(tx, parent)
       // Nothing else out on its order: back to released.
@@ -7702,6 +7865,17 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
       )
       for (const o of out) check(lossReasonId, nameWithShade(o.line.item), lossKindOf(cats.get(o.line.itemId) ?? { category: null }), 'loss')
       const why = reasons.get(lossReasonId)!
+      // Lines sent with stickers: every sticker still there is closed as lost, and the short held
+      // cleared as lost, with the same reason (docs/15 §24 B11-6, B12-2) — no other roll touched.
+      const onStickers = await stickerLines(tx, out.map((o) => o.line.id))
+      const planFor = (lineId: string) => {
+        const l = onStickers.get(lineId)
+        if (!l?.withStickers || (!l.open.length && l.shortHeld <= 0)) return {}
+        const plan = emptyPlan()
+        plan.closures = l.open.map((s) => ({ packageId: s.id, code: s.code, qty: s.qty, outcome: 'LOST' as const, reasonId: why.id, why: `closed by hand: ${reason}` }))
+        if (l.shortHeld > 0) plan.shortCleared = [{ qty: l.shortHeld, as: 'LOST', reasonId: why.id }]
+        return { stickerPlan: { plan, line: l } }
+      }
       const written = await createJobWorkReturn(
         tx,
         {
@@ -7709,6 +7883,7 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
           returnDate: new Date(),
           notes: `Closed by hand: ${reason}`,
           lines: out.map((o) => ({
+            ...planFor(o.line.id),
             challanLineId: o.line.id,
             consumedQty: o.outstanding,
             itemId: o.line.itemId,
@@ -7739,6 +7914,8 @@ router.post('/job-work/:id/close', requirePermission(MODULE, 'approve'), async (
           'LOST_LIMIT',
         )
       }
+      // The balance rule kept on its lines sent with stickers (docs/15 §24).
+      await assertBalanceKept(tx, onStickers)
       const challan = await tx.jobWorkChallan.update({
         where: { id: c.id },
         data: { status: 'CLOSED', closedById: req.user?.id ?? null, closedAt: new Date(), closeReason: reason },
@@ -7809,6 +7986,13 @@ const openingImportBody = customerMaterialImport.importBody.extend({
   /** An HSN code typed on the review for a new item, by its key. */
   hsn: zod.record(zod.string().max(300), zod.string().trim().max(12)).optional(),
 })
+/** What a save put on the Production Floor, in a few words for its message (spec §5). */
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const onTheFloor = (done: { mos?: unknown[]; bundles?: unknown[]; stages?: number }) =>
+  done.bundles?.length
+    ? `. On the production floor: ${plural(done.mos?.length ?? 0, 'production order', 'production orders')}, ${plural(done.bundles.length, 'bundle', 'bundles')} at ${plural(done.stages ?? 0, 'stage', 'stages')}`
+    : ''
+
 async function readOpeningSheet(body: zod.infer<typeof openingImportBody>) {
   await sheetIsFor(body)
   const rows = await openingStock.readSheet(Buffer.from(body.file, 'base64'), body.fileName, body.kind)
@@ -7843,13 +8027,13 @@ router.post('/opening-stock/import', requirePermission(MODULE, 'create'), async 
     action: 'CREATE',
     entityType: 'OpeningStock',
     entityId: done.id,
-    after: { number: done.number, fileName, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, itemsMade: done.itemsMade },
+    after: { number: done.number, fileName, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, itemsMade: done.itemsMade, onFloor: done.mos.map((m) => m.moNumber), bundles: done.bundles.length },
   })
   res.status(201).json({
     success: true,
     message: `${done.number}: ${done.lines} ${done.lines === 1 ? 'line' : 'lines'} of opening stock brought in${
       done.stickers ? `, ${done.stickers} ${done.stickers === 1 ? 'sticker' : 'stickers'} ready to print` : ''
-    }${done.itemsMade.length ? `. ${done.itemsMade.length} new ${done.itemsMade.length === 1 ? 'item' : 'items'} made: ${done.itemsMade.map((i) => i.code).join(', ')}` : ''}${
+    }${onTheFloor(done)}${done.itemsMade.length ? `. ${done.itemsMade.length} new ${done.itemsMade.length === 1 ? 'item' : 'items'} made: ${done.itemsMade.map((i) => i.code).join(', ')}` : ''}${
       done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''
     }.`,
     data: { ...done, summary },
@@ -8167,13 +8351,13 @@ router.post('/opening-stock/entry', requirePermission(MODULE, 'create'), async (
     action: 'CREATE',
     entityType: 'OpeningStock',
     entityId: done.id,
-    after: { number: done.number, byHand: true, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade },
+    after: { number: done.number, byHand: true, lines: done.lines, stickers: done.stickers, floorsMade: done.floorsMade, onFloor: done.mos.map((m) => m.moNumber), bundles: done.bundles.length },
   })
   res.status(201).json({
     success: true,
     message: `${done.number}: ${done.lines} ${done.lines === 1 ? 'line' : 'lines'} of opening stock saved${
       done.stickers ? `, ${done.stickers} ${done.stickers === 1 ? 'sticker' : 'stickers'} ready to print` : ''
-    }${done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''}.`,
+    }${onTheFloor(done)}${done.floorsMade.length ? `. Made ${done.floorsMade.join(', ')}` : ''}.`,
     data: { ...done, summary },
   })
 })
@@ -8431,7 +8615,8 @@ router.get('/opening-stock/lines', requirePermission(MODULE, 'view'), async (req
     },
   })
   const packing = await openingStock.linesPacking(full)
-  const byId = new Map(full.map((l) => [l.id, { ...l, stickers: packing.get(l.id) ?? null }]))
+  // Taken back (spec §9), on its own row or with its entry: shown so, and no longer valued.
+  const byId = new Map(full.map((l) => [l.id, { ...l, takenBack: l.dedupeKey.includes('|reversed:'), stickers: packing.get(l.id) ?? null }]))
   res.json({
     success: true,
     data: {
@@ -8484,12 +8669,18 @@ router.post('/opening-stock/lines/:id/rate', requirePermission(MODULE, 'approve'
   const { rate } = openingRateBody.parse(req.body)
   const done = await openingControl.setOpeningRate(req.params.id, rate, req.user?.id ?? null)
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'OpeningStockLine', entityId: req.params.id, before: { valuationPending: true }, after: { rate: done.rate, value: done.value, repriced: done.repriced } })
+  const valued = `${done.number} row ${done.row} (${done.item}) valued at ₹${done.rate}: ₹${done.value.toLocaleString('en-IN', { minimumFractionDigits: 2 })}`
   res.json({
     success: true,
-    message: `${done.number} row ${done.row} (${done.item}) valued at ₹${done.rate}: ₹${done.value.toLocaleString('en-IN', { minimumFractionDigits: 2 })} from the opening date.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
+    message: done.onFloor
+      ? `${valued}. Its pieces are on the production floor, so the value stays on the line: they carry no stock value until they are packed.`
+      : `${valued} from the opening date.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
     data: done,
   })
 })
+
+/** "row 3" or "rows 3, 5". */
+const rowWords = (rows: number[]) => `${rows.length === 1 ? 'row' : 'rows'} ${rows.join(', ')}`
 
 const openingChangeBody = zod.object({
   kind: zod.enum(['CORRECTION', 'REVERSAL']),
@@ -8503,9 +8694,11 @@ router.post('/opening-stock/:id/changes', requirePermission(MODULE, 'create'), a
   const body = openingChangeBody.parse(req.body)
   const made = await openingControl.requestChange({ openingStockId: req.params.id, ...body }, req.user?.id ?? null)
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'OpeningStockChange', entityId: made.id, after: { number: made.number, kind: body.kind, reason: body.reason, lines: body.lines?.length ?? 0 } })
+  // Rows taken back on their own (spec §9) are named; a whole entry's reversal and a correction read as before.
+  const rows = body.kind === 'REVERSAL' && Array.isArray(made.lines) ? (made.lines as Array<{ row: number }>).map((l) => l.row) : []
   res.status(201).json({
     success: true,
-    message: `${made.number}: ${body.kind === 'REVERSAL' ? 'reversal' : 'correction'} asked for. It is posted once someone with Inventory → approve approves it.`,
+    message: `${made.number}: ${rows.length ? `taking back ${rowWords(rows)}` : body.kind === 'REVERSAL' ? 'reversal' : 'correction'} asked for. It is posted once someone with Inventory → approve approves it.`,
     data: made,
   })
 })
@@ -8519,10 +8712,28 @@ const openingDecisionBody = zod.object({ note: zod.string().trim().max(500).opti
 router.post('/opening-stock/changes/:id/approve', requirePermission(MODULE, 'approve'), async (req: AuthRequest, res) => {
   const { note } = openingDecisionBody.parse(req.body ?? {})
   const done = await openingControl.approveChange(req.params.id, { id: req.user!.id, isAdmin: isAdmin(req.user) }, note)
-  await writeAuditLog(req, { module: MODULE, action: 'APPROVE', entityType: 'OpeningStockChange', entityId: done.id, after: { number: done.number, kind: done.kind, entry: done.entry, repriced: done.repriced } })
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'APPROVE',
+    entityType: 'OpeningStockChange',
+    entityId: done.id,
+    after: { number: done.number, kind: done.kind, entry: done.entry, repriced: done.repriced, rows: done.rows, removedMos: done.removedMos, closedMos: done.closedMos },
+  })
+  // What a take-back did: stock out of its stores, pieces off the floor (spec §9), and the orders it made removed.
+  const stockRows = done.rows.length - done.floor
+  const what =
+    done.kind !== 'REVERSAL'
+      ? 'corrected'
+      : !done.whole
+        ? `${rowWords(done.rows)} taken back off the production floor`
+        : `taken back — ${[stockRows || !done.floor ? 'its stock out again, its stickers voided' : null, done.floor ? 'its pieces off the production floor' : null].filter(Boolean).join('; ')}`
+  const orders = [
+    done.removedMos.length ? ` ${done.removedMos.join(', ')} removed: made for opening pieces only, and none are left on ${done.removedMos.length === 1 ? 'it' : 'them'}.` : '',
+    done.closedMos.length ? ` ${done.closedMos.join(', ')} closed instead: something else still refers to ${done.closedMos.length === 1 ? 'it' : 'them'}.` : '',
+  ].join('')
   res.json({
     success: true,
-    message: `${done.number} approved: ${done.entry} ${done.kind === 'REVERSAL' ? 'taken back — its stock out again, its stickers voided' : 'corrected'}.${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
+    message: `${done.number} approved: ${done.entry} ${what}.${orders}${done.repriced ? ` ${done.repriced} later ${done.repriced === 1 ? 'movement' : 'movements'} priced again.` : ''}`,
     data: done,
   })
 })
@@ -8568,57 +8779,32 @@ router.get('/opening-stock/:id', requirePermission(MODULE, 'view'), async (req, 
           warehouse: { select: { name: true } },
           department: { select: { name: true } },
           size: { select: { code: true } },
+          // Placed on the Production Floor (spec §6, §7): the order and bundle it became.
+          mo: { select: { moNumber: true } },
+          bundle: { select: { code: true } },
         },
       },
     },
   })
   if (!doc) throw new AppError('That opening stock upload does not exist.', 404, 'NOT_FOUND')
-  res.json({ success: true, data: doc })
+  res.json({ success: true, data: { ...doc, lines: doc.lines.map((l) => ({ ...l, takenBack: l.dedupeKey.includes('|reversed:') })) } })
 })
 
 /*
- * Work in progress and finished goods by process and size, and moving pieces
- * from one process to the next.
+ * Inventory → Process Stock: where every order's pieces are on the production
+ * floor now, read from the floor ledger (docs/superpowers/specs/
+ * 2026-12-15-opening-wip-on-floor-design.md §5). Read-only: pieces move only
+ * on the Production Floor, so there is no move here.
  */
 router.get('/process-stock', requirePermission(MODULE, 'view'), async (req, res) => {
   const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
-  const data = await processStock.processStock({ orderNo: text(req.query.orderNo), itemId: text(req.query.itemId), q: text(req.query.q) })
-  res.json({ success: true, data })
-})
-
-router.post('/process-stock/move', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const data = moveSchema.parse(req.body)
-  await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: data.itemId, qty: l.qty, what: 'Move' })))
-  if (!data.toWarehouseId && !data.toProcessId) throw new AppError('Pick where the pieces go.', 400, 'NO_DESTINATION')
-  const done = await prisma.$transaction(
-    async (tx) => {
-      const toWarehouseId = data.toWarehouseId ?? (await floorFor(tx, data.toProcessId!)).id
-      return processStock.moveStock(tx, { ...data, toWarehouseId }, req.user?.id ?? null)
-    },
-    { timeout: 60_000, maxWait: 20_000 },
-  )
-  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'StockTransfer', entityId: done.id, after: done })
-  res.status(201).json({
-    success: true,
-    message: `${done.transferNumber}: ${done.pieces} moved from ${done.from} to ${done.to}.`,
-    data: done,
+  const data = await processStock.processStock({
+    q: text(req.query.q),
+    stageId: text(req.query.stageId),
+    brandId: text(req.query.brandId),
+    withPieces: ['1', 'true'].includes(text(req.query.withPieces) ?? ''),
   })
-})
-
-const moveSchema = zod.object({
-  itemId: zod.string().min(1, 'Pick the item'),
-  fromWarehouseId: zod.string().min(1, 'Pick where the pieces are'),
-  // Where they go: a place, or a process whose floor is made if it has none yet.
-  toWarehouseId: zod.string().min(1).optional(),
-  toProcessId: zod.string().min(1).optional(),
-  orderNo: zod.string().max(60).optional().nullable(),
-  lotNo: zod.string().max(60).optional().nullable(),
-  bundleNo: zod.string().max(60).optional().nullable(),
-  date: zod.coerce.date().optional(),
-  notes: zod.string().max(500).optional().nullable(),
-  lines: zod
-    .array(zod.object({ sizeId: zod.string().min(1).nullable(), qty: zod.number().nonnegative() }))
-    .min(1, 'Enter the pieces of at least one size'),
+  res.json({ success: true, data })
 })
 
 export default router
