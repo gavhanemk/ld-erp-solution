@@ -810,13 +810,25 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     check('18. a line on stickers sent on with no rolls picked: refused, asking for the rolls or a reason', refused.status === 400 && refused.body?.code === 'PICK_ROLLS_OR_BY_COUNT', [refused.status, refused.body?.code])
     const byCount = await call('POST', JW, { ...body, lines: [{ ...body.lines[0], byCountReason: 'CANT_TELL' }] })
     if (byCount.body?.data?.status === 'PENDING_APPROVAL') await approverCall('POST', `${JW}/${byCount.body.data.id}/approve`, {})
-    const px = await pkg(x.id)
-    check('18. …by count with a reason: sent on, the first job worker\'s sticker closed for it', okay(byCount) && px.status === 'EMPTY', [byCount.status, byCount.body?.message, px])
-    check('18. …the balance rule holds', await balanced([chX.lineId]), await gaps([chX.lineId]))
+    // By count it settles the first job worker's oldest open line (another challan's, when one is older): its stickers close for it.
+    const src = okay(byCount) ? await prisma.jobWorkChallanSource.findMany({ where: { line: { challanId: byCount.body.data.id } }, select: { parentLineId: true, qty: true } }) : []
+    const parents = src.map((x) => x.parentLineId)
+    const closedMoves = okay(byCount) ? await prisma.stockPackageMove.findMany({ where: { referenceId: byCount.body.data.id, referenceType: 'JOB_WORK_SENT_ON_BY_COUNT' }, select: { packageId: true, qty: true } }) : []
+    const closedQty = round3(closedMoves.reduce((t, m) => t + Math.abs(Number(m.qty)), 0))
+    check(
+      "18. …by count with a reason: sent on, the first job worker's stickers on the line it settles closed for the 100",
+      okay(byCount) && round3(src.reduce((t, x) => t + Number(x.qty), 0)) === 100 && closedQty === 100,
+      [byCount.status, byCount.body?.message, src, closedMoves],
+    )
+    check('18. …the balance rule holds', await balanced([chX.lineId, ...parents]), await gaps([chX.lineId, ...parents]))
     if (okay(byCount)) {
       const c = await cancelChallan(byCount.body.data.id)
-      const qx = await pkg(x.id)
-      check('18. …cancelled: the sticker open at the first job worker again, the balance rule holds', okay(c) && qx.status === 'IN_STOCK' && qx.warehouseId === unitA && (await balanced([chX.lineId])), [c.status, c.body?.message, qx])
+      const reopened = await Promise.all(closedMoves.map((m) => pkg(m.packageId)))
+      check(
+        '18. …cancelled: those stickers open at the first job worker again, the balance rule holds',
+        okay(c) && reopened.every((p) => p.status === 'IN_STOCK' && p.warehouseId === unitA) && (await balanced([chX.lineId, ...parents])),
+        [c.status, c.body?.message, reopened],
+      )
     }
     await cancelChallan(chX.id)
   }
@@ -838,6 +850,82 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     await cancelChallan(ch.id)
   }
   void lossReasonPcs
+
+  // ── 21. Rework on stickers, its sticker lost at the job worker: back by count, with the reason ──
+  {
+    const [r] = await makeRolls([100])
+    const ch = await send([r])
+    const back = await receive(ch.orderLineId, { rolls: [{ packageId: r.id, as: 'PROCESSED', backQty: 100, wholeRoll: true }] })
+    const rec = receiptOf(back)!
+    const rl = await lineOf(rec)
+    const q = await call('POST', `${RCV}/inspections`, { returnId: rec, requestId: rid(), lines: [{ returnLineId: rl.id, inspectedQty: 100, passedQty: 0, reworkQty: 100, checks: checksOk, stickers: [{ packageId: r.id, outcome: 'REWORK', qty: 100 }] }] })
+    const rw = okay(q) ? await call('POST', `${RCV}/${rec}/rework`, { requestId: rid(), lines: [{ returnLineId: rl.id, qty: 100, packageIds: [r.id] }] }) : q
+    const rwLine = okay(rw) ? (await prisma.jobWorkChallanLine.findFirstOrThrow({ where: { challanId: rw.body.data.id }, select: { id: true } })).id : null
+    check('21. a roll held for rework goes back on its sticker', okay(back) && okay(q) && okay(rw) && !!rwLine, [back.status, q.status, q.body?.message, rw.status, rw.body?.message])
+    if (rwLine) {
+      const byQty = await call('POST', RCV, { jobWorkerId: A.id, theirChallanNo: `ZZB-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId: ch.orderLineId, challanLineId: rwLine, receivedQty: 100, warehouseId: store.id }] })
+      check('21. …its sticker lost there: by quantity alone it is refused, asking for the rolls or by count', byQty.status === 400 && byQty.body?.code === 'STICKERS_EXPECTED', [byQty.status, byQty.body?.code])
+      const bc = await receive(ch.orderLineId, { byCount: { reason: 'TORN_OR_MISSING', challanLineId: rwLine, rolls: [{ qty: 100 }] } })
+      const bcRec = receiptOf(bc)
+      const made = bcRec ? await prisma.stockPackage.findMany({ where: { sourceType: 'JOB_WORK_RETURN', sourceId: bcRec }, select: { qty: true, grade: true, warehouseId: true } }) : []
+      const line = bcRec ? await prisma.jobWorkReturnLine.findFirst({ where: { returnId: bcRec }, select: { byCountQty: true, byCountReason: true, challanLineId: true } }) : null
+      const p = await pkg(r.id)
+      check(
+        '21. …by count with a reason it comes back on the rework challan: the old sticker closed there, one new sticker of 100 in the hold to inspect',
+        okay(bc) && line?.challanLineId === rwLine && Number(line?.byCountQty) === 100 && line?.byCountReason === 'TORN_OR_MISSING' && p.status === 'EMPTY' && made.length === 1 && Number(made[0].qty) === 100 && made[0].grade === 'Q' && made[0].warehouseId === store.id,
+        [bc.status, bc.body?.message, line, p, made],
+      )
+      check('21. …the balance rule holds on the rework line', await balanced([rwLine]), await gaps([rwLine]))
+      if (bcRec) await undoAndTwin('21', bcRec, [rwLine])
+      const rc = await cancelChallan(rw.body.data.id)
+      check('21. …the rework challan cancelled after: the roll back in the hold, held for rework', okay(rc) && (await pkg(r.id)).warehouseId === store.id, [rc.status, rc.body?.message])
+    }
+    if (okay(q)) await call('PATCH', `${RCV}/inspections/${q.body.data.id}/cancel`, { reason: 'ZZTEST step B: undo the inspection' })
+    if (okay(back)) await cancelReceipt(rec)
+    await cancelChallan(ch.id)
+  }
+
+  // ── 22. Rework of goods with no stickers at all: still back by quantity ──
+  {
+    const catName = 'ZZTEST JW No Stickers'
+    const cat =
+      (await prisma.itemCategory.findUnique({ where: { name: catName }, select: { id: true } })) ??
+      (await prisma.itemCategory.create({ data: { name: catName, trackPackages: false }, select: { id: true } }))
+    await prisma.itemCategory.update({ where: { id: cat.id }, data: { trackPackages: false, isActive: true } })
+    const pcs = await prisma.uOM.findFirstOrThrow({ where: { symbol: { in: ['pcs', 'PCS', 'Pcs'] } }, select: { id: true } })
+    const plainName = 'ZZTEST JW Plain Panel'
+    let plain = (await prisma.item.findFirst({ where: { name: plainName }, select: { id: true } }))?.id
+    if (!plain) {
+      const made = await call('POST', '/masters/items', { name: plainName, categoryId: cat.id, uomId: pcs.id })
+      plain = made.body?.data?.id as string | undefined
+      if (!plain) check('22. a ZZTEST item with no stickers made', false, [made.status, made.body?.message])
+    }
+    if (plain) {
+      const have = (await prisma.$queryRaw<{ qty: number }[]>`select coalesce(sum("inQty" - "outQty"), 0)::float8 qty from ld_erp.stock_ledger where "itemId" = ${plain} and "warehouseId" = ${store.id} and ownership = 'OWNED' and "sizeId" is null and "brandId" is null and grade = 'A'`)[0].qty
+      const adj = await call('POST', '/inventory/adjustments', { warehouseId: store.id, reason: 'ZZTEST plain panels for the step B checks', lines: [{ itemId: plain, countedQty: round3(have + 50), unitRate: 20 }] })
+      if (adj.body?.data?.id) await approverCall('POST', `/inventory/adjustments/${adj.body.data.id}/approve`, {})
+      const out = await call('POST', JW, { fromWarehouseId: store.id, jobWorkerId: A.id, operationId: emb.id, fifoReason: 'Matching lot or shade', lines: [{ itemId: plain, qty: 50 }] })
+      if (out.body?.data?.status === 'PENDING_APPROVAL') await approverCall('POST', `${JW}/${out.body.data.id}/approve`, {})
+      const c = okay(out) ? out.body.data : null
+      const rolls = c ? await prisma.jobWorkChallanRoll.count({ where: { line: { challanId: c.id } } }) : -1
+      const back = c ? await call('POST', RCV, { jobWorkerId: A.id, theirChallanNo: `ZZB-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId: c.lines[0].orderLineId, receivedQty: 50, warehouseId: store.id }] }) : out
+      const rec = receiptOf(back)
+      const rl = rec ? await lineOf(rec) : null
+      const q = rl ? await call('POST', `${RCV}/inspections`, { returnId: rec, requestId: rid(), lines: [{ returnLineId: rl.id, inspectedQty: 50, passedQty: 40, reworkQty: 10, checks: checksOk }] }) : back
+      const rw = okay(q) && rl ? await call('POST', `${RCV}/${rec}/rework`, { requestId: rid(), lines: [{ returnLineId: rl.id, qty: 10 }] }) : q
+      const rwLine = okay(rw) ? await prisma.jobWorkChallanLine.findFirstOrThrow({ where: { challanId: rw.body.data.id }, select: { id: true, _count: { select: { rolls: true } } } }) : null
+      check('22. goods with no stickers: sent, back and inspected by quantity; 10 go back for rework with no stickers', rolls === 0 && okay(back) && okay(q) && okay(rw) && rwLine?._count.rolls === 0, [out.status, out.body?.message, rolls, back.status, back.body?.message, q.status, q.body?.message, rw.status, rw.body?.message])
+      if (rwLine && c) {
+        const rb = await call('POST', RCV, { jobWorkerId: A.id, theirChallanNo: `ZZB-${Date.now().toString().slice(-6)}`, requestId: rid(), lines: [{ orderLineId: c.lines[0].orderLineId, challanLineId: rwLine.id, receivedQty: 10, warehouseId: store.id }] })
+        check('22. …and the rework comes back by quantity, as before', okay(rb) && rb.body?.data?.receipts?.[0]?.challanNumber === rw.body.data.challanNumber, [rb.status, rb.body?.code, rb.body?.message])
+        if (okay(rb)) await cancelReceipt(receiptOf(rb)!)
+        await cancelChallan(rw.body.data.id)
+      }
+      if (okay(q)) await call('PATCH', `${RCV}/inspections/${q.body.data.id}/cancel`, { reason: 'ZZTEST step B: undo the inspection' })
+      if (rec) await cancelReceipt(rec)
+      if (c) await cancelChallan(c.id)
+    }
+  }
 
   // ── B8 on every by-sticker receipt line of the database ──
   {
