@@ -137,6 +137,14 @@ export const ACCESS_CATALOG: AccessModule[] = [
       s('masters.routings', 'Routings', MASTER, ['/masters/routings'], ['/api/masters/routings'], 'Listed under Production in the menu'),
       s('masters.charges', 'Extra Charges', MASTER, ['/masters/charges'], ['/api/masters/charge-types']),
       s('masters.dropdowns', 'Dropdown Lists', MASTER, ['/masters/dropdown-lists'], ['/api/masters/dropdown-values']),
+      // The points a sample's Measurements part picks from (owner, 15 Dec 2026).
+      s(
+        'masters.measurement-parameters',
+        'Measurement Parameters',
+        MASTER,
+        ['/masters/measurement-parameters'],
+        ['/api/masters/measurement-parameters'],
+      ),
       s('masters.warehouses', 'Warehouses', MASTER, ['/masters/warehouses'], ['/api/masters/warehouses']),
       s('masters.bank-accounts', 'Bank Accounts', MASTER, ['/masters/bank-accounts'], ['/api/masters/bank-accounts']),
     ],

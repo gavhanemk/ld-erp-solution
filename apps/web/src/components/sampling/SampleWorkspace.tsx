@@ -27,6 +27,8 @@ import {
   type SampleCloseOutKind,
   type SampleItemOption,
   type SampleNeed,
+  techPackRefFrom,
+  constructionLines,
 } from '@ld-erp/shared'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
@@ -699,6 +701,7 @@ export function SampleWorkspace({
               <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="min-w-0 space-y-4">
                   <SampleFiles
+                    lookups={lookups}
                     request={request}
                     canEdit={can('sampling', 'edit')}
                     closedReason={
@@ -708,8 +711,10 @@ export function SampleWorkspace({
                           ? 'This request has a production handover; its files are kept with it.'
                           : ''
                     }
-                    post={(action, data) => post(action, data)}
+                    // The tech pack is made on the latest round, whichever round is shown.
+                    post={(action, data, roundId) => post(action, data, roundId)}
                     onBusyChange={setFiling}
+                    held={dirty ? 'Save the technical draft first: the tech pack is made from the saved specification.' : ''}
                   />
                   <SampleStyleCard
                     request={request}
@@ -795,6 +800,12 @@ export function SampleWorkspace({
                     key={`${round.id}-${specEpoch}`}
                     initial={round.specification}
                     lookups={lookups}
+                    techPackShown={techPackRefFrom(request.attachments ?? [], round.specification.techPackRef)}
+                    bomsById={request.bomsById ?? {}}
+                    makeBom={async () => {
+                      const updated = await act('MAKE_SAMPLE_BOM', {})
+                      return updated?.rounds.find((r) => r.id === round.id)?.specification ?? null
+                    }}
                     requestStyle={request.style}
                     onChooseStyle={() => setTab('Brief')}
                     requestId={request.id}
@@ -1729,7 +1740,8 @@ function SpecView({ round, lookups }: { round: SampleRound; lookups: Lookups }) 
         <Fact label="Colours & pieces" value={colourSummary(s)} />
         <Fact label="Tech pack" value={s.techPackRef} />
         <Fact label="Pattern" value={s.patternRef} />
-        <Fact label="Construction" value={s.construction} wide />
+        {/* The construction table's filled rows, then the notes (review, 16 Dec 2026). */}
+        <Fact label="Construction" value={constructionLines(s).join('\n')} wide />
         {s.notes.trim() && <Fact label="Notes" value={s.notes} wide />}
       </dl>
 

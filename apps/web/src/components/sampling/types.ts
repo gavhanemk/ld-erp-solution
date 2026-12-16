@@ -1,4 +1,5 @@
 import type {
+  MeasurementPointOption,
   SampleChargeKind,
   SampleCostSheet,
   SampleHandoverBom,
@@ -48,7 +49,15 @@ export interface Lookups {
   /** The materials a sample BOM line can name, as the BOM's picker shows them. */
   items: SampleItemOption[]
   boms: Array<{ id: string; styleId: string; color: string | null; version: string }>
-  routings: Array<Choice & { styleId: string | null; category: string | null; version: number }>
+  routings: Array<
+    Choice & {
+      styleId: string | null
+      category: string | null
+      version: number
+      /** Its steps in order, to tell a sample's route that is still this routing (16 Dec 2026). */
+      steps?: Array<{ operationId: string | null; execution: string }>
+    }
+  >
   /** What a round's making route is built from: the Operation master, in floor order. */
   operations: LookupOperation[]
   departments: Array<Choice & { code: string }>
@@ -60,6 +69,10 @@ export interface Lookups {
   /** For adding a material the masters do not have yet. */
   itemCategories: Array<Choice & { parentId: string | null; departmentId: string | null }>
   uoms: Array<Choice & { symbol: string }>
+  /** Masters → Measurement Parameters, active, in their order: what Measurements picks from. */
+  measurementPoints: MeasurementPointOption[]
+  /** Masters → Dropdown Lists → Garment types in use, as the style form offers them (16 Dec 2026). */
+  garmentTypes?: string[]
 }
 export interface LookupOperation {
   id: string
@@ -331,7 +344,20 @@ export interface SampleRound {
     routingVersion?: number
   } | null
 }
+/** A Masters BOM a round is made from, as the sample reads it (16 Dec 2026, part 2). */
+export interface SampleBomInfo {
+  id: string
+  version: string
+  status: string
+  isActive: boolean
+  colors: string[]
+  color: string | null
+  sampleRecord: boolean
+  lines: Array<{ componentItemId: string; itemName: string; component: string | null; qtyPerUnit: number; wastagePercent: number }>
+}
 export interface SampleRequest {
+  /** The Masters BOMs its rounds are made from, by id (16 Dec 2026, part 2). */
+  bomsById?: Record<string, SampleBomInfo>
   id: string
   number: string
   title: string

@@ -1,13 +1,22 @@
 'use client'
-import { useState } from 'react'
-import { Paperclip } from 'lucide-react'
-import { SAMPLE_MAX_FILES, type SampleAttachment } from '@ld-erp/shared'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { FilePlus2, Paperclip, Shirt, UploadCloud } from 'lucide-react'
+import { SAMPLE_MAX_FILES, emptyTechPackContent, type SampleAttachment } from '@ld-erp/shared'
+import { api, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
-import { AttachmentsBox, type Attachment } from '@/components/purchase/AttachmentsBox'
+import { AttachmentsBox, type Attachment, type AttachmentsBoxHandle } from '@/components/purchase/AttachmentsBox'
+import { FilePreview, FileThumb, isPicture, type PreviewFile } from '@/components/ui/FilePreview'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Section } from '@/components/purchase/Section'
 import { filesFullText } from './samplingFlow'
-import type { SampleRequest } from './types'
+import { styleColours, techPackChangedSince, techPackMaterials } from './techPackForm'
+import { techPackPrinted } from './techPackPages'
+import { TechPackWindow, type TechPackState } from './techPack/TechPackWindow'
+import type { Lookups, SampleRequest } from './types'
+
+const LINKS = '/sampling/attachments'
+/** What the sample needs on file (owner, 15 Dec 2026: "mention what file they need to upload like techpack"). */
+export const FILES_NEEDED = 'Needed: the tech pack. Add photos, patterns or anything else the sample needs.'
 
 /**
  * A sample request's files in one plain box (owner, 12 Dec 2026): the buyer's
@@ -22,25 +31,67 @@ import type { SampleRequest } from './types'
  */
 export function SampleFiles({
   request,
+  lookups,
   canEdit,
   closedReason,
   post,
   onBusyChange,
+  held = '',
 }: {
   request: SampleRequest
+  /** The page's lists: the tech pack names sizes, materials and processes from them. */
+  lookups: Lookups
   /** Sampling edit permission on an open request. */
   canEdit: boolean
   /** Why files can no longer be added or removed, when they cannot. */
   closedReason: string
-  post: (action: string, data: unknown) => Promise<SampleRequest>
+  post: (action: string, data: unknown, roundId?: string) => Promise<SampleRequest>
   onBusyChange: (busy: boolean) => void
+  /** Why Make PDF waits: unsaved specification changes, which it would leave out. */
+  held?: string
 }) {
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<SampleAttachment | null>(null)
   const [busy, setBusy] = useState(false)
+  const [previewing, setPreviewing] = useState<PreviewFile | null>(null)
+  const box = useRef<AttachmentsBoxHandle>(null)
   const files = request.attachments ?? []
   const open = canEdit && !closedReason
-  const full = filesFullText(files)
+  // Our tech pack, made in its own window (15 Dec 2026): after a handover too, never once cancelled.
+  const techPackEdit = (canEdit || can('sampling', 'create')) && !request.cancelledAt
+  const [techPacks, setTechPacks] = useState<TechPackState | null>(null)
+  const [techPackOpen, setTechPackOpen] = useState(false)
+  const [reloadPacks, setReloadPacks] = useState(0)
+  const [madeNote, setMadeNote] = useState('')
+  useEffect(() => {
+    let alive = true
+    api
+      .get<{ data: TechPackState }>(`/sampling/${request.id}/tech-packs`, { fresh: true })
+      .then((r) => alive && setTechPacks(r.data))
+      .catch(() => alive && setTechPacks(null))
+    return () => {
+      alive = false
+    }
+  }, [request.id, files.length, reloadPacks])
+  const versions = techPacks?.versions ?? []
+  // A tech pack version's PDF is kept apart from the limit (15 Dec 2026), as the server counts.
+  const countsTowardLimit = (f: object) => !(f as Pick<SampleAttachment, "techPack">).techPack
+  const full = filesFullText(files.filter(countsTowardLimit))
+  // What the sample would print in a tech pack now, against what the newest version printed (stage 2).
+  const changedSince = useMemo(() => {
+    if (!versions.length || !techPacks?.lastPrinted) return false
+    const colours = styleColours(request.rounds)
+    const now = techPackPrinted({
+      request,
+      round: request.rounds[0],
+      lookups,
+      content: emptyTechPackContent(),
+      colours,
+      materials: techPackMaterials(request.rounds, colours),
+      pictures: {},
+    })
+    return techPackChangedSince(now, techPacks.lastPrinted)
+  }, [request, lookups, techPacks, versions.length])
   const detach = async (reason: string) => {
     if (!removing) return
     setBusy(true)
@@ -56,6 +107,58 @@ export function SampleFiles({
       setBusy(false)
     }
   }
+  // Two blocks (owner, 15 Dec 2026: "one is upload and one is to create techpack").
+  const blockTitle = (icon: React.ReactNode, title: string, text: string) => (
+    <div>
+      <p className="flex items-center gap-1.5 text-sm font-semibold">
+        {icon} {title}
+      </p>
+      <p className="text-muted-foreground mt-0.5 text-xs">{text}</p>
+    </div>
+  )
+  const createBlock = (
+    <div className="border-border flex flex-col gap-2 rounded-lg border p-3">
+      {blockTitle(
+        <FilePlus2 size={15} className="text-primary" />,
+        'Create tech pack',
+        'Our own tech pack, section by section: cover, sketches, construction, materials, colourways, measurements, artwork, labels and packing, revisions and quality. Save a draft to finish later; Make PDF files each version here.'
+      )}
+      {techPackEdit && (
+        <button type="button" className="btn-primary mt-auto h-9 w-fit px-3 text-xs" onClick={() => setTechPackOpen(true)}>
+          <Shirt size={14} /> {techPacks?.draft ? 'Continue tech pack (draft)' : 'Create tech pack'}
+        </button>
+      )}
+      {versions.length > 0 && (
+        <ul className="space-y-1 text-xs" aria-label="Tech pack versions">
+          {versions.map((v) => {
+            const file = files.find((x) => x.id === v.attachmentId)
+            return (
+              <li key={v.id} className="flex flex-wrap items-center gap-x-2">
+                <span className="font-semibold">v{v.version}</span>
+                <span className="text-muted-foreground">
+                  Round {v.revision}
+                  {v.madeAt ? ` · ${formatDate(v.madeAt)}` : ''}
+                  {v.madeByName ? ` · ${v.madeByName}` : ''}
+                </span>
+                {file && (
+                  <button type="button" className="text-primary font-medium hover:underline" onClick={() => setPreviewing(file)}>
+                    Open
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {held && <p className="text-muted-foreground text-xs">{held}</p>}
+      {madeNote && <p className="text-primary text-xs">{madeNote}</p>}
+      {changedSince && (
+        <p className="warn-text text-xs">
+          The sample has changed since v{versions[0].version}: its colours, materials or measurements are not what that PDF shows. Make the PDF again to bring it up to date.
+        </p>
+      )}
+    </div>
+  )
   return (
     <Section icon={Paperclip} title="Files">
       <div className="space-y-3">
@@ -64,13 +167,26 @@ export function SampleFiles({
             {error}
           </p>
         )}
+        <p className="text-muted-foreground text-xs">{FILES_NEEDED}</p>
         {open && full && <p className="text-muted-foreground text-xs">{full}</p>}
+        {/* Files are closed after a handover, but the tech pack is still made and its versions shown. */}
+        {!open && (techPackEdit || versions.length > 0) && createBlock}
         <AttachmentsBox
+          ref={box}
+          zoneTitle={blockTitle(
+            <UploadCloud size={15} className="text-primary" />,
+            'Upload tech pack',
+            'The buyer’s tech pack, photos, patterns or anything else the sample needs.'
+          )}
+          besideZone={open ? createBlock : undefined}
+          onOpen={(f) => setPreviewing(f)}
+          leading={(f) => (isPicture(f) ? <FileThumb linkBasePath={LINKS} file={f} /> : null)}
           basePath="/sampling"
-          linkBasePath="/sampling/attachments"
+          linkBasePath={LINKS}
           recordId={request.id}
           files={files}
           maxFiles={SAMPLE_MAX_FILES}
+          limitFilter={countsTowardLimit}
           // Why a file is kept shows on its lock: one sentence a file was too many.
           keptReasonLine={false}
           uploadBody={{}}
@@ -90,8 +206,27 @@ export function SampleFiles({
           }}
           onBusyChange={onBusyChange}
           onError={setError}
-          emptyText={open ? 'No files yet. Add the buyer’s tech pack, photos or anything else for this sample.' : 'No files on this request.'}
+          emptyText={open ? 'No files yet. Add the buyer’s tech pack, or make our own with Create tech pack.' : 'No files on this request.'}
         />
+        {previewing && <FilePreview linkBasePath={LINKS} file={previewing} onClose={() => setPreviewing(null)} />}
+        {techPackOpen && (
+          <TechPackWindow
+            request={request}
+            lookups={lookups}
+            canEdit={techPackEdit}
+            held={held}
+            post={post}
+            onClose={() => {
+              setTechPackOpen(false)
+              setReloadPacks((n) => n + 1)
+            }}
+            onMade={(message) => {
+              setTechPackOpen(false)
+              setReloadPacks((n) => n + 1)
+              setMadeNote(message)
+            }}
+          />
+        )}
         {removing && (
           <ReasonDialog
             title={`Remove ${removing.fileName}?`}

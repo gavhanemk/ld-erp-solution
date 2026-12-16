@@ -44,6 +44,11 @@ export interface AttachmentsBoxHandle {
    * did not make it, and it can be added again by reopening the document.
    */
   uploadPending: (recordId: string) => Promise<{ failed: string[] }>
+  /**
+   * Files files made on the page rather than chosen (a sample's own tech pack,
+   * 15 Dec 2026), the same three steps as a chosen one. Errors go to onError.
+   */
+  upload: (files: File[]) => Promise<void>
 }
 
 const MAX_FILE_MB = 50
@@ -121,6 +126,17 @@ export const AttachmentsBox = forwardRef<
     onBusyChange?: (busy: boolean) => void
     /** What the list says when there is nothing in it. */
     emptyText?: string
+    /** Opens a file another way than a new tab (a sample's preview, 15 Dec 2026). */
+    onOpen?: (file: Attachment) => void
+    /** What stands before a file's name in place of the clip: a picture's thumbnail, say. Null keeps the clip. */
+    leading?: (file: Attachment) => React.ReactNode
+    /**
+     * A block beside the drop zone, the two side by side above the list (a
+     * sample's "Create tech pack", 15 Dec 2026), with `zoneTitle` over the
+     * drop zone's own block. Left out, the box is as it always was.
+     */
+    besideZone?: React.ReactNode
+    zoneTitle?: React.ReactNode
   }
 >(function AttachmentsBox(
   {
@@ -142,6 +158,10 @@ export const AttachmentsBox = forwardRef<
     describe,
     onBusyChange,
     emptyText = 'Nothing attached yet.',
+    onOpen,
+    leading,
+    besideZone,
+    zoneTitle,
   },
   ref
 ) {
@@ -287,6 +307,9 @@ export const AttachmentsBox = forwardRef<
       setPendingFiles([])
       return { failed }
     },
+    upload: async (made: File[]) => {
+      if (recordId) await uploadNow(made, recordId)
+    },
   }))
 
   const openFile = async (id: string) => {
@@ -326,8 +349,13 @@ export const AttachmentsBox = forwardRef<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fileCount])
 
+  // A block beside the drop zone, each in its own box (a sample's "Create tech pack"); none: as before.
+  const blocks = Boolean(besideZone) && !readOnly
   return (
     <div className="space-y-2">
+      <div className={blocks ? 'grid items-stretch gap-3 md:grid-cols-2' : 'contents'}>
+      <div className={blocks ? 'border-border flex flex-col gap-2 rounded-lg border p-3' : 'contents'}>
+      {blocks && zoneTitle}
       {!readOnly && (
         <label
           onDragOver={(e) => {
@@ -380,6 +408,9 @@ export const AttachmentsBox = forwardRef<
           />
         </label>
       )}
+      </div>
+      {blocks && besideZone}
+      </div>
 
       {fileCount === 0 ? (
         <p className="text-muted-foreground text-xs">{emptyText}</p>
@@ -394,11 +425,11 @@ export const AttachmentsBox = forwardRef<
                 key={f.id}
                 className={`border-border bg-secondary flex items-center gap-2 rounded-lg border px-3 py-1.5 ${note || kept ? 'flex-wrap' : ''}`}
               >
-                <Paperclip size={13} className="text-muted-foreground shrink-0" />
+                {leading?.(f) ?? <Paperclip size={13} className="text-muted-foreground shrink-0" />}
                 <button
                   type="button"
                   className="text-primary min-w-0 flex-1 truncate text-left text-sm underline"
-                  onClick={() => void openFile(f.id)}
+                  onClick={() => (onOpen ? onOpen(f) : void openFile(f.id))}
                   title={`Open ${f.fileName}`}
                 >
                   {f.fileName}

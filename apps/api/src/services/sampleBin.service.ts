@@ -92,6 +92,8 @@ export async function deleteSampleForGood(tx: Tx, id: string) {
   if (blocked) throw new AppError(blocked, 409, 'SAMPLE_NOT_DELETABLE')
   const files = await tx.sampleAttachment.findMany({ where: { requestId: id }, select: { storagePath: true } })
   const round = { round: { requestId: id } }
+  // A tech pack keeps its file, so it goes first.
+  await tx.sampleTechPack.deleteMany({ where: { requestId: id } })
   await tx.sampleAttachment.deleteMany({ where: { requestId: id } })
   await tx.sampleCharge.deleteMany({ where: { requestId: id } })
   await tx.sampleMaterial.deleteMany({ where: round })

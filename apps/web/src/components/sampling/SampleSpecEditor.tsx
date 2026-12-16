@@ -7,14 +7,16 @@ import type {
   SampleSpecContext,
   SampleSpecification,
 } from '@ld-erp/shared'
+import { can } from '@/lib/api'
 import { keyLabel, matches } from '@/lib/keys'
 import { cn } from '@/lib/utils'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
-import type { Lookups } from './types'
+import type { Lookups, SampleBomInfo } from './types'
 import {
   changedTabs,
   fromSpec,
   gapsByTab,
+  lineHasData,
   mergeItems,
   openAdd,
   openParts,
@@ -28,6 +30,7 @@ import {
 import { StyleColoursTab } from './spec/StyleColoursTab'
 import { MeasurementsTab } from './spec/MeasurementsTab'
 import { MaterialsTab } from './spec/MaterialsTab'
+import { SampleBoms } from './spec/SampleBoms'
 import { RouteTab } from './spec/RouteTab'
 
 // The labelled box the sampling screens share; it lives with the editor's parts.
@@ -59,7 +62,16 @@ export function SampleSpecEditor({
   hasBuyer,
   roundItems,
   onItemsFound,
+  techPackShown = '',
+  bomsById = {},
+  makeBom,
 }: {
+  /** A round of typed lines made into Masters BOMs (MAKE_SAMPLE_BOM); the saved specification back. */
+  makeBom?: () => Promise<SampleSpecification | null>
+  /** The Masters BOMs the request's rounds are made from (16 Dec 2026, part 2). */
+  bomsById?: Record<string, SampleBomInfo>
+  /** The newest tech pack made or uploaded (techPackRefFrom), shown in Round details. */
+  techPackShown?: string
   initial: SampleSpecification
   lookups: Lookups
   save: (value: SampleSpecification) => Promise<SampleSpecification | null>
@@ -166,6 +178,12 @@ export function SampleSpecEditor({
     const result = await save(spec)
     if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
   }
+  // Saved with a change made elsewhere: the round's BOMs (16 Dec 2026, part 2).
+  const saveWith = async (next: SpecDraft) => {
+    setDraft(next)
+    const result = await save(toSpec(next))
+    if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
+  }
 
   /*
    * Alt+A on a tab with lines, from a box outside the lines (the keyboard
@@ -207,22 +225,65 @@ export function SampleSpecEditor({
             gaps={byTab.style}
             itemName={itemName}
             onChooseStyle={onChooseStyle}
+            techPackShown={techPackShown}
           />
         )
       case 'measurements':
-        return <MeasurementsTab draft={draft} update={update} lookups={lookups} gaps={byTab.measurements} />
-      case 'materials':
         return (
-          <MaterialsTab
+          <MeasurementsTab
             draft={draft}
             update={update}
-            spec={spec}
             lookups={lookups}
-            items={items}
-            onItemsFound={onItemsFound}
-            hasBuyer={hasBuyer}
-            gaps={byTab.materials}
+            gaps={byTab.measurements}
+            garment={requestStyle?.category ?? null}
           />
+        )
+      case 'materials':
+        return (
+          <div className="space-y-4">
+            {/* A round with typed lines and no BOM keeps its table; any other is made from BOMs (16 Dec 2026). */}
+            {(draft.boms.length > 0 || !draft.lines.some(lineHasData)) && (
+              <SampleBoms
+                draft={draft}
+                saveWith={saveWith}
+                requestStyle={requestStyle}
+                bomsById={bomsById}
+                madeColours={draft.colours.filter((r) => Object.values(r.qty).some((q) => Number(q) > 0)).map((r) => r.colour)}
+              />
+            )}
+            {draft.boms.length === 0 && draft.lines.some(lineHasData) && makeBom && can('masters.bom', 'create') && (
+              <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5 text-sm">
+                <span className="min-w-0 flex-1">
+                  These lines were typed before the sample BOM became the style’s Masters BOM. Make them its BOM, then
+                  change them in the BOM form.
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary h-8 px-3 text-xs"
+                  disabled={busy}
+                  onClick={async () => {
+                    const result = await makeBom()
+                    if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
+                  }}
+                >
+                  Make the BOM from these lines
+                </button>
+              </div>
+            )}
+            {(draft.boms.length > 0 || draft.lines.some(lineHasData)) && (
+              <MaterialsTab
+                draft={draft}
+                update={update}
+                spec={spec}
+                lookups={lookups}
+                items={items}
+                onItemsFound={onItemsFound}
+                hasBuyer={hasBuyer}
+                gaps={byTab.materials}
+                fromBom={draft.boms.length > 0}
+              />
+            )}
+          </div>
         )
       case 'route':
         return (

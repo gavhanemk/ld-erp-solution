@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { countryCode } from '../lib/phone'
-import { isWashSymbol } from '@ld-erp/shared'
+import { isWashSymbol, sameGarment } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
 import { templateSchema } from '../services/sticker/captureFields'
@@ -884,6 +884,55 @@ export const createDropdownValueSchema = dropdownFields.superRefine((d, ctx) =>
 export const updateDropdownValueSchema = dropdownFields
   .partial()
   .superRefine((d, ctx) => worksLikeBuiltIn(d, ctx, false))
+
+/**
+ * A measurement point's name (Masters → Measurement Parameters, 15 Dec 2026),
+ * as the master and a sample's "+ New point" both take it: one space between
+ * words, as long as the sample's Point box allows.
+ */
+export const measurementPointName = z
+  .string()
+  .trim()
+  .min(2, 'Give the point a name, such as Chest ½')
+  .max(100, 'Keep the point’s name under 100 characters')
+  .transform((v) => v.replace(/\s+/g, ' '))
+/** Plus or minus, in the point's unit; empty is no default. */
+export const measurementTolerance = z.preprocess(
+  (v) => (v === '' ? null : v),
+  z
+    .number()
+    .min(0, 'The tolerance cannot be below 0')
+    .max(100, 'Keep the tolerance to 100 or less')
+    // Near enough to a whole number of hundredths: 1.1 × 100 is 110.00000000000001 to a computer.
+    .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, 'Give the tolerance to 2 decimals at most')
+    .nullable()
+    .optional()
+)
+export const measurementUnit = z.enum(['cm', 'in'], { message: 'The unit is cm or inch' })
+const measurementParameterFields = z.object({
+  name: measurementPointName,
+  // Garment types it is for, as Dropdown Lists spells them; none = every garment.
+  garmentTypes: z
+    .array(z.string().trim().max(100))
+    .max(30, 'A point can be for up to 30 garment types')
+    .transform((list) =>
+      list.filter(Boolean).filter((g, i, all) => all.findIndex((x) => sameGarment(x, g)) === i)
+    )
+    .default([]),
+  tolerance: measurementTolerance,
+  unit: measurementUnit.default('cm'),
+  howToMeasure: z
+    .string()
+    .trim()
+    .max(300, 'Keep how to measure under 300 characters')
+    .transform((v) => v || null)
+    .nullable()
+    .optional(),
+  sortOrder: z.number().int().min(0).max(9999).optional(),
+  isActive: z.boolean().optional(),
+})
+export const createMeasurementParameterSchema = measurementParameterFields
+export const updateMeasurementParameterSchema = measurementParameterFields.partial()
 
 export const createItemCategorySchema = z.object({
   name,

@@ -4,6 +4,7 @@ import { userCan, type AuthRequest } from '../middleware/auth'
 import {
   approvedFrom,
   colourKey,
+  normaliseSpec,
   handoverBomLines,
   handoverCostLines,
   handoverReady,
@@ -179,15 +180,23 @@ export async function actOnHandover(
       if (gone.length)
         fail(`${joinAnd(gone)} ${gone.length === 1 ? 'is' : 'are'} no longer one of ${style.code}’s colours. Add ${gone.length === 1 ? 'it' : 'them'} back on the style first.`, 'NOT_STYLE_COLOUR')
 
-      // A BOM Masters has approved: this style's, for the colour or for every colour.
-      const approvedBom = (id: string) =>
+      // The sample's own BOM (16 Dec 2026, part 2): the round a colour was approved in was made
+      // from Masters BOMs; that colour's goes to production as it is, a DRAFT Masters approves.
+      const ownBomOf = (colour: string) => {
+        const f = from.find((x) => colourKey(x.colour) === colourKey(colour))
+        const refs = f ? (normaliseSpec(f.round.specification).boms ?? []) : []
+        return refs.find((r) => !r.colours.length || r.colours.some((c) => colourKey(c) === colourKey(colour)))?.bomId ?? null
+      }
+      const chosen = d.boms.map((b) => ({ ...b, bomId: b.bomId ?? ownBomOf(b.colour) }))
+      // A BOM Masters has approved, or the sample's own: this style's, for the colour or for every colour.
+      const approvedBom = (id: string, colour: string) =>
         tx.bOM.findFirst({
-          where: { id, styleId, isActive: true, status: 'APPROVED' },
+          where: { id, styleId, isActive: true, status: id === ownBomOf(colour) ? { in: ['APPROVED', 'DRAFT'] } : 'APPROVED' },
           include: { lines: { include: { componentItem: { select: { name: true } }, sizes: true } } },
         })
       const existing = new Map<string, NonNullable<Awaited<ReturnType<typeof approvedBom>>>>()
-      for (const b of d.boms.filter((x) => x.bomId)) {
-        const bom = await approvedBom(b.bomId!)
+      for (const b of chosen.filter((x) => x.bomId)) {
+        const bom = await approvedBom(b.bomId!, b.colour)
         // A BOM for several colours (8 Dec 2026) is one of each colour's.
         if (!bom || (!bomColourless(bom) && !bomCovers(bom, b.colour)))
           fail(

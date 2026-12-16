@@ -36,7 +36,7 @@ import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan,
 import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
 import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
-import { styleInDevelopment } from '../lib/styleStage'
+import { bomNotYetApprovable } from '../lib/styleStage'
 import { colourCheck, colourMaster, useMasterSpelling } from '../lib/styleColours'
 import {
   addUsedOnStyles,
@@ -93,6 +93,8 @@ import {
   createHsnCodeSchema,
   createDropdownValueSchema,
   updateDropdownValueSchema,
+  createMeasurementParameterSchema,
+  updateMeasurementParameterSchema,
   createBankAccountSchema,
   createWarehouseSchema,
   createWorkstationSchema,
@@ -2455,6 +2457,28 @@ router.use(
   }),
 )
 
+/*
+ * Measurement points (owner, 15 Dec 2026): what a sample's Measurements part
+ * picks from, with the garment types each is for, a default tolerance and
+ * unit, and how to measure it. Read by whoever makes samples; a sample keeps
+ * a point by its name, so deleting one leaves every sample as it was.
+ */
+router.use(
+  '/measurement-parameters',
+  crudRouter({
+    model: 'measurementParameter',
+    readableAlsoBy: SAMPLE_STYLE_MAKERS,
+    module: MODULE,
+    entityType: 'MeasurementParameter',
+    createSchema: createMeasurementParameterSchema,
+    updateSchema: updateMeasurementParameterSchema,
+    uniqueFields: ['name'],
+    searchFields: ['name', 'howToMeasure'],
+    sortableFields: ['sortOrder', 'name', 'createdAt'],
+    defaultSort: { field: 'sortOrder', order: 'asc' },
+  }),
+)
+
 router.use(
   '/hsn-codes',
   crudRouter({
@@ -3783,6 +3807,8 @@ const bomInclude = {
       brandType: true,
       sizeGroupId: true,
       colors: true,
+      // In sampling or production: a sample's BOM is marked (16 Dec 2026, part 2).
+      stage: true,
       brand: { select: { id: true, name: true } },
     },
   },
@@ -3885,6 +3911,32 @@ async function assertCostDepartmentsExist(rows: IncomingCostLine[] | undefined) 
  * labour, overhead, cost per piece, margin or price — left out of the answer,
  * not merely hidden on the screen.
  */
+/**
+ * The sample round a BOM is the record of (16 Dec 2026, part 2): a round
+ * released from it keeps it as it was, so a change is made on a new version.
+ * Null when no released round was made from it.
+ */
+async function sampleRecordOf(bomId: string) {
+  return prisma.sampleMaterial.findFirst({
+    // Once handed over (the style in production) Masters may change it as any draft (review, 16 Dec 2026).
+    where: { bomId, round: { state: { not: 'DRAFT' } }, bom: { style: { stage: 'DEVELOPMENT' } } },
+    select: { round: { select: { revision: true, request: { select: { number: true } } } } },
+  })
+}
+/** Each BOM with `sampleRecord`: whether a released sample round was made from it. */
+async function withSampleRecord<T extends { id: string }>(boms: T[]): Promise<Array<T & { sampleRecord: boolean }>> {
+  const ids = boms.map((b) => b.id)
+  const kept = ids.length
+    ? await prisma.sampleMaterial.findMany({
+        where: { bomId: { in: ids }, round: { state: { not: 'DRAFT' } }, bom: { style: { stage: 'DEVELOPMENT' } } },
+        select: { bomId: true },
+        distinct: ['bomId'],
+      })
+    : []
+  const set = new Set(kept.map((k) => k.bomId))
+  return boms.map((b) => ({ ...b, sampleRecord: set.has(b.id) }))
+}
+
 function forViewer<T extends object>(req: AuthRequest, bom: T): T {
   if (maySeeCosts(req.user)) return bom
   const {
@@ -4006,9 +4058,8 @@ async function assertBomRefsExist(
     select: { id: true, code: true, sizeGroupId: true, colors: true, stage: true },
   })
   if (!style) throw new AppError('That style no longer exists', 400, 'INVALID_STYLE')
-  // A production BOM is made when a sample is handed over, never while the
-  // style is still being sampled and can change.
-  if (style.stage === 'DEVELOPMENT') throw styleInDevelopment(style.code)
+  // A style still in sampling may have DRAFT BOMs: they are its sample's
+  // materials (16 Dec 2026, part 2). Approving one waits for the handover.
 
   if (colour) {
     const value = colour.value?.trim() || null
@@ -4181,7 +4232,7 @@ router.get('/bom', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
 
   res.json({
     success: true,
-    data: rows.map((row) => forViewer(req, row)),
+    data: (await withSampleRecord(rows)).map((row) => forViewer(req, row)),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   })
 })
@@ -4218,7 +4269,7 @@ router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthR
 router.get('/bom/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const bom = await prisma.bOM.findUnique({ where: { id: req.params.id }, include: bomInclude })
   if (!bom) throw new AppError('BOM not found', 404, 'NOT_FOUND')
-  res.json({ success: true, data: forViewer(req, bom) })
+  res.json({ success: true, data: forViewer(req, (await withSampleRecord([bom]))[0]) })
 })
 
 router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
@@ -4322,7 +4373,7 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
   res.status(201).json({
     success: true,
     ...(warnings.length > 0 ? { message: rateWarning(warnings) } : {}),
-    data: forViewer(req, created!),
+    data: forViewer(req, (await withSampleRecord([created!]))[0]),
   })
 })
 
@@ -4347,6 +4398,15 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     baseSizeId !== undefined ||
     version !== undefined
   const changesContent = changesCosting || changesNotes
+  if (before.status === 'DRAFT' && changesCosting) {
+    const kept = await sampleRecordOf(before.id)
+    if (kept)
+      throw new AppError(
+        `This BOM is the record of sample ${kept.round.request.number} round ${kept.round.revision}. Save your change as a new version.`,
+        409,
+        'BOM_SAMPLE_RECORD',
+      )
+  }
   if (before.status !== 'DRAFT' && changesContent) {
     throw new AppError(
       before.status === 'OBSOLETE'
@@ -4456,7 +4516,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
   res.json({
     success: true,
     ...(warnings.length > 0 ? { message: rateWarning(warnings) } : {}),
-    data: forViewer(req, updated),
+    data: forViewer(req, (await withSampleRecord([updated]))[0]),
   })
 })
 
@@ -4505,8 +4565,9 @@ router.patch(
     })
     const styleNow = await prisma.style.findUnique({
       where: { id: before.styleId },
-      select: { isActive: true, code: true },
+      select: { isActive: true, code: true, stage: true },
     })
+    if (styleNow?.stage === 'DEVELOPMENT') throw bomNotYetApprovable(styleNow.code)
     if (styleNow && !styleNow.isActive) {
       throw new AppError(
         `${styleNow.code} is deactivated, so a BOM for it cannot be approved.`,
@@ -4831,7 +4892,7 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
   res.status(201).json({
     success: true,
     message: `Copied to ${bomName(created!.style.code, targetColour)} v${targetVersion}. It is a draft until you approve it.`,
-    data: forViewer(req, created!),
+    data: forViewer(req, (await withSampleRecord([created!]))[0]),
   })
 })
 
@@ -4841,6 +4902,14 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
     include: { style: { select: { code: true } } },
   })
   if (!before) throw new AppError('BOM not found', 404, 'NOT_FOUND')
+  // A sample's materials are built from it (16 Dec 2026, part 2): it stays while one is.
+  const inSample = await prisma.sampleMaterial.findFirst({
+    // A released round keeps its own rows; only a draft round still being made from it holds it.
+    where: { bomId: before.id, round: { state: 'DRAFT' } },
+    select: { round: { select: { request: { select: { number: true } } } } },
+  })
+  if (inSample)
+    throw new AppError(`Sample ${inSample.round.request.number} is made from this BOM.`, 409, 'BOM_IN_SAMPLE')
 
   /*
    * Deleted for good (3 Dec 2026, the owner: delete on every master, Admin

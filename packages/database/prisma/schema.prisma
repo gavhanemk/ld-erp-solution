@@ -60,6 +60,7 @@ model SampleRequest {
   attachments SampleAttachment[]
   closeOuts   SampleCloseOut[]
   charges     SampleCharge[]
+  techPacks   SampleTechPack[]
   @@index([state, createdAt])
   @@index([styleId])
   @@index([deletedAt])
@@ -89,6 +90,7 @@ model SampleRound {
   jobWorks     SampleJobWork[]
   dispatches   SampleDispatch[]
   charges      SampleCharge[]
+  techPacks    SampleTechPack[]
   @@unique([requestId, revision])
   @@map("sample_rounds")
 }
@@ -263,6 +265,32 @@ model SampleCharge {
   @@map("sample_charges")
 }
 
+/// A sample's tech pack (owner, 15 Dec 2026): the request's draft (version 0,
+/// for its latest round) and its made versions (1, 2… across rounds), each
+/// with the PDF filed in Files. The typed sections are `content`; what was
+/// read from the specification as printed is `printed`.
+model SampleTechPack {
+  id            String            @id @default(cuid())
+  requestId     String
+  request       SampleRequest     @relation(fields: [requestId], references: [id], onDelete: Restrict)
+  roundId       String
+  round         SampleRound       @relation(fields: [roundId], references: [id], onDelete: Restrict)
+  version       Int
+  content       Json
+  printed       Json?
+  attachmentId  String?           @unique
+  attachment    SampleAttachment? @relation(fields: [attachmentId], references: [id], onDelete: Restrict)
+  madeById      String?
+  madeByName    String?
+  madeAt        DateTime?
+  updatedByName String
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  @@unique([requestId, version])
+  @@index([roundId])
+  @@map("sample_tech_packs")
+}
+
 /// Sample pieces sent to the buyer on a Sample Delivery Challan (the SDC
 /// series): which colours and sizes, how and to whom (DISPATCH). Samples are
 /// not stock and not a sale: nothing moves and nothing is billed. Cancelled
@@ -378,7 +406,13 @@ model SampleMaterial {
   waivedBy     String?
   /// The purchase order lines buying it (PurchaseOrderLine.sampleMaterialId).
   poLines     PurchaseOrderLine[]
+  /// The BOM the row was built from (16 Dec 2026, part 2); none on rows typed before.
+  bomId       String?
+  bom         BOM?    @relation(fields: [bomId], references: [id], onDelete: Restrict)
+  /// That BOM line's quantity a piece per size, by size id, when it has them.
+  sizeQty     Json?
   @@index([roundId])
+  @@index([bomId])
   @@map("sample_materials")
 }
 
@@ -447,6 +481,8 @@ model SampleAttachment {
   uploadedById String
   uploadedBy   User @relation("SampleAttachmentUploadedBy", fields: [uploadedById], references: [id])
   createdAt    DateTime @default(now())
+  /// A made tech pack version that keeps this file (never removed while it does).
+  techPack     SampleTechPack?
   @@index([requestId])
   @@index([roundId])
   @@map("sample_attachments")
@@ -1663,6 +1699,8 @@ model BOM {
   updatedAt     DateTime  @updatedAt
 
   lines     BOMLine[]
+  /// Sample material rows built from this BOM (a sample's draft BOM, 16 Dec 2026).
+  sampleMaterials SampleMaterial[]
   costLines BOMCostLine[]
   copies    BOM[]         @relation("BOMCopy")
   moLines   MOLine[]
@@ -8989,6 +9027,28 @@ model LossReason {
   jobWorkLostLines JobWorkReturnLine[] @relation("JobWorkReturnLostReason")
   jobWorkProposals JobWorkProposal[]   @relation("JobWorkProposalReason")
   @@map("loss_reasons")
+}
+
+/// Masters → Measurement Parameters (owner, 15 Dec 2026): the points a
+/// sample's Measurements part picks from — Chest ½, Length, Sleeve — with the
+/// garment types each is for (none = every garment), a default tolerance and
+/// unit, and how to measure it. A sample keeps a point by its name, so
+/// nothing points at a row here.
+model MeasurementParameter {
+  id           String   @id @default(cuid())
+  name         String   @unique
+  /// Words from Dropdown Lists → Garment Type; empty = every garment.
+  garmentTypes String[] @default([])
+  tolerance    Decimal? @db.Decimal(6, 2)
+  /// "cm" or "in".
+  unit         String   @default("cm")
+  howToMeasure String?
+  sortOrder    Int      @default(0)
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("measurement_parameters")
 }
 
 /// One roll laid on a rolls-recorded lay (docs/16 R8–R14). The roll must

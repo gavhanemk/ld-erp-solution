@@ -6,6 +6,7 @@ import { nextDocumentNumber } from '../lib/docNumber'
 import { ITEM_SHADE } from '../lib/fabric'
 import { pickAVariantText, variantParentsAmong, type VariantParent } from '../lib/variants'
 import { createStyleRecord, prepareStyleInput } from '../lib/styleSave'
+import { assertAssignable } from './garmentType.service'
 import { MAX_FILE_BYTES, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
 import { packageRule, positionOf } from './package.service'
@@ -25,7 +26,8 @@ export const storeLineStores: Prisma.WarehouseWhereInput = {
   isActive: true,
   kind: { notIn: [...NOT_OFFERED_KINDS, ...STORE_LINE_REFUSED_KINDS] },
 }
-import { checkRouteSteps } from './route.service'
+import { checkRouteSteps, routingsFor } from './route.service'
+import { nextBomVersion } from './bom.service'
 import { assertContractorsFit } from './routing.service'
 import { liveSampleOrders, sampleOrderLine, sampleOrderSelect } from './sampleSourcing.service'
 import { MAKING_COST_ACTIONS, actOnMaking, makingSteps, syncMaking } from './sampleMaking.service'
@@ -46,18 +48,26 @@ import {
   cellCount,
   lineRequiredQty,
   normaliseSpec,
+  startingConstruction,
+  techPackRefFrom,
+  withoutUnmadeColours,
   repeatedBomLines,
   sampleSpecGaps,
   sizesInUse,
   type SampleAttachmentKind,
   type SampleBomLine,
+  type SampleRoundBom,
+  type MeasurementPointOption,
   type SampleItemOption,
   type SampleMaterialType,
   type SampleRouteStep,
   type SampleSpecification,
 } from '../../../../packages/shared/src/sampling'
+import { normaliseTechPackContent } from '../../../../packages/shared/src/techPack'
+import { bomColours, materialsFromBoms, type BomForSample } from '../../../../packages/shared/src/sampleBom'
 import {
   createSampleSchema,
+  makeTechPackSchema,
   sampleAttachSchema,
   sampleCreateStyleSchema,
   sampleDetachSchema,
@@ -97,6 +107,12 @@ export const sampleStyleSelect = {
   sizeGroupId: true,
   colors: true,
   isActive: true,
+  // How it is made, shown above the construction table and on the tech pack's cover (16 Dec 2026).
+  collarType: true,
+  sleeveType: true,
+  fit: true,
+  gsm: true,
+  fabricItem: { select: { name: true } },
 } satisfies Prisma.StyleSelect
 /** An item as the sample BOM's picker reads it (sampleItemOption). */
 export const sampleItemSelect = {
@@ -183,7 +199,11 @@ export const sampleInclude = {
   },
   attachments: {
     orderBy: { createdAt: 'asc' as const },
-    include: { uploadedBy: { select: { id: true, name: true } } },
+    include: {
+      uploadedBy: { select: { id: true, name: true } },
+      // A made tech pack version keeps its PDF (15 Dec 2026).
+      techPack: { select: { version: true } },
+    },
   },
 } satisfies Prisma.SampleRequestInclude
 /**
@@ -223,12 +243,56 @@ export async function sampleDetail(
   // to say what production acceptance still waits for.
   const handedOver = row.rounds.find((r) => r.handover)
   const handoverBoms = handedOver ? await handoverBomStatus(tx, handedOver.handover) : []
+  // The Masters BOMs its rounds are made from (16 Dec 2026, part 2), read with sampling's own rights.
+  const bomIds = [...new Set(row.rounds.flatMap((r) => (normaliseSpec(r.specification).boms ?? []).map((b) => b.bomId)))]
+  const bomRows = bomIds.length
+    ? await tx.bOM.findMany({
+        where: { id: { in: bomIds } },
+        include: {
+          lines: { orderBy: { sortOrder: 'asc' }, include: { componentItem: { select: { name: true } }, sizes: true } },
+        },
+      })
+    : []
+  const kept = bomIds.length
+    ? new Set(
+        (
+          await tx.sampleMaterial.findMany({
+            where: { bomId: { in: bomIds }, round: { state: { not: 'DRAFT' } }, bom: { style: { stage: 'DEVELOPMENT' } } },
+            select: { bomId: true },
+            distinct: ['bomId'],
+          })
+        ).map((k) => k.bomId)
+      )
+    : new Set<string | null>()
+  const bomsById = Object.fromEntries(
+    bomRows.map((b) => [
+      b.id,
+      {
+        id: b.id,
+        version: b.version,
+        status: b.status,
+        isActive: b.isActive,
+        colors: b.colors,
+        color: b.color,
+        sampleRecord: kept.has(b.id),
+        lines: b.lines.map((l) => ({
+          componentItemId: l.componentItemId,
+          itemName: l.componentItem.name,
+          component: l.component,
+          qtyPerUnit: n(l.qtyPerUnit),
+          wastagePercent: n(l.wastagePercent),
+          sizes: l.sizes.map((z) => ({ sizeId: z.sizeId, qtyPerUnit: n(z.qtyPerUnit) })),
+        })),
+      },
+    ])
+  )
   // Every reader (the request, its print, every action) sees each round's
   // specification in today's shape, however old the round.
   return {
     ...row,
     pool,
     handoverBoms,
+    bomsById,
     rounds: row.rounds.map((r) => ({
       ...r,
       specification: normaliseSpec(r.specification),
@@ -303,11 +367,14 @@ export async function createSample(tx: Tx, data: z.infer<typeof createSampleSche
     construction: '',
     techPackRef: '',
     patternRef: '',
+    constructionRows: startingConstruction(),
     colours: [],
     measurements: [],
     route: await routeTemplate(tx),
+    routeFrom: null,
     materials: [],
     notes: '',
+    reason: '',
   }
   await tx.sampleRound.create({
     data: { requestId: request.id, revision: 1, specification: json(specification) },
@@ -395,6 +462,8 @@ interface MaterialRow {
   usedQty: unknown
   wasteQty: unknown
   item?: { name: string } | null
+  bomId?: string | null
+  sizeQty?: unknown
 }
 /** A row as the specification's copy of it lists it. */
 function bomLineOf(m: MaterialRow): SampleBomLine {
@@ -412,6 +481,85 @@ function bomLineOf(m: MaterialRow): SampleBomLine {
     source: asMaterialSource(m.source),
     estRate: m.estRate === null || m.estRate === undefined ? null : n(m.estRate),
     remarks: m.remarks,
+    ...(m.bomId ? { bomId: m.bomId } : {}),
+    ...(m.sizeQty && typeof m.sizeQty === 'object' && Object.keys(m.sizeQty as object).length
+      ? { sizeQty: Object.fromEntries(Object.entries(m.sizeQty as Record<string, unknown>).map(([k, v]) => [k, n(v)])) }
+      : {}),
+  }
+}
+
+/**
+ * The Masters BOMs a round is made from (16 Dec 2026, part 2), checked: each
+ * the request style's own, in use, and named once. Each ref's version and
+ * colours are read again from its BOM.
+ */
+async function roundBoms(tx: Tx, styleId: string, refs: SampleRoundBom[]) {
+  const ids = refs.map((r) => r.bomId)
+  if (new Set(ids).size !== ids.length) fail('A BOM is listed twice on this round.', 'BOM_TWICE')
+  const rows = await tx.bOM.findMany({
+    where: { id: { in: ids } },
+    include: {
+      lines: {
+        orderBy: { sortOrder: 'asc' },
+        include: { componentItem: { select: { category: { select: { name: true } } } }, sizes: true },
+      },
+    },
+  })
+  const boms: Array<BomForSample & { copiedFromId: string | null }> = []
+  for (const id of ids) {
+    const b = rows.find((x) => x.id === id)
+    if (!b) fail('A BOM this round is made from no longer exists. Pick it again.', 'BOM_OBSOLETE')
+    if (b!.styleId !== styleId) fail('That BOM is for another style. Make one for this sample’s style.', 'BOM_NOT_STYLE')
+    if (b!.status === 'OBSOLETE' || !b!.isActive)
+      fail(`BOM v${b!.version} is obsolete. Make the change on a new version.`, 'BOM_OBSOLETE')
+    boms.push({
+      id: b!.id,
+      copiedFromId: b!.copiedFromId,
+      version: b!.version,
+      colors: b!.colors,
+      color: b!.color,
+      lines: b!.lines.map((l) => ({
+        componentItemId: l.componentItemId,
+        component: l.component,
+        departmentId: l.departmentId,
+        qtyPerUnit: n(l.qtyPerUnit),
+        wastagePercent: n(l.wastagePercent),
+        unitCost: l.unitCost === null ? null : n(l.unitCost),
+        categoryName: l.componentItem?.category?.name ?? null,
+        sizes: l.sizes.map((z) => ({ sizeId: z.sizeId, qtyPerUnit: n(z.qtyPerUnit) })),
+      })),
+    })
+  }
+  return boms
+}
+/**
+ * A round made from BOMs: its rows built from their lines, what was set for
+ * this sample on a row kept (by its id, else found again by BOM, material,
+ * colour and part), and its BOM list refreshed. Null for a round of typed lines.
+ */
+async function fromRoundBoms(
+  tx: Tx,
+  spec: Pick<SampleSpecification, 'colours' | 'boms' | 'styleId'>,
+  styleId: string | null,
+  rows: SampleBomLine[],
+  sent: SampleBomLine[] | undefined
+) {
+  if (!spec.boms?.length) return null
+  if (!styleId) fail('Make or link the style before picking its BOM.', 'NO_STYLE')
+  const boms = await roundBoms(tx, styleId!, spec.boms)
+  const settings = new Map((sent ?? []).filter((l) => l.id).map((l) => [l.id!, l]))
+  // A row of the version a BOM was copied from is found again on the copy (review, 16 Dec 2026).
+  const copiedTo = new Map(boms.filter((b) => b.copiedFromId).map((b) => [b.copiedFromId!, b.id]))
+  const previous = rows.map((was) => {
+    const r = was.bomId && copiedTo.has(was.bomId) ? { ...was, bomId: copiedTo.get(was.bomId)! } : was
+    const s = r.id ? settings.get(r.id) : undefined
+    return s
+      ? { ...r, source: s.source, requiredOverride: s.requiredOverride, requiredQty: s.requiredQty, overrideReason: s.overrideReason, estRate: s.estRate, remarks: s.remarks }
+      : r
+  })
+  return {
+    materials: materialsFromBoms(spec, boms, previous),
+    boms: boms.map((b) => ({ bomId: b.id, version: b.version, colours: bomColours(b) })),
   }
 }
 const byListing = (a: { sequence: number; id: string }, b: { sequence: number; id: string }) =>
@@ -567,6 +715,8 @@ async function syncBomRows(
         ownership: l.source === 'BUYER_SUPPLIED' ? ('CUSTOMER_OWNED' as const) : ('OWNED' as const),
         estRate: l.estRate,
         remarks: l.remarks.trim(),
+        bomId: l.bomId ?? null,
+        sizeQty: (l.sizeQty ?? {}) as Prisma.InputJsonValue,
       },
     }
   })
@@ -669,23 +819,145 @@ export async function routingAsRoute(tx: Tx, routingId: string): Promise<SampleR
     },
   })
   if (!routing) throw new AppError('That routing is not in use.', 404, 'NOT_FOUND')
-  return routing.steps.map((s) => {
-    const outside = s.execution === 'OUTSOURCED'
-    return {
-      operationId: s.operationId,
-      name: s.operation.name,
-      kind: s.operation.kind,
-      // The process's own department, which a sample step keeps (fitRoute);
-      // the same as the routing's unless the process has moved since.
-      departmentId: s.operation.departmentId,
-      execution: s.execution,
-      // A step done outside has no floor contractor on a sample's route.
-      contractorId: outside ? null : s.contractorId,
-      vendorId:
-        outside && s.workstation?.type === 'JOB_WORK' ? (s.workstation.supplierId ?? null) : null,
-      instructions: s.instructions ?? s.operation.instructions ?? '',
-    }
+  return routing.steps.map(routeStepOf)
+}
+/** One routing step as a sample's route step: no rates; an outside step takes its job-work unit. */
+function routeStepOf(s: {
+  operationId: string
+  contractorId: string | null
+  execution: 'IN_HOUSE' | 'OUTSOURCED'
+  instructions: string | null
+  operation: { name: string; kind: SampleRouteStep['kind']; departmentId: string; instructions: string | null }
+  workstation: { type: string; supplierId: string | null } | null
+}): SampleRouteStep {
+  const outside = s.execution === 'OUTSOURCED'
+  return {
+    operationId: s.operationId,
+    name: s.operation.name,
+    kind: s.operation.kind,
+    // The process's own department, which a sample step keeps (fitRoute);
+    // the same as the routing's unless the process has moved since.
+    departmentId: s.operation.departmentId,
+    execution: s.execution,
+    // A step done outside has no floor contractor on a sample's route.
+    contractorId: outside ? null : s.contractorId,
+    vendorId:
+      outside && s.workstation?.type === 'JOB_WORK' ? (s.workstation.supplierId ?? null) : null,
+    instructions: s.instructions ?? s.operation.instructions ?? '',
+  }
+}
+/**
+ * A routing drafted on a sample's style form (the Masters style form, 15 Dec
+ * 2026) as the sample's route: the same steps routingAsRoute would give once
+ * saved. A style in sampling may not have a routing of its own, so the
+ * routing lives on as the round's route, and becomes a production routing at
+ * handover as every sample's route does.
+ */
+async function draftRoutingAsRoute(
+  tx: Tx,
+  steps: Array<{ sequence: number; operationId: string; workstationId?: string | null; contractorId?: string | null; execution: 'IN_HOUSE' | 'OUTSOURCED'; instructions?: string | null }>
+): Promise<SampleRouteStep[]> {
+  const ops = await tx.operation.findMany({
+    where: { id: { in: steps.map((s) => s.operationId) } },
+    select: { id: true, name: true, kind: true, departmentId: true, instructions: true },
   })
+  const wsIds = steps.map((s) => s.workstationId).filter((x): x is string => !!x)
+  const stations = wsIds.length
+    ? await tx.workstation.findMany({ where: { id: { in: wsIds } }, select: { id: true, type: true, supplierId: true } })
+    : []
+  return [...steps]
+    .sort((a, b) => a.sequence - b.sequence)
+    .flatMap((s) => {
+      const operation = ops.find((o) => o.id === s.operationId)
+      if (!operation) fail('A step of that routing names a process no longer in use.', 'NOT_FOUND')
+      return [
+        routeStepOf({
+          operationId: s.operationId,
+          contractorId: s.contractorId ?? null,
+          execution: s.execution,
+          instructions: s.instructions ?? null,
+          operation: operation!,
+          workstation: stations.find((w) => w.id === s.workstationId) ?? null,
+        }),
+      ]
+    })
+}
+/**
+ * The routing picked or made on a sample's style form, as its draft round's
+ * route (owner, 15 Dec 2026: "if routing is configured in the Style Form, it
+ * should automatically appear prefilled in the Specification. Users can
+ * modify it"). Picked on purpose, it takes the place of the draft's route —
+ * a new request's starting one, usually — and stays the sample's own to
+ * change. The form sends one only when somebody picks or makes one.
+ */
+async function routeFromStyleForm(
+  tx: Tx,
+  requestId: string,
+  from: { newRouting?: { steps: Parameters<typeof draftRoutingAsRoute>[1] }; assignedRoutingId?: string | null }
+): Promise<'filled' | null> {
+  const steps = from.newRouting
+    ? await draftRoutingAsRoute(tx, from.newRouting.steps)
+    : from.assignedRoutingId
+      ? await routingAsRoute(tx, from.assignedRoutingId)
+      : null
+  if (!steps?.length) return null
+  const draft = await tx.sampleRound.findFirst({
+    where: { requestId, state: 'DRAFT' },
+    orderBy: { revision: 'desc' },
+    select: { id: true, specification: true },
+  })
+  if (!draft) return null
+  const spec = normaliseSpec(draft.specification)
+  const route = await fitRoute(tx, steps)
+  // A routing picked is remembered, for handover to use it again; one made here is not a routing yet.
+  const routeFrom = from.newRouting ? null : (from.assignedRoutingId ?? null)
+  await tx.sampleRound.update({ where: { id: draft.id }, data: { specification: json({ ...spec, route, routeFrom }) } })
+  return 'filled'
+}
+/**
+ * The routing the style already has, as the draft round's route (owner, 16 Dec
+ * 2026: "automatically prefill previously configured routing"): the first that
+ * fits of its own, the one chosen for it, its garment type's and any style's,
+ * as orders are offered them (routingsFor). Only round 1's route nobody has
+ * changed yet is filled: none, or the usual one a new request starts on, step
+ * for step with who does it and its instructions (review, 16 Dec 2026). A
+ * routing that can no longer be used (a process, contractor or unit switched
+ * off) is passed over: filling the route never stops the style being made.
+ */
+async function routeFromStyle(tx: Tx, requestId: string, styleId: string): Promise<'filled' | null> {
+  const draft = await tx.sampleRound.findFirst({
+    where: { requestId, state: 'DRAFT' },
+    orderBy: { revision: 'desc' },
+    select: { id: true, revision: true, specification: true },
+  })
+  if (!draft || draft.revision !== 1) return null
+  const spec = normaliseSpec(draft.specification)
+  const usual = await routeTemplate(tx)
+  const sameStep = (a: SampleRouteStep, b: SampleRouteStep) =>
+    a.operationId === b.operationId &&
+    a.execution === b.execution &&
+    (a.contractorId ?? null) === (b.contractorId ?? null) &&
+    (a.vendorId ?? null) === (b.vendorId ?? null) &&
+    (a.instructions ?? '').trim() === (b.instructions ?? '').trim()
+  const untouched =
+    !spec.route.length || (spec.route.length === usual.length && spec.route.every((st, i) => sameStep(st, usual[i])))
+  if (!untouched) return null
+  for (const routing of (await routingsFor(tx, [styleId])).filter((r) => !r.problem)) {
+    let route: SampleRouteStep[]
+    try {
+      route = await fitRoute(tx, await routingAsRoute(tx, routing.id))
+    } catch (e) {
+      if (e instanceof AppError) continue
+      throw e
+    }
+    if (!route.length) continue
+    await tx.sampleRound.update({
+      where: { id: draft.id },
+      data: { specification: json({ ...spec, route, routeFrom: routing.id }) },
+    })
+    return 'filled'
+  }
+  return null
 }
 /**
  * A route checked against the masters and filled in from them: each step
@@ -826,7 +1098,12 @@ async function completeSpec(
   raw: unknown,
   owner: { brandId: string; customerId: string | null; styleId: string | null }
 ) {
-  const parsed = sampleSpecificationSchema.parse(raw)
+  // The round's reason is kept by the server (NEW_ROUND), never taken from what is sent.
+  const { reason: _sent, ...sent } = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const read = sampleSpecificationSchema.parse(sent)
+  // Made from Masters BOMs: its rows come from their lines (16 Dec 2026, part 2).
+  const built = await fromRoundBoms(tx, read, owner.styleId ?? (read.styleId || null), round.materials.map(bomLineOf), read.materials)
+  const parsed = built ? { ...read, ...built } : read
   await shareStyle(tx, parsed.styleId)
   const s = await validateSpec(tx, parsed, owner)
   const full: SampleSpecification = { ...s, route: await fitRoute(tx, s.route) }
@@ -876,8 +1153,10 @@ const STYLE_FIXED =
  */
 export function attachmentLock(
   request: { cancelledAt: Date | null; rounds: Array<RoundState & { handover: unknown }> },
-  file: { roundId: string | null; kind: string; createdAt: Date }
+  file: { roundId: string | null; kind: string; createdAt: Date; techPack?: { version: number } | null }
 ): string | null {
+  // A made tech pack version is never changed, so neither is its PDF (15 Dec 2026).
+  if (file.techPack) return `Kept with tech pack v${file.techPack.version}.`
   if (request.cancelledAt) return 'This request is cancelled; its files are kept with it.'
   if (request.rounds.some((x) => x.handover))
     return 'This request has a production handover; its files are kept with it.'
@@ -908,8 +1187,10 @@ export function fileLimitProblem(
     cancelledAt: Date | null
     rounds: Array<RoundState & { handover: unknown }>
   },
-  files: Array<{ roundId: string | null; kind: string; createdAt: Date }>
+  all: Array<{ roundId: string | null; kind: string; createdAt: Date; techPack?: { version: number } | null }>
 ): string | null {
+  // A tech pack version's PDF is kept apart from the limit (15 Dec 2026).
+  const files = all.filter((f) => !f.techPack)
   if (files.length < SAMPLE_MAX_FILES) return null
   // A request from before the limit may hold more than it allows.
   const has = `${request.number} already has ${files.length} files${files.length > SAMPLE_MAX_FILES ? ` (${SAMPLE_MAX_FILES} at most)` : ''}`
@@ -927,6 +1208,46 @@ export function fileLimitProblem(
  * removing that row would delete the file under the kept one.
  */
 const STORED_FILE_NAME = /^[a-z0-9]{1,8}-[A-Za-z0-9_.-]{1,80}$/
+/** A tech pack version's PDF as Make PDF names it (techPackVersionFileName). */
+const TECH_PACK_FILE = /^Tech pack \S+ R\d+ v\d+ \d{1,2}-[A-Z][a-z]{2}-\d{4}\.pdf$/
+
+/**
+ * A file the browser has put in storage, checked before it is filed on the
+ * request (ATTACH, and a tech pack's Make PDF): its path was handed out for
+ * this request, no row names it yet, and storage holds it within the size
+ * limit. Gives what storage says it is.
+ */
+async function storedFileFor(tx: Tx, requestId: string, storagePath: string) {
+  // A path is handed out for one request only; this stops it being replayed on another.
+  const [folder, docId, name, ...rest] = storagePath.split('/')
+  if (folder !== SAMPLE_FILE_FOLDER || docId !== requestId || !name || rest.length)
+    throw new AppError('That file does not belong to this request', 400, 'WRONG_DOCUMENT')
+  if (!STORED_FILE_NAME.test(name))
+    throw new AppError(
+      'That file location is not one this server hands out. Upload the file again.',
+      400,
+      'BAD_STORAGE_PATH'
+    )
+  // Ignoring capitals, as a Windows disk does: one stored file, one row.
+  if (
+    await tx.sampleAttachment.findFirst({
+      where: { storagePath: { equals: storagePath, mode: 'insensitive' } },
+      select: { id: true },
+    })
+  )
+    fail('That file is already attached.', 'ALREADY_ATTACHED')
+  // The size as storage has it, not as the browser said.
+  const { sizeBytes, mimeType } = await statObject(storagePath)
+  if (sizeBytes > MAX_FILE_BYTES) {
+    await removeObject(storagePath).catch(() => {})
+    throw new AppError(
+      `That file is ${(sizeBytes / 1024 / 1024).toFixed(1)}MB. The limit is ${MAX_FILE_BYTES / 1024 / 1024}MB.`,
+      400,
+      'FILE_TOO_LARGE'
+    )
+  }
+  return { sizeBytes, mimeType }
+}
 
 /**
  * A draft specification moved onto another style, or off one. What still fits
@@ -936,6 +1257,10 @@ const STORED_FILE_NAME = /^[a-z0-9]{1,8}-[A-Za-z0-9_.-]{1,80}$/
  * changed. Lines for every colour stay, their quantities worked out again for
  * what is left. Drafts have nothing issued, so no line is held back. Says
  * what each draft lost, for the event.
+ *
+ * `add` puts colours of the style into the grid with no pieces yet, so only
+ * the pieces are typed (16 Dec 2026): every colour of a new style; a linked
+ * style's colours when the grid is empty; a colour newly added to the style.
  */
 async function refitDrafts(
   tx: Tx,
@@ -947,7 +1272,8 @@ async function refitDrafts(
     materials: MaterialRow[]
   }>,
   style: { id: string; colors: string[]; sizeGroupId: string | null } | null,
-  customerId: string | null
+  customerId: string | null,
+  add?: { colours: string[]; onlyWhenEmpty?: boolean }
 ) {
   const drafts = rounds.filter((x) => x.state === 'DRAFT')
   if (!drafts.length) return undefined
@@ -979,6 +1305,13 @@ async function refitDrafts(
       sizesDropped += row.sizes.length - sizes.length
       return [{ colour: own, sizes }]
     })
+    let coloursAdded = 0
+    if (add && (!add.onlyWhenEmpty || !s.colours.length))
+      for (const colour of add.colours) {
+        if (colours.some((r) => r.colour.toLowerCase() === colour.toLowerCase())) continue
+        colours.push({ colour, sizes: [] })
+        coloursAdded++
+      }
     const measurements = s.measurements.filter((x) => fits(x.sizeId))
     const next: SampleSpecification = { ...s, styleId: style?.id ?? '', colours, measurements }
     const kept = new Set(colours.map((c) => c.colour.toLowerCase()).filter(Boolean))
@@ -996,6 +1329,7 @@ async function refitDrafts(
     report.push({
       revision: draft.revision,
       coloursDropped,
+      ...(coloursAdded ? { coloursAdded } : {}),
       sizesDropped,
       measurementsDropped: s.measurements.length - measurements.length,
       materialsDropped: before.length - lines.length,
@@ -1136,7 +1470,10 @@ export async function actOnSample(
     'FINALISE_COST',
     'REOPEN_COST',
   ].includes(cmd.action)
-  grant(actor, 'sampling', approver ? 'approve' : 'edit')
+  // A tech pack is made by whoever may make or edit a sample (15 Dec 2026).
+  if (cmd.action === 'MAKE_TECH_PACK') {
+    if (!userCan(actor, 'sampling', 'create') && !userCan(actor, 'sampling', 'edit')) grant(actor, 'sampling', 'edit')
+  } else grant(actor, 'sampling', approver ? 'approve' : 'edit')
   if (
     ['ATTACH', 'DETACH', 'CREATE_STYLE', 'LINK_STYLE', 'UPDATE_STYLE'].includes(cmd.action) &&
     request.rounds.some((x) => x.handover)
@@ -1203,6 +1540,17 @@ export async function actOnSample(
         season: next(d.season, request.season),
         garmentCategory: next(d.garmentCategory, request.garmentCategory),
       }
+      // Once the request has its style, the style holds its season and garment type (16 Dec 2026).
+      const word = (v: string | null | undefined) => (v ?? '').trim().toLowerCase()
+      if (
+        request.style &&
+        ((d.season !== undefined && word(intake.season) !== word(request.style.season)) ||
+          (d.garmentCategory !== undefined && word(intake.garmentCategory) !== word(request.style.category)))
+      )
+        fail(
+          `Season and garment type come from style ${request.style.code}. Change them with Edit style.`,
+          'FROM_STYLE'
+        )
       await tx.sampleRequest.update({
         where: { id },
         data: { ...d, ...intake, requiredAt: d.requiredAt ? new Date(d.requiredAt) : null },
@@ -1210,24 +1558,99 @@ export async function actOnSample(
       detail = { reason, before, after: { ...d, ...intake } }
       break
     }
+    case 'MAKE_SAMPLE_BOM': {
+      // A round typed before the sample BOM was the Masters BOM (16 Dec 2026, part 2): its
+      // lines become DRAFT BOMs of its style — one for every colour when no line names a
+      // colour, else one per colour it makes — and the round is made from them.
+      if (round.state !== 'DRAFT') fail('Released specifications are frozen. Make a new round to change them.')
+      if ((spec.boms ?? []).length) fail('This round is already made from a BOM.', 'HAS_BOM')
+      if (!userCan(actor, 'masters.bom', 'create')) fail('Making a BOM needs Masters → BOM rights.', 'FORBIDDEN')
+      const styleId = request.styleId
+      if (!styleId) fail('Make or link the style first: the BOM is the style’s.', 'NO_STYLE')
+      const typed = currentLines(round).filter((l) => l.itemId)
+      if (!typed.length) fail('This round has no material lines to make a BOM from.', 'NO_LINES')
+      const made = spec.colours
+        .filter((c) => c.colour.trim() && c.sizes.some((z) => Number(z.qty) > 0))
+        .map((c) => c.colour)
+      const groups = typed.every((l) => !l.colour)
+        ? [{ colours: made, lines: typed }]
+        : made
+            .map((c) => ({ colours: [c], lines: typed.filter((l) => !l.colour || l.colour.toLowerCase() === c.toLowerCase()) }))
+            .filter((g) => g.lines.length)
+      const refs: SampleRoundBom[] = []
+      for (const g of groups) {
+        const version = await nextBomVersion(tx, styleId!, g.colours[0] ?? null)
+        const bom = await tx.bOM.create({
+          data: {
+            styleId: styleId!,
+            version,
+            color: g.colours[0] ?? null,
+            colors: g.colours,
+            status: 'DRAFT',
+            notes: `Made from sample ${request.number} round ${round.revision}'s material lines.`,
+            lines: {
+              create: g.lines.map((l, i) => {
+                const effective = Math.round(l.qtyPerPiece * (1 + l.wastagePct / 100) * 10000) / 10000
+                return {
+                  componentItemId: l.itemId,
+                  component: l.component.trim() || null,
+                  departmentId: l.departmentId,
+                  qtyPerUnit: l.qtyPerPiece,
+                  wastagePercent: l.wastagePct,
+                  effectiveQty: effective,
+                  unitCost: l.estRate,
+                  totalCost: l.estRate === null ? null : Math.round(effective * l.estRate * 10000) / 10000,
+                  sortOrder: i,
+                }
+              }),
+            },
+          },
+        })
+        refs.push({ bomId: bom.id, version, colours: g.colours })
+      }
+      // What was set for this sample stays where a line is found again in its BOM.
+      const previous = typed.map((l) => ({
+        ...l,
+        bomId: (refs.find((r) => !l.colour || r.colours.some((c) => c.toLowerCase() === l.colour!.toLowerCase())) ?? refs[0]).bomId,
+      }))
+      const nextSpec = { ...spec, boms: refs }
+      const built = await fromRoundBoms(tx, nextSpec, styleId, previous, undefined)
+      const materials = await syncBomRows(tx, round, nextSpec, built!.materials, {
+        draft: true,
+        customerId: request.customerId,
+      })
+      await tx.sampleRound.update({
+        where: { id: round.id },
+        data: { specification: json({ ...nextSpec, boms: built!.boms, materials }) },
+      })
+      detail = { boms: refs }
+      break
+    }
     case 'SAVE_DRAFT': {
       if (round.state !== 'DRAFT')
         fail('Released specifications are frozen. Make a new round to change them.')
       const patch = sampleDraftPatchSchema.parse(cmd.data)
       // A patch without its materials leaves the lines as the rows have them,
-      // and works their quantities out again for the grid as it now is.
-      const draft = sampleDraftSchema.parse({
-        ...spec,
+      // and works their quantities out again for the grid as it now is. The
+      // round's reason is the server's (NEW_ROUND), kept as it is.
+      const { reason, ...stored } = spec
+      const parsedDraft = sampleDraftSchema.parse({
+        ...stored,
         ...patch,
         materials: patch.materials ?? currentLines(round),
       })
+      // Made from Masters BOMs: its rows come from their lines (16 Dec 2026, part 2).
+      const built = await fromRoundBoms(tx, parsedDraft, request.styleId ?? (parsedDraft.styleId || null), currentLines(round), patch.materials)
+      // Its last BOM taken off: the rows built from it go with it (review, 16 Dec 2026).
+      const lastOff = patch.boms !== undefined && !patch.boms.length && (stored.boms ?? []).length > 0
+      const draft = built ? { ...parsedDraft, ...built } : lastOff ? { ...parsedDraft, materials: [] } : parsedDraft
       const s = await validateSpec(tx, draft, owner, true)
       const route = await fitRoute(tx, s.route)
       const materials = await syncBomRows(tx, round, s, s.materials, {
         draft: true,
         customerId: request.customerId,
       })
-      const saved: SampleSpecification = { ...s, route, materials }
+      const saved: SampleSpecification = { ...s, route, materials, reason: reason ?? '' }
       await tx.sampleRound.update({ where: { id: round.id }, data: { specification: json(saved) } })
       detail = { specification: saved }
       break
@@ -1235,7 +1658,8 @@ export async function actOnSample(
     case 'SAVE_SPEC': {
       if (round.state !== 'DRAFT')
         fail('Released specifications are frozen. Make a new round to change them.')
-      const { spec: s, warnings } = await completeSpec(tx, round, cmd.data, owner)
+      const { spec: done, warnings } = await completeSpec(tx, round, cmd.data, owner)
+      const s: SampleSpecification = { ...done, reason: spec.reason ?? '' }
       await tx.sampleRound.update({ where: { id: round.id }, data: { specification: json(s) } })
       after.warnings = warnings
       detail = { specification: s }
@@ -1245,12 +1669,19 @@ export async function actOnSample(
       if (round.state !== 'DRAFT') fail('Only a draft round can be released.')
       // The specification sent with the release, or the saved draft with its rows.
       const sent = cmd.data && typeof cmd.data === 'object' && 'styleId' in cmd.data
-      const { spec: s, warnings } = await completeSpec(
+      const { spec: done, warnings } = await completeSpec(
         tx,
         round,
         sent ? cmd.data : { ...spec, materials: currentLines(round) },
         owner
       )
+      // As released (16 Dec 2026): a colour at 0 pieces is not made, so it is left
+      // out; the tech pack is the newest one made or uploaded, not typed.
+      const s: SampleSpecification = {
+        ...withoutUnmadeColours(done),
+        techPackRef: techPackRefFrom(request.attachments, done.techPackRef),
+        reason: spec.reason ?? '',
+      }
       after.warnings = warnings
       // The route as released: each step's process, department and who does it.
       await tx.sampleStage.createMany({
@@ -1678,6 +2109,8 @@ export async function actOnSample(
         colours,
         // Measured for the sizes it still makes.
         measurements: spec.measurements.filter((m) => sizes.includes(m.sizeId)),
+        // Why it was started: the tech pack's "What changed" starts from it (16 Dec 2026).
+        reason,
       }
       // The next round starts from this one's specification, its BOM lines
       // copied into rows of its own (new ids, nothing issued, the store
@@ -1759,37 +2192,10 @@ export async function actOnSample(
       const roundId = d.roundId || null
       if (roundId && !request.rounds.some((x) => x.id === roundId))
         fail('That round is not on this request.')
-      // A path is handed out for one request only; this stops it being replayed on another.
-      const [folder, docId, name, ...rest] = d.storagePath.split('/')
-      if (folder !== SAMPLE_FILE_FOLDER || docId !== id || !name || rest.length)
-        throw new AppError('That file does not belong to this request', 400, 'WRONG_DOCUMENT')
-      if (!STORED_FILE_NAME.test(name))
-        throw new AppError(
-          'That file location is not one this server hands out. Upload the file again.',
-          400,
-          'BAD_STORAGE_PATH'
-        )
       const kind = d.kind as SampleAttachmentKind
+      const { sizeBytes, mimeType } = await storedFileFor(tx, id, d.storagePath)
       const full = fileLimitProblem(request, request.attachments)
       if (full) throw new AppError(full, 409, 'TOO_MANY_FILES')
-      // Ignoring capitals, as a Windows disk does: one stored file, one row.
-      if (
-        await tx.sampleAttachment.findFirst({
-          where: { storagePath: { equals: d.storagePath, mode: 'insensitive' } },
-          select: { id: true },
-        })
-      )
-        fail('That file is already attached.', 'ALREADY_ATTACHED')
-      // The size as storage has it, not as the browser said.
-      const { sizeBytes, mimeType } = await statObject(d.storagePath)
-      if (sizeBytes > MAX_FILE_BYTES) {
-        await removeObject(d.storagePath).catch(() => {})
-        throw new AppError(
-          `That file is ${(sizeBytes / 1024 / 1024).toFixed(1)}MB. The limit is ${MAX_FILE_BYTES / 1024 / 1024}MB.`,
-          400,
-          'FILE_TOO_LARGE'
-        )
-      }
       const file = await tx.sampleAttachment.create({
         data: {
           requestId: id,
@@ -1845,17 +2251,69 @@ export async function actOnSample(
       eventRoundId = file.roundId ?? undefined
       break
     }
+    case 'MAKE_TECH_PACK': {
+      // Make PDF (15 Dec 2026): the browser made the PDF from the tech pack's
+      // form and put it in storage; it is filed on the latest round as a kept
+      // tech pack file, the draft becomes the next version, and the version is
+      // never changed again. Past the file limit and after a handover too.
+      const d = makeTechPackSchema.parse(cmd.data)
+      // Only a PDF named as Make PDF names it ("Tech pack SMP-… R2 v3 15-Dec-2026.pdf") is kept past the limit.
+      if (!TECH_PACK_FILE.test(d.fileName))
+        throw new AppError('Only a tech pack’s PDF is made into a version.', 400, 'WRONG_DOCUMENT')
+      const last = await tx.sampleTechPack.aggregate({ where: { requestId: id }, _max: { version: true } })
+      const version = (last._max.version ?? 0) + 1
+      // The browser printed its number on every page: another version made first would make it wrong.
+      if (d.version !== version)
+        fail(`Tech pack v${version - 1} was made in another window. Open the tech pack again and make the PDF again.`, 'TECH_PACK_VERSION')
+      // The log is the made versions' (review, 15 Dec 2026): every earlier line as the last version
+      // kept it, then this version's own. A draft that lost a line never makes a version.
+      const previous = version > 1
+        ? await tx.sampleTechPack.findUnique({ where: { requestId_version: { requestId: id, version: version - 1 } }, select: { content: true } })
+        : null
+      const earlier = previous ? normaliseTechPackContent(previous.content).log : []
+      const log = d.content.log
+      const carries =
+        log.length === earlier.length + 1 &&
+        earlier.every((l, i) => log[i].version === l.version && log[i].changed === l.changed) &&
+        log[log.length - 1].version === version
+      if (!carries)
+        fail('The tech pack’s list of versions is not the one made so far. Open the tech pack again and make the PDF again.', 'TECH_PACK_LOG')
+      const { sizeBytes, mimeType } = await storedFileFor(tx, id, d.storagePath)
+      const file = await tx.sampleAttachment.create({
+        data: {
+          requestId: id,
+          roundId: round.id,
+          kind: 'TECH_PACK',
+          fileName: d.fileName,
+          storagePath: d.storagePath,
+          mimeType,
+          sizeBytes,
+          uploadedById: actor.id,
+          createdAt: new Date(),
+        },
+      })
+      await tx.sampleTechPack.deleteMany({ where: { requestId: id, version: 0 } })
+      await tx.sampleTechPack.create({
+        data: {
+          requestId: id,
+          roundId: round.id,
+          version,
+          content: d.content as unknown as Prisma.InputJsonValue,
+          printed: d.printed as Prisma.InputJsonValue,
+          attachmentId: file.id,
+          madeById: actor.id,
+          madeByName: actor.name,
+          madeAt: new Date(),
+          updatedByName: actor.name,
+        },
+      })
+      detail = { version, attachmentId: file.id, fileName: file.fileName, roundId: round.id }
+      eventRoundId = round.id
+      break
+    }
     case 'CREATE_STYLE': {
       // The buyer's style is usually new to us: it is made here, kept in
-      // sampling (DEVELOPMENT), and needs no masters rights to make. A routing
-      // made on its form does: it changes what production follows.
-      const sentRouting = (cmd.data as { newRouting?: unknown } | null)?.newRouting
-      if (sentRouting != null && !userCan(actor, 'masters', 'create'))
-        throw new AppError(
-          'Making a routing needs Masters rights. Save the style without one, and ask someone with Masters rights to make its routing.',
-          403,
-          'ROUTING_NEEDS_MASTERS'
-        )
+      // sampling (DEVELOPMENT), and needs no masters rights to make.
       const d = sampleCreateStyleSchema.parse(cmd.data)
       if (request.styleId)
         fail(
@@ -1883,25 +2341,33 @@ export async function actOnSample(
         )
       await assertSizeRun(tx, d.sizeGroupId)
       // Made on the Masters style form, by the Masters rules (14 Dec 2026): colours from
-      // the Colours master, lists, fabric, routing; coded as Masters codes one (LDCM-SH-2701).
-      const { newRouting, ...fields } = d
+      // the Colours master, lists, fabric; coded as Masters codes one (LDCM-SH-2701).
+      // Its routing is not the style's (a style in sampling has none): it fills the draft's route.
+      const { newRouting, assignedRoutingId, ...fields } = d
+      if (assignedRoutingId) await assertAssignable(tx, assignedRoutingId)
       const prepared = await prepareStyleInput(
         { ...fields, category, season: from(d.season, request.season), brandId: brand!.id },
         null,
         tx
       )
-      const made = await createStyleRecord(tx, { ...prepared, stage: 'DEVELOPMENT' }, newRouting, actor.id)
+      const made = await createStyleRecord(tx, { ...prepared, stage: 'DEVELOPMENT' }, undefined, actor.id)
       const style = await tx.style.findUniqueOrThrow({ where: { id: made.created.id }, select: sampleStyleSelect })
-      if (made.routing)
-        (after.mastersAudit ??= []).push({ action: 'CREATE', entityType: 'Routing', entityId: made.routing.id, after: made.routing })
-      await tx.sampleRequest.update({ where: { id }, data: { styleId: style.id } })
-      const refit = await refitDrafts(tx, request.rounds, style, request.customerId)
+      // From now the style holds the season and garment type; the request shows its (16 Dec 2026).
+      await tx.sampleRequest.update({
+        where: { id },
+        data: { styleId: style.id, season: style.season, garmentCategory: style.category },
+      })
+      const refit = await refitDrafts(tx, request.rounds, style, request.customerId, { colours: style.colors })
+      const route =
+        (await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId })) ??
+        (await routeFromStyle(tx, id, style.id))
       detail = {
         styleId: style.id,
         code: style.code,
         stage: style.stage,
         ...styleFacts(style),
         ...(refit ? { refit } : {}),
+        ...(route ? { route } : {}),
       }
       after.styleAudit = {
         action: 'CREATE',
@@ -1949,11 +2415,24 @@ export async function actOnSample(
             'STYLE_TAKEN'
           )
       }
-      await tx.sampleRequest.update({ where: { id }, data: { styleId: style?.id ?? null } })
-      const refit = await refitDrafts(tx, request.rounds, style, request.customerId)
+      // A style linked holds the season and garment type; taken off, the request keeps what it had.
+      await tx.sampleRequest.update({
+        where: { id },
+        data: style ? { styleId: style.id, season: style.season, garmentCategory: style.category } : { styleId: null },
+      })
+      const refit = await refitDrafts(tx, request.rounds, style, request.customerId, {
+        colours: style?.colors ?? [],
+        onlyWhenEmpty: true,
+      })
       const named = (x: { id: string; code: string; stage: string } | null) =>
         x ? { id: x.id, code: x.code, stage: x.stage } : null
-      detail = { before: named(request.style), after: named(style), ...(refit ? { refit } : {}) }
+      const route = style ? await routeFromStyle(tx, id, style.id) : null
+      detail = {
+        before: named(request.style),
+        after: named(style),
+        ...(refit ? { refit } : {}),
+        ...(route ? { route } : {}),
+      }
       eventRoundId = undefined
       break
     }
@@ -2015,8 +2494,15 @@ export async function actOnSample(
       }
       // By the Masters rules, as the Masters style form saves (14 Dec 2026): a colour or
       // list word the style already had may stay as it was.
+      // A routing picked or made on the form fills the draft's route, as on Create (never the
+      // style's own). An older style may still carry a routing chosen before, which the form
+      // sends back on every save: only a different one is a pick, so a route changed in the
+      // specification is not overwritten by an edit to the colours.
+      const { assignedRoutingId, newRouting, ...changes } = d
+      const picked = assignedRoutingId && assignedRoutingId !== style.assignedRoutingId ? assignedRoutingId : null
+      if (picked) await assertAssignable(tx, picked)
       const prepared = await prepareStyleInput(
-        { ...d, ...(d.season !== undefined ? { season: d.season || null } : {}) },
+        { ...changes, ...(d.season !== undefined ? { season: d.season || null } : {}) },
         style as unknown as Record<string, unknown>,
         tx
       )
@@ -2024,13 +2510,23 @@ export async function actOnSample(
         where: { id: style.id },
         data: prepared as Prisma.StyleUncheckedUpdateInput,
       })
-      const refit = await refitDrafts(tx, request.rounds, updated, request.customerId)
+      await tx.sampleRequest.update({
+        where: { id },
+        data: { season: updated.season, garmentCategory: updated.category },
+      })
+      // A colour added to the style joins the drafts' grids; one taken off a grid by hand stays off.
+      const had = new Set(style.colors.map((c) => c.toLowerCase()))
+      const refit = await refitDrafts(tx, request.rounds, updated, request.customerId, {
+        colours: updated.colors.filter((c) => !had.has(c.toLowerCase())),
+      })
+      const route = await routeFromStyleForm(tx, id, { newRouting, assignedRoutingId: picked })
       detail = {
         styleId: style.id,
         code: style.code,
         before: styleFacts(style),
         after: styleFacts(updated),
         ...(refit ? { refit } : {}),
+        ...(route ? { route } : {}),
       }
       after.styleAudit = { action: 'UPDATE', styleId: style.id, before: style, after: updated }
       eventRoundId = undefined
@@ -2221,7 +2717,15 @@ export async function sampleLookups(tx: Tx) {
     }),
     tx.routing.findMany({
       where: { isActive: true },
-      select: { id: true, name: true, styleId: true, category: true, version: true },
+      // With its steps, so handover can tell a route still the routing it came from (16 Dec 2026).
+      select: {
+        id: true,
+        name: true,
+        styleId: true,
+        category: true,
+        version: true,
+        steps: { orderBy: { sequence: 'asc' }, select: { operationId: true, execution: true } },
+      },
     }),
   ])
   // The size runs a style made for a request can be cut in.
@@ -2229,6 +2733,11 @@ export async function sampleLookups(tx: Tx) {
     where: { isActive: true },
     select: { id: true, name: true },
     orderBy: { name: 'asc' },
+  })
+  // The points the Measurements part picks from (Masters → Measurement Parameters).
+  const measurementPoints = await tx.measurementParameter.findMany({
+    where: { isActive: true },
+    orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }],
   })
   // What the specification's route and BOM are made of.
   const [operations, departments, contractors, jobWorkers, itemCategories, uoms] =
@@ -2277,8 +2786,17 @@ export async function sampleLookups(tx: Tx) {
       }),
     ])
   const opName = new Map(operations.map((o) => [o.id, o.name]))
+  // The request's garment, from the same list as the style form (16 Dec 2026).
+  const garmentTypes = (
+    await tx.dropdownValue.findMany({
+      where: { list: 'GARMENT_TYPE', isActive: true },
+      select: { label: true },
+      orderBy: { label: 'asc' },
+    })
+  ).map((v) => v.label)
   return {
     customers,
+    garmentTypes,
     brands,
     styles,
     sizes,
@@ -2301,6 +2819,28 @@ export async function sampleLookups(tx: Tx) {
     ),
     itemCategories,
     uoms,
+    measurementPoints: measurementPoints.map(measurementPointOption),
+  }
+}
+
+/** A measurement point as the Measurements part offers it: the tolerance a plain number. */
+export function measurementPointOption(p: {
+  id: string
+  name: string
+  garmentTypes: string[]
+  tolerance: unknown
+  unit: string
+  howToMeasure: string | null
+  sortOrder: number
+}): MeasurementPointOption {
+  return {
+    id: p.id,
+    name: p.name,
+    garmentTypes: p.garmentTypes,
+    tolerance: p.tolerance == null ? null : Number(p.tolerance),
+    unit: p.unit === 'in' ? 'in' : 'cm',
+    howToMeasure: p.howToMeasure,
+    sortOrder: p.sortOrder,
   }
 }
 

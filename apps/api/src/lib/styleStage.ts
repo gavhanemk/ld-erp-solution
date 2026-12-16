@@ -24,6 +24,19 @@ export function styleInDevelopment(code: string): AppError {
   )
 }
 
+/**
+ * A sample's BOM is a DRAFT of its style in sampling (16 Dec 2026, part 2):
+ * Masters approves it once the sample is handed over, which makes the style
+ * PRODUCTION.
+ */
+export function bomNotYetApprovable(code: string): AppError {
+  return new AppError(
+    `${code} is still in sampling. Its BOM is approved after the handover.`,
+    409,
+    STYLE_IN_DEVELOPMENT,
+  )
+}
+
 /** Refuses when any of these styles is still in sampling. Missing ids are the caller's own check. */
 export async function assertStylesInProduction(
   db: Prisma.TransactionClient,

@@ -527,6 +527,11 @@ export default function BomPage() {
                               <Layers size={15} className="shrink-0 text-primary" />
                               <span className="font-mono text-sm font-semibold text-primary">{bom.style?.code}</span>
                               <span className="text-sm font-medium text-foreground">{bom.style?.name}</span>
+                              {bom.style?.stage === 'DEVELOPMENT' && (
+                                <span className="badge-warning" title="A sample's BOM: approved after the sample is handed over">
+                                  In sampling
+                                </span>
+                              )}
                               {/* The BOM's brand is its style's; the VHAGAR mark already says that one. */}
                               {bom.style?.brand && !(bom.style.brandType === 'VHAGAR' && /^vhagar$/i.test(bom.style.brand.name.trim())) && (
                                 <span className="text-xs text-muted-foreground">

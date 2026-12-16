@@ -208,3 +208,19 @@ export interface SampleHandoverRouting {
     instructions?: string | null
   }>
 }
+
+/**
+ * Whether a sample's route is still the routing it was filled from (16 Dec
+ * 2026): the same processes in the same order, each done in-house or outside
+ * the same way. Handover then uses that routing instead of making a copy.
+ */
+export function routeMatchesRouting(
+  route: Array<{ operationId: string | null; execution: string }>,
+  steps: Array<{ operationId: string | null; execution: string }>
+): boolean {
+  return (
+    route.length > 0 &&
+    route.length === steps.length &&
+    route.every((s, i) => !!s.operationId && s.operationId === steps[i].operationId && s.execution === steps[i].execution)
+  )
+}
