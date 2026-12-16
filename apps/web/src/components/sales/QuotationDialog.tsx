@@ -1241,7 +1241,7 @@ export function QuotationDialog({
                   )}
                 </p>
                 <div className="border-border overflow-x-auto rounded-lg border">
-                  <table className="w-full min-w-[1080px] table-fixed border-collapse text-sm">
+                  <table className="w-full min-w-[1112px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
@@ -1253,7 +1253,7 @@ export function QuotationDialog({
                           [isJobWork ? 'Job charge ₹/pc' : 'Rate ₹/pc', 'w-40 text-right'],
                           ['Disc %', 'w-20 text-right'],
                           ['GST', 'w-14 text-right'],
-                          ['Amount', 'w-28 text-right'],
+                          ['Amount', 'w-36 text-right'],
                         ].map(([label, cls], i) => (
                           <th key={i} className={`${cls} border-border text-muted-foreground border-b px-2 py-1.5 text-[10px] font-semibold uppercase tracking-wider ${cls.includes('right') ? '' : 'text-left'}`}>
                             {label}

@@ -109,7 +109,7 @@ export function ColourSizeGrid({
   // With sizes, the size columns share the row's width evenly (owner, 16 Dec 2026), each at least
   // 3¾ rem: narrower than that the grid scrolls sideways rather than squeezing. Without sizes, the
   // grid is no wider than its boxes need.
-  const fixedRem = 10 + 4 + (rateCol ? 7 : 0) + (money ? 7 : 0) + (extra ? 16 : 0)
+  const fixedRem = 10 + 6 + (rateCol ? 7 : 0) + (money ? 9 : 0) + (extra ? 16 : 0)
   const maxRem = 9 + 7 + (rateCol ? 8 : 0) + (money ? 8 : 0) + (extra ? 16 : 0)
 
   if (rows.length === 0) {
@@ -144,9 +144,9 @@ export function ColourSizeGrid({
                     </th>
                   ))
                 : <th className={`${th} w-28 text-right`}>Pieces</th>}
-              {shown && <th className={`${th} w-16 text-right`}>Pcs</th>}
+              {shown && <th className={`${th} w-24 text-right`}>Pcs</th>}
               {rateCol && <th className={`${th} w-28 text-right`}>{rateLabel} ₹/pc</th>}
-              {money && <th className={`${th} w-28 text-right`}>Amount</th>}
+              {money && <th className={`${th} w-36 text-right`}>Amount</th>}
               {extra && <th className={`${th} w-64 pl-3 text-left`}>{extra.head}</th>}
             </tr>
           </thead>

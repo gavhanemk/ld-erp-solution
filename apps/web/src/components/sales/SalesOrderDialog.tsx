@@ -340,11 +340,12 @@ const COL = {
   item: '',
   style: 'w-28',
   colour: 'w-32',
-  qty: 'w-20',
+  // Lakhs of pieces and crores of rupees fit without running onto the next column (16 Dec 2026).
+  qty: 'w-24',
   rate: 'w-28',
   discount: 'w-16',
   tax: 'w-14',
-  amount: 'w-28',
+  amount: 'w-36',
   actions: 'w-16',
 } as const
 
@@ -2448,7 +2449,7 @@ export function SalesOrderDialog({
                   one row, the item and where it is filed in one wide column, and
                   under it a panel with its sizes, then its details. */}
                 <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                  <table className="w-full min-w-[1240px] table-fixed border-collapse text-sm">
+                  <table className="w-full min-w-[1300px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
