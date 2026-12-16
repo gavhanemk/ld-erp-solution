@@ -1,5 +1,5 @@
 import ExcelJS from 'exceljs'
-import { STYLE_COSTING_HEAD_NOTES, STYLE_COSTING_NOTES, whyText, type WhyPart } from '@ld-erp/shared'
+import { STYLE_COSTING_HEAD_NOTES, STYLE_COSTING_NOTES } from '@ld-erp/shared'
 
 /**
  * The Style Costing register as a workbook, laid out as the owner's own
@@ -27,7 +27,8 @@ const GROUPS = [
   { label: 'Material Issue & Consumption', fill: 'D9ECE9' },
   { label: 'Actual Cost Break-up', fill: 'E0ECDB' },
   { label: 'Wastage, Damage, Rejection & Shortage', fill: 'F3E1DC' },
-  { label: 'Totals & Variance', fill: 'DCDCEC' },
+  // Actual cost only (owner, 16 Dec 2026): no estimate or variance.
+  { label: 'Totals', fill: 'DCDCEC' },
 ]
 
 /** The sample's columns, A to AM, in its order, widths and kinds. */
@@ -63,17 +64,11 @@ export const REGISTER_COLUMNS: Col[] = [
   { key: 'rejectedCost', head: 'Rejected Cost ₹', width: 10, kind: 'money', group: 4 },
   { key: 'shortageMtr', head: 'Shortage Qty (Mtr)', width: 9, kind: 'mtr', group: 4 },
   { key: 'shortageCost', head: 'Shortage Cost ₹', width: 10, kind: 'money', group: 4 },
-  { key: 'estimate', head: 'Total Est. Cost ₹', width: 14, kind: 'money', group: 5 },
   { key: 'actual', head: 'Total Actual Cost ₹', width: 14, kind: 'moneyBold', group: 5 },
   { key: 'costPerPc', head: 'Cost per Pc ₹', width: 10, kind: 'money', group: 5 },
-  { key: 'variance', head: 'Cost Variance ₹', width: 12, kind: 'signed', group: 5 },
-  { key: 'variancePct', head: 'Variance %', width: 9, kind: 'pct', group: 5 },
-  // Where a finished MO's variance comes from, in one line (owner, 14 Dec 2026).
-  { key: 'why', head: 'Why Different', width: 60, kind: 'text', group: 5 },
-  // Hidden: what the Grand Total's cost per piece and variance % are worked out from.
+  // Hidden: what the Grand Total's cost per piece is worked out from.
   { key: 'closedActual', head: 'Closed Actual ₹', width: 13, kind: 'helper' },
   { key: 'closedProduced', head: 'Closed Produced', width: 13, kind: 'helper' },
-  { key: 'closedEst', head: 'Closed Est. ₹', width: 13, kind: 'helper' },
 ]
 
 /** An MO's status, as a pill: its ground and its ink. */
@@ -212,7 +207,6 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     const closed = r.status === 'Completed' || r.status === 'Short-Closed'
     const isClosed = `OR(${L.status}${at}="Completed",${L.status}${at}="Short-Closed")`
     const produced = num(r.producedQty)
-    const estimate = num(r.estimate)
     const actual = num(r.actual)
     REGISTER_COLUMNS.forEach((c, i) => {
       const cell = row.getCell(i + 1)
@@ -233,23 +227,11 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
         case 'costPerPc':
           cell.value = { formula: `IF(AND(${isClosed},${L.producedQty}${at}>0),${L.actual}${at}/${L.producedQty}${at},"")`, result: closed && produced > 0 ? actual / produced : '' }
           break
-        case 'variance':
-          cell.value = { formula: `IF(${isClosed},${L.actual}${at}-${L.estimate}${at},"")`, result: closed ? actual - estimate : '' }
-          break
-        case 'variancePct':
-          cell.value = { formula: `IF(AND(${isClosed},${L.estimate}${at}>0),${L.variance}${at}/${L.estimate}${at},"")`, result: closed && estimate > 0 ? (actual - estimate) / estimate : '' }
-          break
-        case 'why':
-          cell.value = whyText(v as Array<{ part: WhyPart; amount: number }> | null)
-          break
         case 'closedActual':
           cell.value = { formula: `IF(${isClosed},${L.actual}${at},0)`, result: closed ? actual : 0 }
           break
         case 'closedProduced':
           cell.value = { formula: `IF(${isClosed},${L.producedQty}${at},0)`, result: closed ? produced : 0 }
-          break
-        case 'closedEst':
-          cell.value = { formula: `IF(${isClosed},${L.estimate}${at},0)`, result: closed ? estimate : 0 }
           break
         default:
           cell.value = ['int', 'mtr', 'money', 'moneyBold', 'signed', 'pct'].includes(c.kind) ? num(v) : v == null ? '' : String(v)
@@ -283,17 +265,13 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     const closedRows = rows.filter((r) => r.status === 'Completed' || r.status === 'Short-Closed')
     const cActual = closedRows.reduce((t, r) => t + num(r.actual), 0)
     const cProduced = closedRows.reduce((t, r) => t + num(r.producedQty), 0)
-    const cEst = closedRows.reduce((t, r) => t + num(r.estimate), 0)
     REGISTER_COLUMNS.forEach((c, i) => {
       const cell = row.getCell(i + 1)
       if (c.key === 'styleCode') cell.value = 'Grand Total'
       else if (c.key === 'styleName') cell.value = { formula: `SUBTOTAL(103,${L.moNumber}${first}:${L.moNumber}${end})&" records"`, result: `${rows.length} records` }
       else if (c.key === 'costPerPc') cell.value = { formula: `IF(${sub('closedProduced')}>0,${sub('closedActual')}/${sub('closedProduced')},"")`, result: cProduced > 0 ? cActual / cProduced : '' }
-      else if (c.key === 'variance') cell.value = { formula: sub('variance'), result: cActual - cEst }
-      else if (c.key === 'variancePct') cell.value = { formula: `IF(${sub('closedEst')}>0,${sub('variance')}/${sub('closedEst')},"")`, result: cEst > 0 ? (cActual - cEst) / cEst : '' }
       else if (c.key === 'closedActual') cell.value = { formula: sub('closedActual'), result: cActual }
       else if (c.key === 'closedProduced') cell.value = { formula: sub('closedProduced'), result: cProduced }
-      else if (c.key === 'closedEst') cell.value = { formula: sub('closedEst'), result: cEst }
       else if (i >= REGISTER_COLUMNS.findIndex((x) => x.key === 'orderQty') && c.kind !== 'helper') cell.value = { formula: sub(c.key), result: sum(c.key) }
       if (c.kind === 'helper') return
       cell.font = font({ bold: true, color: '1B2A3C' })
@@ -307,16 +285,6 @@ export async function buildStyleCostingWorkbook({ rows, params, company, runBy }
     })
     next = at + 1
 
-    // Red over the BOM, green under.
-    for (const key of ['variance', 'variancePct']) {
-      ws.addConditionalFormatting({
-        ref: `${L[key]}${first}:${L[key]}${at}`,
-        rules: [
-          { type: 'cellIs', operator: 'greaterThan', formulae: ['0.004'], priority: 1, style: { font: { color: { argb: 'FFA3261A' } } } },
-          { type: 'cellIs', operator: 'lessThan', formulae: ['-0.004'], priority: 2, style: { font: { color: { argb: 'FF1B6B35' } } } },
-        ],
-      })
-    }
     ws.autoFilter = `A5:${lastShown}${end}`
   } else {
     ws.getCell(`A${first}`).value = 'No MO matches these filters.'

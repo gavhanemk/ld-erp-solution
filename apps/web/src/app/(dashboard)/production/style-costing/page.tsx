@@ -7,13 +7,11 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ExportButton } from '@/components/tables/ExportButton'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import { describeReport, downloadReport } from '@/lib/reportDownload'
-import { STYLE_COSTING_NOTES, WHY_PART_LABELS, signedRupees, whyText } from '@ld-erp/shared'
+import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
 import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
 const two = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-const signed = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${two(Math.abs(n))}`
-const signedPct = (n: number) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${Math.abs(n * 100).toFixed(1)}%`
 
 /** Each column group's ground, over its heading and its columns' headings. */
 const TONE: Record<string, string> = {
@@ -33,28 +31,10 @@ const STATUS_PILL: Record<string, string> = {
   Planned: 'badge-neutral',
 }
 
-/** Over the BOM in red, under it in green. */
-const varianceTone = (n: number | null) => (n == null || Math.abs(n) <= 0.004 ? undefined : n > 0 ? 'text-destructive' : 'text-emerald-500')
-
-/** Why a finished MO's cost differs from its BOM: each part, over in red, under in green. */
-function whyCell(parts: RegisterFigures['why']): React.ReactNode {
-  if (!parts) return ''
-  if (!parts.length) return <span className="text-muted-foreground">As per BOM</span>
-  return parts.map((p, i) => (
-    <span key={p.part}>
-      {i > 0 && <span className="text-muted-foreground"> · </span>}
-      {WHY_PART_LABELS[p.part]} <span className={varianceTone(p.amount)}>{signedRupees(p.amount)}</span>
-    </span>
-  ))
-}
-
 /** A figure of a row or of the Grand Total, as its column shows it. */
 function figure(key: string, f: RegisterFigures): React.ReactNode {
-  if (key === 'why') return whyCell(f.why)
-  const v = f[key as keyof Omit<RegisterFigures, 'why'>]
+  const v = f[key as keyof RegisterFigures]
   if (key === 'costPerPc') return v == null ? '' : two(v)
-  if (key === 'variance') return v == null ? '' : <span className={varianceTone(v)}>{signed(v)}</span>
-  if (key === 'variancePct') return v == null ? '' : <span className={varianceTone(v)}>{signedPct(v)}</span>
   const kind = REGISTER_GROUPS.flatMap((g) => g.cols).find((c) => c.key === key)?.kind
   return kind === 'int' ? int(v ?? 0) : two(v ?? 0)
 }
@@ -195,7 +175,6 @@ export default function StyleCostingPage() {
           value: (r: RegisterRow) => {
             if (c.key === 'date') return new Date(r.date)
             if (c.key === 'soNumber') return r.soNumber ?? '—'
-            if (c.key === 'why') return whyText(r.why)
             const v = r[c.key as keyof RegisterRow]
             return v == null ? '' : (v as string | number)
           },
@@ -233,7 +212,7 @@ export default function StyleCostingPage() {
       <div className="page-header gap-3">
         <div className="min-w-0">
           <h1 className="page-title text-xl sm:text-2xl">Style Costing</h1>
-          <p className="page-subtitle">Master style-wise production costing: one row per MO — material, labour, job work, overhead, losses and the total against its BOM.</p>
+          <p className="page-subtitle">Master style-wise production costing: one row per MO — material, labour, job work, overhead, losses and the total actual cost.</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           {mayExport && data && <ExportButton onExport={exportList} onPdf={openPrint} disabled={loading} label={picked ? `Export ${picked.code}` : 'Export'} />}
@@ -428,12 +407,6 @@ export default function StyleCostingPage() {
                             return (
                               <td key={c.key} className="whitespace-nowrap">
                                 {r[c.key]}
-                              </td>
-                            )
-                          case 'why':
-                            return (
-                              <td key={c.key} className="min-w-[260px]">
-                                {whyCell(r.why)}
                               </td>
                             )
                           case 'status':
