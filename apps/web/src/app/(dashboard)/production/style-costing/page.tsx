@@ -5,6 +5,8 @@ import { AlertCircle, AlertTriangle, Calculator, ClipboardList, HelpCircle, Indi
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ExportButton } from '@/components/tables/ExportButton'
+import { ColumnsButton } from '@/components/tables/ColumnsButton'
+import { ScrollBothEnds } from '@/components/tables/ScrollBothEnds'
 import { downloadRows, type ExportFormat } from '@/lib/export'
 import { describeReport, downloadReport } from '@/lib/reportDownload'
 import { STYLE_COSTING_EXAMPLE, STYLE_COSTING_GUIDE, STYLE_COSTING_SUMMARY } from '@ld-erp/shared'
@@ -20,6 +22,18 @@ const GUIDE_ICON: Record<string, React.ElementType> = {
   Totals: Calculator,
 }
 import { REGISTER_GROUPS, dmy, dmyOf, registerTotal, type CostingRegister, type RegisterFigures, type RegisterRow, type StyleChoice } from '@/lib/styleCosting'
+
+/**
+ * The columns somebody may turn off on their own screen, as on the purchase
+ * lists (owner, 16 Dec 2026). Sr., Style Code, MO No. and Total Actual Cost
+ * always stay — without them a row says nothing. The Excel and PDF keep every
+ * column.
+ */
+const LOCKED_COLS = new Set(['sr', 'styleCode', 'moNumber', 'actual'])
+const TOGGLEABLE_COLS = REGISTER_GROUPS.flatMap((g) => g.cols)
+  .filter((c) => !LOCKED_COLS.has(c.key))
+  .map((c) => ({ key: c.key, label: c.head }))
+const COLUMNS_STORAGE_KEY = 'style-costing-columns-v1'
 
 const int = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 0 })
 const two = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -81,6 +95,42 @@ export default function StyleCostingPage() {
   const [showHelp, setShowHelp] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [message, setMessage] = useState<string | null>(null)
+
+  // The columns on, kept in this browser. Every column until somebody turns one off;
+  // read after the first paint so the server's page and the browser's agree.
+  const [visibleCols, setVisibleCols] = useState<Set<string>>(() => new Set(TOGGLEABLE_COLS.map((c) => c.key)))
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(COLUMNS_STORAGE_KEY)
+      if (!saved) return
+      const known = new Set(TOGGLEABLE_COLS.map((c) => c.key))
+      setVisibleCols(new Set((JSON.parse(saved) as string[]).filter((k) => known.has(k))))
+    } catch {
+      // A corrupt or blocked store keeps every column.
+    }
+  }, [])
+  const toggleColumn = (key: string) => {
+    setVisibleCols((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      try {
+        window.localStorage.setItem(COLUMNS_STORAGE_KEY, JSON.stringify([...next]))
+      } catch {
+        // The choice still holds for the rest of this visit.
+      }
+      return next
+    })
+  }
+  const resetColumns = () => {
+    setVisibleCols(new Set(TOGGLEABLE_COLS.map((c) => c.key)))
+    try {
+      window.localStorage.removeItem(COLUMNS_STORAGE_KEY)
+    } catch {
+      // Same as above.
+    }
+  }
+  const isShown = (key: string) => LOCKED_COLS.has(key) || visibleCols.has(key)
 
   useEffect(() => {
     if (!allowed) return
@@ -156,6 +206,11 @@ export default function StyleCostingPage() {
   const rows = data?.rows ?? []
   const total = registerTotal(rows)
   const cols = REGISTER_GROUPS.flatMap((g) => g.cols.map((c) => ({ ...c, tone: g.tone })))
+  // What the screen's table shows: the columns left on, and each group over those of its own.
+  const shownCols = cols.filter((c) => isShown(c.key))
+  const shownGroups = REGISTER_GROUPS.map((g) => ({ ...g, span: g.cols.filter((c) => isShown(c.key)).length })).filter((g) => g.span > 0)
+  // The Production Record's columns on: the Grand Total's label sits across them.
+  const recordSpan = REGISTER_GROUPS[0].cols.filter((c) => isShown(c.key)).length
 
   // What the register covers, as the sample's second line says it.
   const covers = useMemo(() => {
@@ -232,6 +287,7 @@ export default function StyleCostingPage() {
             <HelpCircle size={15} />
             <span className="hidden sm:inline">How it&rsquo;s calculated</span>
           </button>
+          <ColumnsButton columns={TOGGLEABLE_COLS} visible={visibleCols} onToggle={toggleColumn} onReset={resetColumns} disabled={!data} />
           {mayExport && data && <ExportButton onExport={exportList} onPdf={openPrint} disabled={loading} label={picked ? `Export ${picked.code}` : 'Export'} />}
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh" title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
@@ -347,19 +403,19 @@ export default function StyleCostingPage() {
           {rows.length === 0 ? (
             <p className="text-muted-foreground px-4 py-8 text-center text-sm">No MO matches these filters.</p>
           ) : (
-            <div className="overflow-x-auto">
+            <ScrollBothEnds>
               <table className="data-table table-compact table-totals w-max min-w-full text-xs [&>thead>tr>th]:normal-case [&>thead>tr>th]:tracking-normal">
                 <thead>
                   {/* The six column groups, each over its columns. */}
                   <tr>
-                    {REGISTER_GROUPS.map((g) => (
-                      <th key={g.label} colSpan={g.cols.length} className={`${TONE[g.tone]} text-foreground text-center text-xs font-semibold`}>
+                    {shownGroups.map((g) => (
+                      <th key={g.label} colSpan={g.span} className={`${TONE[g.tone]} text-foreground text-center text-xs font-semibold`}>
                         {g.label}
                       </th>
                     ))}
                   </tr>
                   <tr>
-                    {cols.map((c) => (
+                    {shownCols.map((c) => (
                       <th key={c.key} className={`${TONE[c.tone]} text-foreground max-w-[110px] whitespace-normal align-bottom ${c.kind === 'text' ? '' : 'text-right'}`}>
                         {c.head}
                       </th>
@@ -369,7 +425,7 @@ export default function StyleCostingPage() {
                 <tbody>
                   {rows.map((r) => (
                     <tr key={r.moId}>
-                      {cols.map((c) => {
+                      {shownCols.map((c) => {
                         switch (c.key) {
                           case 'sr':
                             return (
@@ -445,13 +501,13 @@ export default function StyleCostingPage() {
                 </tbody>
                 <tfoot>
                   <tr className="bg-secondary font-semibold">
+                    {/* Sr. and Style Code are always on, so the label has its two places and the count the rest. */}
                     <td />
                     <td className="whitespace-nowrap">Grand Total</td>
-                    <td className="whitespace-nowrap">
+                    <td colSpan={recordSpan - 2} className="whitespace-nowrap">
                       {rows.length} record{rows.length === 1 ? '' : 's'}
                     </td>
-                    <td colSpan={7} />
-                    {cols.slice(10).map((c) => (
+                    {shownCols.slice(recordSpan).map((c) => (
                       <td key={c.key} className="whitespace-nowrap text-right tabular-nums">
                         {figure(c.key, total)}
                       </td>
@@ -459,7 +515,7 @@ export default function StyleCostingPage() {
                   </tr>
                 </tfoot>
               </table>
-            </div>
+            </ScrollBothEnds>
           )}
         </div>
       )}
