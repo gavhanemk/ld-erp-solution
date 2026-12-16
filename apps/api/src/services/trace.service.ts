@@ -79,7 +79,7 @@ export async function search(raw: string): Promise<Hit[]> {
       take: 5,
     }),
     prisma.manufacturingOrder.findMany({
-      where: { moNumber: like },
+      where: { moNumber: like, deletedAt: null },
       select: { id: true, moNumber: true, status: true, so: { select: { customer: { select: { name: true } } } }, lines: { select: { style: { select: { code: true } }, color: true }, take: 2 } },
       orderBy: { createdAt: 'desc' },
       take: 5,
@@ -883,7 +883,7 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
   if (kind === 'SO') {
     so = await loadSo(id)
     if (!so) throw new AppError('That order does not exist', 404, 'NOT_FOUND')
-    mos = await prisma.manufacturingOrder.findMany({ where: { soId: id }, select: moSelect, orderBy: { createdAt: 'asc' } })
+    mos = await prisma.manufacturingOrder.findMany({ where: { soId: id, deletedAt: null }, select: moSelect, orderBy: { createdAt: 'asc' } })
   } else {
     const mo = await prisma.manufacturingOrder.findUnique({ where: { id }, select: { ...moSelect, soId: true } })
     if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
@@ -1286,7 +1286,7 @@ async function orderRows(soIds: string[]) {
         customerPORef: true,
         customer: { select: { id: true, name: true } },
         lines: { select: { totalQty: true, deliveredQty: true, styleCode: true, color: true } },
-        manufacturingOrders: { select: { id: true, moNumber: true, totalCutQty: true, totalPackedQty: true, status: true } },
+        manufacturingOrders: { where: { deletedAt: null }, select: { id: true, moNumber: true, totalCutQty: true, totalPackedQty: true, status: true } },
         deliveryChallans: { where: { dispatchedAt: { not: null }, cancelledAt: null }, select: { lines: { select: { qty: true } } } },
       },
       orderBy: { orderDate: 'desc' },

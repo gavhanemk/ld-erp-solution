@@ -17,7 +17,8 @@ export type DeleteChoice = 'bin' | 'permanent'
  * lines and files, and its number freed — when it is the latest, the next one
  * takes that number. A cancelled order the supplier has had (`sent`, deleted
  * by an admin, 30 Nov 2026), or an enquiry suppliers have had, keeps its
- * number out of use either way.
+ * number out of use either way. A cancelled manufacturing order (16 Dec
+ * 2026) asks the same: `kind="mo"`.
  */
 export function DeleteOrderDialog({
   number,
@@ -28,8 +29,8 @@ export function DeleteOrderDialog({
 }: {
   /** The document's number: PO-2627-0004, ENQ-2627-0001. */
   number: string
-  /** A sample request (11 Dec 2026) asks the same question, of its rounds and files. */
-  kind?: 'order' | 'enquiry' | 'sample'
+  /** A sample request (11 Dec 2026) asks the same question, of its rounds and files; a cancelled MO (16 Dec 2026), of its requisitions and job cards. */
+  kind?: 'order' | 'enquiry' | 'sample' | 'mo'
   /** It went to the supplier (an order, before it was cancelled) or suppliers (an enquiry): its number is never given back. */
   sent?: boolean
   onChoose: (choice: DeleteChoice) => void
@@ -41,9 +42,16 @@ export function DeleteOrderDialog({
     'border-border flex w-full items-start gap-3 rounded-lg border p-3 text-left transition-colors focus:outline-none focus-visible:ring-2'
   const enquiry = kind === 'enquiry'
   const sample = kind === 'sample'
-  const noun = enquiry ? 'enquiry' : sample ? 'sample request' : 'order'
-  const nextTaker = enquiry ? 'enquiry' : sample ? 'sample request' : 'purchase or service order'
-  const contents = enquiry ? 'lines, suppliers’ rates' : sample ? 'rounds, history' : 'lines'
+  const mo = kind === 'mo'
+  const noun = enquiry ? 'enquiry' : sample ? 'sample request' : mo ? 'manufacturing order' : 'order'
+  const nextTaker = enquiry ? 'enquiry' : sample ? 'sample request' : mo ? 'MO' : 'purchase or service order'
+  const contents = enquiry
+    ? 'lines, suppliers’ rates and files'
+    : sample
+      ? 'rounds, history and files'
+      : mo
+        ? 'lines, requisitions and job cards'
+        : 'lines and files'
 
   return createPortal(
     <div
@@ -91,10 +99,12 @@ export function DeleteOrderDialog({
             <span className="min-w-0">
               <span className="block text-sm font-medium text-red-400">Delete permanently</span>
               <span className="text-muted-foreground mt-0.5 block text-xs">
-                Gone for good with its {contents} and files; this cannot be undone.{' '}
+                Gone for good with its {contents}; this cannot be undone.{' '}
                 {sent
                   ? `Its number is not used again: ${enquiry ? 'suppliers have' : 'the supplier has'} had ${number}.`
-                  : `Its number is freed: if it is the latest ${noun}, the next ${nextTaker} takes ${number}.`}
+                  : mo
+                    ? `Its number is freed: if it is the newest MO, the next MO takes its number.`
+                    : `Its number is freed: if it is the latest ${noun}, the next ${nextTaker} takes ${number}.`}
               </span>
             </span>
           </button>

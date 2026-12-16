@@ -60,7 +60,7 @@ async function styleOrders(
 ) {
   const ck = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
   const lines = await prisma.mOLine.findMany({
-    where: { styleId },
+    where: { styleId, mo: { deletedAt: null } },
     select: {
       id: true,
       color: true,

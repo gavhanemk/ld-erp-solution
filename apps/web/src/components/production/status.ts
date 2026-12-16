@@ -17,7 +17,7 @@ export const MO_STATUS: Record<string, StatusLook> = {
   QC: { label: 'QC', cls: 'badge-info' },
   PACKING: { label: 'Packing', cls: 'badge-info' },
   COMPLETED: { label: 'Completed', cls: 'badge-success' },
-  CLOSED: { label: 'Closed', cls: 'badge-neutral' },
+  CLOSED: { label: 'Cancelled', cls: 'badge-neutral' },
 }
 
 export const moStatus = (status: string): StatusLook => MO_STATUS[status] ?? { label: status, cls: 'badge-neutral' }
@@ -44,7 +44,7 @@ export const MO_STAGE: Record<string, StatusLook & { hint: string }> = {
     hint: 'Its sales order is short-closed, cancelled or completed, and nothing was made on this order: close it',
   },
   COMPLETED: { label: 'Completed', cls: 'badge-success', hint: 'All pieces packed' },
-  CLOSED: { label: 'Closed', cls: 'badge-neutral', hint: 'Closed with a reason' },
+  CLOSED: { label: 'Cancelled', cls: 'badge-neutral', hint: 'Cancelled with a reason: Undo cancel or Delete it from Actions' },
 }
 
 /** Its stage, or its status where the server sent none. */

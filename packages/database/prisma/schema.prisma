@@ -5275,6 +5275,14 @@ model ManufacturingOrder {
   closedById       String?
   closedBy         User?       @relation("MOClosedBy", fields: [closedById], references: [id])
   closeReason      String?
+  /// The status it had when it was called off, so "Undo cancel" puts it back
+  /// as it was. Empty on orders called off before 16 Dec 2026.
+  cancelledFromStatus MOStatus?
+  /// In the recycle bin (Settings → Recycle bin): a called-off order nothing
+  /// was issued, bought, cut or made for. Lists pass over it; its number stays
+  /// reserved until it is restored or deleted permanently.
+  deletedAt        DateTime?
+  deletedById      String?
 
   lines                MOLine[]
   /// Packed garments booked in against it, which count as its packed pieces.

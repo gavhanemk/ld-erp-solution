@@ -4,7 +4,7 @@ import { qtyProblem } from '@ld-erp/shared'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, Ban, CheckCircle2, ClipboardList, Factory, History, Info, Layers, Link2, Loader2, Lock, PackageCheck, Pencil, Ruler, Send, Undo2, X, Scissors } from 'lucide-react'
+import { AlertCircle, Ban, CheckCircle2, ClipboardList, Factory, History, Info, Layers, Link2, Loader2, Lock, PackageCheck, Pencil, Ruler, Send, Trash2, Undo2, X, Scissors } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
@@ -12,6 +12,7 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import { useMoCancelled } from './useMoCancelled'
 import { StagesDialog } from './StagesDialog'
 import { MoDetailsDialog } from './MoDetailsDialog'
 import { LinkMoDialog } from './LinkMoDialog'
@@ -409,6 +410,16 @@ export function ManufacturingOrderDetailDialog({
     }
   }
 
+  /** Cancelled: put back (the window stays), or deleted (it closes: the order is gone or in the bin). */
+  const cancelled = useMoCancelled(
+    (msg, what) => {
+      if (what === 'undo') return void refresh(msg)
+      onChanged(msg)
+      onClose()
+    },
+    (msg) => setError(msg),
+  )
+
   /** Finished with fewer pieces than planned: completed, not called off. */
   const completeShort = async (reason: string) => {
     if (!mo) return
@@ -646,9 +657,19 @@ export function ManufacturingOrderDetailDialog({
                   setClosing(true)
                 }}
                 disabled={busy !== null}
-                title="Call this manufacturing order off. Nothing is deleted: it stays on file as Closed, with your reason."
+                title="Call this manufacturing order off. Nothing is deleted: it stays in the list as Cancelled, with your reason."
               >
                 <Ban size={15} /> Cancel MO
+              </button>
+            )}
+            {mo && mo.status === 'CLOSED' && can('production', 'edit') && (
+              <button className="btn-secondary" onClick={() => void cancelled.undo(mo)} disabled={busy !== null || cancelled.busy} title="Put it back as it was before it was cancelled">
+                <Undo2 size={15} /> Undo cancel
+              </button>
+            )}
+            {mo && mo.status === 'CLOSED' && can('production', 'delete') && (
+              <button className="btn-ghost text-destructive" onClick={() => cancelled.askDelete(mo)} disabled={busy !== null || cancelled.busy} title="Delete it: to the recycle bin, or permanently">
+                <Trash2 size={15} /> Delete
               </button>
             )}
             <span className="bg-border mx-1 hidden h-6 w-px sm:block" aria-hidden />
@@ -742,7 +763,7 @@ export function ManufacturingOrderDetailDialog({
             <>
               {mo.status === 'CLOSED' && (
                 <div className="border-border bg-secondary/40 rounded-lg border p-3 text-sm">
-                  Closed {mo.closedAt ? formatDate(mo.closedAt) : ''}
+                  Cancelled {mo.closedAt ? formatDate(mo.closedAt) : ''}
                   {mo.closedBy ? ` by ${mo.closedBy.name}` : ''}
                   {mo.closeReason ? ` — ${mo.closeReason}` : ''}
                 </div>
@@ -1214,7 +1235,7 @@ export function ManufacturingOrderDetailDialog({
       {closing && mo && (
         <ReasonDialog
           title={`Cancel ${mo.moNumber}?`}
-          description="Nothing is deleted: it stays on file as Closed, with your reason, and its pieces can be planned again. Its requisitions the store has issued nothing on close with it, and any stock held for them is free again. What was already issued, cut or packed stays as it is."
+          description="Nothing is deleted: it stays in the list as Cancelled, struck through, with your reason, and its pieces can be planned again. Undo cancel puts it back; Delete removes it. Its requisitions the store has issued nothing on close with it, and any stock held for them is free again. What was already issued, cut or packed stays as it is."
           confirmLabel="Cancel the MO"
           cancelLabel="Keep it"
           placeholder="Buyer changed the fabric"
@@ -1225,6 +1246,7 @@ export function ManufacturingOrderDetailDialog({
           onConfirm={(reason) => void closeIt(reason)}
         />
       )}
+      {cancelled.dialog}
     </div>,
     document.body
   )

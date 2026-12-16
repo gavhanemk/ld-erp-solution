@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Ban, Calculator, CalendarDays, CheckCircle2, Eye, Info, Pencil, Plus, RefreshCw, Search } from 'lucide-react'
+import { AlertCircle, Ban, Calculator, CalendarDays, CheckCircle2, Eye, Info, Pencil, Plus, RefreshCw, Search, Trash2, Undo2 } from 'lucide-react'
 import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
@@ -16,6 +16,7 @@ import { ManufacturingOrderDetailDialog } from '@/components/production/Manufact
 import { MoDetailsDialog } from '@/components/production/MoDetailsDialog'
 import { MoCostSheetDialog } from '@/components/production/MoCostSheetDialog'
 import { BrandTag } from '@/components/sales/brand'
+import { useMoCancelled } from '@/components/production/useMoCancelled'
 
 interface MoRow {
   id: string
@@ -55,6 +56,9 @@ interface MoRow {
 }
 
 const pcs = (n: number) => n.toLocaleString('en-IN')
+
+/** A cancelled order's text: struck through and faded, until it is deleted or put back. */
+const STRUCK = 'line-through decoration-1 opacity-60'
 
 /**
  * Beside the stage: on hold, or, once it is being made, what the floor says
@@ -147,6 +151,7 @@ export default function ManufacturingOrdersPage() {
 
   const mayCreate = can('production', 'create')
   const mayEdit = can('production', 'edit')
+  const mayDelete = can('production', 'delete')
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
@@ -171,7 +176,11 @@ export default function ManufacturingOrdersPage() {
       const qs = new URLSearchParams({ page: String(page), limit: String(rowsPerPage) })
       if (debounced) qs.set('q', debounced)
       if (stage) qs.set('stage', stage)
-      else if (openOnly) qs.set('open', '1')
+      else if (openOnly) {
+        qs.set('open', '1')
+        // A cancelled one stays in sight, struck through, until it is deleted.
+        qs.set('cancelled', '1')
+      }
       const res = await api.get<Paginated<MoRow>>(`/production/orders?${qs}`)
       if (ticket !== latestLoad.current) return
       setRows(res.data)
@@ -228,6 +237,19 @@ export default function ManufacturingOrdersPage() {
     }
   }
 
+  /** A cancelled one: Undo cancel, or Delete to the recycle bin or for good. */
+  const cancelled = useMoCancelled(
+    (msg) => {
+      setError(null)
+      setMessage(msg)
+      void load()
+    },
+    (msg) => {
+      setMessage(null)
+      setError(msg)
+    },
+  )
+
   /**
    * A click anywhere on an order's line opens it, as its number does — but not a click on the sales
    * order's link, the Actions menu or anything else in the line that does its own thing.
@@ -262,6 +284,10 @@ export default function ManufacturingOrdersPage() {
     // Its sales order is over and nothing was made on it: all that is left is closing it.
     if (mo.stage === 'ORDER_CLOSED' && mayEdit) {
       items.push({ key: 'close', label: 'Cancel MO — its sales order is closed', icon: <Ban size={15} />, danger: true, onClick: () => setClosing(mo) })
+    }
+    if (mo.status === 'CLOSED') {
+      if (mayEdit) items.push({ key: 'undo-cancel', label: 'Undo cancel', icon: <Undo2 size={15} />, onClick: () => void cancelled.undo(mo) })
+      if (mayDelete) items.push({ key: 'delete', label: 'Delete', icon: <Trash2 size={15} />, danger: true, onClick: () => cancelled.askDelete(mo) })
     }
     return items
   }
@@ -313,7 +339,7 @@ export default function ManufacturingOrdersPage() {
             />
           </div>
           <SmartSelect className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-44 sm:px-3 sm:text-xs" value={stage} onChange={(e) => setStage(e.target.value)} aria-label="Filter by status">
-            <option value="">{openOnly ? 'Open ones' : 'All statuses'}</option>
+            <option value="">{openOnly ? 'Open and cancelled' : 'All statuses'}</option>
             {Object.entries(MO_STAGE).map(([v, s]) => (
               <option key={v} value={v}>
                 {s.label}
@@ -322,7 +348,7 @@ export default function ManufacturingOrdersPage() {
           </SmartSelect>
           <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
             <input type="checkbox" className="accent-primary" checked={openOnly} disabled={!!stage} onChange={(e) => setOpenOnly(e.target.checked)} />
-            Hide completed and closed
+            Hide completed
           </label>
           <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
             {total} {total === 1 ? 'order' : 'orders'}
@@ -347,30 +373,31 @@ export default function ManufacturingOrdersPage() {
               {rows.map((mo) => {
                 const s = moStage(mo.stage, mo.status)
                 const share = mo.totalPlannedQty > 0 ? Math.min(100, Math.round((mo.totalPackedQty / mo.totalPlannedQty) * 100)) : 0
+                const struck = mo.status === 'CLOSED' ? STRUCK : ''
                 return (
-                  <div key={mo.id} className="cursor-pointer p-3" onClick={(e) => openFromRow(e, mo.id)}>
+                  <div key={mo.id} className="cursor-pointer p-3" onClick={(e) => openFromRow(e, mo.id)} data-cancelled={mo.status === 'CLOSED' || undefined}>
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <button type="button" className="text-primary font-mono text-xs font-semibold hover:underline" onClick={() => setViewId(mo.id)}>
+                          <button type="button" className={`text-primary font-mono text-xs font-semibold hover:underline ${struck}`} onClick={() => setViewId(mo.id)}>
                             {mo.moNumber}
                           </button>
-                          <span className={s.cls} title={s.hint}>
+                          <span className={s.cls} title={mo.closeReason ?? s.hint}>
                             {s.label}
                           </span>
                           <FloorState mo={mo} />
                           <BrandTag brand={mo.brand} />
                         </div>
-                        <p className="text-foreground mt-1 font-medium leading-snug">{mo.customer ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'For stock')}</p>
-                        <p className="text-muted-foreground text-[11px]">
+                        <p className={`text-foreground mt-1 font-medium leading-snug ${struck}`}>{mo.customer ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'For stock')}</p>
+                        <p className={`text-muted-foreground text-[11px] ${struck}`}>
                           {mo.soNumber ?? (mo.purpose === 'SAMPLE' ? 'Samples' : mo.purpose === 'CUSTOMER' ? 'No sales order' : 'For stock')} · {mo.styles.slice(0, 2).join(', ')}
                           {mo.styles.length > 2 ? ` +${mo.styles.length - 2}` : ''}
                         </p>
                       </div>
-                      <span className="text-foreground shrink-0 text-right font-semibold tabular-nums">{pcs(mo.totalPlannedQty)} pcs</span>
+                      <span className={`text-foreground shrink-0 text-right font-semibold tabular-nums ${struck}`}>{pcs(mo.totalPlannedQty)} pcs</span>
                     </div>
                     <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-                      <span className="text-muted-foreground">
+                      <span className={`text-muted-foreground ${struck}`}>
                         Cut {pcs(mo.totalCutQty)} · packed {share}% · finish {mo.plannedEndDate ? formatDate(mo.plannedEndDate) : '—'}
                       </span>
                       <ActionMenu label={`Actions for ${mo.moNumber}`} items={rowActions(mo)} />
@@ -399,10 +426,12 @@ export default function ManufacturingOrdersPage() {
                     const s = moStage(mo.stage, mo.status)
                     const share = mo.totalPlannedQty > 0 ? Math.min(100, Math.round((mo.totalPackedQty / mo.totalPlannedQty) * 100)) : 0
                     const late = mo.plannedEndDate && new Date(mo.plannedEndDate) < new Date(new Date().toDateString()) && !['COMPLETED', 'CLOSED'].includes(mo.status)
+                    // Cancelled: struck through until it is deleted or put back.
+                    const struck = mo.status === 'CLOSED' ? STRUCK : ''
                     return (
-                      <tr key={mo.id} data-row tabIndex={i === 0 ? 0 : -1} className="cursor-pointer" onClick={(e) => openFromRow(e, mo.id)}>
+                      <tr key={mo.id} data-row tabIndex={i === 0 ? 0 : -1} className="cursor-pointer" onClick={(e) => openFromRow(e, mo.id)} data-cancelled={mo.status === 'CLOSED' || undefined}>
                         <td className="whitespace-nowrap">
-                          <button type="button" className="text-primary font-mono text-xs font-semibold hover:underline" onClick={() => setViewId(mo.id)} data-row-open>
+                          <button type="button" className={`text-primary font-mono text-xs font-semibold hover:underline ${struck}`} onClick={() => setViewId(mo.id)} data-row-open>
                             {mo.moNumber}
                           </button>
                           <BrandTag brand={mo.brand} className="ml-1.5" />
@@ -413,7 +442,7 @@ export default function ManufacturingOrdersPage() {
                             </div>
                           )}
                         </td>
-                        <td>
+                        <td className={struck}>
                           <div className="text-foreground max-w-[15rem] truncate font-medium">{mo.customer ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'For stock')}</div>
                           {mo.soNumber && (
                             <a href={`/sales/orders?q=${encodeURIComponent(mo.soNumber)}`} className="text-primary font-mono text-[11px] hover:underline">
@@ -421,12 +450,12 @@ export default function ManufacturingOrdersPage() {
                             </a>
                           )}
                         </td>
-                        <td className="col-wide max-w-[14rem] text-xs">
+                        <td className={`col-wide max-w-[14rem] text-xs ${struck}`}>
                           <span className="font-mono">{mo.styles.slice(0, 2).join(', ')}</span>
                           {mo.styles.length > 2 && <span className="text-muted-foreground"> +{mo.styles.length - 2}</span>}
                         </td>
-                        <td className="text-right font-semibold tabular-nums">{pcs(mo.totalPlannedQty)}</td>
-                        <td className="col-roomy">
+                        <td className={`text-right font-semibold tabular-nums ${struck}`}>{pcs(mo.totalPlannedQty)}</td>
+                        <td className={`col-roomy ${struck}`}>
                           <div className="flex min-w-[7.5rem] flex-col gap-1">
                             <div className="bg-secondary h-1.5 rounded-full" aria-hidden>
                               <div className="bg-primary h-1.5 rounded-full" style={{ width: `${share}%` }} />
@@ -437,10 +466,10 @@ export default function ManufacturingOrdersPage() {
                             </span>
                           </div>
                         </td>
-                        <td className="col-wide text-xs">
+                        <td className={`col-wide text-xs ${struck}`}>
                           <Materials mo={mo} />
                         </td>
-                        <td className={`whitespace-nowrap text-xs ${late ? 'text-destructive font-medium' : ''}`}>
+                        <td className={`whitespace-nowrap text-xs ${late ? 'text-destructive font-medium' : ''} ${struck}`}>
                           {mo.plannedEndDate ? formatDate(mo.plannedEndDate) : '—'}
                           {late && <div className="text-[11px]">late</div>}
                         </td>
@@ -478,10 +507,11 @@ export default function ManufacturingOrdersPage() {
         </div>
       </div>
 
+      {cancelled.dialog}
       {closing && (
         <ReasonDialog
           title={`Cancel ${closing.moNumber}?`}
-          description={`${closing.soNumber ?? 'Its sales order'} is closed and nothing was issued, cut or packed on this order. Nothing is deleted: it stays on file as Closed, with your reason; its requisitions close with it.`}
+          description={`${closing.soNumber ?? 'Its sales order'} is closed and nothing was issued, cut or packed on this order. Nothing is deleted: it stays in the list as Cancelled, struck through, with your reason; its requisitions close with it.`}
           confirmLabel="Cancel the MO"
           cancelLabel="Keep it"
           initialReason={`${closing.soNumber ?? 'The sales order'} is closed: nothing more is made for it`}
