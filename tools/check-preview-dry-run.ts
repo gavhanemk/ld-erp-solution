@@ -304,9 +304,18 @@ async function main() {
     const roll = await prisma.stockPackage.findFirst({ where: { itemId: poplin!.id, status: 'IN_STOCK', ownership: 'OWNED', brandId: null }, orderBy: { createdAt: 'asc' } })
     const qty = Number(roll!.qty)
     const order = (await call('POST', '/inventory/job-work/orders', { jobWorkerId: worker.id, operationId: wash!.id, release: true, requestId: `zz-rb-${Date.now()}`, notes: 'ZZTEST dry run', lines: [{ inputItemId: poplin!.id, plannedQty: qty }] })).body?.data
-    const sent = order && (await call('POST', '/inventory/job-work', { jobWorkerId: worker.id, orderId: order.id, fromWarehouseId: roll!.warehouseId, notes: 'ZZTEST dry run', requestId: `zz-rbs-${Date.now()}`, lines: [{ itemId: poplin!.id, qty, rolls: [{ packageId: roll!.id, qty }] }] })).body?.data
+    const sendOut = { jobWorkerId: worker.id, orderId: order?.id, fromWarehouseId: roll!.warehouseId, notes: 'ZZTEST dry run', requestId: `zz-rbs-${Date.now()}`, lines: [{ itemId: poplin!.id, qty, rolls: [{ packageId: roll!.id, qty }] }] }
+    const sent = order && (await call('POST', '/inventory/job-work', sendOut)).body?.data
+    // Stand-ins for a Receive back and a per-challan receive whose answers got lost (16 Dec 2026): their request ids are on record.
+    const lostIds = { back: `zz-rbl-${Date.now()}`, one: `zz-rol-${Date.now()}` }
     try {
       if (!sent?.id) throw new Error('could not send the test roll out')
+      // A save whose answer got lost, pressed again: the preview says it was saved, rather than refusing the rolls now at the job worker.
+      const again = await call('POST', '/inventory/job-work/preview', sendOut)
+      check('a Send out pressed again after its save went through is told it was saved (ALREADY_SAVED), not refused', again.status === 409 && again.body?.code === 'ALREADY_SAVED', { status: again.status, body: JSON.stringify(again.body).slice(0, 200) })
+      const fresh = await call('POST', '/inventory/job-work/preview', { ...sendOut, requestId: `zz-rbf-${Date.now()}` })
+      check('…while the same send with a new request id is previewed as usual (and refused: the roll is out)', fresh.status !== 409, { status: fresh.status, msg: fresh.body?.message })
+      await prisma.stockRequest.createMany({ data: [{ id: lostIds.back, kind: 'JOB_WORK_RECEIVE_BACK', result: {} }, { id: lostIds.one, kind: 'JOB_WORK_RETURN', result: {} }] })
       const challan = (await call('GET', `/inventory/job-work/${sent.id}`)).body?.data
       const line = challan.lines[0]
       const rbState = async () =>
@@ -331,7 +340,15 @@ async function main() {
       const ov = one.body?.data?.receive
       check("the per-challan receive's preview returns its sheet, its receipt number \"Assigned on save\"", one.status === 200 && ov?.receipts?.length === 1 && ov.receipts[0].returnNumber === 'Assigned on save', { status: one.status, msg: one.body?.message, receipts: ov?.receipts?.map((x: any) => x.returnNumber) })
       check('…and keeps nothing', (await rbState()) === before, { before, after: await rbState() })
+      const backAgain = await call('POST', '/inventory/job-work/receipts/preview', { ...back(qty), requestId: lostIds.back })
+      check('a Receive back pressed again after its save went through is told it was saved (ALREADY_SAVED)', backAgain.status === 409 && backAgain.body?.code === 'ALREADY_SAVED', { status: backAgain.status, body: JSON.stringify(backAgain.body).slice(0, 200) })
+      const oneAgain = await call('POST', `/inventory/job-work/${sent.id}/returns/preview`, {
+        theirChallanNo: 'ZZ-DRY', notes: 'ZZTEST dry run', requestId: lostIds.one,
+        lines: [{ challanLineId: line.id, consumedQty: qty, itemId: poplin!.id, receivedQty: qty, wastedQty: 0, damagedQty: 0, rejectedQty: 0, warehouseId: roll!.warehouseId }],
+      })
+      check('…and so is the per-challan receive', oneAgain.status === 409 && oneAgain.body?.code === 'ALREADY_SAVED', { status: oneAgain.status, body: JSON.stringify(oneAgain.body).slice(0, 200) })
     } finally {
+      await prisma.stockRequest.deleteMany({ where: { id: { in: [lostIds.back, lostIds.one] } } })
       if (sent?.id) await call('PATCH', `/inventory/job-work/${sent.id}/cancel`, { reason: 'ZZTEST dry run' })
       if (order?.id) await call('POST', `/inventory/job-work/orders/${order.id}/cancel`, { reason: 'ZZTEST dry run' })
     }

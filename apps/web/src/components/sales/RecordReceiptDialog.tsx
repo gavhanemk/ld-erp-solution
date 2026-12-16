@@ -397,7 +397,7 @@ export function RecordReceiptDialog({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void attempt()} disabled={busy || !!blocker}>
-              {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {apply ? 'Apply' : 'Save receipt'}
+              {saving || previewing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {apply ? 'Apply' : 'Save receipt'}
             </button>
             <button onClick={onClose} className="btn-ghost p-2" aria-label="Close" disabled={saving}>
               <X size={18} />
@@ -673,7 +673,7 @@ export function RecordReceiptDialog({
             Cancel
           </button>
           <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={busy || !!blocker}>
-            {saving ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {apply ? 'Apply' : 'Save receipt'}
+            {saving || previewing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} {apply ? 'Apply' : 'Save receipt'}
           </button>
         </div>
       </div>

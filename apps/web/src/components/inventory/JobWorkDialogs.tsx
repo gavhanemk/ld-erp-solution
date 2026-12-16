@@ -925,11 +925,16 @@ export function SendJobWorkDialog({
     const wrong = problem()
     if (wrong) return setError(wrong)
     setPreviewing(true)
+    const body = bodyOf()
     try {
-      const body = bodyOf()
-      const res = await api.post<{ data: JobWorkChallanPrint }>('/inventory/job-work/preview', body)
+      const res = await api.post<{ data: JobWorkChallanPrint }>('/inventory/job-work/preview', { ...body, requestId: requestId.current })
       preview.open({ sheet: res.data, body })
     } catch (err) {
+      // Saved already — its answer got lost on the way back (16 Dec 2026): the save itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
     } finally {
       setPreviewing(false)
@@ -1705,7 +1710,8 @@ export function SendJobWorkDialog({
         docName="Job Work Challan"
         docType="JW"
         actionNote={
-          forApproval
+          // The server's word, not only the form's (16 Dec 2026): it also holds a challan that sends more than the order plans.
+          forApproval || preview.value?.sheet.challan.status === 'PENDING_APPROVAL'
             ? 'Saves the challan for a manager to approve; nothing leaves until then.'
             : 'Saves the challan and sends the goods out to the job worker.'
         }
@@ -2032,11 +2038,16 @@ export function ReceiveJobWorkDialog({
     const wrong = problem()
     if (wrong) return setError(wrong)
     setDrawing(true)
+    const body = receiveBody()
     try {
-      const body = receiveBody()
-      const res = await api.post<{ data: JobWorkReceivePrint }>('/inventory/job-work/receipts/preview', body)
+      const res = await api.post<{ data: JobWorkReceivePrint }>('/inventory/job-work/receipts/preview', { ...body, requestId: requestId.current })
       receivePreview.open({ sheet: res.data, body })
     } catch (err) {
+      // Saved already — its answer got lost on the way back (16 Dec 2026): the save itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
       setError(apiErrorMessage(err))
     } finally {
       setDrawing(false)
@@ -2624,11 +2635,16 @@ function ReceiveChallanDialog({
     const wrong = problem()
     if (wrong) return setError(wrong)
     setDrawing(true)
+    const body = returnBody()
     try {
-      const body = returnBody()
-      const res = await api.post<{ data: JobWorkReceivePrint }>(`/inventory/job-work/${challan.id}/returns/preview`, body)
+      const res = await api.post<{ data: JobWorkReceivePrint }>(`/inventory/job-work/${challan.id}/returns/preview`, { ...body, requestId: requestId.current })
       receivePreview.open({ sheet: res.data, body })
     } catch (err) {
+      // Saved already — its answer got lost on the way back (16 Dec 2026): the save itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(body)
+        return
+      }
       setError(apiErrorMessage(err))
     } finally {
       setDrawing(false)

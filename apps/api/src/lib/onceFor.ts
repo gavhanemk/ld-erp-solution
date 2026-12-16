@@ -50,6 +50,22 @@ export function requestIdOf(body: unknown): string | null {
 }
 
 /**
+ * Refuses the preview of a save that already went through (16 Dec 2026,
+ * preview before save). When a save's answer gets lost — a dropped
+ * connection, a slow server — the person presses the button again and the
+ * form asks for a preview with the same request id. Drawing it would try the
+ * save a second time and refuse it in words that hide it was saved ("PK-… is
+ * not … in Main Store"). The form is told instead, and sends the save itself,
+ * which answers with the first save's document: "the same request again".
+ */
+export async function assertNotSavedAlready(body: unknown, kind: string): Promise<void> {
+  const id = requestIdOf(body)
+  if (!id) return
+  const first = await prisma.stockRequest.findUnique({ where: { id }, select: { kind: true } })
+  if (first?.kind === kind) throw new AppError('This was already saved.', 409, 'ALREADY_SAVED')
+}
+
+/**
  * Makes a document once for the request id its form sent.
  *
  * The first request makes it inside its own transaction; a repeat of the

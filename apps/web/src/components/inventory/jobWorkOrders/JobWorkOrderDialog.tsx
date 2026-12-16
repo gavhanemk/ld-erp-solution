@@ -335,7 +335,7 @@ export function JobWorkOrderDialog({
       }
       primary={
         <button type="button" className="btn-primary" onClick={() => void attempt(!editing)} disabled={!!saving || drawing || loading}>
-          {saving && saving !== 'draft' ? <Loader2 size={15} className="animate-spin" /> : null} {editing ? 'Save changes' : 'Save and release'}
+          {(saving && saving !== 'draft') || drawing ? <Loader2 size={15} className="animate-spin" /> : null} {editing ? 'Save changes' : 'Save and release'}
         </button>
       }
     >

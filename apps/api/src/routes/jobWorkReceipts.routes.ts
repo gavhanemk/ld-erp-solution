@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
-import { onceFor, requestIdOf } from '../lib/onceFor'
+import { assertNotSavedAlready, onceFor, requestIdOf } from '../lib/onceFor'
 import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
 import { autoStickers } from '../services/stickers.service'
@@ -67,6 +67,7 @@ router.get('/receive/:number/print', requirePermission(MODULE, 'view'), async (r
  */
 router.post('/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = receiveBackSchema.parse(req.body)
+  await assertNotSavedAlready(req.body, 'JOB_WORK_RECEIVE_BACK')
   const receive = await dryRun(async (tx) => receiveOf(tx, (await receiveBack(tx, data, req.user?.id ?? null)).receiveNumber), 120_000)
   const header = await getPrintHeader('JWB')
   res.json({ success: true, data: { ...header, receive: unnumbered(receive) } })

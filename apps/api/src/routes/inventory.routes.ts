@@ -73,7 +73,7 @@ import { cleanEWayNo, eWayFor } from '../services/jobWork/eway'
 import { lockChallans } from '../services/jobWork/locks'
 import { kindOf as lossKindOf, namedReasons } from '../services/jobWork/lossReasons'
 import { chargeFor, chargeTerms, propose, recordCharge, undoChargesOf, type ChargeTerms } from '../services/jobWork/charges.service'
-import { createOnce, onceFor, requestIdOf } from '../lib/onceFor'
+import { assertNotSavedAlready, createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
 import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
@@ -6486,6 +6486,7 @@ async function jobWorkChallanPrintData(db: Prisma.TransactionClient | typeof pri
  */
 router.post('/job-work/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = createJobWorkChallanSchema.parse(req.body)
+  await assertNotSavedAlready(req.body, 'JOB_WORK_CHALLAN')
   await assertQtyFitsUnits(prisma, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Sent' })))
   const sheet = await dryRun(async (tx) => jobWorkChallanPrintData(tx, (await createJobWorkChallan(tx, data, req.user?.id ?? null, req.user)).id))
   if (!sheet) throw new AppError('The preview could not be prepared.', 500, 'NO_PREVIEW')
@@ -6866,6 +6867,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
  */
 router.post('/job-work/:id/returns/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = createJobWorkReturnSchema.parse({ ...req.body, challanId: req.params.id })
+  await assertNotSavedAlready(req.body, 'JOB_WORK_RETURN')
   await assertLineQtyFitsUnits(prisma, 'jobWorkLine', data.lines.map((l) => ({ lineId: l.challanLineId, qty: l.consumedQty, what: 'Used' })))
   await assertQtyFitsUnits(
     prisma,

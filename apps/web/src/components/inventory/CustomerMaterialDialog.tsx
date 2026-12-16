@@ -396,7 +396,7 @@ export function CustomerMaterialDialog({
   const [asking, setAsking] = useState(false)
   const [handing, setHanding] = useState<null | 'now' | 'later'>(null)
   /** The receipt is being drawn on the server for the preview. */
-  const [previewing, setPreviewing] = useState(false)
+  const [previewing, setPreviewing] = useState<null | 'DRAFT' | 'SUBMIT'>(null)
   const preview = usePreviewConfirm<{ action: 'DRAFT' | 'SUBMIT'; qc?: 'now' | 'later'; sheet: CustomerGrnPrint; body: ReturnType<typeof bodyOf> }>()
 
   // QC now, for whoever may do this receipt's QC: the list's "Record QC" rule
@@ -939,7 +939,7 @@ export function CustomerMaterialDialog({
       setAsking(false)
       return setError(wrong)
     }
-    setPreviewing(true)
+    setPreviewing(action)
     if (qc) setHanding(qc)
     try {
       const body = bodyOf(action)
@@ -950,7 +950,7 @@ export function CustomerMaterialDialog({
       setAsking(false)
       setError(apiErrorMessage(err, 'Could not prepare the preview.'))
     } finally {
-      setPreviewing(false)
+      setPreviewing(null)
       setHanding(null)
     }
   }
@@ -995,7 +995,7 @@ export function CustomerMaterialDialog({
    * transition had made, so `fixed` measured from that box and a strip of the
    * page showed above the dimmed cover.
    */
-  const spin = (a: 'DRAFT' | 'SUBMIT', icon: ReactNode) => (saving === a ? <Loader2 size={15} className="animate-spin" /> : icon)
+  const spin = (a: 'DRAFT' | 'SUBMIT', icon: ReactNode) => (saving === a || previewing === a ? <Loader2 size={15} className="animate-spin" /> : icon)
   /*
    * The main button hands it to QC; it goes into stock after QC and approval.
    * Handing over asks QC now or later first; one already waiting for QC is
@@ -1004,7 +1004,7 @@ export function CustomerMaterialDialog({
   const waiting = saved?.status === 'SUBMITTED'
   const primaryAction = () => (waiting ? void attempt('SUBMIT') : handOver())
   const saveButton = (
-    <button type="submit" form="customer-material-form" className="btn-primary" disabled={!!saving || previewing}>
+    <button type="submit" form="customer-material-form" className="btn-primary" disabled={!!saving || !!previewing}>
       {spin('SUBMIT', <Send size={15} />)}
       {waiting ? 'Save — waiting for QC' : 'Hand over for QC'}
     </button>
@@ -1014,7 +1014,7 @@ export function CustomerMaterialDialog({
       type="button"
       className="btn-secondary"
       onClick={() => void attempt('DRAFT')}
-      disabled={!!saving || previewing}
+      disabled={!!saving || !!previewing}
       data-hotkey="save"
       aria-keyshortcuts="Control+S Meta+S"
       title="Save draft (Ctrl+S)"
