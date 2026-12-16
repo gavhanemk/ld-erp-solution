@@ -767,7 +767,7 @@ export function ManufacturingOrderDialog({
                           {[
                             ['Style', 'w-72'],
                             ['Colours', 'w-48'],
-                            ['Finished item · BOM', ''],
+                            ['Item & BOM', ''],
                             ['Ordered · Left', 'w-44 text-right'],
                             ['Make now', 'w-24 text-right'],
                           ].map(([label, cls], i) => (
@@ -789,8 +789,8 @@ export function ManufacturingOrderDialog({
                           const zebra = i % 2 ? 'zebra-row' : 'bg-card'
                           const itemBom = (l: PlanLine) => (
                             <div className="flex min-h-9 min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                              <span className="text-foreground min-w-0 truncate" title={`${l.item.code} ${l.item.name}`}>
-                                <span className="font-mono text-teal-400">{l.item.code}</span> {l.item.name}
+                              <span className="text-primary shrink-0 font-mono" title={`${l.item.code} — ${l.item.name}`}>
+                                {l.item.code}
                               </span>
                               {l.style && <BomLinks bom={l.bom} draft={l.draft} styleId={l.style.id} colour={l.color} onAsk={setBomAsk} />}
                             </div>
@@ -856,7 +856,7 @@ export function ManufacturingOrderDialog({
                                         }))}
                                         onSize={(key, sizeId, v) => setDraft((dr) => ({ ...dr, [key]: { ...(dr[key] ?? { sizes: {}, qty: '' }), sizes: { ...(dr[key]?.sizes ?? {}), [sizeId]: v } } }))}
                                         onQty={(key, v) => setLine(key, { qty: v })}
-                                        extra={g.rows.length > 1 ? { head: 'Finished item · BOM', cell: (key) => itemBom(made.find((r) => r.l.soLineId === key)!.l) } : undefined}
+                                        extra={g.rows.length > 1 ? { head: 'Item & BOM', cell: (key) => itemBom(made.find((r) => r.l.soLineId === key)!.l) } : undefined}
                                       />
                                     )}
                                     {g.rows

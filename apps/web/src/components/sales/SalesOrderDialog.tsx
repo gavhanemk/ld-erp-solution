@@ -1904,6 +1904,10 @@ export function SalesOrderDialog({
           run={p.run}
           sameRate={!own}
           onSameRate={(same) => setSameRate(parent, same)}
+          onRemove={(key) => {
+            const gone = picked.find((x) => x.line.key === key)?.line.itemId
+            pickColours(parent, picked.map((x) => x.line.itemId).filter((id) => id && id !== gone))
+          }}
           rows={picked.map((x) => ({
             key: x.line.key,
             colour: x.item?.color || x.item?.code || '',

@@ -1478,6 +1478,13 @@ export function QuotationDialog({
                                           showRates={byColourRate}
                                           canSameRate={row.some((x) => !x.bom)}
                                           onSameRate={(same) => p.l.group && setSameRate(p.l.group, same)}
+                                          onRemove={(key) => {
+                                            const gone = row.find((x) => x.l.key === key)?.l.color ?? ''
+                                            pickColours(
+                                              p.l.key,
+                                              st!.colors.filter((c) => row.some((x) => same(x.l.color, c)) && !same(c, gone)),
+                                            )
+                                          }}
                                           rows={row.map((x) => ({
                                             key: x.l.key,
                                             colour: x.l.color,

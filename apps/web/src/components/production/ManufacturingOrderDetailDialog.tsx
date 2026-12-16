@@ -803,7 +803,7 @@ export function ManufacturingOrderDetailDialog({
                             </p>
                             <p className="text-xs">
                               {l.bom ? (
-                                <span className="text-primary">BOM v{l.bom.version}{l.bom.color ? ` ${l.bom.color}` : ''}</span>
+                                <span className="text-primary">BOM v{l.bom.version}</span>
                               ) : (
                                 <span className="warn-text">No approved BOM</span>
                               )}
