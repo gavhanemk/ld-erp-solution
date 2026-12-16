@@ -272,6 +272,8 @@ function jobWorkWords(m: PackageMoveRow, docs: JobWorkDocs): { phase: Phase; tit
     case UNUSED_REF:
       if (!rc) return null
       if (m.type === 'RETURNED') return { phase: 'return', title: `Back${m.referenceType === UNUSED_REF ? ' unused' : ''} from ${rc.worker} on ${rc.number}`, undone: rc.cancelled }
+      // Part of the roll back (cut off as a new sticker), the rest still there on this one.
+      if (m.type === 'TRANSFERRED' && Number(m.qty) < 0) return { phase: 'return', title: `Part back${m.referenceType === UNUSED_REF ? ' unused' : ''} from ${rc.worker} on ${rc.number}`, undone: rc.cancelled }
       if (m.type === 'CONSUMED') return { phase: 'production', title: `Used at ${rc.worker}`, undone: rc.cancelled }
       if (m.type === 'LOSS') return { phase: 'production', title: `Lost at ${rc.worker}`, undone: rc.cancelled }
       if (m.type === 'VOIDED') return { phase: 'tag', title: `Withdrawn: ${rc.number} cancelled` }
