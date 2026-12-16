@@ -3707,6 +3707,38 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.equal(tpf.techPackChangedSince(now, { ...before, construction: [] }), true)
     assert.equal(tpf.techPackChangedSince(now, now), false)
   })
+  // Review, 16 Dec 2026.
+  check('a grid of colours with no pieces yet starts with every size of the run switched on', () => {
+    const d = spec2.fromSpec({ ...sample(), colours: [{ colour: 'White', sizes: [] }, { colour: 'Navy', sizes: [] }], materials: [] }, { runSizeIds: ['m', 'l'] })
+    assert.deepEqual(d.sizeIds, ['m', 'l'])
+    // Opened and not touched is still no change.
+    const saved = spec2.toSpec(d)
+    assert.equal(spec2.changedTabs(spec2.toSpec(spec2.fromSpec(saved, { runSizeIds: ['m', 'l'] })), saved).style, false)
+  })
+  const { constructionLines } = require('../packages/shared/src/sampling.ts')
+  check('a released round says how it is made: its filled construction rows, then its notes', () => {
+    const lines = constructionLines({
+      construction: 'Press all seams open',
+      constructionRows: [
+        { area: 'Collar', seam: '301 lockstitch', spi: 12, finish: 'Top-stitch 1/16 in', notes: '' },
+        { area: 'Cuff', seam: '', spi: null, finish: '', notes: '' },
+        { area: 'Hem', seam: '', spi: null, finish: '', notes: 'Double turned' },
+      ],
+    })
+    assert.deepEqual(lines, ['Collar: 301 lockstitch, 12 SPI, Top-stitch 1/16 in', 'Hem: Double turned', 'Press all seams open'])
+    assert.deepEqual(constructionLines({ construction: '', constructionRows: [] }), [])
+  })
+  check('the tech pack leaves out a colour at 0 pieces, taking it from a round that made it', () => {
+    const r1 = { id: 'a', revision: 1, state: 'APPROVED', specification: { ...sample(), colours: [{ colour: 'Navy', sizes: [{ sizeId: 'm', qty: 1 }] }] }, decision: null }
+    const r2 = {
+      id: 'b',
+      revision: 2,
+      state: 'DRAFT',
+      specification: { ...sample(), colours: [{ colour: 'Navy', sizes: [] }, { colour: 'Teal', sizes: [{ sizeId: 'm', qty: 0 }] }, { colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] }] },
+      decision: null,
+    }
+    assert.deepEqual(tpf.styleColours([r2, r1]).map((c) => [c.colour, c.revision]), [['White', 2], ['Navy', 1]])
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)

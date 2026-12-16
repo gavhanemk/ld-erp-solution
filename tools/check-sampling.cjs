@@ -2570,7 +2570,7 @@ async function main() {
     i === 5 ? { ...l, overrideReason: 'Buyer asked for a spare length' } : l
   )
   // 16 Dec 2026: a colour at 0 pieces is not made, so it is no longer a gap of
-  // its own; a material line for it still stops release, as it works out to nothing.
+  // its own; a material line for it still stops release.
   await refused(
     'a colour at 0 pieces is not made: a material line for it stops release',
     {
@@ -2581,7 +2581,7 @@ async function main() {
       ],
     },
     'SPEC_INCOMPLETE',
-    /works out to no quantity/
+    /Blue is not made in this round/
   )
   await refused(
     'a size made with no measurement is refused',

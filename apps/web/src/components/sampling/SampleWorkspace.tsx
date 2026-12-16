@@ -28,6 +28,7 @@ import {
   type SampleItemOption,
   type SampleNeed,
   techPackRefFrom,
+  constructionLines,
 } from '@ld-erp/shared'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { StepInput } from '@/components/ui/StepInput'
@@ -1734,7 +1735,8 @@ function SpecView({ round, lookups }: { round: SampleRound; lookups: Lookups }) 
         <Fact label="Colours & pieces" value={colourSummary(s)} />
         <Fact label="Tech pack" value={s.techPackRef} />
         <Fact label="Pattern" value={s.patternRef} />
-        <Fact label="Construction" value={s.construction} wide />
+        {/* The construction table's filled rows, then the notes (review, 16 Dec 2026). */}
+        <Fact label="Construction" value={constructionLines(s).join('\n')} wide />
         {s.notes.trim() && <Fact label="Notes" value={s.notes} wide />}
       </dl>
 

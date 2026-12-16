@@ -256,7 +256,22 @@ async function main() {
   )
   check('a material for a colour left at 0 still stops release', () => {
     assert.notEqual(orphanRelease.status, 200, JSON.stringify(orphanRelease.body))
-    assert.match(orphanRelease.body.message, /works out to no quantity/)
+    assert.match(orphanRelease.body.message, /Navy is not made in this round/)
+  })
+  // Review, 16 Dec 2026: a quantity typed by hand for that colour must not slip through either.
+  const typedOrphan = await styled(['White', 'Navy'])
+  const typedLine = { ...line('sample-button', 'Front', 6, 'Navy'), requiredOverride: true, requiredQty: 5, overrideReason: 'Buyer asked for spares' }
+  const typedRelease = await act(
+    typedOrphan.id,
+    'RELEASE',
+    releasable(typedOrphan.styleId, {
+      colours: [{ colour: 'White', sizes: [{ sizeId: M, qty: 2 }] }, { colour: 'Navy', sizes: [] }],
+      materials: [line('sample-fabric', 'Body', 2.5), typedLine],
+    })
+  )
+  check('a material typed by hand for a colour left at 0 stops release too', () => {
+    assert.notEqual(typedRelease.status, 200, JSON.stringify(typedRelease.body))
+    assert.match(typedRelease.body.message, /Navy is not made in this round/)
   })
 
   // ── Release records the newest tech pack ────────────────────────────────────
@@ -342,6 +357,46 @@ async function main() {
     const r = routingLookups.find((x) => x.id === garmentRouting.id)
     assert.deepEqual(r.steps, routeOps.map((o) => ({ operationId: o.id, execution: 'IN_HOUSE' })))
   })
+  // Review, 16 Dec 2026: the usual route with who does it or instructions added is a changed route.
+  const usualTold = await newRequest()
+  const usualRoute = usualTold.rounds[0].specification.route
+  await act(usualTold.id, 'SAVE_DRAFT', { route: usualRoute.map((st, i) => (i === 0 ? { ...st, instructions: 'Cut on the bias' } : st)) })
+  const toldKept = await act(usualTold.id, 'CREATE_STYLE', { name: zz('kurta told'), category: garment, sizeGroupId: sizeRun, colors: ['White'] })
+  check('the usual route with instructions added is not replaced', () => {
+    assert.equal(toldKept.status, 200, JSON.stringify(toldKept.body))
+    const s = newest(toldKept.body.data).specification
+    assert.equal(s.route[0].instructions, 'Cut on the bias')
+    assert.equal(s.routeFrom, null)
+  })
+  // Review, 16 Dec 2026: a routing that can no longer be used never stops the style being made.
+  const tunic = `Zz Tunic ${stamp}`
+  await db.dropdownValue.create({ data: { list: 'GARMENT_TYPE', label: tunic, behavesAs: 'ZT' } })
+  const offOp = await db.operation.create({
+    data: { code: `ZZCF-OFF-${stamp}`, name: zz('old process'), kind: 'STITCHING', departmentId: opOf['OP-STI'].departmentId, isActive: false },
+  })
+  await db.routing.create({
+    data: {
+      code: `ZZCF-T-${stamp}`,
+      name: zz('tunic routing'),
+      category: tunic,
+      steps: {
+        create: [
+          { sequence: 1, operationId: opOf['EX-CUT'].id, departmentId: opOf['EX-CUT'].departmentId, execution: 'IN_HOUSE' },
+          { sequence: 2, operationId: offOp.id, departmentId: offOp.departmentId, execution: 'IN_HOUSE' },
+        ],
+      },
+    },
+  })
+  const tunicReq = await newRequest()
+  const tunicMade = await act(tunicReq.id, 'CREATE_STYLE', { name: zz('tunic'), category: tunic, sizeGroupId: sizeRun, colors: ['White'] })
+  check('a routing that can no longer be used leaves the route as it is, and the style is made', () => {
+    assert.equal(tunicMade.status, 200, JSON.stringify(tunicMade.body))
+    const s = newest(tunicMade.body.data).specification
+    assert.deepEqual(s.route.map((x) => x.operationId), usualRoute.map((x) => x.operationId))
+    assert.equal(s.routeFrom, null)
+  })
+  await db.dropdownValue.updateMany({ where: { list: 'GARMENT_TYPE', label: tunic }, data: { isActive: false } })
+
   // Out of the way of the other checks.
   await db.routing.updateMany({ where: { code: { startsWith: 'ZZCF-' } }, data: { isActive: false } })
   await db.dropdownValue.updateMany({ where: { list: 'GARMENT_TYPE', label: garment }, data: { isActive: false } })

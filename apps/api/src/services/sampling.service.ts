@@ -27,7 +27,6 @@ export const storeLineStores: Prisma.WarehouseWhereInput = {
   kind: { notIn: [...NOT_OFFERED_KINDS, ...STORE_LINE_REFUSED_KINDS] },
 }
 import { checkRouteSteps, routingsFor } from './route.service'
-import { routeMatchesRouting } from '../../../../packages/shared/src/sampleHandover'
 import { assertContractorsFit } from './routing.service'
 import { liveSampleOrders, sampleOrderLine, sampleOrderSelect } from './sampleSourcing.service'
 import { MAKING_COST_ACTIONS, actOnMaking, makingSteps, syncMaking } from './sampleMaking.service'
@@ -789,28 +788,46 @@ async function routeFromStyleForm(
  * The routing the style already has, as the draft round's route (owner, 16 Dec
  * 2026: "automatically prefill previously configured routing"): the first that
  * fits of its own, the one chosen for it, its garment type's and any style's,
- * as orders are offered them (routingsFor). Only a route nobody has changed
- * yet is filled: none, or the usual one a new request starts on.
+ * as orders are offered them (routingsFor). Only round 1's route nobody has
+ * changed yet is filled: none, or the usual one a new request starts on, step
+ * for step with who does it and its instructions (review, 16 Dec 2026). A
+ * routing that can no longer be used (a process, contractor or unit switched
+ * off) is passed over: filling the route never stops the style being made.
  */
 async function routeFromStyle(tx: Tx, requestId: string, styleId: string): Promise<'filled' | null> {
   const draft = await tx.sampleRound.findFirst({
     where: { requestId, state: 'DRAFT' },
     orderBy: { revision: 'desc' },
-    select: { id: true, specification: true },
+    select: { id: true, revision: true, specification: true },
   })
-  if (!draft) return null
+  if (!draft || draft.revision !== 1) return null
   const spec = normaliseSpec(draft.specification)
-  const untouched = !spec.route.length || routeMatchesRouting(spec.route, await routeTemplate(tx))
+  const usual = await routeTemplate(tx)
+  const sameStep = (a: SampleRouteStep, b: SampleRouteStep) =>
+    a.operationId === b.operationId &&
+    a.execution === b.execution &&
+    (a.contractorId ?? null) === (b.contractorId ?? null) &&
+    (a.vendorId ?? null) === (b.vendorId ?? null) &&
+    (a.instructions ?? '').trim() === (b.instructions ?? '').trim()
+  const untouched =
+    !spec.route.length || (spec.route.length === usual.length && spec.route.every((st, i) => sameStep(st, usual[i])))
   if (!untouched) return null
-  const routing = (await routingsFor(tx, [styleId])).find((r) => !r.problem)
-  if (!routing) return null
-  const route = await fitRoute(tx, await routingAsRoute(tx, routing.id))
-  if (!route.length) return null
-  await tx.sampleRound.update({
-    where: { id: draft.id },
-    data: { specification: json({ ...spec, route, routeFrom: routing.id }) },
-  })
-  return 'filled'
+  for (const routing of (await routingsFor(tx, [styleId])).filter((r) => !r.problem)) {
+    let route: SampleRouteStep[]
+    try {
+      route = await fitRoute(tx, await routingAsRoute(tx, routing.id))
+    } catch (e) {
+      if (e instanceof AppError) continue
+      throw e
+    }
+    if (!route.length) continue
+    await tx.sampleRound.update({
+      where: { id: draft.id },
+      data: { specification: json({ ...spec, route, routeFrom: routing.id }) },
+    })
+    return 'filled'
+  }
+  return null
 }
 /**
  * A route checked against the masters and filled in from them: each step

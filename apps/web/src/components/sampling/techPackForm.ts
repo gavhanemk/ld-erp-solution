@@ -4,6 +4,7 @@ import {
   emptyTechPackContent,
   normaliseDecision,
   normaliseSpec,
+  piecesFor,
   printSymbols,
   washCareLines,
   type SampleBomLine,
@@ -49,7 +50,10 @@ const same = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase()
 const newestFirst = <T extends { revision: number }>(rounds: T[]) => [...rounds].sort((a, b) => b.revision - a.revision)
 
-/** Every colour of the style, each from the newest round that makes it; dropped or rejected ones left out. */
+/**
+ * Every colour of the style, each from the newest round that makes it; dropped or rejected ones
+ * left out. A colour at 0 pieces in a round is not made there (review, 16 Dec 2026).
+ */
 export function styleColours(rounds: RoundFacts[]): TechPackColour[] {
   const seen = new Set<string>()
   const out: TechPackColour[] = []
@@ -58,7 +62,7 @@ export function styleColours(rounds: RoundFacts[]): TechPackColour[] {
     const decision = normaliseDecision(round.decision, spec)
     for (const row of spec.colours) {
       const key = colourKey(row.colour)
-      if (!key || seen.has(key)) continue
+      if (!key || seen.has(key) || piecesFor({ colours: [row] }, null) <= 0) continue
       seen.add(key)
       const result = decision?.colours[key]?.result
       if (result === 'DROPPED' || result === 'REJECTED') continue

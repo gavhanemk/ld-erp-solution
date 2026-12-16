@@ -159,6 +159,19 @@ export interface SampleSpecification {
   reason?: string
 }
 
+/**
+ * How a round is made, line by line (review, 16 Dec 2026): each filled
+ * construction row ("Collar: 301 lockstitch, 12 SPI, Top-stitch"), then the
+ * construction notes. For the released record and its print.
+ */
+export function constructionLines(spec: Pick<SampleSpecification, 'construction' | 'constructionRows'>): string[] {
+  const rows = (spec.constructionRows ?? []).filter(constructionFilled).map((r) => {
+    const parts = [r.seam.trim(), r.spi ? `${r.spi} SPI` : '', r.finish.trim(), r.notes.trim()].filter(Boolean)
+    return `${r.area.trim() || 'Construction'}: ${parts.join(', ')}`
+  })
+  return spec.construction.trim() ? [...rows, spec.construction.trim()] : rows
+}
+
 /** The specification as released: a colour with no pieces is not made, so it is left out. */
 export function withoutUnmadeColours(spec: SampleSpecification): SampleSpecification {
   return { ...spec, colours: spec.colours.filter((row) => piecesFor({ colours: [row] }, null) > 0) }
@@ -469,13 +482,19 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
   // The sample BOM.
   if (!spec.materials.length) add('materials', 'Add the materials the sample needs.')
   const repeated = repeatedBomLines(spec.materials)
+  // A colour at 0 pieces is not made, so no line may be for it, worked out or typed (review, 16 Dec 2026).
+  const madeRows = named.filter((r) => piecesFor({ colours: [r] }, null) > 0)
   spec.materials.forEach((l, i) => {
     const at = `Line ${i + 1}:`
     if (!l.itemId) add('materials', `${at} pick the material.`)
     if (!l.component.trim())
       add('materials', `${at} say which part of the garment it is for, such as Body or Collar.`)
-    if (l.colour?.trim() && !named.some((r) => sameColour(r.colour, l.colour)))
+    const listedColour = !!l.colour?.trim() && named.some((r) => sameColour(r.colour, l.colour))
+    const unmade = listedColour && !madeRows.some((r) => sameColour(r.colour, l.colour))
+    if (l.colour?.trim() && !listedColour)
       add('materials', `${at} ${l.colour} is not one of this round’s colours.`)
+    if (unmade)
+      add('materials', `${at} ${l.colour} is not made in this round (0 pieces). Enter its pieces, or take the line off.`)
     // A total typed by hand replaces the round's figure, not what one piece
     // takes: costing per piece and the production BOM made at handover
     // (qtyPerUnit, never nought) still need it.
@@ -487,7 +506,7 @@ export function sampleSpecGaps(spec: SampleSpecification, ctx: SampleSpecContext
           'materials',
           `${at} say why the quantity is typed by hand (${OVERRIDE_REASON_MIN} characters or more).`
         )
-    } else if (num(l.qtyPerPiece) > 0 && !(requiredQtyFor(l, spec) > 0))
+    } else if (!unmade && num(l.qtyPerPiece) > 0 && !(requiredQtyFor(l, spec) > 0))
       add(
         'materials',
         `${at} works out to no quantity. Check its colour and how much one piece takes.`

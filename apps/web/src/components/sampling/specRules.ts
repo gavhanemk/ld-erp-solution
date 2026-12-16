@@ -329,7 +329,9 @@ export function fromSpec(
   const listed: string[] = []
   for (const r of spec.colours)
     for (const z of r.sizes) if (!listed.includes(z.sizeId)) listed.push(z.sizeId)
-  const sizeIds = spec.colours.length
+  // Colours put in by the style with no pieces yet list no sizes: the run is switched on for them
+  // too, so only the pieces are typed (review, 16 Dec 2026).
+  const sizeIds = listed.length
     ? [
         ...opts.runSizeIds.filter((id) => listed.includes(id)),
         // Sizes outside the run (an old round's) stay, at the end, until taken off.
