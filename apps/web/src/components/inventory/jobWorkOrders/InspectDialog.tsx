@@ -51,7 +51,20 @@ interface InspRow {
   /** Where passed goods go: the store they are in, unless another is picked. */
   into: string
   checks: Record<string, Check>
+  /** By sticker (docs/15 §24 B5): each sticker's outcome, and the figures come from them. */
+  named: boolean
+  outcomes: Record<string, StickerOutcome>
 }
+
+type StickerOutcome = 'PASSED' | 'REWORK' | 'REJECTED' | 'DAMAGED' | 'B_GRADE' | 'LATER'
+const OUTCOMES: Array<{ value: StickerOutcome; label: string }> = [
+  { value: 'PASSED', label: 'Passed' },
+  { value: 'REWORK', label: 'Rework' },
+  { value: 'REJECTED', label: 'Rejected' },
+  { value: 'DAMAGED', label: 'Damaged' },
+  { value: 'B_GRADE', label: 'B-grade' },
+  { value: 'LATER', label: 'Not inspected yet' },
+]
 
 const num = (v: string | null | undefined) => Number(v) || 0
 const round3 = (n: number) => Math.round(n * 1000) / 1000
@@ -83,7 +96,17 @@ const startOf = (l: ToInspectLine): InspRow => ({
   bGrade: '',
   into: l.store.id,
   checks: Object.fromEntries(l.checks.map((c) => [c, { ...PASSED }])),
+  named: false,
+  outcomes: Object.fromEntries((l.stickers ?? []).map((s) => [s.id, 'PASSED' as StickerOutcome])),
 })
+
+/** Said by sticker: each outcome is the stickers given it, whole. */
+const fromStickers = (l: ToInspectLine, r: InspRow): InspRow => {
+  const sum = (o: StickerOutcome) => round3((l.stickers ?? []).filter((s) => (r.outcomes[s.id] ?? 'PASSED') === o).reduce((t, s) => t + s.qty, 0))
+  const all = round3((l.stickers ?? []).filter((s) => (r.outcomes[s.id] ?? 'PASSED') !== 'LATER').reduce((t, s) => t + s.qty, 0))
+  const str = (n: number) => (n > 0 ? String(n) : '')
+  return { ...r, inspected: str(all), passed: String(sum('PASSED')), rework: str(sum('REWORK')), rejected: str(sum('REJECTED')), damaged: str(sum('DAMAGED')), bGrade: str(sum('B_GRADE')) }
+}
 
 /** Every piece inspected ends in one place: passed + rework + rejected + damaged + B-grade. */
 const figuresOf = (r: InspRow) => {
@@ -244,6 +267,11 @@ export function InspectDialog({
   }, [lines])
 
   const setRow = (id: string, patch: Partial<InspRow>) => setRows((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }))
+  /** The row as it is saved: said by sticker, its figures come from the stickers. */
+  const effOf = (l: ToInspectLine) => {
+    const r0 = rows[l.returnLineId] ?? startOf(l)
+    return r0.named ? fromStickers(l, r0) : r0
+  }
   const setCheck = (id: string, check: string, patch: Partial<Check>) =>
     setRows((prev) => ({ ...prev, [id]: { ...prev[id], checks: { ...prev[id].checks, [check]: { ...(prev[id].checks[check] ?? PASSED), ...patch } } } }))
 
@@ -251,7 +279,7 @@ export function InspectDialog({
   const groups = returnIds
     .map((rid) => ({ returnId: rid, lines: (lines ?? []).filter((l) => l.returnId === rid) }))
     .filter((g) => g.lines.length > 0)
-  const asked = (lines ?? []).filter((l) => !saved.current.has(l.returnId) && num(rows[l.returnLineId]?.inspected) > 0)
+  const asked = (lines ?? []).filter((l) => !saved.current.has(l.returnId) && num(effOf(l).inspected) > 0)
 
   /** Anything saved already reaches the screen behind, even if the window is closed now. */
   const close = () => (said.current.length ? onSaved(said.current.join(' ')) : onClose())
@@ -261,7 +289,7 @@ export function InspectDialog({
     if (!lines) return setError('Still loading what waits for inspection. Try again in a moment.')
     if (!asked.length) return setError('Type how many were inspected on at least one line.')
     for (const l of asked) {
-      const r = rows[l.returnLineId]
+      const r = effOf(l)
       const f = figuresOf(r)
       const uom = l.item.uom?.symbol ?? ''
       const name = `${l.item.name} on ${l.returnNumber}`
@@ -293,10 +321,18 @@ export function InspectDialog({
           notes: notes.trim() || null,
           requestId,
           lines: mine.map((l) => {
-            const r = rows[l.returnLineId]
+            const r = effOf(l)
             const f = figuresOf(r)
             return {
               returnLineId: l.returnLineId,
+              // Said by sticker: each one named with its outcome, whole (docs/15 §24 B5).
+              ...(r.named
+                ? {
+                    stickers: (l.stickers ?? [])
+                      .filter((s) => (r.outcomes[s.id] ?? 'PASSED') !== 'LATER')
+                      .map((s) => ({ packageId: s.id, outcome: r.outcomes[s.id] ?? 'PASSED', qty: s.qty })),
+                  }
+                : {}),
               inspectedQty: f.inspected,
               passedQty: f.passed,
               reworkQty: num(r.rework),
@@ -323,7 +359,7 @@ export function InspectDialog({
         said.current.push(res.message)
       }
       // Pieces for rework: offer to send them back now. If that read fails, they wait on the To inspect tab.
-      const reworkOn = [...new Set(asked.filter((l) => num(rows[l.returnLineId]?.rework) > 0).map((l) => l.returnId))]
+      const reworkOn = [...new Set(asked.filter((l) => num(effOf(l).rework) > 0).map((l) => l.returnId))]
       const queue = reworkOn.length ? await reworkHeldOn(reworkOn, asked[0].jobWorker.id).catch(() => []) : []
       if (queue.length) return setAfter({ queue, sending: false })
       onSaved(said.current.join(' '))
@@ -473,7 +509,9 @@ export function InspectDialog({
                     </thead>
                     <tbody data-grid>
                       {g.lines.map((l, i) => {
-                        const r = rows[l.returnLineId] ?? startOf(l)
+                        const r0 = rows[l.returnLineId] ?? startOf(l)
+                        const r = effOf(l)
+                        const byName = r0.named
                         const f = figuresOf(r)
                         const uom = l.item.uom?.symbol ?? ''
                         const over = f.inspected > l.toInspect + 1e-9
@@ -503,7 +541,7 @@ export function InspectDialog({
                                 </div>
                               </td>
                               <td>
-                                <CellQty label={`${l.item.name}: inspected`} value={r.inspected} onChange={(v) => setRow(l.returnLineId, { inspected: v })} uom={uom} bad={over} />
+                                <CellQty label={`${l.item.name}: inspected`} value={r.inspected} onChange={(v) => setRow(l.returnLineId, { inspected: v })} uom={uom} bad={over} disabled={byName} />
                                 {over && <div className="mt-1 text-right text-[11px] text-red-500">More than is to inspect</div>}
                               </td>
                               <td>
@@ -514,8 +552,11 @@ export function InspectDialog({
                                   uom={uom}
                                   bad={!f.ok}
                                   strong
+                                  disabled={byName}
                                 />
-                                {r.passed != null ? (
+                                {byName ? (
+                                  <div className="text-muted-foreground mt-0.5 text-right text-[11px]">from the stickers</div>
+                                ) : r.passed != null ? (
                                   <button type="button" className="mt-0.5 block w-full text-right text-[11px] text-teal-500 hover:underline" onClick={() => setRow(l.returnLineId, { passed: null })}>
                                     Use what is left
                                   </button>
@@ -524,7 +565,7 @@ export function InspectDialog({
                                 )}
                               </td>
                               <td>
-                                <CellQty label={`${l.item.name}: rework`} value={r.rework} onChange={(v) => setRow(l.returnLineId, { rework: v })} uom={uom} disabled={!l.reworkAllowed} />
+                                <CellQty label={`${l.item.name}: rework`} value={r.rework} onChange={(v) => setRow(l.returnLineId, { rework: v })} uom={uom} disabled={!l.reworkAllowed || byName} />
                                 {!l.reworkAllowed && (
                                   <div className="mt-0.5 text-right text-[11px] leading-snug text-amber-600" title={`Back ${l.reworkRound} ${l.reworkRound === 1 ? 'time' : 'times'} already, the most allowed`}>
                                     No more rework
@@ -532,13 +573,13 @@ export function InspectDialog({
                                 )}
                               </td>
                               <td>
-                                <CellQty label={`${l.item.name}: rejected`} value={r.rejected} onChange={(v) => setRow(l.returnLineId, { rejected: v })} uom={uom} />
+                                <CellQty label={`${l.item.name}: rejected`} value={r.rejected} onChange={(v) => setRow(l.returnLineId, { rejected: v })} uom={uom} disabled={byName} />
                               </td>
                               <td>
-                                <CellQty label={`${l.item.name}: damaged`} value={r.damaged} onChange={(v) => setRow(l.returnLineId, { damaged: v })} uom={uom} />
+                                <CellQty label={`${l.item.name}: damaged`} value={r.damaged} onChange={(v) => setRow(l.returnLineId, { damaged: v })} uom={uom} disabled={byName} />
                               </td>
                               <td>
-                                <CellQty label={`${l.item.name}: B-grade`} value={r.bGrade} onChange={(v) => setRow(l.returnLineId, { bGrade: v })} uom={uom} />
+                                <CellQty label={`${l.item.name}: B-grade`} value={r.bGrade} onChange={(v) => setRow(l.returnLineId, { bGrade: v })} uom={uom} disabled={byName} />
                               </td>
                               <td className="pt-3 text-center">
                                 {f.inspected > 0 ? (
@@ -597,6 +638,57 @@ export function InspectDialog({
                                     </label>
                                   )}
                                 </div>
+
+                                {(l.stickers ?? []).length > 0 && (
+                                  <div className="mt-2.5">
+                                    <div className="mb-1 flex flex-wrap items-baseline justify-between gap-2">
+                                      <label className="flex items-center gap-2 text-xs font-medium text-foreground">
+                                        <input type="checkbox" checked={byName} onChange={(e) => setRow(l.returnLineId, { named: e.target.checked })} />
+                                        Say which sticker ({(l.stickers ?? []).length} waiting)
+                                      </label>
+                                      <span className="text-muted-foreground text-[11px]">
+                                        {byName ? 'The figures above come from the stickers.' : 'Off: the outcomes go on its stickers, oldest first.'}
+                                      </span>
+                                    </div>
+                                    {byName && (
+                                      <div className="border-border overflow-hidden rounded-md border bg-card">
+                                        <table className="subtable subtable-grid w-full">
+                                          <thead>
+                                            <tr>
+                                              <th>Sticker</th>
+                                              <th className="w-[140px] text-right">Holds</th>
+                                              <th className="w-[220px]">Outcome</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody>
+                                            {(l.stickers ?? []).map((s) => (
+                                              <tr key={s.id}>
+                                                <td className="font-mono text-xs">{s.code}</td>
+                                                <td className="text-right tabular-nums">
+                                                  {qty(s.qty)} {uom}
+                                                </td>
+                                                <td>
+                                                  <SmartSelect
+                                                    className="form-input h-8"
+                                                    value={r0.outcomes[s.id] ?? 'PASSED'}
+                                                    onChange={(e) => setRow(l.returnLineId, { outcomes: { ...r0.outcomes, [s.id]: e.target.value as StickerOutcome } })}
+                                                    aria-label={`${s.code}: outcome`}
+                                                  >
+                                                    {OUTCOMES.filter((o) => o.value !== 'REWORK' || l.reworkAllowed).map((o) => (
+                                                      <option key={o.value} value={o.value}>
+                                                        {o.label}
+                                                      </option>
+                                                    ))}
+                                                  </SmartSelect>
+                                                </td>
+                                              </tr>
+                                            ))}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    )}
+                                  </div>
+                                )}
 
                                 {l.checks.length > 0 && (
                                   <div className="mt-2.5">
@@ -704,6 +796,10 @@ export function InspectDialog({
 export function ReworkDialog({ lines, onClose, onSaved }: { lines: ReworkHeld[]; onClose: () => void; onSaved: (message: string) => void }) {
   const head = lines[0]
   const [qtys, setQtys] = useState<Record<string, string>>(() => Object.fromEntries(lines.map((l) => [l.returnLineId, String(l.held)])))
+  // Held for rework on stickers (docs/15 §24 B5): the ones ticked go back, and the quantity is theirs.
+  const [ticked, setTicked] = useState<Record<string, string[]>>(() => Object.fromEntries(lines.map((l) => [l.returnLineId, (l.stickers ?? []).map((s) => s.id)])))
+  const onStickers = (l: ReworkHeld) => (l.stickers ?? []).length > 0
+  const qtyOf = (l: ReworkHeld) => (onStickers(l) ? round3((l.stickers ?? []).filter((s) => (ticked[l.returnLineId] ?? []).includes(s.id)).reduce((t, s) => t + s.qty, 0)) : num(qtys[l.returnLineId]))
   const [expectedBackOn, setExpectedBackOn] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
   const [transporter, setTransporter] = useState('')
@@ -718,18 +814,18 @@ export function ReworkDialog({ lines, onClose, onSaved }: { lines: ReworkHeld[];
 
   const eWayNo = eWayBillNo.replace(/\s+/g, '')
   const eWayNoBad = eWayNo !== '' && !/^\d{12}$/.test(eWayNo)
-  const going = lines.filter((l) => num(qtys[l.returnLineId]) > 0)
+  const going = lines.filter((l) => qtyOf(l) > 0)
 
   const save = async () => {
     setError(null)
     if (!going.length) return setError('Type how much goes back on at least one line.')
-    const over = going.find((l) => num(qtys[l.returnLineId]) > l.held + 1e-9)
+    const over = going.find((l) => qtyOf(l) > l.held + 1e-9)
     if (over) return setError(`${over.item.name}: only ${qty(over.held)} ${over.item.uom?.symbol ?? ''} from ${over.returnNumber} is held for rework.`)
     if (eWayNoBad) return setError(`${eWayNo} is not an e-way bill number: it is 12 digits.`)
     setSaving(true)
     try {
       const res = await api.post<{ message: string }>(`/inventory/job-work/receipts/${head.returnId}/rework`, {
-        lines: going.map((l) => ({ returnLineId: l.returnLineId, qty: num(qtys[l.returnLineId]) })),
+        lines: going.map((l) => ({ returnLineId: l.returnLineId, qty: qtyOf(l), ...(onStickers(l) ? { packageIds: ticked[l.returnLineId] ?? [] } : {}) })),
         expectedBackOn: expectedBackOn || null,
         vehicleNo: vehicleNo.trim() || null,
         transporter: transporter.trim() || null,
@@ -784,9 +880,11 @@ export function ReworkDialog({ lines, onClose, onSaved }: { lines: ReworkHeld[];
             <tbody data-grid>
               {lines.map((l) => {
                 const uom = l.item.uom?.symbol ?? ''
-                const over = num(qtys[l.returnLineId]) > l.held + 1e-9
+                const over = qtyOf(l) > l.held + 1e-9
+                const mine = ticked[l.returnLineId] ?? []
                 return (
-                  <tr key={l.returnLineId} data-grid-row className="align-top">
+                  <Fragment key={l.returnLineId}>
+                  <tr data-grid-row className="align-top">
                     <td className="min-w-[200px] pt-2.5 text-sm">
                       <span className="font-medium text-foreground">{l.item.name}</span>
                       <span className="text-muted-foreground block font-mono text-[11px]">{l.item.code}</span>
@@ -799,16 +897,40 @@ export function ReworkDialog({ lines, onClose, onSaved }: { lines: ReworkHeld[];
                         <StepInput
                           decimals
                           className={`form-input h-9 pr-10 text-right ${over ? 'border-red-500/60' : ''}`}
-                          value={qtys[l.returnLineId] ?? ''}
+                          value={onStickers(l) ? String(qtyOf(l)) : (qtys[l.returnLineId] ?? '')}
                           onValueChange={(v) => setQtys((p) => ({ ...p, [l.returnLineId]: v }))}
+                          disabled={onStickers(l)}
                           aria-label={`Send back ${l.item.name}`}
                         />
                         {uom && <span className="text-muted-foreground pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs">{uom}</span>}
                       </div>
+                      {onStickers(l) && <p className="text-muted-foreground mt-1 text-right text-[11px]">the stickers ticked</p>}
                       {over && <p className="mt-1 text-right text-[11px] text-red-500">More than is held</p>}
                     </td>
                     <td className="whitespace-nowrap pt-2.5 text-sm">Rework round {l.nextRound}</td>
                   </tr>
+                  {onStickers(l) && (
+                    <tr>
+                      <td colSpan={4} className="pb-2.5 pt-0">
+                        <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                          {(l.stickers ?? []).map((s) => (
+                            <label key={s.id} className="flex items-center gap-1.5 text-xs">
+                              <input
+                                type="checkbox"
+                                checked={mine.includes(s.id)}
+                                onChange={(e) => setTicked((p) => ({ ...p, [l.returnLineId]: e.target.checked ? [...mine, s.id] : mine.filter((x) => x !== s.id) }))}
+                              />
+                              <span className="font-mono font-semibold">{s.code}</span>
+                              <span className="text-muted-foreground tabular-nums">
+                                {qty(s.qty)} {uom}
+                              </span>
+                            </label>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 )
               })}
             </tbody>

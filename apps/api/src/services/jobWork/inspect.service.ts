@@ -252,9 +252,19 @@ export async function toInspect(db: Tx, q: { jobWorkerId?: string | null }) {
     },
   })
   const { inspected } = await inspectedOf(db, lines.map((l) => l.id))
+  // The stickers each line's goods wait on, to name at inspection (docs/15 §24 B5): not those held for rework.
+  const stickersOf = new Map<string, Array<{ id: string; code: string; qty: number }>>()
+  for (const l of lines) {
+    const pool = await stickersOfReturnLine(db, l.id, { warehouseId: l.warehouse.id, grade: 'Q' })
+    if (!pool.length) continue
+    const held = new Set((await reworkHeldStickers(db, l.jobWorkReturn.id, l.id, l.warehouse.id)).map((p) => p.id))
+    stickersOf.set(l.id, pool.filter((p) => !held.has(p.id)).map((p) => ({ id: p.id, code: p.code, qty: round3(Number(p.qty)) })))
+  }
   return lines
     .map((l) => ({
       returnLineId: l.id,
+      /** Its stickers waiting there, oldest first: say which passed, went for rework or failed. */
+      stickers: stickersOf.get(l.id) ?? [],
       returnId: l.jobWorkReturn.id,
       returnNumber: l.jobWorkReturn.returnNumber,
       returnDate: l.jobWorkReturn.returnDate,
@@ -306,8 +316,11 @@ export async function reworkHeld(db: Tx, q: { jobWorkerId?: string | null }) {
     const sent = (await reworkSentOf(db, l.returnId)).get(l.itemId) ?? 0
     const held = round3((rework.get(l.id) ?? 0) - sent)
     if (held > 0.0005) {
+      // The stickers held for rework on it: what Send back for rework sends (docs/15 §24 B5).
+      const stickers = (await reworkHeldStickers(db, l.returnId, l.id, l.warehouse.id)).map((p) => ({ id: p.id, code: p.code, qty: round3(Number(p.qty)) }))
       out.push({
         returnLineId: l.id,
+        stickers,
         returnId: l.returnId,
         returnNumber: l.jobWorkReturn.returnNumber,
         jobWorker: l.jobWorkReturn.jobWorker,

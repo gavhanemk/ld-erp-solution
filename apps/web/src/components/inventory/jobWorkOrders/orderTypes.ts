@@ -221,6 +221,8 @@ export interface ToInspectLine {
   reworkRound: number
   /** Another round of rework is allowed; past the limit, reject or B-grade. */
   reworkAllowed: boolean
+  /** Its stickers waiting there, oldest first (docs/15 §24 B5): say which passed, went for rework or failed. */
+  stickers?: Array<{ id: string; code: string; qty: number }>
 }
 
 /** Rework pieces still in the hold, waiting to go back to the job worker. */
@@ -234,6 +236,8 @@ export interface ReworkHeld {
   store: { id: string; name: string }
   held: number
   nextRound: number
+  /** The stickers held for rework on it: what goes back (docs/15 §24 B5). */
+  stickers?: Array<{ id: string; code: string; qty: number }>
 }
 
 export interface ToInspect {

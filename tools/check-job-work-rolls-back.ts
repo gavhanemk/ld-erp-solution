@@ -558,6 +558,12 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     const back = await receive(ch.orderLineId, { rolls: [r1, r2, r3].map((r) => ({ packageId: r.id, as: 'PROCESSED', backQty: 100, wholeRoll: true })) })
     const rec = receiptOf(back)!
     const rl = await lineOf(rec)
+    const waiting = ((await call('GET', `${RCV}/to-inspect?jobWorkerId=${A.id}`)).body?.data?.lines ?? []).find((x: any) => x.returnLineId === rl.id)
+    check(
+      "4. the inspection window's list gives the line's three stickers waiting, 100 each",
+      (waiting?.stickers ?? []).length === 3 && [r1, r2, r3].every((r) => waiting.stickers.some((x: any) => x.id === r.id && x.qty === 100)),
+      waiting?.stickers,
+    )
     const q = await call('POST', `${RCV}/inspections`, {
       returnId: rec,
       requestId: rid(),
@@ -580,6 +586,8 @@ export async function phaseB(ctx?: { call: Call; approverCall: Call; userId: str
     })
     const [a1, a2, a3] = await Promise.all([pkg(r1.id), pkg(r2.id), pkg(r3.id)])
     check('4. inspected by sticker: one passed (grade A), one rejected (grade R), one held for rework (still to inspect)', okay(q) && a1.grade === 'A' && a2.grade === 'R' && a3.grade === 'Q', [q.status, q.body?.message, [a1, a2, a3].map((p) => [p.code, p.grade])])
+    const held = ((await call('GET', `${RCV}/to-inspect?jobWorkerId=${A.id}`)).body?.data?.rework ?? []).find((x: any) => x.returnLineId === rl.id)
+    check('4. …the rework list gives the one sticker held for rework, for Send back to tick', (held?.stickers ?? []).length === 1 && held.stickers[0].id === r3.id, held?.stickers)
     const rw = await call('POST', `${RCV}/${rec}/rework`, { requestId: rid(), lines: [{ returnLineId: rl.id, qty: 100, packageIds: [r3.id] }] })
     const unit = await unitStore(ch.id)
     const rwRolls = okay(rw) ? await prisma.jobWorkChallanRoll.findMany({ where: { line: { challanId: rw.body.data.id } }, select: { packageId: true } }) : []
