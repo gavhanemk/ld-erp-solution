@@ -1,9 +1,9 @@
 import type { ReportColumn, ReportDefinition, ReportFilter, ReportParams } from '../types'
 import { round2 } from './shared'
 import { rupees } from './inventory-shared'
-import { STYLE_COSTING_NOTES } from '@ld-erp/shared'
+import { STYLE_COSTING_DETAIL_NOTES } from '@ld-erp/shared'
 import { costingRegister } from '../../services/styleCosting.service'
-import { buildStyleCostingWorkbook, dmy } from '../workbook/styleCosting'
+import { buildStyleCostingStyleWorkbook, buildStyleCostingWorkbook, dmy } from '../workbook/styleCosting'
 
 /**
  * Style Costing — the register, as the owner's own sample lays it out
@@ -114,7 +114,9 @@ export const styleCostingReport: ReportDefinition = {
     ],
     monthKey: false,
   },
-  workbook: (ctx) => buildStyleCostingWorkbook(ctx),
+  // Style-wise (one row per style, its MOs rolled in) or the full MO detail — the
+  // owner's two export options, asked for at export time (16 Dec 2026).
+  workbook: (ctx) => (ctx.params.view === 'style' ? buildStyleCostingStyleWorkbook(ctx) : buildStyleCostingWorkbook(ctx)),
   async run({ params, rowCap }) {
     const reg = await costingRegister(filterOf(params))
     const bomOf = new Map(
@@ -149,7 +151,8 @@ export const styleCostingReport: ReportDefinition = {
         ],
         panels: [],
         insights: [],
-        caveats: STYLE_COSTING_NOTES.map(([term, meaning]) => `${term}: ${meaning}`),
+        // This analysis is always the MO detail (the catalogue has no style/MO choice), so the detail wording.
+        caveats: STYLE_COSTING_DETAIL_NOTES.map(([term, meaning]) => `${term}: ${meaning}`),
       },
     }
   },
