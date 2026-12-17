@@ -80,7 +80,11 @@ interface MoRow {
 interface MoLineRow {
   id: string
   style: string
+  styleName: string
   color: string | null
+  /** The finished-good item this line makes — the order's own, or the style's colour variant. */
+  itemCode: string | null
+  itemName: string | null
   totalQty: number
   sizes: { code: string; qty: number }[]
   bomStatus: string | null
@@ -102,6 +106,7 @@ function MoLines({ mo }: { mo: MoRow }) {
         <tr>
           <th className="col-wide">Style</th>
           <th>Colour</th>
+          <th className="col-wide">Item</th>
           <th className="col-full">BOM</th>
           <th className="col-roomy">Sizes</th>
           <th className="text-right">Planned</th>
@@ -112,8 +117,21 @@ function MoLines({ mo }: { mo: MoRow }) {
           const bom = l.bomStatus ? BOM_BADGE[l.bomStatus] : null
           return (
             <tr key={l.id}>
-              <td className="text-foreground col-wide font-mono">{l.style}</td>
+              <td className="col-wide">
+                <div className="text-foreground font-mono">{l.style}</div>
+                <div className="text-muted-foreground text-[10px]">{l.styleName}</div>
+              </td>
               <td className="text-foreground">{l.color ?? <span className="text-muted-foreground">—</span>}</td>
+              <td className="col-wide">
+                {l.itemCode ? (
+                  <>
+                    <div className="text-foreground font-mono">{l.itemCode}</div>
+                    <div className="text-muted-foreground text-[10px]">{l.itemName}</div>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">No item set</span>
+                )}
+              </td>
               <td className="col-full">{bom ? <span className={bom.cls}>{bom.label}</span> : <span className="warn-text">No BOM yet</span>}</td>
               <td className="col-roomy text-muted-foreground text-xs">
                 {l.sizes.length ? l.sizes.map((s) => `${s.code}: ${pcs(s.qty)}`).join(' · ') : '—'}

@@ -514,7 +514,17 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
             color: true,
             totalQty: true,
             bomId: true,
-            style: { select: { code: true } },
+            style: {
+              select: {
+                code: true,
+                name: true,
+                // Its finished-good items, one per colour: matched to this line's own colour below.
+                items: { where: { type: 'FINISHED_GOOD' }, select: { code: true, name: true, color: true } },
+              },
+            },
+            // The sales order line this makes, when there is one: its own item, which can differ
+            // from the style's by colour where a buyer's item code is kept on the order instead.
+            soLine: { select: { item: { select: { code: true, name: true } } } },
             bom: { select: { status: true } },
             sizes: { select: { qty: true, size: { select: { code: true } } }, orderBy: { size: { sequence: 'asc' } } },
           },
@@ -561,15 +571,21 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       // A manufacturing order can cover several styles, so the list gets all
       // their codes and decides how many to show.
       styles: mo.lines.map((l) => (l.color ? `${l.style.code} ${l.color}` : l.style.code)),
-      // Its own lines, for the list's row that opens under it (style, colour, sizes, BOM).
-      lines: mo.lines.map((l) => ({
-        id: l.id,
-        style: l.style.code,
-        color: l.color,
-        totalQty: l.totalQty,
-        sizes: l.sizes.map((z) => ({ code: z.size.code, qty: z.qty })),
-        bomStatus: l.bom?.status ?? null,
-      })),
+      // Its own lines, for the list's row that opens under it (style, colour, item, sizes, BOM).
+      lines: mo.lines.map((l) => {
+        const item = l.soLine?.item ?? l.style.items.find((i) => i.color === l.color) ?? null
+        return {
+          id: l.id,
+          style: l.style.code,
+          styleName: l.style.name,
+          color: l.color,
+          itemCode: item?.code ?? null,
+          itemName: item?.name ?? null,
+          totalQty: l.totalQty,
+          sizes: l.sizes.map((z) => ({ code: z.size.code, qty: z.qty })),
+          bomStatus: l.bom?.status ?? null,
+        }
+      }),
       withoutBom: mo.lines.filter((l) => !l.bomId).length,
       requisitions: mo._count.materialRequisitions,
       plannedStartDate: mo.plannedStartDate,
