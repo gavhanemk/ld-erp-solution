@@ -4,7 +4,7 @@ import { qtyProblem } from '@ld-erp/shared'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, Ban, CheckCircle2, ClipboardList, Factory, History, Info, Layers, Link2, Loader2, Lock, PackageCheck, Pencil, Ruler, Send, Trash2, Undo2, X, Scissors } from 'lucide-react'
+import { AlertCircle, Ban, CheckCircle2, ChevronDown, ChevronUp, ClipboardList, Factory, History, Info, Layers, Link2, Loader2, Lock, PackageCheck, Pencil, Ruler, Send, Trash2, Undo2, X, Scissors } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { useEscape } from '@/lib/useEscape'
@@ -18,8 +18,13 @@ import { MoDetailsDialog } from './MoDetailsDialog'
 import { LinkMoDialog } from './LinkMoDialog'
 import { SalesOrderDialog } from '@/components/sales/SalesOrderDialog'
 import { MoFlowStrip, currentMoTab, type MoFlowFacts, type MoTab } from './MoFlowStrip'
+import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 import { MoProductionPanel } from './floor/MoProductionPanel'
 import { MoExtraMaterial } from './MoExtraMaterial'
+import { MoRequisitionStatus } from './MoRequisitionStatus'
+import { MoJourney } from './MoJourney'
+import type { SizeOption } from '@/components/sales/SizeQtyGrid'
+import { Dot } from '@/components/purchase/VariantChips'
 import { bundleShort, fabricName, PROGRESS, type Flow, type SizeChangeEntry } from './floor/types'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { FLOOR_NOTE, LIVE_MO, moStage } from './status'
@@ -69,8 +74,14 @@ interface MoDetail {
     totalQty: number
     style: { id: string; code: string; name: string }
     soLine: { item: { code: string; name: string } } | null
+    /** The finished item its pieces are booked in as — the order line's own, or (a direct line) the one its style and colour already match. */
+    item: { code: string; name: string } | null
     bom: { id: string; version: string; color: string | null; status: string } | null
-    sizes: Array<{ id: string; qty: number; size: { code: string; sequence: number } }>
+    /** That colour's BOM still waiting for approval, to open and approve from here too. */
+    draft: { id: string; version: string; color?: string | null } | null
+    /** The style's currently approved BOM — may be a newer version than `bom`, if this line's has gone obsolete since. */
+    current: { id: string; version: string; color?: string | null } | null
+    sizes: Array<{ id: string; qty: number; size: { id: string; code: string; sequence: number } }>
   }>
   routing: { id: string; code: string; name: string; version: number } | null
   steps: Array<{ id: string; sequence: number; name: string; kind: string; execution: string; isQcStep: boolean; skippedAt: string | null; department: { name: string } }>
@@ -133,7 +144,10 @@ interface PlanRow {
   ownership: 'OWNED' | 'CUSTOMER_OWNED'
   ownerCustomerId: string | null
   department: { id: string; name: string } | null
-  styles: string[]
+  /** The style this need belongs to; null only for an approved extra no particular style's BOM asked for. */
+  styleId: string | null
+  styleCode: string | null
+  styleName: string | null
   required: number
   inStock: number
   requested: number
@@ -194,15 +208,6 @@ const pcs = (n: number) => n.toLocaleString('en-IN')
  * per department, where it is approved, issued from stock or passed to
  * Purchase in the ordinary way.
  */
-/** One entry of its history: who did what to it, and when. */
-interface HistoryEntry {
-  id: string
-  at: string
-  by: string | null
-  what: string
-  changes: string[]
-}
-
 const when = (iso: string) =>
   new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })
 
@@ -223,8 +228,6 @@ export function ManufacturingOrderDetailDialog({
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
   const [mo, setMo] = useState<MoDetail | null>(null)
-  /** Who changed what on it, and when: the audit trail, newest first. */
-  const [history, setHistory] = useState<HistoryEntry[] | null>(null)
   const [plan, setPlan] = useState<MaterialPlan | null>(null)
   const [ask, setAsk] = useState<Ask>({})
   const [requiredDate, setRequiredDate] = useState('')
@@ -239,6 +242,16 @@ export function ManufacturingOrderDetailDialog({
   /** Its sizes, planned → changed at stitching → packed, for an order with stages; null until read or without stages. */
   const [sizes, setSizes] = useState<OrderSizes | null>(null)
   const [settingRoute, setSettingRoute] = useState(false)
+  /** The Materials tab's own two views: what's needed, or how each requisition for it stands. */
+  const [materialsView, setMaterialsView] = useState<'required' | 'requisitions'>('required')
+  /** Which of "Materials from the BOM"'s per-style groups are folded away; open by default. */
+  const [closedMaterialGroups, setClosedMaterialGroups] = useState<Set<string>>(new Set())
+  /** The Order tab's own two views: the plan, or its whole history from quotation onward. */
+  const [orderView, setOrderView] = useState<'plan' | 'history'>('plan')
+  /** A line's BOM, asked open from "What is being made": view, change or approve, without leaving this order. */
+  const [bomAsk, setBomAsk] = useState<OrderBomAsk | null>(null)
+  /** The line, if any, taking the style's current BOM in place of one just gone obsolete. */
+  const [switchingBomLine, setSwitchingBomLine] = useState<string | null>(null)
   /** The step tab picked by hand, for this order; until then it opens on the step the order has reached. */
   const [tabPick, setTabPick] = useState<{ moId: string; tab: MoTab } | null>(null)
   const [flow, setFlow] = useState<Flow | null>(null)
@@ -261,11 +274,6 @@ export function ManufacturingOrderDetailDialog({
   const load = useCallback(
     async (id: string) => {
       setLoading(true)
-      // Its history alongside: a quiet failure leaves it empty, never the window.
-      void api
-        .get<{ data: HistoryEntry[] }>(`/production/orders/${id}/history`)
-        .then((res) => setHistory(res.data))
-        .catch(() => setHistory([]))
       try {
         const data = (await api.get<{ data: MoDetail }>(`/production/orders/${id}`)).data
         setMo(data)
@@ -322,7 +330,7 @@ export function ManufacturingOrderDetailDialog({
     setError(null)
     // Opened straight after a save in the form: that save is confirmed here, where the person now is.
     setMessage(notice)
-    setHistory(null)
+    setOrderView('plan')
     setMo(null)
     setFlow(null)
     setSizes(null)
@@ -382,6 +390,21 @@ export function ManufacturingOrderDetailDialog({
       setError(err instanceof ApiError ? err.message : 'Could not give it back.')
     } finally {
       setBusy(null)
+    }
+  }
+
+  /** A line stuck on a BOM version just made obsolete takes the style's current approved one instead. */
+  const useCurrentBom = async (lineId: string, bomId: string) => {
+    if (!mo) return
+    setSwitchingBomLine(lineId)
+    setError(null)
+    try {
+      const res = await api.patch<{ message?: string }>(`/production/orders/${mo.id}/lines/${lineId}/bom`, { bomId })
+      await refresh(res.message ?? 'That colour now uses the current BOM.')
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not switch it to the current BOM.')
+    } finally {
+      setSwitchingBomLine(null)
     }
   }
 
@@ -490,7 +513,7 @@ export function ManufacturingOrderDetailDialog({
           qty: Number(a.qty),
           ownership: r.ownership,
           ownerCustomerId: r.ownerCustomerId,
-          styleNo: r.styles.length === 1 ? r.styles[0] : null,
+          styleNo: r.styleCode,
         })),
       })
       await refresh(res.message ?? 'Requisitions raised.')
@@ -504,6 +527,27 @@ export function ManufacturingOrderDetailDialog({
   if (!moId || !mounted) return null
   const s = mo ? moStage(mo.stage, mo.status) : null
   const share = mo && mo.totalPlannedQty > 0 ? Math.min(100, Math.round((mo.totalPackedQty / mo.totalPlannedQty) * 100)) : 0
+  // Every size any line is made in, in one run, in order — each colour's own card shows one chip a
+  // size rather than writing its sizes out in words.
+  const sizeRun: SizeOption[] | null = (() => {
+    const m = new Map<string, SizeOption & { seq: number }>()
+    for (const l of mo?.lines ?? []) for (const z of l.sizes) if (!m.has(z.size.id)) m.set(z.size.id, { id: z.size.id, code: z.size.code, label: z.size.code, seq: z.size.sequence })
+    const list = [...m.values()].sort((a, b) => a.seq - b.seq)
+    return list.length ? list : null
+  })()
+  // "What is being made" grouped by style, each with its own colours (16 Dec 2026, the owner: "when
+  // there are many items and each item has colour variants" — an order with several styles should read
+  // as that many groups, not one flat list of colours with no style of its own to sit under).
+  const styleGroups = (() => {
+    const m = new Map<string, { style: { id: string; code: string; name: string }; lines: MoDetail['lines']; total: number }>()
+    for (const l of mo?.lines ?? []) {
+      const g = m.get(l.style.id) ?? { style: l.style, lines: [], total: 0 }
+      g.lines.push(l)
+      g.total += l.totalQty
+      m.set(l.style.id, g)
+    }
+    return [...m.values()]
+  })()
   const setRow = (key: string, patch: Partial<Ask[string]>) => setAsk((a) => ({ ...a, [key]: { ...a[key], ...patch } }))
   /*
    * Ticking a row asks for what is still left to ask for (needed less what
@@ -514,10 +558,29 @@ export function ManufacturingOrderDetailDialog({
   const tickPatch = (r: PlanRow, on: boolean, current?: Ask[string]): Partial<Ask[string]> =>
     on ? { on, qty: Number(current?.qty) > 0 ? current!.qty : String(r.toRequest) } : { on, qty: '' }
   const tick = (r: PlanRow, on: boolean) => setRow(r.key, tickPatch(r, on, ask[r.key]))
-  const askable = planRows.filter((r) => r.toRequest > 0)
-  const tickedCount = askable.filter((r) => ask[r.key]?.on).length
-  const tickAll = (on: boolean) =>
+  // Tick all, of one style's rows at a time (each group's header checkbox) — raise one style's
+  // materials now and leave another's for later, rather than always all or nothing.
+  const tickAll = (rows: PlanRow[], on: boolean) => {
+    const askable = rows.filter((r) => r.toRequest > 0)
     setAsk((a) => ({ ...a, ...Object.fromEntries(askable.map((r) => [r.key, { ...a[r.key], ...tickPatch(r, on, a[r.key]) }])) }))
+  }
+  // "Materials from the BOM" grouped by style (17 Dec 2026, the owner: style-wise, not one flat list
+  // only told apart by a caption on every row) — the same reasoning as "What's being made": several
+  // styles on one order read as that many groups. An approved extra no style's BOM called for has
+  // none to group under, so it keeps its own, last.
+  const materialGroups = (() => {
+    const m = new Map<string, { key: string; styleCode: string | null; styleName: string | null; rows: PlanRow[] }>()
+    for (const r of planRows) {
+      const key = r.styleId ?? '\0extra'
+      const g = m.get(key) ?? { key, styleCode: r.styleCode, styleName: r.styleName, rows: [] }
+      g.rows.push(r)
+      m.set(key, g)
+    }
+    return [...m.values()].sort((a, b) => (a.key === '\0extra' ? 1 : b.key === '\0extra' ? -1 : 0))
+  })()
+  // Ask-now boxes keep one running order across every style's table, so Enter still steps from
+  // the last row of one group straight into the first of the next.
+  const rowIndex = new Map(planRows.map((r, i) => [r.key, i]))
   /**
    * Enter in an Ask now box goes down to the next one (past rows all asked
    * for, which have none), and from the last one to Raise requisitions.
@@ -699,18 +762,16 @@ export function ManufacturingOrderDetailDialog({
                 <CheckCircle2 size={16} className="mt-0.5 shrink-0" />
                 <span>{message}</span>
               </p>
-              {history && history.length > 0 && (
-                <button
-                  type="button"
-                  className="btn-secondary h-8 shrink-0 px-3 text-xs"
-                  onClick={() => {
-                    pickTab('order')
-                    setTimeout(() => document.getElementById('mo-history')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
-                  }}
-                >
-                  <History size={13} /> See history
-                </button>
-              )}
+              <button
+                type="button"
+                className="btn-secondary h-8 shrink-0 px-3 text-xs"
+                onClick={() => {
+                  pickTab('order')
+                  setOrderView('history')
+                }}
+              >
+                <History size={13} /> See history
+              </button>
             </div>
           )}
           {mo?.heldAt && mo.status !== 'CLOSED' && mo.status !== 'COMPLETED' && (
@@ -776,6 +837,27 @@ export function ManufacturingOrderDetailDialog({
               )}
               {tab === 'order' && (
                 <div role="tabpanel" aria-label="Order" className="space-y-3">
+                  <div className="border-border bg-secondary inline-flex rounded-lg border p-0.5" role="tablist" aria-label="Order view">
+                    {(
+                      [
+                        ['plan', 'Order plan'],
+                        ['history', 'Order history'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={orderView === key}
+                        onClick={() => setOrderView(key)}
+                        className={`rounded-md px-3 py-1.5 text-sm ${orderView === key ? 'bg-card text-foreground font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {orderView === 'plan' && (
+                  <>
                   <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
                     {[
                       ['Planned', `${pcs(mo.totalPlannedQty)} pcs`],
@@ -797,81 +879,115 @@ export function ManufacturingOrderDetailDialog({
                   </div>
                   {mo.notes && <p className="text-muted-foreground text-sm">Notes: {mo.notes}</p>}
 
-                  <Section icon={Layers} title="What is being made">
-                    <div className="space-y-2">
-                      {mo.lines.map((l) => (
-                        <div key={l.id} className="border-border bg-card rounded-lg border p-2.5">
-                          <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-                            <p className="text-foreground text-sm font-medium">
-                              <span className="font-mono">{l.style.code}</span>
-                              {l.color ? ` · ${l.color}` : ''}
-                              {l.soLine && <span className="text-muted-foreground font-normal"> · {l.soLine.item.code}</span>}
-                            </p>
-                            <p className="text-xs">
-                              {l.bom ? (
-                                <span className="text-primary">BOM v{l.bom.version}</span>
-                              ) : (
-                                <span className="warn-text">No approved BOM</span>
-                              )}
-                              <span className="text-foreground ml-3 font-semibold tabular-nums">{pcs(l.totalQty)} pcs</span>
-                            </p>
-                          </div>
-                          {l.sizes.length > 0 && (
-                            <p className="text-muted-foreground mt-1 text-xs tabular-nums">
-                              {[...l.sizes].sort((a, b) => a.size.sequence - b.size.sequence).map((z) => `${z.size.code} ${pcs(z.qty)}`).join(' · ')}
-                            </p>
+                  <Section icon={Layers} title="What's being made">
+                    <div className="space-y-4">
+                      {styleGroups.map((g) => (
+                        <div key={g.style.id} className="space-y-2">
+                          {styleGroups.length > 1 && (
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                              <span className="text-primary font-mono text-sm font-semibold">{g.style.code}</span>
+                              <span className="text-foreground text-sm">{g.style.name}</span>
+                              <span className="text-muted-foreground ml-auto text-xs">
+                                {g.lines.length} {g.lines.length === 1 ? 'colour' : 'colours'} · {pcs(g.total)} pcs
+                              </span>
+                            </div>
                           )}
+                          <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
+                            {g.lines.map((l) => {
+                              const sizeQty = new Map(l.sizes.map((z) => [z.size.id, z.qty]))
+                              return (
+                                <div key={l.id} className="glass-card space-y-3 p-3">
+                                  <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-1">
+                                    <div className="min-w-0">
+                                      <p className="flex items-center gap-1.5 text-sm font-semibold">
+                                        <Dot name={l.color || ''} />
+                                        {l.color || l.style.code}
+                                      </p>
+                                      <p className="text-muted-foreground mt-0.5 text-xs">
+                                        <span className="text-primary font-mono">{l.style.code}</span>
+                                        {l.item && <span> · {l.item.code}</span>}
+                                      </p>
+                                    </div>
+                                    <div className="text-right">
+                                      <p className="text-foreground text-lg font-semibold leading-none tabular-nums">{pcs(l.totalQty)}</p>
+                                      <p className="text-muted-foreground mt-1 text-[11px]">pcs</p>
+                                    </div>
+                                  </div>
+                                  {sizeRun && (
+                                    <div className="flex flex-wrap gap-1.5">
+                                      {sizeRun
+                                        .filter((s) => sizeQty.has(s.id))
+                                        .map((s) => (
+                                          <div key={s.id} className="border-border bg-secondary/50 min-w-[3.5rem] rounded-lg border px-2.5 py-1.5 text-center">
+                                            <p className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wide">{s.code}</p>
+                                            <p className="text-foreground text-sm font-semibold tabular-nums">{pcs(sizeQty.get(s.id)!)}</p>
+                                          </div>
+                                        ))}
+                                    </div>
+                                  )}
+                                  <div className="border-border flex flex-wrap items-center gap-x-2 border-t pt-2 text-xs">
+                                    <BomLinks bom={l.bom} draft={l.draft} styleId={l.style.id} colour={l.color} onAsk={setBomAsk} />
+                                    {l.bom?.status === 'OBSOLETE' && l.current && l.current.id !== l.bom.id && !mo.editBlock && can('production', 'edit') && (
+                                      <button
+                                        type="button"
+                                        className="text-primary font-medium hover:underline disabled:opacity-60"
+                                        disabled={switchingBomLine === l.id}
+                                        onClick={() => void useCurrentBom(l.id, l.current!.id)}
+                                        title={`v${l.bom.version} was replaced by v${l.current.version}: take this colour onto it`}
+                                      >
+                                        {switchingBomLine === l.id ? <Loader2 size={12} className="inline animate-spin" /> : null} Use v{l.current.version} instead
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              )
+                            })}
+                          </div>
                         </div>
                       ))}
+                      {mo.lines.length > 1 && (
+                        <p className="text-muted-foreground text-right text-xs">
+                          {styleGroups.length > 1 && `${styleGroups.length} styles · `}
+                          {mo.lines.length} colours · <span className="text-foreground font-semibold">{pcs(mo.lines.reduce((t, l) => t + l.totalQty, 0))} pcs</span> total
+                        </p>
+                      )}
                     </div>
                   </Section>
 
                   {!!mo.steps?.length && sizes && (sizes.history.length > 0 || sizes.lines.some((l) => l.sizes.some((z) => z.packed > 0))) && (
                     <OrderSizesSection sizes={sizes} />
                   )}
-
-                  <div id="mo-history" className="scroll-mt-3">
-                    <Section icon={History} title="History">
-                      {history === null ? (
-                        <div className="space-y-2">
-                          {Array.from({ length: 3 }).map((_, i) => (
-                            <div key={i} className="skeleton h-9 w-full rounded-lg" />
-                          ))}
-                        </div>
-                      ) : history.length === 0 ? (
-                        <p className="text-muted-foreground text-sm">Nothing recorded for it yet.</p>
-                      ) : (
-                        <ol className="border-border relative space-y-3 border-l pl-4">
-                          {history.map((h, i) => (
-                            <li key={h.id} className="relative">
-                              <span
-                                className={`absolute -left-[21px] top-1.5 h-2.5 w-2.5 rounded-full border-2 border-card ${i === 0 ? 'bg-primary' : 'bg-muted-foreground/50'}`}
-                                aria-hidden
-                              />
-                              <p className="text-sm">
-                                <span className="text-foreground font-semibold">{h.what}</span>
-                                <span className="text-muted-foreground">
-                                  {' '}
-                                  · {h.by ?? 'Someone'} · {when(h.at)}
-                                </span>
-                              </p>
-                              {h.changes.length > 0 && (
-                                <ul className="text-muted-foreground mt-0.5 space-y-0.5 text-xs">
-                                  {h.changes.map((c, j) => (
-                                    <li key={j}>{c}</li>
-                                  ))}
-                                </ul>
-                              )}
-                            </li>
-                          ))}
-                        </ol>
-                      )}
-                    </Section>
-                  </div>
+                  </>
+                  )}
+                  {orderView === 'history' && <MoJourney moId={mo.id} />}
                 </div>
               )}
               {tab === 'materials' && (
                 <div role="tabpanel" aria-label="Materials" className="space-y-3">
+                  <div className="border-border bg-secondary inline-flex rounded-lg border p-0.5" role="tablist" aria-label="Materials view">
+                    {(
+                      [
+                        ['required', 'Materials required'],
+                        ['requisitions', 'Requisition status'],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={materialsView === key}
+                        onClick={() => setMaterialsView(key)}
+                        className={`rounded-md px-3 py-1.5 text-sm ${materialsView === key ? 'bg-card text-foreground font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                      >
+                        {label}
+                        {key === 'requisitions' && mo.materialRequisitions.length > 0 && (
+                          <span className="bg-primary/10 text-primary ml-1.5 rounded-full px-1.5 text-[11px] font-semibold tabular-nums">{mo.materialRequisitions.length}</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                  {materialsView === 'required' && (
+                  <>
                   <Section
                     id="mo-materials"
                     icon={ClipboardList}
@@ -904,157 +1020,206 @@ export function ManufacturingOrderDetailDialog({
                         {plan.rows.length === 0 ? (
                           <p className="text-muted-foreground text-sm">Nothing to work out.</p>
                         ) : (
-                          <div className="border-border overflow-x-auto rounded-lg border">
-                            <table ref={tableRef} className="data-table w-full min-w-[1080px]">
-                              <thead>
-                                <tr className="bg-secondary">
-                                  {live && mayRaise && (
-                                    <th style={{ width: 32 }}>
-                                      <input
-                                        type="checkbox"
-                                        className="accent-primary"
-                                        checked={askable.length > 0 && tickedCount === askable.length}
-                                        ref={(el) => {
-                                          if (el) el.indeterminate = tickedCount > 0 && tickedCount < askable.length
-                                        }}
-                                        disabled={askable.length === 0}
-                                        onChange={(e) => tickAll(e.target.checked)}
-                                        aria-label="Ask for all the materials"
-                                        title={askable.length === 0 ? 'All asked for already' : tickedCount === askable.length ? 'Untick all' : 'Tick all'}
-                                      />
-                                    </th>
-                                  )}
-                                  <th>Material</th>
-                                  <th>For process</th>
-                                  <th style={{ textAlign: 'right' }}>Needed</th>
-                                  <th style={{ textAlign: 'right' }}>In stock</th>
-                                  <th style={{ textAlign: 'right' }} title="Already in requisitions raised for this order">
-                                    Already asked
-                                  </th>
-                                  <th style={{ textAlign: 'right' }}>Issued</th>
-                                  <th style={{ textAlign: 'right' }}>Short</th>
-                                  {live && mayRaise && (
-                                    <>
-                                      <th style={{ textAlign: 'right' }}>Ask now</th>
-                                      <th>From store</th>
-                                    </>
-                                  )}
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {plan.rows.map((r, i) => {
-                                  const a = ask[r.key]
-                                  return (
-                                    <tr key={r.key}>
-                                      {live && mayRaise && (
-                                        <td>
-                                          <input
-                                            type="checkbox"
-                                            className="accent-primary"
-                                            checked={!!a?.on}
-                                            disabled={r.toRequest <= 0}
-                                            onChange={(e) => tick(r, e.target.checked)}
-                                            aria-label={`Ask for ${r.item.code}`}
-                                            title={r.toRequest <= 0 ? 'Already asked for in full' : undefined}
-                                          />
-                                        </td>
+                          <div ref={tableRef} className="space-y-3">
+                            {materialGroups.map((g) => {
+                              const askable = g.rows.filter((r) => r.toRequest > 0)
+                              const tickedCount = askable.filter((r) => ask[r.key]?.on).length
+                              const shortCount = g.rows.filter((r) => r.short > 0).length
+                              const closed = closedMaterialGroups.has(g.key)
+                              return (
+                                <div key={g.key}>
+                                  {materialGroups.length > 1 && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setClosedMaterialGroups((s) => {
+                                          const next = new Set(s)
+                                          if (next.has(g.key)) next.delete(g.key)
+                                          else next.add(g.key)
+                                          return next
+                                        })
+                                      }
+                                      className="hover:text-primary mb-1.5 flex w-full min-w-0 items-center gap-2 text-left"
+                                      aria-expanded={!closed}
+                                    >
+                                      {closed ? (
+                                        <ChevronDown size={14} className="text-muted-foreground shrink-0" />
+                                      ) : (
+                                        <ChevronUp size={14} className="text-muted-foreground shrink-0" />
                                       )}
-                                      <td>
-                                        <div className="text-foreground text-sm font-medium">
-                                          <span className="font-mono text-xs">{r.item.code}</span> — {r.item.name}
-                                        </div>
-                                        {/* Which design and colour: two fabrics of one name can both be on the plan. */}
-                                        {itemShade(r.item) && <div className="text-muted-foreground text-[11px]">{itemShade(r.item)}</div>}
-                                        <div className="text-muted-foreground flex flex-wrap items-center gap-1.5 text-[11px]">
-                                          {r.styles.join(', ')}
-                                          {live && mayRaise && plan.mo.owner ? (
-                                            // Whose cloth this is: the plan's guess, switchable.
-                                            <button
-                                              type="button"
-                                              className={`${r.ownership === 'CUSTOMER_OWNED' ? 'badge-purple' : 'badge-neutral'} cursor-pointer hover:opacity-80`}
-                                              onClick={() => flip(r)}
-                                              disabled={loadingPlan}
-                                              title={`Switch to ${r.ownership === 'CUSTOMER_OWNED' ? 'our own stock' : `${plan.mo.owner.name}'s stock`}`}
-                                            >
-                                              {r.ownership === 'CUSTOMER_OWNED' ? `${plan.mo.owner.name}'s` : 'Ours'} ⇄
-                                            </button>
-                                          ) : (
-                                            r.ownership === 'CUSTOMER_OWNED' && <span className="badge-purple">Customer&apos;s</span>
-                                          )}
-                                        </div>
-                                      </td>
-                                      <td className="text-xs">
-                                        {live && mayRaise ? (
-                                          <SmartSelect
-                                            className="form-input h-8 w-36 py-0 text-xs"
-                                            value={a?.processId ?? ''}
-                                            onChange={(e) => setRow(r.key, { processId: e.target.value })}
-                                            aria-label={`Process for ${r.item.code}`}
-                                          >
-                                            <option value="">Process…</option>
-                                            {plan.processes.map((p) => (
-                                              <option key={p.id} value={p.id} data-sub={`Asked by ${p.department.name}`}>
-                                                {p.name}
-                                              </option>
-                                            ))}
-                                          </SmartSelect>
-                                        ) : (
-                                          r.department?.name ?? '—'
-                                        )}
-                                      </td>
-                                      <td className="text-right text-xs tabular-nums">
-                                        {qty(r.required)} {r.item.uom ?? ''}
-                                      </td>
-                                      <td className="text-right text-xs tabular-nums">{qty(r.inStock)}</td>
-                                      <td className="text-right text-xs tabular-nums">{r.requested > 0 ? qty(r.requested) : '—'}</td>
-                                      <td className={`text-right text-xs tabular-nums ${r.issued > 0 && r.issued >= r.required - 1e-9 ? 'text-primary' : ''}`} title={r.required > 0 ? `${Math.round((r.issued / r.required) * 100)}% of what is needed` : undefined}>
-                                        {r.issued > 0 ? qty(r.issued) : '—'}
-                                      </td>
-                                      <td className={`text-right text-xs tabular-nums ${r.short > 0 ? 'warn-text font-medium' : 'text-muted-foreground'}`}>{r.short > 0 ? qty(r.short) : '—'}</td>
-                                      {live && mayRaise && (
-                                        <>
-                                          <td className="w-32 text-right">
-                                            {r.toRequest > 0 ? (
-                                              <StepInput
-                                                data-ask-row={i}
-                                                decimals
-                                                className="form-input h-8 w-28 px-2 text-right text-xs tabular-nums"
-                                                value={a?.qty ?? ''}
-                                                placeholder="0"
-                                                max={r.toRequest}
-                                                title={`${qty(r.toRequest)} still to ask for`}
-                                                onValueChange={(v) => setRow(r.key, { qty: v, on: Number(v) > 0 })}
-                                                onKeyDown={askEnter(i)}
-                                                aria-label={`Ask for ${r.item.code}, quantity`}
-                                                aria-invalid={!!askProblem(r, a?.qty)}
-                                              />
-                                            ) : null}
-                                            {r.toRequest > 0 && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
-                                            {r.toRequest > 0 ? null : (
-                                              // Nothing left to ask for: said, rather than an empty box that looks like one to fill.
-                                              <span className="text-primary text-xs font-medium">All asked</span>
+                                      {g.styleCode ? (
+                                        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                                          <span className="text-primary font-mono text-sm font-semibold">{g.styleCode}</span>
+                                          <span className="text-foreground truncate text-sm font-medium">{g.styleName}</span>
+                                        </span>
+                                      ) : (
+                                        <span className="text-foreground text-sm font-medium">Extra material</span>
+                                      )}
+                                      <span className="text-muted-foreground ml-auto shrink-0 text-xs">
+                                        {g.rows.length} {g.rows.length === 1 ? 'material' : 'materials'}
+                                        {shortCount > 0 && <span className="warn-text font-medium"> · {shortCount} short</span>}
+                                      </span>
+                                    </button>
+                                  )}
+                                  {!closed && (
+                                    <div className="border-border overflow-x-auto rounded-lg border">
+                                      <table className="data-table w-full min-w-[1080px]">
+                                        <thead>
+                                          <tr className="bg-secondary">
+                                            {live && mayRaise && (
+                                              <th style={{ width: 32 }}>
+                                                <input
+                                                  type="checkbox"
+                                                  className="accent-primary"
+                                                  checked={askable.length > 0 && tickedCount === askable.length}
+                                                  ref={(el) => {
+                                                    if (el) el.indeterminate = tickedCount > 0 && tickedCount < askable.length
+                                                  }}
+                                                  disabled={askable.length === 0}
+                                                  onChange={(e) => tickAll(g.rows, e.target.checked)}
+                                                  aria-label={`Ask for all of ${g.styleCode ?? 'this'}'s materials`}
+                                                  title={askable.length === 0 ? 'All asked for already' : tickedCount === askable.length ? 'Untick all' : 'Tick all'}
+                                                />
+                                              </th>
                                             )}
-                                          </td>
-                                          <td>
-                                            <SmartSelect className="form-input h-8 w-44 py-0 text-xs" value={a?.warehouseId ?? ''} onChange={(e) => setRow(r.key, { warehouseId: e.target.value })}>
-                                              <option value="">Store…</option>
-                                              {plan.warehouses.map((w) => {
-                                                const held = r.stores.find((x) => x.id === w.id)
-                                                return (
-                                                  <option key={w.id} value={w.id} data-sub={held ? `${qty(held.qty)} in stock` : 'none in stock'}>
-                                                    {w.name}
-                                                  </option>
-                                                )
-                                              })}
-                                            </SmartSelect>
-                                          </td>
-                                        </>
-                                      )}
-                                    </tr>
-                                  )
-                                })}
-                              </tbody>
-                            </table>
+                                            <th>Material</th>
+                                            <th>For process</th>
+                                            <th style={{ textAlign: 'right' }}>Needed</th>
+                                            <th style={{ textAlign: 'right' }}>In stock</th>
+                                            <th style={{ textAlign: 'right' }} title="Already in requisitions raised for this order">
+                                              Already asked
+                                            </th>
+                                            <th style={{ textAlign: 'right' }}>Issued</th>
+                                            <th style={{ textAlign: 'right' }}>Short</th>
+                                            {live && mayRaise && (
+                                              <>
+                                                <th style={{ textAlign: 'right' }}>Ask now</th>
+                                                <th>From store</th>
+                                              </>
+                                            )}
+                                          </tr>
+                                        </thead>
+                                        <tbody>
+                                          {g.rows.map((r) => {
+                                            const a = ask[r.key]
+                                            const i = rowIndex.get(r.key) ?? 0
+                                            return (
+                                              <tr key={r.key}>
+                                                {live && mayRaise && (
+                                                  <td>
+                                                    <input
+                                                      type="checkbox"
+                                                      className="accent-primary"
+                                                      checked={!!a?.on}
+                                                      disabled={r.toRequest <= 0}
+                                                      onChange={(e) => tick(r, e.target.checked)}
+                                                      aria-label={`Ask for ${r.item.code}`}
+                                                      title={r.toRequest <= 0 ? 'Already asked for in full' : undefined}
+                                                    />
+                                                  </td>
+                                                )}
+                                                <td>
+                                                  <div className="text-foreground text-sm font-medium">
+                                                    <span className="font-mono text-xs">{r.item.code}</span> — {r.item.name}
+                                                  </div>
+                                                  {/* Which design and colour: two fabrics of one name can both be on the plan. */}
+                                                  {itemShade(r.item) && <div className="text-muted-foreground text-[11px]">{itemShade(r.item)}</div>}
+                                                  {((live && mayRaise && plan.mo.owner) || r.ownership === 'CUSTOMER_OWNED') && (
+                                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                                                      {live && mayRaise && plan.mo.owner ? (
+                                                        // Whose cloth this is: the plan's guess, switchable.
+                                                        <button
+                                                          type="button"
+                                                          className={`${r.ownership === 'CUSTOMER_OWNED' ? 'badge-purple' : 'badge-neutral'} cursor-pointer hover:opacity-80`}
+                                                          onClick={() => flip(r)}
+                                                          disabled={loadingPlan}
+                                                          title={`Switch to ${r.ownership === 'CUSTOMER_OWNED' ? 'our own stock' : `${plan.mo.owner.name}'s stock`}`}
+                                                        >
+                                                          {r.ownership === 'CUSTOMER_OWNED' ? `${plan.mo.owner.name}'s` : 'Ours'} ⇄
+                                                        </button>
+                                                      ) : (
+                                                        r.ownership === 'CUSTOMER_OWNED' && <span className="badge-purple">Customer&apos;s</span>
+                                                      )}
+                                                    </div>
+                                                  )}
+                                                </td>
+                                                <td className="text-xs">
+                                                  {live && mayRaise ? (
+                                                    <SmartSelect
+                                                      className="form-input h-8 w-36 py-0 text-xs"
+                                                      value={a?.processId ?? ''}
+                                                      onChange={(e) => setRow(r.key, { processId: e.target.value })}
+                                                      aria-label={`Process for ${r.item.code}`}
+                                                    >
+                                                      <option value="">Process…</option>
+                                                      {plan.processes.map((p) => (
+                                                        <option key={p.id} value={p.id} data-sub={`Asked by ${p.department.name}`}>
+                                                          {p.name}
+                                                        </option>
+                                                      ))}
+                                                    </SmartSelect>
+                                                  ) : (
+                                                    r.department?.name ?? '—'
+                                                  )}
+                                                </td>
+                                                <td className="text-right text-xs tabular-nums">
+                                                  {qty(r.required)} {r.item.uom ?? ''}
+                                                </td>
+                                                <td className="text-right text-xs tabular-nums">{qty(r.inStock)}</td>
+                                                <td className="text-right text-xs tabular-nums">{r.requested > 0 ? qty(r.requested) : '—'}</td>
+                                                <td className={`text-right text-xs tabular-nums ${r.issued > 0 && r.issued >= r.required - 1e-9 ? 'text-primary' : ''}`} title={r.required > 0 ? `${Math.round((r.issued / r.required) * 100)}% of what is needed` : undefined}>
+                                                  {r.issued > 0 ? qty(r.issued) : '—'}
+                                                </td>
+                                                <td className={`text-right text-xs tabular-nums ${r.short > 0 ? 'warn-text font-medium' : 'text-muted-foreground'}`}>{r.short > 0 ? qty(r.short) : '—'}</td>
+                                                {live && mayRaise && (
+                                                  <>
+                                                    <td className="w-32 text-right">
+                                                      {r.toRequest > 0 ? (
+                                                        <StepInput
+                                                          data-ask-row={i}
+                                                          decimals
+                                                          className="form-input h-8 w-28 px-2 text-right text-xs tabular-nums"
+                                                          value={a?.qty ?? ''}
+                                                          placeholder="0"
+                                                          max={r.toRequest}
+                                                          title={`${qty(r.toRequest)} still to ask for`}
+                                                          onValueChange={(v) => setRow(r.key, { qty: v, on: Number(v) > 0 })}
+                                                          onKeyDown={askEnter(i)}
+                                                          aria-label={`Ask for ${r.item.code}, quantity`}
+                                                          aria-invalid={!!askProblem(r, a?.qty)}
+                                                        />
+                                                      ) : null}
+                                                      {r.toRequest > 0 && <QtyProblem className="w-28 text-left" text={askProblem(r, a?.qty)} />}
+                                                      {r.toRequest > 0 ? null : (
+                                                        // Nothing left to ask for: said, rather than an empty box that looks like one to fill.
+                                                        <span className="text-primary text-xs font-medium">All asked</span>
+                                                      )}
+                                                    </td>
+                                                    <td>
+                                                      <SmartSelect className="form-input h-8 w-44 py-0 text-xs" value={a?.warehouseId ?? ''} onChange={(e) => setRow(r.key, { warehouseId: e.target.value })}>
+                                                        <option value="">Store…</option>
+                                                        {plan.warehouses.map((w) => {
+                                                          const held = r.stores.find((x) => x.id === w.id)
+                                                          return (
+                                                            <option key={w.id} value={w.id} data-sub={held ? `${qty(held.qty)} in stock` : 'none in stock'}>
+                                                              {w.name}
+                                                            </option>
+                                                          )
+                                                        })}
+                                                      </SmartSelect>
+                                                    </td>
+                                                  </>
+                                                )}
+                                              </tr>
+                                            )
+                                          })}
+                                        </tbody>
+                                      </table>
+                                    </div>
+                                  )}
+                                </div>
+                              )
+                            })}
                           </div>
                         )}
                         <div className="text-muted-foreground mt-2 space-y-1 text-xs">
@@ -1076,30 +1241,6 @@ export function ManufacturingOrderDetailDialog({
                     )}
                   </Section>
 
-                  <Section icon={ClipboardList} title="Requisitions">
-                    {mo.materialRequisitions.length === 0 ? (
-                      <p className="text-muted-foreground text-sm">None raised yet.</p>
-                    ) : (
-                      <div className="divide-border divide-y text-sm">
-                        {mo.materialRequisitions.map((m) => (
-                          <div key={m.id} className="flex items-center justify-between gap-3 py-1.5">
-                            <span>
-                              <a href={`/inventory/requisitions?q=${encodeURIComponent(m.mrNumber)}`} className="text-primary font-mono text-xs hover:underline">
-                                {m.mrNumber}
-                              </a>{' '}
-                              <span className="text-muted-foreground text-xs">
-                                {m.department.name} · {m._count.lines} {m._count.lines === 1 ? 'item' : 'items'} · {formatDate(m.requestDate)}
-                              </span>
-                            </span>
-                            <span className="text-xs">
-                              {m.closedAt ? 'Closed' : m.issuedAt ? 'Issued' : m.status === 'APPROVED' ? 'Approved' : m.status === 'REJECTED' ? 'Refused' : 'Waiting approval'}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </Section>
-
                   <MoExtraMaterial
                     moId={mo.id}
                     moNumber={mo.moNumber}
@@ -1107,6 +1248,9 @@ export function ManufacturingOrderDetailDialog({
                     materials={[...new Map((plan?.rows ?? []).map((r) => [r.item.id, { id: r.item.id, code: r.item.code, name: r.item.name, unit: r.item.uom, shade: itemShade(r.item) }])).values()]}
                     onChanged={() => void loadPlan(mo.id)}
                   />
+                  </>
+                  )}
+                  {materialsView === 'requisitions' && <MoRequisitionStatus moNumber={mo.moNumber} requisitions={mo.materialRequisitions} />}
                 </div>
               )}
               {tab === 'stages' && (
@@ -1205,6 +1349,15 @@ export function ManufacturingOrderDetailDialog({
           }}
         />
       )}
+      <OrderBomWindow
+        ask={bomAsk}
+        onClose={() => setBomAsk(null)}
+        // Saved on any step of the BOM's own wizard (Materials, Costing, Pricing) — quietly
+        // caught up here too, never closed: closing is only for its own Close/Cancel/finish.
+        onChanged={() => {
+          if (mo) void load(mo.id)
+        }}
+      />
       {cancellingCut && mo && (
         <ReasonDialog
           title={`Cancel ${cancellingCut.cutOrderNumber}?`}

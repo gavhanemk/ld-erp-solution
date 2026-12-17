@@ -149,3 +149,125 @@ export async function moHistory(db: Db, moId: string) {
   })
   return logs.map((l) => ({ id: l.id, at: l.createdAt, by: l.user?.name ?? null, ...describe(l.action, l.before, l.after) }))
 }
+
+const soWord = (status: unknown) =>
+  status === 'CANCELLED'
+    ? 'Cancelled'
+    : status === 'COMPLETED'
+      ? 'Completed'
+      : status === 'PARTIALLY_DISPATCHED'
+        ? 'Partly dispatched'
+        : status === 'IN_PRODUCTION'
+          ? 'Moved to production'
+          : status === 'CONFIRMED'
+            ? 'Confirmed'
+            : 'Saved as a draft'
+
+/** One save of the sales order this MO was made for, in a few words — a coarser, status-level story than the order's own (see describe above): the journey only needs to say it was confirmed or amended, not list every field that moved. */
+function describeSO(action: string, beforeRaw: unknown, afterRaw: unknown): { what: string; changes: string[] } {
+  const b = asObj(beforeRaw)
+  const a = asObj(afterRaw)
+  if (action === 'CREATE' && a) return { what: soWord(a.status), changes: [] }
+  if (action === 'APPROVE') return { what: 'Confirmed', changes: [] }
+  if (b && a && b.status !== a.status) return { what: soWord(a.status), changes: a.cancelReason ? [String(a.cancelReason)] : a.shortCloseReason ? [String(a.shortCloseReason)] : [] }
+  if (b && a) return { what: 'Amended', changes: a.amendReason ? [String(a.amendReason)] : [] }
+  return { what: 'Updated', changes: [] }
+}
+
+/** One save of the quotation this order's sales order was won from, just as coarsely. */
+function describeQT(action: string, beforeRaw: unknown, afterRaw: unknown): { what: string; changes: string[] } {
+  const b = asObj(beforeRaw)
+  const a = asObj(afterRaw)
+  if (action === 'CREATE') return { what: 'Raised', changes: [] }
+  if (b && a && b.status !== a.status) {
+    const s = String(a.status)
+    return {
+      what: s === 'SENT' ? 'Sent to the buyer' : s === 'WON' ? 'Won — a sales order made from it' : s === 'LOST' ? 'Lost' : s,
+      changes: a.lostReason ? [String(a.lostReason)] : [],
+    }
+  }
+  return { what: 'Updated', changes: [] }
+}
+
+/** One save of a material requisition raised for this order: raised, approved or turned down, issued, closed. */
+function describeMR(action: string, beforeRaw: unknown, afterRaw: unknown): { what: string; changes: string[] } {
+  const b = asObj(beforeRaw)
+  const a = asObj(afterRaw)
+  if (action === 'CREATE') return { what: 'Raised', changes: [] }
+  if (b && a && b.status !== a.status) {
+    return { what: a.status === 'REJECTED' ? 'Turned down' : 'Approved', changes: a.rejectionReason ? [String(a.rejectionReason)] : [] }
+  }
+  if (b && a && !b.issuedAt && a.issuedAt) return { what: 'Issued by the store', changes: [] }
+  if (b && a && !b.closedAt && a.closedAt) return { what: 'Closed', changes: a.closeReason ? [String(a.closeReason)] : [] }
+  return { what: 'Updated', changes: [] }
+}
+
+/**
+ * The whole order's journey: the quotation it may have started as, the sales
+ * order it was won on, every material requisition raised for it, and this
+ * manufacturing order itself — one list, oldest first, read the way the
+ * order actually happened rather than as this screen's own recent activity
+ * (17 Dec 2026, the owner: "the travel of that order from Quotation, SO, MO
+ * till production completion" — and "mention all steps material requisition
+ * happened and approved", missing because a requisition keeps its own audit
+ * trail under itself, never under the order it was raised for). Coarser the
+ * further back it goes: the quotation, sales order and requisitions say only
+ * what changed in status, since that level of field-by-field diffing belongs
+ * to their own screens, not to a summary of a different document.
+ */
+export async function orderJourney(db: Db, moId: string) {
+  const mo = await db.manufacturingOrder.findUnique({ where: { id: moId }, select: { soId: true } })
+  const so = mo?.soId ? await db.salesOrder.findUnique({ where: { id: mo.soId }, select: { id: true, soNumber: true, quotationId: true } }) : null
+  const qt = so?.quotationId ? await db.salesQuotation.findUnique({ where: { id: so.quotationId }, select: { id: true, quoteNumber: true } }) : null
+  const mrs = await db.materialRequisition.findMany({ where: { moId }, select: { id: true, mrNumber: true } })
+
+  const logsOf = (entityType: string, entityId: string) =>
+    db.auditLog.findMany({
+      where: { entityType, entityId },
+      select: { id: true, action: true, before: true, after: true, createdAt: true, user: { select: { name: true } } },
+      orderBy: { createdAt: 'asc' },
+      take: 100,
+    })
+
+  const [qtLogs, soLogs, moLogs, mrLogs] = await Promise.all([
+    qt ? logsOf('SalesQuotation', qt.id) : Promise.resolve([]),
+    so ? logsOf('SalesOrder', so.id) : Promise.resolve([]),
+    logsOf('ManufacturingOrder', moId),
+    Promise.all(mrs.map((mr) => logsOf('MaterialRequisition', mr.id).then((logs) => logs.map((l) => ({ ...l, mrNumber: mr.mrNumber }))))),
+  ])
+
+  const entries = [
+    ...qtLogs.map((l) => ({ id: l.id, at: l.createdAt, by: l.user?.name ?? null, docs: [qt!.quoteNumber], docKind: 'Quotation' as const, ...describeQT(l.action, l.before, l.after) })),
+    ...soLogs.map((l) => ({ id: l.id, at: l.createdAt, by: l.user?.name ?? null, docs: [so!.soNumber], docKind: 'Sales order' as const, ...describeSO(l.action, l.before, l.after) })),
+    ...mrLogs.flat().map((l) => ({ id: l.id, at: l.createdAt, by: l.user?.name ?? null, docs: [l.mrNumber], docKind: 'Material requisition' as const, ...describeMR(l.action, l.before, l.after) })),
+    ...moLogs.map((l) => ({ id: l.id, at: l.createdAt, by: l.user?.name ?? null, docs: [] as string[], docKind: 'Manufacturing order' as const, ...describe(l.action, l.before, l.after) }))
+      // A save that changed nothing (a form re-submitted as it stood) says so
+      // only to the screen that saved it, never to this history: a timeline
+      // entry with nothing under it reads as a gap, not an event.
+      .filter((e) => !(e.what === 'Edited' && e.changes.length === 1 && e.changes[0] === 'Saved, nothing changed')),
+  ]
+  entries.sort((a, b) => a.at.getTime() - b.at.getTime())
+
+  // One action can touch this order more than once at a stroke — "Raise requisitions" makes
+  // one per process in a single go, the bulk Approve dialog runs through a tick-list the same
+  // way, and moving several colours onto a style's current BOM writes one audit row per line.
+  // Each still writes its own row a few milliseconds apart; told one by one that reads as many
+  // separate events when it was one action, so adjacent rows of the same kind, the same thing
+  // having happened, by the same person, within a few seconds of each other, join into one
+  // entry — every requisition it covered listed together, or every change it made listed under
+  // the one headline, rather than the same headline repeated down the page.
+  const BURST_MS = 15_000
+  const merged: typeof entries = []
+  for (const e of entries) {
+    const last = merged[merged.length - 1]
+    const sameBurst = last && last.docKind === e.docKind && last.what === e.what && last.by === e.by && e.at.getTime() - last.at.getTime() <= BURST_MS
+    if (sameBurst) {
+      last.docs.push(...e.docs)
+      last.changes.push(...e.changes)
+    } else merged.push({ ...e, docs: [...e.docs], changes: [...e.changes] })
+  }
+  // A burst on a document that is always the same one (an SO, say, saved twice inside the
+  // window) names it once, not twice; a burst of several requisitions keeps each of them.
+  for (const e of merged) e.docs = [...new Set(e.docs)].sort()
+  return merged
+}
