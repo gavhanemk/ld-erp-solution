@@ -54,6 +54,29 @@ const router = Router()
 const MODULE = 'production'
 
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+
+/** A yyyy-mm-dd query value as a date, refusing anything else. */
+function dateParam(v: unknown, name: string): Date | undefined {
+  const s = text(v)
+  if (!s) return undefined
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) throw new AppError(`'${name}' is not a date`, 400, 'BAD_DATE')
+  return d
+}
+
+/** Midnight today on the server's clock: a finish date is stored as a date, not a moment. */
+function startOfToday(): Date {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  return d
+}
+
+function addDays(d: Date, days: number): Date {
+  const out = new Date(d)
+  out.setDate(out.getDate() + days)
+  return out
+}
+
 const MO_STATUSES: MOStatus[] = ['DRAFT', 'RELEASED', 'CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING', 'COMPLETED', 'CLOSED']
 /** Released and not finished: work the floor has in hand. */
 export const LIVE: MOStatus[] = ['RELEASED', 'CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING']
@@ -404,7 +427,7 @@ export const moInclude = {
   closedBy: { select: { id: true, name: true } },
 } satisfies Prisma.ManufacturingOrderInclude
 
-// GET /api/production/orders — filters: q, status, stage (see moStages), soId, brandId, open=1, page, limit.
+// GET /api/production/orders — filters: q, status, stage (see moStages), soId, brandId, customerId, type (own|job-work), from, to (createdAt range), due (overdue|week|month, on plannedEndDate), open=1, page, limit.
 router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
@@ -426,6 +449,32 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
   if (soId) and.push({ soId })
   // direct=1: made with no sales order, for stock or samples.
   if (text(req.query.direct) === '1') and.push({ soId: null })
+  // Whose it is made for — a direct order's own customerId, or its sales order's.
+  const customerId = text(req.query.customerId)
+  if (customerId) and.push({ OR: [{ customerId }, { so: { customerId } }] })
+  const type = text(req.query.type)
+  if (type === 'own') and.push({ isJobWork: false })
+  else if (type === 'job-work') and.push({ isJobWork: true })
+  else if (type) throw new AppError(`Unknown order type '${type}'`, 400, 'BAD_TYPE')
+  const from = dateParam(req.query.from, 'from')
+  const to = dateParam(req.query.to, 'to')
+  // `to` is a whole day: an order made that day is in.
+  if (from || to) and.push({ createdAt: { ...(from && { gte: from }), ...(to && { lt: addDays(to, 1) }) } })
+  // Late or due soon only means something for an order still to finish.
+  const due = text(req.query.due)
+  if (due) {
+    const today = startOfToday()
+    const window =
+      due === 'overdue'
+        ? { lt: today }
+        : due === 'week'
+          ? { gte: today, lt: addDays(today, 7) }
+          : due === 'month'
+            ? { gte: new Date(today.getFullYear(), today.getMonth(), 1), lt: new Date(today.getFullYear(), today.getMonth() + 1, 1) }
+            : null
+    if (!window) throw new AppError(`Unknown finish-date filter '${due}'`, 400, 'BAD_DUE')
+    and.push({ status: { in: LIVE }, plannedEndDate: window })
+  }
   const q = text(req.query.q)
   if (q) {
     and.push({

@@ -19,7 +19,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react'
-import { api, ApiError, can, type Paginated } from '@/lib/api'
+import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { RowPanel } from '@/components/tables/RowPanel'
@@ -185,6 +185,12 @@ function Materials({ mo }: { mo: MoRow }) {
   }
 }
 
+const FINISH_FILTERS: Record<string, string> = {
+  overdue: 'Overdue',
+  week: 'Next 7 days',
+  month: 'This month',
+}
+
 /**
  * Manufacturing orders: what the factory is making, and for which order.
  *
@@ -205,6 +211,14 @@ export default function ManufacturingOrdersPage() {
   const [debounced, setDebounced] = useState('')
   const [stage, setStage] = useState('')
   const [openOnly, setOpenOnly] = useState(true)
+  const [customerId, setCustomerId] = useState('')
+  const [brandId, setBrandId] = useState('')
+  const [type, setType] = useState('')
+  const [due, setDue] = useState('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const [customers, setCustomers] = useState<Array<{ id: string; name: string }>>([])
+  const [brands, setBrands] = useState<Array<{ id: string; name: string }>>([])
   const [page, setPage] = useState(1)
 
   const [form, setForm] = useState<{ open: boolean; soId: string | null; moId: string | null }>({ open: false, soId: null, moId: null })
@@ -240,6 +254,26 @@ export default function ManufacturingOrdersPage() {
     return () => clearTimeout(t)
   }, [search])
 
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const [c, b] = await Promise.all([
+          masterResource<{ id: string; name: string }>('customers').list({ limit: 500 }),
+          masterResource<{ id: string; name: string }>('brands').list({ limit: 100, type: 'LD_COTTON_MILLS,VHAGAR' }),
+        ])
+        if (cancelled) return
+        setCustomers([...c.data].sort((x, y) => x.name.localeCompare(y.name)))
+        setBrands([...b.data].sort((x, y) => x.name.localeCompare(y.name)))
+      } catch {
+        // The two filters come up empty; the list itself still works.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const latestLoad = useRef(0)
   const load = useCallback(async () => {
     const ticket = ++latestLoad.current
@@ -253,6 +287,12 @@ export default function ManufacturingOrdersPage() {
         // A cancelled one stays in sight, struck through, until it is deleted.
         qs.set('cancelled', '1')
       }
+      if (customerId) qs.set('customerId', customerId)
+      if (brandId) qs.set('brandId', brandId)
+      if (type) qs.set('type', type)
+      if (due) qs.set('due', due)
+      if (fromDate) qs.set('from', fromDate)
+      if (toDate) qs.set('to', toDate)
       const res = await api.get<Paginated<MoRow>>(`/production/orders?${qs}`)
       if (ticket !== latestLoad.current) return
       setRows(res.data)
@@ -270,14 +310,25 @@ export default function ManufacturingOrdersPage() {
     } finally {
       if (ticket === latestLoad.current) setLoading(false)
     }
-  }, [page, rowsPerPage, debounced, stage, openOnly])
+  }, [page, rowsPerPage, debounced, stage, openOnly, customerId, brandId, type, due, fromDate, toDate])
 
   useEffect(() => {
     void load()
   }, [load])
   useEffect(() => {
     setPage(1)
-  }, [debounced, stage, openOnly])
+  }, [debounced, stage, openOnly, customerId, brandId, type, due, fromDate, toDate])
+
+  const anyFilter = Boolean(search || customerId || brandId || type || due || fromDate || toDate)
+  const clearFilters = () => {
+    setSearch('')
+    setCustomerId('')
+    setBrandId('')
+    setType('')
+    setDue('')
+    setFromDate('')
+    setToDate('')
+  }
 
   const release = async (mo: MoRow) => {
     if (!window.confirm(`Release ${mo.moNumber} to the floor?${mo.soNumber ? ` ${mo.soNumber} goes into production.` : ''}`)) return
@@ -398,33 +449,118 @@ export default function ManufacturingOrdersPage() {
       )}
 
       <div className="glass-card overflow-hidden p-0">
+        {/* Two rows on a phone, one flowing row at a desk: the grouping
+          wrappers are `sm:contents`, so above a phone they stop existing and
+          their children rejoin one wrapping row. One set of controls, not one
+          per layout — the same shape as Sales Orders. */}
         <div className="border-border flex flex-col gap-2 border-b px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center">
-          <div className="border-field-edge bg-field flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2 py-1.5 sm:min-w-[170px] sm:max-w-[260px] sm:basis-0 sm:px-2.5">
-            <Search size={14} className="text-muted-foreground hidden shrink-0 sm:block" />
-            <input
-              className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 border-0 bg-transparent text-sm outline-none"
-              placeholder="MO, sales order, customer, style..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search manufacturing orders"
-              data-hotkey="search"
-            />
+          <div className="flex flex-col gap-2 sm:contents">
+            <div className="border-field-edge bg-field flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2 py-1.5 sm:min-w-[170px] sm:max-w-[230px] sm:basis-0 sm:px-2.5">
+              <Search size={14} className="text-muted-foreground hidden shrink-0 sm:block" />
+              <input
+                className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 border-0 bg-transparent text-sm outline-none"
+                placeholder="MO, sales order, customer, style..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                aria-label="Search manufacturing orders"
+                data-hotkey="search"
+              />
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <input
+                type="date"
+                className="form-input h-8 min-w-0 flex-1 px-1 py-0 text-[10px] sm:w-[7.75rem] sm:flex-none sm:px-3 sm:text-xs"
+                value={fromDate}
+                max={toDate || undefined}
+                onChange={(e) => setFromDate(e.target.value)}
+                aria-label="MO date from"
+              />
+              <span className="text-muted-foreground hidden text-xs sm:inline">to</span>
+              <input
+                type="date"
+                className="form-input h-8 min-w-0 flex-1 px-1 py-0 text-[10px] sm:w-[7.75rem] sm:flex-none sm:px-3 sm:text-xs"
+                value={toDate}
+                min={fromDate || undefined}
+                onChange={(e) => setToDate(e.target.value)}
+                aria-label="MO date to"
+              />
+            </div>
           </div>
-          <SmartSelect className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-44 sm:px-3 sm:text-xs" value={stage} onChange={(e) => setStage(e.target.value)} aria-label="Filter by status">
-            <option value="">{openOnly ? 'Open and cancelled' : 'All statuses'}</option>
-            {Object.entries(MO_STAGE).map(([v, s]) => (
-              <option key={v} value={v}>
-                {s.label}
-              </option>
-            ))}
-          </SmartSelect>
-          <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
-            <input type="checkbox" className="accent-primary" checked={openOnly} disabled={!!stage} onChange={(e) => setOpenOnly(e.target.checked)} />
-            Hide completed
-          </label>
-          <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
-            {total} {total === 1 ? 'order' : 'orders'}
-          </span>
+
+          <div className="grid grid-cols-2 gap-2 sm:contents">
+            <SmartSelect
+              className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-36 sm:px-3 sm:text-xs"
+              value={customerId}
+              onChange={(e) => setCustomerId(e.target.value)}
+              aria-label="Filter by customer"
+            >
+              <option value="">All customers</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </SmartSelect>
+            <SmartSelect
+              className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-32 sm:px-3 sm:text-xs"
+              value={brandId}
+              onChange={(e) => setBrandId(e.target.value)}
+              aria-label="Filter by brand"
+            >
+              <option value="">All brands</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </SmartSelect>
+            <SmartSelect
+              className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-32 sm:px-3 sm:text-xs"
+              value={type}
+              onChange={(e) => setType(e.target.value)}
+              aria-label="Filter by order type"
+            >
+              <option value="">All types</option>
+              <option value="own">Own order</option>
+              <option value="job-work">Job work</option>
+            </SmartSelect>
+            <SmartSelect className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-44 sm:px-3 sm:text-xs" value={stage} onChange={(e) => setStage(e.target.value)} aria-label="Filter by status">
+              <option value="">{openOnly ? 'Open and cancelled' : 'All statuses'}</option>
+              {Object.entries(MO_STAGE).map(([v, s]) => (
+                <option key={v} value={v}>
+                  {s.label}
+                </option>
+              ))}
+            </SmartSelect>
+            <SmartSelect
+              className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-36 sm:px-3 sm:text-xs"
+              value={due}
+              onChange={(e) => setDue(e.target.value)}
+              aria-label="Filter by finish date"
+            >
+              <option value="">Any finish date</option>
+              {Object.entries(FINISH_FILTERS).map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
+                </option>
+              ))}
+            </SmartSelect>
+          </div>
+
+          <div className="flex items-center gap-2 sm:contents">
+            <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+              <input type="checkbox" className="accent-primary" checked={openOnly} disabled={!!stage} onChange={(e) => setOpenOnly(e.target.checked)} />
+              Hide completed
+            </label>
+            {anyFilter && (
+              <button className="btn-ghost h-8 shrink-0 px-2 text-xs" onClick={clearFilters}>
+                Clear
+              </button>
+            )}
+            <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
+              {total} {total === 1 ? 'order' : 'orders'}
+            </span>
+          </div>
         </div>
 
         {loading && rows.length === 0 ? (
