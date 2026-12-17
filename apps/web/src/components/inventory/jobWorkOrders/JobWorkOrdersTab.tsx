@@ -44,6 +44,11 @@ import { ORDER_STATUS, itemLabel, qty, rateText, type JobWorkOrder, type OrderFi
  * Floor's (marked Floor, R58). Every figure is R17's, as in the reports.
  */
 
+/** The sideways bar, easy to find and grab, as on Goods Receipt — kept in view by `fitScreen` instead of sitting under the fold. */
+const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
+/** Room kept under the table for the page numbers. */
+const TABLE_FOOT_ROOM = 72
+
 type FilterKey = 'status' | 'worker' | 'process' | 'source'
 
 const STATUS_CHOICES: FilterChoice[] = [
@@ -409,7 +414,7 @@ export function JobWorkOrdersTab() {
         ) : (
           <div className={`transition-opacity ${loading ? 'opacity-60' : ''}`}>
             {/* A size container, so "What goes out" can be exactly as wide as the list on screen (100cqw). */}
-            <ScrollableTable className="[container-type:inline-size]">
+            <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`[container-type:inline-size] ${EASY_SIDEWAYS_BAR}`}>
               <table className="data-table table-compact min-w-full">
                 <thead>
                   <tr className="bg-secondary">
