@@ -1,10 +1,28 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Ban, Calculator, CalendarDays, CheckCircle2, Eye, Info, Pencil, Plus, RefreshCw, Search, Trash2, Undo2 } from 'lucide-react'
-import { api, ApiError, can, type Paginated } from '@/lib/api'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  Ban,
+  Calculator,
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Info,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Shirt,
+  Trash2,
+  Undo2,
+} from 'lucide-react'
+import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
+import { RowPanel } from '@/components/tables/RowPanel'
 import { useAppSettings } from '@/lib/appSettings'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -41,6 +59,8 @@ interface MoRow {
   purpose?: 'ORDER' | 'STOCK' | 'SAMPLE' | 'CUSTOMER'
   deliveryDate: string | null
   styles: string[]
+  /** Its own lines — style, colour, sizes and BOM — for the row that opens under it. */
+  lines: MoLineRow[]
   withoutBom: number
   requisitions: number
   plannedStartDate: string | null
@@ -57,7 +77,73 @@ interface MoRow {
   holdReason: string | null
 }
 
+interface MoLineRow {
+  id: string
+  style: string
+  styleName: string
+  color: string | null
+  /** The finished-good item this line makes — the order's own, or the style's colour variant. */
+  itemCode: string | null
+  itemName: string | null
+  totalQty: number
+  sizes: { code: string; qty: number }[]
+  bomStatus: string | null
+}
+
 const pcs = (n: number) => n.toLocaleString('en-IN')
+
+const BOM_BADGE: Record<string, { label: string; cls: string }> = {
+  APPROVED: { label: 'BOM approved', cls: 'badge-success' },
+  DRAFT: { label: 'BOM draft', cls: 'badge-warning' },
+  OBSOLETE: { label: 'BOM outdated', cls: 'badge-neutral' },
+}
+
+/** A line's style, colour, size run and BOM — the detail under a manufacturing order's row. */
+function MoLines({ mo }: { mo: MoRow }) {
+  return (
+    <table className="subtable w-full">
+      <thead className="sticky top-0 z-10">
+        <tr>
+          <th className="col-wide">Style</th>
+          <th>Colour</th>
+          <th className="col-wide">Item</th>
+          <th className="col-full">BOM</th>
+          <th className="col-roomy">Sizes</th>
+          <th className="text-right">Planned</th>
+        </tr>
+      </thead>
+      <tbody>
+        {mo.lines.map((l) => {
+          const bom = l.bomStatus ? BOM_BADGE[l.bomStatus] : null
+          return (
+            <tr key={l.id}>
+              <td className="col-wide">
+                <div className="text-foreground font-mono">{l.style}</div>
+                <div className="text-muted-foreground text-[10px]">{l.styleName}</div>
+              </td>
+              <td className="text-foreground">{l.color ?? <span className="text-muted-foreground">—</span>}</td>
+              <td className="col-wide">
+                {l.itemCode ? (
+                  <>
+                    <div className="text-foreground font-mono">{l.itemCode}</div>
+                    <div className="text-muted-foreground text-[10px]">{l.itemName}</div>
+                  </>
+                ) : (
+                  <span className="text-muted-foreground">No item set</span>
+                )}
+              </td>
+              <td className="col-full">{bom ? <span className={bom.cls}>{bom.label}</span> : <span className="warn-text">No BOM yet</span>}</td>
+              <td className="col-roomy text-muted-foreground text-xs">
+                {l.sizes.length ? l.sizes.map((s) => `${s.code}: ${pcs(s.qty)}`).join(' · ') : '—'}
+              </td>
+              <td className="text-foreground text-right font-medium tabular-nums">{pcs(l.totalQty)}</td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
 
 /** A cancelled order's text: struck through and faded, until it is deleted or put back. */
 const STRUCK = 'line-through decoration-1 opacity-60'
@@ -117,6 +203,12 @@ function Materials({ mo }: { mo: MoRow }) {
   }
 }
 
+const FINISH_FILTERS: Record<string, string> = {
+  overdue: 'Overdue',
+  week: 'Next 7 days',
+  month: 'This month',
+}
+
 /**
  * Manufacturing orders: what the factory is making, and for which order.
  *
@@ -137,6 +229,14 @@ export default function ManufacturingOrdersPage() {
   const [debounced, setDebounced] = useState('')
   const [stage, setStage] = useState('')
   const [openOnly, setOpenOnly] = useState(true)
+  const [customerId, setCustomerId] = useState('')
+  const [brandId, setBrandId] = useState('')
+  const [type, setType] = useState('')
+  const [due, setDue] = useState('')
+  const [fromDate, setFromDate] = useState('')
+  const [toDate, setToDate] = useState('')
+  const [customers, setCustomers] = useState<Array<{ id: string; name: string }>>([])
+  const [brands, setBrands] = useState<Array<{ id: string; name: string }>>([])
   const [page, setPage] = useState(1)
 
   const [form, setForm] = useState<{ open: boolean; soId: string | null; moId: string | null }>({ open: false, soId: null, moId: null })
@@ -150,6 +250,8 @@ export default function ManufacturingOrdersPage() {
   /** One whose sales order is over, being closed. */
   const [closing, setClosing] = useState<MoRow | null>(null)
   const [closeBusy, setCloseBusy] = useState(false)
+  /** The one order whose lines are open underneath it, in the desktop table. */
+  const [expanded, setExpanded] = useState<string | null>(null)
 
   const mayCreate = can('production', 'create')
   const mayEdit = can('production', 'edit')
@@ -170,6 +272,26 @@ export default function ManufacturingOrdersPage() {
     return () => clearTimeout(t)
   }, [search])
 
+  useEffect(() => {
+    let cancelled = false
+    void (async () => {
+      try {
+        const [c, b] = await Promise.all([
+          masterResource<{ id: string; name: string }>('customers').list({ limit: 500 }),
+          masterResource<{ id: string; name: string }>('brands').list({ limit: 100, type: 'LD_COTTON_MILLS,VHAGAR' }),
+        ])
+        if (cancelled) return
+        setCustomers([...c.data].sort((x, y) => x.name.localeCompare(y.name)))
+        setBrands([...b.data].sort((x, y) => x.name.localeCompare(y.name)))
+      } catch {
+        // The two filters come up empty; the list itself still works.
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const latestLoad = useRef(0)
   const load = useCallback(async () => {
     const ticket = ++latestLoad.current
@@ -183,6 +305,12 @@ export default function ManufacturingOrdersPage() {
         // A cancelled one stays in sight, struck through, until it is deleted.
         qs.set('cancelled', '1')
       }
+      if (customerId) qs.set('customerId', customerId)
+      if (brandId) qs.set('brandId', brandId)
+      if (type) qs.set('type', type)
+      if (due) qs.set('due', due)
+      if (fromDate) qs.set('from', fromDate)
+      if (toDate) qs.set('to', toDate)
       const res = await api.get<Paginated<MoRow>>(`/production/orders?${qs}`)
       if (ticket !== latestLoad.current) return
       setRows(res.data)
@@ -200,14 +328,25 @@ export default function ManufacturingOrdersPage() {
     } finally {
       if (ticket === latestLoad.current) setLoading(false)
     }
-  }, [page, rowsPerPage, debounced, stage, openOnly])
+  }, [page, rowsPerPage, debounced, stage, openOnly, customerId, brandId, type, due, fromDate, toDate])
 
   useEffect(() => {
     void load()
   }, [load])
   useEffect(() => {
     setPage(1)
-  }, [debounced, stage, openOnly])
+  }, [debounced, stage, openOnly, customerId, brandId, type, due, fromDate, toDate])
+
+  const anyFilter = Boolean(search || customerId || brandId || type || due || fromDate || toDate)
+  const clearFilters = () => {
+    setSearch('')
+    setCustomerId('')
+    setBrandId('')
+    setType('')
+    setDue('')
+    setFromDate('')
+    setToDate('')
+  }
 
   const release = async (mo: MoRow) => {
     if (!window.confirm(`Release ${mo.moNumber} to the floor?${mo.soNumber ? ` ${mo.soNumber} goes into production.` : ''}`)) return
@@ -328,33 +467,118 @@ export default function ManufacturingOrdersPage() {
       )}
 
       <div className="glass-card overflow-hidden p-0">
+        {/* Two rows on a phone, one flowing row at a desk: the grouping
+          wrappers are `sm:contents`, so above a phone they stop existing and
+          their children rejoin one wrapping row. One set of controls, not one
+          per layout — the same shape as Sales Orders. */}
         <div className="border-border flex flex-col gap-2 border-b px-3 py-2 sm:flex-row sm:flex-wrap sm:items-center">
-          <div className="border-field-edge bg-field flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2 py-1.5 sm:min-w-[170px] sm:max-w-[260px] sm:basis-0 sm:px-2.5">
-            <Search size={14} className="text-muted-foreground hidden shrink-0 sm:block" />
-            <input
-              className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 border-0 bg-transparent text-sm outline-none"
-              placeholder="MO, sales order, customer, style..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search manufacturing orders"
-              data-hotkey="search"
-            />
+          <div className="flex flex-col gap-2 sm:contents">
+            <div className="border-field-edge bg-field flex min-w-0 flex-1 items-center gap-2 rounded-lg border px-2 py-1.5 sm:min-w-[170px] sm:max-w-[230px] sm:basis-0 sm:px-2.5">
+              <Search size={14} className="text-muted-foreground hidden shrink-0 sm:block" />
+              <input
+                className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 border-0 bg-transparent text-sm outline-none"
+                placeholder="MO, sales order, customer, style..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                aria-label="Search manufacturing orders"
+                data-hotkey="search"
+              />
+            </div>
+            <div className="flex shrink-0 items-center gap-1">
+              <input
+                type="date"
+                className="form-input h-8 min-w-0 flex-1 px-1 py-0 text-[10px] sm:w-[7.75rem] sm:flex-none sm:px-3 sm:text-xs"
+                value={fromDate}
+                max={toDate || undefined}
+                onChange={(e) => setFromDate(e.target.value)}
+                aria-label="MO date from"
+              />
+              <span className="text-muted-foreground hidden text-xs sm:inline">to</span>
+              <input
+                type="date"
+                className="form-input h-8 min-w-0 flex-1 px-1 py-0 text-[10px] sm:w-[7.75rem] sm:flex-none sm:px-3 sm:text-xs"
+                value={toDate}
+                min={fromDate || undefined}
+                onChange={(e) => setToDate(e.target.value)}
+                aria-label="MO date to"
+              />
+            </div>
           </div>
-          <SmartSelect className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-44 sm:px-3 sm:text-xs" value={stage} onChange={(e) => setStage(e.target.value)} aria-label="Filter by status">
-            <option value="">{openOnly ? 'Open and cancelled' : 'All statuses'}</option>
-            {Object.entries(MO_STAGE).map(([v, s]) => (
-              <option key={v} value={v}>
-                {s.label}
-              </option>
-            ))}
-          </SmartSelect>
-          <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
-            <input type="checkbox" className="accent-primary" checked={openOnly} disabled={!!stage} onChange={(e) => setOpenOnly(e.target.checked)} />
-            Hide completed
-          </label>
-          <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
-            {total} {total === 1 ? 'order' : 'orders'}
-          </span>
+
+          <div className="grid grid-cols-2 gap-2 sm:contents">
+            <SmartSelect
+              className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-36 sm:px-3 sm:text-xs"
+              value={customerId}
+              onChange={(e) => setCustomerId(e.target.value)}
+              aria-label="Filter by customer"
+            >
+              <option value="">All customers</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+            </SmartSelect>
+            <SmartSelect
+              className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-32 sm:px-3 sm:text-xs"
+              value={brandId}
+              onChange={(e) => setBrandId(e.target.value)}
+              aria-label="Filter by brand"
+            >
+              <option value="">All brands</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </SmartSelect>
+            <SmartSelect
+              className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-32 sm:px-3 sm:text-xs"
+              value={type}
+              onChange={(e) => setType(e.target.value)}
+              aria-label="Filter by order type"
+            >
+              <option value="">All types</option>
+              <option value="own">Own order</option>
+              <option value="job-work">Job work</option>
+            </SmartSelect>
+            <SmartSelect className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-44 sm:px-3 sm:text-xs" value={stage} onChange={(e) => setStage(e.target.value)} aria-label="Filter by status">
+              <option value="">{openOnly ? 'Open and cancelled' : 'All statuses'}</option>
+              {Object.entries(MO_STAGE).map(([v, s]) => (
+                <option key={v} value={v}>
+                  {s.label}
+                </option>
+              ))}
+            </SmartSelect>
+            <SmartSelect
+              className="form-input h-8 min-w-0 px-1.5 py-0 text-[11px] sm:w-36 sm:px-3 sm:text-xs"
+              value={due}
+              onChange={(e) => setDue(e.target.value)}
+              aria-label="Filter by finish date"
+            >
+              <option value="">Any finish date</option>
+              {Object.entries(FINISH_FILTERS).map(([v, label]) => (
+                <option key={v} value={v}>
+                  {label}
+                </option>
+              ))}
+            </SmartSelect>
+          </div>
+
+          <div className="flex items-center gap-2 sm:contents">
+            <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+              <input type="checkbox" className="accent-primary" checked={openOnly} disabled={!!stage} onChange={(e) => setOpenOnly(e.target.checked)} />
+              Hide completed
+            </label>
+            {anyFilter && (
+              <button className="btn-ghost h-8 shrink-0 px-2 text-xs" onClick={clearFilters}>
+                Clear
+              </button>
+            )}
+            <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
+              {total} {total === 1 ? 'order' : 'orders'}
+            </span>
+          </div>
         </div>
 
         {loading && rows.length === 0 ? (
@@ -413,12 +637,15 @@ export default function ManufacturingOrdersPage() {
               <table className="data-table w-full">
                 <thead>
                   <tr className="bg-secondary">
+                    <th style={{ width: 30 }} />
                     <th>MO</th>
+                    <th>Customer</th>
                     <th>Sales order</th>
                     <th className="col-wide">Styles</th>
                     <th style={{ textAlign: 'right' }}>Planned</th>
                     <th className="col-roomy">Packed</th>
                     <th className="col-wide">Materials</th>
+                    <th>Start date</th>
                     <th>Finish by</th>
                     <th>Status</th>
                     <th />
@@ -431,27 +658,42 @@ export default function ManufacturingOrdersPage() {
                     const late = mo.plannedEndDate && new Date(mo.plannedEndDate) < new Date(new Date().toDateString()) && !['COMPLETED', 'CLOSED'].includes(mo.status)
                     // Cancelled: struck through until it is deleted or put back.
                     const struck = mo.status === 'CLOSED' ? STRUCK : ''
+                    const open = expanded === mo.id
                     return (
-                      <tr key={mo.id} data-row tabIndex={i === 0 ? 0 : -1} className="cursor-pointer" onClick={(e) => openFromRow(e, mo.id)} data-cancelled={mo.status === 'CLOSED' || undefined}>
+                      <Fragment key={mo.id}>
+                      <tr data-row tabIndex={i === 0 ? 0 : -1} className="cursor-pointer" onClick={(e) => openFromRow(e, mo.id)} data-cancelled={mo.status === 'CLOSED' || undefined}>
+                        <td>
+                          <button
+                            type="button"
+                            className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                              mo.lines.length === 0 ? 'text-muted-foreground cursor-not-allowed opacity-50' : 'bg-primary/10 text-primary hover:bg-primary/20'
+                            }`}
+                            onClick={() => setExpanded(open ? null : mo.id)}
+                            disabled={mo.lines.length === 0}
+                            title={open ? 'Hide items' : 'Show items'}
+                            aria-label={`${open ? 'Hide' : 'Show'} items on ${mo.moNumber}`}
+                            aria-expanded={open}
+                          >
+                            {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          </button>
+                        </td>
                         <td className="whitespace-nowrap">
                           <button type="button" className={`text-primary font-mono text-xs font-semibold hover:underline ${struck}`} onClick={() => setViewId(mo.id)} data-row-open>
                             {mo.moNumber}
                           </button>
                           <BrandTag brand={mo.brand} className="ml-1.5" />
                           {mo.openingRef && <div className="text-muted-foreground font-mono text-[11px]">old ref {mo.openingRef}</div>}
-                          {mo.plannedStartDate && (
-                            <div className="text-muted-foreground flex items-center gap-1 text-[11px]">
-                              <CalendarDays size={11} className="shrink-0" />
-                              {formatDate(mo.plannedStartDate)}
-                            </div>
-                          )}
                         </td>
-                        <td className={struck}>
-                          <div className="text-foreground max-w-[15rem] truncate font-medium">{mo.customer ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'For stock')}</div>
-                          {mo.soNumber && (
-                            <a href={`/sales/orders?q=${encodeURIComponent(mo.soNumber)}`} className="text-primary font-mono text-[11px] hover:underline">
+                        <td className={`max-w-[15rem] truncate font-medium text-foreground ${struck}`}>
+                          {mo.customer ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'For stock')}
+                        </td>
+                        <td className={`whitespace-nowrap ${struck}`}>
+                          {mo.soNumber ? (
+                            <a href={`/sales/orders?q=${encodeURIComponent(mo.soNumber)}`} className="text-primary font-mono text-xs hover:underline">
                               {mo.soNumber}
                             </a>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
                           )}
                         </td>
                         <td className={`col-wide max-w-[14rem] text-xs ${struck}`}>
@@ -473,6 +715,16 @@ export default function ManufacturingOrdersPage() {
                         <td className={`col-wide text-xs ${struck}`}>
                           <Materials mo={mo} />
                         </td>
+                        <td className={`whitespace-nowrap text-xs ${struck}`}>
+                          {mo.plannedStartDate ? (
+                            <div className="text-muted-foreground flex items-center gap-1">
+                              <CalendarDays size={11} className="shrink-0" />
+                              {formatDate(mo.plannedStartDate)}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
                         <td className={`whitespace-nowrap text-xs ${late ? 'text-destructive font-medium' : ''} ${struck}`}>
                           {mo.plannedEndDate ? formatDate(mo.plannedEndDate) : '—'}
                           {late && <div className="text-[11px]">late</div>}
@@ -491,6 +743,16 @@ export default function ManufacturingOrdersPage() {
                           </div>
                         </td>
                       </tr>
+                      {open && mo.lines.length > 0 && (
+                        <tr>
+                          <td colSpan={12} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                            <RowPanel icon={Shirt} title="Styles on this order" note={`${mo.lines.length} ${mo.lines.length === 1 ? 'line' : 'lines'} on ${mo.moNumber}`}>
+                              <MoLines mo={mo} />
+                            </RowPanel>
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     )
                   })}
                 </tbody>

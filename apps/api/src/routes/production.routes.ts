@@ -56,6 +56,29 @@ const router = Router()
 const MODULE = 'production'
 
 const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+
+/** A yyyy-mm-dd query value as a date, refusing anything else. */
+function dateParam(v: unknown, name: string): Date | undefined {
+  const s = text(v)
+  if (!s) return undefined
+  const d = new Date(s)
+  if (Number.isNaN(d.getTime())) throw new AppError(`'${name}' is not a date`, 400, 'BAD_DATE')
+  return d
+}
+
+/** Midnight today on the server's clock: a finish date is stored as a date, not a moment. */
+function startOfToday(): Date {
+  const d = new Date()
+  d.setHours(0, 0, 0, 0)
+  return d
+}
+
+function addDays(d: Date, days: number): Date {
+  const out = new Date(d)
+  out.setDate(out.getDate() + days)
+  return out
+}
+
 const MO_STATUSES: MOStatus[] = ['DRAFT', 'RELEASED', 'CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING', 'COMPLETED', 'CLOSED']
 /** Released and not finished: work the floor has in hand. */
 export const LIVE: MOStatus[] = ['RELEASED', 'CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING']
@@ -406,7 +429,7 @@ export const moInclude = {
   closedBy: { select: { id: true, name: true } },
 } satisfies Prisma.ManufacturingOrderInclude
 
-// GET /api/production/orders — filters: q, status, stage (see moStages), soId, brandId, open=1, page, limit.
+// GET /api/production/orders — filters: q, status, stage (see moStages), soId, brandId, customerId, type (own|job-work), from, to (createdAt range), due (overdue|week|month, on plannedEndDate), open=1, page, limit.
 router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
@@ -428,6 +451,32 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
   if (soId) and.push({ soId })
   // direct=1: made with no sales order, for stock or samples.
   if (text(req.query.direct) === '1') and.push({ soId: null })
+  // Whose it is made for — a direct order's own customerId, or its sales order's.
+  const customerId = text(req.query.customerId)
+  if (customerId) and.push({ OR: [{ customerId }, { so: { customerId } }] })
+  const type = text(req.query.type)
+  if (type === 'own') and.push({ isJobWork: false })
+  else if (type === 'job-work') and.push({ isJobWork: true })
+  else if (type) throw new AppError(`Unknown order type '${type}'`, 400, 'BAD_TYPE')
+  const from = dateParam(req.query.from, 'from')
+  const to = dateParam(req.query.to, 'to')
+  // `to` is a whole day: an order made that day is in.
+  if (from || to) and.push({ createdAt: { ...(from && { gte: from }), ...(to && { lt: addDays(to, 1) }) } })
+  // Late or due soon only means something for an order still to finish.
+  const due = text(req.query.due)
+  if (due) {
+    const today = startOfToday()
+    const window =
+      due === 'overdue'
+        ? { lt: today }
+        : due === 'week'
+          ? { gte: today, lt: addDays(today, 7) }
+          : due === 'month'
+            ? { gte: new Date(today.getFullYear(), today.getMonth(), 1), lt: new Date(today.getFullYear(), today.getMonth() + 1, 1) }
+            : null
+    if (!window) throw new AppError(`Unknown finish-date filter '${due}'`, 400, 'BAD_DUE')
+    and.push({ status: { in: LIVE }, plannedEndDate: window })
+  }
   const q = text(req.query.q)
   if (q) {
     and.push({
@@ -461,7 +510,27 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
         so: { select: { id: true, soNumber: true, status: true, shortClosedAt: true, deliveryDate: true, customerId: true, customer: { select: { name: true } } } },
         // A direct order made for a customer: who.
         customer: { select: { name: true } },
-        lines: { select: { color: true, bomId: true, style: { select: { code: true } } } },
+        lines: {
+          select: {
+            id: true,
+            color: true,
+            totalQty: true,
+            bomId: true,
+            style: {
+              select: {
+                code: true,
+                name: true,
+                // Its finished-good items, one per colour: matched to this line's own colour below.
+                items: { where: { type: 'FINISHED_GOOD' }, select: { code: true, name: true, color: true } },
+              },
+            },
+            // The sales order line this makes, when there is one: its own item, which can differ
+            // from the style's by colour where a buyer's item code is kept on the order instead.
+            soLine: { select: { item: { select: { code: true, name: true } } } },
+            bom: { select: { status: true } },
+            sizes: { select: { qty: true, size: { select: { code: true } } }, orderBy: { size: { sequence: 'asc' } } },
+          },
+        },
         routing: { select: { code: true } },
         _count: { select: { materialRequisitions: true, steps: true } },
       },
@@ -504,6 +573,21 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       // A manufacturing order can cover several styles, so the list gets all
       // their codes and decides how many to show.
       styles: mo.lines.map((l) => (l.color ? `${l.style.code} ${l.color}` : l.style.code)),
+      // Its own lines, for the list's row that opens under it (style, colour, item, sizes, BOM).
+      lines: mo.lines.map((l) => {
+        const item = l.soLine?.item ?? l.style.items.find((i) => i.color === l.color) ?? null
+        return {
+          id: l.id,
+          style: l.style.code,
+          styleName: l.style.name,
+          color: l.color,
+          itemCode: item?.code ?? null,
+          itemName: item?.name ?? null,
+          totalQty: l.totalQty,
+          sizes: l.sizes.map((z) => ({ code: z.size.code, qty: z.qty })),
+          bomStatus: l.bom?.status ?? null,
+        }
+      }),
       withoutBom: mo.lines.filter((l) => !l.bomId).length,
       requisitions: mo._count.materialRequisitions,
       plannedStartDate: mo.plannedStartDate,
