@@ -485,11 +485,13 @@ export default function ManufacturingOrdersPage() {
                   <tr className="bg-secondary">
                     <th style={{ width: 30 }} />
                     <th>MO</th>
+                    <th>Customer</th>
                     <th>Sales order</th>
                     <th className="col-wide">Styles</th>
                     <th style={{ textAlign: 'right' }}>Planned</th>
                     <th className="col-roomy">Packed</th>
                     <th className="col-wide">Materials</th>
+                    <th>Start date</th>
                     <th>Finish by</th>
                     <th>Status</th>
                     <th />
@@ -527,19 +529,17 @@ export default function ManufacturingOrdersPage() {
                           </button>
                           <BrandTag brand={mo.brand} className="ml-1.5" />
                           {mo.openingRef && <div className="text-muted-foreground font-mono text-[11px]">old ref {mo.openingRef}</div>}
-                          {mo.plannedStartDate && (
-                            <div className="text-muted-foreground flex items-center gap-1 text-[11px]">
-                              <CalendarDays size={11} className="shrink-0" />
-                              {formatDate(mo.plannedStartDate)}
-                            </div>
-                          )}
                         </td>
-                        <td className={struck}>
-                          <div className="text-foreground max-w-[15rem] truncate font-medium">{mo.customer ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'For stock')}</div>
-                          {mo.soNumber && (
-                            <a href={`/sales/orders?q=${encodeURIComponent(mo.soNumber)}`} className="text-primary font-mono text-[11px] hover:underline">
+                        <td className={`max-w-[15rem] truncate font-medium text-foreground ${struck}`}>
+                          {mo.customer ?? (mo.purpose === 'SAMPLE' ? 'Samples' : 'For stock')}
+                        </td>
+                        <td className={`whitespace-nowrap ${struck}`}>
+                          {mo.soNumber ? (
+                            <a href={`/sales/orders?q=${encodeURIComponent(mo.soNumber)}`} className="text-primary font-mono text-xs hover:underline">
                               {mo.soNumber}
                             </a>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
                           )}
                         </td>
                         <td className={`col-wide max-w-[14rem] text-xs ${struck}`}>
@@ -561,6 +561,16 @@ export default function ManufacturingOrdersPage() {
                         <td className={`col-wide text-xs ${struck}`}>
                           <Materials mo={mo} />
                         </td>
+                        <td className={`whitespace-nowrap text-xs ${struck}`}>
+                          {mo.plannedStartDate ? (
+                            <div className="text-muted-foreground flex items-center gap-1">
+                              <CalendarDays size={11} className="shrink-0" />
+                              {formatDate(mo.plannedStartDate)}
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
                         <td className={`whitespace-nowrap text-xs ${late ? 'text-destructive font-medium' : ''} ${struck}`}>
                           {mo.plannedEndDate ? formatDate(mo.plannedEndDate) : '—'}
                           {late && <div className="text-[11px]">late</div>}
@@ -581,7 +591,7 @@ export default function ManufacturingOrdersPage() {
                       </tr>
                       {open && mo.lines.length > 0 && (
                         <tr>
-                          <td colSpan={10} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                          <td colSpan={12} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
                             <RowPanel icon={Shirt} title="Styles on this order" note={`${mo.lines.length} ${mo.lines.length === 1 ? 'line' : 'lines'} on ${mo.moNumber}`}>
                               <MoLines mo={mo} />
                             </RowPanel>
