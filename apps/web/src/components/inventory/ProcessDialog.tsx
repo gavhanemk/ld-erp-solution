@@ -22,13 +22,14 @@ import { itemShade } from '@/lib/items'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 import { MaterialIssueDocument, type MaterialIssuePrint } from '@/components/print/docs/MaterialIssueDocument'
 import { MoMaterialWarning, useMoMaterialOut } from './MoMaterialWarning'
+import { Section } from '@/components/purchase/Section'
 
 /**
  * Working on an approved requisition: three forms in one window, one tab each.
  *
  *   Issue from store — hand items over to the department
- *   Keep aside       — reserve items in the store for this order
- *   Buy what's short — put items on the indent for Purchase
+ *   Reserve stock    — hold items in the store for this order
+ *   Raise indent     — put items on the indent for Purchase
  *
  * At the top, in plain words and on one line: which order and MO it is for,
  * who asked and who approved, when it is needed. Then five figures: how much
@@ -83,8 +84,8 @@ const when = (d: string) =>
 
 const TABS: Array<{ key: ProcessTab; label: string; short: string; icon: LucideIcon; what: string; button: string }> = [
   { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Hand items over to the department now: scan their stickers, or type how much and press Issue.', button: 'Issue' },
-  { key: 'reserve', label: 'Keep aside', short: 'Keep aside', icon: Lock, what: 'Keep items aside in the store for this order, so nobody else is given them. Issuing later uses them up.', button: 'Keep aside' },
-  { key: 'buy', label: "Buy what's short", short: 'Buy', icon: ShoppingCart, what: 'Put what the store cannot give on the indent. The buyer raises the PO from Purchase Orders → New order → Select from indent.', button: 'Save indent' },
+  { key: 'reserve', label: 'Reserve stock', short: 'Reserve', icon: Lock, what: 'Keep items aside in the store for this order, so nobody else is given them. Issuing later uses them up.', button: 'Keep aside' },
+  { key: 'buy', label: 'Raise indent', short: 'Indent', icon: ShoppingCart, what: 'Put what the store cannot give on the indent. The buyer raises the PO from Purchase Orders → New order → Select from indent.', button: 'Save indent' },
 ]
 
 /** One fact about the requisition: a small label, its value, and a line under it. Never cut short. */
@@ -377,6 +378,7 @@ export function ProcessDialog({
       unit,
       asked: sum((r) => r.asked),
       issued: sum((r) => r.issued),
+      owed: sum((r) => r.owed),
       free: sum((r) => r.free),
       short: sum((r) => Math.max(0, r.owed - r.free)),
       ordered: sum((r) => r.ordered),
@@ -582,14 +584,9 @@ export function ProcessDialog({
           {r.category ? ` · ${r.category}` : ''}
         </div>
         {(own.length > 0 || r.theirs) && (
-          <div className={small}>
+          <div className={`flex flex-wrap items-center gap-x-1.5 gap-y-1 ${small}`}>
             {own.join(' · ')}
-            {r.theirs && (
-              <span className="text-sky-600">
-                {own.length ? ' · ' : ''}
-                {r.l.ownerCustomer?.name ?? 'customer'}&apos;s material
-              </span>
-            )}
+            {r.theirs && <span className="badge-purple">{r.l.ownerCustomer?.name ?? 'Customer'}&apos;s material</span>}
           </div>
         )}
         <button
@@ -825,7 +822,7 @@ export function ProcessDialog({
     )
   }
 
-  const qtyHead = tab === 'issue' ? 'Issue qty' : tab === 'reserve' ? 'Keep aside' : 'Buy (indent qty)'
+  const qtyHead = tab === 'issue' ? 'Issue qty' : tab === 'reserve' ? 'Reserve qty' : 'Indent qty'
   const heads: Array<{ label: string; right?: boolean; width?: string }> = [
     { label: 'Item' },
     { label: 'Requested', right: true },
@@ -840,11 +837,23 @@ export function ProcessDialog({
   // Items, not quantities: "1 of 4 items ready in store" is one item, whatever its amount.
   // The first box is the quantity; every other box counts items, and says so.
   const allDone = summary.done === summary.items
-  const boxes: Array<{ n: number; label: string; note: string; icon: LucideIcon; tint: string; num: string; buy?: boolean; bar?: number }> = [
+  // Some of this one item ready, some short, reads as "0 of 1 item" beside "1 partly" —
+  // two true things about the one line that sound like they contradict each other. A
+  // shared unit says the same fact as a plain quantity instead: how much is ready, of
+  // how much is still owed — no item-count needed to make sense of it.
+  const readyInUnit = summary.partly > 0 && !!totals.unit
+  const boxes: Array<{ n: number; label: string; note: string; icon: LucideIcon; tint: string; num: string; buy?: boolean; bar?: number; unit?: string }> = [
     {
-      n: summary.ready,
+      n: readyInUnit ? totals.free : summary.ready,
+      unit: readyInUnit ? totals.unit! : undefined,
       label: 'Ready in store',
-      note: summary.partly ? summary.partlyText : summary.ready ? 'can be issued in full now' : 'nothing in full yet',
+      note: readyInUnit
+        ? `of ${fmt(totals.owed)} ${totals.unit} still owed — the rest is short`
+        : summary.partly
+          ? summary.partlyText
+          : summary.ready
+            ? 'can be issued in full now'
+            : 'nothing in full yet',
       icon: Warehouse,
       tint: 'bg-emerald-500/15 text-emerald-600',
       num: 'text-emerald-600',
@@ -892,7 +901,7 @@ export function ProcessDialog({
       icon={current.icon}
       title={mr.mrNumber}
       subtitle={`${mr.department.name} asked for ${mr.lines.length} ${mr.lines.length === 1 ? 'item' : 'items'}${mo ? ` for ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
-      width="max-w-7xl"
+      width="max-w-none"
       primary={saveButton}
       primaryInHeader={false}
       footer={
@@ -929,9 +938,10 @@ export function ProcessDialog({
           }}
         />
       )}
-      {/* What it is for, and who has had a hand in it — on one line, nothing cut short. */}
-      <div className="rounded-xl border border-border bg-card px-4 py-3 text-sm">
-        <div className="grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-3 lg:grid-cols-7 lg:gap-x-0 lg:divide-x lg:divide-border">
+      {/* What it is for, who has had a hand in it, and where it stands — one section, read top to
+          bottom, rather than three boxes competing for the eye. */}
+      <Section icon={ClipboardList} title="Requisition summary">
+        <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-7 lg:gap-x-0 lg:divide-x lg:divide-border">
           <Fact label="For order" sub={mr.so?.customer.name}>
             {mr.so ? (
               <a href={`/sales/orders?q=${encodeURIComponent(mr.so.soNumber)}`} target="_blank" rel="noreferrer" className="font-mono text-primary hover:underline">
@@ -971,64 +981,62 @@ export function ProcessDialog({
             <span className="text-foreground">{note}</span>
           </p>
         )}
-      </div>
-
-      {/* Where it stands: how much was asked for, across how many items; then those items, counted. */}
-      {data && (
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-5">
-          <div className="col-span-2 flex items-center gap-3 rounded-xl border border-primary/40 bg-primary/5 px-3 py-2.5 md:col-span-1">
-            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-              <ClipboardList size={19} />
-            </span>
-            <div className="min-w-0">
-              <div className="break-words text-xl font-bold leading-tight tabular-nums text-foreground">
-                {requested.length
-                  ? requested.map((x, i) => (
-                      <Fragment key={x.u}>
-                        {i > 0 && ' + '}
-                        {fmt(x.q)} <span className="text-sm font-semibold text-muted-foreground">{x.u}</span>
-                      </Fragment>
-                    ))
-                  : '—'}
-              </div>
-              <div className="text-sm font-semibold text-foreground">Requested qty</div>
-              <div className={small}>
-                across {summary.items} {itemsWord(summary.items)}
-              </div>
-            </div>
-          </div>
-          {boxes.map((b) => (
-            <div key={b.label} className="relative flex items-center gap-3 overflow-hidden rounded-xl border border-border bg-card px-3 py-2.5">
-              <span className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-full sm:flex ${b.n > 0 ? b.tint : 'bg-secondary text-muted-foreground'}`}>
-                <b.icon size={19} />
+        {/* Where it stands: how much was asked for, across how many items; then those items, counted —
+            the same row-of-facts treatment as above, not a second shelf of separately boxed cards. */}
+        {data && (
+          <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-border pt-4 sm:grid-cols-3 lg:grid-cols-5 lg:gap-x-0 lg:divide-x lg:divide-border">
+            <div className="col-span-2 flex items-center gap-3 lg:col-span-1 lg:pr-4">
+              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
+                <ClipboardList size={19} />
               </span>
               <div className="min-w-0">
-                <div className="flex items-baseline gap-1">
-                  <span className={`text-xl font-bold leading-tight tabular-nums ${b.n > 0 ? b.num : 'text-foreground'}`}>{b.n}</span>
-                  <span className="text-xs text-muted-foreground">
-                    of {summary.items} {itemsWord(summary.items)}
-                  </span>
+                <div className="break-words text-xl font-bold leading-tight tabular-nums text-foreground">
+                  {requested.length
+                    ? requested.map((x, i) => (
+                        <Fragment key={x.u}>
+                          {i > 0 && ' + '}
+                          {fmt(x.q)} <span className="text-sm font-semibold text-muted-foreground">{x.u}</span>
+                        </Fragment>
+                      ))
+                    : '—'}
                 </div>
-                <div className="text-sm font-semibold text-foreground">{b.label}</div>
+                <div className="text-sm font-semibold text-foreground">Requested qty</div>
                 <div className={small}>
-                  {b.buy && b.n > 0 && tab !== 'buy' ? (
-                    <button type="button" className="font-medium text-primary hover:underline" onClick={() => setTab('buy')}>
-                      Put them on the indent →
-                    </button>
-                  ) : (
-                    b.note
-                  )}
+                  across {summary.items} {itemsWord(summary.items)}
                 </div>
               </div>
-              {b.bar != null && (
-                <div className="absolute inset-x-0 bottom-0 h-1 bg-secondary" aria-hidden>
-                  <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, Math.round(b.bar * 100))}%` }} />
-                </div>
-              )}
             </div>
-          ))}
-        </div>
-      )}
+            {boxes.map((b) => (
+              <div key={b.label} className="relative flex items-center gap-3 lg:px-4">
+                <span className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-full sm:flex ${b.n > 0 ? b.tint : 'bg-secondary text-muted-foreground'}`}>
+                  <b.icon size={19} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-baseline gap-1">
+                    <span className={`text-xl font-bold leading-tight tabular-nums ${b.n > 0 ? b.num : 'text-foreground'}`}>{b.unit ? fmt(b.n) : b.n}</span>
+                    <span className="text-xs text-muted-foreground">{b.unit ?? `of ${summary.items} ${itemsWord(summary.items)}`}</span>
+                  </div>
+                  <div className="text-sm font-semibold text-foreground">{b.label}</div>
+                  <div className={small}>
+                    {b.buy && b.n > 0 && tab !== 'buy' ? (
+                      <button type="button" className="font-medium text-primary hover:underline" onClick={() => setTab('buy')}>
+                        Put them on the indent →
+                      </button>
+                    ) : (
+                      b.note
+                    )}
+                  </div>
+                </div>
+                {b.bar != null && (
+                  <div className="absolute inset-x-0 bottom-0 h-1 bg-secondary" aria-hidden>
+                    <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, Math.round(b.bar * 100))}%` }} />
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </Section>
 
       {/* The work: three forms, one tab each, heading the items they act on. */}
       <div className="rounded-xl border border-border bg-card">
@@ -1183,7 +1191,7 @@ export function ProcessDialog({
                     <>
                       Put what is short on the indent for Purchase.{' '}
                       <button type="button" className="font-medium text-primary hover:underline" onClick={() => setTab('buy')}>
-                        Buy what&apos;s short →
+                        Raise indent →
                       </button>
                     </>
                   ) : (
@@ -1320,7 +1328,7 @@ export function ProcessDialog({
           {tab === 'issue'
             ? 'Stock kept aside for this requisition goes first; the store each quantity comes from shows under the box.'
             : tab === 'reserve'
-              ? 'Keep aside is the total to hold for the item. Change it, or set 0 to let it go.'
+              ? 'Reserve stock is the total to hold for the item. Change it, or set 0 to let it go.'
               : 'The indent quantity is the total to buy for the item. It replaces what is on the indent, and cannot go below what is already on a PO.'}
         </p>
       </div>

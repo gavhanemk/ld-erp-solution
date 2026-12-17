@@ -23,6 +23,7 @@ export const findSchema = z.object({
   grnId: z.string().optional(),
   lot: z.string().max(60).optional(),
   rack: z.string().max(40).optional(),
+  styleId: z.string().optional(),
   soId: z.string().optional(),
   moId: z.string().optional(),
   /** Several items at once: what a requisition still asks for. */
@@ -132,6 +133,7 @@ export async function findPackages(f: FindQuery) {
   if (f.warehouseId) and.push({ warehouseId: f.warehouseId })
   if (f.lot) and.push({ lotNo: { equals: f.lot, mode: ci } })
   if (f.rack) and.push({ rack: { equals: f.rack, mode: ci } })
+  if (f.styleId) and.push({ item: { styleId: f.styleId } })
   if (f.supplierId || f.poId || f.grnId) {
     const ids = await receiptIds({ supplierId: f.supplierId, poId: f.poId, grnId: f.grnId })
     and.push({ sourceId: { in: ids } })
@@ -151,6 +153,8 @@ export async function findPackages(f: FindQuery) {
         // A fabric by its design number or colour: "1164", "navy".
         { item: { designNo: { contains: q, mode: ci } } },
         { item: { color: { contains: q, mode: ci } } },
+        { item: { style: { code: { contains: q, mode: ci } } } },
+        { item: { style: { name: { contains: q, mode: ci } } } },
         { lotNo: { contains: q, mode: ci } },
         { rack: { contains: q, mode: ci } },
         { sourceRef: { contains: q, mode: ci } },
@@ -186,7 +190,7 @@ const SELECT = {
   sourceId: true,
   sourceRef: true,
   createdAt: true,
-  item: { select: { id: true, code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
+  item: { select: { id: true, code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } }, style: { select: { id: true, code: true, name: true } } } },
   warehouse: { select: { id: true, name: true } },
   ownerCustomer: { select: { name: true } },
 } satisfies Prisma.StockPackageSelect
@@ -230,7 +234,7 @@ async function describe(rows: Row[]) {
       qty: round3(Number(r.qty)),
       unit: r.item.uom?.symbol ?? '',
       packType: r.packType,
-      item: { id: r.item.id, code: r.item.code, name: r.item.name, designNo: r.item.designNo, color: r.item.color, styleId: r.item.styleId },
+      item: { id: r.item.id, code: r.item.code, name: r.item.name, designNo: r.item.designNo, color: r.item.color, styleId: r.item.styleId, style: r.item.style?.code ?? null },
       store: r.warehouse.name,
       rack: r.rack,
       lotNo: r.lotNo,
@@ -273,6 +277,11 @@ export async function findOptions() {
     }),
     prisma.stockPackageMove.findMany({ where: { referenceType: 'MATERIAL_REQUISITION' }, select: { referenceId: true }, distinct: ['referenceId'], take: 5000 }),
   ])
+  const styles = await prisma.style.findMany({
+    where: { id: { in: [...new Set(items.map((i) => i.styleId).filter((x): x is string => !!x))] } },
+    select: { id: true, code: true, name: true },
+    orderBy: { code: 'asc' },
+  })
   const mrs = await prisma.materialRequisition.findMany({
     where: { id: { in: moves.map((m) => m.referenceId).filter((x): x is string => !!x) } },
     select: { soId: true, so: { select: { id: true, soNumber: true, customer: { select: { name: true } } } }, mo: { select: { id: true, moNumber: true, soId: true, so: { select: { id: true, soNumber: true, customer: { select: { name: true } } } } } } },
@@ -294,6 +303,7 @@ export async function findOptions() {
   return {
     items: items.map((i) => ({ id: i.id, code: i.code, name: i.name, designNo: i.designNo, color: i.color, styleId: i.styleId })),
     stores,
+    styles: styles.map((s) => ({ id: s.id, code: s.code, name: s.name })),
     suppliers: [...suppliers.values()].sort((a, b) => byText(a.name, b.name)),
     pos: [...pos.values()].sort((a, b) => byText(b.poNumber, a.poNumber)),
     receipts: [
