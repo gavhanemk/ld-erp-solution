@@ -254,7 +254,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
           id: true,
           color: true,
           totalQty: true,
-          style: { select: { code: true } },
+          style: { select: { id: true, code: true, name: true } },
           sizes: { select: { sizeId: true, qty: true } },
           bom: {
             select: {
@@ -352,7 +352,13 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     ownership: 'OWNED' | 'CUSTOMER_OWNED'
     ownerCustomerId: string | null
     department: { id: string; name: string } | null
-    styles: Set<string>
+    /** The style this row's need belongs to (17 Dec 2026, the owner: "style wise not colour wise" led
+     * straight into "style wise material requisition" — a material two styles both use is two rows,
+     * each its own style's quantity, never merged into one). Null only for an approved extra the BOM
+     * of no particular style asked for. */
+    styleId: string | null
+    styleCode: string | null
+    styleName: string | null
     required: number
     /** A material the BOM does not call for, on the plan only for its approved extra. */
     extraOnly?: boolean
@@ -388,7 +394,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       const theirs = !!orderCustomer && (opts.swap?.has(baseKey) ? !byDefault : byDefault)
       const ownership = theirs ? 'CUSTOMER_OWNED' : 'OWNED'
       const ownerCustomerId = theirs ? orderCustomer : null
-      const key = `${b.componentItem.id}|${ownership}|${ownerCustomerId ?? ''}|${b.department?.id ?? ''}`
+      // The style sits in the key too: a button both a shirt and a trouser use is two rows, one each.
+      const key = `${b.componentItem.id}|${ownership}|${ownerCustomerId ?? ''}|${b.department?.id ?? ''}|${line.style.id}`
       const row = rows.get(key) ?? {
         key,
         baseKey,
@@ -408,12 +415,50 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         ownership,
         ownerCustomerId,
         department: b.department,
-        styles: new Set<string>(),
+        styleId: line.style.id,
+        styleCode: line.style.code,
+        styleName: line.style.name,
         required: 0,
       }
       row.required += required
-      row.styles.add(line.style.code)
       rows.set(key, row)
+    }
+  }
+
+  /*
+   * A job-work material defaults to the customer's whole of it, waiting on
+   * them to send it. Once some has actually arrived — good stock in the
+   * ledger under their name — that much of it is still genuinely theirs to
+   * issue, but a real shortfall beyond what they have sent is not something
+   * to keep waiting on: it is bought like any other material, and billed to
+   * them under the sales order's own material billing (17 Dec 2026, the
+   * owner: "some material is sent by customer and some is ours"). So a row
+   * still at its plain default — nobody has asked for the whole of it the
+   * other way by hand — splits in two once the ledger shows less than it
+   * needs: theirs, capped at what they have actually sent; ours, for the
+   * rest. Nothing arrived yet still reads as it always has, waiting on them.
+   */
+  if (jobWorkFor) {
+    const theirItemIds = [...new Set([...rows.values()].filter((r) => r.ownership === 'CUSTOMER_OWNED' && !r.extraOnly).map((r) => r.item.id))]
+    const custAvail = new Map<string, number>()
+    if (theirItemIds.length) {
+      const balances = await db.stockLedger.groupBy({
+        by: ['itemId'],
+        where: { itemId: { in: theirItemIds }, ownership: 'CUSTOMER_OWNED', ownerCustomerId: jobWorkFor, ...offeredStock },
+        _sum: { inQty: true, outQty: true },
+      })
+      for (const b of balances) custAvail.set(b.itemId, round3(Number(b._sum.inQty ?? 0) - Number(b._sum.outQty ?? 0)))
+    }
+    for (const row of [...rows.values()]) {
+      if (row.ownership !== 'CUSTOMER_OWNED' || row.extraOnly || opts.swap?.has(row.baseKey)) continue
+      const avail = Math.max(0, custAvail.get(row.item.id) ?? 0)
+      if (avail <= 0 || avail >= row.required) continue
+      const short = round3(row.required - avail)
+      row.required = round3(avail)
+      const ownKey = `${row.item.id}|OWNED||${row.department?.id ?? ''}|${row.styleId ?? ''}`
+      const ownRow = rows.get(ownKey) ?? { ...row, key: ownKey, defaultOwnership: 'OWNED' as const, ownership: 'OWNED' as const, ownerCustomerId: null, required: 0 }
+      ownRow.required += short
+      rows.set(ownKey, ownRow)
     }
   }
 
@@ -453,7 +498,10 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         ownership: e.ownership as Row['ownership'],
         ownerCustomerId: e.ownerCustomerId ?? null,
         department: null,
-        styles: new Set<string>(),
+        // Approved beyond any one style's BOM, so it belongs to none in particular.
+        styleId: null,
+        styleCode: null,
+        styleName: null,
         required: 0,
         extraOnly: true,
       })
@@ -484,6 +532,7 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
         requestedQty: true,
         issuedQty: true,
         returnedQty: true,
+        styleId: true,
         mr: { select: { departmentId: true, closedAt: true } },
       },
     }),
@@ -502,11 +551,17 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
   // Rows of the same material and owner: a requisition counts against its own
   // department's row, but where the material has one row only it counts
   // whichever department asked, so changing the department on the plan never
-  // makes the same cloth look un-asked-for.
+  // makes the same cloth look un-asked-for. The same for style: counted
+  // against its own only where the material is actually more than one
+  // style's on this order — the ordinary one-style case is unaffected, and an
+  // old requisition raised before a line had a style on it still counts.
   const rowsOf = new Map<string, number>()
+  const stylesOf = new Map<string, Set<string | null>>()
   for (const r of rows.values()) {
     const k = `${r.item.id}|${r.ownership}|${r.ownerCustomerId ?? ''}`
     rowsOf.set(k, (rowsOf.get(k) ?? 0) + 1)
+    if (!stylesOf.has(k)) stylesOf.set(k, new Set())
+    stylesOf.get(k)!.add(r.styleId)
   }
 
   const data = [...rows.values()].map((r) => {
@@ -521,13 +576,16 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       .filter((s) => s.qty > 0 && storeName.has(s.id))
       .sort((a, b) => b.qty - a.qty)
     const inStock = round3(stores.reduce((s, x) => s + x.qty, 0))
-    const single = rowsOf.get(`${r.item.id}|${r.ownership}|${r.ownerCustomerId ?? ''}`) === 1
+    const mk = `${r.item.id}|${r.ownership}|${r.ownerCustomerId ?? ''}`
+    const single = rowsOf.get(mk) === 1
+    const sharedByStyle = (stylesOf.get(mk)?.size ?? 0) > 1
     const mine = asked.filter(
       (a) =>
         a.itemId === r.item.id &&
         a.ownership === r.ownership &&
         (a.ownerCustomerId ?? null) === r.ownerCustomerId &&
-        (single || a.mr.departmentId === (r.department?.id ?? null)),
+        (single || a.mr.departmentId === (r.department?.id ?? null)) &&
+        (!sharedByStyle || a.styleId === r.styleId),
     )
     // A requisition closed part issued counts at what was issued; an open one at what was asked.
     const requested = round3(mine.reduce((s, a) => s + Number(a.mr.closedAt ? a.issuedQty : a.requestedQty), 0))
@@ -550,7 +608,9 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
       ownership: r.ownership,
       ownerCustomerId: r.ownerCustomerId,
       department: r.department,
-      styles: [...r.styles],
+      styleId: r.styleId,
+      styleCode: r.styleCode,
+      styleName: r.styleName,
       required,
       /** Approved extra material for it (multi-brand phase 5), on top of what the BOM needs. */
       extra,
