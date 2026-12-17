@@ -250,7 +250,7 @@ export function JobWorkOrdersTab() {
               setPage(1)
             }}
             aria-label="From"
-            title="Made from"
+            title="Created from"
           />
           <span className="text-xs text-muted-foreground">to</span>
           <input
@@ -264,7 +264,7 @@ export function JobWorkOrdersTab() {
               setPage(1)
             }}
             aria-label="To"
-            title="Made up to"
+            title="Created up to"
           />
         </div>
         <SmartSelect
@@ -466,7 +466,7 @@ export function JobWorkOrdersTab() {
                               </span>
                             )}
                           </td>
-                          <td className="whitespace-nowrap text-xs" title={`Made by ${o.createdBy.name}`}>
+                          <td className="whitespace-nowrap text-xs" title={`Created by ${o.createdBy.name}`}>
                             {formatDate(o.createdAt)}
                           </td>
                           <td className="whitespace-nowrap text-sm">{o.jobWorker.name}</td>

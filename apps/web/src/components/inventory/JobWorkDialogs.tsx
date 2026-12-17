@@ -2562,7 +2562,6 @@ export function ReceiveJobWorkDialog({
                                 <span className="form-label">Unworked back</span>
                                 {qtyBox(r.unworked, (v) => setRow(p.orderLineId, { unworked: v }), `Unworked back: ${p.inputItem.name}`, inUom(p))}
                               </label>
-                              {damagedBox}
                             </>
                           )}
                           {mixed && challanPick}
@@ -2570,7 +2569,7 @@ export function ReceiveJobWorkDialog({
 
                         {r.more && (
                           <div className="mt-2 grid grid-cols-1 gap-x-3 gap-y-2 border-t border-border/60 pt-2 sm:grid-cols-2 lg:grid-cols-4">
-                            {!conv && damagedBox}
+                            {damagedBox}
                             {conv && (
                               <>
                                 <label className="block min-w-0">
@@ -2932,7 +2931,7 @@ function ReceiveChallanDialog({
     <FormFrame
       icon={Undo2}
       title={`Receive back ${challan.challanNumber}`}
-      subtitle={`${challan.process} at ${challan.jobWorker.name}. A challan from before job work orders, so it is taken back on its own. Good + rejected + damaged + wasted must add up to what is being settled. Rejected comes into the store held, apart from the good; damaged pieces can be charged to the unit on a debit note. If the unit made something of it, change the item that came back.`}
+      subtitle={`${challan.process} at ${challan.jobWorker.name} — from before job work orders, so it is taken back on its own. Good, rejected, damaged and wasted must add up to what is being settled. Rejected goods come in held, apart from the good ones. Damaged pieces can be charged to the unit on a debit note. If the unit made something different from what went out, change the item here.`}
       width="max-w-6xl"
       primary={takeButton}
       footer={

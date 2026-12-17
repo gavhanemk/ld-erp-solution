@@ -287,7 +287,7 @@ export function JobWorkChallanDocument({
       barcode: r.ownBarcode ? <span style={CODE}>{r.ownBarcode}</span> : <Dash />,
       lot: r.lotNo ?? <Dash />,
       design: r.designNo ?? <Dash />,
-      grade: r.grade === 'A' ? 'Fresh' : r.grade === 'Q' ? 'To inspect' : r.grade,
+      grade: r.grade === 'A' ? 'Fresh' : r.grade === 'Q' ? 'To inspect' : r.grade === 'B' ? 'B-grade' : r.grade === 'R' ? 'Rejected' : r.grade,
       bale: r.baleNo ?? <Dash />,
       qty: `${qty(r.qty)} ${r.uom}`.trim(),
       party: r.partyChallanNo ? `${r.partyChallanNo}${r.partyChallanDate ? ` · ${shortDate(r.partyChallanDate)}` : ''}` : <Dash />,
@@ -376,7 +376,7 @@ export function JobWorkChallanDocument({
           ['Challan Date', shortDate(challan.challanDate), true],
           ...(challan.reworkOf ? ([['Rework of', challan.reworkOf, true]] as Array<[string, string, boolean]>) : []),
           ['Job work order', challan.order?.orderNumber ?? null, true],
-          ['For order', order || null, true],
+          ['Purpose', order || null, true],
           ['Process', challan.order?.operation?.name ?? challan.process],
           // Operational, agreed with the job worker; apart from the GST date below.
           ['Expected back', shortDate(challan.expectedBackOn ?? challan.order?.expectedBy ?? null), true],

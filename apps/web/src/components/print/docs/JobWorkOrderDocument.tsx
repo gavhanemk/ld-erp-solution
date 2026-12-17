@@ -58,7 +58,7 @@ export function JobWorkOrderDocument({ data }: { data: JobWorkOrderPrint }) {
     ? [
         { key: 'sn', head: 'S.N', width: '5%', align: 'center' },
         { key: 'code', head: 'Item Code', width: '13%' },
-        { key: 'desc', head: 'Goes out', width: '27%' },
+        { key: 'desc', head: 'Item', width: '27%' },
         { key: 'uom', head: 'UOM', width: '6%', align: 'center' },
         { key: 'planned', head: 'Qty', width: '10%', align: 'right' },
         { key: 'back', head: 'Comes back as', width: '21%' },
@@ -68,7 +68,7 @@ export function JobWorkOrderDocument({ data }: { data: JobWorkOrderPrint }) {
     : [
         { key: 'sn', head: 'S.N', width: '5%', align: 'center' },
         { key: 'code', head: 'Item Code', width: '15%' },
-        { key: 'desc', head: 'Goes out', width: '44%' },
+        { key: 'desc', head: 'Item', width: '44%' },
         { key: 'uom', head: 'UOM', width: '8%', align: 'center' },
         { key: 'planned', head: 'Qty', width: '14%', align: 'right' },
         { key: 'expected', head: 'Comes back', width: '14%', align: 'right' },

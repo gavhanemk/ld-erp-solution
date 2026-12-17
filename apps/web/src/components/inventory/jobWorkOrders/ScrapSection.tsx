@@ -243,7 +243,9 @@ function ScrapDialog({ line, onClose, onSaved }: { line: LossLine; onClose: () =
             <span className="form-label">What happened</span>
             <SmartSelect className="form-input" value={disposal} onChange={(e) => setDisposal(e.target.value as Disposal)}>
               <option value="SCRAP_BACK">{WORDS.SCRAP_BACK}</option>
-              <option value="SOLD_BY_JOB_WORKER">{WORDS.SOLD_BY_JOB_WORKER}</option>
+              <option value="SOLD_BY_JOB_WORKER" disabled={!line.jobWorker.registered} data-sub={line.jobWorker.registered ? undefined : `${line.jobWorker.name} is not registered for GST`}>
+                {WORDS.SOLD_BY_JOB_WORKER}
+              </option>
               <option value="SOLD_BY_US">{WORDS.SOLD_BY_US}</option>
             </SmartSelect>
           </label>
