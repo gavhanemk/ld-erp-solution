@@ -139,6 +139,10 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   // A Production Floor order (R58): its bundles go out and come back on the floor; here it is amended, settled and billed.
   const floor = order?.source === 'FLOOR'
   const open = order && !floor && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
+  // Something to receive means something actually went out: a cancelled-challan order has none, even
+  // while its own status is still RELEASED/IN_PROGRESS (owner, 17 Dec 2026 — the button was showing
+  // with nothing of this order's own to receive).
+  const sentSomething = (order?.challans ?? []).some((c) => c.status !== 'CANCELLED')
   const floorOpen = floor && ['IN_PROGRESS', 'OPEN'].includes(order.status)
   const closeOrder = async () => {
     if (!order) return
@@ -237,9 +241,11 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
           )}
           {open && maySend && (
             <>
-              <button className="btn-secondary" onClick={() => setDialog('receive')}>
-                <PackageCheck size={15} /> Receive back
-              </button>
+              {sentSomething && (
+                <button className="btn-secondary" onClick={() => setDialog('receive')}>
+                  <PackageCheck size={15} /> Receive back
+                </button>
+              )}
               <button className="btn-primary" onClick={() => setDialog('send')}>
                 <Send size={15} /> Send out
               </button>
