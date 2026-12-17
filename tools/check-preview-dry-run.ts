@@ -525,6 +525,59 @@ async function main() {
     }
   }
 
+  // ── Manufacturing order (17 Dec 2026, no printed sheet — a summary card): previewed; nothing kept ──
+  {
+    const style = { id: 'cmth8dxgc00kroijjlgedtbsv', sizes: ['cmth89v4e002moijjgegocwv0', 'cmth89vci002ooijj1otoy5u8'] }
+    const brandId = 'brand-ld'
+    const moState = async () =>
+      JSON.stringify({
+        orders: await prisma.manufacturingOrder.count(),
+        lines: await prisma.mOLine.count(),
+        series: await prisma.numberSeries.findMany({ where: { docType: 'MO' }, select: { id: true, lastNumber: true } }),
+      })
+    const createBody = (release = false) => ({
+      brandId,
+      purpose: 'STOCK',
+      lines: [{ styleId: style.id, color: 'Sky Blue', sizes: [{ sizeId: style.sizes[0], qty: 30 }, { sizeId: style.sizes[1], qty: 20 }] }],
+      release,
+    })
+    const before = await moState()
+    const c = await call('POST', '/production/orders/preview', createBody())
+    const cv = c.body?.data?.mo
+    check('a new manufacturing order previews its summary: the number "Assigned on save", its line, draft (not released)', c.status === 200 && cv?.moNumber === 'Assigned on save' && cv?.totalPlannedQty === 50 && cv?.status === 'DRAFT' && c.body?.data?.willRelease === false, { status: c.status, msg: c.body?.message, no: cv?.moNumber, qty: cv?.totalPlannedQty, status2: cv?.status })
+    check('nothing is kept: no order, no line, no number', (await moState()) === before, { before, after: await moState() })
+    const released = await call('POST', '/production/orders/preview', createBody(true))
+    check('…and release is reflected too, still nothing kept', released.status === 200 && released.body?.data?.willRelease === true && (await moState()) === before, { status: released.status, willRelease: released.body?.data?.willRelease })
+    const noLines = await call('POST', '/production/orders/preview', { ...createBody(), lines: [] })
+    check('an order the save would refuse (no lines) is refused, and keeps nothing', noLines.status >= 400 && noLines.status < 500 && !!noLines.body?.message && (await moState()) === before, { status: noLines.status, msg: noLines.body?.message })
+    const lostId = `zz-mol-${Date.now()}`
+    await prisma.stockRequest.create({ data: { id: lostId, kind: 'MO_CREATE', result: {} } })
+    try {
+      const again = await call('POST', '/production/orders/preview', { ...createBody(), requestId: lostId })
+      check('a create pressed again after it went through is told it was saved (ALREADY_SAVED)', again.status === 409 && again.body?.code === 'ALREADY_SAVED', { status: again.status, body: JSON.stringify(again.body).slice(0, 160) })
+    } finally {
+      await prisma.stockRequest.delete({ where: { id: lostId } })
+    }
+
+    // A real draft, to preview editing it; closed and deleted after.
+    const made = (await call('POST', '/production/orders', createBody())).body?.data
+    try {
+      if (!made?.id) throw new Error('could not make the test order')
+      const editState = await moState()
+      const e = await call('POST', `/production/orders/${made.id}/preview`, { ...createBody(), lines: [{ styleId: style.id, color: 'Sky Blue', sizes: [{ sizeId: style.sizes[0], qty: 40 }, { sizeId: style.sizes[1], qty: 20 }] }] })
+      const ev = e.body?.data
+      check('editing a draft previews the summary under its own number, with what changed', e.status === 200 && ev?.mo?.moNumber === made.moNumber && ev?.mo?.totalPlannedQty === 60 && Array.isArray(ev?.changes) && ev.changes.length > 0, { status: e.status, msg: e.body?.message, no: ev?.mo?.moNumber, qty: ev?.mo?.totalPlannedQty, changes: ev?.changes })
+      check('nothing is kept: no line changed, no order touched', (await moState()) === editState, { before: editState, after: await moState() })
+      const er = await call('POST', `/production/orders/${made.id}/preview`, { ...createBody(), release: true })
+      check('…and release on an edit is reflected too', er.status === 200 && er.body?.data?.willRelease === true, { status: er.status, willRelease: er.body?.data?.willRelease })
+    } finally {
+      if (made?.id) {
+        await call('POST', `/production/orders/${made.id}/close`, { reason: 'ZZTEST dry run' })
+        await call('DELETE', `/production/orders/${made.id}?mode=permanent`)
+      }
+    }
+  }
+
   console.log(`\n${pass} passed, ${fail} failed`)
 }
 

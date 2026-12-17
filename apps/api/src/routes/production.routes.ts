@@ -7,7 +7,9 @@ import { AppError } from '../middleware/errorHandler'
 import { assertOneBrand } from '../lib/brandRules'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { moCostSheet } from '../services/moCostSheet.service'
-import { createOnce, requestIdOf } from '../lib/onceFor'
+import { assertNotSavedAlready, createOnce, requestIdOf } from '../lib/onceFor'
+import { dryRun } from '../lib/dryRun'
+import { PREVIEW_NUMBER } from '@ld-erp/shared'
 import { approveExtra, listExtras, raiseExtra, rejectExtra, withdrawExtra } from '../services/materialExtra.service'
 import { writeAuditLog } from '../lib/audit'
 import { nextDocumentNumber } from '../lib/docNumber'
@@ -735,15 +737,75 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
   return tx.manufacturingOrder.findUniqueOrThrow({ where: { id: mo.id }, include: moInclude })
 }
 
+/**
+ * The order's summary for the on-screen preview (16 Dec 2026, preview before
+ * save): there is no printed sheet for a manufacturing order, so this is a
+ * plain card, not a document — what will be saved, in the same window and
+ * under the same rules as every other form.
+ */
+function moSummary(mo: Awaited<ReturnType<typeof createMo>>, opts: { numberGiven: boolean; changes?: string[]; willRelease: boolean }) {
+  return {
+    mo: { ...mo, moNumber: opts.numberGiven ? mo.moNumber : PREVIEW_NUMBER },
+    changes: opts.changes ?? null,
+    willRelease: opts.willRelease,
+  }
+}
+
+/**
+ * POST /api/production/orders/preview — a new order's summary, before it is
+ * saved: the save's own transaction runs and is rolled back (lib/dryRun), so
+ * nothing is kept — no order, no job cards, no number. What the save would
+ * refuse is refused here, before the preview. Its number reads "Assigned on
+ * save".
+ */
+router.post('/orders/preview', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = createMoSchema.parse(req.body)
+  await assertNotSavedAlready(req.body, 'MO_CREATE')
+  const mo = await dryRun((tx) => createMo(tx, data, req.user!.id))
+  res.json({ success: true, data: moSummary(mo, { numberGiven: false, willRelease: mo.status === 'RELEASED' }) })
+})
+
+/**
+ * POST /api/production/orders/:id/preview — a draft's summary once changed
+ * (and released, if asked), before it is saved: the edit runs and is rolled
+ * back the same way. The order keeps its own number unless the edit itself
+ * gives it a new one (a direct draft moved to another brand); only that new
+ * number reads "Assigned on save".
+ */
+// An edit always sets the lines and routing to what the form now holds (not adding to what was
+// there), so a repeat lands on the same state: no requestId/ALREADY_SAVED needed, unlike a create.
+router.post('/orders/:id/preview', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = moBodySchema.parse(req.body)
+  const release = Boolean((req.body as { release?: unknown }).release)
+  const { before, after } = await dryRun(async (tx) => {
+    const r = await editMo(tx, req.params.id, data)
+    if (release && r.after.status === 'DRAFT') return { before: r.before, after: await releaseMo(tx, req.params.id) }
+    return r
+  })
+  res.json({
+    success: true,
+    data: moSummary(after, { numberGiven: after.moNumber === before.moNumber, changes: moChanges(before, after), willRelease: after.status === 'RELEASED' && before.status !== 'RELEASED' }),
+  })
+})
+
 // POST /api/production/orders
 router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = createMoSchema.parse(req.body)
-  const mo = await prisma.$transaction((tx) => createMo(tx, data, req.user!.id), { timeout: 30_000 })
-  await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'ManufacturingOrder', entityId: mo.id, after: mo })
-  res.status(201).json({
+  // A double click or a retry after a lost answer saves it once (16 Dec 2026): the form sends one request id
+  // until it saves, and a repeat reads back the same order rather than making a second.
+  const { doc: mo, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'MO_CREATE',
+    userId: req.user?.id ?? null,
+    make: (tx) => createMo(tx, data, req.user!.id),
+    load: (id) => prisma.manufacturingOrder.findUniqueOrThrow({ where: { id }, include: moInclude }),
+  })
+  if (!repeat) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'ManufacturingOrder', entityId: mo.id, after: mo })
+  res.status(repeat ? 200 : 201).json({
     success: true,
-    message: `${mo.moNumber} ${mo.status === 'RELEASED' ? 'released to the floor' : 'saved as a draft'}: ${mo.totalPlannedQty.toLocaleString('en-IN')} pcs for ${madeFor(mo)}.`,
+    message: `${mo.moNumber} ${mo.status === 'RELEASED' ? 'released to the floor' : 'saved as a draft'}: ${mo.totalPlannedQty.toLocaleString('en-IN')} pcs for ${madeFor(mo)}.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`,
     data: mo,
+    repeat,
   })
 })
 
@@ -802,106 +864,109 @@ export async function moDetailsBlock(
  * PATCH /api/production/orders/:id — the plan changed: dates, notes, pieces,
  * routing. A draft, or a released order nothing has been issued to yet.
  */
+/**
+ * The changes `PATCH /orders/:id` makes, inside the caller's transaction: the
+ * preview's dry run runs this same function and rolls it back (16 Dec 2026).
+ */
+export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.infer<typeof moBodySchema>) {
+  const before = await tx.manufacturingOrder.findUnique({ where: { id }, include: moInclude })
+  if (!before) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  const block = await moEditBlock(tx, before)
+  if (block) throw new AppError(block, 409, 'MO_STARTED')
+  // A direct order's lines are its styles; its brand and purpose may change with them.
+  const { total, create } = before.soId ? await shapeLines(tx, before.soId, data, before.id) : await shapeDirectLines(tx, data)
+  // Released, each line keeps the BOM version it went to the floor with
+  // (12 Dec 2026); a line added now takes the one approved now, and must have one.
+  if (before.status !== 'DRAFT') {
+    const lacking: string[] = []
+    for (const c of create) {
+      const same = (l: { styleId: string; color: string | null }) => l.styleId === c.styleId && (l.color ?? '').trim().toLowerCase() === (c.color ?? '').trim().toLowerCase()
+      const was = before.lines.find((l) => same(l) && l.bomId)
+      if (was?.bomId) c.bomId = was.bomId
+      // A line it already had keeps what it had (an MO released before BOMs were required may have none).
+      else if (before.lines.some(same)) c.bomId = null
+      else if (!c.bomId) lacking.push(c.color ? `${c.color}` : 'a line')
+    }
+    if (lacking.length) {
+      throw new AppError(`${before.moNumber} is released, so every line needs an approved BOM; ${lacking.join(', ')} has none. Approve one in Masters → Bill of Materials first.`, 409, 'NO_APPROVED_BOM')
+    }
+  }
+  if (!before.soId) {
+    // One brand per order, against the brand it is (or is being changed) to.
+    const brand = data.brandId
+      ? await ownBrand(tx, data.brandId)
+      : await tx.brand.findUniqueOrThrow({ where: { id: before.brandId }, select: { id: true, name: true } })
+    await assertOneBrand(tx, brand, data.lines.map((l, i) => ({ styleId: l.styleId, label: `Line ${i + 1}` })), 'production order')
+  }
+  const purpose = data.purpose ?? before.purpose
+  const direct = !before.soId
+    ? {
+        ...(data.brandId ? { brandId: (await ownBrand(tx, data.brandId)).id } : {}),
+        ...(data.purpose ? { purpose: data.purpose } : {}),
+        // For a customer: the one picked (or kept); for stock or samples, none.
+        customerId:
+          purpose === 'CUSTOMER'
+            ? (await directCustomer(tx, data.customerId ?? before.customerId ?? (() => { throw new AppError('Pick the customer it is made for', 400, 'NO_CUSTOMER') })())).id
+            : null,
+      }
+    : {}
+  if (!before.soId) {
+    if (data.isJobWork && purpose !== 'CUSTOMER') {
+      throw new AppError("Only an order made for a customer can be made from the customer's material.", 400, 'JOB_WORK_NEEDS_CUSTOMER')
+    }
+    const isJobWork = purpose === 'CUSTOMER' && (data.isJobWork ?? before.isJobWork)
+    // The customer's material already asked for on it stays theirs: it may not
+    // be left on an order that is no longer their job work.
+    if (before.isJobWork && (!isJobWork || ('customerId' in direct ? direct.customerId : null) !== before.customerId)) {
+      const asked = await tx.materialRequisition.findFirst({
+        where: { moId: before.id, status: { not: 'REJECTED' }, closedAt: null, lines: { some: { ownership: 'CUSTOMER_OWNED' } } },
+        select: { mrNumber: true },
+      })
+      if (asked) {
+        throw new AppError(
+          `${asked.mrNumber} asks for ${before.customer?.name ?? 'the customer'}'s material for ${before.moNumber}, so it stays their job work. Close or reject that requisition first.`,
+          409,
+          'CUSTOMER_MATERIAL_ASKED',
+        )
+      }
+    }
+    Object.assign(direct, { isJobWork })
+  }
+  await tx.mOLine.deleteMany({ where: { moId: before.id } })
+  await tx.manufacturingOrder.update({
+    where: { id: before.id },
+    data: {
+      plannedStartDate: data.plannedStartDate ?? null,
+      plannedEndDate: data.plannedEndDate ?? null,
+      notes: data.notes ?? null,
+      totalPlannedQty: total,
+      // The outside brand as sent: none clears it; left out, kept.
+      ...(data.outsideBrandId !== undefined ? { outsideBrandId: data.outsideBrandId ? (await outsideBrand(tx, data.outsideBrandId)).id : null } : {}),
+      ...direct,
+      lines: { create },
+    },
+  })
+  // A direct draft moved to another brand takes that brand's prefix.
+  if (!before.soId && data.brandId) await rebrandDraftMos(tx, { id: before.id }, data.brandId)
+  // A different routing is copied afresh; the same one is checked against
+  // the lines as they now are; none takes the route off.
+  if (data.routingId === null) {
+    await tx.mOStep.deleteMany({ where: { moId: before.id } })
+    await tx.manufacturingOrder.update({ where: { id: before.id }, data: { routingId: null, routingVersion: null } })
+  } else if (data.routingId && data.routingId !== before.routingId) {
+    await applyRouting(tx, before.id, data.routingId)
+  } else if (before.routingId) {
+    const routing = await tx.routing.findUniqueOrThrow({ where: { id: before.routingId }, select: { code: true, styleId: true, category: true, style: { select: { code: true } } } })
+    const problem = routingProblem(routing, await stylesOfMo(tx, before.id))
+    if (problem) throw new AppError(`${routing.code} no longer suits these lines. ${problem}`, 400, 'ROUTING_DOES_NOT_FIT')
+  }
+  const after = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: before.id }, include: moInclude })
+  return { before, after }
+}
+
 router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const data = moBodySchema.parse(req.body)
-  const { before, after } = await prisma.$transaction(
-    async (tx) => {
-      const before = await tx.manufacturingOrder.findUnique({ where: { id: req.params.id }, include: moInclude })
-      if (!before) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
-      const block = await moEditBlock(tx, before)
-      if (block) throw new AppError(block, 409, 'MO_STARTED')
-      // A direct order's lines are its styles; its brand and purpose may change with them.
-      const { total, create } = before.soId ? await shapeLines(tx, before.soId, data, before.id) : await shapeDirectLines(tx, data)
-      // Released, each line keeps the BOM version it went to the floor with
-      // (12 Dec 2026); a line added now takes the one approved now, and must have one.
-      if (before.status !== 'DRAFT') {
-        const lacking: string[] = []
-        for (const c of create) {
-          const same = (l: { styleId: string; color: string | null }) => l.styleId === c.styleId && (l.color ?? '').trim().toLowerCase() === (c.color ?? '').trim().toLowerCase()
-          const was = before.lines.find((l) => same(l) && l.bomId)
-          if (was?.bomId) c.bomId = was.bomId
-          // A line it already had keeps what it had (an MO released before BOMs were required may have none).
-          else if (before.lines.some(same)) c.bomId = null
-          else if (!c.bomId) lacking.push(c.color ? `${c.color}` : 'a line')
-        }
-        if (lacking.length) {
-          throw new AppError(`${before.moNumber} is released, so every line needs an approved BOM; ${lacking.join(', ')} has none. Approve one in Masters → Bill of Materials first.`, 409, 'NO_APPROVED_BOM')
-        }
-      }
-      if (!before.soId) {
-        // One brand per order, against the brand it is (or is being changed) to.
-        const brand = data.brandId
-          ? await ownBrand(tx, data.brandId)
-          : await tx.brand.findUniqueOrThrow({ where: { id: before.brandId }, select: { id: true, name: true } })
-        await assertOneBrand(tx, brand, data.lines.map((l, i) => ({ styleId: l.styleId, label: `Line ${i + 1}` })), 'production order')
-      }
-      const purpose = data.purpose ?? before.purpose
-      const direct = !before.soId
-        ? {
-            ...(data.brandId ? { brandId: (await ownBrand(tx, data.brandId)).id } : {}),
-            ...(data.purpose ? { purpose: data.purpose } : {}),
-            // For a customer: the one picked (or kept); for stock or samples, none.
-            customerId:
-              purpose === 'CUSTOMER'
-                ? (await directCustomer(tx, data.customerId ?? before.customerId ?? (() => { throw new AppError('Pick the customer it is made for', 400, 'NO_CUSTOMER') })())).id
-                : null,
-          }
-        : {}
-      if (!before.soId) {
-        if (data.isJobWork && purpose !== 'CUSTOMER') {
-          throw new AppError("Only an order made for a customer can be made from the customer's material.", 400, 'JOB_WORK_NEEDS_CUSTOMER')
-        }
-        const isJobWork = purpose === 'CUSTOMER' && (data.isJobWork ?? before.isJobWork)
-        // The customer's material already asked for on it stays theirs: it may not
-        // be left on an order that is no longer their job work.
-        if (before.isJobWork && (!isJobWork || ('customerId' in direct ? direct.customerId : null) !== before.customerId)) {
-          const asked = await tx.materialRequisition.findFirst({
-            where: { moId: before.id, status: { not: 'REJECTED' }, closedAt: null, lines: { some: { ownership: 'CUSTOMER_OWNED' } } },
-            select: { mrNumber: true },
-          })
-          if (asked) {
-            throw new AppError(
-              `${asked.mrNumber} asks for ${before.customer?.name ?? 'the customer'}'s material for ${before.moNumber}, so it stays their job work. Close or reject that requisition first.`,
-              409,
-              'CUSTOMER_MATERIAL_ASKED',
-            )
-          }
-        }
-        Object.assign(direct, { isJobWork })
-      }
-      await tx.mOLine.deleteMany({ where: { moId: before.id } })
-      await tx.manufacturingOrder.update({
-        where: { id: before.id },
-        data: {
-          plannedStartDate: data.plannedStartDate ?? null,
-          plannedEndDate: data.plannedEndDate ?? null,
-          notes: data.notes ?? null,
-          totalPlannedQty: total,
-          // The outside brand as sent: none clears it; left out, kept.
-          ...(data.outsideBrandId !== undefined ? { outsideBrandId: data.outsideBrandId ? (await outsideBrand(tx, data.outsideBrandId)).id : null } : {}),
-          ...direct,
-          lines: { create },
-        },
-      })
-      // A direct draft moved to another brand takes that brand's prefix.
-      if (!before.soId && data.brandId) await rebrandDraftMos(tx, { id: before.id }, data.brandId)
-      // A different routing is copied afresh; the same one is checked against
-      // the lines as they now are; none takes the route off.
-      if (data.routingId === null) {
-        await tx.mOStep.deleteMany({ where: { moId: before.id } })
-        await tx.manufacturingOrder.update({ where: { id: before.id }, data: { routingId: null, routingVersion: null } })
-      } else if (data.routingId && data.routingId !== before.routingId) {
-        await applyRouting(tx, before.id, data.routingId)
-      } else if (before.routingId) {
-        const routing = await tx.routing.findUniqueOrThrow({ where: { id: before.routingId }, select: { code: true, styleId: true, category: true, style: { select: { code: true } } } })
-        const problem = routingProblem(routing, await stylesOfMo(tx, before.id))
-        if (problem) throw new AppError(`${routing.code} no longer suits these lines. ${problem}`, 400, 'ROUTING_DOES_NOT_FIT')
-      }
-      const after = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: before.id }, include: moInclude })
-      return { before, after }
-    },
-    { timeout: 30_000 },
-  )
+  const { before, after } = await prisma.$transaction((tx) => editMo(tx, req.params.id, data), { timeout: 30_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: after.id, before, after })
   const waiting = await prisma.materialRequisition.findMany({
     where: { moId: after.id, closedAt: null, status: { in: ['PENDING', 'APPROVED'] } },

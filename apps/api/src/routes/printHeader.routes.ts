@@ -36,6 +36,9 @@ export const PREVIEW_DOC_MODULE: Record<string, Module | Module[]> = {
   MR: 'inventory',
   // The transfer card between two steps of the floor.
   PTC: 'production',
+  // A manufacturing order (16 Dec 2026): no printed sheet, so its preview is a plain summary card,
+  // not a document — the same window and rules still gate on this code's right to view.
+  MO: 'production',
 }
 
 /**
