@@ -50,7 +50,7 @@ export function DeleteOrderDialog({
     : sample
       ? 'rounds, history and files'
       : mo
-        ? 'lines, requisitions and job cards'
+        ? 'lines, requisitions and work cards'
         : 'lines and files'
 
   return createPortal(

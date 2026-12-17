@@ -64,7 +64,7 @@ export function NewTransferDialog({ onClose, onSaved }: { onClose: () => void; o
     <FormFrame
       icon={Send}
       title="New process transfer"
-      subtitle="Scan a bundle ready to go, or pick the job card and the department sending; the pieces go to the next stage of its route"
+      subtitle="Scan a bundle ready to go, or pick the work card and the department sending; the pieces go to the next stage of its route"
       width="max-w-2xl"
       primary={
         <button type="button" className="btn-primary" disabled={!d || !fromStepId} onClick={() => setGo(true)}>
@@ -76,7 +76,7 @@ export function NewTransferDialog({ onClose, onSaved }: { onClose: () => void; o
           Cancel
         </button>
       }
-      footerNote={jobCardId && d && !senders.length ? <span className="warn-text">Nothing on this job card is ready to send on.</span> : undefined}
+      footerNote={jobCardId && d && !senders.length ? <span className="warn-text">Nothing on this work card is ready to send on.</span> : undefined}
       onClose={onClose}
     >
       {/* Start from a bundle (R20): its job card and the department it is ready at are picked. */}
@@ -88,7 +88,7 @@ export function NewTransferDialog({ onClose, onSaved }: { onClose: () => void; o
           what="a transfer"
           onUnknown={(b) => {
             setScanNote(null)
-            if (!b.jobCard) return { tone: 'warn', text: `${b.code} has no job card yet. ${b.where}` }
+            if (!b.jobCard) return { tone: 'warn', text: `${b.code} has no work card yet. ${b.where}` }
             // The pick list holds the first 200 open cards: the scanned one joins it if it is not there.
             const card = b.jobCard
             setCards((cs) => (cs.some((c) => c.id === card.id) ? cs : [{ id: card.id, jobCardNumber: card.jobCardNumber, moLine: { color: b.color, style: { code: b.style } }, mo: { moNumber: b.moNumber } }, ...cs]))
@@ -103,9 +103,9 @@ export function NewTransferDialog({ onClose, onSaved }: { onClose: () => void; o
       <Section icon={Send} title="Transfer">
       <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
         <label className="block">
-          <span className="form-label">Job card</span>
+          <span className="form-label">Work card</span>
           <SmartSelect className="form-input" value={jobCardId} onChange={(e) => setJobCardId(e.target.value)}>
-            <option value="">Pick the job card…</option>
+            <option value="">Pick the work card…</option>
             {cards.map((c) => (
               <option key={c.id} value={c.id} data-sub={`${c.mo.moNumber} · ${c.moLine.style.code} ${c.moLine.color}`}>
                 {c.jobCardNumber}

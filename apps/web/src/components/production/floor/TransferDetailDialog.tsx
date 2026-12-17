@@ -55,7 +55,7 @@ export function TransferDetailDialog({
   const short = t.lines.reduce((s, l) => s + l.shortQty - l.settledQty, 0)
   const toCount = !t.vendor && (t.status === 'DISPATCHED' || t.status === 'PARTLY_RECEIVED')
   const facts: Array<[string, React.ReactNode]> = [
-    ['Job card', t.jobCard ? `${t.jobCard.jobCardNumber} · ${t.jobCard.moLine.style.code} ${t.jobCard.moLine.color}` : t.mo.moNumber],
+    ['Work card', t.jobCard ? `${t.jobCard.jobCardNumber} · ${t.jobCard.moLine.style.code} ${t.jobCard.moLine.color}` : t.mo.moNumber],
     ['Order', `${t.mo.moNumber}${moCustomer(t.mo) ? ` · ${moCustomer(t.mo)}` : ''}`],
     ['Brand', t.mo.brand?.name ?? '—'],
     ['From', `${t.fromStep.name}${t.fromStep.department ? ` (${t.fromStep.department.name})` : ''}`],

@@ -33,12 +33,12 @@ import { moCustomer } from '@/components/production/moCustomer'
 
 type View = 'board' | 'count' | 'short' | 'units' | 'received' | 'all'
 const VIEWS: Array<{ key: View; label: string; empty: string }> = [
-  { key: 'board', label: 'Job cards', empty: '' },
+  { key: 'board', label: 'Work cards', empty: '' },
   { key: 'count', label: 'To count in', empty: 'Nothing is waiting to be counted in. Transfers sent from one department to the next show here until the receiving department counts them in.' },
   { key: 'short', label: 'Short', empty: 'No transfer is short. One that arrived with fewer pieces than were sent shows here until it is settled.' },
   { key: 'units', label: 'At outside units', empty: 'Nothing is with an outside unit.' },
   { key: 'received', label: 'Received', empty: 'Nothing received yet.' },
-  { key: 'all', label: 'All', empty: 'No transfers yet. One is made each time a department sends a job card’s bundles on.' },
+  { key: 'all', label: 'All', empty: 'No transfers yet. One is made each time a department sends a work card’s bundles on.' },
 ]
 
 /** The choices for the dropdowns, as GET /production/transfers/filters gives them. */
@@ -310,8 +310,8 @@ export function TransfersPanel({
             <Search size={14} className="text-muted-foreground shrink-0" />
             <input
               className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 border-0 bg-transparent text-sm outline-none"
-              placeholder={view === 'board' ? 'Job card, order, style, colour, customer…' : 'Transfer no., job card, order, bundle, unit…'}
-              title={view === 'board' ? 'Search job card, order, style, colour or customer' : 'Search transfer no., job card, order, bundle, department or unit'}
+              placeholder={view === 'board' ? 'Work card, order, style, colour, customer…' : 'Transfer no., work card, order, bundle, unit…'}
+              title={view === 'board' ? 'Search work card, order, style, colour or customer' : 'Search transfer no., work card, order, bundle, department or unit'}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               aria-label="Search"
@@ -464,7 +464,7 @@ export function TransfersPanel({
                 <thead>
                   <tr className="bg-secondary">
                     <th>Transfer</th>
-                    <th>Job card</th>
+                    <th>Work card</th>
                     <th>From → to</th>
                     <th style={{ textAlign: 'right' }}>Pieces</th>
                     <th>Status</th>

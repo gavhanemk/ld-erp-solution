@@ -273,7 +273,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
   if (bundles.length !== lines.length) throw new AppError('One of those bundles is not on this order.', 400, 'BAD_BUNDLE')
   const sizeOf = new Map(bundles.map((b) => [b.id, b.sizeId]))
   const codeOf = new Map(bundles.map((b) => [b.id, b.code]))
-  if (new Set(bundles.map((b) => b.moLineId)).size > 1) throw new AppError('A transfer carries one job card’s bundles: send each colour on its own transfer.', 400, 'ONE_JOB_CARD')
+  if (new Set(bundles.map((b) => b.moLineId)).size > 1) throw new AppError('A transfer carries one work card’s bundles: send each colour on its own transfer.', 400, 'ONE_JOB_CARD')
   const jobCard = await tx.jobCard.findUnique({ where: { moLineId: bundles[0].moLineId }, select: { id: true } })
 
   // Done pieces go first; at a working step, pieces in hand after them.
@@ -1481,7 +1481,7 @@ export async function changeSizes(tx: Tx, moId: string, d: z.infer<typeof sizeCh
       'ALREADY_CHANGED',
     )
   }
-  if (new Set(bundles.map((b) => b.moLineId)).size > 1) throw new AppError('Change one job card’s sizes at a time: these bundles are of different colours.', 400, 'ONE_JOB_CARD')
+  if (new Set(bundles.map((b) => b.moLineId)).size > 1) throw new AppError('Change one work card’s sizes at a time: these bundles are of different colours.', 400, 'ONE_JOB_CARD')
   const byId = new Map(bundles.map((b) => [b.id, b]))
   const moLineId = bundles[0].moLineId
   const onOrder = new Map(

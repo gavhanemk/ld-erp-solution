@@ -198,7 +198,7 @@ export function GarmentCard({ g, onChange, onDone }: { g: GarmentDetail; onChang
               <p className="text-sm text-muted-foreground">
                 Sewn in bundle <span className="font-mono font-semibold text-foreground">{g.bundle.code}</span> ({g.bundle.qty} pieces)
                 {g.bundle.cutOrder ? `, cut on ${g.bundle.cutOrder} ${day(g.bundle.cutDate)}` : ''}
-                {g.bundle.jobCard ? ` · job card ${g.bundle.jobCard}` : ''}.{' '}
+                {g.bundle.jobCard ? ` · work card ${g.bundle.jobCard}` : ''}.{' '}
                 {g.bundle.madeFrom
                   ? g.bundle.madeFrom.inBundle
                     ? `Cut as ${g.bundle.madeFrom.size} and made as ${g.size || 'this size'} at ${g.bundle.madeFrom.step}, in its own bundle ${shortBundle(g.bundle.madeFrom.code)}.`

@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
+  ChevronDown,
+  ChevronRight,
   ClipboardCheck,
   ClipboardList,
   ExternalLink,
@@ -230,8 +232,8 @@ function BoardRow({ c, h }: { c: BoardCard; h: Handlers }) {
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
-          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={h.card} aria-label={`Open job card ${c.jobCardNumber}`} title="Its header, process forms and print">
-            <ClipboardList size={14} /> Job card
+          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={h.card} aria-label={`Open work card ${c.jobCardNumber}`} title="Its header, process forms and print">
+            <ClipboardList size={14} /> Work card
           </button>
           <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => h.sheet(null)}>
             <ExternalLink size={14} /> Open sheets
@@ -277,7 +279,7 @@ function RowsTable({ rows, handlers }: { rows: BoardCard[]; handlers: (c: BoardC
       <table className="data-table w-full min-w-[960px]">
         <thead>
           <tr className="bg-secondary">
-            <th>Job card</th>
+            <th>Work card</th>
             <th>Order</th>
             <th>Where the pieces are</th>
             <th>Next to do</th>
@@ -341,7 +343,7 @@ function RowsTable({ rows, handlers }: { rows: BoardCard[]; handlers: (c: BoardC
                   )}
                   {todos.length > 1 && (
                     <span className="text-muted-foreground block text-[11px]">
-                      and {todos.length - 1} more — open the job card to see {todos.length === 2 ? 'it' : 'them'}
+                      and {todos.length - 1} more — open the work card to see {todos.length === 2 ? 'it' : 'them'}
                     </span>
                   )}
                 </td>
@@ -352,10 +354,10 @@ function RowsTable({ rows, handlers }: { rows: BoardCard[]; handlers: (c: BoardC
                         <first.action.icon size={14} /> {first.action.label}
                       </button>
                     )}
-                    <button type="button" className="btn-ghost h-8 px-2" onClick={h.card} title="The job card: header, process forms, print" aria-label={`Open job card ${c.jobCardNumber}`}>
+                    <button type="button" className="btn-ghost h-8 px-2" onClick={h.card} title="The work card: header, process forms, print" aria-label={`Open work card ${c.jobCardNumber}`}>
                       <ClipboardList size={14} />
                     </button>
-                    <button type="button" className="btn-ghost h-8 px-2" onClick={() => h.sheet(null)} title="Open the job card's sheets" aria-label={`Open ${c.jobCardNumber}`}>
+                    <button type="button" className="btn-ghost h-8 px-2" onClick={() => h.sheet(null)} title="Open the work card's sheets" aria-label={`Open ${c.jobCardNumber}`}>
                       <ExternalLink size={14} />
                     </button>
                   </span>
@@ -415,6 +417,10 @@ interface Unstaged {
 function WaitingForStages({ search, refreshKey, onOpen }: { search: string; refreshKey: number; onOpen: (jobCardId: string) => void }) {
   const [rows, setRows] = useState<Unstaged[]>([])
   const [total, setTotal] = useState(0)
+  // Closed by default: a to-do list for whoever sets up new orders, not part
+  // of the board itself — with many of them it was crowding the real board
+  // out of the page entirely (the owner, 17 Dec 2026: "make it understandable").
+  const [shown, setShown] = useState(false)
   useEffect(() => {
     let alive = true
     const qs = new URLSearchParams({ show: 'nostages', page: '1', limit: '20' })
@@ -436,35 +442,45 @@ function WaitingForStages({ search, refreshKey, onOpen }: { search: string; refr
   if (!rows.length) return null
   return (
     <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3">
-      <p className="text-foreground flex items-start gap-1.5 text-sm font-medium">
+      <button type="button" className="flex w-full items-start gap-1.5 text-left" onClick={() => setShown((s) => !s)} aria-expanded={shown}>
         <AlertCircle size={15} className="mt-0.5 shrink-0 text-amber-600" aria-hidden />
-        {total === 1 ? '1 job card is' : `${total} job cards are`} waiting for their stages
-      </p>
-      <p className="text-muted-foreground mb-2 ml-5 text-xs">They join the board once their order&apos;s stages are set up: open the order and press Set up stages.</p>
-      <ul className="ml-5 space-y-1.5">
-        {rows.map((r) => (
-          <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            <span className="text-primary font-mono">{r.jobCardNumber}</span>
-            <span>
-              {r.mo.moNumber}
-              {moCustomer(r.mo) ? <span className="text-muted-foreground"> · {moCustomer(r.mo)}</span> : null}
-            </span>
-            <span>
-              <span className="font-medium">{r.moLine.style.code}</span> · {r.moLine.color} · {pcs(r.moLine.totalQty)} pcs
-            </span>
-            {r.mo.heldAt && <span className="badge-warning">On hold</span>}
-            <span className="ml-auto flex items-center gap-1.5">
-              <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => onOpen(r.id)} aria-label={`Open job card ${r.jobCardNumber}`}>
-                <ClipboardList size={13} /> Job card
-              </button>
-              <a href={`/production/orders?open=${r.mo.id}`} className="btn-secondary h-7 px-2.5 text-xs">
-                <ExternalLink size={13} /> Open order
-              </a>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {total > rows.length && <p className="text-muted-foreground ml-5 mt-2 text-xs">and {total - rows.length} more — search to find one.</p>}
+        <span className="min-w-0 flex-1">
+          <span className="text-foreground block text-sm font-medium">
+            {total === 1 ? '1 work card is' : `${total} work cards are`} waiting for their stages — not part of the board below
+          </span>
+          <span className="text-muted-foreground block text-xs">They join the board once their order&apos;s stages are set up: open the order and press Set up stages.</span>
+        </span>
+        <span className="text-muted-foreground mt-0.5 flex shrink-0 items-center gap-1 text-xs">
+          {shown ? 'Hide the list' : 'Show the list'}
+          {shown ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+        </span>
+      </button>
+      {shown && (
+        <ul className="mt-2 ml-5 space-y-1.5 border-t border-amber-500/30 pt-2">
+          {rows.map((r) => (
+            <li key={r.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              <span className="text-primary font-mono">{r.jobCardNumber}</span>
+              <span>
+                {r.mo.moNumber}
+                {moCustomer(r.mo) ? <span className="text-muted-foreground"> · {moCustomer(r.mo)}</span> : null}
+              </span>
+              <span>
+                <span className="font-medium">{r.moLine.style.code}</span> · {r.moLine.color} · {pcs(r.moLine.totalQty)} pcs
+              </span>
+              {r.mo.heldAt && <span className="badge-warning">On hold</span>}
+              <span className="ml-auto flex items-center gap-1.5">
+                <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => onOpen(r.id)} aria-label={`Open work card ${r.jobCardNumber}`}>
+                  <ClipboardList size={13} /> Work card
+                </button>
+                <a href={`/production/orders?open=${r.mo.id}`} className="btn-secondary h-7 px-2.5 text-xs">
+                  <ExternalLink size={13} /> Open order
+                </a>
+              </span>
+            </li>
+          ))}
+          {total > rows.length && <p className="text-muted-foreground mt-1 text-xs">and {total - rows.length} more — search to find one.</p>}
+        </ul>
+      )}
     </div>
   )
 }
@@ -525,7 +541,7 @@ export function BoardView({
       setTotal(res.pagination.total)
       setError(null)
     } catch (err) {
-      if (ticket === latest.current) setError(err instanceof ApiError ? err.message : 'Could not load the job cards.')
+      if (ticket === latest.current) setError(err instanceof ApiError ? err.message : 'Could not load the work cards.')
     } finally {
       if (ticket === latest.current) setLoading(false)
     }
@@ -588,14 +604,14 @@ export function BoardView({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-muted-foreground flex items-start gap-1.5 text-xs">
           <Info size={13} className="mt-px shrink-0" aria-hidden />
-          Each job card&apos;s stages in the route&apos;s order. Pieces always go to the next stage; click a stage to open its sheet.
+          Each work card&apos;s stages in the route&apos;s order. Pieces always go to the next stage; click a stage to open its sheet.
         </p>
         <div className="flex flex-wrap items-center gap-3">
           <label className="text-muted-foreground flex items-center gap-2 text-xs">
             <input type="checkbox" className="accent-primary" checked={showDone} onChange={(e) => setShowDone(e.target.checked)} />
-            Show finished job cards too
+            Show finished work cards too
           </label>
-          <div className="border-border bg-secondary hidden rounded-lg border p-0.5 md:inline-flex" role="group" aria-label="Show the job cards as">
+          <div className="border-border bg-secondary hidden rounded-lg border p-0.5 md:inline-flex" role="group" aria-label="Show the work cards as">
             {(
               [
                 ['board', 'Board', LayoutGrid],
@@ -627,8 +643,8 @@ export function BoardView({
       ) : !rows?.length ? (
         <p className="text-muted-foreground px-4 py-10 text-center text-sm">
           {search || filtered
-            ? 'No job card matches that search and these filters.'
-            : 'No job card is in production. Once an order’s stages are loaded, its job cards show here with their route.'}
+            ? 'No work card matches that search and these filters.'
+            : 'No work card is in production. Once an order’s stages are loaded, its work cards show here with their route.'}
         </p>
       ) : layout === 'rows' ? (
         <>

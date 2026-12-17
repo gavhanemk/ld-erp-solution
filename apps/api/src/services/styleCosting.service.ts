@@ -424,7 +424,7 @@ async function styleMaterials(styleCode: string, mos: Array<{ id: string; share:
       m.planned += r.required
       m.extra += r.extra
       // This style's material, or extra approved for the MO; a material only another style on it uses is left out.
-      if (r.styles.includes(styleCode) || r.extraOnly) m.mine = true
+      if (r.styleCode === styleCode || r.extraOnly) m.mine = true
       out.set(k, m)
     }
   }

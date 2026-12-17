@@ -78,7 +78,7 @@ function Sheet() {
 
   const { company, detail: d } = data
   const step = d.steps.find((s) => s.id === stepId) ?? d.steps[0]
-  if (!step) return <p style={{ padding: 48, color: INK }}>This job card has no stages yet.</p>
+  if (!step) return <p style={{ padding: 48, color: INK }}>This work card has no stages yet.</p>
   const c = d.card
   const sizes = d.line?.sizes ?? []
   const cut = d.steps.find((s) => s.kind === 'CUTTING')?.figures?.completed ?? 0
@@ -108,7 +108,7 @@ function Sheet() {
       !!data.series && ['Ref no.', refNo(c), true],
       ['Project ID', c.projectId],
       ['Mfg. order', d.mo.moNumber, true],
-      ['Job card', c.jobCardNumber, true],
+      ['Work card', c.jobCardNumber, true],
     ],
   }
 

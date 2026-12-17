@@ -171,7 +171,7 @@ export function StageReport({ operationId, name, check }: { operationId: string;
                 <tr>
                   <th>Date</th>
                   <th>What</th>
-                  <th>Job card</th>
+                  <th>Work card</th>
                   <th>Bundles · sizes</th>
                   <th style={{ textAlign: 'right' }}>In</th>
                   <th style={{ textAlign: 'right' }}>{check ? 'Passed' : 'Done'}</th>

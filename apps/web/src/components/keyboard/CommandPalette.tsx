@@ -72,7 +72,7 @@ const WORDS: Record<string, string> = {
   '/inventory/customer-material': 'job work in customer grn customer material cgrn',
   '/inventory/trace': 'track trace garment',
   '/production/orders': 'mo manufacturing order production order',
-  '/production/floor': 'job card jc process transfer handover count in cutting stitching qc stages floor bundle production stages',
+  '/production/floor': 'work card job card jc process transfer handover count in cutting stitching qc stages floor bundle production stages',
   '/masters/routings': 'routing route',
   '/masters/items': 'item fabric trim product',
   '/masters/styles': 'style design sku',

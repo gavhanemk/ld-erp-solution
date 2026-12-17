@@ -301,7 +301,7 @@ export function ProcessTransferDocument({
         meta: [
           ['Card No', t.transferNumber, true],
           ['Sent on', shortDate(t.dispatchDate), true],
-          ['Job card', t.jobCard ? `${t.jobCard.jobCardNumber} · ${mo.moNumber}` : mo.moNumber, true],
+          ['Work card', t.jobCard ? `${t.jobCard.jobCardNumber} · ${mo.moNumber}` : mo.moNumber, true],
           ['Ref no.', t.jobCard ? [t.jobCard.orderNo, t.jobCard.projectId, t.jobCard.designNo].filter(Boolean).join('/') || null : null, true],
         ],
       }}

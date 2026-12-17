@@ -210,7 +210,7 @@ export const jobCardSchema = z.object({
 
 export async function updateJobCard(tx: Tx, id: string, d: z.infer<typeof jobCardSchema>) {
   const card = await tx.jobCard.findUnique({ where: { id }, select: { id: true, mo: { select: { status: true, moNumber: true } } } })
-  if (!card) throw new AppError('Job card not found', 404, 'NOT_FOUND')
+  if (!card) throw new AppError('Work card not found', 404, 'NOT_FOUND')
   if (card.mo.status === 'CLOSED') throw new AppError(`${card.mo.moNumber} is closed.`, 409, 'NOT_OPEN')
   const blank = (v: string | null | undefined) => (v?.trim() ? v.trim() : null)
   return tx.jobCard.update({
@@ -694,7 +694,7 @@ export async function jobCardDetail(db: Db, id: string) {
       mo: { select: { plannedEndDate: true, so: { select: { soNumber: true, customerPORef: true, reference: true, customer: { select: { name: true } } } } } },
     },
   })
-  if (!card) throw new AppError('Job card not found', 404, 'NOT_FOUND')
+  if (!card) throw new AppError('Work card not found', 404, 'NOT_FOUND')
 
   const [flow, cuttings, bySize, log, requisitions, sizeChanges] = await Promise.all([
     flowSummary(db, card.moId, { moLineId: card.moLineId, jobCardId: card.id }),
