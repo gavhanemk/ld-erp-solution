@@ -18,6 +18,9 @@ import { DIRECT_PURPOSES, type DirectPurpose } from '@/components/production/moC
 import { DirectMoLines, directProblem, directTotal, groupDirectLines, newDirectLine, type DirectLine, type DirectStyle, type StyleInfo } from '@/components/production/DirectMoLines'
 import { ColourSizeGrid } from '@/components/sales/ColourSizeGrid'
 import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
+import { newRequestId } from '@/lib/utils'
+import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
+import { MoSummaryCard, type MoSummary } from '@/components/production/MoSummaryCard'
 
 interface Plannable {
   id: string
@@ -475,14 +478,8 @@ export function ManufacturingOrderDialog({
   // The stages are loaded on the order once its materials have been issued, not here.
   const releaseBlocker = blocker
 
-  const save = async (release: boolean) => {
-    // Save stays pressable: pressed too early, it says what is missing, in red.
-    if ((release ? releaseBlocker : blocker) || !ready) {
-      setTried(true)
-      return
-    }
-    setSaving(release ? 'release' : 'draft')
-    setError(null)
+  /** The order as the server is sent it: by the preview, and by the save (create or edit — release is asked separately). */
+  const bodyOf = () => {
     const head = {
       plannedStartDate: start || null,
       plannedEndDate: finish || null,
@@ -490,7 +487,7 @@ export function ManufacturingOrderDialog({
       routingId: routingId || null,
       outsideBrandId: outsideBrandId || null,
     }
-    const body = direct
+    return direct
       ? {
           ...head,
           brandId,
@@ -517,6 +514,59 @@ export function ManufacturingOrderDialog({
               qty: r.l.sizes.length ? undefined : r.make,
             })),
         }
+  }
+
+  // One id for a new order until it saves (16 Dec 2026): a press again after a lost answer is told
+  // it went through, never saved twice. Editing always sets the state to what the form now holds, so
+  // a retry there lands on the same result and needs no such guard.
+  const createRequestId = useRef(newRequestId())
+  /** The summary is being drawn on the server for the preview. */
+  const [drawing, setDrawing] = useState(false)
+  const preview = usePreviewConfirm<{ release: boolean; sheet: MoSummary; body: ReturnType<typeof bodyOf> }>()
+
+  /**
+   * Save as draft / Save & release: the form's checks, then the order's
+   * summary as it will be saved (17 Dec 2026). The server runs this very save
+   * and rolls it back to draw it — nothing is kept — so what it would refuse
+   * is said here, before any preview. Confirm & Save there sends exactly what
+   * was previewed.
+   */
+  const attempt = async (release: boolean) => {
+    if ((release ? releaseBlocker : blocker) || !ready) {
+      setTried(true)
+      return
+    }
+    if (saving || drawing) return
+    setError(null)
+    setDrawing(true)
+    const body = bodyOf()
+    try {
+      const res = await api.post<{ data: MoSummary }>(saved ? `/production/orders/${saved.id}/preview` : '/production/orders/preview', {
+        ...body,
+        ...(saved ? { release } : { soId: direct ? null : soId, release, requestId: createRequestId.current }),
+      })
+      preview.open({ release, sheet: res.data, body })
+    } catch (err) {
+      // Saved already — its answer got lost on the way back: the save itself answers with it.
+      if (!saved && err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+        await save(release, body)
+        return
+      }
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+    } finally {
+      setDrawing(false)
+    }
+  }
+
+  /** `previewed`: exactly what the preview showed. */
+  const save = async (release: boolean, previewed?: ReturnType<typeof bodyOf>) => {
+    if (!previewed && ((release ? releaseBlocker : blocker) || !ready)) {
+      setTried(true)
+      return
+    }
+    setSaving(release ? 'release' : 'draft')
+    setError(null)
+    const body = previewed ?? bodyOf()
     try {
       let id: string
       let message: string
@@ -529,7 +579,8 @@ export function ManufacturingOrderDialog({
           message = r2.message ?? message
         }
       } else {
-        const res = await api.post<{ message?: string; data: { id: string } }>('/production/orders', { ...body, soId: direct ? null : soId, release })
+        const res = await api.post<{ message?: string; data: { id: string } }>('/production/orders', { ...body, soId: direct ? null : soId, release, requestId: createRequestId.current })
+        createRequestId.current = newRequestId()
         id = res.data.id
         message = res.message ?? 'Manufacturing order saved.'
       }
@@ -601,12 +652,12 @@ export function ManufacturingOrderDialog({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {released ? (
-              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save(false)} disabled={busy}>
-                {saving === 'draft' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save changes
+              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void attempt(false)} disabled={busy || drawing}>
+                {saving === 'draft' || drawing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save changes
               </button>
             ) : (
-              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void save(true)} disabled={busy} title={releaseBlocker ?? undefined}>
-                {saving === 'release' ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Save &amp; release
+              <button type="button" className="btn-primary hidden md:inline-flex" onClick={() => void attempt(true)} disabled={busy || drawing} title={releaseBlocker ?? undefined}>
+                {saving === 'release' || drawing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Save &amp; release
               </button>
             )}
             <button onClick={onClose} className="btn-ghost p-2" aria-label="Close" disabled={saving !== null}>
@@ -977,36 +1028,48 @@ export function ManufacturingOrderDialog({
             <button
               type="button"
               className="btn-primary"
-              onClick={() => void save(false)}
-              disabled={busy}
+              onClick={() => void attempt(false)}
+              disabled={busy || drawing}
               data-hotkey="save"
               aria-keyshortcuts="Control+S Meta+S"
               title="Save the changes (Ctrl+S)"
             >
-              {saving === 'draft' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save changes
+              {saving === 'draft' || drawing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save changes
             </button>
           ) : (
             <>
               <button
                 type="button"
                 className="btn-secondary"
-                onClick={() => void save(false)}
-                disabled={busy}
+                onClick={() => void attempt(false)}
+                disabled={busy || drawing}
                 data-hotkey="save"
                 aria-keyshortcuts="Control+S Meta+S"
                 title="Save as draft (Ctrl+S)"
               >
-                {saving === 'draft' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
+                {saving === 'draft' || drawing ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />}
                 <span className="sm:hidden">Draft</span>
                 <span className="hidden sm:inline">Save as draft</span>
               </button>
-              <button type="button" className="btn-primary" onClick={() => void save(true)} disabled={busy} title={releaseBlocker ?? undefined}>
-                {saving === 'release' ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Save &amp; release
+              <button type="button" className="btn-primary" onClick={() => void attempt(true)} disabled={busy || drawing} title={releaseBlocker ?? undefined}>
+                {saving === 'release' || drawing ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />} Save &amp; release
               </button>
             </>
           )}
         </div>
       </div>
+      <PreviewConfirmDialog
+        preview={preview}
+        docName="Manufacturing Order"
+        docType="MO"
+        number={saved?.moNumber}
+        actionNote={
+          preview.value?.release ? 'Saves the order and releases it to the floor.' : saved ? 'Saves the changes to this order.' : 'Saves the order as a draft.'
+        }
+        onConfirm={(a) => save(a.release, a.body)}
+      >
+        {(_header, a) => <MoSummaryCard data={a.sheet} />}
+      </PreviewConfirmDialog>
     </div>,
     document.body
   )
