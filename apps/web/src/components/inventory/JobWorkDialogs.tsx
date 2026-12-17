@@ -3032,13 +3032,13 @@ function ReceiveChallanDialog({
               <tr>
                 <th style={{ width: 36 }}>#</th>
                 <th>Sent</th>
-                <th style={{ textAlign: 'right' }}>Still out</th>
-                <th style={{ textAlign: 'right' }}>Settling</th>
+                <th className="text-right">Still out</th>
+                <th className="text-right">Settling</th>
                 <th>Came back as</th>
-                <th style={{ textAlign: 'right' }}>Good back</th>
-                <th style={{ textAlign: 'right' }}>Rejected</th>
-                <th style={{ textAlign: 'right' }}>Damaged</th>
-                <th style={{ textAlign: 'right' }}>Wasted</th>
+                <th className="text-right">Good back</th>
+                <th className="text-right">Rejected</th>
+                <th className="text-right">Damaged</th>
+                <th className="text-right">Wasted</th>
                 <th>Into store</th>
               </tr>
             </thead>
