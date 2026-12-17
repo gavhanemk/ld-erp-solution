@@ -3,6 +3,8 @@ import { BomReusePanel, type BomReuseHandle } from './BomReusePanel'
 // Loaded when first opened: a new routing for this style, made over this form.
 const RoutingFormDialog = dynamic(() => import('./RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
 import { nextBomVersion } from './bomVersion'
+import { ColourPicker } from '@/components/sales/ColourPicker'
+import { Dot } from '@/components/purchase/VariantChips'
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import dynamic from 'next/dynamic'
@@ -260,11 +262,13 @@ interface Props {
   startStep?: 1 | 2 | 3
   /**
    * A new BOM started from an order line (16 Dec 2026, the owner: make the
-   * BOM without leaving the sales order or MO): its style and colours already
-   * picked. Ignored when a record is given.
+   * BOM without leaving the sales order or MO): its style already picked,
+   * every one of the style's colours ticked the same as from Masters (17 Dec
+   * 2026, the owner: "style wise bom not colour wise" — a BOM made from one
+   * coloured line is not that colour's alone unless it is later narrowed by
+   * hand). Ignored when a record is given.
    */
   forStyleId?: string
-  forColours?: string[]
   /**
    * Opened over another dialog (a quotation). The form frame already sits
    * above the one behind it; kept so the caller's prop still type-checks.
@@ -454,7 +458,6 @@ export function BomFormDialog({
   record,
   startStep = 1,
   forStyleId,
-  forColours,
   presetStyle,
   lockStyle = false,
   presetColours,
@@ -579,11 +582,12 @@ export function BomFormDialog({
     setCurrent(record ?? null)
     setStep(canCost ? startStep : 1)
     setStyleId(record?.styleId ?? forStyleId ?? presetStyle?.id ?? '')
-    // Its colours, the first first; a BOM from before has its one colour. One
-    // started from an order line: the line's colour.
-    setColours(record ? [...new Set([record.color ?? '', ...(record.colors ?? [])].filter((c) => c.trim()))] : (forColours ?? presetColours ?? []).filter((c) => c.trim()))
-    // Started from an order line, its colours stand: the style's others are not ticked for it.
-    defaultedFor.current = !record && forStyleId && forColours?.length ? forStyleId : ''
+    // Its colours, the first first; a BOM from before has its one colour.
+    // Fresh, a sample's own preset (its colours with no BOM yet) if one was
+    // given; otherwise left for the effect below to tick every one of the
+    // style's own, once the style resolves.
+    setColours(record ? [...new Set([record.color ?? '', ...(record.colors ?? [])].filter((c) => c.trim()))] : (presetColours ?? []).filter((c) => c.trim()))
+    defaultedFor.current = ''
     setNotes(record?.notes ?? '')
     setAddedKey(null)
     const startLines: EditLine[] = record?.lines?.length
@@ -1472,16 +1476,6 @@ export function BomFormDialog({
                 Colours
                 {styleColours.length > 0 && <span className="ml-0.5 text-red-400">*</span>}
               </span>
-              {!isEdit && styleColours.length > 1 && (
-                <>
-                  <button type="button" className="text-primary text-xs font-medium hover:underline" onClick={() => setColours(styleColours)}>
-                    Tick all
-                  </button>
-                  <button type="button" className="text-primary text-xs font-medium hover:underline" onClick={() => setColours([])}>
-                    Untick all
-                  </button>
-                </>
-              )}
               {colourOptions.length > 0 && (
                 <span className="text-muted-foreground ml-auto text-xs tabular-nums">
                   {colours.length} of {colourOptions.length} ticked
@@ -1492,32 +1486,28 @@ export function BomFormDialog({
               <p className="form-readout text-muted-foreground mt-1.5 min-h-[2.625rem] text-sm">
                 {!styleId ? 'Pick a style first' : 'No colours on this style'}
               </p>
-            ) : (
+            ) : isEdit ? (
+              // Fixed once approved: the colours a BOM is for are set at creation,
+              // never edited (another colour is made by copying this BOM instead),
+              // so there's nothing to search or tick here — just what it's for.
               <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Colours" id="bom-colour">
-                {colourOptions.map((c) => {
-                  const ticked = colours.includes(c)
-                  return (
-                    <button
-                      key={c}
-                      type="button"
-                      aria-pressed={ticked}
-                      data-colour={c}
-                      // Like the style, the colours are what this BOM is. Another
-                      // colour is made by copying, so each keeps its own history.
-                      disabled={isEdit}
-                      onClick={() => setColours((cur) => (cur.includes(c) ? cur.filter((x) => x !== c) : colourOptions.filter((x) => x === c || cur.includes(x))))}
-                      className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm transition-colors disabled:cursor-not-allowed ${
-                        ticked ? 'border-primary bg-primary/10 text-foreground' : 'border-border text-muted-foreground hover:border-primary/40'
-                      } ${isEdit && !ticked ? 'opacity-50' : ''}`}
-                    >
-                      <span className={`flex h-4 w-4 items-center justify-center rounded border ${ticked ? 'border-primary bg-primary text-primary-foreground' : 'border-border'}`}>
-                        {ticked && <Check size={11} />}
-                      </span>
-                      {c}
-                    </button>
-                  )
-                })}
+                {colours.map((c) => (
+                  <span key={c} className="border-primary bg-primary/10 text-foreground flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-sm">
+                    <Dot name={c} />
+                    {c}
+                  </span>
+                ))}
               </div>
+            ) : (
+              // A style can have many colours (one per shade a customer orders in);
+              // a long tickbox grid got unreadable, so this searches as you type.
+              <ColourPicker
+                className="form-input mt-1.5 h-9 w-full px-2.5 text-sm sm:w-80"
+                label="Colours"
+                choices={colourOptions.map((c) => ({ id: c, colour: c, code: '' }))}
+                picked={colours}
+                onChange={setColours}
+              />
             )}
             {fieldErrors.color && <p className="mt-1 text-xs text-red-400">{fieldErrors.color}</p>}
             {styleId && colourOptions.length > 0 && (
@@ -2571,11 +2561,14 @@ export function BomFormDialog({
             ) : undefined
           }
         >
-          <div className="space-y-2 px-1 py-1">
-            <p className="text-sm text-foreground">
-              Orders and MOs use only an approved BOM, so this one is <b>not in use yet</b>.
-              {revisedFrom ? ` Until it is approved, v${revisedFrom} stays in use.` : ''}
-            </p>
+          <div className="space-y-3">
+            <div className="flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
+              <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
+              <p className="text-sm text-foreground">
+                Orders and MOs use only an approved BOM, so this one is <b>not in use yet</b>.
+                {revisedFrom ? ` Until it is approved, v${revisedFrom} stays in use.` : ''}
+              </p>
+            </div>
             <p className="text-sm text-muted-foreground">
               {mayApprove
                 ? 'Review it now and approve it, or approve it later from Bill of Materials → Drafts.'

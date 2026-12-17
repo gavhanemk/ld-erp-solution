@@ -136,7 +136,6 @@ export function OrderBomWindow({ ask, onClose, onChanged }: { ask: OrderBomAsk |
       stacked
       record={record}
       forStyleId={ask.styleId}
-      forColours={ask.colour ? [ask.colour] : []}
       startStep={ask.step ?? 1}
       onSaved={() => onChanged()}
       onClose={() => {
