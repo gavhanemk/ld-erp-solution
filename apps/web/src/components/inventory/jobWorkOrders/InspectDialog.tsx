@@ -704,7 +704,7 @@ export function InspectDialog({
                                           <tr>
                                             <th className="w-[30%]">Check</th>
                                             <th className="w-[140px]">Result</th>
-                                            <th className="w-[150px] text-right">Failed On</th>
+                                            <th className="w-[150px] text-right">Qty Failed</th>
                                             <th>Why It Failed</th>
                                           </tr>
                                         </thead>

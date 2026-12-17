@@ -444,7 +444,7 @@ export function StickersBackBlock({
                         <Qty label={`${r.code}: short`} value={r.short} onChange={(v) => setRoll(i, { short: v })} uom={inUom} />
                       ) : (
                         <div className="text-muted-foreground pt-2.5 text-right text-[11px]" title="The rest stays there on this sticker">
-                          {fmt(round3(r.still - accountedOf(r)))} stays
+                          {fmt(round3(r.still - accountedOf(r)))} {inUom} stays
                         </div>
                       )}
                     </td>

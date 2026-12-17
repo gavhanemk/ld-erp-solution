@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { AlertCircle, CheckCircle2, Scale } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
+import { Section } from '@/components/purchase/Section'
 import { qty } from './orderTypes'
 
 /*
@@ -83,13 +84,9 @@ export function MaterialBalance({ orderId, version }: { orderId: string; version
   )
 
   return (
-    <div className="glass-card overflow-hidden p-0">
-      <div className="border-b border-border px-4 py-3">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <Scale size={15} className="text-primary" /> Material balance
-        </h2>
-        <p className="mt-0.5 text-xs text-muted-foreground">Where everything sent is now, and what happened to what came back. Each row adds up; the tick shows it does.</p>
-      </div>
+    <Section icon={Scale} title="Material balance">
+      <p className="-mt-1 mb-2 text-xs text-muted-foreground">Where everything sent is now, and what happened to what came back. Each row adds up; the tick shows it does.</p>
+      <div className="-mx-4 -mb-3.5 -mt-1">
       {error ? (
         <p className="px-4 py-4 text-sm text-red-500">{error}</p>
       ) : !lines ? (
@@ -205,6 +202,7 @@ export function MaterialBalance({ orderId, version }: { orderId: string; version
           </div>
         </>
       )}
-    </div>
+      </div>
+    </Section>
   )
 }

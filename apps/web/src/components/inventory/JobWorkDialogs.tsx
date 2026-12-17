@@ -694,15 +694,6 @@ export function SendJobWorkDialog({
   // the same fabric issued to the floor and sent to a job worker is sent twice (owner, 15 Dec 2026).
   const forMo = order ? order.mo : quick && forKind === 'MO' && mo ? { id: mo.id, moNumber: mo.moNumber } : null
   const moOut = useMoMaterialOut(forMo?.id, (order ? orderRows : lines).map((l) => l.itemId))
-  // An open order of theirs for the same process and the same MO or sales order: offered before a new one.
-  const sameOpen =
-    quick && operationId
-      ? sending?.orders.find(
-          (o) =>
-            o.process?.id === operationId &&
-            (forKind === 'MO' ? Boolean(moId) && o.mo?.id === moId : forKind === 'SO' ? Boolean(soId) && !o.mo && o.so?.id === soId : !o.mo && !o.so),
-        )
-      : undefined
   // Whose material a Quick order may carry: a customer's only for one of their own orders.
   const forCustomer =
     forKind === 'MO' && mo?.customerId
@@ -1058,6 +1049,9 @@ export function SendJobWorkDialog({
         {rollsOf(line) && !line.rolls.length && (
           <p className="text-muted-foreground mt-1 text-right text-[11px]">{theirs(line) ? 'pick the rolls below' : 'or pick its rolls below'}</p>
         )}
+        {!fromWarehouseId && line.itemId && !line.rolls.length && (
+          <p className="text-muted-foreground mt-1 text-right text-[11px]">pick "Leaves from" to see its rolls, if this item is tracked that way</p>
+        )}
         {over && <p className="mt-1 text-right text-[11px] text-red-500">More than the store has</p>}
       </>
     )
@@ -1234,34 +1228,17 @@ export function SendJobWorkDialog({
               <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">No job workers yet: switch on “Job worker” on a supplier in Masters → Suppliers.</span>
             )}
           </label>
-          <label className="block min-w-0">
+          <div className="block min-w-0">
             <span className="form-label">Job work order</span>
-            <SmartSelect className="form-input" value={orderPick} onChange={(e) => setOrderPick(e.target.value)} disabled={!sending} aria-label="Job work order">
-              {!sending && <option value="">{!jobWorkerId ? 'Pick the job worker first' : 'Loading...'}</option>}
-              {/* The usual choice, and the default: the order is made with the challan (owner, 15 Dec 2026). */}
-              {sending && (
-                <option value={QUICK} data-sub="Made automatically when you send">
-                  New order, made with this challan
-                </option>
-              )}
-              {sending?.orders.map((o) => (
-                <option
-                  key={o.id}
-                  value={o.id}
-                  data-sub={[o.process?.name ?? 'No process', forOf(o), o.expectedBy ? `due back ${dmy(o.expectedBy)}` : null].filter(Boolean).join(' · ')}
-                >
-                  {o.orderNumber}
-                </option>
-              ))}
-            </SmartSelect>
-            {sending && (
-              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
-                {sending.orders.length
-                  ? `The order is made with this challan, or pick one of ${workerName}'s ${sending.orders.length} open ${sending.orders.length === 1 ? 'order' : 'orders'}.`
-                  : 'The order is made with this challan.'}
-              </span>
-            )}
-          </label>
+            {/* One Send out, one order, always — no mid-form choice to attach to something already
+                open (owner, 17 Dec 2026). The one exception, opening this dialog already pointed at
+                a specific order from its own row on the Orders tab, is a separate, unambiguous
+                entry point (`openedOn`/`order`) and is shown read-only here, not a picker. */}
+            <span className={shownCls}>{order ? order.orderNumber : !sending ? (jobWorkerId ? 'Loading...' : 'Pick the job worker first') : 'New order, made with this challan'}</span>
+            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+              {order ? `Opened from the Orders tab, for ${workerName}.` : 'A new one is made automatically every time you send.'}
+            </span>
+          </div>
           <label className="block min-w-0">
             <Req>Leaves from</Req>
             {storeSelect(fromWarehouseId, setFromWarehouseId, toWarehouseId, 'Leaves from')}
@@ -1314,7 +1291,7 @@ export function SendJobWorkDialog({
               <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From order {order.orderNumber}</span>
             </div>
             <div className="block min-w-0">
-              <span className="form-label">For</span>
+              <span className="form-label">Purpose</span>
               <span className={shownCls}>
                 {forOf(order)}
                 {order.so ? ` · ${order.so.customer}` : ''}
@@ -1348,7 +1325,7 @@ export function SendJobWorkDialog({
                 </span>
               </label>
               <label className="block min-w-0">
-                <span className="form-label">For</span>
+                <span className="form-label">Purpose</span>
                 <SmartSelect
                   className="form-input"
                   value={forKind}
@@ -1357,7 +1334,7 @@ export function SendJobWorkDialog({
                     setMoId('')
                     setSoId('')
                   }}
-                  aria-label="For"
+                  aria-label="Purpose"
                 >
                   <option value="STOCK">Stock (no order)</option>
                   <option value="MO">A manufacturing order</option>
@@ -1401,16 +1378,6 @@ export function SendJobWorkDialog({
                 {operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.
               </p>
             )}
-            {sameOpen && (
-              <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground">
-                <span>
-                  {sameOpen.orderNumber} is open for {operation?.name ?? sameOpen.process?.name} —
-                </span>
-                <button type="button" className="btn-secondary h-7 text-xs" onClick={() => setOrderPick(sameOpen.id)}>
-                  Use it
-                </button>
-              </p>
-            )}
           </>
         )}
       </Section>
@@ -1443,7 +1410,7 @@ export function SendJobWorkDialog({
                 <tr>
                   <th style={{ width: 36 }}>#</th>
                   <th>Item</th>
-                  <th>Whose</th>
+                  <th>Whose stock</th>
                   <th style={{ textAlign: 'right' }}>{fromName ? `In ${fromName}` : 'In the store'}</th>
                   <th style={{ textAlign: 'right' }}>Still to send</th>
                   <th style={{ textAlign: 'right' }}>Send now</th>
@@ -2595,7 +2562,6 @@ export function ReceiveJobWorkDialog({
                                 <span className="form-label">Unworked back</span>
                                 {qtyBox(r.unworked, (v) => setRow(p.orderLineId, { unworked: v }), `Unworked back: ${p.inputItem.name}`, inUom(p))}
                               </label>
-                              {damagedBox}
                             </>
                           )}
                           {mixed && challanPick}
@@ -2603,7 +2569,7 @@ export function ReceiveJobWorkDialog({
 
                         {r.more && (
                           <div className="mt-2 grid grid-cols-1 gap-x-3 gap-y-2 border-t border-border/60 pt-2 sm:grid-cols-2 lg:grid-cols-4">
-                            {!conv && damagedBox}
+                            {damagedBox}
                             {conv && (
                               <>
                                 <label className="block min-w-0">
@@ -2965,7 +2931,7 @@ function ReceiveChallanDialog({
     <FormFrame
       icon={Undo2}
       title={`Receive back ${challan.challanNumber}`}
-      subtitle={`${challan.process} at ${challan.jobWorker.name}. A challan from before job work orders, so it is taken back on its own. Good + rejected + damaged + wasted must add up to what is being settled. Rejected comes into the store held, apart from the good; damaged pieces can be charged to the unit on a debit note. If the unit made something of it, change the item that came back.`}
+      subtitle={`${challan.process} at ${challan.jobWorker.name} — from before job work orders, so it is taken back on its own. Good, rejected, damaged and wasted must add up to what is being settled. Rejected goods come in held, apart from the good ones. Damaged pieces can be charged to the unit on a debit note. If the unit made something different from what went out, change the item here.`}
       width="max-w-6xl"
       primary={takeButton}
       footer={
@@ -3029,13 +2995,13 @@ function ReceiveChallanDialog({
               <tr>
                 <th style={{ width: 36 }}>#</th>
                 <th>Sent</th>
-                <th style={{ textAlign: 'right' }}>Still out</th>
-                <th style={{ textAlign: 'right' }}>Settling</th>
+                <th className="text-right">Still out</th>
+                <th className="text-right">Settling</th>
                 <th>Came back as</th>
-                <th style={{ textAlign: 'right' }}>Good back</th>
-                <th style={{ textAlign: 'right' }}>Rejected</th>
-                <th style={{ textAlign: 'right' }}>Damaged</th>
-                <th style={{ textAlign: 'right' }}>Wasted</th>
+                <th className="text-right">Good back</th>
+                <th className="text-right">Rejected</th>
+                <th className="text-right">Damaged</th>
+                <th className="text-right">Wasted</th>
                 <th>Into store</th>
               </tr>
             </thead>

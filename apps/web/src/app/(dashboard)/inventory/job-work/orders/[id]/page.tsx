@@ -2,9 +2,10 @@
 
 import { use, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, ArrowLeft, Ban, CheckCircle2, ClipboardCheck, Factory, Loader2, PackageCheck, Pencil, PencilLine, Printer, RefreshCw, Send, X } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Ban, Boxes, CheckCircle2, ClipboardCheck, Factory, History as HistoryIcon, Loader2, PackageCheck, Pencil, PencilLine, Printer, Receipt as ReceiptIcon, RefreshCw, Send, X } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
+import { Section } from '@/components/purchase/Section'
 import { JobWorkOrderDialog } from '@/components/inventory/jobWorkOrders/JobWorkOrderDialog'
 import { AmendOrderDialog, CancelOrderDialog } from '@/components/inventory/jobWorkOrders/OrderDialogs'
 import { CancelInspectionDialog, InspectDialog } from '@/components/inventory/jobWorkOrders/InspectDialog'
@@ -139,6 +140,10 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
   // A Production Floor order (R58): its bundles go out and come back on the floor; here it is amended, settled and billed.
   const floor = order?.source === 'FLOOR'
   const open = order && !floor && ['RELEASED', 'IN_PROGRESS'].includes(order.status)
+  // Something to receive means something actually went out: a cancelled-challan order has none, even
+  // while its own status is still RELEASED/IN_PROGRESS (owner, 17 Dec 2026 — the button was showing
+  // with nothing of this order's own to receive).
+  const sentSomething = (order?.challans ?? []).some((c) => c.status !== 'CANCELLED')
   const floorOpen = floor && ['IN_PROGRESS', 'OPEN'].includes(order.status)
   const closeOrder = async () => {
     if (!order) return
@@ -237,9 +242,11 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
           )}
           {open && maySend && (
             <>
-              <button className="btn-secondary" onClick={() => setDialog('receive')}>
-                <PackageCheck size={15} /> Receive back
-              </button>
+              {sentSomething && (
+                <button className="btn-secondary" onClick={() => setDialog('receive')}>
+                  <PackageCheck size={15} /> Receive back
+                </button>
+              )}
               <button className="btn-primary" onClick={() => setDialog('send')}>
                 <Send size={15} /> Send out
               </button>
@@ -277,14 +284,15 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
 
       {order && (
         <>
-          <div className="glass-card grid grid-cols-1 gap-x-6 gap-y-3 p-4 text-sm sm:grid-cols-2 lg:grid-cols-4">
+          <Section icon={Factory} title="Order details">
+          <div className="grid grid-cols-1 gap-x-6 gap-y-3 text-sm sm:grid-cols-2 lg:grid-cols-4">
             <Fact label="Job worker">
               <Link href={`/print/job-work-statement?jobWorkerId=${order.jobWorker.id}`} target="_blank" className="hover:text-teal-400">
                 {order.jobWorker.name}
               </Link>
             </Fact>
             <Fact label="Process">{order.process?.name ?? '—'}</Fact>
-            <Fact label="For">{order.mo ? `${order.mo.moNumber}${order.so ? ` · ${order.so.soNumber}` : ''}` : order.so ? `${order.so.soNumber} · ${order.so.customer}` : 'Stock'}</Fact>
+            <Fact label="Purpose">{order.mo ? `${order.mo.moNumber}${order.so ? ` · ${order.so.soNumber}` : ''}` : order.so ? `${order.so.soNumber} · ${order.so.customer}` : 'Stock'}</Fact>
             <Fact label="Due back">{order.expectedBy ? formatDate(order.expectedBy) : '—'}</Fact>
             <Fact label="Rate">
               {order.needsRate ? (
@@ -301,7 +309,7 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
             <Fact label="What comes back">{order.mode === 'CONVERTS' ? 'Something else made from it, by a yield' : 'The same item, one step on'}</Fact>
             <Fact label="Process loss allowed">{qty(order.lossNormPct)}%</Fact>
             <Fact label="Inspection">{order.inspectionRequired ? 'What comes back is inspected' : 'Not inspected: received counts as passed'}</Fact>
-            <Fact label="Made">
+            <Fact label="Created">
               {formatDate(order.createdAt)} · {order.createdBy.name}
             </Fact>
             {order.releasedAt && (
@@ -323,22 +331,26 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </Fact>
             )}
           </div>
+          </Section>
 
           {floor && (
-            <p className="glass-card text-muted-foreground p-3 text-sm">
+            <Section icon={Boxes} title="Items">
+            <p className="text-muted-foreground text-sm">
               Bundles of {order.mo?.moNumber ?? 'the MO'}
               {order.step ? ` for ${order.step.name}` : ''} go to {order.jobWorker.name} and come back on the Production Floor, on that stage&apos;s sheet. What they are owed
               for the pieces passed, and what they pay for damaged ones, is settled and billed below.
             </p>
+            </Section>
           )}
           {!floor && (
-          <div className="glass-card overflow-x-auto">
+          <Section icon={Boxes} title="Items">
+          <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
             <table className="data-table">
               <thead>
                 <tr>
                   <th style={{ width: 28 }}>#</th>
-                  <th>Goes out</th>
-                  <th>Whose</th>
+                  <th>Item</th>
+                  <th>Whose stock</th>
                   <th style={{ textAlign: 'right' }}>Planned</th>
                   <th style={{ textAlign: 'right' }}>Sent</th>
                   <th style={{ textAlign: 'right' }}>Still to send</th>
@@ -381,17 +393,18 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
               </tbody>
             </table>
           </div>
+          </Section>
           )}
 
           {!floor && <MaterialBalance orderId={order.id} version={reads} />}
 
           {!floor && (
-          <div className="glass-card overflow-x-auto">
-            <h2 className="px-4 pt-4 text-sm font-semibold">Challans</h2>
+          <Section icon={Send} title="Challans">
             {(order.challans ?? []).length === 0 ? (
-              <p className="text-muted-foreground px-4 pb-4 pt-2 text-sm">Nothing has gone out on it yet.{open && maySend ? ' Send out sends the goods on this order.' : ''}</p>
+              <p className="text-muted-foreground text-sm">Nothing has gone out on it yet.{open && maySend ? ' Send out sends the goods on this order.' : ''}</p>
             ) : (
-              <table className="data-table mt-2">
+              <div className="-mx-4 -mb-3.5 -mt-3 overflow-x-auto">
+              <table className="data-table">
                 <thead>
                   <tr>
                     <th>Challan No</th>
@@ -429,17 +442,17 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                   })}
                 </tbody>
               </table>
+              </div>
             )}
-          </div>
+          </Section>
           )}
 
           {!floor && (
-          <div className="glass-card overflow-x-auto p-0">
-            <h2 className="px-4 pt-4 text-sm font-semibold">Receipts</h2>
+          <Section icon={PackageCheck} title="Receipts">
             {(order.receipts ?? []).length === 0 ? (
-              <p className="text-muted-foreground px-4 pb-4 pt-2 text-sm">Nothing has come back on it yet.{open && maySend ? ' Receive back records what arrives.' : ''}</p>
+              <p className="text-muted-foreground text-sm">Nothing has come back on it yet.{open && maySend ? ' Receive back records what arrives.' : ''}</p>
             ) : (
-              <div className="divide-y divide-border">
+              <div className="-mx-4 -mb-3.5 -mt-3 divide-y divide-border">
                 {(order.receipts ?? []).map((r) => (
                   <Receipt
                     key={r.id}
@@ -453,14 +466,13 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 ))}
               </div>
             )}
-          </div>
+          </Section>
           )}
 
           {/* What became of each receipt's process loss (Phase 7). */}
           {!floor && <ScrapSection orderId={order.id} />}
 
-          <div className="glass-card p-4">
-            <h2 className="mb-2 text-sm font-semibold">History</h2>
+          <Section icon={HistoryIcon} title="History">
             {history.length === 0 ? (
               <p className="text-muted-foreground text-sm">Nothing recorded yet.</p>
             ) : (
@@ -474,17 +486,16 @@ export default function JobWorkOrderPage({ params }: { params: Promise<{ id: str
                 ))}
               </ul>
             )}
-          </div>
+          </Section>
         </>
       )}
 
       {order && dialog === 'edit' && <JobWorkOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}
       {/* Settle (Phase 4): what the job worker pays for, charges not billed, and the bill. */}
       {order && can('purchase', 'view') && order.status !== 'DRAFT' && order.status !== 'CANCELLED' && (
-        <div className="space-y-2">
-          <h2 className="text-base font-semibold text-foreground">Settle and bill</h2>
+        <Section icon={ReceiptIcon} title="Settle and bill">
           <SettleTab key={settleKey} orderId={order.id} onChanged={() => void load()} />
-        </div>
+        </Section>
       )}
 
       {order && dialog === 'amend' && <AmendOrderDialog order={order} onClose={() => setDialog(null)} onSaved={saved} />}

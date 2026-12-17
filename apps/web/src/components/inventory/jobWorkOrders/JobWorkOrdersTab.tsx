@@ -44,6 +44,11 @@ import { ORDER_STATUS, itemLabel, qty, rateText, type JobWorkOrder, type OrderFi
  * Floor's (marked Floor, R58). Every figure is R17's, as in the reports.
  */
 
+/** The sideways bar, easy to find and grab, as on Goods Receipt — kept in view by `fitScreen` instead of sitting under the fold. */
+const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
+/** Room kept under the table for the page numbers. */
+const TABLE_FOOT_ROOM = 72
+
 type FilterKey = 'status' | 'worker' | 'process' | 'source'
 
 const STATUS_CHOICES: FilterChoice[] = [
@@ -250,7 +255,7 @@ export function JobWorkOrdersTab() {
               setPage(1)
             }}
             aria-label="From"
-            title="Made from"
+            title="Created from"
           />
           <span className="text-xs text-muted-foreground">to</span>
           <input
@@ -264,7 +269,7 @@ export function JobWorkOrdersTab() {
               setPage(1)
             }}
             aria-label="To"
-            title="Made up to"
+            title="Created up to"
           />
         </div>
         <SmartSelect
@@ -409,7 +414,7 @@ export function JobWorkOrdersTab() {
         ) : (
           <div className={`transition-opacity ${loading ? 'opacity-60' : ''}`}>
             {/* A size container, so "What goes out" can be exactly as wide as the list on screen (100cqw). */}
-            <ScrollableTable className="[container-type:inline-size]">
+            <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`[container-type:inline-size] ${EASY_SIDEWAYS_BAR}`}>
               <table className="data-table table-compact min-w-full">
                 <thead>
                   <tr className="bg-secondary">
@@ -418,7 +423,7 @@ export function JobWorkOrdersTab() {
                     <th className="whitespace-nowrap">Order Date</th>
                     <th className="whitespace-nowrap">Job Worker</th>
                     <th className="whitespace-nowrap">Process</th>
-                    <th className="whitespace-nowrap">For</th>
+                    <th className="whitespace-nowrap">Purpose</th>
                     <th className="whitespace-nowrap">Items</th>
                     <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Planned</th>
                     <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Sent</th>
@@ -466,7 +471,7 @@ export function JobWorkOrdersTab() {
                               </span>
                             )}
                           </td>
-                          <td className="whitespace-nowrap text-xs" title={`Made by ${o.createdBy.name}`}>
+                          <td className="whitespace-nowrap text-xs" title={`Created by ${o.createdBy.name}`}>
                             {formatDate(o.createdAt)}
                           </td>
                           <td className="whitespace-nowrap text-sm">{o.jobWorker.name}</td>
@@ -561,7 +566,7 @@ export function JobWorkOrdersTab() {
                                           <th>Code</th>
                                           <th>Item</th>
                                           <th>Size</th>
-                                          <th>Whose</th>
+                                          <th>Whose stock</th>
                                           <th className="text-right">Planned</th>
                                           <th className="text-right">Sent</th>
                                           <th className="text-right">To send</th>
