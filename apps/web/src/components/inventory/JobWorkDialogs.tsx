@@ -1247,21 +1247,25 @@ export function SendJobWorkDialog({
                   New order, made with this challan
                 </option>
               )}
-              {sending?.orders.map((o) => (
-                <option
-                  key={o.id}
-                  value={o.id}
-                  data-sub={[o.process?.name ?? 'No process', forOf(o), o.expectedBy ? `due back ${dmy(o.expectedBy)}` : null].filter(Boolean).join(' · ')}
-                >
-                  {o.orderNumber}
-                </option>
-              ))}
+              {sending && sending.orders.length > 0 && (
+                <optgroup label={`Already open with ${workerName}`}>
+                  {sending.orders.map((o) => (
+                    <option
+                      key={o.id}
+                      value={o.id}
+                      data-sub={[o.process?.name ?? 'No process', forOf(o), o.expectedBy ? `due back ${dmy(o.expectedBy)}` : null].filter(Boolean).join(' · ')}
+                    >
+                      {o.orderNumber}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </SmartSelect>
             {sending && (
               <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
                 {sending.orders.length
-                  ? `The order is made with this challan, or pick one of ${workerName}'s ${sending.orders.length} open ${sending.orders.length === 1 ? 'order' : 'orders'}.`
-                  : 'The order is made with this challan.'}
+                  ? `A new one is made automatically. Only pick an existing one if you want to add this to a batch already open with ${workerName}.`
+                  : 'A new one is made automatically.'}
               </span>
             )}
           </label>
