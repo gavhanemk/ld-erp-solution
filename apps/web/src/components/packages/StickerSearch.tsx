@@ -16,7 +16,7 @@ export interface FoundPackage {
   qty: number
   unit: string
   packType: string
-  item: { id: string; code: string; name: string } & ShadeFields
+  item: { id: string; code: string; name: string; style: string | null } & ShadeFields
   store: string
   rack: string | null
   lotNo: string | null
@@ -211,6 +211,7 @@ function FoundText({ p }: { p: FoundPackage }) {
 interface Options {
   items: Array<{ id: string; code: string; name: string } & ShadeFields>
   stores: Array<{ id: string; name: string }>
+  styles: Array<{ id: string; code: string; name: string }>
   suppliers: Array<{ id: string; name: string }>
   pos: Array<{ id: string; poNumber: string; supplierId: string }>
   /** poIds: every PO of a receipt — a Book GRN receipt has several (11 Dec 2026). */
@@ -221,9 +222,9 @@ interface Options {
   mos: Array<{ id: string; moNumber: string; soId: string | null }>
 }
 
-const KEYS = ['itemId', 'warehouseId', 'supplierId', 'poId', 'grnId', 'lot', 'rack', 'soId', 'moId'] as const
+const KEYS = ['itemId', 'warehouseId', 'supplierId', 'poId', 'grnId', 'lot', 'rack', 'styleId', 'soId', 'moId'] as const
 type Picks = Record<(typeof KEYS)[number], string> & { status: 'IN_STOCK' | 'ALL' }
-const EMPTY: Picks = { itemId: '', warehouseId: '', supplierId: '', poId: '', grnId: '', lot: '', rack: '', soId: '', moId: '', status: 'ALL' }
+const EMPTY: Picks = { itemId: '', warehouseId: '', supplierId: '', poId: '', grnId: '', lot: '', rack: '', styleId: '', soId: '', moId: '', status: 'ALL' }
 
 /**
  * Finding stickers from whatever is known about them, one dropdown a detail:
@@ -243,7 +244,7 @@ export function StickerFinder({ onOpen }: { onOpen: (code: string) => void }) {
     api
       .get<{ data: Options }>('/packages/find/options')
       .then((r) => setO(r.data))
-      .catch(() => setO({ items: [], stores: [], suppliers: [], pos: [], receipts: [], lots: [], racks: [], sos: [], mos: [] }))
+      .catch(() => setO({ items: [], stores: [], styles: [], suppliers: [], pos: [], receipts: [], lots: [], racks: [], sos: [], mos: [] }))
   }, [])
 
   const any = KEYS.some((k) => f[k])
@@ -300,6 +301,17 @@ export function StickerFinder({ onOpen }: { onOpen: (code: string) => void }) {
             {o?.items.map((i) => (
               <option key={i.id} value={i.id} data-sub={[i.code, itemShade(i)].filter(Boolean).join(' · ')}>
                 {i.name}
+              </option>
+            ))}
+          </SmartSelect>,
+        )}
+        {box(
+          'Style',
+          <SmartSelect className={cls} value={f.styleId} onChange={(e) => set({ styleId: e.target.value })} aria-label="Style">
+            <option value="">Any style</option>
+            {o?.styles.map((s) => (
+              <option key={s.id} value={s.id} data-sub={s.name}>
+                {s.code}
               </option>
             ))}
           </SmartSelect>,
@@ -437,7 +449,10 @@ export function StickerFinder({ onOpen }: { onOpen: (code: string) => void }) {
                           <td>
                             <span className="text-foreground">{p.item.name}</span>
                             {itemShade(p.item) && <span className="text-muted-foreground block text-xs">{itemShade(p.item)}</span>}
-                            <span className="text-muted-foreground block font-mono text-[11px]">{p.item.code}</span>
+                            <span className="text-muted-foreground block font-mono text-[11px]">
+                              {p.item.code}
+                              {p.item.style ? ` · ${p.item.style}` : ''}
+                            </span>
                           </td>
                           <td className="whitespace-nowrap text-right tabular-nums">{p.status === 'IN_STOCK' ? `${qtyText(p.qty)} ${p.unit}` : '—'}</td>
                           <td className="whitespace-nowrap text-sm">

@@ -28,7 +28,7 @@ import washLotRoutes from './washLots.routes'
 import paperCardRoutes from './paperCards.routes'
 import layGroupRoutes from './layGroups.routes'
 import { assertNotCancelling } from '../services/orderCancel.service'
-import { moChanges, moHistory } from '../services/moHistory.service'
+import { moChanges, moHistory, orderJourney } from '../services/moHistory.service'
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
@@ -279,6 +279,14 @@ async function shapeDirectLines(tx: Prisma.TransactionClient, input: { lines: Mo
       sizes: x.sizes.length ? { create: x.sizes.map((z) => ({ sizeId: z.sizeId, qty: z.qty })) } : undefined,
     })),
   }
+}
+
+/** The finished item a direct line's pieces are booked in as — the one `shapeDirectLines` itself picked it against. */
+async function directFinishedItem(db: Prisma.TransactionClient | typeof prisma, styleId: string, color: string | null) {
+  return db.item.findFirst({
+    where: { styleId, type: 'FINISHED_GOOD', isActive: true, variants: { none: {} }, ...(color ? { color: { equals: color, mode: 'insensitive' } } : {}) },
+    select: { id: true, code: true, name: true },
+  })
 }
 
 /** One of our own brands, switched on: what a direct order is made under. */
@@ -764,17 +772,61 @@ router.get('/orders/:id', requirePermission(MODULE, 'view'), async (req, res) =>
   await attachLateBoms(prisma, req.params.id)
   const order = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.id }, include: moInclude })
   if (!order) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
-  const [editBlock, detailsBlock, stages] = await Promise.all([
+  const [editBlock, detailsBlock, stages, lines] = await Promise.all([
     moEditBlock(prisma, order),
     moDetailsBlock(prisma, order),
     moStages(prisma, [{ ...order, soStatus: order.so?.status ?? null }]),
+    Promise.all(
+      order.lines.map(async (l) => ({
+        ...l,
+        // A line's draft BOM, still waiting for approval, to open and approve from this screen too.
+        draft: await findDraftBom(prisma, l.style.id, l.color),
+        // The style's currently approved BOM, so a line stuck on one just made obsolete can be offered it.
+        current: await findBom(prisma, l.style.id, l.color),
+        // The finished item its pieces are booked in as: an order line's own, or — a direct line has
+        // none — the one its style and colour already match (shapeDirectLines picked a line against it the same way).
+        item: l.soLine?.item ?? (l.soLineId ? null : await directFinishedItem(prisma, l.style.id, l.color)),
+      })),
+    ),
   ])
-  res.json({ success: true, data: { ...order, editBlock, detailsBlock, stage: stages.get(order.id)?.stage ?? order.status } })
+  res.json({ success: true, data: { ...order, lines, editBlock, detailsBlock, stage: stages.get(order.id)?.stage ?? order.status } })
+})
+
+/**
+ * PATCH /api/production/orders/:id/lines/:lineId/bom — a line stuck on a BOM
+ * version that is now obsolete takes the style's current approved one
+ * instead (17 Dec 2026, the owner: approving a revision never moves an
+ * order onto it on its own — this is that, done by hand, by whoever asked
+ * for it). Refused once work has really started (see moEditBlock), the same
+ * as any other plan change.
+ */
+router.patch('/orders/:id/lines/:lineId/bom', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { bomId } = z.object({ bomId: z.string().min(1) }).parse(req.body)
+  const { before, after, version } = await prisma.$transaction(async (tx) => {
+    const before = await tx.manufacturingOrder.findUnique({ where: { id: req.params.id }, include: moInclude })
+    if (!before) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+    const block = await moEditBlock(tx, before)
+    if (block) throw new AppError(block, 409, 'MO_STARTED')
+    const line = before.lines.find((l) => l.id === req.params.lineId)
+    if (!line) throw new AppError('That line is not on this order', 404, 'NOT_FOUND')
+    const current = await findBom(tx, line.styleId, line.color)
+    if (!current || current.id !== bomId) throw new AppError('That is no longer the style’s current approved BOM. Close this and open it again.', 409, 'BOM_NOT_CURRENT')
+    await tx.mOLine.update({ where: { id: line.id }, data: { bomId: current.id } })
+    const after = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: before.id }, include: moInclude })
+    return { before, after, version: current.version }
+  })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: after.id, before, after })
+  res.json({ success: true, message: `${before.moNumber}: that colour now takes its materials from BOM v${version}.`, data: after })
 })
 
 /** GET /api/production/orders/:id/history — who changed what on it, and when, newest first. */
 router.get('/orders/:id/history', requirePermission(MODULE, 'view'), async (req, res) => {
   res.json({ success: true, data: await moHistory(prisma, req.params.id) })
+})
+
+/** GET /api/production/orders/:id/journey — the whole order's story, quotation to sales order to this MO, oldest first. */
+router.get('/orders/:id/journey', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await orderJourney(prisma, req.params.id) })
 })
 
 /** Raises a manufacturing order inside the caller's transaction. Exported for the checks that roll it back. */
@@ -1181,7 +1233,7 @@ router.patch('/orders/:id/details', requirePermission(MODULE, 'edit'), async (re
       })
       for (const card of data.jobCards ?? []) {
         const mine = await tx.jobCard.findFirst({ where: { id: card.id, moId: before.id }, select: { id: true } })
-        if (!mine) throw new AppError(`That job card is not on ${before.moNumber}`, 404, 'NOT_FOUND')
+        if (!mine) throw new AppError(`That work card is not on ${before.moNumber}`, 404, 'NOT_FOUND')
         const { id, ...fields } = card
         await updateJobCard(tx, id, fields)
       }
@@ -1203,7 +1255,7 @@ router.patch('/orders/:id/details', requirePermission(MODULE, 'edit'), async (re
   for (const l of lays) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'CuttingOrder', entityId: l.now.id, before: l.was, after: l.now })
   const parts = [
     data.plannedStartDate !== undefined || data.plannedEndDate !== undefined || data.notes !== undefined ? 'dates and note' : null,
-    data.jobCards?.length ? `${data.jobCards.length} job card${data.jobCards.length === 1 ? '' : 's'}` : null,
+    data.jobCards?.length ? `${data.jobCards.length} work card${data.jobCards.length === 1 ? '' : 's'}` : null,
     data.cuttingIssues?.length ? `${data.cuttingIssues.length} lay${data.cuttingIssues.length === 1 ? '' : 's'} with cutting contractors` : null,
   ].filter(Boolean)
   res.json({ success: true, message: `${after.moNumber} details saved${parts.length ? `: ${parts.join(', ')}` : ''}.`, data: after })
@@ -1863,7 +1915,7 @@ export const raiseSchema = z.object({
 export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: string, data: z.infer<typeof raiseSchema>, userId: string) {
   const mo = await tx.manufacturingOrder.findUnique({
     where: { id: moId },
-    select: { id: true, moNumber: true, status: true, soId: true, so: { select: { soNumber: true } } },
+    select: { id: true, moNumber: true, status: true, soId: true, isJobWork: true, customerId: true, so: { select: { soNumber: true } } },
   })
   if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
   if (mo.status === 'DRAFT') throw new AppError(`Release ${mo.moNumber} before asking the store for its materials`, 409, 'NOT_RELEASED')
@@ -1881,20 +1933,26 @@ export async function raiseRequisitions(tx: Prisma.TransactionClient, moId: stri
 
   // Checked against the plan, so a double click or a stale screen cannot ask
   // for the same material twice, nor a customer's cloth be drawn for anyone
-  // but this order's customer. Rows the person switched to the other owner
-  // are switched here too before comparing.
+  // but this order's customer — its sales order's, or a direct job-work MO's
+  // own (17 Dec 2026: direct job work has no sales order to carry it).
+  // Rows the person switched to the other owner are switched here too before comparing.
   const so = mo.soId ? await tx.salesOrder.findUnique({ where: { id: mo.soId }, select: { customerId: true } }) : null
+  const orderCustomerId = so?.customerId ?? (mo.isJobWork ? mo.customerId : null)
   for (const l of data.lines) {
-    if (l.ownership === 'CUSTOMER_OWNED' && (!so || l.ownerCustomerId !== so.customerId)) {
+    if (l.ownership === 'CUSTOMER_OWNED' && (!orderCustomerId || l.ownerCustomerId !== orderCustomerId)) {
       throw new AppError("A customer's material can only be asked for on their own order", 400, 'WRONG_OWNER')
     }
   }
   await attachLateBoms(tx, mo.id)
   const first = await materialPlan(tx, mo.id)
+  // A job-work material the customer has part-sent is two rows of the one item, one each
+  // ownership (manufacturing.service: materialPlan's own split), so a row is only the one
+  // this line is actually asking against when its ownership matches too — matched on item
+  // alone, a swap meant for the shortfall's row would wrongly catch the customer's as well.
   const swap = new Set<string>()
   for (const l of data.lines) {
-    for (const r of first.rows.filter((x) => x.item.id === l.itemId)) {
-      if ((l.ownership ?? 'OWNED') !== r.defaultOwnership) swap.add(r.baseKey)
+    for (const r of first.rows.filter((x) => x.item.id === l.itemId && x.ownership === (l.ownership ?? 'OWNED'))) {
+      if (r.ownership !== r.defaultOwnership) swap.add(r.baseKey)
     }
   }
   const plan = swap.size ? await materialPlan(tx, mo.id, { swap }) : first

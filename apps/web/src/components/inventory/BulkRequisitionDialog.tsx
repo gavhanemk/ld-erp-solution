@@ -1,13 +1,16 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { CheckCircle2, CircleAlert, Loader2, PackageCheck, ShoppingCart, Tag, ThumbsUp, type LucideIcon } from 'lucide-react'
+import { CheckCircle2, CircleAlert, ClipboardList, Loader2, PackageCheck, ScanLine, ShoppingCart, Tag, ThumbsUp, type LucideIcon } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { StepInput } from '@/components/ui/StepInput'
+import { Section } from '@/components/purchase/Section'
 import { newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
+import { ScanIssue } from '@/components/packages/ScanIssue'
 import type { ProcessRequisition } from './ProcessDialog'
-import { noBuyBox, planRows, r3, spread, startingQty, type FulfilData } from './processPlan'
+import { noBuyBox, planRows, r3, shortOf, spread, startingQty, type FulfilData } from './processPlan'
 import { isAdminRole } from '@/lib/access'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { otherWayOut, type MoMaterialOut } from './MoMaterialWarning'
@@ -33,19 +36,60 @@ const WORDS: Record<BulkAction, { title: string; icon: LucideIcon; what: string;
     none: 'Nothing here is waiting for approval.',
   },
   indent: {
-    title: 'Put short items on the indent',
+    title: 'Bulk purchase indent',
     icon: ShoppingCart,
     what: 'What the store cannot give goes on the indent for the buyer, never below what a PO already covers. The buyer raises the PO from Purchase Orders → Select from indent.',
-    button: (n) => `Save ${n} ${n === 1 ? 'indent' : 'indents'}`,
+    // n is materials ticked here, not requisitions saved — picking across several requisitions
+    // is the point, so the button counts what was actually picked, not how many indents that becomes.
+    button: (n) => `Put ${n} ${n === 1 ? 'material' : 'materials'} on the indent`,
     none: 'Nothing here is short: the store has it, or it is already with Purchase.',
   },
   issue: {
     title: 'Issue what is in stock',
     icon: PackageCheck,
-    what: 'What the store has for each ticked requisition is issued to its department: stock kept aside for it first, then the store it asked, then the store with most free.',
-    button: (n) => `Issue ${n}`,
+    what: 'What the store has for each ticked item is issued to its department: stock kept aside for it first, then the store it asked, then the store with most free.',
+    // n is materials ticked, the same as indent's button — several requisitions' items handed over together.
+    button: (n) => `Issue ${n} ${n === 1 ? 'material' : 'materials'}`,
     none: 'Nothing here can be issued from stock yet.',
   },
+}
+
+/** One material, on one requisition, short enough to put on the indent — a row of the indent table. */
+interface BuyRow {
+  lineId: string
+  mrId: string
+  mrNumber: string
+  department: string
+  moNumber: string | null
+  styleNo: string | null
+  item: ShadeFields & { code: string; name: string }
+  unit: string
+  places: number
+  owed: number
+  free: number
+  short: number
+  onIndent: number
+  /** What the plan itself would buy — the box starts filled in with this, typed over to buy a different amount. */
+  suggested: number
+}
+
+/** One material, on one requisition, that the store can hand over now — a row of the issue table. */
+interface IssueRow {
+  lineId: string
+  mrId: string
+  mrNumber: string
+  department: string
+  moNumber: string | null
+  styleNo: string | null
+  item: ShadeFields & { id: string; code: string; name: string }
+  unit: string
+  owed: number
+  free: number
+  issuing: number
+  /** Where it comes from — one store, or more when what is free is spread over several. */
+  storesText: string
+  /** What the issue call itself sends for this one item: one line per store it is split across. */
+  lines: Array<{ lineId: string; warehouseId: string; issueQty: number }>
 }
 
 interface Plan {
@@ -59,12 +103,21 @@ interface Plan {
   outward?: OutwardRef
   /** Its MO's material already sent to a job worker on Send out: issuing it too sends it twice (owner, 15 Dec 2026). */
   warn?: string[]
+  /** Indent only: its short items, one row each, so the quantity to buy can be typed over before saving. */
+  buyRows?: BuyRow[]
+  /** Issue only: its items ready to hand over, one row each, with what it needs, has, and is giving. */
+  issueRows?: IssueRow[]
 }
 type Result = { ok: boolean; message: string; outward?: OutwardRef }
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 /** An item's name, its design no. and colour beside it when it has them: two "Cotton Twill" lines told apart. */
 const named = (i: ShadeFields & { name: string }) => (itemShade(i) ? `${i.name} (${itemShade(i)})` : i.name)
+/** A plan line is always "item: what happens to it" — split there, so the figure lines up instead of running on after the name. */
+const splitLine = (t: string) => {
+  const i = t.indexOf(': ')
+  return i === -1 ? { name: t, detail: '' } : { name: t.slice(0, i), detail: t.slice(i + 2) }
+}
 
 export function BulkRequisitionDialog({
   action,
@@ -88,60 +141,104 @@ export function BulkRequisitionDialog({
   const [count] = useState(mrs.length)
   const [plans, setPlans] = useState<Plan[] | null>(null)
   const [ticked, setTicked] = useState<Record<string, boolean>>({})
+  // Indent only: the table is of materials, not requisitions, so what is ticked and what each
+  // buys is kept per line — several requisitions' short items picked and typed over as one list.
+  const [rowTicked, setRowTicked] = useState<Record<string, boolean>>({})
+  const [buyQty, setBuyQty] = useState<Record<string, string>>({})
   const [results, setResults] = useState<Record<string, Result>>({})
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  // What each would do, worked out from the store's own figures before anything is pressed.
-  useEffect(() => {
-    let alive = true
-    const plan = async (mr: ProcessRequisition): Promise<Plan> => {
-      const base = { mr, lines: [] as string[], call: null, why: null }
-      if (action === 'approve') {
-        if (mr.status !== 'PENDING') return { ...base, why: 'Already decided.' }
-        if (mr.raisedBy?.id === me?.id && !admin) return { ...base, why: 'You raised it, so somebody else approves it.' }
-        return { ...base, lines: mr.lines.map((l) => `${named(l.item)}: ${fmt(Number(l.requestedQty))} ${l.item.uom.symbol}`), call: { method: 'patch', path: `/inventory/requisitions/${mr.id}/approve`, body: {} } }
-      }
-      if (mr.status !== 'APPROVED' || mr.closedAt || mr.issuedAt) return { ...base, why: mr.status === 'PENDING' ? 'Waiting for approval first.' : 'Nothing more is owed on it.' }
-      const canIssue = admin || (me?.id !== mr.raisedBy?.id && me?.id !== mr.approvedBy?.id)
-      if (action === 'issue' && !canIssue) return { ...base, why: 'You raised or approved it, so somebody else in the store issues it.' }
-      const res = await api.get<{ data: FulfilData }>(`/inventory/requisitions/${mr.id}/fulfil`)
-      const rows = planRows(mr.lines, res.data)
-      const start = startingQty(rows, canIssue)
-      if (action === 'indent') {
-        const buy = rows
-          .map((r) => ({ r, v: Number(start.buy[r.l.id] || 0) }))
-          .filter(({ r, v }) => !noBuyBox(r) && v > 0 && Math.abs(v - r.onIndent) > 1e-9)
-        if (!buy.length) return { ...base, why: 'Nothing short: the store has it, or it is already with Purchase.' }
-        return {
-          ...base,
-          lines: buy.map(({ r, v }) => `${named(r.l.item)}: ${fmt(v)} ${r.unit} to buy`),
-          call: { method: 'patch', path: `/inventory/requisitions/${mr.id}/plan`, body: { lines: buy.map(({ r, v }) => ({ lineId: r.l.id, buyQty: r3(v) })) } },
-        }
-      }
-      const give = rows.map((r) => ({ r, v: Number(start.issue[r.l.id] || 0) })).filter(({ v }) => v > 0)
-      if (!give.length) return { ...base, why: 'Nothing in stock for it yet.' }
-      const lines = give.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q })))
-      const storeName = (r: (typeof rows)[number], id: string) => r.stores.find((s) => s.id === id)?.name ?? 'store'
-      const warn = mr.mo
-        ? await api
-            .get<{ data: MoMaterialOut[] }>(`/inventory/job-work/mo-material?moId=${encodeURIComponent(mr.mo.id)}&itemIds=${encodeURIComponent(give.map(({ r }) => r.l.item.id).join(','))}`)
-            .then((x) => x.data.filter((o) => o.challans.length).map((o) => `${o.name}: ${otherWayOut(o, 'jobWork')}`))
-            .catch(() => [] as string[])
-        : []
+  // What one requisition would do, worked out from the store's own figures. Run once for every
+  // requisition the window opened with, and again for just one after a sticker is scanned off it.
+  const plan = async (mr: ProcessRequisition): Promise<Plan> => {
+    const base = { mr, lines: [] as string[], call: null, why: null }
+    if (action === 'approve') {
+      if (mr.status !== 'PENDING') return { ...base, why: 'Already decided.' }
+      if (mr.raisedBy?.id === me?.id && !admin) return { ...base, why: 'You raised it, so somebody else approves it.' }
+      return { ...base, lines: mr.lines.map((l) => `${named(l.item)}: ${fmt(Number(l.requestedQty))} ${l.item.uom.symbol}`), call: { method: 'patch', path: `/inventory/requisitions/${mr.id}/approve`, body: {} } }
+    }
+    if (mr.status !== 'APPROVED' || mr.closedAt || mr.issuedAt) return { ...base, why: mr.status === 'PENDING' ? 'Waiting for approval first.' : 'Nothing more is owed on it.' }
+    const canIssue = admin || (me?.id !== mr.raisedBy?.id && me?.id !== mr.approvedBy?.id)
+    if (action === 'issue' && !canIssue) return { ...base, why: 'You raised or approved it, so somebody else in the store issues it.' }
+    const res = await api.get<{ data: FulfilData }>(`/inventory/requisitions/${mr.id}/fulfil`)
+    const rows = planRows(mr.lines, res.data)
+    const start = startingQty(rows, canIssue)
+    if (action === 'indent') {
+      const buy = rows
+        .map((r) => ({ r, v: Number(start.buy[r.l.id] || 0) }))
+        .filter(({ r, v }) => !noBuyBox(r) && v > 0 && Math.abs(v - r.onIndent) > 1e-9)
+      if (!buy.length) return { ...base, why: 'Nothing short: the store has it, or it is already with Purchase.' }
       return {
         ...base,
-        warn,
-        lines: give.map(({ r, v }) => `${named(r.l.item)}: ${fmt(v)} ${r.unit} from ${[...spread(r, v).keys()].map((id) => storeName(r, id)).join(' and ')}`),
-        call: { method: 'post', path: `/inventory/requisitions/${mr.id}/issue`, body: { lines, requestId: newRequestId() } },
-        outward: { type: 'MR', id: mr.id, q: lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') },
+        lines: buy.map(({ r, v }) => `${named(r.l.item)}: ${fmt(v)} ${r.unit} to buy`),
+        call: { method: 'patch', path: `/inventory/requisitions/${mr.id}/plan`, body: { lines: buy.map(({ r, v }) => ({ lineId: r.l.id, buyQty: r3(v) })) } },
+        buyRows: buy.map(({ r, v }) => ({
+          lineId: r.l.id,
+          mrId: mr.id,
+          mrNumber: mr.mrNumber,
+          department: mr.department.name,
+          moNumber: mr.mo?.moNumber ?? null,
+          styleNo: r.l.styleNo ?? null,
+          item: r.l.item,
+          unit: r.unit,
+          places: r.places,
+          owed: r.owed,
+          free: r.free,
+          short: shortOf(r),
+          onIndent: r.onIndent,
+          suggested: v,
+        })),
       }
     }
+    const give = rows.map((r) => ({ r, v: Number(start.issue[r.l.id] || 0) })).filter(({ v }) => v > 0)
+    if (!give.length) return { ...base, why: 'Nothing in stock for it yet.' }
+    const lines = give.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q })))
+    const storeName = (r: (typeof rows)[number], id: string) => r.stores.find((s) => s.id === id)?.name ?? 'store'
+    const warn = mr.mo
+      ? await api
+          .get<{ data: MoMaterialOut[] }>(`/inventory/job-work/mo-material?moId=${encodeURIComponent(mr.mo.id)}&itemIds=${encodeURIComponent(give.map(({ r }) => r.l.item.id).join(','))}`)
+          .then((x) => x.data.filter((o) => o.challans.length).map((o) => `${o.name}: ${otherWayOut(o, 'jobWork')}`))
+          .catch(() => [] as string[])
+      : []
+    return {
+      ...base,
+      warn,
+      lines: give.map(({ r, v }) => `${named(r.l.item)}: ${fmt(v)} ${r.unit} from ${[...spread(r, v).keys()].map((id) => storeName(r, id)).join(' and ')}`),
+      call: { method: 'post', path: `/inventory/requisitions/${mr.id}/issue`, body: { lines, requestId: newRequestId() } },
+      outward: { type: 'MR', id: mr.id, q: lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') },
+      issueRows: give.map(({ r, v }) => {
+        const split = [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q }))
+        return {
+          lineId: r.l.id,
+          mrId: mr.id,
+          mrNumber: mr.mrNumber,
+          department: mr.department.name,
+          moNumber: mr.mo?.moNumber ?? null,
+          styleNo: r.l.styleNo ?? null,
+          item: r.l.item,
+          unit: r.unit,
+          owed: r.owed,
+          free: r.free,
+          issuing: v,
+          storesText: split.map((s) => storeName(r, s.warehouseId)).join(' + '),
+          lines: split,
+        }
+      }),
+    }
+  }
+
+  useEffect(() => {
+    let alive = true
     Promise.all(mrs.map((mr) => plan(mr).catch((err): Plan => ({ mr, lines: [], call: null, why: err instanceof ApiError ? err.message : 'Could not read its figures.' }))))
       .then((ps) => {
         if (!alive) return
         setPlans(ps)
         setTicked(Object.fromEntries(ps.filter((p) => p.call).map((p) => [p.mr.id, true])))
+        // Indent and issue start with nothing ticked: a table of many requisitions' materials asks
+        // to be picked deliberately, not acted on in full unless the person chooses Select all.
+        const rows = ps.flatMap((p) => p.buyRows ?? [])
+        setBuyQty(Object.fromEntries(rows.map((r) => [r.lineId, String(r.suggested)])))
       })
     return () => {
       alive = false
@@ -150,8 +247,91 @@ export function BulkRequisitionDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const chosen = (plans ?? []).filter((p) => p.call && ticked[p.mr.id] && !results[p.mr.id])
+  // After a sticker is scanned off one requisition's line (ScanIssue, in the issue table below),
+  // that one requisition's own figures are read again — the rest of the table is untouched.
+  const refreshOne = async (mrId: string) => {
+    const mr = mrs.find((m) => m.id === mrId)
+    if (!mr) return
+    try {
+      const updated = await plan(mr)
+      setPlans((ps) => (ps ? ps.map((p) => (p.mr.id === mrId ? updated : p)) : ps))
+    } catch {
+      // The table keeps what it last knew; the next tick or scan against it will surface any real problem.
+    }
+  }
+
+  const allBuyRows = (plans ?? []).flatMap((p) => p.buyRows ?? [])
+  // The table grouped by MO, each with its own short items under it — the requisition's own
+  // number still said on every row, but the order it belongs to only once, not on every line.
+  const buyGroups = (() => {
+    const m = new Map<string, { key: string; moNumber: string | null; rows: BuyRow[] }>()
+    for (const r of allBuyRows) {
+      const key = r.moNumber ?? '\0none'
+      const g = m.get(key) ?? { key, moNumber: r.moNumber, rows: [] }
+      g.rows.push(r)
+      m.set(key, g)
+    }
+    return [...m.values()]
+  })()
+  const buyTickedCount = allBuyRows.filter((r) => rowTicked[r.lineId]).length
+  const allBuyTicked = allBuyRows.length > 0 && buyTickedCount === allBuyRows.length
+  // What indent would actually do, worked out fresh from the table every time: every requisition
+  // with at least one of its rows ticked and typed over to more than zero, its own PATCH as
+  // before — the quantity typed replaces the plan's own suggestion, never adds to it.
+  const indentCalls: Array<{ mr: ProcessRequisition; call: NonNullable<Plan['call']>; outward?: OutwardRef }> = (plans ?? []).flatMap((p) => {
+    if (!p.buyRows?.length) return []
+    const lines = p.buyRows
+      .filter((r) => rowTicked[r.lineId])
+      .map((r) => ({ lineId: r.lineId, buyQty: r3(Number(buyQty[r.lineId] || 0)) }))
+      .filter((l) => l.buyQty > 0)
+    return lines.length ? [{ mr: p.mr, call: { method: 'patch', path: `/inventory/requisitions/${p.mr.id}/plan`, body: { lines } } }] : []
+  })
+
+  const allIssueRows = (plans ?? []).flatMap((p) => p.issueRows ?? [])
+  const issueGroups = (() => {
+    const m = new Map<string, { key: string; moNumber: string | null; rows: IssueRow[] }>()
+    for (const r of allIssueRows) {
+      const key = r.moNumber ?? '\0none'
+      const g = m.get(key) ?? { key, moNumber: r.moNumber, rows: [] }
+      g.rows.push(r)
+      m.set(key, g)
+    }
+    return [...m.values()]
+  })()
+  const issueTickedCount = allIssueRows.filter((r) => rowTicked[r.lineId]).length
+  const allIssueTicked = allIssueRows.length > 0 && issueTickedCount === allIssueRows.length
+  // What issue would actually do: every requisition with at least one of its items ticked, its
+  // own POST as before — just of the ticked items' own lines, not every item the plan found.
+  const issueCalls: Array<{ mr: ProcessRequisition; call: NonNullable<Plan['call']>; outward?: OutwardRef }> = (plans ?? []).flatMap((p) => {
+    if (!p.issueRows?.length) return []
+    const picked = p.issueRows.filter((r) => rowTicked[r.lineId])
+    const lines = picked.flatMap((r) => r.lines)
+    return lines.length
+      ? [
+          {
+            mr: p.mr,
+            call: { method: 'post', path: `/inventory/requisitions/${p.mr.id}/issue`, body: { lines, requestId: newRequestId() } },
+            outward: { type: 'MR' as const, id: p.mr.id, q: lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') },
+          },
+        ]
+      : []
+  })
+
+  const chosen: Array<{ mr: ProcessRequisition; call: NonNullable<Plan['call']>; outward?: OutwardRef }> =
+    action === 'indent'
+      ? indentCalls.filter((c) => !results[c.mr.id])
+      : action === 'issue'
+        ? issueCalls.filter((c) => !results[c.mr.id])
+        : (plans ?? []).flatMap((p) => (p.call && ticked[p.mr.id] && !results[p.mr.id] ? [{ mr: p.mr, call: p.call, outward: p.outward }] : []))
   const ran = Object.keys(results).length > 0
+  // The button's own count — materials ticked for indent and issue (several requisitions' items
+  // picked as one list), requisitions ticked for approve (there each is the one thing being decided).
+  const tickedRowCount =
+    action === 'indent'
+      ? allBuyRows.filter((r) => rowTicked[r.lineId] && r3(Number(buyQty[r.lineId] || 0)) > 0).length
+      : action === 'issue'
+        ? allIssueRows.filter((r) => rowTicked[r.lineId]).length
+        : chosen.length
 
   // One at a time, in order: each is its own save, and one refused does not stop the rest.
   const run = async () => {
@@ -177,13 +357,21 @@ export function BulkRequisitionDialog({
     <FormFrame
       icon={w.icon}
       title={w.title}
-      subtitle={`${count} ${count === 1 ? 'requisition' : 'requisitions'} from the list`}
-      width="max-w-3xl"
+      subtitle={
+        action === 'indent' && allBuyRows.length > 0
+          ? `${allBuyRows.length} ${allBuyRows.length === 1 ? 'material' : 'materials'} across ${count} ${count === 1 ? 'requisition' : 'requisitions'}`
+          : action === 'issue' && allIssueRows.length > 0
+            ? `${allIssueRows.length} ${allIssueRows.length === 1 ? 'material' : 'materials'} across ${count} ${count === 1 ? 'requisition' : 'requisitions'}`
+            : `${count} ${count === 1 ? 'requisition' : 'requisitions'} from the list`
+      }
+      width={action === 'indent' || action === 'issue' ? 'max-w-none' : 'max-w-3xl'}
+      // The table below is busy enough without its own action repeated above it too.
+      primaryInHeader={false}
       // All done: nothing left to run, so the only button is one Close (and the × in the corner).
       primary={
         ran && !chosen.length ? null : (
           <button type="button" className="btn-primary" onClick={() => void run()} disabled={running || !plans || !chosen.length}>
-            {running ? <Loader2 size={15} className="animate-spin" /> : <w.icon size={15} />} {w.button(chosen.length)}
+            {running ? <Loader2 size={15} className="animate-spin" /> : <w.icon size={15} />} {w.button(tickedRowCount)}
           </button>
         )
       }
@@ -203,12 +391,204 @@ export function BulkRequisitionDialog({
         </p>
       ) : !plans.some((p) => p.call) && !ran ? (
         <p className="text-muted-foreground text-sm">{w.none}</p>
+      ) : action === 'indent' && !ran ? (
+        <Section
+          icon={w.icon}
+          title="Materials to buy"
+          actions={
+            <label className="flex cursor-pointer select-none items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                className="accent-primary"
+                checked={allBuyTicked}
+                ref={(el) => {
+                  if (el) el.indeterminate = buyTickedCount > 0 && !allBuyTicked
+                }}
+                onChange={(e) => setRowTicked(Object.fromEntries(allBuyRows.map((r) => [r.lineId, e.target.checked])))}
+                aria-label="Select all"
+              />
+              <span className="text-muted-foreground">{buyTickedCount > 0 ? `${buyTickedCount} of ${allBuyRows.length} picked` : 'Select all'}</span>
+            </label>
+          }
+        >
+          <div className="border-border overflow-x-auto rounded-lg border">
+            <table className="data-table table-compact w-full min-w-[920px]">
+              <thead>
+                <tr className="bg-secondary divide-border/60 divide-x">
+                  <th style={{ width: 36 }} />
+                  <th style={{ width: '30%' }}>Material</th>
+                  <th style={{ width: '20%' }}>Requisition</th>
+                  <th style={{ textAlign: 'right' }}>Requested</th>
+                  <th style={{ textAlign: 'right' }}>Available</th>
+                  <th style={{ textAlign: 'right' }}>Short</th>
+                  <th style={{ textAlign: 'right', width: '11rem' }}>Buy quantity</th>
+                </tr>
+              </thead>
+              {buyGroups.map((g) => (
+                <tbody key={g.key} className="border-border border-t-2">
+                  <tr className="bg-secondary/60">
+                    <td colSpan={7} className="px-3 py-1.5">
+                      <span className="text-primary font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</span>
+                      <span className="text-muted-foreground ml-2 text-[11px]">
+                        {g.rows.length} {g.rows.length === 1 ? 'material' : 'materials'}
+                      </span>
+                    </td>
+                  </tr>
+                  {g.rows.map((r) => (
+                    <tr key={r.lineId}>
+                      <td>
+                        <input
+                          type="checkbox"
+                          className="accent-primary"
+                          checked={!!rowTicked[r.lineId]}
+                          onChange={(e) => setRowTicked((t) => ({ ...t, [r.lineId]: e.target.checked }))}
+                          aria-label={`Include ${r.item.name}`}
+                        />
+                      </td>
+                      <td className="text-xs">
+                        <span className="font-mono text-primary">{r.item.code}</span> — {r.item.name}
+                        {itemShade(r.item) && <div className="text-muted-foreground text-[11px]">{itemShade(r.item)}</div>}
+                      </td>
+                      <td className="text-xs">
+                        <div className="text-foreground font-mono">{r.mrNumber}</div>
+                        <div className="text-muted-foreground">
+                          {r.department}
+                          {r.styleNo ? ` · ${r.styleNo}` : ''}
+                        </div>
+                      </td>
+                      <td className="text-right text-xs tabular-nums">
+                        {fmt(r.owed)} {r.unit}
+                      </td>
+                      <td className="text-right text-xs tabular-nums">{fmt(r.free)}</td>
+                      <td className="text-right text-xs font-medium tabular-nums text-red-500">{fmt(r.short)}</td>
+                      <td>
+                        <StepInput
+                          decimals
+                          disabled={!rowTicked[r.lineId]}
+                          className="form-input h-8 w-full px-2 text-right text-xs tabular-nums"
+                          value={buyQty[r.lineId] ?? ''}
+                          placeholder="0"
+                          onValueChange={(v) => setBuyQty((q) => ({ ...q, [r.lineId]: v }))}
+                          aria-label={`Buy quantity for ${r.item.name}`}
+                        />
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              ))}
+            </table>
+          </div>
+        </Section>
+      ) : action === 'issue' && !ran ? (
+        <div className="space-y-3">
+          <Section icon={ScanLine} title="Scan to issue">
+            <ScanIssue
+              mrs={plans.filter((p) => p.issueRows?.length).map((p) => ({ id: p.mr.id, mrNumber: p.mr.mrNumber }))}
+              itemIds={[...new Set(allIssueRows.map((r) => r.item.id))]}
+              onIssued={(_message, mrId) => {
+                onDone()
+                void refreshOne(mrId)
+              }}
+            />
+          </Section>
+          <Section
+            icon={w.icon}
+            title="Materials to issue"
+            actions={
+              <label className="flex cursor-pointer select-none items-center gap-2 text-xs">
+                <input
+                  type="checkbox"
+                  className="accent-primary"
+                  checked={allIssueTicked}
+                  ref={(el) => {
+                    if (el) el.indeterminate = issueTickedCount > 0 && !allIssueTicked
+                  }}
+                  onChange={(e) => setRowTicked(Object.fromEntries(allIssueRows.map((r) => [r.lineId, e.target.checked])))}
+                  aria-label="Select all"
+                />
+                <span className="text-muted-foreground">{issueTickedCount > 0 ? `${issueTickedCount} of ${allIssueRows.length} picked` : 'Select all'}</span>
+              </label>
+            }
+          >
+            <div className="space-y-3">
+              {plans.some((p) => p.warn?.length) && (
+                <div className="space-y-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-foreground">
+                  {plans
+                    .filter((p) => p.warn?.length)
+                    .map((p) => (
+                      <p key={p.mr.id}>
+                        <span className="font-mono font-semibold">{p.mr.mrNumber}</span> — already sent to a job worker for {p.mr.mo?.moNumber}: {p.warn!.join('; ')}. Issuing it as well may
+                        send it twice.
+                      </p>
+                    ))}
+                </div>
+              )}
+              <div className="border-border overflow-x-auto rounded-lg border">
+                <table className="data-table table-compact w-full min-w-[920px]">
+                  <thead>
+                    <tr className="bg-secondary divide-border/60 divide-x">
+                      <th style={{ width: 36 }} />
+                      <th style={{ width: '28%' }}>Material</th>
+                      <th style={{ width: '20%' }}>Requisition</th>
+                      <th style={{ textAlign: 'right' }}>Requested</th>
+                      <th style={{ textAlign: 'right' }}>Available</th>
+                      <th style={{ textAlign: 'right' }}>Issuing</th>
+                      <th>From</th>
+                    </tr>
+                  </thead>
+                  {issueGroups.map((g) => (
+                    <tbody key={g.key} className="border-border border-t-2">
+                      <tr className="bg-secondary/60">
+                        <td colSpan={7} className="px-3 py-1.5">
+                          <span className="text-primary font-mono text-xs font-semibold">{g.moNumber ?? 'No manufacturing order'}</span>
+                          <span className="text-muted-foreground ml-2 text-[11px]">
+                            {g.rows.length} {g.rows.length === 1 ? 'material' : 'materials'}
+                          </span>
+                        </td>
+                      </tr>
+                      {g.rows.map((r) => (
+                        <tr key={r.lineId}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              className="accent-primary"
+                              checked={!!rowTicked[r.lineId]}
+                              onChange={(e) => setRowTicked((t) => ({ ...t, [r.lineId]: e.target.checked }))}
+                              aria-label={`Include ${r.item.name}`}
+                            />
+                          </td>
+                          <td className="text-xs">
+                            <span className="font-mono text-primary">{r.item.code}</span> — {r.item.name}
+                            {itemShade(r.item) && <div className="text-muted-foreground text-[11px]">{itemShade(r.item)}</div>}
+                          </td>
+                          <td className="text-xs">
+                            <div className="text-foreground font-mono">{r.mrNumber}</div>
+                            <div className="text-muted-foreground">
+                              {r.department}
+                              {r.styleNo ? ` · ${r.styleNo}` : ''}
+                            </div>
+                          </td>
+                          <td className="text-right text-xs tabular-nums">
+                            {fmt(r.owed)} {r.unit}
+                          </td>
+                          <td className="text-right text-xs tabular-nums">{fmt(r.free)}</td>
+                          <td className="text-right text-xs font-medium tabular-nums text-emerald-500">{fmt(r.issuing)}</td>
+                          <td className="text-muted-foreground text-xs">{r.storesText}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  ))}
+                </table>
+              </div>
+            </div>
+          </Section>
+        </div>
       ) : (
-        <ul className="divide-border border-border divide-y rounded-lg border">
+        <div className="space-y-2">
           {plans.map((p) => {
             const r = results[p.mr.id]
             return (
-              <li key={p.mr.id} className={`flex gap-3 px-3 py-2.5 ${!p.call ? 'opacity-60' : ''}`}>
+              <div key={p.mr.id} className={`border-border bg-card flex gap-3 rounded-lg border p-3 ${!p.call ? 'opacity-60' : ''}`}>
                 <div className="pt-0.5">
                   {r ? (
                     r.ok ? <CheckCircle2 size={16} className="text-emerald-500" /> : <CircleAlert size={16} className="text-red-500" />
@@ -223,38 +603,52 @@ export function BulkRequisitionDialog({
                   )}
                 </div>
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm">
-                    <span className="text-foreground font-mono font-semibold">{p.mr.mrNumber}</span>
-                    <span className="text-muted-foreground"> · {p.mr.department.name}{p.mr.mo ? ` · ${p.mr.mo.moNumber}` : ''}</span>
-                  </p>
-                  {r ? (
-                    <p className={`text-xs ${r.ok ? 'text-foreground' : 'text-red-500'}`}>{r.message}</p>
-                  ) : p.why ? (
-                    <p className="text-muted-foreground text-xs">{p.why}</p>
-                  ) : (
-                    <>
-                      <ul className="text-muted-foreground text-xs">
-                        {p.lines.map((t) => (
-                          <li key={t}>{t}</li>
-                        ))}
-                      </ul>
-                      {!!p.warn?.length && (
-                        <p className="mt-1 text-xs text-amber-600">
-                          Already sent to a job worker for {p.mr.mo?.moNumber}: {p.warn.join('; ')}. Issuing it as well may send it twice.
-                        </p>
-                      )}
-                    </>
-                  )}
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span className="bg-primary/10 text-primary flex h-6 w-6 shrink-0 items-center justify-center rounded-md">
+                      <ClipboardList size={13} />
+                    </span>
+                    <span className="text-foreground font-mono text-sm font-semibold">{p.mr.mrNumber}</span>
+                    <span className="text-muted-foreground text-xs">
+                      {p.mr.department.name}
+                      {p.mr.mo ? ` · ${p.mr.mo.moNumber}` : ''}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 pl-8">
+                    {r ? (
+                      <p className={`text-xs ${r.ok ? 'text-foreground' : 'text-red-500'}`}>{r.message}</p>
+                    ) : p.why ? (
+                      <p className="text-muted-foreground text-xs">{p.why}</p>
+                    ) : (
+                      <>
+                        <ul className="space-y-0.5">
+                          {p.lines.map((t) => {
+                            const { name, detail } = splitLine(t)
+                            return (
+                              <li key={t} className="flex items-baseline justify-between gap-3 text-xs">
+                                <span className="text-muted-foreground min-w-0 truncate">{name}</span>
+                                <span className="text-foreground shrink-0 tabular-nums">{detail}</span>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                        {!!p.warn?.length && (
+                          <p className="mt-1.5 text-xs text-amber-600">
+                            Already sent to a job worker for {p.mr.mo?.moNumber}: {p.warn.join('; ')}. Issuing it as well may send it twice.
+                          </p>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
                 {r?.ok && r.outward && (
                   <button type="button" className="btn-secondary h-8 shrink-0 px-2.5 text-xs" onClick={() => onLabels(r.outward!)}>
                     <Tag size={13} /> Labels
                   </button>
                 )}
-              </li>
+              </div>
             )
           })}
-        </ul>
+        </div>
       )}
     </FormFrame>
   )

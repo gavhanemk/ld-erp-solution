@@ -13,12 +13,13 @@ import { StagesPanel } from '@/components/production/floor/StagesPanel'
 /**
  * Production Floor: the floor's work on one screen (12 Nov 2026 — it took the
  * place of Process Transfers, Production Stages and the Job Cards list, which
- * were three ways into the same stage sheets).
+ * were three ways into the same stage sheets; renamed "Job card" to "Work
+ * card" everywhere it shows, 17 Dec 2026 — the owner: it read as Job Work).
  *
- *   Job cards       each job card from cutting to packing: where its pieces
+ *   Work cards      each work card from cutting to packing: where its pieces
  *                   are and the one thing to do next (Board or Rows); its
- *                   job card window (header, process forms, print) and sheets
- *   By stage        each department's queue: the job cards waiting at a stage,
+ *                   work card window (header, process forms, print) and sheets
+ *   By stage        each department's queue: the work cards waiting at a stage,
  *                   and that stage's report
  *   Transfer cards  the cards handed between departments: to count in, short,
  *                   at outside units, received
@@ -35,8 +36,8 @@ import { StagesPanel } from '@/components/production/floor/StagesPanel'
 type Tab = 'cards' | 'stages' | 'transfers'
 
 const TABS: Array<{ key: Tab; label: string; icon: React.ElementType; hint: string }> = [
-  { key: 'cards', label: 'Job cards', icon: LayoutGrid, hint: 'Each job card from cutting to packing: where its pieces are, and the one thing to do next. Click a stage to open its sheet.' },
-  { key: 'stages', label: 'By stage', icon: Layers, hint: "Each department's queue: pick a stage to see the job cards waiting there, or its report." },
+  { key: 'cards', label: 'Work cards', icon: LayoutGrid, hint: 'Each work card from cutting to packing: where its pieces are, and the one thing to do next. Click a stage to open its sheet.' },
+  { key: 'stages', label: 'By stage', icon: Layers, hint: "Each department's queue: pick a stage to see the work cards waiting there, or its report." },
   { key: 'transfers', label: 'Transfer cards', icon: ArrowLeftRight, hint: 'The cards handed from one department to the next: to count in where they arrive, short, out at a unit, received.' },
 ]
 
@@ -92,7 +93,7 @@ function Floor() {
       <div className="page-header">
         <div>
           <h1 className="page-title text-xl sm:text-2xl">Production Floor</h1>
-          <p className="page-subtitle hidden sm:block">Each job card from cutting to packing — where its pieces are, each department&apos;s queue, and the cards handed between them</p>
+          <p className="page-subtitle hidden sm:block">Each work card from cutting to packing — where its pieces are, each department&apos;s queue, and the cards handed between them</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
           <button className="btn-ghost" onClick={() => setRefreshKey((k) => k + 1)} aria-label="Refresh" title="Refresh">

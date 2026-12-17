@@ -217,9 +217,9 @@ router.get('/', async (req: AuthRequest, res) => {
         })
         .then((rows) =>
           rows.map((r) => ({
-            kind: 'Job card',
+            kind: 'Work card',
             number: r.jobCardNumber,
-            title: r.designNo ? `Design ${r.designNo}` : 'Job card',
+            title: r.designNo ? `Design ${r.designNo}` : 'Work card',
             sub: r.lotNo ? `lot ${r.lotNo}` : null,
             path: `/production/floor?tab=cards&q=${encodeURIComponent(r.jobCardNumber)}`,
             term: r.jobCardNumber,

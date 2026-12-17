@@ -150,7 +150,7 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
           <Search size={14} className="text-muted-foreground" />
           <input
             className="text-foreground placeholder:text-muted-foreground flex-1 border-0 bg-transparent text-sm outline-none"
-            placeholder="Job card, order, design, colour, customer…"
+            placeholder="Work card, order, design, colour, customer…"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             aria-label="Search"
@@ -164,7 +164,7 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
           <option value="all">Everything</option>
         </SmartSelect>
         <span className="text-muted-foreground ml-auto text-xs">
-          {total} {total === 1 ? 'job card' : 'job cards'}
+          {total} {total === 1 ? 'work card' : 'work cards'}
         </span>
       </div>
 
@@ -185,8 +185,8 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
         <p className="text-muted-foreground px-4 py-10 text-center text-sm">
           {show === 'active'
             ? cutting
-              ? 'Nothing to cut right now. A job card shows here once its order’s materials are issued and its stages are loaded.'
-              : 'No work here right now. Job cards show here when pieces are transferred to this stage.'
+              ? 'Nothing to cut right now. A work card shows here once its order’s materials are issued and its stages are loaded.'
+              : 'No work here right now. Work cards show here when pieces are transferred to this stage.'
             : 'Nothing to show.'}
         </p>
       ) : (
@@ -196,7 +196,7 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
             <table className="data-table table-compact w-full">
               <thead className="sticky top-0 z-10 [&_th]:whitespace-nowrap [&_th]:bg-secondary">
                 <tr>
-                  <th>Job card</th>
+                  <th>Work card</th>
                   <th>Style · colour</th>
                   <th>Order</th>
                   <th>Due</th>

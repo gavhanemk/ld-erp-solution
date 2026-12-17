@@ -3,11 +3,13 @@
 import { Suspense, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { ArrowLeft, Camera, CheckCircle2, Eye, History, Loader2, RotateCcw, Save, ScanLine, Scissors } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Camera, CheckCircle2, ClipboardList, Eye, HelpCircle, History, Loader2, RotateCcw, Save, ScanLine, Scissors } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { StepInput } from '@/components/ui/StepInput'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { ProcessFieldsForm } from '@/components/production/floor/ProcessFieldsForm'
 import { WorkCardButton } from '@/components/production/floor/WorkCardButton'
 import { fieldData, fieldProblem, type CaptureField, type FieldValues } from '@/lib/processFields'
@@ -139,6 +141,7 @@ function EnterFromCard() {
   const [recent, setRecent] = useState<EntryRow[]>([])
   const [undoing, setUndoing] = useState<EntryRow | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [showHelp, setShowHelp] = useState(false)
 
   const loadLists = () => {
     api
@@ -382,9 +385,15 @@ function EnterFromCard() {
           <h1 className="page-title text-xl sm:text-2xl">Enter from card</h1>
           <p className="page-subtitle hidden sm:block">A paper work card typed in, in the paper’s order. What a phone or the floor entered already shows locked.</p>
         </div>
-        <Link href="/production/floor" className="btn-ghost">
-          <ArrowLeft size={15} /> Production floor
-        </Link>
+        <div className="flex shrink-0 items-center gap-2">
+          <button type="button" className="btn-ghost" onClick={() => setShowHelp(true)} title="What this page is for">
+            <HelpCircle size={15} />
+            <span className="hidden sm:inline">What is this page?</span>
+          </button>
+          <Link href="/production/floor" className="btn-ghost">
+            <ArrowLeft size={15} /> Production floor
+          </Link>
+        </div>
       </div>
 
       {said && (
@@ -393,7 +402,7 @@ function EnterFromCard() {
         </div>
       )}
 
-      <div className="card space-y-3 p-4">
+      <Section icon={ScanLine} title="Scan or type the card">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1.6fr)]">
           <label className="block">
             <span className="form-label">Card</span>
@@ -428,18 +437,21 @@ function EnterFromCard() {
             <input className="form-input h-10" aria-label="Note" value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={1000} />
           </label>
         </div>
+      </Section>
 
-        {card && (
-          <>
-            <div className="border-border grid grid-cols-1 gap-3 border-t pt-3 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.6fr)_auto]">
-              <div className="text-sm">
-                <div className="font-mono font-semibold" data-card-code={card.code}>
-                  {card.code}
-                  {card.duplicate ? <span className="badge-warning ml-2">Duplicate {card.duplicate}</span> : null}
-                  {card.kind === 'ALTERATION' ? <span className="badge-warning ml-2">Alteration</span> : null}
-                </div>
+      {card && (
+        <Section icon={ClipboardList} title={`${card.code} — ${card.step.name}`}>
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.6fr)_auto]">
+              <div className="text-sm" data-card-code={card.code}>
+                {(card.duplicate || card.kind === 'ALTERATION') && (
+                  <div className="mb-1">
+                    {card.duplicate ? <span className="badge-warning mr-2">Duplicate {card.duplicate}</span> : null}
+                    {card.kind === 'ALTERATION' ? <span className="badge-warning">Alteration</span> : null}
+                  </div>
+                )}
                 <div className="text-muted-foreground text-xs">
-                  {card.transfer.moNumber} · {card.step.name} (from {card.transfer.fromStep}) · sent {day(card.transfer.sentOn)} · printed {day(card.printedAt)}
+                  {card.transfer.moNumber} · from {card.transfer.fromStep} · sent {day(card.transfer.sentOn)} · printed {day(card.printedAt)}
                 </div>
               </div>
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -689,20 +701,20 @@ function EnterFromCard() {
                 {card.entries.map((e) => `${day(e.createdAt)} by ${e.by}${e.bySize ? ' (by size)' : ''}${e.status === 'PENDING' ? ' — waiting for approval' : e.status === 'UNDONE' ? ' — taken back' : ''}`).join(' · ')}
               </div>
             )}
-          </>
-        )}
-      </div>
+          </div>
+        </Section>
+      )}
 
       {pending.length > 0 && (
-        <div className="card p-4" data-card-pending>
-          <h2 className="mb-2 text-sm font-semibold">Waiting for approval — entered late</h2>
-          <EntryTable rows={pending} busyId={busyId} onApprove={can('production', 'approve') ? approve : undefined} onUndo={can('production', 'edit') ? setUndoing : undefined} />
-        </div>
+        <Section icon={AlertCircle} title="Waiting for approval — entered late">
+          <div data-card-pending>
+            <EntryTable rows={pending} busyId={busyId} onApprove={can('production', 'approve') ? approve : undefined} onUndo={can('production', 'edit') ? setUndoing : undefined} />
+          </div>
+        </Section>
       )}
-      <div className="card p-4">
-        <h2 className="mb-2 text-sm font-semibold">Cards entered lately</h2>
+      <Section icon={History} title="Cards entered lately">
         {recent.length ? <EntryTable rows={recent} busyId={busyId} onUndo={can('production', 'edit') ? setUndoing : undefined} /> : <p className="text-muted-foreground text-sm">No card has been entered yet.</p>}
-      </div>
+      </Section>
 
       <RecutPanel onSaid={setSaid} />
 
@@ -716,6 +728,44 @@ function EnterFromCard() {
           onConfirm={(reason) => void undo(undoing, reason)}
           onCancel={() => setUndoing(null)}
         />
+      )}
+
+      {showHelp && (
+        <FormFrame
+          icon={HelpCircle}
+          title="What this page is for"
+          width="max-w-2xl"
+          onClose={() => setShowHelp(false)}
+          primaryInHeader={false}
+          primary={
+            <button type="button" className="btn-primary" onClick={() => setShowHelp(false)}>
+              Close
+            </button>
+          }
+        >
+          <div className="space-y-4 text-sm">
+            <p>
+              Normally you record work as it happens, straight on <b>Production Floor</b>. You almost never need this page.
+            </p>
+            <Section icon={ScanLine} title="Catching up a paper card">
+              <p className="text-muted-foreground">
+                Some bundles go out to a contractor who has no phone or computer to log in with — a printed <b>work card</b> (with a QR code) travels with the pieces instead, and the
+                contractor writes everything by hand on it: how many received, done, damaged, short.
+              </p>
+              <p className="text-muted-foreground mt-2">
+                When that paper card comes back, this is where you type in exactly what it says. Scan the QR or type the number printed on <i>that</i> card, enter the date written on it,
+                then fill in the same numbers — either bundle by bundle, as the card shows, or as totals by size if the little bundle tickets were lost. You can enter it in parts, over
+                several days; what was already typed in shows under each row, so nothing is counted twice. A card entered many days late waits for a manager to approve it.
+              </p>
+            </Section>
+            <Section icon={Scissors} title="The Recut tool, below">
+              <p className="text-muted-foreground">
+                This is a second, unrelated tool on the same page. When a cut piece turns out damaged, it cuts a replacement from spare fabric (an "end-bit") left over from the same lay,
+                and puts it back into the bundle. It has nothing to do with the paper card above — open it only when you actually need to replace a damaged piece.
+              </p>
+            </Section>
+          </div>
+        </FormFrame>
       )}
     </div>
   )
@@ -846,10 +896,8 @@ function RecutPanel({ onSaid }: { onSaid: (s: { tone: 'good' | 'bad'; text: stri
     }
   }
   return (
-    <div className="card space-y-3 p-4" data-recut>
-      <h2 className="flex items-center gap-2 text-sm font-semibold">
-        <Scissors size={15} /> Recut a damaged panel from an end-bit
-      </h2>
+    <Section icon={Scissors} title="Recut a damaged panel from an end-bit" foldable openByDefault={false} summary="A separate tool, apart from the paper card above — open only when a cut piece needs replacing from spare fabric">
+      <div className="space-y-3" data-recut>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-5">
         <label className="block sm:col-span-2">
           <span className="form-label">Bundle</span>
@@ -917,6 +965,7 @@ function RecutPanel({ onSaid }: { onSaid: (s: { tone: 'good' | 'bad'; text: stri
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Scissors size={15} />} Save recut
         </button>
       </div>
-    </div>
+      </div>
+    </Section>
   )
 }

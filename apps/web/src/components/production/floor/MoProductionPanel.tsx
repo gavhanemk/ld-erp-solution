@@ -1,34 +1,23 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, ArrowUp, CheckCircle2, Circle, ClipboardList, Factory, Lock, Pause, Play, Route } from 'lucide-react'
-import { api, ApiError, can, type Paginated } from '@/lib/api'
+import { useState } from 'react'
+import { AlertTriangle, ArrowUp, CheckCircle2, Circle, ExternalLink, Factory, Lock, Pause, Play, Route } from 'lucide-react'
+import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { oldCutNote } from '../MoFlowStrip'
 import { StagesDialog } from '../StagesDialog'
-import { JobCardView } from './JobCardView'
-import { SheetView } from './SheetView'
-import { isCheck, pcs, PROGRESS, type Flow, type StepFigures } from './types'
+import { isCheck, PROGRESS, type Flow } from './types'
 
 /**
  * An order's production, in the order it happens: its materials issued, its
- * stages loaded from the routing (and changed for this order if need be), and
- * then each colour's job card with its process forms — cutting first, then
- * every stage to the last check. A form opens its sheet.
+ * stages loaded from the routing (and changed for this order if need be),
+ * then a single pointer to Production Floor — the one place the work itself
+ * (cutting, stitching, every stage) is recorded (17 Dec 2026, the owner: this
+ * screen had grown its own copy of the job-card board, two screens for the
+ * same task; now this screen is status and setup only).
  */
-
-interface CardRow {
-  id: string
-  jobCardNumber: string
-  designNo: string | null
-  moLine: { id: string; color: string; totalQty: number; style: { code: string } }
-  cut: number
-  withCutters: number
-  packed: number
-  steps: Array<{ id: string; sequence: number; name: string; kind: string; isQcStep: boolean; execution: string; skippedAt: string | null; figures: StepFigures }>
-}
 
 export function MoProductionPanel({
   mo,
@@ -53,8 +42,7 @@ export function MoProductionPanel({
   onLoadStages: () => void
   onChanged: (message: string) => void
 }) {
-  const [cards, setCards] = useState<CardRow[]>([])
-  const [open, setOpen] = useState<{ kind: 'card'; id: string } | { kind: 'sheet'; id: string; stepId: string } | { kind: 'route' } | { kind: 'hold' } | null>(null)
+  const [open, setOpen] = useState<{ kind: 'route' } | { kind: 'hold' } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const live = !['DRAFT', 'CLOSED'].includes(mo.status)
@@ -62,17 +50,6 @@ export function MoProductionPanel({
   /** Stages may still be loaded on it: the server refuses a completed order too. */
   const mayStage = live && mo.status !== 'COMPLETED'
   const oldCut = mayStage && cutWithoutStages.length > 0
-
-  const loadCards = useCallback(async () => {
-    try {
-      setCards((await api.get<Paginated<CardRow>>(`/production/job-cards?moId=${mo.id}&show=all&limit=100`)).data)
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not load the job cards.')
-    }
-  }, [mo.id])
-  useEffect(() => {
-    if (mo.status !== 'DRAFT') void loadCards()
-  }, [loadCards, mo.status, mo.steps.length])
 
   const post = async (path: string, body: unknown, fallback: string) => {
     setBusy(true)
@@ -213,69 +190,23 @@ export function MoProductionPanel({
           {step(
             3,
             false,
-            'Process forms, by job card',
+            'Record the work',
             !staged ? (
               oldCut ? (
                 'None for this order while it carries on without stages: its cuttings are listed under Cutting below, and what is packed is booked in Inventory → Finished Goods In.'
               ) : (
-                'Once the stages are loaded, each colour gets its forms: cutting sheet first, then one for each stage to the last check.'
+                'Once the stages are loaded, cutting, stitching and every stage to the last check is recorded on Production Floor.'
               )
-            ) : !cards.length ? (
-              'No job cards yet.'
             ) : (
-              <div className="mt-1 space-y-2">
-                {cards.map((c) => (
-                  <div key={c.id} className="border-border bg-card rounded-lg border p-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-foreground text-sm">
-                        <button type="button" className="text-primary font-mono text-xs hover:underline" onClick={() => setOpen({ kind: 'card', id: c.id })}>
-                          {c.jobCardNumber}
-                        </button>{' '}
-                        <span className="font-medium">
-                          {c.moLine.style.code} · {c.moLine.color}
-                        </span>
-                        {c.designNo ? <span className="text-muted-foreground"> · design {c.designNo}</span> : null}
-                      </p>
-                      <p className="text-muted-foreground text-xs tabular-nums">
-                        {pcs(c.moLine.totalQty)} pcs · cut {pcs(c.cut)}
-                        {c.withCutters ? ` (+${pcs(c.withCutters)} with cutters)` : ''} · packed {pcs(c.packed)}
-                      </p>
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-1.5">
-                      {c.steps.map((s) => {
-                        const f = s.figures
-                        const here = f.inTransit + f.inHand + f.waiting + f.atVendor + f.inRework + f.damagedNow + f.rejectedNow
-                        const doneIt = f.state === 'DONE'
-                        return (
-                          <button
-                            key={s.id}
-                            type="button"
-                            onClick={() => setOpen({ kind: 'sheet', id: c.id, stepId: s.id })}
-                            className={`rounded-lg border px-2 py-1 text-left text-[11px] ${s.skippedAt ? 'opacity-50' : ''} ${
-                              doneIt ? 'border-primary/50 bg-primary/5' : here ? 'border-primary' : 'border-border'
-                            } hover:bg-secondary`}
-                            title={`Open the ${s.name} sheet`}
-                          >
-                            <span className="text-foreground font-medium">{s.name}</span>
-                            <span className="text-muted-foreground block tabular-nums">
-                              {s.kind === 'CUTTING' ? `cut ${pcs(f.completed)}` : `in ${pcs(f.received)} · out ${pcs(s.kind === 'PACKING' ? f.packed + f.sentOn : f.sentOn)}`}
-                              {here ? ` · ${pcs(here)} here` : ''}
-                            </span>
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                ))}
+              <div className="mt-1 flex flex-wrap items-center gap-2">
+                <span>Cutting, stitching and every stage of this order — the same sheets, not a separate system.</span>
+                <a href={`/production/floor?tab=cards&q=${encodeURIComponent(mo.moNumber)}`} className="btn-secondary h-7 shrink-0 px-2.5 text-xs">
+                  <ExternalLink size={13} /> Open on Production Floor
+                </a>
               </div>
             ),
           )}
         </ol>
-        {staged && (
-          <p className="text-muted-foreground mt-3 flex items-center gap-1.5 text-xs">
-            <ClipboardList size={13} /> The same sheets are on Production → Production Floor: by job card, by stage, and the transfer cards between departments.
-          </p>
-        )}
         {mo.heldAt && (
           <p className="warn-text mt-2 flex items-center gap-1.5 text-xs">
             <Circle size={10} /> On hold since {formatDate(mo.heldAt)}: nothing can be recorded on its sheets until it is resumed.
@@ -283,26 +214,6 @@ export function MoProductionPanel({
         )}
       </Section>
 
-      {open?.kind === 'card' && (
-        <JobCardView
-          jobCardId={open.id}
-          onClose={() => {
-            setOpen(null)
-            void loadCards()
-          }}
-        />
-      )}
-      {open?.kind === 'sheet' && (
-        <SheetView
-          jobCardId={open.id}
-          stepId={open.stepId}
-          onClose={() => {
-            setOpen(null)
-            void loadCards()
-            onChanged('')
-          }}
-        />
-      )}
       {open?.kind === 'route' && flow && (
         <StagesDialog
           moId={flow.mo.id}

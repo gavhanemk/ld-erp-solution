@@ -106,7 +106,9 @@ export const staleTitle = (docType: string, title: string | null | undefined) =>
     (docType === 'JW' && t === 'JOB WORK CHALLAN') ||
     // "Customer Material" became Job Work In (2 Dec 2026): a template saved with the old title prints the new one.
     (docType === 'CGRN' && t === 'CUSTOMER MATERIAL RECEIPT') ||
-    (docType === 'CMS' && t === 'CUSTOMER MATERIAL STATEMENT')
+    (docType === 'CMS' && t === 'CUSTOMER MATERIAL STATEMENT') ||
+    // "Job Card" read as Job Work: renamed Work Card (17 Dec 2026).
+    (docType === 'JC' && t === 'JOB CARD')
   )
 }
 
@@ -179,7 +181,9 @@ const DEFAULT_TITLES: Record<string, string> = {
   // department to the next, and the cutting room's record of a lay.
   PTC: 'PROCESS TRANSFER CARD',
   CUT: 'CUTTING SHEET',
-  JC: 'JOB CARD',
+  // "Job card" read as Job Work (the owner, 17 Dec 2026) — this has nothing to
+  // do with that: it's the card that follows one colour through the stages.
+  JC: 'WORK CARD',
   SHEET: 'PROCESS SHEET',
   // Statements for people outside the mill: a customer's material with us,
   // and a job worker's account of what they were sent and sent back.

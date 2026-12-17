@@ -278,7 +278,7 @@ export const ACCESS_CATALOG: AccessModule[] = [
           '/api/production/events',
           '/api/production/cards',
         ],
-        'Job cards, process transfers, cutting and the stages',
+        'Work cards, process transfers, cutting and the stages',
       ),
       s('production.job-work', 'Job Work Orders', DOC, [], ['/api/production/job-work-orders', '/api/production/job-work-returns']),
       s(

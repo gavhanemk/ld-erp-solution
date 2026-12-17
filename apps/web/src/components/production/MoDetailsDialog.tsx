@@ -512,7 +512,7 @@ export function MoDetailsDialog({
         ) : issueId ? (
           'Changes this lay only — its pieces too, until it comes back cut.'
         ) : (
-          'Saved all together: the order, its job cards and the lays with contractors.'
+          'Saved all together: the order, its work cards and the lays with contractors.'
         )
       }
       error={error}

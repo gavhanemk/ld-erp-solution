@@ -16,7 +16,7 @@ export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) 
   const lot = lotOf(d)
   const facts: Array<[string, React.ReactNode]> = [
     ['Ref no.', <span key="ref" className="font-mono">{refNo(c)}</span>],
-    ['Job card', <span key="jc" className="font-mono">{c.jobCardNumber}</span>],
+    ['Work card', <span key="jc" className="font-mono">{c.jobCardNumber}</span>],
     ['Order no.', c.orderNo ?? c.so?.customerPORef ?? '—'],
     ['Project ID', c.projectId ?? '—'],
     ['Description', c.description ?? '—'],

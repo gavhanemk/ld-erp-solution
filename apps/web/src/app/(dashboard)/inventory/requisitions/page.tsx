@@ -368,6 +368,10 @@ function RequisitionsScreen() {
   const [returning, setReturning] = useState<Requisition | null>(null)
   // ?return=<id>: from a sales order's cancellation, to record its unused material coming back.
   const returnAsked = params.get('return')
+  // ?open=<id>: from a manufacturing order's own Requisitions list, straight to that one.
+  const openAsked = params.get('open')
+  // ?q=<text>: a search already typed elsewhere (an order's own number, say) — "Open all in Inventory".
+  const qAsked = params.get('q')
   /** Stock that just went out: its labels, and the packages it came from. */
   const [outward, setOutward] = useState<OutwardRef | null>(null)
   /** Several requisitions taken through one step together. */
@@ -423,6 +427,31 @@ function RequisitionsScreen() {
     next.delete('return')
     router.replace(next.toString() ? `${pathname}?${next}` : pathname)
   }, [returnAsked, rows, params, pathname, router])
+
+  useEffect(() => {
+    if (!openAsked || !rows.length) return
+    const mr = rows.find((r) => r.id === openAsked)
+    if (mr) {
+      // Narrowed to just this one, so it's on the first page whatever else is filtered or sorted.
+      setOpen(mr.id)
+      setSearch(mr.mrNumber)
+      setAppliedSearch(mr.mrNumber)
+    }
+    const next = new URLSearchParams(params.toString())
+    next.delete('open')
+    router.replace(next.toString() ? `${pathname}?${next}` : pathname)
+  }, [openAsked, rows, params, pathname, router])
+
+  useEffect(() => {
+    if (!qAsked) return
+    setSearch(qAsked)
+    setAppliedSearch(qAsked)
+    const next = new URLSearchParams(params.toString())
+    next.delete('q')
+    router.replace(next.toString() ? `${pathname}?${next}` : pathname)
+    // Once, from the address it opened with — not whenever `params` or the others change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     setPage(1)
@@ -971,15 +1000,29 @@ function RequisitionsScreen() {
     const list = ids.map((id) => rows.find((m) => m.id === id)).filter((m): m is Requisition => !!m)
     const head = list[0]
     if (!head) return undefined
+    // Short on more than one of these, right from the Process window — not only reachable from the list behind it.
+    const forIndent = list.filter((m) => ['handover', 'split', 'partly'].includes(fact(m).stage) && m.lines.some(shortNotBought))
     return (
-      <div className="border-primary/30 bg-primary/5 rounded-xl border px-4 py-3">
-        <p className="text-sm">
-          <span className="text-primary font-mono font-semibold">{head.mo?.moNumber ?? head.so?.soNumber}</span>
-          {head.mo && head.so && <span className="text-muted-foreground font-mono"> · {head.so.soNumber}</span>}
-          {head.so && <span className="text-foreground font-medium"> · {head.so.customer.name}</span>}
-          <span className="text-muted-foreground"> — {list.length} requisitions to process. Pick one; each is issued on its own, as from its row.</span>
-        </p>
-        <div className="mt-2 grid gap-2 sm:grid-cols-2 lg:grid-cols-3" role="tablist" aria-label="Requisitions of this order">
+      <div className="border-border bg-card rounded-xl border px-4 py-3">
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
+          <p className="text-sm">
+            <span className="text-primary font-mono font-semibold">{head.mo?.moNumber ?? head.so?.soNumber}</span>
+            {head.mo && head.so && <span className="text-muted-foreground font-mono"> · {head.so.soNumber}</span>}
+            {head.so && <span className="text-foreground font-medium"> · {head.so.customer.name}</span>}
+            <span className="text-muted-foreground"> — {list.length} requisitions to process. Pick one; each is issued on its own, as from its row.</span>
+          </p>
+          {forIndent.length > 1 && (
+            <button
+              type="button"
+              className="btn-secondary h-7 shrink-0 px-2.5 text-xs"
+              onClick={() => setOrderBulk({ action: 'indent', mrs: forIndent })}
+              title="Every short material across this order's requisitions, in one table"
+            >
+              <ShoppingCart size={13} /> Bulk purchase indent ({forIndent.length})
+            </button>
+          )}
+        </div>
+        <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" role="tablist" aria-label="Requisitions of this order">
           {list.map((m, n) => {
             const f = rowFacts(m)
             const owed = unitLine(f.groups, (g) => g.owed)
@@ -1012,6 +1055,11 @@ function RequisitionsScreen() {
                     {p.shown}
                     {p.extra}
                   </span>
+                  {m.lines.some((l) => l.ownership === 'CUSTOMER_OWNED') && (
+                    <span className="badge-purple mt-0.5">
+                      {m.lines.every((l) => l.ownership === 'CUSTOMER_OWNED') ? "Customer's material" : "Partly customer’s material"}
+                    </span>
+                  )}
                   <span className={`block text-[11px] ${owed ? 'warn-text' : 'text-muted-foreground'}`}>{owed ? `${owed} to give` : 'All issued'}</span>
                 </span>
               </button>
@@ -1237,8 +1285,13 @@ function RequisitionsScreen() {
               </button>
             )}
             {together.indent.length > 0 && (
-              <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => setBulk('indent')} title="Several at once, from the list shown">
-                <ShoppingCart size={13} /> Short items to indent ({together.indent.length})
+              <button
+                type="button"
+                className="btn-secondary h-8 px-3 text-xs"
+                onClick={() => setBulk('indent')}
+                title="Every short material across these requisitions, in one table — tick what to buy and save it in one go"
+              >
+                <ShoppingCart size={13} /> Bulk purchase indent ({together.indent.length})
               </button>
             )}
             {together.issue.length > 0 && (
@@ -1411,6 +1464,13 @@ function RequisitionsScreen() {
                                 {p.shown}
                                 {p.extra && <span className="text-muted-foreground">{p.extra}</span>}
                               </div>
+                              {mr.lines.some((l) => l.ownership === 'CUSTOMER_OWNED') && (
+                                <div className="mt-0.5">
+                                  <span className="badge-purple">
+                                    {mr.lines.every((l) => l.ownership === 'CUSTOMER_OWNED') ? "Customer's material" : 'Partly customer’s material'}
+                                  </span>
+                                </div>
+                              )}
                             </td>
                             <td className="whitespace-nowrap text-xs">{neededBy(mr, r)}</td>
                             <td className="whitespace-nowrap text-right text-xs tabular-nums">{unitStack(r.groups, (g) => g.asked)}</td>

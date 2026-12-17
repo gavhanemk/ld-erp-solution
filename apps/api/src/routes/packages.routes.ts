@@ -72,7 +72,7 @@ import {
 } from '../services/package.service'
 import { OUTWARD, OUTWARD_TYPES, loadOutward } from '../services/outward.service'
 import { INWARD_SOURCES, autoStickers, labelGroup, planStickers, restickStickers, sourceRefOf } from '../services/stickers.service'
-import { lockedBalanceOf } from '../services/stock.service'
+import { balanceOf, lockedBalanceOf } from '../services/stock.service'
 import { lotsByItem } from '../services/customerGrn.service'
 import { onceFor } from '../lib/onceFor'
 import { findOptions, findPackages, findSchema } from '../services/packageFind.service'
@@ -309,6 +309,23 @@ async function detail(id: string) {
     prisma.stockPackage.findMany({ where: { mergedIntoId: pkg.id }, select: { id: true, code: true }, orderBy: { code: 'asc' } }),
   ])
 
+  // What else is spoken for of this item in this store, and what is actually
+  // free to issue once that is set aside (owner, 17 Dec 2026) — "Keep aside"
+  // isn't per package, it's per item and store, so this reads that way too.
+  // A customer's own material is never reserved this way: it can only ever go
+  // to that one customer's order, so there is nothing else to be "free" of.
+  const reservation =
+    pkg.ownership === 'OWNED'
+      ? await (async () => {
+          const [rows, ledger] = await Promise.all([
+            prisma.stockReservation.findMany({ where: { itemId: pkg.itemId, warehouseId: pkg.warehouseId, status: 'ACTIVE' }, select: { qty: true } }),
+            balanceOf(prisma, spot),
+          ])
+          const reservedQty = round3(rows.reduce((t, r) => t + Number(r.qty), 0))
+          return { reservedQty, freeQty: round3(Math.max(0, ledger.qty - reservedQty)) }
+        })()
+      : null
+
   const storeName = new Map(stores.map((s) => [s.id, s.name]))
   // The purchase roll it is (10 Dec 2026): "Roll 2 of 3", and its receipt for Roll details.
   const rollRow = pkg.grnRollId
@@ -323,6 +340,7 @@ async function detail(id: string) {
     unit: pkg.item.uom?.symbol ?? '',
     grn,
     position,
+    reservation,
     stores,
     replacedBy,
     mergedInto,

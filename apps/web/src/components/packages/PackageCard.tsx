@@ -185,6 +185,20 @@ export function PackageCard({
               <span className="text-2xl font-bold text-foreground">{qtyText(pkg.qty)}</span>{' '}
               <span className="text-muted-foreground">{pkg.unit}</span>
             </Fact>
+            {pkg.reservation && (
+              <Fact label="Free to issue">
+                {qtyText(pkg.reservation.freeQty)} {pkg.unit}
+                <span className="text-muted-foreground block text-[11px] font-normal normal-case tracking-normal">of {pkg.item.name} in {pkg.warehouse.name}</span>
+              </Fact>
+            )}
+            {pkg.reservation && pkg.reservation.reservedQty > 0 && (
+              <Fact label="Reserved elsewhere">
+                <span className="warn-text">
+                  {qtyText(pkg.reservation.reservedQty)} {pkg.unit}
+                </span>
+                <span className="text-muted-foreground block text-[11px] font-normal normal-case tracking-normal">for other requisitions — see Inventory → Reservations</span>
+              </Fact>
+            )}
             {onFloor && pkg.floor ? (
               <>
                 <Fact label={pkg.floor.inTransit ? 'On its way to' : 'With'}>
@@ -400,7 +414,7 @@ export function PackageCard({
   )
 }
 
-function Fact({ label, children }: { label: string; children: React.ReactNode }) {
+export function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
       <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</div>

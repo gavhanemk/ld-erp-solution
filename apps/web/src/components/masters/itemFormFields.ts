@@ -254,6 +254,12 @@ export const itemFormFields: FormField[] = [
     label: 'HSN Code',
     section: 'Identity',
     placeholder: '52081200',
+    // Set on the main item only: a colour or size is never taxed differently
+    // from the item it is a variant of. See hsnCodeFollowsParent below.
+    showIf: (v) => !v.isVariant,
+    // Out of sight on a variant, not cleared: its value still comes from the
+    // main item (lib/variants followParentTax), never from this hidden box.
+    sendWhenHidden: (v) => Boolean(v.isVariant),
     // Offered from the HSN list as you type, with each code's GST beside it.
     // A code not listed yet can still be typed.
     suggestFrom: {
@@ -266,6 +272,24 @@ export const itemFormFields: FormField[] = [
     // over this form, and put in the box.
     createFrom: createHsnFrom,
     help: 'GST comes from this code in Masters → HSN / SAC Codes',
+  },
+  /*
+   * A variant's own HSN code used to be a copy taken when it was made — so a
+   * colour added before the main item had an HSN code kept carrying none,
+   * even once the main item was given one (the owner, 17 Dec 2026: a sales
+   * order still would not take GST for a colour whose main item plainly had
+   * a code). Shown here, not as a box, so there is nowhere left for a variant
+   * to be set apart from the item it is a colour or size of; change the HSN
+   * code on the main item and every variant now follows it on its own save.
+   */
+  {
+    name: 'hsnCodeFollowsParent',
+    label: 'HSN Code',
+    type: 'readout',
+    section: 'Identity',
+    showIf: (v) => Boolean(v.isVariant),
+    readout: (v) => (v.hsnCode ? String(v.hsnCode) : '—'),
+    help: "Follows its main item's HSN code — change it there",
   },
   /*
    * The process that uses the item (9 Dec 2026, the owner: back on the form,

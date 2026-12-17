@@ -8,6 +8,7 @@ import { itemShade, type ShadeFields } from '@/lib/items'
 import { StepInput } from '@/components/ui/StepInput'
 import { StickerScanner } from './StickerSearch'
 import { FifoOverride, isFifoStop } from './FifoOverride'
+import { Fact } from './PackageCard'
 import { STATUS, packCount, printLabels, qtyText, type PackageDetail } from './packageTypes'
 
 type Waiting = PackageDetail['requisitions'][number]
@@ -40,24 +41,35 @@ interface Issued {
  * sticker, and what is left stays on it: 50, then 40, then 35. An older
  * packet of the same item still on the rack goes first (FIFO), unless the
  * store manager lets this one go, with a reason.
+ *
+ * Usually for one requisition (`mrId`), from its own Process window. The bulk
+ * issue screen hands it several at once (`mrs`) instead: a scan is matched
+ * against whichever of them still wants the item, asking which one only when
+ * more than one does.
  */
 export function ScanIssue({
   mrId,
   mrNumber,
+  mrs,
   itemIds,
   onIssued,
   pick,
 }: {
-  mrId: string
-  mrNumber: string
-  /** The items on the requisition, to say why a sticker cannot be issued against it. */
+  mrId?: string
+  mrNumber?: string
+  /** Bulk mode, in place of `mrId`/`mrNumber`: every requisition a scan here may be issued against. */
+  mrs?: Array<{ id: string; mrNumber: string }>
+  /** The items on the requisition(s), to say why a sticker cannot be issued against them. */
   itemIds: string[]
-  onIssued: (message: string) => void
+  onIssued: (message: string, mrId: string) => void
   /** A packet chosen from the pick list: read as if its sticker had been scanned. */
   pick?: { code: string; n: number } | null
 }) {
+  const allowed = mrs ?? (mrId ? [{ id: mrId, mrNumber: mrNumber ?? '' }] : [])
   const [pkg, setPkg] = useState<PackageDetail | null>(null)
   const [line, setLine] = useState<Waiting | null>(null)
+  // More than one of these requisitions wants this item: which one it goes to, chosen before the qty box shows.
+  const [choices, setChoices] = useState<Waiting[] | null>(null)
   const [qty, setQty] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -72,14 +84,23 @@ export function ScanIssue({
   const sending = useRef(false)
   const requestId = useRef<string>('')
 
+  const choose = (w: Waiting, p: PackageDetail) => {
+    setChoices(null)
+    setLine(w)
+    requestId.current = newRequestId()
+    setQty(String(Math.round(Math.min(w.owed, p.qty) * 1000) / 1000))
+  }
+
   const read = async (code: string) => {
     setError(null)
     setFifo(null)
+    setChoices(null)
     setBusy(true)
     try {
       const res = await api.get<{ data: PackageDetail }>(`/packages/scan/${encodeURIComponent(code)}`)
       const p = res.data
-      const waiting = p.requisitions.find((r) => r.mrId === mrId)
+      const allowedIds = new Set(allowed.map((a) => a.id))
+      const matches = p.requisitions.filter((r) => allowedIds.has(r.mrId))
       if (p.status === 'SPLIT') {
         setError(
           p.replacedBy?.length
@@ -88,17 +109,20 @@ export function ScanIssue({
         )
       } else if (p.status !== 'IN_STOCK') {
         setError(`${p.code} is ${STATUS[p.status]?.label.toLowerCase() ?? p.status}: there is nothing on it to issue.`)
-      } else if (!waiting) {
+      } else if (!matches.length) {
+        const subject = allowed.length === 1 ? allowed[0].mrNumber : `the ${allowed.length} requisitions you're issuing`
         setError(
           itemIds.includes(p.item.id)
-            ? `${mrNumber} has already been given all the ${named(p.item)} it asked for.`
-            : `${p.code} is ${named(p.item)}, which is not on ${mrNumber}.`,
+            ? `${subject} ${allowed.length === 1 ? 'has' : 'have'} already been given all the ${named(p.item)} ${allowed.length === 1 ? 'it' : 'they'} asked for.`
+            : `${p.code} is ${named(p.item)}, which is not on ${subject}.`,
         )
+      } else if (matches.length === 1) {
+        setPkg(p)
+        choose(matches[0], p)
+        return
       } else {
         setPkg(p)
-        setLine(waiting)
-        requestId.current = newRequestId()
-        setQty(String(Math.round(Math.min(waiting.owed, p.qty) * 1000) / 1000))
+        setChoices(matches)
         return
       }
       setPkg(null)
@@ -121,7 +145,7 @@ export function ScanIssue({
   }, [pick?.n])
 
   const n = Number(qty) || 0
-  const problem = !pkg || !line ? null : !(n > 0) ? 'Enter how much goes.' : n > pkg.qty + 1e-9 ? `${pkg.code} has only ${qtyText(pkg.qty)} ${pkg.unit} on it.` : n > line.owed + 1e-9 ? `${mrNumber} needs only ${qtyText(line.owed)} ${pkg.unit} more.` : null
+  const problem = !pkg || !line ? null : !(n > 0) ? 'Enter how much goes.' : n > pkg.qty + 1e-9 ? `${pkg.code} has only ${qtyText(pkg.qty)} ${pkg.unit} on it.` : n > line.owed + 1e-9 ? `${line.mrNumber} needs only ${qtyText(line.owed)} ${pkg.unit} more.` : null
 
   const issue = async (fifoReason?: string) => {
     if (!pkg || !line || problem || sending.current) return
@@ -130,7 +154,7 @@ export function ScanIssue({
     setError(null)
     try {
       const res = await api.post<{ message: string; data: PackageDetail & { newSticker: { id: string; code: string; qty: number } | null } }>(`/packages/${pkg.id}/issue`, {
-        mrId,
+        mrId: line.mrId,
         lineId: line.lineId,
         qty: n,
         requestId: requestId.current,
@@ -158,7 +182,7 @@ export function ScanIssue({
       setLine(null)
       setQty('')
       setRound((r) => r + 1)
-      onIssued(res.message)
+      onIssued(res.message, line.mrId)
     } catch (err) {
       if (err instanceof ApiError && isFifoStop(err.code)) setFifo(err.message)
       else setError(err instanceof ApiError ? err.message : 'Could not issue it.')
@@ -186,58 +210,102 @@ export function ScanIssue({
       />
       {error && <p className="text-sm text-red-400">{error}</p>}
 
-      {pkg && line && (
-        <div className="flex flex-wrap items-end gap-3 rounded-lg border border-primary/40 bg-primary/5 p-3">
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold text-foreground">{pkg.item.name}</div>
-            {itemShade(pkg.item) && <div className="text-xs text-muted-foreground">{itemShade(pkg.item)}</div>}
-            <div className="text-xs text-muted-foreground">
-              A {packCount(1, pkg.packType).replace(/^1 /, '')} of {qtyText(pkg.qty)} {pkg.unit}
-              {pkg.lotNo ? ` · lot ${pkg.lotNo}` : ''} · {pkg.warehouse.name}
-              {pkg.rack ? `, rack ${pkg.rack}` : ''} · {qtyText(line.owed)} {pkg.unit} still needed
+      {pkg && (choices || line) && (
+        <div className="space-y-3 rounded-lg border border-primary/40 bg-primary/5 p-3">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-semibold text-foreground">
+                <span className="font-mono text-primary">{pkg.item.code}</span> — {pkg.item.name}
+              </div>
+              {itemShade(pkg.item) && <div className="text-xs text-muted-foreground">{itemShade(pkg.item)}</div>}
+              <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs sm:grid-cols-4">
+                <Fact label="In it now">
+                  <span className="text-base font-bold text-foreground">{qtyText(pkg.qty)}</span> <span className="text-muted-foreground">{pkg.unit}</span>
+                </Fact>
+                <Fact label="Location">
+                  {pkg.warehouse.name}
+                  {pkg.rack ? `, rack ${pkg.rack}` : ''}
+                </Fact>
+                {pkg.lotNo && <Fact label="Lot">{pkg.lotNo}</Fact>}
+                <Fact label="Sticker">
+                  <span className="font-mono">{pkg.code}</span>
+                </Fact>
+              </div>
             </div>
-            <div className="font-mono text-[11px] text-muted-foreground">sticker {pkg.code}</div>
+            <button
+              type="button"
+              className="btn-ghost h-8 shrink-0 px-2 text-xs"
+              onClick={() => {
+                setPkg(null)
+                setLine(null)
+                setChoices(null)
+                setFifo(null)
+                setRound((r) => r + 1)
+              }}
+              disabled={busy}
+            >
+              Cancel
+            </button>
           </div>
-          <label className="text-xs text-muted-foreground">
-            How much goes
-            <div className="mt-1 flex items-center gap-1.5">
-              <StepInput
-                className="form-input h-10 w-28 text-right text-base"
-                value={qty}
-                onValueChange={setQty}
-                decimals
-                autoFocus
-                onKeyDown={(e) => {
-                  if (e.key !== 'Enter') return
-                  e.preventDefault()
-                  if (!fifo) void issue()
-                }}
-                aria-label={`How much of ${pkg.code} to issue`}
-              />
-              <span className="text-sm text-foreground">{pkg.unit}</span>
-            </div>
-          </label>
-          <button type="button" className="btn-primary h-10" onClick={() => void issue()} disabled={busy || !!problem || !!fifo}>
-            {busy ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
-            Issue {n > 0 ? `${qtyText(n)} ${pkg.unit}` : ''}
-          </button>
-          <button
-            type="button"
-            className="btn-secondary h-10"
-            onClick={() => {
-              setPkg(null)
-              setLine(null)
-              setFifo(null)
-              setRound((r) => r + 1)
-            }}
-            disabled={busy}
-          >
-            Cancel
-          </button>
-          {problem && n > 0 && <p className="w-full text-sm text-red-400">{problem}</p>}
-          {fifo && (
-            <div className="w-full">
-              <FifoOverride message={fifo} busy={busy} onAllow={(reason) => void issue(reason)} />
+
+          {choices && !line && (
+            <>
+              <p className="text-xs font-semibold text-foreground">Which requisition does it go to?</p>
+              <div className="grid gap-2 sm:grid-cols-2">
+                {choices.map((w) => (
+                  <button
+                    key={w.lineId}
+                    type="button"
+                    className="rounded-lg border border-border p-2.5 text-left transition-colors hover:border-primary/50"
+                    onClick={() => choose(w, pkg)}
+                  >
+                    <div className="font-mono text-sm font-semibold text-foreground">{w.mrNumber}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {w.department}
+                      {w.moNumber ? ` · ${w.moNumber}` : ''} · wants {qtyText(w.owed)} {pkg.unit}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
+
+          {line && (
+            <div className="flex flex-wrap items-end gap-3 border-t border-primary/20 pt-3">
+              <p className="w-full text-xs text-muted-foreground">
+                Going to <span className="font-semibold text-foreground">{line.department || 'its department'}</span> on{' '}
+                <span className="font-mono font-semibold text-foreground">{line.mrNumber}</span>
+                {line.moNumber ? ` (${line.moNumber})` : ''}, which still needs {qtyText(line.owed)} {pkg.unit}.
+              </p>
+              <label className="text-xs text-muted-foreground">
+                How much goes
+                <div className="mt-1 flex items-center gap-1.5">
+                  <StepInput
+                    className="form-input h-10 w-28 text-right text-base"
+                    value={qty}
+                    onValueChange={setQty}
+                    decimals
+                    autoFocus
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter') return
+                      e.preventDefault()
+                      if (!fifo) void issue()
+                    }}
+                    aria-label={`How much of ${pkg.code} to issue`}
+                  />
+                  <span className="text-sm text-foreground">{pkg.unit}</span>
+                </div>
+              </label>
+              <button type="button" className="btn-primary h-10" onClick={() => void issue()} disabled={busy || !!problem || !!fifo}>
+                {busy ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
+                Issue {n > 0 ? `${qtyText(n)} ${pkg.unit}` : ''}
+              </button>
+              {problem && n > 0 && <p className="w-full text-sm text-red-400">{problem}</p>}
+              {fifo && (
+                <div className="w-full">
+                  <FifoOverride message={fifo} busy={busy} onAllow={(reason) => void issue(reason)} />
+                </div>
+              )}
             </div>
           )}
         </div>

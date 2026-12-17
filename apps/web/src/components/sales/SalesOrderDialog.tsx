@@ -2090,7 +2090,7 @@ export function SalesOrderDialog({
           value={line.printName}
           maxLength={80}
           placeholder="e.g. Paisley Blue"
-          title="The print or design name the buyer orders by. It prints on the order, challan, invoice and job card, and on the buyer's sticker."
+          title="The print or design name the buyer orders by. It prints on the order, challan, invoice and work card, and on the buyer's sticker."
           onChange={(e) => setLine(line.key, { printName: e.target.value })}
           aria-label={`Row ${i + 1} print or design name`}
         />

@@ -18,6 +18,7 @@ import {
   combinationsOf,
   extensionOf,
   followParentName,
+  followParentTax,
   hasExtension,
   hasSwitch,
   makeVariantsIn,
@@ -466,6 +467,10 @@ export async function saveNewItem(
  */
 export async function itemAfterSave(saved: Record<string, any>, input: Record<string, unknown>, before: Record<string, unknown> | undefined, req: AuthRequest) {
   if (before && saved.name !== before.name && !saved.parentItemId) await followParentName(prisma, String(saved.id), String(saved.name))
+  // Every save, not only a changed one, so re-saving a parent also catches up a variant made before it had this HSN code or rate.
+  if (before && !saved.parentItemId) {
+    await followParentTax(prisma, String(saved.id), { hsnCode: saved.hsnCode ?? null, taxRateId: saved.taxRateId ?? null, tdsSectionId: saved.tdsSectionId ?? null })
+  }
   // A fabric renamed is renamed on the styles made of it (styles.fabricType keeps its name for display).
   if (before && saved.name !== before.name) await prisma.style.updateMany({ where: { fabricItemId: String(saved.id) }, data: { fabricType: String(saved.name) } })
   // A finished good given more of its style's colours on Edit (8 Dec 2026): a variant each, made together.

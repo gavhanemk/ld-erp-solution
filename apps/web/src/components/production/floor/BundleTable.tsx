@@ -126,7 +126,7 @@ export function BundleTable({
     }
   })
 
-  if (!lines.length) return <p className="text-muted-foreground p-4 text-sm">No bundles cut for this job card yet.</p>
+  if (!lines.length) return <p className="text-muted-foreground p-4 text-sm">No bundles cut for this work card yet.</p>
 
   return (
     <div className="border-border max-h-[60vh] overflow-auto rounded-lg border">

@@ -756,6 +756,36 @@ export async function followParentName(db: Db, parentId: string, name: string) {
   await db.item.updateMany({ where: { parentItemId: parentId, NOT: { name } }, data: { name } })
 }
 
+/**
+ * A parent's GST classification, so every variant carries the same one (a
+ * colour or size never changes what an item is taxed as). Called on every
+ * save of a parent item, not only when these actually changed, so simply
+ * reopening and saving a parent is also how an older variant — given its own
+ * copy when it was made, before the parent's HSN code was ever set — is
+ * brought back into line (the owner, 17 Dec 2026: a colour's own item still
+ * had no HSN code after the main item was given one).
+ */
+export async function followParentTax(
+  db: Db,
+  parentId: string,
+  fields: { hsnCode: string | null; taxRateId: string | null; tdsSectionId: string | null },
+) {
+  // `{ not: value }` alone still isn't enough when a variant has no value
+  // yet (null) and the parent's is being set for the first time (non-null):
+  // SQL's `column <> value` is NULL, not true, when the column is actually
+  // null, so that variant never counted as "different" and was skipped. An
+  // explicit `OR column IS NULL` alongside catches that case too.
+  const differsFrom = (field: 'hsnCode' | 'taxRateId' | 'tdsSectionId', value: string | null) =>
+    value === null ? { [field]: { not: null } } : { OR: [{ [field]: { not: value } }, { [field]: null }] }
+  await db.item.updateMany({
+    where: {
+      parentItemId: parentId,
+      OR: [differsFrom('hsnCode', fields.hsnCode), differsFrom('taxRateId', fields.taxRateId), differsFrom('tdsSectionId', fields.tdsSectionId)],
+    },
+    data: fields,
+  })
+}
+
 /** A value renamed: the variants made with it show the new name, as a colour or size. */
 export async function followValueName(db: Db, valueId: string) {
   const v = await db.parameterValue.findUnique({ where: { id: valueId }, select: { name: true, parameter: { select: { code: true } } } })

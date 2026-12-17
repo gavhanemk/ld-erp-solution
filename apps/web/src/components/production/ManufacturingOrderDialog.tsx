@@ -766,6 +766,14 @@ export function ManufacturingOrderDialog({
                     </SmartSelect>
                   </Field>
                   )}
+                  {!direct && (
+                    // Set on the sales order, not picked again here — a plain readout, same spot as the editable box on a direct order.
+                    <Field label="In house brand" icon={Tag} htmlFor="mo-brand" help="Follows the sales order">
+                      <div id="mo-brand" className="form-input pl-9 truncate text-foreground" title={o?.brand.name}>
+                        {o?.brand.name || '—'}
+                      </div>
+                    </Field>
+                  )}
                   {!direct && outsideField}
                   <Field label="Planned start" htmlFor="mo-start">
                     <input id="mo-start" type="date" className="form-input" value={start} onChange={(e) => setStart(e.target.value)} />

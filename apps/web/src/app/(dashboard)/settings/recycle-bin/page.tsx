@@ -167,7 +167,7 @@ export default function RecycleBinPage() {
               : `Its number is freed: if it is the latest enquiry, the next enquiry takes ${n}.`)
           : r.kind === 'mo'
             ? `Delete ${n} permanently? ` +
-              'The manufacturing order, its lines, requisitions and job cards are removed for good, and this cannot be undone. ' +
+              'The manufacturing order, its lines, requisitions and work cards are removed for good, and this cannot be undone. ' +
               'Its number is freed: if it is the newest MO, the next MO takes its number.'
             : `Delete ${n} permanently? ` +
               'The sample request, its rounds, history and files are removed for good, and this cannot be undone. ' +

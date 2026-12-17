@@ -113,7 +113,7 @@ export default function ProcessStockPage() {
           <h1 className="page-title text-xl sm:text-2xl">Process Stock</h1>
           <p className="page-subtitle">Where every order&apos;s pieces are on the production floor now</p>
           <p className="text-muted-foreground mt-1 text-xs">
-            Nothing is moved here: pieces move only on the Production Floor, with transfer cards. Click an order to see its sizes and open its job card.
+            Nothing is moved here: pieces move only on the Production Floor, with transfer cards. Click an order to see its sizes and open its work card.
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -317,9 +317,9 @@ export default function ProcessStockPage() {
                                   <Factory size={14} /> Open on Production Floor
                                 </Link>
                               ) : (
-                                <span className="text-muted-foreground">This order has no job card yet.</span>
+                                <span className="text-muted-foreground">This order has no work card yet.</span>
                               )}
-                              <span className="text-muted-foreground"> · its job card, where the pieces are counted in and sent on</span>
+                              <span className="text-muted-foreground"> · its work card, where the pieces are counted in and sent on</span>
                             </td>
                           </tr>
                         </>

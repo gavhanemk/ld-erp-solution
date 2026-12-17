@@ -406,7 +406,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
   const before = d.steps.filter((x) => x.next?.id === step.id).map((x) => x.name)
   const idle =
     f?.state === 'DONE'
-      ? `All done at ${step.name} for this job card.`
+      ? `All done at ${step.name} for this work card.`
       : (f?.inTransit ?? 0) > 0
         ? `${pcs(f!.inTransit)} pcs are on their way here.`
         : `Nothing waiting here. Pieces arrive when ${before.join(' / ') || 'the stage before'} transfers them${outside ? ' to the unit' : ''}.`

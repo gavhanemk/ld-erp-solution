@@ -148,7 +148,8 @@ export function StagesPanel({
               <div className="border-border bg-secondary inline-flex rounded-lg border p-0.5" role="tablist" aria-label="Show">
                 {(
                   [
-                    ['cards', 'Job cards', LayoutList],
+                    // Not "Job cards" again — that's the page's other tab; this is only the ones waiting right here.
+                    ['cards', 'Waiting here', LayoutList],
                     ['report', `${tab.name} report`, BarChart3],
                   ] as const
                 ).map(([key, label, Icon]) => (

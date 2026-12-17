@@ -60,7 +60,7 @@ export function JobCardView({ jobCardId, onClose, onChanged }: { jobCardId: stri
       onChanged?.(res.message ?? 'Saved.')
       void reload()
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save the job card.')
+      setError(err instanceof ApiError ? err.message : 'Could not save the work card.')
     } finally {
       setSaving(false)
     }
@@ -81,7 +81,7 @@ export function JobCardView({ jobCardId, onClose, onChanged }: { jobCardId: stri
     <>
       <FormFrame
         icon={ClipboardList}
-        title={d ? `Job card ${d.card.jobCardNumber}` : 'Job card'}
+        title={d ? `Work card ${d.card.jobCardNumber}` : 'Work card'}
         subtitle={
           d
             ? `${d.line?.style.code} ${d.line?.color} · ${pcs(d.line?.totalQty ?? 0)} pcs · ${moWithRef(d.mo)}${d.mo.so ? ` · ${d.mo.so.soNumber} · ${d.mo.so.customer.name}` : moCustomer(d.mo) ? ` · ${moCustomer(d.mo)}` : ''}${d.mo.brand ? ` · ${d.mo.brand.name}` : ''}`
@@ -91,7 +91,7 @@ export function JobCardView({ jobCardId, onClose, onChanged }: { jobCardId: stri
         primary={
           mayEdit ? (
             <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !d}>
-              {saving ? <Loader2 size={15} className="animate-spin" /> : <FileText size={15} />} Save job card
+              {saving ? <Loader2 size={15} className="animate-spin" /> : <FileText size={15} />} Save work card
             </button>
           ) : (
             <span />

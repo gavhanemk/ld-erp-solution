@@ -67,11 +67,11 @@ export default function PrintJobCard() {
     api
       .get<{ data: Payload }>(`/production/job-cards/${id}/print`)
       .then((res) => setData(res.data))
-      .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not open that job card.'))
+      .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not open that work card.'))
   }, [id])
 
   if (error) return <p style={{ padding: 48, color: INK }}>{error}</p>
-  if (!data) return <p style={{ padding: 48, color: MUTED }}>Opening the job card…</p>
+  if (!data) return <p style={{ padding: 48, color: MUTED }}>Opening the work card…</p>
 
   const { company, template, detail: d } = data
   const c = d.card
@@ -114,7 +114,7 @@ export default function PrintJobCard() {
       dateLabel="Made on"
       date={longDate(c.createdAt) ?? ''}
       backHref="/production/floor"
-      backLabel="Job cards"
+      backLabel="Work cards"
       party={{
         heading: 'For,',
         // A direct order with no customer is made for the brand's own stock.
@@ -131,7 +131,7 @@ export default function PrintJobCard() {
           </>
         ),
         meta: [
-          ['Job Card No', c.jobCardNumber, true],
+          ['Work Card No', c.jobCardNumber, true],
           ['Made on', shortDate(c.createdAt), true],
           ['Ref no.', refNo(c), true],
           ['Mfg. order', d.mo.moNumber, true],
@@ -216,7 +216,7 @@ export default function PrintJobCard() {
         { role: 'Production manager', who: null },
         { role: 'Issued by (authorised signatory)', who: null },
       ]}
-      footerNote={template.footerNote ?? 'One job card for each colour of the order. Its cutting sheet and process sheets carry the same reference.'}
+      footerNote={template.footerNote ?? 'One work card for each colour of the order. Its cutting sheet and process sheets carry the same reference.'}
     />
   )
 }

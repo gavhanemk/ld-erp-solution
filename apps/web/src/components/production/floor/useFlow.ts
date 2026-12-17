@@ -17,7 +17,7 @@ export function useJobCard(jobCardId: string | null) {
       setDetail((await api.get<{ data: JobCardDetail }>(`/production/job-cards/${jobCardId}`)).data)
       setError(null)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not open that job card.')
+      setError(err instanceof ApiError ? err.message : 'Could not open that work card.')
     } finally {
       setLoading(false)
     }

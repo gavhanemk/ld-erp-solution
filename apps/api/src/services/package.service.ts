@@ -3,6 +3,7 @@ import { AppError } from '../middleware/errorHandler'
 import { userCan, type AuthRequest } from '../middleware/auth'
 import { balanceOf, lockedBalanceOf } from './stock.service'
 import { DOCUMENT_SOURCE_EVENT, writeLinks, type LinkInput } from './sticker/traceLinks.service'
+import { financialYearOf } from '../lib/docNumber'
 
 /*
  * Labelled packages of stock: rolls, boxes, cartons with a QR sticker each.
@@ -15,14 +16,44 @@ import { DOCUMENT_SOURCE_EVENT, writeLinks, type LinkInput } from './sticker/tra
 
 export const round3 = (n: number) => Math.round(n * 1000) / 1000
 
+/** The shared count every new sticker's serial is given from (nextPackageCode). */
+export const PACKAGE_DOC_TYPE = 'PACKAGE'
+
 /**
- * PK-0123: what the sticker carries and what a person reads off it. Four
- * digits, short enough to say aloud, running longer past 9999. Stickers
- * printed before carry six (PK-000123); they still read — see codeCandidates.
+ * ITEMCODE-FY-SERIAL (the owner, 17 Dec 2026): FAB-COT-004-2627-00001. The
+ * item's own code says what a sticker is at a glance; the financial year and
+ * a five-digit running number make it unique and never repeated — one shared
+ * count for every item, resetting each year exactly as every other document
+ * number does (lib/docNumber.ts). The item code is what makes the number
+ * read, not what makes it unique, the same idea as a brand's prefix on a
+ * shared count (lib/brandNumber.ts).
+ *
+ * Bumped with an atomic increment inside the caller's transaction, so two
+ * rolls labelled at the same moment are never given the same serial — as
+ * every other document number here. Not run through `checkedNumber`
+ * (lib/docNumber.ts): that is the GST invoice-number length rule, and a
+ * sticker is not a tax document.
+ *
+ * Stickers already out carry the old PK-0001 shape (four digits, short
+ * enough to say aloud; six on one printed before that). They are never
+ * renamed, and still scan exactly as they did — this only changes what a NEW
+ * package is given. See codeCandidates.
  */
-export async function nextPackageCode(tx: Prisma.TransactionClient): Promise<string> {
-  const [row] = await tx.$queryRaw<Array<{ n: bigint }>>`SELECT nextval('ld_erp.stock_package_code_seq') AS n`
-  return `PK-${String(Number(row.n)).padStart(4, '0')}`
+export async function nextPackageCode(tx: Prisma.TransactionClient, item: { code: string }, date: Date = new Date()): Promise<string> {
+  const company = await tx.company.findFirst({ select: { id: true, fyStartMonth: true } })
+  if (!company) throw new AppError('Company profile is not set up yet', 409, 'NO_COMPANY')
+  const fy = financialYearOf(date, company.fyStartMonth ?? 4)
+  // Opened by the first sticker of the year that needs it; a second at the same moment finds it made.
+  await tx.numberSeries.createMany({
+    data: [{ companyId: company.id, docType: PACKAGE_DOC_TYPE, financialYear: fy, prefix: '', separator: '-', padding: 5, lastNumber: 0 }],
+    skipDuplicates: true,
+  })
+  const series = await tx.numberSeries.update({
+    where: { companyId_docType_financialYear: { companyId: company.id, docType: PACKAGE_DOC_TYPE, financialYear: fy } },
+    data: { lastNumber: { increment: 1 } },
+    select: { lastNumber: true },
+  })
+  return `${item.code}-${fy}-${String(series.lastNumber).padStart(5, '0')}`
 }
 
 /**
@@ -628,6 +659,8 @@ export async function createPackages(
     brandId = (await tx.stockPackage.findUnique({ where: { id: input.parentId }, select: { brandId: true } }))?.brandId ?? null
   }
 
+  // Its own code goes on every sticker this call makes (nextPackageCode); one read for the whole batch.
+  const item = await tx.item.findUniqueOrThrow({ where: { id: input.spot.itemId }, select: { code: true } })
   const created = []
   const links: LinkInput[] = []
   // Where each new sticker came from (docs/16 §2.2): the package it was cut
@@ -642,7 +675,7 @@ export async function createPackages(
     const barcode = input.barcodesEach?.[i]?.trim() || null
     // A piece cut from a roll's sticker is still that roll (10 Dec 2026).
     const grnRollId = input.rollIdsEach?.[i] ?? inheritedRoll
-    const code = await nextPackageCode(tx)
+    const code = await nextPackageCode(tx, item)
     const pkg = await tx.stockPackage.create({
       data: {
         code,
@@ -1026,7 +1059,7 @@ export async function mergePackages(
   const codes = pkgs.map((p) => p.code)
   const oneOf = <T,>(key: (p: (typeof pkgs)[number]) => T) => (new Set(pkgs.map(key)).size === 1 ? key(first) : null)
   const sameSource = oneOf((p) => `${p.sourceType}|${p.sourceId ?? ''}`) !== null
-  const code = await nextPackageCode(tx)
+  const code = await nextPackageCode(tx, first.item)
   const merged = await tx.stockPackage.create({
     data: {
       code,
