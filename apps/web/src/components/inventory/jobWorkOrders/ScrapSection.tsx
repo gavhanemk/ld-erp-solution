@@ -91,11 +91,10 @@ export function ScrapSection({ orderId }: { orderId: string }) {
 
   if (!lines.length) return null
   return (
-    <div className="glass-card overflow-x-auto p-0">
-      <h2 className="px-4 pt-4 text-sm font-semibold">Scrap from process loss</h2>
-      <p className="text-muted-foreground px-4 text-xs">What became of each receipt&apos;s process loss: back as scrap, or sold at the unit. Sold on our invoice, it is ITC-04 Table 5C.</p>
-      {error && <p className="px-4 pt-2 text-sm text-red-400">{error}</p>}
-      <div className="divide-border mt-2 divide-y">
+    <Section icon={Recycle} title="Scrap from process loss">
+      <p className="text-muted-foreground -mt-1 mb-2 text-xs">What became of each receipt&apos;s process loss: back as scrap, or sold at the unit. Sold on our invoice, it is ITC-04 Table 5C.</p>
+      {error && <p className="pb-2 text-sm text-red-400">{error}</p>}
+      <div className="divide-border -mx-4 -mb-3.5 divide-y">
         {lines.map((l) => (
           <div key={l.returnLineId} className="px-4 py-3 text-sm">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -147,7 +146,7 @@ export function ScrapSection({ orderId }: { orderId: string }) {
           }}
         />
       )}
-    </div>
+    </Section>
   )
 }
 

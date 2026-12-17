@@ -371,7 +371,7 @@ export function JobWorkOrderDialog({
                 </SmartSelect>
               </label>
               <label className="space-y-1">
-                <span className="form-label">For</span>
+                <span className="form-label">Purpose</span>
                 <SmartSelect
                   className="form-input"
                   value={forKind}
@@ -484,7 +484,7 @@ export function JobWorkOrderDialog({
                   <tr>
                     <th style={{ width: 28 }}>#</th>
                     <th>Item *</th>
-                    {jobWorkFor && <th>Whose</th>}
+                    {jobWorkFor && <th>Whose stock</th>}
                     <th style={{ textAlign: 'right' }}>Quantity *</th>
                     {converts && (
                       <>

@@ -418,7 +418,7 @@ export function JobWorkOrdersTab() {
                     <th className="whitespace-nowrap">Order Date</th>
                     <th className="whitespace-nowrap">Job Worker</th>
                     <th className="whitespace-nowrap">Process</th>
-                    <th className="whitespace-nowrap">For</th>
+                    <th className="whitespace-nowrap">Purpose</th>
                     <th className="whitespace-nowrap">Items</th>
                     <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Planned</th>
                     <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>Sent</th>
@@ -561,7 +561,7 @@ export function JobWorkOrdersTab() {
                                           <th>Code</th>
                                           <th>Item</th>
                                           <th>Size</th>
-                                          <th>Whose</th>
+                                          <th>Whose stock</th>
                                           <th className="text-right">Planned</th>
                                           <th className="text-right">Sent</th>
                                           <th className="text-right">To send</th>

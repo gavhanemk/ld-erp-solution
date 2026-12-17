@@ -694,15 +694,6 @@ export function SendJobWorkDialog({
   // the same fabric issued to the floor and sent to a job worker is sent twice (owner, 15 Dec 2026).
   const forMo = order ? order.mo : quick && forKind === 'MO' && mo ? { id: mo.id, moNumber: mo.moNumber } : null
   const moOut = useMoMaterialOut(forMo?.id, (order ? orderRows : lines).map((l) => l.itemId))
-  // An open order of theirs for the same process and the same MO or sales order: offered before a new one.
-  const sameOpen =
-    quick && operationId
-      ? sending?.orders.find(
-          (o) =>
-            o.process?.id === operationId &&
-            (forKind === 'MO' ? Boolean(moId) && o.mo?.id === moId : forKind === 'SO' ? Boolean(soId) && !o.mo && o.so?.id === soId : !o.mo && !o.so),
-        )
-      : undefined
   // Whose material a Quick order may carry: a customer's only for one of their own orders.
   const forCustomer =
     forKind === 'MO' && mo?.customerId
@@ -1237,38 +1228,17 @@ export function SendJobWorkDialog({
               <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">No job workers yet: switch on “Job worker” on a supplier in Masters → Suppliers.</span>
             )}
           </label>
-          <label className="block min-w-0">
+          <div className="block min-w-0">
             <span className="form-label">Job work order</span>
-            <SmartSelect className="form-input" value={orderPick} onChange={(e) => setOrderPick(e.target.value)} disabled={!sending} aria-label="Job work order">
-              {!sending && <option value="">{!jobWorkerId ? 'Pick the job worker first' : 'Loading...'}</option>}
-              {/* The usual choice, and the default: the order is made with the challan (owner, 15 Dec 2026). */}
-              {sending && (
-                <option value={QUICK} data-sub="Made automatically when you send">
-                  New order, made with this challan
-                </option>
-              )}
-              {sending && sending.orders.length > 0 && (
-                <optgroup label={`Already open with ${workerName}`}>
-                  {sending.orders.map((o) => (
-                    <option
-                      key={o.id}
-                      value={o.id}
-                      data-sub={[o.process?.name ?? 'No process', forOf(o), o.expectedBy ? `due back ${dmy(o.expectedBy)}` : null].filter(Boolean).join(' · ')}
-                    >
-                      {o.orderNumber}
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-            </SmartSelect>
-            {sending && (
-              <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
-                {sending.orders.length
-                  ? `A new one is made automatically. Only pick an existing one if you want to add this to a batch already open with ${workerName}.`
-                  : 'A new one is made automatically.'}
-              </span>
-            )}
-          </label>
+            {/* One Send out, one order, always — no mid-form choice to attach to something already
+                open (owner, 17 Dec 2026). The one exception, opening this dialog already pointed at
+                a specific order from its own row on the Orders tab, is a separate, unambiguous
+                entry point (`openedOn`/`order`) and is shown read-only here, not a picker. */}
+            <span className={shownCls}>{order ? order.orderNumber : !sending ? (jobWorkerId ? 'Loading...' : 'Pick the job worker first') : 'New order, made with this challan'}</span>
+            <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">
+              {order ? `Opened from the Orders tab, for ${workerName}.` : 'A new one is made automatically every time you send.'}
+            </span>
+          </div>
           <label className="block min-w-0">
             <Req>Leaves from</Req>
             {storeSelect(fromWarehouseId, setFromWarehouseId, toWarehouseId, 'Leaves from')}
@@ -1321,7 +1291,7 @@ export function SendJobWorkDialog({
               <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">From order {order.orderNumber}</span>
             </div>
             <div className="block min-w-0">
-              <span className="form-label">For</span>
+              <span className="form-label">Purpose</span>
               <span className={shownCls}>
                 {forOf(order)}
                 {order.so ? ` · ${order.so.customer}` : ''}
@@ -1355,7 +1325,7 @@ export function SendJobWorkDialog({
                 </span>
               </label>
               <label className="block min-w-0">
-                <span className="form-label">For</span>
+                <span className="form-label">Purpose</span>
                 <SmartSelect
                   className="form-input"
                   value={forKind}
@@ -1364,7 +1334,7 @@ export function SendJobWorkDialog({
                     setMoId('')
                     setSoId('')
                   }}
-                  aria-label="For"
+                  aria-label="Purpose"
                 >
                   <option value="STOCK">Stock (no order)</option>
                   <option value="MO">A manufacturing order</option>
@@ -1408,16 +1378,6 @@ export function SendJobWorkDialog({
                 {operation.name} makes something else from what is sent (fabric into cut sets, say), which Send out does not handle yet. Ask your ERP administrator.
               </p>
             )}
-            {sameOpen && (
-              <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-foreground">
-                <span>
-                  {sameOpen.orderNumber} is open for {operation?.name ?? sameOpen.process?.name} —
-                </span>
-                <button type="button" className="btn-secondary h-7 text-xs" onClick={() => setOrderPick(sameOpen.id)}>
-                  Use it
-                </button>
-              </p>
-            )}
           </>
         )}
       </Section>
@@ -1450,7 +1410,7 @@ export function SendJobWorkDialog({
                 <tr>
                   <th style={{ width: 36 }}>#</th>
                   <th>Item</th>
-                  <th>Whose</th>
+                  <th>Whose stock</th>
                   <th style={{ textAlign: 'right' }}>{fromName ? `In ${fromName}` : 'In the store'}</th>
                   <th style={{ textAlign: 'right' }}>Still to send</th>
                   <th style={{ textAlign: 'right' }}>Send now</th>

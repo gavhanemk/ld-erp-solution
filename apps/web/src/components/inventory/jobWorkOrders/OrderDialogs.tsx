@@ -80,7 +80,7 @@ export function AmendOrderDialog({ order, onClose, onSaved }: { order: JobWorkOr
           <table className="data-table">
             <thead>
               <tr>
-                <th>Goes out</th>
+                <th>Item</th>
                 <th style={{ textAlign: 'right' }}>Now</th>
                 <th style={{ textAlign: 'right' }}>Planned</th>
               </tr>
