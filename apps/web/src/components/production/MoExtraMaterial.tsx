@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, Loader2, PackagePlus, Undo2, XCircle } from 'lucide-react'
 import { api, ApiError, can, currentUser } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
+import { fetchEveryPage } from '@/lib/export'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -42,6 +43,21 @@ interface ItemHit extends ShadeFields {
   name: string
   type: string
   uom?: { symbol: string } | null
+  category?: { id?: string; parentId?: string | null; parent?: { id: string } | null } | null
+}
+
+/** A category from Masters → Item Categories: a main one, or a sub-category of one. */
+interface CategoryOption {
+  id: string
+  name: string
+  parentId: string | null
+}
+
+/** Where an item sits: its main category and sub-category, so picking it fills both boxes. */
+const placeOf = (it: ItemHit | undefined) => {
+  const c = it?.category
+  if (!c) return { main: '', sub: '' }
+  return c.parent ? { main: c.parent.id, sub: c.id ?? '' } : { main: c.id ?? '', sub: '' }
 }
 
 const STATUS: Record<Extra['status'], string> = { PENDING: 'Waiting for approval', APPROVED: 'Approved', REJECTED: 'Turned down', WITHDRAWN: 'Withdrawn' }
@@ -73,6 +89,9 @@ export function MoExtraMaterial({
   const [reason, setReason] = useState('')
   const [search, setSearch] = useState('')
   const [hits, setHits] = useState<ItemHit[]>([])
+  const [categories, setCategories] = useState<CategoryOption[]>([])
+  const [categoryId, setCategoryId] = useState('')
+  const [subCategoryId, setSubCategoryId] = useState('')
   const [shown, setShown] = useState<string | null>(null)
   const [deciding, setDeciding] = useState<{ row: Extra; kind: 'approve' | 'override' | 'reject' } | null>(null)
   const me = currentUser()
@@ -90,15 +109,30 @@ export function MoExtraMaterial({
     void load()
   }, [load])
 
-  // Any other material, found by typing: never a finished garment.
+  // The category tree, loaded once: a small list, so the whole thing at once.
+  // Raw materials and semi-finished goods only — a finished garment is never
+  // "extra material", nor is a fixed asset or an expense head.
+  useEffect(() => {
+    void fetchEveryPage<CategoryOption>((page) => `/masters/item-categories?limit=200&active=true&itemGroup=RAW_MATERIALS,SEMI_FINISHED&page=${page}`)
+      .then((r) => setCategories(r.rows))
+      .catch(() => setCategories([]))
+  }, [])
+  const mainCategories = categories.filter((c) => !c.parentId).sort((a, b) => a.name.localeCompare(b.name))
+  const subCategoriesOf = (mainId: string) => categories.filter((c) => c.parentId === mainId).sort((a, b) => a.name.localeCompare(b.name))
+
+  // Any other material: narrowed by category and sub-category, by typing, or both — never a finished garment.
   useEffect(() => {
     const term = search.trim()
-    if (term.length < 2) return setHits([])
+    if (term.length < 2 && !categoryId) return setHits([])
     let live = true
     const t = setTimeout(() => {
+      const qs = new URLSearchParams({ limit: '50', sort: 'name', order: 'asc', active: 'true', stockable: 'true' })
+      if (term) qs.set('q', term)
+      if (categoryId) qs.set('categoryId', categoryId)
+      if (subCategoryId) qs.set('subCategoryId', subCategoryId)
       api
         // Stockable only: an item with colour/size variants is issued as one of them.
-        .get<{ data: ItemHit[] }>(`/masters/items?q=${encodeURIComponent(term)}&limit=30&sort=name&order=asc&active=true&stockable=true`)
+        .get<{ data: ItemHit[] }>(`/masters/items?${qs}`)
         .then((r) => live && setHits(r.data.filter((i) => i.type !== 'FINISHED_GOOD' && i.type !== 'FIXED_ASSET')))
         .catch(() => live && setHits([]))
     }, 250)
@@ -106,7 +140,7 @@ export function MoExtraMaterial({
       live = false
       clearTimeout(t)
     }
-  }, [search])
+  }, [search, categoryId, subCategoryId])
 
   const options = [
     ...materials.map((m) => ({ id: m.id, label: `${m.code} — ${m.name}${m.shade ? ` (${m.shade})` : ''}`, group: 'On the plan' })),
@@ -126,6 +160,9 @@ export function MoExtraMaterial({
       setItemId('')
       setAmount('')
       setReason('')
+      setCategoryId('')
+      setSubCategoryId('')
+      setSearch('')
       await load()
       onChanged()
     } catch (err) {
@@ -166,26 +203,75 @@ export function MoExtraMaterial({
     >
       <p className="text-muted-foreground mb-2 text-xs">
         More than the plan allows, or a material it does not call for, is issued only once a production manager other than whoever asked approves it here. Assigning
-        stock to the brand does not allow it.
+        stock to the brand does not allow it. Ask for it any time the order is on the floor — cutting, stitching, right through packing — whenever something extra comes up.
       </p>
       {error && <p className="text-destructive mb-2 text-xs">{error}</p>}
       {message && <p className="text-muted-foreground mb-2 text-xs">{message}</p>}
       {asking && (
-        <div className="border-border mb-3 grid gap-2 rounded-lg border p-3 sm:grid-cols-[1fr_8rem]">
-          <div className="sm:col-span-2">
-            <label className="form-label" htmlFor="extra-search">
-              Material
-            </label>
-            <div className="flex flex-wrap gap-2">
-              <input
-                id="extra-search"
-                className="form-input w-48"
-                placeholder="Find another material…"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-              />
-              <SmartSelect aria-label="Material for the extra" className="form-input min-w-[18rem] flex-1" value={itemId} onChange={(e) => setItemId(e.target.value)}>
-                <option value="">Pick the material</option>
+        <div className="border-border mb-3 space-y-3 rounded-lg border p-3">
+          <div>
+            <label className="form-label">Narrow it down by category, or find it by name</label>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <SmartSelect
+                aria-label="Category"
+                className="form-input w-full"
+                value={categoryId}
+                onChange={(e) => {
+                  setCategoryId(e.target.value)
+                  setSubCategoryId('')
+                  setItemId('')
+                }}
+              >
+                <option value="">All categories</option>
+                {mainCategories.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </SmartSelect>
+              <SmartSelect
+                aria-label="Sub-category"
+                className="form-input w-full"
+                value={subCategoryId}
+                disabled={!categoryId || subCategoriesOf(categoryId).length === 0}
+                onChange={(e) => {
+                  setSubCategoryId(e.target.value)
+                  setItemId('')
+                }}
+              >
+                <option value="">{!categoryId ? 'Pick a category first' : subCategoriesOf(categoryId).length ? 'All sub-categories' : 'None under it'}</option>
+                {subCategoriesOf(categoryId).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </SmartSelect>
+              <input className="form-input w-full" placeholder="Find it by name or code…" value={search} onChange={(e) => setSearch(e.target.value)} />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1.4fr_1.4fr_8rem]">
+            <div>
+              <label className="form-label" htmlFor="extra-item">
+                Material
+              </label>
+              <SmartSelect
+                id="extra-item"
+                aria-label="Material for the extra"
+                className="form-input w-full"
+                value={itemId}
+                onChange={(e) => {
+                  setItemId(e.target.value)
+                  const hit = hits.find((h) => h.id === e.target.value)
+                  if (hit) {
+                    const at = placeOf(hit)
+                    if (at.main) {
+                      setCategoryId(at.main)
+                      setSubCategoryId(at.sub)
+                    }
+                  }
+                }}
+              >
+                <option value="">Select item...</option>
                 {['On the plan', 'Not on the plan'].map((g) => {
                   const list = options.filter((o) => o.group === g)
                   return list.length ? (
@@ -200,22 +286,35 @@ export function MoExtraMaterial({
                 })}
               </SmartSelect>
             </div>
+            <div>
+              <label className="form-label" htmlFor="extra-reason">
+                Why it is needed
+              </label>
+              <input id="extra-reason" className="form-input w-full" maxLength={500} placeholder="Re-cutting 12 pieces after a shade fault" value={reason} onChange={(e) => setReason(e.target.value)} />
+            </div>
+            <div>
+              <label className="form-label" htmlFor="extra-qty">
+                How much more
+              </label>
+              <StepInput id="extra-qty" decimals className="form-input w-full text-right tabular-nums" value={amount} onValueChange={setAmount} />
+            </div>
           </div>
-          <div>
-            <label className="form-label" htmlFor="extra-reason">
-              Why it is needed
-            </label>
-            <input id="extra-reason" className="form-input" maxLength={500} placeholder="Re-cutting 12 pieces after a shade fault" value={reason} onChange={(e) => setReason(e.target.value)} />
-          </div>
-          <div>
-            <label className="form-label" htmlFor="extra-qty">
-              How much more
-            </label>
-            <StepInput id="extra-qty" decimals className="form-input text-right tabular-nums" value={amount} onValueChange={setAmount} />
-          </div>
-          <div className="flex items-center justify-end gap-2 sm:col-span-2">
+          <div className="flex items-center justify-end gap-2">
             {shown && <p className="warn-text mr-auto text-xs">{shown}</p>}
-            <button type="button" className="btn-ghost h-8 px-3 text-xs" onClick={() => setAsking(false)} disabled={busy === 'ask'}>
+            <button
+              type="button"
+              className="btn-ghost h-8 px-3 text-xs"
+              onClick={() => {
+                setAsking(false)
+                setItemId('')
+                setAmount('')
+                setReason('')
+                setCategoryId('')
+                setSubCategoryId('')
+                setSearch('')
+              }}
+              disabled={busy === 'ask'}
+            >
               Cancel
             </button>
             <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => void ask()} disabled={busy === 'ask'}>
