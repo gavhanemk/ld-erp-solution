@@ -1058,6 +1058,9 @@ export function SendJobWorkDialog({
         {rollsOf(line) && !line.rolls.length && (
           <p className="text-muted-foreground mt-1 text-right text-[11px]">{theirs(line) ? 'pick the rolls below' : 'or pick its rolls below'}</p>
         )}
+        {!fromWarehouseId && line.itemId && !line.rolls.length && (
+          <p className="text-muted-foreground mt-1 text-right text-[11px]">pick "Leaves from" to see its rolls, if this item is tracked that way</p>
+        )}
         {over && <p className="mt-1 text-right text-[11px] text-red-500">More than the store has</p>}
       </>
     )
