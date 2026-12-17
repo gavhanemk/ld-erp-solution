@@ -3060,6 +3060,7 @@ export function SalesOrderDialog({
         docName="Sales Order"
         docType="SO"
         number={saved?.soNumber}
+        confirmLabel={amend ? 'Save Amendment' : preview.value?.confirm ? 'Confirm & Save' : 'Save as Draft'}
         actionNote={
           amend
             ? `Saves the change as version ${(saved?.version ?? 1) + 1}.`
