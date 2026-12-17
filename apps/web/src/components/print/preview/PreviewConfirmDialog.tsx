@@ -34,6 +34,7 @@ export function PreviewConfirmDialog<T>({
   docType,
   number,
   actionNote,
+  confirmLabel,
   onConfirm,
   children,
 }: {
@@ -45,8 +46,10 @@ export function PreviewConfirmDialog<T>({
   docType: PreviewDocType
   /** The saved number, when an existing document is being changed. */
   number?: string | null
-  /** What Confirm & Save will do, if more than save: "Saves the order and marks it sent." */
+  /** What the button will do, if more than save: "Saves the order and marks it sent." */
   actionNote?: ReactNode
+  /** The button's own words, when "Confirm & Save" would name a status the document doesn't get — e.g. a draft save, next to a real "Confirmed" state. */
+  confirmLabel?: ReactNode
   /** The form's own save, run once. It gets what `open` was called with. */
   onConfirm: (value: T) => unknown | Promise<unknown>
   /** The document, drawn from the form as it stands: the print page's own component. */
@@ -60,6 +63,7 @@ export function PreviewConfirmDialog<T>({
       docType={docType}
       number={number}
       actionNote={actionNote}
+      confirmLabel={confirmLabel}
       onConfirm={onConfirm}
     >
       {children}
@@ -73,6 +77,7 @@ function PreviewWindow<T>({
   docType,
   number,
   actionNote,
+  confirmLabel = 'Confirm & Save',
   onConfirm,
   children,
 }: Parameters<typeof PreviewConfirmDialog<T>>[0]) {
@@ -128,7 +133,7 @@ function PreviewWindow<T>({
                 Preview · {docName}
               </h2>
               <p className="text-muted-foreground mt-0.5 line-clamp-2 text-[13px]">
-                Check every detail. Nothing is saved until you press Confirm &amp; Save.
+                Check every detail. Nothing is saved until you press {confirmLabel}.
               </p>
             </div>
           </div>
@@ -202,7 +207,7 @@ function PreviewWindow<T>({
               disabled={busy || !ready}
             >
               {busy ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} />}
-              {busy ? 'Saving…' : 'Confirm & Save'}
+              {busy ? 'Saving…' : confirmLabel}
             </button>
           </span>
           </div>
