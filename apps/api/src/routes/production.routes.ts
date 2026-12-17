@@ -459,7 +459,17 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
         so: { select: { id: true, soNumber: true, status: true, shortClosedAt: true, deliveryDate: true, customerId: true, customer: { select: { name: true } } } },
         // A direct order made for a customer: who.
         customer: { select: { name: true } },
-        lines: { select: { color: true, bomId: true, style: { select: { code: true } } } },
+        lines: {
+          select: {
+            id: true,
+            color: true,
+            totalQty: true,
+            bomId: true,
+            style: { select: { code: true } },
+            bom: { select: { status: true } },
+            sizes: { select: { qty: true, size: { select: { code: true } } }, orderBy: { size: { sequence: 'asc' } } },
+          },
+        },
         routing: { select: { code: true } },
         _count: { select: { materialRequisitions: true, steps: true } },
       },
@@ -502,6 +512,15 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       // A manufacturing order can cover several styles, so the list gets all
       // their codes and decides how many to show.
       styles: mo.lines.map((l) => (l.color ? `${l.style.code} ${l.color}` : l.style.code)),
+      // Its own lines, for the list's row that opens under it (style, colour, sizes, BOM).
+      lines: mo.lines.map((l) => ({
+        id: l.id,
+        style: l.style.code,
+        color: l.color,
+        totalQty: l.totalQty,
+        sizes: l.sizes.map((z) => ({ code: z.size.code, qty: z.qty })),
+        bomStatus: l.bom?.status ?? null,
+      })),
       withoutBom: mo.lines.filter((l) => !l.bomId).length,
       requisitions: mo._count.materialRequisitions,
       plannedStartDate: mo.plannedStartDate,

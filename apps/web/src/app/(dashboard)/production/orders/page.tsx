@@ -1,10 +1,28 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, Ban, Calculator, CalendarDays, CheckCircle2, Eye, Info, Pencil, Plus, RefreshCw, Search, Trash2, Undo2 } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import {
+  AlertCircle,
+  Ban,
+  Calculator,
+  CalendarDays,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Eye,
+  Info,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Search,
+  Shirt,
+  Trash2,
+  Undo2,
+} from 'lucide-react'
 import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
+import { RowPanel } from '@/components/tables/RowPanel'
 import { useAppSettings } from '@/lib/appSettings'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -41,6 +59,8 @@ interface MoRow {
   purpose?: 'ORDER' | 'STOCK' | 'SAMPLE' | 'CUSTOMER'
   deliveryDate: string | null
   styles: string[]
+  /** Its own lines — style, colour, sizes and BOM — for the row that opens under it. */
+  lines: MoLineRow[]
   withoutBom: number
   requisitions: number
   plannedStartDate: string | null
@@ -57,7 +77,55 @@ interface MoRow {
   holdReason: string | null
 }
 
+interface MoLineRow {
+  id: string
+  style: string
+  color: string | null
+  totalQty: number
+  sizes: { code: string; qty: number }[]
+  bomStatus: string | null
+}
+
 const pcs = (n: number) => n.toLocaleString('en-IN')
+
+const BOM_BADGE: Record<string, { label: string; cls: string }> = {
+  APPROVED: { label: 'BOM approved', cls: 'badge-success' },
+  DRAFT: { label: 'BOM draft', cls: 'badge-warning' },
+  OBSOLETE: { label: 'BOM outdated', cls: 'badge-neutral' },
+}
+
+/** A line's style, colour, size run and BOM — the detail under a manufacturing order's row. */
+function MoLines({ mo }: { mo: MoRow }) {
+  return (
+    <table className="subtable w-full">
+      <thead className="sticky top-0 z-10">
+        <tr>
+          <th className="col-wide">Style</th>
+          <th>Colour</th>
+          <th className="col-full">BOM</th>
+          <th className="col-roomy">Sizes</th>
+          <th className="text-right">Planned</th>
+        </tr>
+      </thead>
+      <tbody>
+        {mo.lines.map((l) => {
+          const bom = l.bomStatus ? BOM_BADGE[l.bomStatus] : null
+          return (
+            <tr key={l.id}>
+              <td className="text-foreground col-wide font-mono">{l.style}</td>
+              <td className="text-foreground">{l.color ?? <span className="text-muted-foreground">—</span>}</td>
+              <td className="col-full">{bom ? <span className={bom.cls}>{bom.label}</span> : <span className="warn-text">No BOM yet</span>}</td>
+              <td className="col-roomy text-muted-foreground text-xs">
+                {l.sizes.length ? l.sizes.map((s) => `${s.code}: ${pcs(s.qty)}`).join(' · ') : '—'}
+              </td>
+              <td className="text-foreground text-right font-medium tabular-nums">{pcs(l.totalQty)}</td>
+            </tr>
+          )
+        })}
+      </tbody>
+    </table>
+  )
+}
 
 /** A cancelled order's text: struck through and faded, until it is deleted or put back. */
 const STRUCK = 'line-through decoration-1 opacity-60'
@@ -150,6 +218,8 @@ export default function ManufacturingOrdersPage() {
   /** One whose sales order is over, being closed. */
   const [closing, setClosing] = useState<MoRow | null>(null)
   const [closeBusy, setCloseBusy] = useState(false)
+  /** The one order whose lines are open underneath it, in the desktop table. */
+  const [expanded, setExpanded] = useState<string | null>(null)
 
   const mayCreate = can('production', 'create')
   const mayEdit = can('production', 'edit')
@@ -413,6 +483,7 @@ export default function ManufacturingOrdersPage() {
               <table className="data-table w-full">
                 <thead>
                   <tr className="bg-secondary">
+                    <th style={{ width: 30 }} />
                     <th>MO</th>
                     <th>Sales order</th>
                     <th className="col-wide">Styles</th>
@@ -431,8 +502,25 @@ export default function ManufacturingOrdersPage() {
                     const late = mo.plannedEndDate && new Date(mo.plannedEndDate) < new Date(new Date().toDateString()) && !['COMPLETED', 'CLOSED'].includes(mo.status)
                     // Cancelled: struck through until it is deleted or put back.
                     const struck = mo.status === 'CLOSED' ? STRUCK : ''
+                    const open = expanded === mo.id
                     return (
-                      <tr key={mo.id} data-row tabIndex={i === 0 ? 0 : -1} className="cursor-pointer" onClick={(e) => openFromRow(e, mo.id)} data-cancelled={mo.status === 'CLOSED' || undefined}>
+                      <Fragment key={mo.id}>
+                      <tr data-row tabIndex={i === 0 ? 0 : -1} className="cursor-pointer" onClick={(e) => openFromRow(e, mo.id)} data-cancelled={mo.status === 'CLOSED' || undefined}>
+                        <td>
+                          <button
+                            type="button"
+                            className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+                              mo.lines.length === 0 ? 'text-muted-foreground cursor-not-allowed opacity-50' : 'bg-primary/10 text-primary hover:bg-primary/20'
+                            }`}
+                            onClick={() => setExpanded(open ? null : mo.id)}
+                            disabled={mo.lines.length === 0}
+                            title={open ? 'Hide items' : 'Show items'}
+                            aria-label={`${open ? 'Hide' : 'Show'} items on ${mo.moNumber}`}
+                            aria-expanded={open}
+                          >
+                            {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          </button>
+                        </td>
                         <td className="whitespace-nowrap">
                           <button type="button" className={`text-primary font-mono text-xs font-semibold hover:underline ${struck}`} onClick={() => setViewId(mo.id)} data-row-open>
                             {mo.moNumber}
@@ -491,6 +579,16 @@ export default function ManufacturingOrdersPage() {
                           </div>
                         </td>
                       </tr>
+                      {open && mo.lines.length > 0 && (
+                        <tr>
+                          <td colSpan={10} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                            <RowPanel icon={Shirt} title="Styles on this order" note={`${mo.lines.length} ${mo.lines.length === 1 ? 'line' : 'lines'} on ${mo.moNumber}`}>
+                              <MoLines mo={mo} />
+                            </RowPanel>
+                          </td>
+                        </tr>
+                      )}
+                      </Fragment>
                     )
                   })}
                 </tbody>
