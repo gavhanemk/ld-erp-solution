@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
+  AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ScanLine, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
   FileText, CircleAlert, ClipboardList, type LucideIcon,
 } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
@@ -487,6 +487,9 @@ export function ProcessDialog({
               ? 'Nothing in store'
               : null
 
+  /** A sticker must be scanned or picked before this row can actually be issued, whatever is typed in its quantity box. */
+  const isStickered = (r: Row) => r.stores.some((s) => s.packN > 0)
+
   const dash = <span className="text-muted-foreground">—</span>
   const small = 'text-[11px] text-muted-foreground'
 
@@ -670,12 +673,28 @@ export function ProcessDialog({
       </span>{' '}
       <span className={small}>{r.unit}</span>
       {/* Store by store, so nobody has to hover. */}
-      <div className={`mt-0.5 space-y-0.5 ${small}`}>
+      <div className={`mt-0.5 space-y-1 ${small}`}>
         {r.stores.length ? (
           r.stores.slice(0, 3).map((s) => (
-            <div key={s.id} className="whitespace-nowrap">
-              {s.name}: {fmt(s.free)}
-              {s.others > 0 ? ` (+${fmt(s.others)} kept for others)` : ''}
+            <div key={s.id}>
+              <div className="whitespace-nowrap">
+                {s.name}: {fmt(s.free)}
+                {s.others > 0 ? ` (+${fmt(s.others)} kept for others)` : ''}
+              </div>
+              {/* Packet count told apart from "free": a total doesn't say how it's divided into
+                  stickers, or which one goes first — both needed before anyone can actually issue it. */}
+              {s.packN > 0 && (
+                <div className="flex items-center gap-1 whitespace-nowrap text-primary/80">
+                  <PackageCheck size={11} /> {s.packN} {s.packN === 1 ? 'packet' : 'packets'}
+                  {s.oldestCode && (
+                    <>
+                      {' '}
+                      · oldest <span className="font-mono">{s.oldestCode}</span>
+                      {s.oldestQty != null && ` (${fmt(s.oldestQty)} ${r.unit})`}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           ))
         ) : (
@@ -761,6 +780,9 @@ export function ProcessDialog({
             from {from.map(([id, q]) => `${r.stores.find((s) => s.id === id)?.name}${from.length > 1 ? ` ${fmt(q)}` : ''}`).join(' + ')}
           </div>
         )}
+        {tab === 'issue' && isStickered(r) && (
+          <div className={`mt-0.5 text-right ${small}`}>or scan its sticker above</div>
+        )}
       </>
     )
   }
@@ -771,11 +793,19 @@ export function ProcessDialog({
     // Ready to hand over now: a real button, not the status badge — this row's
     // own Issue, opening the scan window on just this line (FIFO packets, or scan).
     const canIssueNow = tab === 'issue' && st.text === 'In store — issue it'
+    const stickered = canIssueNow && isStickered(r)
     return (
       <>
         {canIssueNow ? (
           <button type="button" className="btn-primary h-7 px-2.5 text-xs" onClick={() => void attemptLine(r)} disabled={saving || drawing}>
-            {issuingLineId === r.l.id ? <Loader2 size={13} className="animate-spin" /> : <PackageCheck size={13} />} Issue
+            {issuingLineId === r.l.id ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : stickered ? (
+              <ScanLine size={13} />
+            ) : (
+              <PackageCheck size={13} />
+            )}
+            {stickered ? 'Pick sticker' : 'Issue'}
           </button>
         ) : (
           <span className={st.cls}>{st.text}</span>
@@ -897,13 +927,13 @@ export function ProcessDialog({
     {
       n: readyInUnit ? totals.free : summary.ready,
       unit: readyInUnit ? totals.unit! : undefined,
-      label: 'Ready in store',
+      label: 'In store, in full',
       note: readyInUnit
         ? `of ${fmt(totals.owed)} ${totals.unit} still owed — the rest is short`
         : summary.partly
           ? summary.partlyText
           : summary.ready
-            ? 'can be issued in full now'
+            ? 'scan or pick a sticker to issue it'
             : 'nothing in full yet',
       icon: Warehouse,
       tint: 'bg-emerald-500/15 text-emerald-600',
@@ -1041,20 +1071,33 @@ export function ProcessDialog({
                 <ClipboardList size={19} />
               </span>
               <div className="min-w-0">
+                {/* One shared unit: one number. Different units don't add up to anything
+                    meaningful ("1.2 roll + 121 pcs"), so the count of items leads instead,
+                    and each item's own quantity is listed below it. */}
                 <div className="break-words text-xl font-bold leading-tight tabular-nums text-foreground">
-                  {requested.length
-                    ? requested.map((x, i) => (
-                        <Fragment key={x.u}>
-                          {i > 0 && ' + '}
-                          {fmt(x.q)} <span className="text-sm font-semibold text-muted-foreground">{x.u}</span>
-                        </Fragment>
-                      ))
-                    : '—'}
+                  {requested.length === 0 ? '—' : requested.length === 1 ? (
+                    <>
+                      {fmt(requested[0].q)} <span className="text-sm font-semibold text-muted-foreground">{requested[0].u}</span>
+                    </>
+                  ) : (
+                    summary.items
+                  )}
                 </div>
                 <div className="text-sm font-semibold text-foreground">Requested qty</div>
-                <div className={small}>
-                  across {summary.items} {itemsWord(summary.items)}
-                </div>
+                {requested.length <= 1 ? (
+                  <div className={small}>
+                    across {summary.items} {itemsWord(summary.items)}
+                  </div>
+                ) : (
+                  <div className={`space-y-0.5 ${small}`}>
+                    {rows.slice(0, 3).map((r) => (
+                      <div key={r.l.id} className="whitespace-nowrap">
+                        {r.l.item.name}: {fmt(r.asked)} {r.unit}
+                      </div>
+                    ))}
+                    {rows.length > 3 && <div>+{rows.length - 3} more</div>}
+                  </div>
+                )}
               </div>
             </div>
             {boxes.map((b) => (
@@ -1198,6 +1241,28 @@ export function ProcessDialog({
             ))}
         </div>
 
+        {/* Package scanning / issuing: the primary way to hand material over, shown
+            up front rather than below the table it is for. */}
+        {tab === 'issue' && data && !needsMo && canIssue && summary.ready + summary.partly > 0 && (
+          <div className="space-y-3 border-b border-border px-4 py-3">
+            {mo && <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />}
+            <ScanIssue
+              mrId={mr.id}
+              mrNumber={mr.mrNumber}
+              itemIds={mr.lines.map((l) => l.item.id)}
+              onIssued={(message) => {
+                setNotice(message)
+                onDone(message)
+                void read()
+              }}
+            />
+            <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
+            <p className="text-xs text-muted-foreground">
+              Scan a sticker first — it issues straight away. Can’t scan one? Type its quantity in the table below and press Review & Issue — a warning window lists its stickers, oldest first, to pick the exact one.
+            </p>
+          </div>
+        )}
+
         {!data ? (
           <p className="px-3 py-10 text-center text-sm text-muted-foreground">Reading the stock…</p>
         ) : (
@@ -1319,27 +1384,6 @@ export function ProcessDialog({
               ))}
             </div>
           </>
-        )}
-
-        {/* Package scanning / issuing: once what is owed is in view above, how to hand it over. */}
-        {tab === 'issue' && data && !needsMo && canIssue && summary.ready + summary.partly > 0 && (
-          <div className="space-y-3 border-t border-border px-4 py-3">
-            {mo && <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />}
-            <ScanIssue
-              mrId={mr.id}
-              mrNumber={mr.mrNumber}
-              itemIds={mr.lines.map((l) => l.item.id)}
-              onIssued={(message) => {
-                setNotice(message)
-                onDone(message)
-                void read()
-              }}
-            />
-            <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
-            <p className="text-xs text-muted-foreground">
-              Stickered material is only ever issued by its sticker. If one won’t scan, type its quantity in the table and press Review & Issue — a warning window lists its stickers, oldest first, to pick the exact one.
-            </p>
-          </div>
         )}
         <p className="border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
           {tab === 'issue'

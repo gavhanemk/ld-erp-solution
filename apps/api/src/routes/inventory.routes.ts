@@ -1948,13 +1948,21 @@ router.get('/requisitions/:id/fulfil', requirePermission(MODULE, 'view'), async 
       WHERE r.status::text = 'ACTIVE'
         AND r."itemId" IN (SELECT "itemId" FROM ld_erp.material_requisition_lines WHERE "mrId" = ${id})`,
     // The stickered rolls, boxes and bundles of these items on the racks, so the
-    // window can say "3 rolls on rack B-3" rather than a code to look up.
+    // window can say "3 rolls on rack B-3" rather than a code to look up — and
+    // which one FIFO actually lets go out next (18 Dec 2026, the owner: visible
+    // on the item table itself, not only after Details or the scan window).
     prisma.$queryRaw<
-      Array<{ itemId: string; warehouseId: string; ownership: string; ownerCustomerId: string | null; packType: string; n: number; qty: number; racks: string[] | null }>
+      Array<{
+        itemId: string; warehouseId: string; ownership: string; ownerCustomerId: string | null
+        packType: string; n: number; qty: number; racks: string[] | null
+        oldestCode: string | null; oldestQty: number | null
+      }>
     >`
       SELECT p."itemId", p."warehouseId", p.ownership::text AS "ownership", p."ownerCustomerId",
              MIN(p."packType"::text) AS "packType", COUNT(*)::int AS "n", SUM(p.qty)::float8 AS "qty",
-             ARRAY_AGG(DISTINCT p.rack) FILTER (WHERE p.rack IS NOT NULL) AS "racks"
+             ARRAY_AGG(DISTINCT p.rack) FILTER (WHERE p.rack IS NOT NULL) AS "racks",
+             (ARRAY_AGG(p.code ORDER BY p."createdAt" ASC, p.code ASC) FILTER (WHERE p.grade NOT IN ('R', 'Q') AND p.qty > 0))[1] AS "oldestCode",
+             (ARRAY_AGG(p.qty ORDER BY p."createdAt" ASC, p.code ASC) FILTER (WHERE p.grade NOT IN ('R', 'Q') AND p.qty > 0))[1]::float8 AS "oldestQty"
       FROM ld_erp.stock_packages p
       WHERE p.status::text = 'IN_STOCK'
         AND p."itemId" IN (SELECT "itemId" FROM ld_erp.material_requisition_lines WHERE "mrId" = ${id})
