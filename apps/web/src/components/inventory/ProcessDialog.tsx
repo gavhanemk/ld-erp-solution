@@ -757,6 +757,31 @@ export function ProcessDialog({
         <p className={`mb-1.5 ${mini}`}>Journey</p>
         {journeyOf(r)}
       </div>
+      {/* Which packets to take for this one item: oldest first, press Issue this, or scan its sticker. */}
+      {tab === 'issue' && r.owed > 0 && r.stores.length > 0 && (
+        <div className={block}>
+          <p className={`mb-1.5 flex flex-wrap items-baseline gap-x-2 ${mini}`}>
+            Packets in {r.stores[0].name}
+            <span className="font-normal normal-case tracking-normal text-muted-foreground">oldest first · press Issue this, or scan its sticker</span>
+          </p>
+          <PickList
+            bare
+            item={r.l.item.name}
+            code={r.l.item.code}
+            shade={itemShade(r.l.item) || undefined}
+            itemId={r.l.item.id}
+            warehouseId={r.stores[0].id}
+            store={r.stores[0].name}
+            ownership={r.theirs ? 'CUSTOMER_OWNED' : 'OWNED'}
+            ownerCustomerId={r.theirs ? (r.l.ownerCustomer?.id ?? null) : null}
+            owner={r.l.ownerCustomer?.name ?? null}
+            unit={r.unit}
+            owed={r.owed}
+            refreshKey={pickRefresh}
+            onPick={(code) => setPicked({ code, n: Date.now() })}
+          />
+        </div>
+      )}
       <div className="grid gap-2 text-xs md:grid-cols-3">
         <div className={block}>
           <p className={`mb-1.5 ${mini}`}>Stock by store</p>
@@ -1137,79 +1162,7 @@ export function ProcessDialog({
                 </span>
                 <p className="text-sm font-medium text-foreground">Everything on this requisition has been issued.</p>
               </div>
-            ) : summary.ready + summary.partly > 0 ? (
-              // Approved, so it can be handed over by scanning: stock comes down with each sticker.
-              <>
-                {mo && <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />}
-                {/* Which items are being issued, named first, so nobody has to guess from a packet list. */}
-                <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-primary">You are issuing</p>
-                  <ul className="mt-1 space-y-1">
-                    {rows
-                      .filter((r) => r.owed > 0)
-                      .map((r) => (
-                        <li key={r.l.id} className="flex flex-wrap items-baseline gap-x-2 text-sm">
-                          <span className="font-mono text-xs text-muted-foreground">{r.l.item.code}</span>
-                          <span className="font-semibold text-foreground">{r.l.item.name}</span>
-                          {itemShade(r.l.item) && <span className="text-xs text-muted-foreground">{itemShade(r.l.item)}</span>}
-                          <span className="text-muted-foreground">
-                            · {fmt(r.owed)} {r.unit} to give
-                            {r.stores[0] ? ` · from ${r.stores[0].name}` : ''}
-                            {r.theirs && r.l.ownerCustomer ? ` · ${r.l.ownerCustomer.name}'s material` : ''}
-                          </span>
-                        </li>
-                      ))}
-                  </ul>
-                </div>
-                <ScanIssue
-                  mrId={mr.id}
-                  mrNumber={mr.mrNumber}
-                  itemIds={mr.lines.map((l) => l.item.id)}
-                  pick={picked}
-                  onIssued={(message) => {
-                    setNotice(message)
-                    onDone(message)
-                    setPickRefresh((k) => k + 1)
-                    void read()
-                  }}
-                />
-                <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
-                {issueByScanOnly && (
-                  <p className="text-xs text-muted-foreground">
-                    Stickered stock is issued by scan only. A quantity typed below can take only stock that has no sticker.
-                  </p>
-                )}
-                {/* Which packets to take: each item's packets in its store, oldest first. */}
-                {rows.some((r) => r.owed > 0 && r.stores.length > 0) && (
-                  <div className="space-y-2">
-                    <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
-                      <span className="font-semibold text-foreground">Which packets to take</span>
-                      <span className="text-xs text-muted-foreground">oldest first · press Issue this, or scan its sticker</span>
-                    </p>
-                    {rows
-                      .filter((r) => r.owed > 0 && r.stores.length > 0)
-                      .map((r) => (
-                        <PickList
-                          key={r.l.id}
-                          item={r.l.item.name}
-                          code={r.l.item.code}
-                          shade={itemShade(r.l.item) || undefined}
-                          itemId={r.l.item.id}
-                          warehouseId={r.stores[0].id}
-                          store={r.stores[0].name}
-                          ownership={r.theirs ? 'CUSTOMER_OWNED' : 'OWNED'}
-                          ownerCustomerId={r.theirs ? (r.l.ownerCustomer?.id ?? null) : null}
-                          owner={r.l.ownerCustomer?.name ?? null}
-                          unit={r.unit}
-                          owed={r.owed}
-                          refreshKey={pickRefresh}
-                          onPick={(code) => setPicked({ code, n: Date.now() })}
-                        />
-                      ))}
-                  </div>
-                )}
-              </>
-            ) : (
+            ) : summary.ready + summary.partly > 0 ? null : (
               <div className="rounded-lg border border-dashed border-border bg-secondary/40 px-4 py-3 text-sm">
                 <p className="font-medium text-foreground">Nothing on this requisition is in the store yet, so there is nothing to issue.</p>
                 <p className="mt-0.5 text-muted-foreground">
@@ -1349,6 +1302,31 @@ export function ProcessDialog({
               ))}
             </div>
           </>
+        )}
+
+        {/* Package scanning / issuing: once what is owed is in view above, how to hand it over. */}
+        {tab === 'issue' && data && !needsMo && canIssue && summary.ready + summary.partly > 0 && (
+          <div className="space-y-3 border-t border-border px-4 py-3">
+            {mo && <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />}
+            <ScanIssue
+              mrId={mr.id}
+              mrNumber={mr.mrNumber}
+              itemIds={mr.lines.map((l) => l.item.id)}
+              pick={picked}
+              onIssued={(message) => {
+                setNotice(message)
+                onDone(message)
+                setPickRefresh((k) => k + 1)
+                void read()
+              }}
+            />
+            <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
+            {issueByScanOnly && (
+              <p className="text-xs text-muted-foreground">
+                Stickered stock is issued by scan only — a typed quantity can only take stock that has no sticker. An item's own packets are under its row's "Details", above.
+              </p>
+            )}
+          </div>
         )}
         <p className="border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
           {tab === 'issue'

@@ -370,6 +370,11 @@ function RequisitionsScreen() {
   const returnAsked = params.get('return')
   // ?open=<id>: from a manufacturing order's own Requisitions list, straight to that one.
   const openAsked = params.get('open')
+  // ?process=<id>: the Process window reopens here after a refresh — kept live
+  // (never stripped) while it is open, unlike `open`, `return` and `q` above,
+  // which are a one-time arrival and spent the moment they are read.
+  const processAsked = params.get('process')
+  const consumedProcess = useRef<string | null>(null)
   // ?q=<text>: a search already typed elsewhere (an order's own number, say) — "Open all in Inventory".
   const qAsked = params.get('q')
   /** Stock that just went out: its labels, and the packages it came from. */
@@ -438,6 +443,33 @@ function RequisitionsScreen() {
     next.delete('open')
     router.replace(next.toString() ? `${pathname}?${next}` : pathname)
   }, [openAsked, rows, params, pathname, router])
+
+  // Arriving (or refreshing) with ?process=<id>: open straight to it. Guarded
+  // by a ref, not just `processAsked`, so a later save — which reloads `rows` —
+  // never reopens a window the person has since closed.
+  useEffect(() => {
+    if (!processAsked || !rows.length || consumedProcess.current === processAsked) return
+    const mr = rows.find((r) => r.id === processAsked)
+    if (mr) {
+      consumedProcess.current = processAsked
+      setProcessTab('issue')
+      setFulfilling(mr)
+    }
+  }, [processAsked, rows])
+
+  // Keeps ?process= matching the Process window's own open/closed state, from
+  // every place that opens it — so a refresh always lands back on it, and
+  // closing it always clears the address.
+  useEffect(() => {
+    const next = new URLSearchParams(params.toString())
+    if (fulfilling) next.set('process', fulfilling.id)
+    else next.delete('process')
+    const qs = next.toString()
+    if (qs === params.toString()) return
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false })
+    // Only when the window itself opens or closes — not on every address change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fulfilling, pathname, router])
 
   useEffect(() => {
     if (!qAsked) return
