@@ -14,6 +14,7 @@ import { formatDate, newRequestId } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
+import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
 import { PickList } from '@/components/packages/PickList'
 import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
@@ -129,6 +130,8 @@ export function ProcessDialog({
   // that makes the pick lists read their packets again after an issue.
   const [picked, setPicked] = useState<{ code: string; n: number } | null>(null)
   const [pickRefresh, setPickRefresh] = useState(0)
+  // A typed issue refused because the stock is stickered: issued by scan in a window over this one.
+  const [scanning, setScanning] = useState<ScanBlock[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [qty, setQty] = useState<Record<ProcessTab, Record<string, string>>>({ issue: {}, reserve: {}, buy: {} })
   const [open, setOpen] = useState<Record<string, boolean>>({})
@@ -254,6 +257,9 @@ export function ProcessDialog({
         await save(body)
         return
       }
+      // Stickered stock is issued by scan: the scan window, not a refusal across the top.
+      const block = scanBlockOf(err)
+      if (block) return setScanning([block])
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
     } finally {
       setDrawing(false)
@@ -297,6 +303,8 @@ export function ProcessDialog({
       onDone(message, outward)
       await read()
     } catch (err) {
+      const block = scanBlockOf(err)
+      if (block) return setScanning([block])
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
     } finally {
       setSaving(false)
@@ -1389,6 +1397,18 @@ export function ProcessDialog({
       >
         {(_header, a) => <MaterialIssueDocument data={a.sheet} />}
       </PreviewConfirmDialog>
+      {scanning && (
+        <ScanIssueModal
+          blocks={scanning}
+          onIssued={(message) => {
+            setNotice(message)
+            onDone(message)
+            setPickRefresh((k) => k + 1)
+            void read()
+          }}
+          onClose={() => setScanning(null)}
+        />
+      )}
     </FormFrame>
   )
 }
