@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ChevronDown, ChevronRight, History, Loader2, Lock, PackageCheck, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
+  AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
   FileText, CircleAlert, ClipboardList, type LucideIcon,
 } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
@@ -1048,7 +1048,16 @@ export function ProcessDialog({
 
       {/* The work: three forms, one tab each, heading the items they act on. */}
       <div className="rounded-xl border border-border bg-card">
-        <div className="flex gap-1 rounded-t-xl border-b border-border bg-secondary/50 px-2" role="tablist">
+        <div className="flex items-center gap-2.5 border-b border-border px-4 py-2.5">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10">
+            <Package size={15} className="text-primary" />
+          </span>
+          <h3 className="text-[15px] font-semibold text-foreground">Materials</h3>
+          <span className="ml-auto text-xs text-muted-foreground">
+            {mr.lines.length} {mr.lines.length === 1 ? 'item' : 'items'}
+          </span>
+        </div>
+        <div className="flex gap-1 border-b border-border bg-secondary/50 px-2" role="tablist">
           {TABS.map((t) => {
             const count = !data ? 0 : t.key === 'issue' ? summary.ready : t.key === 'buy' ? summary.toBuy : 0
             const on = tab === t.key
@@ -1104,22 +1113,29 @@ export function ProcessDialog({
             )
           })()}
           {notice && (
-            <p className="flex items-start gap-2 rounded-lg bg-emerald-500/15 px-3 py-2 text-sm text-foreground">
-              <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-600" /> {notice}
+            <p className="flex items-start gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-foreground">
+              <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-600" /> {notice}
             </p>
           )}
           {tab === 'issue' &&
             data &&
             (needsMo ? (
-              <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-foreground">
+              <p className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-foreground">
+                <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-500" />
                 Link it to its MO at the top; then it is issued here as usual. You can still keep items aside and buy.
               </p>
             ) : !canIssue ? (
-              <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-foreground">
+              <p className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-foreground">
+                <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-500" />
                 You raised or approved this requisition, so somebody else in the store issues it. You can still keep items aside and buy.
               </p>
             ) : summary.pending === 0 ? (
-              <p className="rounded-lg bg-emerald-500/10 px-3 py-2 text-sm text-foreground">Everything on this requisition has been issued.</p>
+              <div className="flex items-center gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600">
+                  <CheckCircle2 size={18} />
+                </span>
+                <p className="text-sm font-medium text-foreground">Everything on this requisition has been issued.</p>
+              </div>
             ) : summary.ready + summary.partly > 0 ? (
               // Approved, so it can be handed over by scanning: stock comes down with each sticker.
               <>
@@ -1347,11 +1363,19 @@ export function ProcessDialog({
           <button
             type="button"
             onClick={() => setShowHistory((x) => !x)}
-            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-medium text-foreground hover:bg-secondary/40"
+            aria-expanded={showHistory}
+            className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left hover:bg-secondary/40"
           >
-            {showHistory ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            <History size={14} className="text-muted-foreground" /> History
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10">
+              <History size={15} className="text-primary" />
+            </span>
+            <span className="text-[15px] font-semibold text-foreground">History</span>
             <span className="text-xs font-normal text-muted-foreground">({data.events.length})</span>
+            {showHistory ? (
+              <ChevronUp size={15} className="ml-auto shrink-0 text-muted-foreground" />
+            ) : (
+              <ChevronDown size={15} className="ml-auto shrink-0 text-muted-foreground" />
+            )}
           </button>
           {showHistory && (
             <ol className="space-y-1.5 border-t border-border px-4 py-3">
