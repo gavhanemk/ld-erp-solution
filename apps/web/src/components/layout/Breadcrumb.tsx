@@ -86,6 +86,19 @@ function remember(list: string[]) {
   }
 }
 
+/**
+ * A tab of the same screen opened in place of the one showing (Stickers ↔
+ * Scan, 18 Dec 2026, the owner: ← went back to the other tab, not to where
+ * they came from). The tab replaces the browser's step rather than adding one,
+ * so the record of pages is put right the same way before it lands.
+ */
+export function replaceVisited(pathname: string) {
+  const list = visited()
+  if (list.length) list[list.length - 1] = pathname
+  else list.push(pathname)
+  remember(list)
+}
+
 export function Breadcrumb() {
   const pathname = usePathname()
   const router = useRouter()

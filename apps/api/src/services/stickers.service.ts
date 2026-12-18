@@ -5,6 +5,7 @@ import { ITEM_SHADE } from '../lib/fabric'
 import { logger } from '../utils/logger'
 import { lockedBalanceOf } from './stock.service'
 import { replaceRollsAfterRestick, rollNote } from './purchaseRolls.service'
+import { customerRollStickerNote } from './customerRolls.service'
 import {
   createPackages,
   packageRule,
@@ -348,7 +349,7 @@ async function withCustomerRolls(grnId: string, came: Came[]) {
       itemId: true,
       rejectedQty: true,
       packUom: { select: { name: true } },
-      rolls: { orderBy: { sortOrder: 'asc' }, select: { barcode: true, meters: true, designNo: true, lotNo: true, rollKey: true } },
+      rolls: { orderBy: { sortOrder: 'asc' }, select: { barcode: true, meters: true, designNo: true, lotNo: true, rollKey: true, note: true } },
     },
   })
   if (!lines.length) return
@@ -374,9 +375,8 @@ async function withCustomerRolls(grnId: string, came: Came[]) {
     // roll. A key under the customer's barcode goes in the note instead.
     const barcodeOf = (r: (typeof line.rolls)[number]) =>
       r.barcode && !taken.has(r.barcode) ? r.barcode : r.rollKey && !taken.has(r.rollKey) ? r.rollKey : null
-    c.packNotes = line.rolls.map((r) =>
-      [r.designNo && `Design ${r.designNo}`, r.lotNo && `Lot ${r.lotNo}`, r.rollKey && barcodeOf(r) !== r.rollKey && `Key ${r.rollKey}`].filter(Boolean).join(' · '),
-    )
+    // Design, lot, the key when not its barcode, then the roll's own note (18 Dec 2026): one rule with Roll details.
+    c.packNotes = line.rolls.map((r) => customerRollStickerNote(r, barcodeOf(r)) ?? '')
     c.barcodesEach = line.rolls.map(barcodeOf)
   }
 }

@@ -2,7 +2,7 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
-  ChevronDown, ChevronRight, History, Loader2, Lock, PackageCheck, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
+  AlertTriangle, ChevronDown, ChevronRight, ChevronUp, History, Loader2, Lock, Package, PackageCheck, ScanLine, ShoppingCart, CheckCircle2, Warehouse, ShoppingBag,
   FileText, CircleAlert, ClipboardList, type LucideIcon,
 } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
@@ -11,10 +11,10 @@ import { StepInput } from '@/components/ui/StepInput'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { fitsPlaces, placesMessage } from '@ld-erp/shared'
 import { formatDate, newRequestId } from '@/lib/utils'
-import { useAppSettings } from '@/lib/appSettings'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
-import { PickList } from '@/components/packages/PickList'
+import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
+import { ScanUsingMobile } from './ScanUsingMobile'
 import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
 import { isAdminRole } from '@/lib/access'
@@ -83,7 +83,7 @@ const when = (d: string) =>
   new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 
 const TABS: Array<{ key: ProcessTab; label: string; short: string; icon: LucideIcon; what: string; button: string }> = [
-  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Hand items over to the department now: scan their stickers, or type how much and press Issue.', button: 'Issue' },
+  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Hand items over to the department: scan each sticker, check the quantity, press Issue. Can’t scan one? Type its quantity and press Review & Issue — you’ll be asked to pick its exact sticker.', button: 'Review & Issue' },
   { key: 'reserve', label: 'Reserve stock', short: 'Reserve', icon: Lock, what: 'Keep items aside in the store for this order, so nobody else is given them. Issuing later uses them up.', button: 'Keep aside' },
   { key: 'buy', label: 'Raise indent', short: 'Indent', icon: ShoppingCart, what: 'Put what the store cannot give on the indent. The buyer raises the PO from Purchase Orders → New order → Select from indent.', button: 'Save indent' },
 ]
@@ -123,12 +123,9 @@ export function ProcessDialog({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // Settings → Preferences: stickered stock is handed over by scanning it.
-  const { issueByScanOnly } = useAppSettings()
-  // A packet chosen from a pick list, handed to the scan panel; and a count
-  // that makes the pick lists read their packets again after an issue.
-  const [picked, setPicked] = useState<{ code: string; n: number } | null>(null)
-  const [pickRefresh, setPickRefresh] = useState(0)
+  // Stickered items asked for by a typed quantity: not scanned, so they are
+  // issued in the warning window over this one, sticker by sticker.
+  const [scanning, setScanning] = useState<ScanBlock[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [qty, setQty] = useState<Record<ProcessTab, Record<string, string>>>({ issue: {}, reserve: {}, buy: {} })
   const [open, setOpen] = useState<Record<string, boolean>>({})
@@ -172,41 +169,42 @@ export function ProcessDialog({
 
 
   /** What the open tab would do, item by item, and anything that would stop it. */
+  /**
+   * What stops this one line going at this quantity, on whichever tab is
+   * open; null when it can go. One rule, read both by the bulk check below
+   * and by each row's own Issue button, so the two can never disagree.
+   */
+  const lineProblem = (r: Row, v: number): string | null => {
+    const name = itemShade(r.l.item) ? `${r.l.item.name} (${itemShade(r.l.item)})` : r.l.item.name
+    if (Number.isNaN(v) || v < 0) return `${name}: enter a number.`
+    if (!fitsPlaces(v, r.places) && !(tab === 'buy' && noBuyBox(r))) return `${name}: ${placesMessage(r.places)}`
+    if (tab === 'issue') {
+      if (needsMo) return `Link ${mr.mrNumber} to its MO first, at the top.`
+      if (!canIssue) return `${name}: you raised or approved this requisition, so somebody else in the store issues it.`
+      if (v > r.owed + 1e-9) return `${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`
+      if (v > r.free + 1e-9) return `${name}: only ${fmt(r.free)} ${r.unit} is in stock.`
+    } else if (tab === 'reserve') {
+      if (r.theirs) return `${name}: the customer's own material is not reserved.`
+      if (v > r.owed + 1e-9) return `${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`
+      if (v > r.free + 1e-9) return `${name}: only ${fmt(r.free)} ${r.unit} is in stock.`
+    } else {
+      if (r.theirs && v > 0) return `${name}: the customer's own material is never bought.`
+      if (v + 1e-9 < r.ordered) return `${name}: ${fmt(r.ordered)} ${r.unit} is already on a PO, so the indent cannot go below that.`
+    }
+    return null
+  }
+
   const check = useMemo(() => {
     const problems: string[] = []
     const work: Array<{ r: Row; v: number }> = []
     for (const r of rows) {
       const v = num(qty[tab][r.l.id] ?? '')
-      // A fabric's design and colour beside its name: two "Cotton Twill" lines are told apart.
-      const name = itemShade(r.l.item) ? `${r.l.item.name} (${itemShade(r.l.item)})` : r.l.item.name
-      if (Number.isNaN(v) || v < 0) {
-        problems.push(`${name}: enter a number.`)
-        continue
-      }
-      // 2.5 cartons: said under the box, and Save says it again.
-      if (!fitsPlaces(v, r.places) && !(tab === 'buy' && noBuyBox(r))) {
-        problems.push(`${name}: ${placesMessage(r.places)}`)
-        continue
-      }
-      if (tab === 'issue') {
-        if (v <= 0) continue
-        if (needsMo) problems.push(`Link ${mr.mrNumber} to its MO first, at the top.`)
-        else if (!canIssue) problems.push(`${name}: you raised or approved this requisition, so somebody else in the store issues it.`)
-        else if (v > r.owed + 1e-9) problems.push(`${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`)
-        else if (v > r.free + 1e-9) problems.push(`${name}: only ${fmt(r.free)} ${r.unit} is in stock.`)
-        work.push({ r, v })
-      } else if (tab === 'reserve') {
-        if (Math.abs(v - r.reserved) < 1e-9) continue
-        if (r.theirs) problems.push(`${name}: the customer's own material is not reserved.`)
-        else if (v > r.owed + 1e-9) problems.push(`${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`)
-        else if (v > r.free + 1e-9) problems.push(`${name}: only ${fmt(r.free)} ${r.unit} is in stock.`)
-        work.push({ r, v })
-      } else {
-        if (noBuyBox(r) || Math.abs(v - r.onIndent) < 1e-9) continue
-        if (r.theirs && v > 0) problems.push(`${name}: the customer's own material is never bought.`)
-        else if (v + 1e-9 < r.ordered) problems.push(`${name}: ${fmt(r.ordered)} ${r.unit} is already on a PO, so the indent cannot go below that.`)
-        work.push({ r, v })
-      }
+      if (tab === 'issue' && v <= 0) continue
+      if (tab === 'reserve' && Math.abs(v - r.reserved) < 1e-9) continue
+      if (tab === 'buy' && (noBuyBox(r) || Math.abs(v - r.onIndent) < 1e-9)) continue
+      const p = lineProblem(r, v)
+      if (p) problems.push(p)
+      work.push({ r, v })
     }
     return { problems, work }
   }, [rows, qty, tab, canIssue, needsMo, mr.mrNumber])
@@ -219,8 +217,8 @@ export function ProcessDialog({
   }
 
   /** The issue as the server is sent it: by the preview, and by the save. */
-  const issueBody = () => ({
-    lines: check.work.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q }))),
+  const issueBody = (work: Array<{ r: Row; v: number }> = check.work) => ({
+    lines: work.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q }))),
   })
   // One id for this issue until it saves (16 Dec 2026): a press again after
   // a lost answer is told it went through, never issued twice.
@@ -230,33 +228,75 @@ export function ProcessDialog({
   const preview = usePreviewConfirm<{ sheet: MaterialIssuePrint; body: ReturnType<typeof issueBody> }>()
 
   /**
-   * Issue: the checks, then the material issue slip as it will print with this
-   * hand-over on it (16 Dec 2026). The server runs this very issue and rolls
-   * it back to draw it — nothing leaves the store — so what it would refuse is
-   * said here, before any preview. Confirm & Save sends exactly what was
-   * previewed. Keep aside and the indent save as before.
+   * Issue: the checks, then the material issue slip as it will print with
+   * this hand-over on it (16 Dec 2026). The server runs this very issue and
+   * rolls it back to draw it — nothing leaves the store — so what it would
+   * refuse is said here, before any preview. Confirm & Save sends exactly
+   * what was previewed. Shared by the bottom Review & Issue button (every row
+   * with a quantity) and each row's own Issue button (just that one).
    */
-  const attempt = async () => {
-    if (tab !== 'issue') return void save()
+  const attemptLines = async (work: Array<{ r: Row; v: number }>) => {
     if (saving || drawing) return
     setError(null)
     setNotice(null)
-    const wrong = problem()
-    if (wrong) return setError(wrong)
     setDrawing(true)
-    const body = issueBody()
+    const body = issueBody(work)
+    // A stickered item typed here was not scanned: the warning window opens on
+    // it to pick its exact stickers. The server names one such line per refusal,
+    // so each is set aside and the rest asked again, and the window opens once
+    // on all of them — not once per press. Items kept without stickers wait for
+    // the next press, after the stickered ones are done.
+    const blocks: ScanBlock[] = []
+    let lines = body.lines
     try {
-      const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue/preview`, { ...body, requestId: issueId.current })
-      preview.open({ sheet: res.data, body })
-    } catch (err) {
-      // Issued already — its answer got lost on the way back: the issue itself answers with it.
-      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
-        await save(body)
-        return
+      for (;;) {
+        try {
+          const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue/preview`, { lines, requestId: issueId.current })
+          if (blocks.length) return setScanning(blocks)
+          preview.open({ sheet: res.data, body: { lines } })
+          return
+        } catch (err) {
+          // Issued already — its answer got lost on the way back: the issue itself answers with it.
+          if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+            await save({ lines })
+            return
+          }
+          const block = scanBlockOf(err)
+          if (!block) throw err
+          blocks.push(block)
+          const before = lines.length
+          lines = lines.filter((l) => l.lineId !== block.lineId)
+          if (!lines.length || lines.length === before) return setScanning(blocks)
+        }
       }
+    } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
     } finally {
       setDrawing(false)
+    }
+  }
+
+  const attempt = async () => {
+    if (tab !== 'issue') return void save()
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    await attemptLines(check.work)
+  }
+
+  /** Which row's own Issue button was pressed — so only that one shows a spinner, not every ready row. */
+  const [issuingLineId, setIssuingLineId] = useState<string | null>(null)
+
+  /** One row's own Issue button: the same preview, scoped to just this line — stock not yet typed in defaults to all of what is owed and in store. */
+  const attemptLine = async (r: Row) => {
+    if (saving || drawing) return
+    const v = num(qty.issue[r.l.id] ?? '') || r3(Math.min(r.owed, r.free))
+    const wrong = lineProblem(r, v)
+    if (wrong) return setError(wrong)
+    setIssuingLineId(r.l.id)
+    try {
+      await attemptLines([{ r, v }])
+    } finally {
+      setIssuingLineId(null)
     }
   }
 
@@ -297,6 +337,8 @@ export function ProcessDialog({
       onDone(message, outward)
       await read()
     } catch (err) {
+      const block = scanBlockOf(err)
+      if (block) return setScanning([block])
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
     } finally {
       setSaving(false)
@@ -444,6 +486,9 @@ export function ProcessDialog({
             : r.free <= 0 && r.reserved <= 0
               ? 'Nothing in store'
               : null
+
+  /** A sticker must be scanned or picked before this row can actually be issued, whatever is typed in its quantity box. */
+  const isStickered = (r: Row) => r.stores.some((s) => s.packN > 0)
 
   const dash = <span className="text-muted-foreground">—</span>
   const small = 'text-[11px] text-muted-foreground'
@@ -628,12 +673,28 @@ export function ProcessDialog({
       </span>{' '}
       <span className={small}>{r.unit}</span>
       {/* Store by store, so nobody has to hover. */}
-      <div className={`mt-0.5 space-y-0.5 ${small}`}>
+      <div className={`mt-0.5 space-y-1 ${small}`}>
         {r.stores.length ? (
           r.stores.slice(0, 3).map((s) => (
-            <div key={s.id} className="whitespace-nowrap">
-              {s.name}: {fmt(s.free)}
-              {s.others > 0 ? ` (+${fmt(s.others)} kept for others)` : ''}
+            <div key={s.id}>
+              <div className="whitespace-nowrap">
+                {s.name}: {fmt(s.free)}
+                {s.others > 0 ? ` (+${fmt(s.others)} kept for others)` : ''}
+              </div>
+              {/* Packet count told apart from "free": a total doesn't say how it's divided into
+                  stickers, or which one goes first — both needed before anyone can actually issue it. */}
+              {s.packN > 0 && (
+                <div className="flex items-center gap-1 whitespace-nowrap text-primary/80">
+                  <PackageCheck size={11} /> {s.packN} {s.packN === 1 ? 'packet' : 'packets'}
+                  {s.oldestCode && (
+                    <>
+                      {' '}
+                      · oldest <span className="font-mono">{s.oldestCode}</span>
+                      {s.oldestQty != null && ` (${fmt(s.oldestQty)} ${r.unit})`}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
           ))
         ) : (
@@ -719,6 +780,9 @@ export function ProcessDialog({
             from {from.map(([id, q]) => `${r.stores.find((s) => s.id === id)?.name}${from.length > 1 ? ` ${fmt(q)}` : ''}`).join(' + ')}
           </div>
         )}
+        {tab === 'issue' && isStickered(r) && (
+          <div className={`mt-0.5 text-right ${small}`}>or scan its sticker above</div>
+        )}
       </>
     )
   }
@@ -726,9 +790,26 @@ export function ProcessDialog({
   const statusCell = (r: Row) => {
     const st = standing(r)
     const rest = tab === 'buy' && r.orders.length ? (r.free > 0 ? `${fmt(r.free)} ${r.unit} in store now` : null) : st.rest
+    // Ready to hand over now: a real button, not the status badge — this row's
+    // own Issue, opening the scan window on just this line (FIFO packets, or scan).
+    const canIssueNow = tab === 'issue' && st.text === 'In store — issue it'
+    const stickered = canIssueNow && isStickered(r)
     return (
       <>
-        <span className={st.cls}>{st.text}</span>
+        {canIssueNow ? (
+          <button type="button" className="btn-primary h-7 px-2.5 text-xs" onClick={() => void attemptLine(r)} disabled={saving || drawing}>
+            {issuingLineId === r.l.id ? (
+              <Loader2 size={13} className="animate-spin" />
+            ) : stickered ? (
+              <ScanLine size={13} />
+            ) : (
+              <PackageCheck size={13} />
+            )}
+            {stickered ? 'Pick sticker' : 'Issue'}
+          </button>
+        ) : (
+          <span className={st.cls}>{st.text}</span>
+        )}
         {rest && <div className={`mt-1 ${small}`}>{rest}</div>}
         {st.buy > 0 && tab !== 'buy' && (
           <button type="button" className="mt-1 block text-[11px] font-medium text-primary hover:underline" onClick={() => setTab('buy')}>
@@ -846,13 +927,13 @@ export function ProcessDialog({
     {
       n: readyInUnit ? totals.free : summary.ready,
       unit: readyInUnit ? totals.unit! : undefined,
-      label: 'Ready in store',
+      label: 'In store, in full',
       note: readyInUnit
         ? `of ${fmt(totals.owed)} ${totals.unit} still owed — the rest is short`
         : summary.partly
           ? summary.partlyText
           : summary.ready
-            ? 'can be issued in full now'
+            ? 'scan or pick a sticker to issue it'
             : 'nothing in full yet',
       icon: Warehouse,
       tint: 'bg-emerald-500/15 text-emerald-600',
@@ -990,20 +1071,33 @@ export function ProcessDialog({
                 <ClipboardList size={19} />
               </span>
               <div className="min-w-0">
+                {/* One shared unit: one number. Different units don't add up to anything
+                    meaningful ("1.2 roll + 121 pcs"), so the count of items leads instead,
+                    and each item's own quantity is listed below it. */}
                 <div className="break-words text-xl font-bold leading-tight tabular-nums text-foreground">
-                  {requested.length
-                    ? requested.map((x, i) => (
-                        <Fragment key={x.u}>
-                          {i > 0 && ' + '}
-                          {fmt(x.q)} <span className="text-sm font-semibold text-muted-foreground">{x.u}</span>
-                        </Fragment>
-                      ))
-                    : '—'}
+                  {requested.length === 0 ? '—' : requested.length === 1 ? (
+                    <>
+                      {fmt(requested[0].q)} <span className="text-sm font-semibold text-muted-foreground">{requested[0].u}</span>
+                    </>
+                  ) : (
+                    summary.items
+                  )}
                 </div>
                 <div className="text-sm font-semibold text-foreground">Requested qty</div>
-                <div className={small}>
-                  across {summary.items} {itemsWord(summary.items)}
-                </div>
+                {requested.length <= 1 ? (
+                  <div className={small}>
+                    across {summary.items} {itemsWord(summary.items)}
+                  </div>
+                ) : (
+                  <div className={`space-y-0.5 ${small}`}>
+                    {rows.slice(0, 3).map((r) => (
+                      <div key={r.l.id} className="whitespace-nowrap">
+                        {r.l.item.name}: {fmt(r.asked)} {r.unit}
+                      </div>
+                    ))}
+                    {rows.length > 3 && <div>+{rows.length - 3} more</div>}
+                  </div>
+                )}
               </div>
             </div>
             {boxes.map((b) => (
@@ -1040,7 +1134,16 @@ export function ProcessDialog({
 
       {/* The work: three forms, one tab each, heading the items they act on. */}
       <div className="rounded-xl border border-border bg-card">
-        <div className="flex gap-1 rounded-t-xl border-b border-border bg-secondary/50 px-2" role="tablist">
+        <div className="flex items-center gap-2.5 border-b border-border px-4 py-2.5">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10">
+            <Package size={15} className="text-primary" />
+          </span>
+          <h3 className="text-[15px] font-semibold text-foreground">Materials</h3>
+          <span className="ml-auto text-xs text-muted-foreground">
+            {mr.lines.length} {mr.lines.length === 1 ? 'item' : 'items'}
+          </span>
+        </div>
+        <div className="flex gap-1 border-b border-border bg-secondary/50 px-2" role="tablist">
           {TABS.map((t) => {
             const count = !data ? 0 : t.key === 'issue' ? summary.ready : t.key === 'buy' ? summary.toBuy : 0
             const on = tab === t.key
@@ -1096,94 +1199,30 @@ export function ProcessDialog({
             )
           })()}
           {notice && (
-            <p className="flex items-start gap-2 rounded-lg bg-emerald-500/15 px-3 py-2 text-sm text-foreground">
-              <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-600" /> {notice}
+            <p className="flex items-start gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-foreground">
+              <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-600" /> {notice}
             </p>
           )}
           {tab === 'issue' &&
             data &&
             (needsMo ? (
-              <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-foreground">
+              <p className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-foreground">
+                <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-500" />
                 Link it to its MO at the top; then it is issued here as usual. You can still keep items aside and buy.
               </p>
             ) : !canIssue ? (
-              <p className="rounded-lg bg-amber-500/15 px-3 py-2 text-sm text-foreground">
+              <p className="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-foreground">
+                <AlertTriangle size={17} className="mt-0.5 shrink-0 text-amber-500" />
                 You raised or approved this requisition, so somebody else in the store issues it. You can still keep items aside and buy.
               </p>
             ) : summary.pending === 0 ? (
-              <p className="rounded-lg bg-emerald-500/10 px-3 py-2 text-sm text-foreground">Everything on this requisition has been issued.</p>
-            ) : summary.ready + summary.partly > 0 ? (
-              // Approved, so it can be handed over by scanning: stock comes down with each sticker.
-              <>
-                {mo && <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />}
-                {/* Which items are being issued, named first, so nobody has to guess from a packet list. */}
-                <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
-                  <p className="text-xs font-semibold uppercase tracking-wide text-primary">You are issuing</p>
-                  <ul className="mt-1 space-y-1">
-                    {rows
-                      .filter((r) => r.owed > 0)
-                      .map((r) => (
-                        <li key={r.l.id} className="flex flex-wrap items-baseline gap-x-2 text-sm">
-                          <span className="font-mono text-xs text-muted-foreground">{r.l.item.code}</span>
-                          <span className="font-semibold text-foreground">{r.l.item.name}</span>
-                          {itemShade(r.l.item) && <span className="text-xs text-muted-foreground">{itemShade(r.l.item)}</span>}
-                          <span className="text-muted-foreground">
-                            · {fmt(r.owed)} {r.unit} to give
-                            {r.stores[0] ? ` · from ${r.stores[0].name}` : ''}
-                            {r.theirs && r.l.ownerCustomer ? ` · ${r.l.ownerCustomer.name}'s material` : ''}
-                          </span>
-                        </li>
-                      ))}
-                  </ul>
-                </div>
-                <ScanIssue
-                  mrId={mr.id}
-                  mrNumber={mr.mrNumber}
-                  itemIds={mr.lines.map((l) => l.item.id)}
-                  pick={picked}
-                  onIssued={(message) => {
-                    setNotice(message)
-                    onDone(message)
-                    setPickRefresh((k) => k + 1)
-                    void read()
-                  }}
-                />
-                {issueByScanOnly && (
-                  <p className="text-xs text-muted-foreground">
-                    Stickered stock is issued by scan only. A quantity typed below can take only stock that has no sticker.
-                  </p>
-                )}
-                {/* Which packets to take: each item's packets in its store, oldest first. */}
-                {rows.some((r) => r.owed > 0 && r.stores.length > 0) && (
-                  <div className="space-y-2">
-                    <p className="flex flex-wrap items-baseline gap-x-2 text-sm">
-                      <span className="font-semibold text-foreground">Which packets to take</span>
-                      <span className="text-xs text-muted-foreground">oldest first · press Issue this, or scan its sticker</span>
-                    </p>
-                    {rows
-                      .filter((r) => r.owed > 0 && r.stores.length > 0)
-                      .map((r) => (
-                        <PickList
-                          key={r.l.id}
-                          item={r.l.item.name}
-                          code={r.l.item.code}
-                          shade={itemShade(r.l.item) || undefined}
-                          itemId={r.l.item.id}
-                          warehouseId={r.stores[0].id}
-                          store={r.stores[0].name}
-                          ownership={r.theirs ? 'CUSTOMER_OWNED' : 'OWNED'}
-                          ownerCustomerId={r.theirs ? (r.l.ownerCustomer?.id ?? null) : null}
-                          owner={r.l.ownerCustomer?.name ?? null}
-                          unit={r.unit}
-                          owed={r.owed}
-                          refreshKey={pickRefresh}
-                          onPick={(code) => setPicked({ code, n: Date.now() })}
-                        />
-                      ))}
-                  </div>
-                )}
-              </>
-            ) : (
+              <div className="flex items-center gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600">
+                  <CheckCircle2 size={18} />
+                </span>
+                <p className="text-sm font-medium text-foreground">Everything on this requisition has been issued.</p>
+              </div>
+            ) : summary.ready + summary.partly > 0 ? null : (
               <div className="rounded-lg border border-dashed border-border bg-secondary/40 px-4 py-3 text-sm">
                 <p className="font-medium text-foreground">Nothing on this requisition is in the store yet, so there is nothing to issue.</p>
                 <p className="mt-0.5 text-muted-foreground">
@@ -1201,6 +1240,28 @@ export function ProcessDialog({
               </div>
             ))}
         </div>
+
+        {/* Package scanning / issuing: the primary way to hand material over, shown
+            up front rather than below the table it is for. */}
+        {tab === 'issue' && data && !needsMo && canIssue && summary.ready + summary.partly > 0 && (
+          <div className="space-y-3 border-b border-border px-4 py-3">
+            {mo && <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />}
+            <ScanIssue
+              mrId={mr.id}
+              mrNumber={mr.mrNumber}
+              itemIds={mr.lines.map((l) => l.item.id)}
+              onIssued={(message) => {
+                setNotice(message)
+                onDone(message)
+                void read()
+              }}
+            />
+            <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
+            <p className="text-xs text-muted-foreground">
+              Scan a sticker first — it issues straight away. Can’t scan one? Type its quantity in the table below and press Review & Issue — a warning window lists its stickers, oldest first, to pick the exact one.
+            </p>
+          </div>
+        )}
 
         {!data ? (
           <p className="px-3 py-10 text-center text-sm text-muted-foreground">Reading the stock…</p>
@@ -1339,11 +1400,19 @@ export function ProcessDialog({
           <button
             type="button"
             onClick={() => setShowHistory((x) => !x)}
-            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-medium text-foreground hover:bg-secondary/40"
+            aria-expanded={showHistory}
+            className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left hover:bg-secondary/40"
           >
-            {showHistory ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            <History size={14} className="text-muted-foreground" /> History
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-primary/20 bg-primary/10">
+              <History size={15} className="text-primary" />
+            </span>
+            <span className="text-[15px] font-semibold text-foreground">History</span>
             <span className="text-xs font-normal text-muted-foreground">({data.events.length})</span>
+            {showHistory ? (
+              <ChevronUp size={15} className="ml-auto shrink-0 text-muted-foreground" />
+            ) : (
+              <ChevronDown size={15} className="ml-auto shrink-0 text-muted-foreground" />
+            )}
           </button>
           {showHistory && (
             <ol className="space-y-1.5 border-t border-border px-4 py-3">
@@ -1389,6 +1458,17 @@ export function ProcessDialog({
       >
         {(_header, a) => <MaterialIssueDocument data={a.sheet} />}
       </PreviewConfirmDialog>
+      {scanning && (
+        <ScanIssueModal
+          blocks={scanning}
+          onIssued={(message) => {
+            setNotice(message)
+            onDone(message)
+            void read()
+          }}
+          onClose={() => setScanning(null)}
+        />
+      )}
     </FormFrame>
   )
 }

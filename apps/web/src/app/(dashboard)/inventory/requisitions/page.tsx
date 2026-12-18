@@ -370,6 +370,11 @@ function RequisitionsScreen() {
   const returnAsked = params.get('return')
   // ?open=<id>: from a manufacturing order's own Requisitions list, straight to that one.
   const openAsked = params.get('open')
+  // ?process=<id>: the Process window reopens here after a refresh — kept live
+  // (never stripped) while it is open, unlike `open`, `return` and `q` above,
+  // which are a one-time arrival and spent the moment they are read.
+  const processAsked = params.get('process')
+  const consumedProcess = useRef<string | null>(null)
   // ?q=<text>: a search already typed elsewhere (an order's own number, say) — "Open all in Inventory".
   const qAsked = params.get('q')
   /** Stock that just went out: its labels, and the packages it came from. */
@@ -401,13 +406,10 @@ function RequisitionsScreen() {
       setRows(all)
     } catch (err) {
       if (id !== latest.current) return
-      setError(
-        err instanceof ApiError
-          ? err.status === 403
-            ? 'Your role does not allow viewing requisitions.'
-            : err.message
-          : 'Could not reach the server. Is the API running?',
-      )
+      // The server already says exactly what is wrong and, for a plain
+      // permission gap, what to do about it (Settings → People) — a
+      // generic line here only hid that and left the real cause a guess.
+      setError(err instanceof ApiError ? err.message : 'Could not reach the server. Is the API running?')
       setRows([])
     } finally {
       if (id === latest.current) setLoading(false)
@@ -441,6 +443,33 @@ function RequisitionsScreen() {
     next.delete('open')
     router.replace(next.toString() ? `${pathname}?${next}` : pathname)
   }, [openAsked, rows, params, pathname, router])
+
+  // Arriving (or refreshing) with ?process=<id>: open straight to it. Guarded
+  // by a ref, not just `processAsked`, so a later save — which reloads `rows` —
+  // never reopens a window the person has since closed.
+  useEffect(() => {
+    if (!processAsked || !rows.length || consumedProcess.current === processAsked) return
+    const mr = rows.find((r) => r.id === processAsked)
+    if (mr) {
+      consumedProcess.current = processAsked
+      setProcessTab('issue')
+      setFulfilling(mr)
+    }
+  }, [processAsked, rows])
+
+  // Keeps ?process= matching the Process window's own open/closed state, from
+  // every place that opens it — so a refresh always lands back on it, and
+  // closing it always clears the address.
+  useEffect(() => {
+    const next = new URLSearchParams(params.toString())
+    if (fulfilling) next.set('process', fulfilling.id)
+    else next.delete('process')
+    const qs = next.toString()
+    if (qs === params.toString()) return
+    router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false })
+    // Only when the window itself opens or closes — not on every address change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fulfilling, pathname, router])
 
   useEffect(() => {
     if (!qAsked) return
@@ -1000,8 +1029,15 @@ function RequisitionsScreen() {
     const list = ids.map((id) => rows.find((m) => m.id === id)).filter((m): m is Requisition => !!m)
     const head = list[0]
     if (!head) return undefined
-    // Short on more than one of these, right from the Process window — not only reachable from the list behind it.
+    // Short on more than one of these, or ready to issue on more than one — both
+    // right from the Process window, not only reachable from the list behind it.
     const forIndent = list.filter((m) => ['handover', 'split', 'partly'].includes(fact(m).stage) && m.lines.some(shortNotBought))
+    const forIssue = list.filter(
+      (m) =>
+        !(m.so && !m.mo) &&
+        ['arrived', 'handover', 'split', 'partly'].includes(fact(m).stage) &&
+        m.lines.some((l) => owedOf(l) > 1e-9 && (l.available ?? 0) > 0),
+    )
     return (
       <div className="border-border bg-card rounded-xl border px-4 py-3">
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
@@ -1009,18 +1045,30 @@ function RequisitionsScreen() {
             <span className="text-primary font-mono font-semibold">{head.mo?.moNumber ?? head.so?.soNumber}</span>
             {head.mo && head.so && <span className="text-muted-foreground font-mono"> · {head.so.soNumber}</span>}
             {head.so && <span className="text-foreground font-medium"> · {head.so.customer.name}</span>}
-            <span className="text-muted-foreground"> — {list.length} requisitions to process. Pick one; each is issued on its own, as from its row.</span>
+            <span className="text-muted-foreground"> — {list.length} requisitions to process. Pick one to work on it alone, or act on several at once below.</span>
           </p>
-          {forIndent.length > 1 && (
-            <button
-              type="button"
-              className="btn-secondary h-7 shrink-0 px-2.5 text-xs"
-              onClick={() => setOrderBulk({ action: 'indent', mrs: forIndent })}
-              title="Every short material across this order's requisitions, in one table"
-            >
-              <ShoppingCart size={13} /> Bulk purchase indent ({forIndent.length})
-            </button>
-          )}
+          <span className="flex shrink-0 flex-wrap gap-1.5">
+            {forIssue.length > 1 && (
+              <button
+                type="button"
+                className="btn-secondary h-7 px-2.5 text-xs"
+                onClick={() => setOrderBulk({ action: 'issue', mrs: forIssue })}
+                title="Everything ready to issue across this order's requisitions, in one table"
+              >
+                <PackageCheck size={13} /> Issue in stock ({forIssue.length})
+              </button>
+            )}
+            {forIndent.length > 1 && (
+              <button
+                type="button"
+                className="btn-secondary h-7 px-2.5 text-xs"
+                onClick={() => setOrderBulk({ action: 'indent', mrs: forIndent })}
+                title="Every short material across this order's requisitions, in one table"
+              >
+                <ShoppingCart size={13} /> Bulk purchase indent ({forIndent.length})
+              </button>
+            )}
+          </span>
         </div>
         <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" role="tablist" aria-label="Requisitions of this order">
           {list.map((m, n) => {
@@ -1072,6 +1120,18 @@ function RequisitionsScreen() {
 
   /** A row inside an order's group: a thin line down the left ties it to the header. */
   const inGroup = (mr: Requisition) => (orderKey(mr) ? 'border-l-2 border-l-primary/40' : '')
+
+  // The same requisitions "Process all" would gather, worked out from the one
+  // now open rather than waiting for that button: so its own order's bulk
+  // issue / bulk purchase show up in the Process window however it was
+  // opened — not only when it was opened by "Process all" itself. Against
+  // `rows`, not `shown`, so a filter on the list behind does not hide a
+  // sibling requisition from its own order.
+  const autoGroup =
+    fulfilling && orderKey(fulfilling)
+      ? rows.filter((m) => orderKey(m) === orderKey(fulfilling) && !rowFacts(m).canDecide && rowFacts(m).canFulfil).map((m) => m.id)
+      : null
+  const groupIds = fulfilGroup ?? autoGroup
 
   return (
     <div className="space-y-3">
@@ -1535,7 +1595,7 @@ function RequisitionsScreen() {
           key={fulfilling.id}
           mr={fulfilling}
           startTab={processTab}
-          switcher={fulfilGroup && fulfilGroup.length > 1 ? groupSwitcher(fulfilGroup, fulfilling.id) : undefined}
+          switcher={groupIds && groupIds.length > 1 ? groupSwitcher(groupIds, fulfilling.id) : undefined}
           onClose={() => {
             setFulfilling(null)
             setFulfilGroup(null)

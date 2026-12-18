@@ -17,8 +17,6 @@ export interface AppSettings {
   rowsPerPage: number
   dateFormat: 'DD-MMM-YYYY' | 'DD/MM/YYYY' | 'YYYY-MM-DD'
   qcInDailyProduction: boolean
-  /** Stickered stock is issued by scanning its packages; only stock without a sticker can be typed. */
-  issueByScanOnly: boolean
   /** The company's own name and logo, for the top of the menu. */
   companyName: string | null
   /** A fingerprint of the logo: the picture is fetched again only when it changes. */
@@ -32,7 +30,6 @@ const FALLBACK: AppSettings = {
   rowsPerPage: 25,
   dateFormat: 'DD-MMM-YYYY',
   qcInDailyProduction: true,
-  issueByScanOnly: false,
   companyName: null,
   logoKey: null,
   logoMark: null,
@@ -72,7 +69,6 @@ function normalise(raw: Record<string, unknown> | null | undefined): AppSettings
       typeof raw.qcInDailyProduction === 'boolean'
         ? raw.qcInDailyProduction
         : FALLBACK.qcInDailyProduction,
-    issueByScanOnly: raw.issueByScanOnly === true,
     companyName: typeof raw.companyName === 'string' && raw.companyName ? raw.companyName : null,
     logoKey: typeof raw.logoKey === 'string' && raw.logoKey ? raw.logoKey : null,
     logoMark: typeof raw.logoMark === 'string' && raw.logoMark ? raw.logoMark : null,

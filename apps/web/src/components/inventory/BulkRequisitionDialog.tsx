@@ -9,6 +9,7 @@ import { Section } from '@/components/purchase/Section'
 import { newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
+import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
 import type { ProcessRequisition } from './ProcessDialog'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, type FulfilData } from './processPlan'
 import { isAdminRole } from '@/lib/access'
@@ -108,7 +109,7 @@ interface Plan {
   /** Issue only: its items ready to hand over, one row each, with what it needs, has, and is giving. */
   issueRows?: IssueRow[]
 }
-type Result = { ok: boolean; message: string; outward?: OutwardRef }
+type Result = { ok: boolean; message: string; outward?: OutwardRef; code?: string; blocks?: ScanBlock[] }
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 /** An item's name, its design no. and colour beside it when it has them: two "Cotton Twill" lines told apart. */
@@ -148,6 +149,8 @@ export function BulkRequisitionDialog({
   const [results, setResults] = useState<Record<string, Result>>({})
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Lines refused because their stock is stickered: issued by scan in a window of their own, over this one.
+  const [scanning, setScanning] = useState<ScanBlock[] | null>(null)
 
   // What one requisition would do, worked out from the store's own figures. Run once for every
   // requisition the window opened with, and again for just one after a sticker is scanned off it.
@@ -333,11 +336,59 @@ export function BulkRequisitionDialog({
         ? allIssueRows.filter((r) => rowTicked[r.lineId]).length
         : chosen.length
 
+  /**
+   * One requisition's issue call, several lines at a time: the server refuses
+   * the whole call the moment any one line on it is stickered, so a four-line
+   * call with one stickered line issues nothing at all. Sending it again with
+   * just that line set aside finds the next one the same way — every
+   * stickered line on the one requisition is found this way, not only the
+   * first, and whatever is left over (none stickered, or already resolved)
+   * goes through for real on the call that finally succeeds.
+   */
+  const runIssueCall = async (p: { mr: ProcessRequisition; call: NonNullable<Plan['call']> }): Promise<ScanBlock[]> => {
+    let lines = (p.call.body as { lines: Array<{ lineId: string; warehouseId: string; issueQty: number }> }).lines
+    const blocks: ScanBlock[] = []
+    for (;;) {
+      try {
+        const res = await api.post<{ message?: string }>(p.call.path, { lines, requestId: newRequestId() })
+        const outward: OutwardRef = { type: 'MR', id: p.mr.id, q: lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') }
+        setResults((r) => ({ ...r, [p.mr.id]: { ok: true, message: res.message ?? 'Done.', outward, blocks: blocks.length ? blocks : undefined } }))
+        return blocks
+      } catch (err) {
+        const block = scanBlockOf(err)
+        if (!block) {
+          setResults((r) => ({ ...r, [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.', code: err instanceof ApiError ? err.code : undefined } }))
+          return blocks
+        }
+        blocks.push(block)
+        const before = lines.length
+        lines = lines.filter((l) => l.lineId !== block.lineId)
+        if (!lines.length || lines.length === before) {
+          setResults((r) => ({
+            ...r,
+            [p.mr.id]: {
+              ok: false,
+              message: `${blocks.length} ${blocks.length === 1 ? 'item needs' : 'items need'} its sticker scanned, below.`,
+              code: 'SCAN_TO_ISSUE',
+              blocks,
+            },
+          }))
+          return blocks
+        }
+      }
+    }
+  }
+
   // One at a time, in order: each is its own save, and one refused does not stop the rest.
   const run = async () => {
     setRunning(true)
     setError(null)
+    const toScan: ScanBlock[] = []
     for (const p of chosen) {
+      if (action === 'issue') {
+        toScan.push(...(await runIssueCall(p)))
+        continue
+      }
       try {
         const res =
           p.call!.method === 'patch'
@@ -345,11 +396,27 @@ export function BulkRequisitionDialog({
             : await api.post<{ message?: string }>(p.call!.path, p.call!.body)
         setResults((r) => ({ ...r, [p.mr.id]: { ok: true, message: res.message ?? 'Done.', outward: p.outward } }))
       } catch (err) {
-        setResults((r) => ({ ...r, [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.' } }))
+        setResults((r) => ({
+          ...r,
+          [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.', code: err instanceof ApiError ? err.code : undefined },
+        }))
       }
     }
     setRunning(false)
     onDone()
+    // Anything refused because it is stickered: straight into the scan window, not left as a red line.
+    if (toScan.length) setScanning(toScan)
+  }
+
+  /** A sticker issued in the scan window: that requisition's figures read again, and it goes back to waiting. */
+  const scannedOff = (_message: string, mrId: string) => {
+    setResults((res) => {
+      const n = { ...res }
+      delete n[mrId]
+      return n
+    })
+    onDone()
+    void refreshOne(mrId)
   }
 
   const okCount = Object.values(results).filter((r) => r.ok).length
@@ -615,7 +682,23 @@ export function BulkRequisitionDialog({
                   </div>
                   <div className="mt-1.5 pl-8">
                     {r ? (
-                      <p className={`text-xs ${r.ok ? 'text-foreground' : 'text-red-500'}`}>{r.message}</p>
+                      <>
+                        {r.blocks?.length ? (
+                          <div className="space-y-1.5">
+                            {r.ok && <p className="text-xs text-foreground">{r.message}</p>}
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                              <p className="warn-text text-xs font-medium">
+                                {r.blocks.length === 1 ? `${r.blocks[0].itemName} is` : `${r.blocks.length} items are`} in stickered packages — issued by scanning stickers.
+                              </p>
+                              <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => setScanning(r.blocks!)}>
+                                <ScanLine size={14} /> Scan to issue
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className={`text-xs ${r.ok ? 'text-foreground' : 'text-red-500'}`}>{r.message}</p>
+                        )}
+                      </>
                     ) : p.why ? (
                       <p className="text-muted-foreground text-xs">{p.why}</p>
                     ) : (
@@ -650,6 +733,7 @@ export function BulkRequisitionDialog({
           })}
         </div>
       )}
+      {scanning && <ScanIssueModal blocks={scanning} onIssued={scannedOff} onClose={() => setScanning(null)} />}
     </FormFrame>
   )
 }

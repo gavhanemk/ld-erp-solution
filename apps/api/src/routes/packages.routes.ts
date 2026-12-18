@@ -75,7 +75,9 @@ import { INWARD_SOURCES, autoStickers, labelGroup, planStickers, restickStickers
 import { balanceOf, lockedBalanceOf } from '../services/stock.service'
 import { lotsByItem } from '../services/customerGrn.service'
 import { onceFor } from '../lib/onceFor'
-import { findOptions, findPackages, findSchema } from '../services/packageFind.service'
+import { demandByItemOwner, findOptions, findPackages, findSchema } from '../services/packageFind.service'
+import { customerRollOfPackage } from '../services/customerRolls.service'
+import { WRONG_MOBILE_SESSION } from '../services/sticker/mobileIssueScope'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { ITEM_SHADE } from '../lib/fabric'
 import { rollPlace } from '../services/purchaseRolls.service'
@@ -332,9 +334,13 @@ async function detail(id: string) {
     ? await prisma.gRNRoll.findUnique({ where: { id: pkg.grnRollId }, select: { id: true, rollNo: true, rollKey: true, line: { select: { grnId: true, lot: { select: { rollCount: true, nextRollNo: true } } } } } })
     : null
   const place = rollRow ? rollPlace(rollRow.rollNo, rollRow.line.lot) : null
+  // Or the Job Work In roll it is (18 Dec 2026): found by the barcode it was made with.
+  const customerRoll = rollRow ? null : await customerRollOfPackage(pkg)
   return {
     ...pkg,
-    roll: rollRow ? { id: rollRow.id, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: place?.of ?? null, inLot: place?.inLot ?? null } : null,
+    roll: rollRow
+      ? { id: rollRow.id, kind: 'PURCHASE' as const, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: place?.of ?? null, inLot: place?.inLot ?? null }
+      : customerRoll,
     qty: Number(pkg.qty),
     initialQty: Number(pkg.initialQty),
     unit: pkg.item.uom?.symbol ?? '',
@@ -487,19 +493,21 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
       where: { ...spot, status: 'IN_STOCK' },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
       take: 500,
-      select: { id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceId: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true },
+      select: { id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true },
     }),
     positionOf(prisma, spot),
   ])
   // Rejected (R) and waiting for inspection (Q) are held: never offered to take.
   const usable = rows.filter((r) => r.grade !== 'R' && r.grade !== 'Q')
   const held = rows.filter((r) => r.grade === 'R' || r.grade === 'Q')
-  // Receipts in the order they came in; within one, an opened package first.
-  const order = new Map<string, number>()
-  for (const r of usable) if (!order.has(r.sourceId ?? r.id)) order.set(r.sourceId ?? r.id, order.size)
+  // Oldest first, exactly as FIFO itself enforces it (olderPackage): received
+  // time, then package number for two off the same receipt at the same instant
+  // (18 Dec 2026, the owner — a receipt is no longer permission to go out of
+  // turn, and an already-opened packet no longer jumps the queue for it).
+  usable.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.code.localeCompare(b.code))
   const opened = (r: (typeof usable)[number]) => Number(r.qty) < Number(r.initialQty) - 0.0005
-  usable.sort((a, b) => order.get(a.sourceId ?? a.id)! - order.get(b.sourceId ?? b.id)! || Number(opened(b)) - Number(opened(a)) || a.code.localeCompare(b.code))
-  const first = usable[0] ? (usable[0].sourceId ?? usable[0].id) : null
+  // The one packet due now — the only one FIFO lets go out before the rest.
+  const first = usable[0]?.id ?? null
   const now = Date.now()
   res.json({
     success: true,
@@ -518,7 +526,7 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
         // The receipt's own note on it ("torn bag"); not the system's notes on a split.
         note: r.sourceType === 'GRN' ? r.notes : null,
         opened: opened(r),
-        takeFirst: (r.sourceId ?? r.id) === first,
+        takeFirst: r.id === first,
       })),
       inPackages: round3(usable.reduce((t, r) => t + Number(r.qty), 0)),
       held: { packages: held.length, qty: round3(held.reduce((t, r) => t + Number(r.qty), 0)) },
@@ -579,6 +587,8 @@ router.get('/groups', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma,
     groups.map((g) => ({ itemId: g.itemId, warehouseId: g.warehouseId, ownership: g.ownerCustomerId ? 'CUSTOMER_OWNED' : 'OWNED', ownerCustomerId: g.ownerCustomerId })),
   )
+  // What is still wanted of each item, by an approved requisition not yet fully issued.
+  const demandOf = await demandByItemOwner([...new Set(groups.map((g) => g.itemId))])
   res.json({
     success: true,
     data: groups
@@ -609,6 +619,7 @@ router.get('/groups', requirePermission(MODULE, 'view'), async (req, res) => {
           lots: [...g.lots].sort(),
           racks: [...g.racks].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })),
           lastAt: g.lastAt,
+          demand: demandOf.get(`${g.itemId}|${g.ownerCustomerId ?? ''}`) ?? [],
         }
       })
       .sort((a, b) => b.lastAt.getTime() - a.lastAt.getTime()),
@@ -1483,6 +1494,10 @@ router.post('/:id/rack', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 /** Issuing from a scanned package against a requisition. The rest stays in the package. */
 router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'issue material against a requisition'), async (req: AuthRequest, res) => {
   const data = issueSchema.parse(req.body)
+  // A mobile issue session only ever issues the one requisition it was opened for.
+  if (req.user?.mobileIssueMrId && req.user.mobileIssueMrId !== data.mrId) {
+    throw new AppError(WRONG_MOBILE_SESSION, 403, 'NOT_FOR_MOBILE_ISSUE')
+  }
   await assertLineQtyFitsUnits(prisma, 'package', [{ lineId: req.params.id, qty: data.qty, what: 'From the package' }])
   // Kept for the audit trail of a first issue; a repeat writes none.
   let audit: { mr: unknown; handedOver: unknown } | null = null

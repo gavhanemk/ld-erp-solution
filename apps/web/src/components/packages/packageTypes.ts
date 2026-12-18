@@ -21,6 +21,17 @@ export type PackType = (typeof PACK_TYPES)[number]['value']
 
 export const packLabel = (t: string) => PACK_TYPES.find((p) => p.value === t)?.label ?? t
 
+/**
+ * What a package is, as a word in a heading: "Roll", "Carton" — "Package" for
+ * one with no type of its own (18 Dec 2026, the owner: buttons in cartons were
+ * called rolls). With `many`, the plural for a count: "Cartons", "Packages".
+ */
+export const packWord = (t: string | null | undefined, many = false) => {
+  const p = PACK_TYPES.find((x) => x.value === t)
+  if (!p || p.value === 'OTHER') return many ? 'Packages' : 'Package'
+  return many ? p.many.charAt(0).toUpperCase() + p.many.slice(1) : p.label
+}
+
 export const STATUS: Record<string, { label: string; cls: string }> = {
   IN_STOCK: { label: 'In stock', cls: 'badge-success' },
   ON_FLOOR: { label: 'On the floor', cls: 'badge-info' },
@@ -144,8 +155,11 @@ export interface PackageDetail {
   grade?: string
   /** Its lot was given at Job Work In receiving: shown, not edited. */
   lotLocked?: boolean
-  /** The purchase roll it is (10 Dec 2026): "Roll 2 of 3", and its receipt for Roll details. */
-  roll?: { id: string; grnId: string; rollNo: number; rollKey: string; of: number | null; inLot?: number | null } | null
+  /**
+   * The roll it is: "Roll 2 of 3", and its receipt for Roll details — a
+   * purchase receipt's (10 Dec 2026), or a Job Work In receipt's (18 Dec 2026).
+   */
+  roll?: { id: string; kind?: 'PURCHASE' | 'CUSTOMER'; grnId: string; rollNo: number; rollKey: string; of: number | null; inLot?: number | null } | null
   /** The barcode it already carried when it came in: scanning it finds this package. */
   barcode?: string | null
   /** Printed, then changed: what changed, to print again. */

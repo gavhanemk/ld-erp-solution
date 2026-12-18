@@ -4,6 +4,7 @@ import { accessFor, grantsAllow, isAdminRole } from '../lib/access'
 import { SCREENS, SUPER_ROLE, moduleOf, screenForPath } from '../lib/accessCatalog'
 import { runAs } from '../lib/requestContext'
 import { contractorMayCall, NOT_FOR_CONTRACTORS } from '../services/sticker/scope'
+import { mobileIssueMayCall, NOT_FOR_MOBILE_ISSUE } from '../services/sticker/mobileIssueScope'
 
 export interface AuthRequest extends Request {
   user?: {
@@ -19,6 +20,8 @@ export interface AuthRequest extends Request {
     superAdmin?: boolean
     /** A contractor's own login (docs/16 R35, R36): only that contractor's work. */
     contractorId?: string | null
+    /** A mobile issue session (18 Dec 2026): only scanning and issuing this one requisition. */
+    mobileIssueMrId?: string | null
   }
 }
 
@@ -73,6 +76,10 @@ export const authMiddleware = async (req: AuthRequest, res: Response, next: Next
     // A contractor's login reaches only its own work (docs/16 R36): every other address is refused here, before any route.
     if (access.contractorId && !contractorMayCall(req.method, req.originalUrl)) {
       return res.status(403).json({ success: false, message: NOT_FOR_CONTRACTORS, code: 'NOT_FOR_CONTRACTORS' })
+    }
+    // A mobile issue session reaches only what scanning and issuing its one requisition needs.
+    if (req.user.mobileIssueMrId && !mobileIssueMayCall(req.method, req.originalUrl, req.user.mobileIssueMrId)) {
+      return res.status(403).json({ success: false, message: NOT_FOR_MOBILE_ISSUE, code: 'NOT_FOR_MOBILE_ISSUE' })
     }
     // The rest of the request runs as this user, so the stock writer can say who moved stock.
     runAs(req.user.id ?? null, () => next(), access.contractorId)

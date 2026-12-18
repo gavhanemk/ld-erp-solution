@@ -3,7 +3,9 @@ import type { z } from 'zod'
 import { prisma, Prisma } from '@ld-erp/database'
 import type { ItemType, JobWorkByCountReason, LossPaidBy, MOStatus } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
+import jwt from 'jsonwebtoken'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { mintMobileIssueCode } from '../services/sticker/mobileIssueScope'
 import { writeAuditLog } from '../lib/audit'
 import { nextDocumentNumber, peekDocumentNumber } from '../lib/docNumber'
 import { rememberVehicle, vehiclesOf } from '../services/supplierVehicles.service'
@@ -16,7 +18,7 @@ import { decidePending } from '../services/requisition.service'
 import { approveAdjustment, rejectAdjustment, brandLosses } from '../services/stockAdjustment.service'
 import { qcByGrnLine } from '../services/grnQc.service'
 import { checkFifo, cutOffForMove, lockPackage, packageRule, packageRules, positionOf, recordPackageMove, stickerDefaultsFrom } from '../services/package.service'
-import { getNumericPreference, getPreference } from '../lib/preferences'
+import { getNumericPreference } from '../lib/preferences'
 import { createPurchaseNoteIn } from './purchase-notes.routes'
 import { assertNotCancelling, soOfMo } from '../services/orderCancel.service'
 import { createNoteSchema } from '../schemas/purchase-note.schemas'
@@ -77,6 +79,8 @@ import { chargeFor, chargeTerms, propose, recordCharge, undoChargesOf, type Char
 import { assertNotSavedAlready, createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
 import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
+import { customerRollsOf, saveCustomerRollDetails } from '../services/customerRolls.service'
+import { rollDetailsSchema } from '../schemas/grn.schemas'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { assertGeneralStores } from '../lib/sampleStore'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, assertRequisitionFitsUnits, otherUnitsOf } from '../services/unitQuantity.service'
@@ -1763,6 +1767,31 @@ router.get('/requisitions/:id', requirePermission(MODULE, 'view'), async (req, r
 })
 
 /**
+ * "Scan using Mobile" (18 Dec 2026): a short-lived token for a phone to scan
+ * and issue this one requisition's stickers, under the signed-in person's own
+ * name — the same permissions check as issuing itself, so only whoever could
+ * issue it at the desk can open it on a phone. `mobileIssueMayCall`
+ * (middleware/auth.ts) then keeps that token to this one requisition and the
+ * handful of addresses scanning needs, whoever is carrying the phone.
+ */
+router.post('/requisitions/:id/mobile-session', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const mr = await prisma.materialRequisition.findUnique({ where: { id: req.params.id }, select: { id: true, mrNumber: true, status: true, closedAt: true } })
+  if (!mr) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  if (mr.status !== 'APPROVED' || mr.closedAt) {
+    throw new AppError(`${mr.mrNumber} is not approved and open, so there is nothing for a phone to issue against it.`, 400, 'NOT_ISSUABLE')
+  }
+  const minutes = 20
+  const token = jwt.sign(
+    { id: req.user!.id, email: req.user!.email, name: req.user!.name, roleId: req.user!.roleId, role: req.user!.role, mobileIssueMrId: mr.id },
+    process.env.JWT_SECRET!,
+    { expiresIn: `${minutes}m` },
+  )
+  // The QR carries this short code, not the token itself — see mintMobileIssueCode.
+  const code = mintMobileIssueCode(token, mr.id, minutes)
+  res.json({ success: true, data: { code, mrNumber: mr.mrNumber, expiresInMinutes: minutes } })
+})
+
+/**
  * What has been ordered and received against each line's indent, so the
  * fulfil window can say what is already on its way.
  */
@@ -1919,13 +1948,21 @@ router.get('/requisitions/:id/fulfil', requirePermission(MODULE, 'view'), async 
       WHERE r.status::text = 'ACTIVE'
         AND r."itemId" IN (SELECT "itemId" FROM ld_erp.material_requisition_lines WHERE "mrId" = ${id})`,
     // The stickered rolls, boxes and bundles of these items on the racks, so the
-    // window can say "3 rolls on rack B-3" rather than a code to look up.
+    // window can say "3 rolls on rack B-3" rather than a code to look up — and
+    // which one FIFO actually lets go out next (18 Dec 2026, the owner: visible
+    // on the item table itself, not only after Details or the scan window).
     prisma.$queryRaw<
-      Array<{ itemId: string; warehouseId: string; ownership: string; ownerCustomerId: string | null; packType: string; n: number; qty: number; racks: string[] | null }>
+      Array<{
+        itemId: string; warehouseId: string; ownership: string; ownerCustomerId: string | null
+        packType: string; n: number; qty: number; racks: string[] | null
+        oldestCode: string | null; oldestQty: number | null
+      }>
     >`
       SELECT p."itemId", p."warehouseId", p.ownership::text AS "ownership", p."ownerCustomerId",
              MIN(p."packType"::text) AS "packType", COUNT(*)::int AS "n", SUM(p.qty)::float8 AS "qty",
-             ARRAY_AGG(DISTINCT p.rack) FILTER (WHERE p.rack IS NOT NULL) AS "racks"
+             ARRAY_AGG(DISTINCT p.rack) FILTER (WHERE p.rack IS NOT NULL) AS "racks",
+             (ARRAY_AGG(p.code ORDER BY p."createdAt" ASC, p.code ASC) FILTER (WHERE p.grade NOT IN ('R', 'Q') AND p.qty > 0))[1] AS "oldestCode",
+             (ARRAY_AGG(p.qty ORDER BY p."createdAt" ASC, p.code ASC) FILTER (WHERE p.grade NOT IN ('R', 'Q') AND p.qty > 0))[1]::float8 AS "oldestQty"
       FROM ld_erp.stock_packages p
       WHERE p.status::text = 'IN_STOCK'
         AND p."itemId" IN (SELECT "itemId" FROM ld_erp.material_requisition_lines WHERE "mrId" = ${id})
@@ -2676,7 +2713,7 @@ export async function issueRequisition(
     where: { id: mrId },
     include: {
       lines: {
-        include: { item: { select: { name: true, categoryId: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } } },
+        include: { item: { select: { code: true, name: true, categoryId: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } }, ownerCustomer: { select: { name: true } } },
       },
       department: true,
       mo: { select: { id: true, moNumber: true, brandId: true, status: true, heldAt: true, holdReason: true } },
@@ -2790,11 +2827,14 @@ export async function issueRequisition(
   const issuedThisCall = new Map<string, number>()
   // What this call has issued of each material and owner, for the MO's permitted quantity.
   const permittedSoFar = new Map<string, number>()
-  // Settings → Preferences: stickered stock is handed over by scanning its
-  // packages. A typed issue (this, unless the caller scanned) may then take
-  // only what is not in a package.
+  // A stickered item — its category tracks packages, or it has packages in
+  // the store — is issued by naming its sticker, every time (18 Dec 2026, the
+  // owner: "never allow untracked material issuing"). A typed issue of it
+  // (this, unless the caller named the package) is refused outright, even out
+  // of stock not stickered yet: that is stickered first. Only an item the mill
+  // keeps without stickers is still typed.
   const typed = (opts.stickers ?? 'window') !== 'caller'
-  const scanOnly = typed && (await getPreference<boolean>('issueByScanOnly', false)) === true
+  const stickerRule = typed ? await packageRules(tx) : null
   // Rolls kept tracked after issue (docs/16 R2) are always handed over by
   // scanning them: a typed quantity would say nothing of which roll went.
   const keptOnFloor = typed ? await onFloorRules(tx) : null
@@ -2823,6 +2863,27 @@ export async function issueRequisition(
     }
 
     for (const a of parts) {
+      // What the screen needs to show the packets of this line itself, so a
+      // block below is not a dead end: AppError's `data` reaches the client as
+      // `data` on the error, and from there straight into PickList/ScanIssue.
+      const scanData = {
+        lineId: line.id,
+        mrId: mr.id,
+        mrNumber: mr.mrNumber,
+        department: mr.department.name,
+        moNumber: mr.mo?.moNumber ?? null,
+        owed,
+        itemId: line.itemId,
+        itemCode: line.item.code,
+        itemName: line.item.name,
+        shade: itemShadeText(line.item) || null,
+        warehouseId: a.warehouseId,
+        store: storeNames.get(a.warehouseId) ?? null,
+        ownership: line.ownership,
+        ownerCustomerId: line.ownerCustomerId ?? null,
+        owner: line.ownerCustomer?.name ?? null,
+        unit,
+      }
       if (keptOnFloor?.(line.item.categoryId)) {
         const pos = await positionOf(tx, { itemId: line.itemId, warehouseId: a.warehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId ?? null })
         const loose = Math.max(0, pos.loose)
@@ -2832,18 +2893,23 @@ export async function issueRequisition(
               (loose > 0 ? `Only ${qtyText(loose)} ${unit} without a sticker can be typed.` : 'None of it in that store is without a sticker.'),
             400,
             'SCAN_ROLLS',
+            scanData,
           )
         }
       }
-      if (scanOnly) {
+      if (stickerRule) {
         const pos = await positionOf(tx, { itemId: line.itemId, warehouseId: a.warehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId ?? null })
-        const loose = Math.max(0, pos.loose)
-        if (pos.inPackages > 0 && a.qty > loose + 1e-9) {
+        const tracked = pos.inPackages > 0 || (line.item.categoryId ? stickerRule(line.item.categoryId).tracked : false)
+        if (tracked) {
+          const loose = Math.max(0, pos.loose)
           throw new AppError(
-            `${nameWithShade(line.item)}: ${qtyText(pos.inPackages)} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} is in stickered packages, and stickered stock is issued by scan. ` +
-              (loose > 0 ? `Scan the packages to issue them; only ${qtyText(loose)} ${unit} without a sticker can be typed.` : 'Scan the packages to issue them.'),
+            `${nameWithShade(line.item)} is issued by its sticker, not a typed quantity: scan it, or pick the exact sticker from its list.` +
+              (loose > 0
+                ? ` ${qtyText(loose)} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} has no sticker yet — put stickers on it first (Stickers → Packaging pending).`
+                : ''),
             400,
             'SCAN_TO_ISSUE',
+            scanData,
           )
         }
       }
@@ -3763,6 +3829,8 @@ export async function createCustomerGrn(
     keep: extra.keepLots ?? new Map(),
     receipt: extra.keepReceiptLot ?? { lotNo: null, lotSeq: 0 },
   })
+  // A corrected copy keeps the original's roll notes, as it keeps their keys.
+  const notes = await rollNotesOf(tx, extra.correctionOfId)
 
   const created = await tx.customerGRN.create({
     data: {
@@ -3779,7 +3847,7 @@ export async function createCustomerGrn(
       correctionOfId: extra.correctionOfId ?? null,
       lotNo: lot.lotNo,
       lotSeq: lot.lotSeq,
-      lines: { create: lotted.map(customerGrnLine) },
+      lines: { create: lotted.map((l) => customerGrnLine(l, notes)) },
     },
     include: { lines: true },
   })
@@ -3846,6 +3914,20 @@ type ReceiptLot = { lotNo: string | null; lotSeq: number }
 const under = (parent: string, n: number) => `${parent}-${String(n).padStart(2, '0')}`
 /** A roll's key: its material's lot and its number in it, JWLOT-2627-00001-02-03. */
 const rollKeyOf = under
+
+/**
+ * The notes on a receipt's rolls, by roll key (18 Dec 2026): a re-save rewrites
+ * the rolls and a correction copies them, each keeping its key, so the note
+ * goes across by that key rather than being lost with the old row.
+ */
+async function rollNotesOf(tx: Prisma.TransactionClient, grnId: string | null | undefined): Promise<Map<string, string>> {
+  if (!grnId) return new Map()
+  const rolls = await tx.customerGRNRoll.findMany({
+    where: { line: { grnId }, note: { not: null }, rollKey: { not: null } },
+    select: { rollKey: true, note: true },
+  })
+  return new Map(rolls.map((r) => [r.rollKey!, r.note!]))
+}
 
 /** The lots on a receipt's lines, to be kept when it is saved again or corrected. */
 async function keptLotsOf(tx: Prisma.TransactionClient, grnId: string): Promise<KeptLots> {
@@ -3949,7 +4031,7 @@ async function dropLooseLots(tx: Prisma.TransactionClient, lotIds: Array<string 
   }
 }
 
-function customerGrnLine(l: LottedLine) {
+function customerGrnLine(l: LottedLine, notes: Map<string, string> = new Map()) {
   return {
     itemId: l.itemId,
     challanQty: l.challanQty,
@@ -3972,6 +4054,7 @@ function customerGrnLine(l: LottedLine) {
             sortOrder: i,
             rollNo: r.rollNo,
             rollKey: r.rollKey,
+            note: notes.get(r.rollKey) ?? null,
           })),
         }
       : undefined,
@@ -4239,6 +4322,8 @@ async function editCustomerGrn(tx: Prisma.TransactionClient, id: string, data: z
     keep,
     receipt: { lotNo: was.lotNo, lotSeq: was.lotSeq },
   })
+  // Read before the old rows go: each roll's note comes back on its key.
+  const notes = await rollNotesOf(tx, was.id)
   await tx.customerGRNLine.deleteMany({ where: { grnId: was.id } })
   await tx.customerGRN.update({
     where: { id: was.id },
@@ -4248,7 +4333,7 @@ async function editCustomerGrn(tx: Prisma.TransactionClient, id: string, data: z
       ...(action === 'SUBMIT' && was.status === 'DRAFT' ? { status: 'SUBMITTED', submittedAt: new Date(), submittedById: userId } : {}),
       lotNo: lot.lotNo,
       lotSeq: lot.lotSeq,
-      lines: { create: lotted.map(customerGrnLine) },
+      lines: { create: lotted.map((l) => customerGrnLine(l, notes)) },
     },
   })
   await lotsCameIn(tx, lotted, was.id)
@@ -4719,6 +4804,35 @@ router.get('/customer-grn/:id', requirePermission(MODULE, 'view'), async (req, r
       lines: row.lines.map((l) => ({ ...l, hold: held.get(l.id) ?? null })),
       packages,
     },
+  })
+})
+
+/** Roll details for Job Work In (18 Dec 2026): the receipt's rolls, item by item, with each roll's note. */
+router.get('/customer-grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await customerRollsOf(req.params.id)
+  res.json({ success: true, data: { ...data, statusLabel: CGRN_STATUS_LABEL[data.status] ?? data.status } })
+})
+
+/** The notes on the receipt's rolls, changed at any time; each roll's sticker takes its note. */
+router.patch('/customer-grn/:id/rolls', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = rollDetailsSchema.parse(req.body)
+  const result = await prisma.$transaction((tx) => saveCustomerRollDetails(tx, req.params.id, data.rolls))
+  if (result.changed.length) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'CustomerGRNRoll',
+      entityId: req.params.id,
+      // Each roll by its id and key too: two items on one receipt both have a roll 2.
+      before: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ id: c.id, rollKey: c.rollKey, rollNo: c.rollNo, ...c.before })) },
+      after: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ id: c.id, rollKey: c.rollKey, rollNo: c.rollNo, ...c.after })) },
+    })
+  }
+  const n = result.changed.length
+  res.json({
+    success: true,
+    message: n ? `${result.grnNumber}: ${n === 1 ? '1 roll' : `${n} rolls`} saved.` : 'Nothing changed.',
+    data: { changed: n },
   })
 })
 

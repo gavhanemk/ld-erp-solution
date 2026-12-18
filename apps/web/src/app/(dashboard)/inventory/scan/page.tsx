@@ -140,7 +140,7 @@ function ScanScreen() {
   }
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4">
+    <div className="mx-auto max-w-7xl space-y-4">
       <div className="page-header">
         <div>
           <h1 className="page-title">Scan</h1>

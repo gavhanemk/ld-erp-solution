@@ -10,7 +10,6 @@ import { assertAssignable } from './garmentType.service'
 import { MAX_FILE_BYTES, removeObject, statObject } from '../lib/storage'
 import { lockedBalanceOf, recordMovement, transferStock } from './stock.service'
 import { packageRule, positionOf } from './package.service'
-import { getPreference } from '../lib/preferences'
 import { NOT_OFFERED_KINDS, assertStoresOffer, offeringStore } from './availability.service'
 import { assertQtyFitsUnits } from './unitQuantity.service'
 import { availableIn, requestPool } from './samplePool.service'
@@ -1860,15 +1859,16 @@ export async function actOnSample(
                 : `This line has all the ${material.item?.name ?? 'material'} from our store it plans for. More needs a new round.`,
               'STORE_PLAN'
             )
-          // Settings → Preferences: stickered stock is handed over by scanning its
-          // packages. A typed issue, as this is, then takes only what is loose.
-          if (await getPreference<boolean>('issueByScanOnly', false)) {
+          // Stickered stock is always handed over by identifying its package
+          // (18 Dec 2026: no longer a Settings choice). A typed issue, as this
+          // is, then takes only what is loose.
+          {
             const item = await tx.item.findUnique({ where: { id: material.itemId! }, select: { categoryId: true } })
             if (item?.categoryId && (await packageRule(tx, item.categoryId)).tracked) {
               const { loose } = await positionOf(tx, { ...key, warehouseId: storeId, brandId: null })
               if (round3(d.qty) > loose + 1e-9)
                 fail(
-                  `Only ${Math.max(0, loose)} ${unit} of ${material.item?.name ?? 'this material'} in ${from!.name} is not on a stickered roll or packet, and Settings ask for stickered stock to be scanned out. Have the store keeper take it off its sticker first, or issue ${Math.max(0, loose)} or less.`,
+                  `Only ${Math.max(0, loose)} ${unit} of ${material.item?.name ?? 'this material'} in ${from!.name} is not on a stickered roll or packet; stickered stock is scanned out. Have the store keeper take it off its sticker first, or issue ${Math.max(0, loose)} or less.`,
                   'NOT_ENOUGH_LOOSE'
                 )
             }

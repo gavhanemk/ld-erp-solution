@@ -192,9 +192,44 @@ const SELECT = {
   createdAt: true,
   item: { select: { id: true, code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } }, style: { select: { id: true, code: true, name: true } } } },
   warehouse: { select: { id: true, name: true } },
+  ownerCustomerId: true,
   ownerCustomer: { select: { name: true } },
 } satisfies Prisma.StockPackageSelect
 type Row = Prisma.StockPackageGetPayload<{ select: typeof SELECT }>
+
+/** A requisition still owed some of an item, keyed the way an issue matches a package: item and owning customer. */
+export type Demand = { mr: string; mo: string | null; department: string; requestedQty: number; issuedQty: number; pendingQty: number }
+
+/**
+ * What is still wanted of each of these items — only lines an approved, open
+ * requisition hasn't finished issuing. Keyed `${itemId}|${ownerCustomerId ?? ''}`,
+ * the same pair an issue matches a package on, so a customer's own demand
+ * never shows against our stock or another customer's. Shared by the sticker
+ * search and the Stickers list, so the figures never drift apart.
+ */
+export async function demandByItemOwner(itemIds: string[]): Promise<Map<string, Demand[]>> {
+  const out = new Map<string, Demand[]>()
+  if (!itemIds.length) return out
+  const lines = await prisma.materialRequisitionLine.findMany({
+    where: { itemId: { in: itemIds }, mr: { status: 'APPROVED', closedAt: null } },
+    select: {
+      itemId: true,
+      ownerCustomerId: true,
+      requestedQty: true,
+      issuedQty: true,
+      mr: { select: { mrNumber: true, department: { select: { name: true } }, mo: { select: { moNumber: true } } } },
+    },
+  })
+  for (const l of lines) {
+    const pendingQty = round3(Number(l.requestedQty) - Number(l.issuedQty))
+    if (pendingQty <= 0.0005) continue
+    const key = `${l.itemId}|${l.ownerCustomerId ?? ''}`
+    const list = out.get(key) ?? []
+    list.push({ mr: l.mr.mrNumber, mo: l.mr.mo?.moNumber ?? null, department: l.mr.department.name, requestedQty: round3(Number(l.requestedQty)), issuedQty: round3(Number(l.issuedQty)), pendingQty })
+    out.set(key, list)
+  }
+  return out
+}
 
 /** Each sticker with where it came from and where it went, in words. */
 async function describe(rows: Row[]) {
@@ -220,6 +255,7 @@ async function describe(rows: Row[]) {
   const grnOf = new Map(grns.map((g) => [g.id, g]))
   const cgrnOf = new Map(customerGrns.map((g) => [g.id, g]))
   const mrOf = new Map(mrs.map((m) => [m.id, m]))
+  const demandOf = await demandByItemOwner([...new Set(rows.map((r) => r.item.id))])
   return rows.map((r) => {
     const g = r.sourceId ? grnOf.get(r.sourceId) : undefined
     const c = r.sourceId ? cgrnOf.get(r.sourceId) : undefined
@@ -245,6 +281,7 @@ async function describe(rows: Row[]) {
           ? { ref: c.grnNumber, date: c.receiptDate, challan: c.challanNumber, po: c.so?.soNumber ?? null, from: c.customer.name }
           : { ref: r.sourceRef, date: r.createdAt, challan: null, po: null, from: null },
       went,
+      demand: demandOf.get(`${r.item.id}|${r.ownerCustomerId ?? ''}`) ?? [],
     }
   })
 }

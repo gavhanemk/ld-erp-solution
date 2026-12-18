@@ -3,6 +3,7 @@
 import { useRef, type KeyboardEvent } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { StepInput } from '@/components/ui/StepInput'
+import { qtyText } from './packageTypes'
 
 /**
  * One package as typed: its size, and a note when one is worth keeping. On a
@@ -15,6 +16,10 @@ export interface SizeRow {
   rollNo?: number | null
   rollKey?: string
   locked?: string | null
+  /** A Job Work In roll's own marks, from the customer's challan: shown, never typed here. */
+  barcode?: string | null
+  designNo?: string | null
+  lotNo?: string | null
 }
 
 export const emptyRow = (): SizeRow => ({ qty: '', note: '' })
@@ -49,6 +54,9 @@ export function PackageRows({
   noteLabel = 'Note (optional)',
   rollColumns = false,
   fixed = false,
+  bare = false,
+  customerColumns = false,
+  packName = 'Roll',
 }: {
   rows: SizeRow[]
   onChange: (rows: SizeRow[]) => void
@@ -67,6 +75,12 @@ export function PackageRows({
    * quantity typed, none added or taken off, each named by its roll number.
    */
   fixed?: boolean
+  /** Without its own border and rounded corners: a parent already gives it one (Roll details, one per item). */
+  bare?: boolean
+  /** A Job Work In receipt's rolls: the customer's own barcode and the design and lot from their challan as well. */
+  customerColumns?: boolean
+  /** What each row is, with `rollColumns`: "Roll", or "Carton" for buttons that came in cartons. */
+  packName?: string
 }) {
   const list = useRef<HTMLDivElement>(null)
   const box = (col: Col, i: number) => list.current?.querySelector<HTMLInputElement>(`[data-row-col="${col}-${i}"]`) ?? null
@@ -85,7 +99,7 @@ export function PackageRows({
       next.select()
     } else add(col)
   }
-  const what = rollColumns ? 'roll' : 'package'
+  const what = rollColumns ? packName.toLowerCase() : 'package'
   // A row's number in its labels: the roll's own when the list is fixed (rolls 1, 2, 4), else its place.
   const no = (r: SizeRow, i: number) => (fixed && r.rollNo ? r.rollNo : i + 1)
   const text = (col: Col, i: number, value: string, patch: (v: string) => Partial<SizeRow>, label: string, placeholder: string, maxLength: number) => (
@@ -104,17 +118,19 @@ export function PackageRows({
 
   return (
     <div className="space-y-2">
-      <div ref={list} className="border-border max-h-[22rem] overflow-auto rounded-xl border">
-        <table className={`data-table w-full ${rollColumns ? 'min-w-[40rem]' : ''}`}>
+      <div ref={list} className={`max-h-[22rem] overflow-auto ${bare ? '' : 'border-border rounded-xl border'}`}>
+        <table className={`data-table w-full ${customerColumns ? 'min-w-[56rem]' : rollColumns ? 'min-w-[40rem]' : ''}`}>
           <thead className="sticky top-0 z-10">
             <tr className="bg-secondary">
-              <th style={{ width: rollColumns ? 64 : 44 }}>{rollColumns ? 'Roll' : '#'}</th>
-              {rollColumns && <th style={{ width: 250 }}>Unique Key</th>}
+              <th style={{ width: rollColumns ? 64 : 44 }}>{rollColumns ? packName : '#'}</th>
+              {rollColumns && <th style={{ width: customerColumns ? 230 : 250 }}>Unique Key</th>}
+              {customerColumns && <th style={{ width: 150 }}>Customer barcode</th>}
+              {customerColumns && <th style={{ width: 150 }}>Design · lot</th>}
               <th style={{ width: withNotes ? (rollColumns ? 130 : 160) : undefined, textAlign: 'right' }}>
                 {rollColumns ? `Qty (${unit})` : `Size (${unit})`}
               </th>
               {withNotes && <th>{noteLabel}</th>}
-              <th style={{ width: 44 }} />
+              {!fixed && <th style={{ width: 44 }} />}
             </tr>
           </thead>
           <tbody>
@@ -129,37 +145,51 @@ export function PackageRows({
                     {r.rollKey || <span className="text-muted-foreground font-sans italic">given on save</span>}
                   </td>
                 )}
+                {customerColumns && (
+                  <td className="truncate font-mono text-xs" title={r.barcode || undefined}>
+                    {r.barcode || <span className="text-muted-foreground font-sans">—</span>}
+                  </td>
+                )}
+                {customerColumns && (
+                  <td className="truncate text-xs" title={[r.designNo && `Design ${r.designNo}`, r.lotNo && `Lot ${r.lotNo}`].filter(Boolean).join(' · ') || undefined}>
+                    {[r.designNo && `Design ${r.designNo}`, r.lotNo && `Lot ${r.lotNo}`].filter(Boolean).join(' · ') || <span className="text-muted-foreground">—</span>}
+                  </td>
+                )}
                 <td>
-                  <StepInput
-                    id={`${idPrefix}-size-${i}`}
-                    decimals
-                    className="form-input h-9 w-full text-right tabular-nums"
-                    value={r.qty}
-                    onValueChange={(v) => set(i, { qty: v })}
-                    onKeyDown={onKey('size', i)}
-                    disabled={fixed || !!r.locked}
-                    data-size-row={i}
-                    data-row-col={`size-${i}`}
-                    aria-label={rollColumns ? `Qty of roll ${no(r, i)}` : `Size of package ${i + 1}`}
-                  />
+                  {fixed ? (
+                    <span className="block text-right text-sm font-medium tabular-nums text-foreground">{qtyText(Number(r.qty) || 0)}</span>
+                  ) : (
+                    <StepInput
+                      id={`${idPrefix}-size-${i}`}
+                      decimals
+                      className="form-input h-9 w-full text-right tabular-nums"
+                      value={r.qty}
+                      onValueChange={(v) => set(i, { qty: v })}
+                      onKeyDown={onKey('size', i)}
+                      disabled={!!r.locked}
+                      data-size-row={i}
+                      data-row-col={`size-${i}`}
+                      aria-label={rollColumns ? `Qty of ${what} ${no(r, i)}` : `Size of package ${i + 1}`}
+                    />
+                  )}
                 </td>
                 {withNotes && (
                   <td>{text('note', i, r.note, (v) => ({ note: v }), `Note on ${what} ${no(r, i)}`, 'e.g. short width, torn bag', 120)}</td>
                 )}
-                <td>
-                  {!fixed && (
-                  <button
-                    type="button"
-                    className="btn-ghost text-muted-foreground hover:text-destructive p-1.5"
-                    onClick={() => onChange(rows.length > 1 ? rows.filter((_, j) => j !== i) : [emptyRow()])}
-                    disabled={!!r.locked}
-                    title={r.locked ? `This roll has been ${r.locked}: it stays` : undefined}
-                    aria-label={`Remove ${what} ${i + 1}`}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                  )}
-                </td>
+                {!fixed && (
+                  <td>
+                    <button
+                      type="button"
+                      className="btn-ghost text-muted-foreground hover:text-destructive p-1.5"
+                      onClick={() => onChange(rows.length > 1 ? rows.filter((_, j) => j !== i) : [emptyRow()])}
+                      disabled={!!r.locked}
+                      title={r.locked ? `This roll has been ${r.locked}: it stays` : undefined}
+                      aria-label={`Remove ${what} ${i + 1}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -167,7 +197,7 @@ export function PackageRows({
       </div>
       {!fixed && (
         <button type="button" className="btn-ghost border-border h-9 w-full justify-center border border-dashed text-sm" onClick={() => add()} disabled={rows.length >= max}>
-          <Plus size={14} /> {rollColumns ? 'Add a roll' : 'Add a package'}
+          <Plus size={14} /> {`Add a ${what}`}
         </button>
       )}
     </div>

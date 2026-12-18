@@ -58,6 +58,7 @@ import aiRoutes from './routes/ai.routes'
 import notificationRoutes from './routes/notification.routes'
 import settingsRoutes from './routes/settings.routes'
 import webhookRoutes from './routes/webhook.routes'
+import mobileSessionRoutes from './routes/mobileSession.routes'
 import localFilesRoutes from './routes/localFiles.routes'
 
 import { errorHandler } from './middleware/errorHandler'
@@ -101,7 +102,12 @@ app.use(cors({
     // Same-origin and server-to-server calls arrive without an Origin header.
     if (!origin) return callback(null, true)
     if (allowedOrigins.includes(origin)) return callback(null, true)
-    if (isDevelopment && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+    if (
+      isDevelopment &&
+      // A phone on the same Wi-Fi testing "Scan using Mobile" arrives from the
+      // dev machine's LAN address, not localhost — allowed here too, dev-only.
+      /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin)
+    ) {
       return callback(null, true)
     }
 
@@ -307,6 +313,8 @@ app.use('/api/auth', authRoutes)
 app.use('/api/webhooks', webhookRoutes)
 // Vercel Cron (apps/api/vercel.json): no user session, its own secret (CRON_SECRET).
 app.use('/api/cron', cronRoutes)
+// "Scan using Mobile" (18 Dec 2026): the phone's one call before it has a session token at all.
+app.use('/api/mobile-session', mobileSessionRoutes)
 
 // Protected Routes
 app.use('/api/dashboard', authMiddleware, dashboardRoutes)

@@ -58,7 +58,19 @@ export interface FulfilData {
   }>
   events: Array<{ at: string; who: string; action: string; handedOver: string[] | null; reservedNow?: string[] | null; plan: unknown; closeReason: string | null; linkedMo?: string | null }>
   /** The stickered rolls and boxes of these items on the racks, store by store. */
-  packs?: Array<{ itemId: string; warehouseId: string; ownership: string; ownerCustomerId: string | null; packType: string; n: number; qty: number; racks: string[] | null }>
+  packs?: Array<{
+    itemId: string
+    warehouseId: string
+    ownership: string
+    ownerCustomerId: string | null
+    packType: string
+    n: number
+    qty: number
+    racks: string[] | null
+    /** The packet FIFO gives out first here: oldest by receipt, then by its own number. */
+    oldestCode: string | null
+    oldestQty: number | null
+  }>
 }
 
 export const r3 = (v: number) => Math.round(v * 1000) / 1000
@@ -104,6 +116,11 @@ export function planRows<L extends ProcessLine>(lines: L[], data: FulfilData) {
           racks: p?.racks ?? [],
           // "3 rolls" only when the rolls are all of the stock there; a rejected roll held apart would make it a wrong count.
           packs: p && Math.abs(p.qty - s.onHand) < 0.001 ? packCount(p.n, p.packType) : null,
+          // How many packets are here, and which one FIFO gives out first — shown
+          // even when loose stock is mixed in, since a sticker is still needed for these.
+          packN: p?.n ?? 0,
+          oldestCode: p?.oldestCode ?? null,
+          oldestQty: p?.oldestQty ?? null,
         }
       })
       .sort((a, c) => c.own - a.own || (a.id === l.warehouse.id ? -1 : c.id === l.warehouse.id ? 1 : c.free - a.free))

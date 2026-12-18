@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { ChevronDown, ChevronUp, Loader2, MapPin, PackageCheck, ScanLine } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, Lock, MapPin, PackageCheck, ScanLine } from 'lucide-react'
 import { api } from '@/lib/api'
 import { qtyText } from './packageTypes'
 
@@ -38,7 +38,9 @@ const SHOWN = 5
  * customer's material — as a plain table, in the order they are to be used:
  * "Use first" for the ones that came in earliest, "Later" for the rest. Each
  * says where it is, how much is left in it and when it came in. The button
- * on a packet issues it (in a requisition) or opens it (on the Scan page).
+ * on a packet selects it for the confirm step above (quantity, then its own
+ * Issue button) — the same as scanning its sticker — or opens it, on the Scan
+ * page. Neither one hands stock over by itself.
  */
 export function PickList({
   item,
@@ -54,7 +56,7 @@ export function PickList({
   owed,
   refreshKey,
   onPick,
-  action = 'Issue this',
+  action = 'Use this',
   bare = false,
 }: {
   item: string
@@ -74,7 +76,7 @@ export function PickList({
   /** Bumped after an issue, to read the packets again. */
   refreshKey: number
   onPick: (code: string) => void
-  /** What a packet's button says: "Issue this", or "View" on the Scan page. */
+  /** What a packet's button says: "Use this" selects it for the confirm step above (quantity, then its own Issue button) — never issues by itself. "View" on the Scan page instead. */
   action?: string
   /** Without the item's own header: the Scan page's list already names it. */
   bare?: boolean
@@ -136,7 +138,7 @@ export function PickList({
           No packets with a sticker in {store}.{' '}
           {pick.loose > 0 ? (
             <>
-              There is {qtyText(pick.loose)} {unit} without a sticker: type the quantity in the table below to give it, or put stickers on it first in{' '}
+              There is {qtyText(pick.loose)} {unit} without a sticker. It is issued only once it has one: put stickers on it first in{' '}
               <Link href="/inventory/packages" className="text-primary font-medium hover:underline">
                 Stickers → Packaging pending
               </Link>
@@ -173,7 +175,7 @@ export function PickList({
                           <span className="text-muted-foreground text-xs">Later</span>
                         )}
                       </td>
-                      <td className="text-primary px-3 py-2 font-mono text-xs font-semibold">{p.code}</td>
+                      <td className="text-primary whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">{p.code}</td>
                       <td className="px-3 py-2 text-xs">
                         {p.rack ? (
                           <span className="text-foreground inline-flex items-center gap-1 whitespace-nowrap">
@@ -212,14 +214,25 @@ export function PickList({
                         {p.note || (p.lotNo ? `Lot ${p.lotNo}` : '—')}
                       </td>
                       <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          className={`${owed != null && covers.has(p.id) ? 'btn-primary' : 'btn-secondary'} h-8 whitespace-nowrap px-2.5 text-xs`}
-                          onClick={() => onPick(p.code)}
-                          title={owed != null ? `Give from ${p.code}, the same as scanning its sticker` : `See ${p.code}: what is left, where it is, and its history`}
-                        >
-                          <ScanLine size={13} /> {action}
-                        </button>
+                        {/* FIFO at a glance, not only when a click is refused: while an
+                            older packet still has stock, a newer one is not even offered. */}
+                        {owed != null && !p.takeFirst ? (
+                          <span
+                            className="text-muted-foreground inline-flex items-center justify-end gap-1 whitespace-nowrap text-xs"
+                            title={`${p.code} is not next: an older packet of this item still has stock`}
+                          >
+                            <Lock size={12} /> Use older stock first
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            className={`${owed != null && covers.has(p.id) ? 'btn-primary' : 'btn-secondary'} h-8 whitespace-nowrap px-2.5 text-xs`}
+                            onClick={() => onPick(p.code)}
+                            title={owed != null ? `Give from ${p.code}, the same as scanning its sticker` : `See ${p.code}: what is left, where it is, and its history`}
+                          >
+                            <ScanLine size={13} /> {action}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   )
@@ -236,9 +249,13 @@ export function PickList({
           <p className="text-muted-foreground flex flex-wrap items-center gap-x-1.5 border-t border-border px-3 py-1.5 text-[11px]">
             <PackageCheck size={12} className="text-primary" />
             <span>
-              <b className="text-foreground">Use first</b> = came in earliest: use these before the others.
-              {owed != null && covers.size > 0 && ` The green buttons are enough for the ${qtyText(owed)} ${unit} still to give.`}
-              {pick.loose > 0 && ` ${qtyText(pick.loose)} ${unit} has no sticker.`}
+              <b className="text-foreground">Use first</b> = came in earliest: FIFO, so only this one is offered — the rest wait their turn.
+              {owed != null &&
+                covers.size > 0 &&
+                (covers.size > 1
+                  ? ` It has less than the ${qtyText(owed)} ${unit} still to give; the next packet is offered once this one is empty.`
+                  : ` It alone is enough for the ${qtyText(owed)} ${unit} still to give.`)}
+              {pick.loose > 0 && ` ${qtyText(pick.loose)} ${unit} has no sticker yet — sticker it first (Stickers → Packaging pending) to issue it.`}
               {pick.held.packages > 0 && ` ${pick.held.packages} on hold (rejected, or to inspect), not shown.`}
             </span>
           </p>
