@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { QrCode } from '@/components/packages/QrCode'
+import { code128Bars } from '@/lib/code128'
 import { second, type CardWord } from '@/lib/cardWords'
 
 interface Sheet {
@@ -36,6 +37,18 @@ interface Payload {
 }
 
 const day = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+
+/** The sheet's number as bars too, for a handheld scanner at the cutting table. */
+function Barcode({ text }: { text: string }) {
+  const { bars, width } = code128Bars(text)
+  return (
+    <svg viewBox={`0 0 ${width} 40`} preserveAspectRatio="none" style={{ width: '24mm', height: '6mm', display: 'block' }} aria-label={text} role="img">
+      {bars.map((b, i) => (
+        <rect key={i} x={b.x} y={0} width={b.w} height={40} fill="#000" />
+      ))}
+    </svg>
+  )
+}
 
 function Head({ word, en, lang }: { word: CardWord; en: string; lang: string | null }) {
   const other = second(word, lang)
@@ -119,7 +132,10 @@ function LaySheet() {
             <div className="num">{data.code}</div>
           </div>
           <div style={{ textAlign: 'center' }}>
-            <QrCode text={data.code} size="24mm" />
+            <QrCode text={data.code} size="20mm" />
+            <div style={{ marginTop: '1mm' }}>
+              <Barcode text={data.code} />
+            </div>
           </div>
         </div>
         <div className="facts">

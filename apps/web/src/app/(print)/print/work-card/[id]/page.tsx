@@ -5,6 +5,7 @@ import { useParams, useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { QrCode } from '@/components/packages/QrCode'
+import { code128Bars } from '@/lib/code128'
 import { second, type CardWord } from '@/lib/cardWords'
 
 interface Payload {
@@ -25,6 +26,18 @@ interface Payload {
 }
 
 const day = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })
+
+/** The card's number as bars too, for a handheld scanner at the floor desk. */
+function Barcode({ text }: { text: string }) {
+  const { bars, width } = code128Bars(text)
+  return (
+    <svg viewBox={`0 0 ${width} 40`} preserveAspectRatio="none" style={{ width: '26mm', height: '6mm', display: 'block' }} aria-label={text} role="img">
+      {bars.map((b, i) => (
+        <rect key={i} x={b.x} y={0} width={b.w} height={40} fill="#000" />
+      ))}
+    </svg>
+  )
+}
 
 /** A column head in English, with the second language under it when one is set. */
 function Head({ word, en, lang }: { word: CardWord; en: string; lang: string | null }) {
@@ -128,8 +141,11 @@ function Card() {
             {data.duplicate && data.reprintReason && <div style={{ fontSize: '8pt', marginTop: '1mm' }}>Printed again: {data.reprintReason}. Any earlier print of this card is refused.</div>}
           </div>
           <div style={{ textAlign: 'center' }}>
-            <QrCode text={data.code} size="26mm" />
-            <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: '8pt', marginTop: '1mm' }}>{data.code}</div>
+            <QrCode text={data.code} size="22mm" />
+            <div style={{ marginTop: '1mm' }}>
+              <Barcode text={data.code} />
+            </div>
+            <div style={{ fontFamily: 'ui-monospace, monospace', fontSize: '8pt', marginTop: '0.5mm' }}>{data.code}</div>
           </div>
         </div>
         <div className="facts">
