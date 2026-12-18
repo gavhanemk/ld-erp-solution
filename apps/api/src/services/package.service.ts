@@ -907,21 +907,25 @@ export async function cutOffForMove(
 
 /**
  * FIFO: the oldest package of the same item, store and owner that came in
- * before this one and still has stock, if there is one. Packages from the
- * same inward document are the same age, so ten packets off one GRN go in any
- * order. Held packages (rejected at receipt) never count: they cannot go out.
- * `exclude` leaves out packages going out in full alongside this one.
+ * before this one and still has stock, if there is one. Packages off the same
+ * receipt no longer tie: when two came in at the same instant, the one with
+ * the earlier package number counts as older, so ten packets off one GRN keep
+ * a fixed, predictable order — never "any order" (18 Dec 2026, the owner: a
+ * receipt is not permission to go out of turn; it reversed the 27 Oct
+ * decision that packages off one receipt were the same age). Held packages
+ * (rejected at receipt) never count: they cannot go out. `exclude` leaves out
+ * packages going out in full alongside this one.
  */
 export async function olderPackage(
   tx: Prisma.TransactionClient,
   pkg: {
     id: string
+    code: string
     itemId: string
     warehouseId: string
     ownership: StockOwnership
     ownerCustomerId: string | null
     createdAt: Date
-    sourceId: string | null
   },
   exclude: string[] = [],
   /** Only stickers of these shares (a brand's id, null for central): what this issue may take. Left out, every share. */
@@ -939,12 +943,10 @@ export async function olderPackage(
       status: 'IN_STOCK',
       grade: { notIn: ['R', 'Q'] },
       qty: { gt: 0 },
-      createdAt: { lt: pkg.createdAt },
       id: { notIn: [pkg.id, ...exclude] },
-      // Not one off the same inward document. A sticker with no source is older stock like any
-      // other (12 Dec 2026): `NOT: { sourceId }` alone left it out, as SQL reads "not equal" to a
-      // blank as unknown, so it never held up a newer sticker.
-      ...(pkg.sourceId ? { AND: [{ OR: [{ sourceId: null }, { sourceId: { not: pkg.sourceId } }] }] } : {}),
+      // Came in earlier; or at the same instant (one receipt, several packets made
+      // together) and goes first by its package number — the GRN's own sequence.
+      AND: [{ OR: [{ createdAt: { lt: pkg.createdAt } }, { createdAt: pkg.createdAt, code: { lt: pkg.code } }] }],
       // Another brand's earmarked roll is not this issue's to take, so it is not first in line either.
       ...(shares
         ? {

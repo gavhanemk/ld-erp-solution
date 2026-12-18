@@ -180,6 +180,24 @@ async function main() {
       `${olderNoSource?.code ?? 'none'} · ${r.status} ${r.body.code ?? ''}`,
     )
 
+    // ── Two packets off one receipt, at the same instant (18 Dec 2026) ──
+    // Used to be "the same age" and went out in any order; the owner reversed
+    // that — they now keep a fixed order, the lower package number first. In
+    // store B, untouched until test 13 below, so nothing already there (or
+    // still to come) competes with these two for which one FIFO names.
+    const spotB = { itemId: item.id, warehouseId: storeB.id, ownership: 'OWNED' as const, ownerCustomerId: null }
+    const [sibA, sibB] = await prisma.$transaction(async (tx) => {
+      await recordMovement(tx, { itemId: item.id, warehouseId: storeB.id, transactionType: 'OPENING', direction: 'IN', qty: 60, unitRate: 2, referenceType: 'ZZCHECK', referenceId: `${tag}-GRN-D` })
+      return createPackages(tx, { spot: spotB, packType: 'PACKET', qtys: [30, 30], sourceType: 'GRN', sourceId: `${tag}-GRN-D`, sourceRef: 'GRN-D', userId: admin.id, unit: 'pcs', itemName: item.name })
+    })
+    check('12c. two packets made together on one receipt still get a fixed order: the lower package number first', sibA.code < sibB.code, `${sibA.code} / ${sibB.code}`)
+    r = await scanIssue(sibB.id, 5)
+    check('   scanning the later one first is blocked, same as any other receipt', r.status === 409 && r.body.code === 'FIFO_OLDER' && String(r.body.message).includes(sibA.code), r.body.message)
+    r = await scanIssue(sibA.id, 30)
+    const sibAEmpty = await prisma.stockPackage.findUniqueOrThrow({ where: { id: sibA.id } })
+    const sibBNow = await scanIssue(sibB.id, 5)
+    check('   once the earlier one is used up in full, the later one goes', r.status === 200 && sibAEmpty.status === 'EMPTY' && sibBNow.status === 200, `${r.status} ${sibAEmpty.status} ${sibBNow.status}`)
+
     // ── Moving part of a packet ─────────────────────────────────────────
     r = await call('POST', `/packages/${older.id}/transfer`, { toWarehouseId: storeB.id, qty: 10 })
     const olderAfter = await prisma.stockPackage.findUniqueOrThrow({ where: { id: older.id } })

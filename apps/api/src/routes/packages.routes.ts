@@ -493,19 +493,21 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
       where: { ...spot, status: 'IN_STOCK' },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
       take: 500,
-      select: { id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceId: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true },
+      select: { id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true },
     }),
     positionOf(prisma, spot),
   ])
   // Rejected (R) and waiting for inspection (Q) are held: never offered to take.
   const usable = rows.filter((r) => r.grade !== 'R' && r.grade !== 'Q')
   const held = rows.filter((r) => r.grade === 'R' || r.grade === 'Q')
-  // Receipts in the order they came in; within one, an opened package first.
-  const order = new Map<string, number>()
-  for (const r of usable) if (!order.has(r.sourceId ?? r.id)) order.set(r.sourceId ?? r.id, order.size)
+  // Oldest first, exactly as FIFO itself enforces it (olderPackage): received
+  // time, then package number for two off the same receipt at the same instant
+  // (18 Dec 2026, the owner — a receipt is no longer permission to go out of
+  // turn, and an already-opened packet no longer jumps the queue for it).
+  usable.sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime() || a.code.localeCompare(b.code))
   const opened = (r: (typeof usable)[number]) => Number(r.qty) < Number(r.initialQty) - 0.0005
-  usable.sort((a, b) => order.get(a.sourceId ?? a.id)! - order.get(b.sourceId ?? b.id)! || Number(opened(b)) - Number(opened(a)) || a.code.localeCompare(b.code))
-  const first = usable[0] ? (usable[0].sourceId ?? usable[0].id) : null
+  // The one packet due now — the only one FIFO lets go out before the rest.
+  const first = usable[0]?.id ?? null
   const now = Date.now()
   res.json({
     success: true,
@@ -524,7 +526,7 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
         // The receipt's own note on it ("torn bag"); not the system's notes on a split.
         note: r.sourceType === 'GRN' ? r.notes : null,
         opened: opened(r),
-        takeFirst: (r.sourceId ?? r.id) === first,
+        takeFirst: r.id === first,
       })),
       inPackages: round3(usable.reduce((t, r) => t + Number(r.qty), 0)),
       held: { packages: held.length, qty: round3(held.reduce((t, r) => t + Number(r.qty), 0)) },
