@@ -3,7 +3,8 @@
 import { use, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { AlertTriangle, CheckCircle2, ClipboardList, Loader2, ScanLine } from 'lucide-react'
-import { api, ApiError, tokens } from '@/lib/api'
+import { api, ApiError } from '@/lib/api'
+import { mobileToken } from '@/lib/mobileIssueToken'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { ScanIssue } from '@/components/packages/ScanIssue'
 import { qtyText } from '@/components/packages/packageTypes'
@@ -46,27 +47,30 @@ export default function MobileIssuePage({ params }: { params: Promise<{ mrId: st
   const [notice, setNotice] = useState<string | null>(null)
 
   // The QR's short code, traded for the real session token — this one call needs none itself.
+  // The code is spent the moment it is redeemed, so a reload of this same tab
+  // (the phone locking, the browser backgrounding it) must not send it again;
+  // the token already kept from the first exchange is reused instead.
   useEffect(() => {
-    if (!code) {
+    if (!code || mobileToken.get()) {
       setReady(true)
       return
     }
     api
       .get<{ data: { token: string } }>(`/mobile-session/${mrId}/${encodeURIComponent(code)}`)
-      .then((r) => tokens.set(r.data.token))
+      .then((r) => mobileToken.set(r.data.token))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'This phone session has expired. Go back to the desk and press Scan using Mobile again.'))
       .finally(() => setReady(true))
   }, [code, mrId])
 
   const read = () =>
     api
-      .get<{ data: Mr }>(`/inventory/requisitions/${mrId}`, { fresh: true })
+      .get<{ data: Mr }>(`/inventory/requisitions/${mrId}`, { fresh: true, token: mobileToken.get() })
       .then((r) => setMr(r.data))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'This link could not be opened. Ask at the desk for a new QR.'))
 
   useEffect(() => {
     if (!ready || error) return
-    if (!code && !tokens.access()) {
+    if (!mobileToken.get()) {
       setError('This link is missing its sign-in — scan the QR on the Material Requisition window again.')
       return
     }
@@ -152,6 +156,7 @@ export default function MobileIssuePage({ params }: { params: Promise<{ mrId: st
               mrId={mrId}
               mrNumber={mr!.mrNumber}
               itemIds={mr!.lines.map((l) => l.item.id)}
+              token={mobileToken.get()}
               onIssued={(message) => {
                 setNotice(message)
                 void read()

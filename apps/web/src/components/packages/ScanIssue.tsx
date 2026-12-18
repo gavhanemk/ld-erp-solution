@@ -55,6 +55,7 @@ export function ScanIssue({
   onIssued,
   pick,
   bare = false,
+  token,
 }: {
   mrId?: string
   mrNumber?: string
@@ -67,6 +68,8 @@ export function ScanIssue({
   pick?: { code: string; n: number } | null
   /** Without its own "Scan items to issue" heading: a titled panel around it already says so. */
   bare?: boolean
+  /** A phone-issue session's own token (/m/issue): calls go out under it instead of this browser's sign-in. Omitted everywhere else. */
+  token?: string | null
 }) {
   const allowed = mrs ?? (mrId ? [{ id: mrId, mrNumber: mrNumber ?? '' }] : [])
   const [pkg, setPkg] = useState<PackageDetail | null>(null)
@@ -100,7 +103,7 @@ export function ScanIssue({
     setChoices(null)
     setBusy(true)
     try {
-      const res = await api.get<{ data: PackageDetail }>(`/packages/scan/${encodeURIComponent(code)}`)
+      const res = await api.get<{ data: PackageDetail }>(`/packages/scan/${encodeURIComponent(code)}`, token !== undefined ? { token } : undefined)
       const p = res.data
       const allowedIds = new Set(allowed.map((a) => a.id))
       const matches = p.requisitions.filter((r) => allowedIds.has(r.mrId))
@@ -162,7 +165,7 @@ export function ScanIssue({
         qty: n,
         requestId: requestId.current,
         ...(fifoReason ? { fifoReason } : {}),
-      })
+      }, token !== undefined ? { token } : undefined)
       setFifo(null)
       const fresh = res.data.newSticker
       setIssued((list) => [

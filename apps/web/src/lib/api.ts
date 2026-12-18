@@ -107,8 +107,19 @@ async function refreshAccessToken(): Promise<string | null> {
   return refreshInFlight
 }
 
-async function request<T>(path: string, init: RequestInit = {}, isRetry = false): Promise<T> {
-  const token = tokens.access()
+interface RequestControl {
+  isRetry?: boolean
+  /** True once an `opts.token` key was passed at all — even as null — so an absent scoped token is never read as "use this browser's own sign-in" (see `hasOverride` below). */
+  hasOverride?: boolean
+  overrideToken?: string | null
+}
+
+async function request<T>(path: string, init: RequestInit = {}, control: RequestControl = {}): Promise<T> {
+  const { isRetry = false, hasOverride = false, overrideToken = null } = control
+  // A session scoped to one phone link (the /m route) never reads or writes this
+  // browser's own sign-in — opening that link here must not touch an already
+  // signed-in desk session, in either direction.
+  const token = hasOverride ? overrideToken : tokens.access()
 
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
@@ -119,9 +130,9 @@ async function request<T>(path: string, init: RequestInit = {}, isRetry = false)
     },
   })
 
-  if (res.status === 401 && !isRetry) {
+  if (res.status === 401 && !isRetry && !hasOverride) {
     const fresh = await refreshAccessToken()
-    if (fresh) return request<T>(path, init, true)
+    if (fresh) return request<T>(path, init, { isRetry: true })
 
     tokens.clear()
     if (typeof window !== 'undefined') {
@@ -185,19 +196,26 @@ function toQuery(params: ListParams = {}): string {
   return qs ? `?${qs}` : ''
 }
 
+/** A scoped session's own token (the /m route), in place of this browser's sign-in — see `RequestControl`. */
+interface TokenOpt {
+  token?: string | null
+}
+const controlOf = (opts?: TokenOpt): RequestControl => (opts && 'token' in opts ? { hasOverride: true, overrideToken: opts.token ?? null } : {})
+
 export const api = {
   // `fresh`: never answered from the browser's cache — what was just changed is read as it is now.
-  get: <T>(path: string, opts?: { fresh?: boolean }) => request<T>(path, opts?.fresh ? { cache: 'no-store' } : {}),
-  post: <T>(path: string, body: unknown) =>
-    request<T>(path, { method: 'POST', body: JSON.stringify(body) }),
-  patch: <T>(path: string, body: unknown) =>
-    request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }),
-  put: <T>(path: string, body: unknown) =>
-    request<T>(path, { method: 'PUT', body: JSON.stringify(body) }),
-  delete: <T>(path: string, body?: unknown) =>
+  get: <T>(path: string, opts?: { fresh?: boolean } & TokenOpt) => request<T>(path, opts?.fresh ? { cache: 'no-store' } : {}, controlOf(opts)),
+  post: <T>(path: string, body: unknown, opts?: TokenOpt) =>
+    request<T>(path, { method: 'POST', body: JSON.stringify(body) }, controlOf(opts)),
+  patch: <T>(path: string, body: unknown, opts?: TokenOpt) =>
+    request<T>(path, { method: 'PATCH', body: JSON.stringify(body) }, controlOf(opts)),
+  put: <T>(path: string, body: unknown, opts?: TokenOpt) =>
+    request<T>(path, { method: 'PUT', body: JSON.stringify(body) }, controlOf(opts)),
+  delete: <T>(path: string, body?: unknown, opts?: TokenOpt) =>
     request<T>(
       path,
       body === undefined ? { method: 'DELETE' } : { method: 'DELETE', body: JSON.stringify(body) },
+      controlOf(opts),
     ),
 }
 
