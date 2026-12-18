@@ -874,14 +874,32 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
 }
 
 /**
+ * Each line's finished-good item, for the preview — the sales order's own
+ * where there is one, else the style's matching colour variant (18 Dec 2026,
+ * same resolution the Manufacturing Orders list uses for its own rows).
+ */
+async function resolveLineItems(lines: Array<{ color: string; style: { id: string }; soLine: { item: { code: string; name: string } } | null }>) {
+  const needed = [...new Set(lines.filter((l) => !l.soLine?.item).map((l) => l.style.id))]
+  const found = needed.length
+    ? await prisma.item.findMany({ where: { styleId: { in: needed }, type: 'FINISHED_GOOD' }, select: { styleId: true, color: true, code: true, name: true } })
+    : []
+  return lines.map((l) => l.soLine?.item ?? found.find((i) => i.styleId === l.style.id && i.color === l.color) ?? null)
+}
+
+/**
  * The order's summary for the on-screen preview (16 Dec 2026, preview before
  * save): there is no printed sheet for a manufacturing order, so this is a
  * plain card, not a document — what will be saved, in the same window and
  * under the same rules as every other form.
  */
-function moSummary(mo: Awaited<ReturnType<typeof createMo>>, opts: { numberGiven: boolean; changes?: string[]; willRelease: boolean }) {
+async function moSummary(mo: Awaited<ReturnType<typeof createMo>>, opts: { numberGiven: boolean; changes?: string[]; willRelease: boolean }) {
+  const items = await resolveLineItems(mo.lines)
   return {
-    mo: { ...mo, moNumber: opts.numberGiven ? mo.moNumber : PREVIEW_NUMBER },
+    mo: {
+      ...mo,
+      moNumber: opts.numberGiven ? mo.moNumber : PREVIEW_NUMBER,
+      lines: mo.lines.map((l, i) => ({ ...l, itemCode: items[i]?.code ?? null, itemName: items[i]?.name ?? null })),
+    },
     changes: opts.changes ?? null,
     willRelease: opts.willRelease,
   }
@@ -898,7 +916,7 @@ router.post('/orders/preview', requirePermission(MODULE, 'create'), async (req: 
   const data = createMoSchema.parse(req.body)
   await assertNotSavedAlready(req.body, 'MO_CREATE')
   const mo = await dryRun((tx) => createMo(tx, data, req.user!.id))
-  res.json({ success: true, data: moSummary(mo, { numberGiven: false, willRelease: mo.status === 'RELEASED' }) })
+  res.json({ success: true, data: await moSummary(mo, { numberGiven: false, willRelease: mo.status === 'RELEASED' }) })
 })
 
 /**
@@ -920,7 +938,7 @@ router.post('/orders/:id/preview', requirePermission(MODULE, 'edit'), async (req
   })
   res.json({
     success: true,
-    data: moSummary(after, { numberGiven: after.moNumber === before.moNumber, changes: moChanges(before, after), willRelease: after.status === 'RELEASED' && before.status !== 'RELEASED' }),
+    data: await moSummary(after, { numberGiven: after.moNumber === before.moNumber, changes: moChanges(before, after), willRelease: after.status === 'RELEASED' && before.status !== 'RELEASED' }),
   })
 })
 

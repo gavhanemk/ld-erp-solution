@@ -1,12 +1,18 @@
 'use client'
 
+import { CalendarDays, Factory, Route, Shirt, StickyNote } from 'lucide-react'
+import { RowPanel } from '@/components/tables/RowPanel'
+
 /**
  * A manufacturing order's preview, before it is saved (17 Dec 2026, preview
- * before save). There is no printed sheet for an order — unlike a challan or
- * a slip, nobody carries this to a till or hands it to a transporter — so
- * this is a plain on-screen card, not a document: no letterhead, no "copy".
- * Still the same window and the same rules: shown inside PreviewConfirmDialog,
- * closed either way by Back to Edit or Confirm & Save.
+ * before save; redesigned 18 Dec 2026 for detail and width). There is no
+ * printed sheet for an order — unlike a challan or a slip, nobody carries
+ * this to a till or hands it to a transporter — so this is a plain on-screen
+ * card, not a document: no letterhead, no "copy". It draws at its own width
+ * (`plain` on PreviewConfirmDialog), not squeezed onto an A4 canvas and
+ * scaled down, so it reads as fully as the rest of the app's own windows.
+ * Still the same rules: shown inside PreviewConfirmDialog, closed either way
+ * by Back to Edit or Confirm & Save.
  */
 
 interface Size {
@@ -20,7 +26,9 @@ interface Line {
   color: string | null
   totalQty: number
   sizes: Size[]
-  soLine: { item: { code: string; name: string } } | null
+  /** The finished-good item this line makes — the order's own, or the style's matching colour. */
+  itemCode: string | null
+  itemName: string | null
   bom: { version: string; status: string } | null
 }
 
@@ -50,11 +58,18 @@ export interface MoSummary {
 const fmt = (n: number) => n.toLocaleString('en-IN')
 const dateFmt = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : null)
 
-function Row({ label, children }: { label: string; children: React.ReactNode }) {
+const BOM_BADGE: Record<string, { label: string; cls: string }> = {
+  APPROVED: { label: 'BOM approved', cls: 'badge-success' },
+  DRAFT: { label: 'BOM draft', cls: 'badge-warning' },
+  OBSOLETE: { label: 'BOM outdated', cls: 'badge-neutral' },
+}
+
+/** One fact in the details grid: a small label over a bold value. */
+function Fact({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-baseline justify-between gap-3 border-b border-border/60 py-1.5 text-sm last:border-0">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="text-right font-medium text-foreground">{children}</span>
+    <div>
+      <div className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">{label}</div>
+      <div className="text-foreground mt-0.5 text-sm font-medium">{children}</div>
     </div>
   )
 }
@@ -64,72 +79,123 @@ export function MoSummaryCard({ data }: { data: MoSummary }) {
   const madeFor = mo.so
     ? `${mo.so.soNumber} · ${mo.so.customer.name}`
     : mo.purpose === 'CUSTOMER' && mo.customer
-      ? `${mo.customer.name}${mo.isJobWork ? " (their material)" : ''}`
+      ? `${mo.customer.name}${mo.isJobWork ? ' (their material)' : ''}`
       : mo.purpose === 'SAMPLE'
         ? 'Samples'
         : 'Stock'
 
   return (
-    <div className="mx-auto max-w-xl space-y-4 p-4 text-left">
-      <div className="flex items-center justify-between">
-        <div>
-          <div className="text-lg font-semibold text-foreground">{mo.moNumber}</div>
-          <div className="text-sm text-muted-foreground">
-            {mo.brand.name}
-            {mo.outsideBrand ? ` · for ${mo.outsideBrand.name}` : ''}
+    <div className="space-y-4 p-1 text-left sm:p-2">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className="text-foreground text-xl font-semibold tracking-tight">{mo.moNumber}</div>
+          <div className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <span className="inline-flex items-center gap-1.5">
+              <Factory size={13} className="shrink-0" />
+              {mo.brand.name}
+              {mo.outsideBrand ? ` · for ${mo.outsideBrand.name}` : ''}
+            </span>
+            {mo.isJobWork && <span className="badge-neutral">Job work</span>}
           </div>
         </div>
-        <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${willRelease || mo.status !== 'DRAFT' ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'}`}>
+        <span
+          className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium ${willRelease || mo.status !== 'DRAFT' ? 'bg-emerald-500/10 text-emerald-600' : 'bg-amber-500/10 text-amber-600'}`}
+        >
           {willRelease ? 'Will be released to the floor' : mo.status === 'DRAFT' ? 'Stays a draft' : mo.status}
         </span>
       </div>
 
-      <div className="rounded-xl border border-border bg-card p-3">
-        <Row label="Made for">{madeFor}</Row>
-        <Row label="Total pieces">{fmt(mo.totalPlannedQty)}</Row>
-        {(mo.plannedStartDate || mo.plannedEndDate) && (
-          <Row label="Dates">
-            {dateFmt(mo.plannedStartDate) ?? '—'} to {dateFmt(mo.plannedEndDate) ?? '—'}
-          </Row>
-        )}
-        <Row label="Routing">{mo.routing ? `${mo.routing.code} — ${mo.routing.name}` : <span className="font-normal text-muted-foreground">Not set yet</span>}</Row>
+      <div className="rounded-xl border border-border bg-card p-4">
+        <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+          <Fact label="Made for">{madeFor}</Fact>
+          <Fact label="Total pieces">{fmt(mo.totalPlannedQty)}</Fact>
+          <Fact label="Dates">
+            <span className="inline-flex items-center gap-1.5 font-normal text-foreground">
+              <CalendarDays size={13} className="text-muted-foreground shrink-0" />
+              {dateFmt(mo.plannedStartDate) ?? '—'} to {dateFmt(mo.plannedEndDate) ?? '—'}
+            </span>
+          </Fact>
+          <Fact label="Routing">
+            {mo.routing ? (
+              <span className="inline-flex items-center gap-1.5 font-normal text-foreground">
+                <Route size={13} className="text-muted-foreground shrink-0" />
+                {mo.routing.code} — {mo.routing.name}
+              </span>
+            ) : (
+              <span className="font-normal text-muted-foreground">Not set yet</span>
+            )}
+          </Fact>
+        </div>
       </div>
 
-      <div className="rounded-xl border border-border bg-card">
-        <div className="border-b border-border px-3 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          {mo.lines.length} {mo.lines.length === 1 ? 'line' : 'lines'}
+      <RowPanel icon={Shirt} title="Lines" note={`${mo.lines.length} ${mo.lines.length === 1 ? 'line' : 'lines'}`}>
+        {/* No container to hide a column in on a narrow screen (this card stands
+            alone, unlike the list's table) — every column stays, reached by a
+            sideways scroll instead. */}
+        <div className="overflow-x-auto">
+          <table className="subtable w-full">
+            <thead className="sticky top-0 z-10">
+              <tr>
+                <th className="whitespace-nowrap">Style</th>
+                <th className="whitespace-nowrap">Colour</th>
+                <th className="whitespace-nowrap">Item</th>
+                <th className="whitespace-nowrap">BOM</th>
+                <th className="whitespace-nowrap">Sizes</th>
+                <th className="whitespace-nowrap text-right">Planned</th>
+              </tr>
+            </thead>
+            <tbody>
+              {mo.lines.map((l) => {
+                const bom = l.bom ? BOM_BADGE[l.bom.status] : null
+                return (
+                  <tr key={l.id}>
+                    <td className="whitespace-nowrap">
+                      <div className="text-foreground font-mono">{l.style.code}</div>
+                      <div className="text-muted-foreground text-[10px]">{l.style.name}</div>
+                    </td>
+                    <td className="text-foreground whitespace-nowrap">{l.color ?? <span className="text-muted-foreground">—</span>}</td>
+                    <td className="whitespace-nowrap">
+                      {l.itemCode ? (
+                        <>
+                          <div className="text-foreground font-mono">{l.itemCode}</div>
+                          <div className="text-muted-foreground text-[10px]">{l.itemName}</div>
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">No item set</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap">
+                      {bom ? (
+                        <span className={bom.cls}>
+                          {bom.label} v{l.bom!.version}
+                        </span>
+                      ) : (
+                        <span className="warn-text">No BOM yet</span>
+                      )}
+                    </td>
+                    <td className="text-muted-foreground whitespace-nowrap text-xs">
+                      {l.sizes.length ? l.sizes.map((s) => `${s.size.code}: ${fmt(s.qty)}`).join(' · ') : '—'}
+                    </td>
+                    <td className="text-foreground whitespace-nowrap text-right font-medium tabular-nums">{fmt(l.totalQty)}</td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         </div>
-        <div className="divide-y divide-border">
-          {mo.lines.map((l) => (
-            <div key={l.id} className="px-3 py-2">
-              <div className="flex items-baseline justify-between gap-3">
-                <span className="font-medium text-foreground">
-                  {l.style.code} · {l.style.name}
-                  {l.color ? ` — ${l.color}` : ''}
-                </span>
-                <span className="font-semibold text-foreground">{fmt(l.totalQty)} pcs</span>
-              </div>
-              {l.sizes.length > 0 && (
-                <div className="mt-1 text-xs text-muted-foreground">{l.sizes.map((s) => `${s.size.code}: ${fmt(s.qty)}`).join(' · ')}</div>
-              )}
-              <div className="mt-1 text-xs text-muted-foreground">
-                {l.soLine ? `Against ${l.soLine.item.code}` : null}
-                {l.bom ? `${l.soLine ? ' · ' : ''}BOM v${l.bom.version}${l.bom.status !== 'APPROVED' ? ` (${l.bom.status.toLowerCase()})` : ''}` : ' · No BOM yet'}
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
+      </RowPanel>
 
       {mo.notes && (
-        <div className="rounded-xl border border-border bg-card p-3 text-sm">
-          <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">Note</div>
+        <div className="rounded-xl border border-border bg-card p-4 text-sm">
+          <div className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            <StickyNote size={13} /> Note
+          </div>
           {mo.notes}
         </div>
       )}
 
       {changes && (
-        <div className="rounded-xl border border-border bg-card p-3 text-sm">
+        <div className="rounded-xl border border-border bg-card p-4 text-sm">
           <div className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">What changes</div>
           {changes.length ? (
             <ul className="list-disc space-y-0.5 pl-4">
