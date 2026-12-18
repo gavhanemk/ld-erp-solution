@@ -102,7 +102,12 @@ app.use(cors({
     // Same-origin and server-to-server calls arrive without an Origin header.
     if (!origin) return callback(null, true)
     if (allowedOrigins.includes(origin)) return callback(null, true)
-    if (isDevelopment && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+    if (
+      isDevelopment &&
+      // A phone on the same Wi-Fi testing "Scan using Mobile" arrives from the
+      // dev machine's LAN address, not localhost — allowed here too, dev-only.
+      /^https?:\/\/(localhost|127\.0\.0\.1|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(origin)
+    ) {
       return callback(null, true)
     }
 
