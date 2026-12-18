@@ -499,7 +499,6 @@ function FoundTable({ rows, onOpen }: { rows: FoundPackage[]; onOpen: (code: str
               <th>Item Name</th>
               <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Remaining Qty</th>
               <th>Location</th>
-              <th>Lot Number</th>
               <th>Received Date</th>
               <th>Issued To</th>
               <th>Requisition Demand</th>
@@ -515,8 +514,10 @@ function FoundTable({ rows, onOpen }: { rows: FoundPackage[]; onOpen: (code: str
               const cameSecondLine = [p.came.challan ? `challan ${p.came.challan}` : null, p.came.po, p.came.from].filter(Boolean).join(' · ')
               return (
                 <tr key={p.id} className="cursor-pointer" onClick={() => onOpen(p.code)} data-row tabIndex={n === 0 ? 0 : -1}>
-                  <td className="text-primary whitespace-nowrap font-mono text-xs font-semibold">{p.code}</td>
-                  <td className="max-w-[280px]">
+                  <td className="max-w-[150px] truncate font-mono text-xs font-semibold text-primary" title={p.code}>
+                    {p.code}
+                  </td>
+                  <td className="max-w-[210px]">
                     <span className="text-foreground block truncate" title={p.item.name}>
                       {p.item.name}
                     </span>
@@ -528,16 +529,18 @@ function FoundTable({ rows, onOpen }: { rows: FoundPackage[]; onOpen: (code: str
                     <span className="text-muted-foreground block truncate font-mono text-[11px]" title={itemCode}>
                       {itemCode}
                     </span>
+                    {p.lotNo && (
+                      <span className="text-muted-foreground block truncate text-[11px]" title={`Lot ${p.lotNo}`}>
+                        Lot {p.lotNo}
+                      </span>
+                    )}
                   </td>
                   <td className="whitespace-nowrap text-right tabular-nums">{p.status === 'IN_STOCK' ? `${qtyText(p.qty)} ${p.unit}` : '—'}</td>
-                  <td className="max-w-[200px] truncate text-sm" title={location}>
+                  <td className="max-w-[130px] truncate text-sm" title={location}>
                     {p.store}
                     {p.rack && <span className="text-muted-foreground"> · {p.rack}</span>}
                   </td>
-                  <td className="max-w-[180px] truncate text-sm" title={p.lotNo ?? ''}>
-                    {p.lotNo ?? <span className="text-muted-foreground">—</span>}
-                  </td>
-                  <td className="max-w-[240px] text-xs">
+                  <td className="max-w-[150px] text-xs">
                     <span className="text-foreground block truncate" title={p.came.ref ?? ''}>
                       {p.came.ref}
                     </span>
@@ -545,7 +548,7 @@ function FoundTable({ rows, onOpen }: { rows: FoundPackage[]; onOpen: (code: str
                       {cameSecondLine}
                     </span>
                   </td>
-                  <td className="max-w-[240px] text-xs">
+                  <td className="max-w-[150px] text-xs">
                     {p.went.length ? (
                       p.went.map((w) => {
                         const top = [w.mo, w.so].filter(Boolean).join(' · ') || w.mr
@@ -565,7 +568,7 @@ function FoundTable({ rows, onOpen }: { rows: FoundPackage[]; onOpen: (code: str
                       <span className="text-muted-foreground">—</span>
                     )}
                   </td>
-                  <td className="max-w-[240px] text-xs">
+                  <td className="max-w-[150px] text-xs">
                     {p.demand.length ? (
                       p.demand.map((d, i) => {
                         const top = d.mo ?? d.mr

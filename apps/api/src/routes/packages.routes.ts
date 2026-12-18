@@ -75,7 +75,7 @@ import { INWARD_SOURCES, autoStickers, labelGroup, planStickers, restickStickers
 import { balanceOf, lockedBalanceOf } from '../services/stock.service'
 import { lotsByItem } from '../services/customerGrn.service'
 import { onceFor } from '../lib/onceFor'
-import { findOptions, findPackages, findSchema } from '../services/packageFind.service'
+import { demandByItemOwner, findOptions, findPackages, findSchema } from '../services/packageFind.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { ITEM_SHADE } from '../lib/fabric'
 import { rollPlace } from '../services/purchaseRolls.service'
@@ -579,6 +579,8 @@ router.get('/groups', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma,
     groups.map((g) => ({ itemId: g.itemId, warehouseId: g.warehouseId, ownership: g.ownerCustomerId ? 'CUSTOMER_OWNED' : 'OWNED', ownerCustomerId: g.ownerCustomerId })),
   )
+  // What is still wanted of each item, by an approved requisition not yet fully issued.
+  const demandOf = await demandByItemOwner([...new Set(groups.map((g) => g.itemId))])
   res.json({
     success: true,
     data: groups
@@ -609,6 +611,7 @@ router.get('/groups', requirePermission(MODULE, 'view'), async (req, res) => {
           lots: [...g.lots].sort(),
           racks: [...g.racks].sort((a, b) => a.localeCompare(b, 'en', { numeric: true })),
           lastAt: g.lastAt,
+          demand: demandOf.get(`${g.itemId}|${g.ownerCustomerId ?? ''}`) ?? [],
         }
       })
       .sort((a, b) => b.lastAt.getTime() - a.lastAt.getTime()),

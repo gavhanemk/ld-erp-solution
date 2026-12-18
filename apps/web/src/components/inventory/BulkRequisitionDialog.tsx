@@ -9,6 +9,7 @@ import { Section } from '@/components/purchase/Section'
 import { newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
+import { PickList } from '@/components/packages/PickList'
 import type { ProcessRequisition } from './ProcessDialog'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, type FulfilData } from './processPlan'
 import { isAdminRole } from '@/lib/access'
@@ -108,7 +109,23 @@ interface Plan {
   /** Issue only: its items ready to hand over, one row each, with what it needs, has, and is giving. */
   issueRows?: IssueRow[]
 }
-type Result = { ok: boolean; message: string; outward?: OutwardRef }
+/** What a scan-only or roll-tracked block hands back, to show the packets instead of a dead end. */
+interface ScanBlock {
+  lineId: string
+  mrId: string
+  mrNumber: string
+  itemId: string
+  itemCode: string
+  itemName: string
+  shade: string | null
+  warehouseId: string
+  store: string | null
+  ownership: 'OWNED' | 'CUSTOMER_OWNED'
+  ownerCustomerId: string | null
+  owner: string | null
+  unit: string
+}
+type Result = { ok: boolean; message: string; outward?: OutwardRef; code?: string; data?: ScanBlock }
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 /** An item's name, its design no. and colour beside it when it has them: two "Cotton Twill" lines told apart. */
@@ -148,6 +165,10 @@ export function BulkRequisitionDialog({
   const [results, setResults] = useState<Record<string, Result>>({})
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // A scan-only block, resolved right there: the packet picked (into ScanIssue, as if
+  // scanned) and a bump so its PickList rereads the packets once that issue lands.
+  const [blockedPick, setBlockedPick] = useState<Record<string, { code: string; n: number }>>({})
+  const [blockedRefresh, setBlockedRefresh] = useState<Record<string, number>>({})
 
   // What one requisition would do, worked out from the store's own figures. Run once for every
   // requisition the window opened with, and again for just one after a sticker is scanned off it.
@@ -345,7 +366,11 @@ export function BulkRequisitionDialog({
             : await api.post<{ message?: string }>(p.call!.path, p.call!.body)
         setResults((r) => ({ ...r, [p.mr.id]: { ok: true, message: res.message ?? 'Done.', outward: p.outward } }))
       } catch (err) {
-        setResults((r) => ({ ...r, [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.' } }))
+        const scanBlock = err instanceof ApiError && (err.code === 'SCAN_TO_ISSUE' || err.code === 'SCAN_ROLLS') ? (err.data as ScanBlock | undefined) : undefined
+        setResults((r) => ({
+          ...r,
+          [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.', code: err instanceof ApiError ? err.code : undefined, data: scanBlock },
+        }))
       }
     }
     setRunning(false)
@@ -615,7 +640,45 @@ export function BulkRequisitionDialog({
                   </div>
                   <div className="mt-1.5 pl-8">
                     {r ? (
-                      <p className={`text-xs ${r.ok ? 'text-foreground' : 'text-red-500'}`}>{r.message}</p>
+                      <>
+                        <p className={`text-xs ${r.ok ? 'text-foreground' : 'text-red-500'}`}>{r.message}</p>
+                        {!r.ok && r.data && (
+                          <div className="mt-2 max-w-xl space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/5 p-2.5">
+                            <p className="text-xs font-semibold text-foreground">Sticker scanning is required for this material.</p>
+                            <p className="text-muted-foreground text-xs">Pick a packet below, or scan its sticker — then say how much to give.</p>
+                            <PickList
+                              item={r.data.itemName}
+                              code={r.data.itemCode}
+                              shade={r.data.shade ?? undefined}
+                              itemId={r.data.itemId}
+                              warehouseId={r.data.warehouseId}
+                              store={r.data.store ?? ''}
+                              ownership={r.data.ownership}
+                              ownerCustomerId={r.data.ownerCustomerId}
+                              owner={r.data.owner}
+                              unit={r.data.unit}
+                              refreshKey={blockedRefresh[p.mr.id] ?? 0}
+                              onPick={(code) => setBlockedPick((m) => ({ ...m, [p.mr.id]: { code, n: Date.now() } }))}
+                            />
+                            <ScanIssue
+                              mrId={r.data.mrId}
+                              mrNumber={r.data.mrNumber}
+                              itemIds={[r.data.itemId]}
+                              pick={blockedPick[p.mr.id]}
+                              onIssued={(_message, mrId) => {
+                                setResults((res) => {
+                                  const n = { ...res }
+                                  delete n[mrId]
+                                  return n
+                                })
+                                setBlockedRefresh((k) => ({ ...k, [mrId]: (k[mrId] ?? 0) + 1 }))
+                                onDone()
+                                void refreshOne(mrId)
+                              }}
+                            />
+                          </div>
+                        )}
+                      </>
                     ) : p.why ? (
                       <p className="text-muted-foreground text-xs">{p.why}</p>
                     ) : (

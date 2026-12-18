@@ -31,6 +31,8 @@ export interface PackageGroup extends ShadeFields {
   loose?: number
   /** Its stickers printed, then changed: to print again. */
   changed?: number
+  /** A requisition still waiting on this item (same owner), with what it's asked, got and is still owed. */
+  demand: Array<{ mr: string; mo: string | null; department: string; requestedQty: number; issuedQty: number; pendingQty: number }>
 }
 
 interface PackageRow {
@@ -262,6 +264,7 @@ export function PackageGroups({
               <th>Location</th>
               <th style={{ textAlign: 'right' }}>Packages</th>
               <th style={{ textAlign: 'right' }}>In them</th>
+              <th>Requisition Demand</th>
               <th>Lots</th>
               <th>Racks</th>
               <th>Last labelled</th>
@@ -299,15 +302,35 @@ export function PackageGroups({
                     <td className="whitespace-nowrap text-right font-semibold tabular-nums">{packCount(g.packages, g.packTypes[0] ?? 'OTHER')}</td>
                     <td className="whitespace-nowrap text-right font-semibold tabular-nums">
                       {qtyText(g.qty)} <span className="text-xs font-normal text-muted-foreground">{g.unit}</span>
-                      {(g.loose ?? 0) > 0.0005 && (
-                        <div className="warn-text text-xs font-normal" title="In this store without a sticker: configure its packages from Packaging pending">
-                          + {qtyText(g.loose!)} {g.unit} packaging pending
+                      {((g.loose ?? 0) > 0.0005 || (g.changed ?? 0) > 0) && (
+                        <div className="mt-0.5 flex flex-wrap justify-end gap-1">
+                          {(g.loose ?? 0) > 0.0005 && (
+                            <span className="badge-warning text-[10px]" title={`${qtyText(g.loose!)} ${g.unit} of this is in the store without a sticker yet: configure it from Packaging pending`}>
+                              +{qtyText(g.loose!)} pending
+                            </span>
+                          )}
+                          {(g.changed ?? 0) > 0 && <span className="badge-warning text-[10px]">{g.changed} to reprint</span>}
                         </div>
                       )}
-                      {(g.changed ?? 0) > 0 && (
-                        <div className="text-xs font-normal">
-                          <span className="badge-warning">{g.changed} to reprint</span>
-                        </div>
+                    </td>
+                    <td className="max-w-[180px] text-xs">
+                      {g.demand.length ? (
+                        g.demand.map((d, i) => {
+                          const top = d.mo ?? d.mr
+                          const bottom = `${d.department}: ${qtyText(d.pendingQty)} of ${qtyText(d.requestedQty)} pending`
+                          return (
+                            <span key={`${d.mr}-${i}`} className="block">
+                              <span className="warn-text block truncate font-medium" title={top}>
+                                {top}
+                              </span>
+                              <span className="text-muted-foreground block truncate" title={bottom}>
+                                {bottom}
+                              </span>
+                            </span>
+                          )
+                        })
+                      ) : (
+                        <span className="text-muted-foreground">—</span>
                       )}
                     </td>
                     <td className="max-w-[200px] truncate text-sm" title={g.lots.join(', ')}>
@@ -325,7 +348,7 @@ export function PackageGroups({
                   </tr>
                   {isOpen && (
                     <tr>
-                      <td colSpan={9} className="p-0">
+                      <td colSpan={10} className="p-0">
                         {/* Its own short box: fifty boxes open under one line must
                           not push the rest of the list, or this line, off the screen. */}
                         <div className="border-y border-primary/20 bg-secondary/30">

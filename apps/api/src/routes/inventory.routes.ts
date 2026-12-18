@@ -2676,7 +2676,7 @@ export async function issueRequisition(
     where: { id: mrId },
     include: {
       lines: {
-        include: { item: { select: { name: true, categoryId: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } } },
+        include: { item: { select: { code: true, name: true, categoryId: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } }, ownerCustomer: { select: { name: true } } },
       },
       department: true,
       mo: { select: { id: true, moNumber: true, brandId: true, status: true, heldAt: true, holdReason: true } },
@@ -2823,6 +2823,24 @@ export async function issueRequisition(
     }
 
     for (const a of parts) {
+      // What the screen needs to show the packets of this line itself, so a
+      // block below is not a dead end: AppError's `data` reaches the client as
+      // `data` on the error, and from there straight into PickList/ScanIssue.
+      const scanData = {
+        lineId: line.id,
+        mrId: mr.id,
+        mrNumber: mr.mrNumber,
+        itemId: line.itemId,
+        itemCode: line.item.code,
+        itemName: line.item.name,
+        shade: itemShadeText(line.item) || null,
+        warehouseId: a.warehouseId,
+        store: storeNames.get(a.warehouseId) ?? null,
+        ownership: line.ownership,
+        ownerCustomerId: line.ownerCustomerId ?? null,
+        owner: line.ownerCustomer?.name ?? null,
+        unit,
+      }
       if (keptOnFloor?.(line.item.categoryId)) {
         const pos = await positionOf(tx, { itemId: line.itemId, warehouseId: a.warehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId ?? null })
         const loose = Math.max(0, pos.loose)
@@ -2832,6 +2850,7 @@ export async function issueRequisition(
               (loose > 0 ? `Only ${qtyText(loose)} ${unit} without a sticker can be typed.` : 'None of it in that store is without a sticker.'),
             400,
             'SCAN_ROLLS',
+            scanData,
           )
         }
       }
@@ -2844,6 +2863,7 @@ export async function issueRequisition(
               (loose > 0 ? `Scan the packages to issue them; only ${qtyText(loose)} ${unit} without a sticker can be typed.` : 'Scan the packages to issue them.'),
             400,
             'SCAN_TO_ISSUE',
+            scanData,
           )
         }
       }

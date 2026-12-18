@@ -198,11 +198,16 @@ const SELECT = {
 type Row = Prisma.StockPackageGetPayload<{ select: typeof SELECT }>
 
 /** A requisition still owed some of an item, keyed the way an issue matches a package: item and owning customer. */
-type Demand = { mr: string; mo: string | null; department: string; requestedQty: number; issuedQty: number; pendingQty: number }
+export type Demand = { mr: string; mo: string | null; department: string; requestedQty: number; issuedQty: number; pendingQty: number }
 
-/** What is still wanted of each item on the page — only lines an approved, open requisition hasn't finished issuing. */
-async function demandByItem(rows: Row[]): Promise<Map<string, Demand[]>> {
-  const itemIds = [...new Set(rows.map((r) => r.item.id))]
+/**
+ * What is still wanted of each of these items — only lines an approved, open
+ * requisition hasn't finished issuing. Keyed `${itemId}|${ownerCustomerId ?? ''}`,
+ * the same pair an issue matches a package on, so a customer's own demand
+ * never shows against our stock or another customer's. Shared by the sticker
+ * search and the Stickers list, so the figures never drift apart.
+ */
+export async function demandByItemOwner(itemIds: string[]): Promise<Map<string, Demand[]>> {
   const out = new Map<string, Demand[]>()
   if (!itemIds.length) return out
   const lines = await prisma.materialRequisitionLine.findMany({
@@ -250,7 +255,7 @@ async function describe(rows: Row[]) {
   const grnOf = new Map(grns.map((g) => [g.id, g]))
   const cgrnOf = new Map(customerGrns.map((g) => [g.id, g]))
   const mrOf = new Map(mrs.map((m) => [m.id, m]))
-  const demandOf = await demandByItem(rows)
+  const demandOf = await demandByItemOwner([...new Set(rows.map((r) => r.item.id))])
   return rows.map((r) => {
     const g = r.sourceId ? grnOf.get(r.sourceId) : undefined
     const c = r.sourceId ? cgrnOf.get(r.sourceId) : undefined
