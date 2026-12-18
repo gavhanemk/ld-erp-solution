@@ -111,12 +111,12 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
       ) : !data.lines.length ? (
         <p className="text-muted-foreground text-sm">This receipt has no rolls: its packages were not listed when it was received.</p>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-4">
           {data.lines.map((l, i) => {
             const list = rows[l.lineId] ?? []
             return (
-              <section key={l.lineId} className="space-y-2" aria-label={`Rolls of ${l.item.name}`}>
-                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+              <section key={l.lineId} className="border-border overflow-hidden rounded-lg border" aria-label={`Rolls of ${l.item.name}`}>
+                <div className="bg-secondary/40 border-border flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-3 py-2">
                   <h3 className="text-foreground text-sm font-semibold">{l.item.name}</h3>
                   <span className="text-muted-foreground font-mono text-xs">{l.item.code}</span>
                   <span className="text-muted-foreground text-xs">{l.store}</span>
@@ -133,6 +133,7 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
                   idPrefix={`rd-${i}`}
                   rollColumns
                   fixed
+                  bare
                 />
               </section>
             )

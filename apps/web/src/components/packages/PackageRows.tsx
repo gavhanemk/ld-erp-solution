@@ -3,6 +3,7 @@
 import { useRef, type KeyboardEvent } from 'react'
 import { Plus, Trash2 } from 'lucide-react'
 import { StepInput } from '@/components/ui/StepInput'
+import { qtyText } from './packageTypes'
 
 /**
  * One package as typed: its size, and a note when one is worth keeping. On a
@@ -49,6 +50,7 @@ export function PackageRows({
   noteLabel = 'Note (optional)',
   rollColumns = false,
   fixed = false,
+  bare = false,
 }: {
   rows: SizeRow[]
   onChange: (rows: SizeRow[]) => void
@@ -67,6 +69,8 @@ export function PackageRows({
    * quantity typed, none added or taken off, each named by its roll number.
    */
   fixed?: boolean
+  /** Without its own border and rounded corners: a parent already gives it one (Roll details, one per item). */
+  bare?: boolean
 }) {
   const list = useRef<HTMLDivElement>(null)
   const box = (col: Col, i: number) => list.current?.querySelector<HTMLInputElement>(`[data-row-col="${col}-${i}"]`) ?? null
@@ -104,7 +108,7 @@ export function PackageRows({
 
   return (
     <div className="space-y-2">
-      <div ref={list} className="border-border max-h-[22rem] overflow-auto rounded-xl border">
+      <div ref={list} className={`max-h-[22rem] overflow-auto ${bare ? '' : 'border-border rounded-xl border'}`}>
         <table className={`data-table w-full ${rollColumns ? 'min-w-[40rem]' : ''}`}>
           <thead className="sticky top-0 z-10">
             <tr className="bg-secondary">
@@ -114,7 +118,7 @@ export function PackageRows({
                 {rollColumns ? `Qty (${unit})` : `Size (${unit})`}
               </th>
               {withNotes && <th>{noteLabel}</th>}
-              <th style={{ width: 44 }} />
+              {!fixed && <th style={{ width: 44 }} />}
             </tr>
           </thead>
           <tbody>
@@ -130,36 +134,40 @@ export function PackageRows({
                   </td>
                 )}
                 <td>
-                  <StepInput
-                    id={`${idPrefix}-size-${i}`}
-                    decimals
-                    className="form-input h-9 w-full text-right tabular-nums"
-                    value={r.qty}
-                    onValueChange={(v) => set(i, { qty: v })}
-                    onKeyDown={onKey('size', i)}
-                    disabled={fixed || !!r.locked}
-                    data-size-row={i}
-                    data-row-col={`size-${i}`}
-                    aria-label={rollColumns ? `Qty of roll ${no(r, i)}` : `Size of package ${i + 1}`}
-                  />
+                  {fixed ? (
+                    <span className="block text-right text-sm font-medium tabular-nums text-foreground">{qtyText(Number(r.qty) || 0)}</span>
+                  ) : (
+                    <StepInput
+                      id={`${idPrefix}-size-${i}`}
+                      decimals
+                      className="form-input h-9 w-full text-right tabular-nums"
+                      value={r.qty}
+                      onValueChange={(v) => set(i, { qty: v })}
+                      onKeyDown={onKey('size', i)}
+                      disabled={!!r.locked}
+                      data-size-row={i}
+                      data-row-col={`size-${i}`}
+                      aria-label={rollColumns ? `Qty of roll ${no(r, i)}` : `Size of package ${i + 1}`}
+                    />
+                  )}
                 </td>
                 {withNotes && (
                   <td>{text('note', i, r.note, (v) => ({ note: v }), `Note on ${what} ${no(r, i)}`, 'e.g. short width, torn bag', 120)}</td>
                 )}
-                <td>
-                  {!fixed && (
-                  <button
-                    type="button"
-                    className="btn-ghost text-muted-foreground hover:text-destructive p-1.5"
-                    onClick={() => onChange(rows.length > 1 ? rows.filter((_, j) => j !== i) : [emptyRow()])}
-                    disabled={!!r.locked}
-                    title={r.locked ? `This roll has been ${r.locked}: it stays` : undefined}
-                    aria-label={`Remove ${what} ${i + 1}`}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                  )}
-                </td>
+                {!fixed && (
+                  <td>
+                    <button
+                      type="button"
+                      className="btn-ghost text-muted-foreground hover:text-destructive p-1.5"
+                      onClick={() => onChange(rows.length > 1 ? rows.filter((_, j) => j !== i) : [emptyRow()])}
+                      disabled={!!r.locked}
+                      title={r.locked ? `This roll has been ${r.locked}: it stays` : undefined}
+                      aria-label={`Remove ${what} ${i + 1}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
