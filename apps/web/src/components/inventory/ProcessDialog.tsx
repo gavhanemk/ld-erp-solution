@@ -169,41 +169,42 @@ export function ProcessDialog({
 
 
   /** What the open tab would do, item by item, and anything that would stop it. */
+  /**
+   * What stops this one line going at this quantity, on whichever tab is
+   * open; null when it can go. One rule, read both by the bulk check below
+   * and by each row's own Issue button, so the two can never disagree.
+   */
+  const lineProblem = (r: Row, v: number): string | null => {
+    const name = itemShade(r.l.item) ? `${r.l.item.name} (${itemShade(r.l.item)})` : r.l.item.name
+    if (Number.isNaN(v) || v < 0) return `${name}: enter a number.`
+    if (!fitsPlaces(v, r.places) && !(tab === 'buy' && noBuyBox(r))) return `${name}: ${placesMessage(r.places)}`
+    if (tab === 'issue') {
+      if (needsMo) return `Link ${mr.mrNumber} to its MO first, at the top.`
+      if (!canIssue) return `${name}: you raised or approved this requisition, so somebody else in the store issues it.`
+      if (v > r.owed + 1e-9) return `${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`
+      if (v > r.free + 1e-9) return `${name}: only ${fmt(r.free)} ${r.unit} is in stock.`
+    } else if (tab === 'reserve') {
+      if (r.theirs) return `${name}: the customer's own material is not reserved.`
+      if (v > r.owed + 1e-9) return `${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`
+      if (v > r.free + 1e-9) return `${name}: only ${fmt(r.free)} ${r.unit} is in stock.`
+    } else {
+      if (r.theirs && v > 0) return `${name}: the customer's own material is never bought.`
+      if (v + 1e-9 < r.ordered) return `${name}: ${fmt(r.ordered)} ${r.unit} is already on a PO, so the indent cannot go below that.`
+    }
+    return null
+  }
+
   const check = useMemo(() => {
     const problems: string[] = []
     const work: Array<{ r: Row; v: number }> = []
     for (const r of rows) {
       const v = num(qty[tab][r.l.id] ?? '')
-      // A fabric's design and colour beside its name: two "Cotton Twill" lines are told apart.
-      const name = itemShade(r.l.item) ? `${r.l.item.name} (${itemShade(r.l.item)})` : r.l.item.name
-      if (Number.isNaN(v) || v < 0) {
-        problems.push(`${name}: enter a number.`)
-        continue
-      }
-      // 2.5 cartons: said under the box, and Save says it again.
-      if (!fitsPlaces(v, r.places) && !(tab === 'buy' && noBuyBox(r))) {
-        problems.push(`${name}: ${placesMessage(r.places)}`)
-        continue
-      }
-      if (tab === 'issue') {
-        if (v <= 0) continue
-        if (needsMo) problems.push(`Link ${mr.mrNumber} to its MO first, at the top.`)
-        else if (!canIssue) problems.push(`${name}: you raised or approved this requisition, so somebody else in the store issues it.`)
-        else if (v > r.owed + 1e-9) problems.push(`${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`)
-        else if (v > r.free + 1e-9) problems.push(`${name}: only ${fmt(r.free)} ${r.unit} is in stock.`)
-        work.push({ r, v })
-      } else if (tab === 'reserve') {
-        if (Math.abs(v - r.reserved) < 1e-9) continue
-        if (r.theirs) problems.push(`${name}: the customer's own material is not reserved.`)
-        else if (v > r.owed + 1e-9) problems.push(`${name}: only ${fmt(r.owed)} ${r.unit} is still needed.`)
-        else if (v > r.free + 1e-9) problems.push(`${name}: only ${fmt(r.free)} ${r.unit} is in stock.`)
-        work.push({ r, v })
-      } else {
-        if (noBuyBox(r) || Math.abs(v - r.onIndent) < 1e-9) continue
-        if (r.theirs && v > 0) problems.push(`${name}: the customer's own material is never bought.`)
-        else if (v + 1e-9 < r.ordered) problems.push(`${name}: ${fmt(r.ordered)} ${r.unit} is already on a PO, so the indent cannot go below that.`)
-        work.push({ r, v })
-      }
+      if (tab === 'issue' && v <= 0) continue
+      if (tab === 'reserve' && Math.abs(v - r.reserved) < 1e-9) continue
+      if (tab === 'buy' && (noBuyBox(r) || Math.abs(v - r.onIndent) < 1e-9)) continue
+      const p = lineProblem(r, v)
+      if (p) problems.push(p)
+      work.push({ r, v })
     }
     return { problems, work }
   }, [rows, qty, tab, canIssue, needsMo, mr.mrNumber])
@@ -216,8 +217,8 @@ export function ProcessDialog({
   }
 
   /** The issue as the server is sent it: by the preview, and by the save. */
-  const issueBody = () => ({
-    lines: check.work.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q }))),
+  const issueBody = (work: Array<{ r: Row; v: number }> = check.work) => ({
+    lines: work.flatMap(({ r, v }) => [...spread(r, v).entries()].map(([warehouseId, q]) => ({ lineId: r.l.id, warehouseId, issueQty: q }))),
   })
   // One id for this issue until it saves (16 Dec 2026): a press again after
   // a lost answer is told it went through, never issued twice.
@@ -227,21 +228,19 @@ export function ProcessDialog({
   const preview = usePreviewConfirm<{ sheet: MaterialIssuePrint; body: ReturnType<typeof issueBody> }>()
 
   /**
-   * Issue: the checks, then the material issue slip as it will print with this
-   * hand-over on it (16 Dec 2026). The server runs this very issue and rolls
-   * it back to draw it — nothing leaves the store — so what it would refuse is
-   * said here, before any preview. Confirm & Save sends exactly what was
-   * previewed. Keep aside and the indent save as before.
+   * Issue: the checks, then the material issue slip as it will print with
+   * this hand-over on it (16 Dec 2026). The server runs this very issue and
+   * rolls it back to draw it — nothing leaves the store — so what it would
+   * refuse is said here, before any preview. Confirm & Save sends exactly
+   * what was previewed. Shared by the bottom Review & Issue button (every row
+   * with a quantity) and each row's own Issue button (just that one).
    */
-  const attempt = async () => {
-    if (tab !== 'issue') return void save()
+  const attemptLines = async (work: Array<{ r: Row; v: number }>) => {
     if (saving || drawing) return
     setError(null)
     setNotice(null)
-    const wrong = problem()
-    if (wrong) return setError(wrong)
     setDrawing(true)
-    const body = issueBody()
+    const body = issueBody(work)
     // A stickered item typed here was not scanned: the warning window opens on
     // it to pick its exact stickers. The server names one such line per refusal,
     // so each is set aside and the rest asked again, and the window opens once
@@ -259,7 +258,7 @@ export function ProcessDialog({
         } catch (err) {
           // Issued already — its answer got lost on the way back: the issue itself answers with it.
           if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
-            await save(body)
+            await save({ lines })
             return
           }
           const block = scanBlockOf(err)
@@ -274,6 +273,30 @@ export function ProcessDialog({
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
     } finally {
       setDrawing(false)
+    }
+  }
+
+  const attempt = async () => {
+    if (tab !== 'issue') return void save()
+    const wrong = problem()
+    if (wrong) return setError(wrong)
+    await attemptLines(check.work)
+  }
+
+  /** Which row's own Issue button was pressed — so only that one shows a spinner, not every ready row. */
+  const [issuingLineId, setIssuingLineId] = useState<string | null>(null)
+
+  /** One row's own Issue button: the same preview, scoped to just this line — stock not yet typed in defaults to all of what is owed and in store. */
+  const attemptLine = async (r: Row) => {
+    if (saving || drawing) return
+    const v = num(qty.issue[r.l.id] ?? '') || r3(Math.min(r.owed, r.free))
+    const wrong = lineProblem(r, v)
+    if (wrong) return setError(wrong)
+    setIssuingLineId(r.l.id)
+    try {
+      await attemptLines([{ r, v }])
+    } finally {
+      setIssuingLineId(null)
     }
   }
 
@@ -745,9 +768,18 @@ export function ProcessDialog({
   const statusCell = (r: Row) => {
     const st = standing(r)
     const rest = tab === 'buy' && r.orders.length ? (r.free > 0 ? `${fmt(r.free)} ${r.unit} in store now` : null) : st.rest
+    // Ready to hand over now: the badge is this row's own Issue button — scan
+    // its sticker in the window that opens, oldest first (FIFO), or pick one.
+    const canIssueNow = tab === 'issue' && st.text === 'In store — issue it'
     return (
       <>
-        <span className={st.cls}>{st.text}</span>
+        {canIssueNow ? (
+          <button type="button" className={`${st.cls} cursor-pointer hover:brightness-110`} onClick={() => void attemptLine(r)} disabled={saving || drawing}>
+            {issuingLineId === r.l.id ? <Loader2 size={11} className="animate-spin" /> : <PackageCheck size={11} />} Issue
+          </button>
+        ) : (
+          <span className={st.cls}>{st.text}</span>
+        )}
         {rest && <div className={`mt-1 ${small}`}>{rest}</div>}
         {st.buy > 0 && tab !== 'buy' && (
           <button type="button" className="mt-1 block text-[11px] font-medium text-primary hover:underline" onClick={() => setTab('buy')}>
