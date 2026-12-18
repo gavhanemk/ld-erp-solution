@@ -420,6 +420,13 @@ export function BulkRequisitionDialog({
   }
 
   const okCount = Object.values(results).filter((r) => r.ok).length
+  // Every requisition the window opened with already has nothing to do — most often
+  // because it was already issued in full a moment ago. Treated the same as "done,
+  // close it", not as a form still waiting for a tick.
+  const nothingToDo = !!plans && !plans.some((p) => p.call) && !ran
+  // Owed is 0 everywhere, rather than short, waiting on approval, or someone else's to issue.
+  const allAlreadyDone = nothingToDo && plans!.every((p) => p.why === 'Nothing more is owed on it.')
+  const doneState = (ran && !chosen.length) || nothingToDo
   return (
     <FormFrame
       icon={w.icon}
@@ -436,18 +443,18 @@ export function BulkRequisitionDialog({
       primaryInHeader={false}
       // All done: nothing left to run, so the only button is one Close (and the × in the corner).
       primary={
-        ran && !chosen.length ? null : (
+        doneState ? null : (
           <button type="button" className="btn-primary" onClick={() => void run()} disabled={running || !plans || !chosen.length}>
             {running ? <Loader2 size={15} className="animate-spin" /> : <w.icon size={15} />} {w.button(tickedRowCount)}
           </button>
         )
       }
       footer={
-        <button type="button" className={ran && !chosen.length ? 'btn-primary' : 'btn-secondary'} onClick={onClose} disabled={running}>
-          {ran ? 'Close' : 'Cancel'}
+        <button type="button" className={doneState ? 'btn-primary' : 'btn-secondary'} onClick={onClose} disabled={running}>
+          {ran || nothingToDo ? 'Close' : 'Cancel'}
         </button>
       }
-      footerNote={ran ? `${okCount} of ${Object.keys(results).length} done.` : w.what}
+      footerNote={ran ? `${okCount} of ${Object.keys(results).length} done.` : nothingToDo ? undefined : w.what}
       error={error}
       onClose={onClose}
       busy={running}
@@ -456,8 +463,40 @@ export function BulkRequisitionDialog({
         <p className="text-muted-foreground flex items-center gap-2 text-sm">
           <Loader2 size={15} className="animate-spin" /> Working out what each one needs…
         </p>
-      ) : !plans.some((p) => p.call) && !ran ? (
-        <p className="text-muted-foreground text-sm">{w.none}</p>
+      ) : nothingToDo ? (
+        <div className="space-y-3">
+          <div
+            className={`flex items-start gap-3 rounded-lg border px-3.5 py-3 ${
+              allAlreadyDone ? 'border-emerald-500/30 bg-emerald-500/5' : 'border-dashed border-border bg-secondary/40'
+            }`}
+          >
+            <span
+              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-full ${
+                allAlreadyDone ? 'bg-emerald-500/15 text-emerald-600' : 'bg-secondary text-muted-foreground'
+              }`}
+            >
+              {allAlreadyDone ? <CheckCircle2 size={18} /> : <w.icon size={18} />}
+            </span>
+            <p className="text-sm font-medium text-foreground">{allAlreadyDone ? 'Already issued in full — nothing left to give.' : w.none}</p>
+          </div>
+          <div className="space-y-2">
+            {plans.map((p) => (
+              <div key={p.mr.id} className="border-border bg-card rounded-lg border p-3">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span className="bg-primary/10 text-primary flex h-6 w-6 shrink-0 items-center justify-center rounded-md">
+                    <ClipboardList size={13} />
+                  </span>
+                  <span className="text-foreground font-mono text-sm font-semibold">{p.mr.mrNumber}</span>
+                  <span className="text-muted-foreground text-xs">
+                    {p.mr.department.name}
+                    {p.mr.mo ? ` · ${p.mr.mo.moNumber}` : ''}
+                  </span>
+                </div>
+                <p className="text-muted-foreground mt-1.5 pl-8 text-xs">{p.why}</p>
+              </div>
+            ))}
+          </div>
+        </div>
       ) : action === 'indent' && !ran ? (
         <Section
           icon={w.icon}
