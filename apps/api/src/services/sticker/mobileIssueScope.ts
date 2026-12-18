@@ -1,3 +1,38 @@
+import { randomBytes } from 'node:crypto'
+
+/*
+ * A short code for the QR, in place of the token itself (18 Dec 2026, the
+ * owner: the QR would not scan). A session's real token, signed and sized
+ * like any other sign-in, makes too dense a QR to read back off a screen with
+ * a phone's camera from arm's length. The QR instead carries this: an 8-byte
+ * code good for one read within the session's own minutes, held only in this
+ * process's memory — the phone's one visit to /api/mobile-session/:mrId/:code
+ * trades it for the real token, and the code cannot be read again after.
+ */
+const codes = new Map<string, { token: string; mrId: string; expiresAt: number }>()
+/** However many sessions came and went while this ran, a dead one is never left for long: swept off whenever a new one is minted. */
+const sweep = () => {
+  const now = Date.now()
+  for (const [c, v] of codes) if (v.expiresAt < now) codes.delete(c)
+}
+
+/** A fresh code for this session's QR, holding its real token for `minutes`. */
+export function mintMobileIssueCode(token: string, mrId: string, minutes: number): string {
+  sweep()
+  const code = randomBytes(8).toString('base64url')
+  codes.set(code, { token, mrId, expiresAt: Date.now() + minutes * 60_000 })
+  return code
+}
+
+/** The code's token, once — read and gone, so a QR photographed twice opens the session only the first time. */
+export function redeemMobileIssueCode(mrId: string, code: string): string | null {
+  const row = codes.get(code)
+  if (!row || row.mrId !== mrId) return null
+  codes.delete(code)
+  if (row.expiresAt < Date.now()) return null
+  return row.token
+}
+
 /*
  * A mobile issue session (18 Dec 2026, the owner: store floor scanning from a
  * phone, without needing a camera on the desk). "Scan using Mobile" on the

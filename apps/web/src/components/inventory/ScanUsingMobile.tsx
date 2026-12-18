@@ -38,8 +38,8 @@ export function ScanUsingMobile({ mrId, onPoll }: { mrId: string; onPoll: () => 
     setLoading(true)
     setError(null)
     try {
-      const res = await api.post<{ data: { token: string; mrNumber: string; expiresInMinutes: number } }>(`/inventory/requisitions/${mrId}/mobile-session`, {})
-      const url = `${window.location.origin}/m/issue/${mrId}?t=${encodeURIComponent(res.data.token)}`
+      const res = await api.post<{ data: { code: string; mrNumber: string; expiresInMinutes: number } }>(`/inventory/requisitions/${mrId}/mobile-session`, {})
+      const url = `${window.location.origin}/m/issue/${mrId}?s=${encodeURIComponent(res.data.code)}`
       setSession({ url, expiresInMinutes: res.data.expiresInMinutes, mintedAt: Date.now() })
       setOpen(true)
     } catch (err) {
@@ -78,16 +78,16 @@ export function ScanUsingMobile({ mrId, onPoll }: { mrId: string; onPoll: () => 
   return (
     <div className="rounded-lg border border-primary/30 bg-primary/5 p-3">
       <div className="flex flex-wrap items-start gap-4">
-        <div className="shrink-0 rounded-lg border border-border bg-white p-2">
-          <QrCode text={session!.url} size="112px" />
+        <div className="shrink-0 rounded-lg border border-border bg-white p-3">
+          <QrCode text={session!.url} size="176px" />
         </div>
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Smartphone size={15} className="text-primary" /> Scan with a phone's camera
+            <Smartphone size={15} className="text-primary" /> Open the phone's own Camera app, not this screen's Use camera
           </p>
           <p className="mt-0.5 text-xs text-muted-foreground">
-            Opens this requisition on that phone — scan its stickers there and they come out of stock here too, straight away. Valid{' '}
-            {session!.expiresInMinutes} minutes.
+            Point it at this QR like any other — it opens this requisition on the phone, in its browser. Scan its stickers there and
+            they come out of stock here too, straight away. Valid {session!.expiresInMinutes} minutes.
           </p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 truncate rounded border border-border bg-card px-2 py-1 text-[11px] text-muted-foreground">{session!.url}</code>

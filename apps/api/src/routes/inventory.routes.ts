@@ -5,6 +5,7 @@ import type { ItemType, JobWorkByCountReason, LossPaidBy, MOStatus } from '@pris
 import { AppError } from '../middleware/errorHandler'
 import jwt from 'jsonwebtoken'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { mintMobileIssueCode } from '../services/sticker/mobileIssueScope'
 import { writeAuditLog } from '../lib/audit'
 import { nextDocumentNumber, peekDocumentNumber } from '../lib/docNumber'
 import { rememberVehicle, vehiclesOf } from '../services/supplierVehicles.service'
@@ -1785,7 +1786,9 @@ router.post('/requisitions/:id/mobile-session', requirePermission(MODULE, 'edit'
     process.env.JWT_SECRET!,
     { expiresIn: `${minutes}m` },
   )
-  res.json({ success: true, data: { token, mrNumber: mr.mrNumber, expiresInMinutes: minutes } })
+  // The QR carries this short code, not the token itself — see mintMobileIssueCode.
+  const code = mintMobileIssueCode(token, mr.id, minutes)
+  res.json({ success: true, data: { code, mrNumber: mr.mrNumber, expiresInMinutes: minutes } })
 })
 
 /**

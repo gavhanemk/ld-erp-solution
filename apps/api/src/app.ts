@@ -58,6 +58,7 @@ import aiRoutes from './routes/ai.routes'
 import notificationRoutes from './routes/notification.routes'
 import settingsRoutes from './routes/settings.routes'
 import webhookRoutes from './routes/webhook.routes'
+import mobileSessionRoutes from './routes/mobileSession.routes'
 import localFilesRoutes from './routes/localFiles.routes'
 
 import { errorHandler } from './middleware/errorHandler'
@@ -307,6 +308,8 @@ app.use('/api/auth', authRoutes)
 app.use('/api/webhooks', webhookRoutes)
 // Vercel Cron (apps/api/vercel.json): no user session, its own secret (CRON_SECRET).
 app.use('/api/cron', cronRoutes)
+// "Scan using Mobile" (18 Dec 2026): the phone's one call before it has a session token at all.
+app.use('/api/mobile-session', mobileSessionRoutes)
 
 // Protected Routes
 app.use('/api/dashboard', authMiddleware, dashboardRoutes)

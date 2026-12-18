@@ -39,16 +39,24 @@ const owedOf = (l: Line) => Math.max(0, Math.round((Number(l.requestedQty) - Num
 export default function MobileIssuePage({ params }: { params: Promise<{ mrId: string }> }) {
   const { mrId } = use(params)
   const search = useSearchParams()
-  const token = search.get('t')
+  const code = search.get('s')
   const [ready, setReady] = useState(false)
   const [mr, setMr] = useState<Mr | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
 
+  // The QR's short code, traded for the real session token — this one call needs none itself.
   useEffect(() => {
-    if (token) tokens.set(token)
-    setReady(true)
-  }, [token])
+    if (!code) {
+      setReady(true)
+      return
+    }
+    api
+      .get<{ data: { token: string } }>(`/mobile-session/${mrId}/${encodeURIComponent(code)}`)
+      .then((r) => tokens.set(r.data.token))
+      .catch((err) => setError(err instanceof ApiError ? err.message : 'This phone session has expired. Go back to the desk and press Scan using Mobile again.'))
+      .finally(() => setReady(true))
+  }, [code, mrId])
 
   const read = () =>
     api
@@ -57,13 +65,13 @@ export default function MobileIssuePage({ params }: { params: Promise<{ mrId: st
       .catch((err) => setError(err instanceof ApiError ? err.message : 'This link could not be opened. Ask at the desk for a new QR.'))
 
   useEffect(() => {
-    if (!ready) return
-    if (!token && !tokens.access()) {
+    if (!ready || error) return
+    if (!code && !tokens.access()) {
       setError('This link is missing its sign-in — scan the QR on the Material Requisition window again.')
       return
     }
     void read()
-    // Only once the token (if any) from this link is in place.
+    // Only once the code (if any) has been traded for a token.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ready, mrId])
 
