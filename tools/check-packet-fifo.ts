@@ -188,31 +188,28 @@ async function main() {
     r = await call('POST', `/packages/${newer.id}/transfer`, { toWarehouseId: storeB.id, qty: 5 })
     check('   moving from the newer one while the older has stock is blocked too', r.status === 409 && r.body.code === 'FIFO_OLDER', r.body.message)
 
-    // ── Typed issue, then the labels window ─────────────────────────────
+    // ── A typed issue of packaged stock (18 Dec 2026: mandatory scanning) ──
+    // The "propose the oldest packet, print its label, let a manager pick a
+    // newer one instead" window (/packages/outward/plan, /outward/apply) only
+    // ever ran after a typed MR issue had already gone through FIFO on its
+    // own. That is now exactly what SCAN_TO_ISSUE refuses outright, for any
+    // item that currently holds any packages at all — there is no longer a
+    // way to reach that window from a requisition issue, by design, so this
+    // tool no longer tries to. It still applies to stock going out without
+    // going through a requisition at all (test 15 below), which is untouched.
     const typed = async (qty: number, as: 'admin' | 'clerk' = 'admin') => call('POST', `/inventory/requisitions/${mr.id}/issue`, { lines: [{ lineId, issueQty: qty, warehouseId: storeA.id }] }, as)
     r = await typed(5)
-    const plan = await call('POST', '/packages/outward/plan', { type: 'MR', id: mr.id, q: `${lineId}:5:${storeA.id}` })
-    const spot = plan.body.data?.spots?.[0]
-    const proposed = (spot?.packages ?? []).filter((p: any) => p.take > 0)
-    check('14. a typed issue proposes the oldest packet in the window', r.status === 200 && proposed.length === 1 && proposed[0].id === older.id && proposed[0].take === 5, JSON.stringify(proposed.map((p: any) => [p.code, p.take])))
-    r = await call('POST', '/packages/outward/apply', { type: 'MR', id: mr.id, q: `${lineId}:5:${storeA.id}`, takes: [{ packageId: older.id, qty: 5 }] })
-    const olderTyped = await prisma.stockPackage.findUniqueOrThrow({ where: { id: older.id } })
-    check('   taking it off the oldest keeps the same code: 40 → 35', r.status === 200 && Number(olderTyped.qty) === 35 && olderTyped.status === 'IN_STOCK' && (r.body.data.reprint ?? []).length === 0, r.body.message)
-    r = await typed(5)
-    const wrong = await call('POST', '/packages/outward/apply', { type: 'MR', id: mr.id, q: `${lineId}:5:${storeA.id}`, takes: [{ packageId: newer.id, qty: 5 }] })
-    const wrongClerk = await call('POST', '/packages/outward/apply', { type: 'MR', id: mr.id, q: `${lineId}:5:${storeA.id}`, takes: [{ packageId: newer.id, qty: 5 }], fifoReason: 'Older package cannot be reached' }, 'clerk')
-    const right = await call('POST', '/packages/outward/apply', { type: 'MR', id: mr.id, q: `${lineId}:5:${storeA.id}`, takes: [{ packageId: newer.id, qty: 5 }], fifoReason: 'Older package cannot be reached' })
-    check('15. picking the newer one in the window needs the store manager and a reason', wrong.status === 409 && wrongClerk.status === 403 && right.status === 200, `${wrong.status}/${wrongClerk.status}/${right.status}`)
+    check('14. a typed issue of packaged stock is refused outright, not proposed for the labels window', r.status === 400 && r.body.code === 'SCAN_TO_ISSUE', r.body.message)
 
     // ── Stock leaving without a scan keeps the sticker ──────────────────
     const before = await prisma.stockPackage.findUniqueOrThrow({ where: { id: older.id } })
     await prisma.$transaction((tx) => recordMovement(tx, { itemId: item.id, warehouseId: storeA.id, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: 7, referenceType: 'ZZCHECK', referenceId: `${tag}-OUT` }))
     const after = await prisma.stockPackage.findUniqueOrThrow({ where: { id: older.id } })
-    check('16. stock going out without a scan comes off the oldest packet, same code', after.status === 'IN_STOCK' && Number(after.qty) === Number(before.qty) - 7 && after.code === older.code, `${before.qty} → ${after.qty}`)
+    check('15. stock going out without a scan comes off the oldest packet, same code', after.status === 'IN_STOCK' && Number(after.qty) === Number(before.qty) - 7 && after.code === older.code, `${before.qty} → ${after.qty}`)
 
     // ── Stickered stock can never be typed (18 Dec 2026: mandatory, not a Settings choice) ──
     r = await typed(5)
-    check('17. typing an issue of stickered stock is always refused, with no setting to turn it off', r.status === 400 && r.body.code === 'SCAN_TO_ISSUE', r.body.message)
+    check('16. typing an issue of stickered stock is always refused, with no setting to turn it off', r.status === 400 && r.body.code === 'SCAN_TO_ISSUE', r.body.message)
     await prisma.$transaction((tx) => recordMovement(tx, { itemId: item.id, warehouseId: storeA.id, transactionType: 'OPENING', direction: 'IN', qty: 3, unitRate: 2, referenceType: 'ZZCHECK', referenceId: `${tag}-LOOSE` }))
     const tooMuch = await typed(4)
     const loose = await typed(3)
@@ -226,16 +223,18 @@ async function main() {
     const bal = await call('GET', `/reports/packet-balances/run?warehouseId=${storeA.id}&categoryId=${cat.id}`)
     const rows = (bal.body.data?.rows ?? bal.body.rows ?? []) as any[]
     const mine = rows.filter((x) => x.itemCode === item.code)
-    check('18. packet balances lists ours, oldest first, with what is left', bal.status === 200 && mine.length >= 2 && mine[0].sticker === older.code && mine[0].state === 'OPEN', JSON.stringify(mine.map((x) => [x.sticker, x.packed, x.issued, x.balance, x.state])))
+    check('17. packet balances lists ours, oldest first, with what is left', bal.status === 200 && mine.length >= 2 && mine[0].sticker === older.code && mine[0].state === 'OPEN', JSON.stringify(mine.map((x) => [x.sticker, x.packed, x.issued, x.balance, x.state])))
     const fx = await call('GET', `/reports/fifo-exceptions/run?categoryId=${cat.id}`)
     const frows = (fx.body.data?.rows ?? fx.body.rows ?? []) as any[]
-    check('   FIFO exceptions lists both times, with the reason and the older packet', fx.status === 200 && frows.length === 2 && frows.every((x) => x.skipped === older.code) && frows.some((x) => x.reason === 'Matching lot or shade'), JSON.stringify(frows.map((x) => [x.sticker, x.skipped, x.reason, x.by])))
+    // Only one now (test 10's scan-based override): the labels window's own
+    // override (the old test 15) can no longer happen at all, see above.
+    check('   FIFO exceptions lists it, with the reason and the older packet', fx.status === 200 && frows.length === 1 && frows[0].skipped === older.code && frows[0].reason === 'Matching lot or shade', JSON.stringify(frows.map((x) => [x.sticker, x.skipped, x.reason, x.by])))
 
     // ── Import sets packing on an item already there ────────────────────
     const plans = await planImport([
       { row: 2, raw: { code: item.code, name: item.name, packType: 'Box', packQty: '25' } },
     ])
-    check('19. import: a row giving packing for an item already there sets just that', plans[0].plan.pack === 'Box of 25' && !plans[0].plan.skipped && plans[0].plan.problems.length === 0, JSON.stringify(plans[0].plan))
+    check('18. import: a row giving packing for an item already there sets just that', plans[0].plan.pack === 'Box of 25' && !plans[0].plan.skipped && plans[0].plan.problems.length === 0, JSON.stringify(plans[0].plan))
     const done = await runImport(plans)
     it = await prisma.item.findUniqueOrThrow({ where: { id: item.id } })
     check('   saved: Box of 25, nothing else changed', done.packsSet === 1 && done.created.length === 0 && it.packType === 'BOX' && Number(it.packQty) === 25 && it.name === item.name && it.categoryId === cat.id)
