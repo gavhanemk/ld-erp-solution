@@ -136,6 +136,10 @@ export function ProcessDialog({
   const [notice, setNotice] = useState<string | null>(null)
   const [qty, setQty] = useState<Record<ProcessTab, Record<string, string>>>({ issue: {}, reserve: {}, buy: {} })
   const [open, setOpen] = useState<Record<string, boolean>>({})
+  // Separate from Details on purpose: Details is read-only history; this
+  // shows live packets with an "Issue this" that hands stock over at once,
+  // with no further confirmation — the two must never share one disclosure.
+  const [openPk, setOpenPk] = useState<Record<string, boolean>>({})
   const [showHistory, setShowHistory] = useState(false)
 
   const me = currentUser()
@@ -584,6 +588,8 @@ export function ProcessDialog({
       shared.store === undefined ? `asks ${r.l.warehouse.name}` : null,
     ].filter(Boolean)
     const isOpen = !!open[r.l.id]
+    const pkOpen = !!openPk[r.l.id]
+    const hasPackets = tab === 'issue' && r.owed > 0 && r.stores.length > 0
     return (
       <>
         <div className="font-medium text-foreground">{r.l.item.name}</div>
@@ -598,14 +604,26 @@ export function ProcessDialog({
             {r.theirs && <span className="badge-purple">{r.l.ownerCustomer?.name ?? 'Customer'}&apos;s material</span>}
           </div>
         )}
-        <button
-          type="button"
-          onClick={() => setOpen((o) => ({ ...o, [r.l.id]: !o[r.l.id] }))}
-          className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
-          aria-expanded={isOpen}
-        >
-          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {isOpen ? 'Hide details' : 'Details'}
-        </button>
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <button
+            type="button"
+            onClick={() => setOpen((o) => ({ ...o, [r.l.id]: !o[r.l.id] }))}
+            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
+            aria-expanded={isOpen}
+          >
+            {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {isOpen ? 'Hide details' : 'Details'}
+          </button>
+          {hasPackets && (
+            <button
+              type="button"
+              onClick={() => setOpenPk((o) => ({ ...o, [r.l.id]: !o[r.l.id] }))}
+              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
+              aria-expanded={pkOpen}
+            >
+              {pkOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {pkOpen ? 'Hide packets' : 'Packets'}
+            </button>
+          )}
+        </div>
       </>
     )
   }
@@ -748,6 +766,37 @@ export function ProcessDialog({
     )
   }
 
+  /**
+   * A live action, deliberately apart from `detailsOf` below: "Issue this"
+   * hands stock over the moment it is pressed, no confirmation after — history
+   * and stock figures never do that, so the two must never share one disclosure
+   * (18 Dec 2026, after a store manager pressed this thinking it was read-only).
+   */
+  const packetsOf = (r: Row) => (
+    <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
+      <p className="mb-1.5 flex flex-wrap items-baseline gap-x-2 text-xs">
+        <span className="font-semibold text-primary">Pressing "Issue this" hands it over now</span>
+        <span className="text-muted-foreground">oldest first · or scan its sticker instead</span>
+      </p>
+      <PickList
+        bare
+        item={r.l.item.name}
+        code={r.l.item.code}
+        shade={itemShade(r.l.item) || undefined}
+        itemId={r.l.item.id}
+        warehouseId={r.stores[0].id}
+        store={r.stores[0].name}
+        ownership={r.theirs ? 'CUSTOMER_OWNED' : 'OWNED'}
+        ownerCustomerId={r.theirs ? (r.l.ownerCustomer?.id ?? null) : null}
+        owner={r.l.ownerCustomer?.name ?? null}
+        unit={r.unit}
+        owed={r.owed}
+        refreshKey={pickRefresh}
+        onPick={(code) => setPicked({ code, n: Date.now() })}
+      />
+    </div>
+  )
+
   const detailsOf = (r: Row) => {
     const buy = standing(r).buy
     const block = 'rounded-lg border border-border bg-card px-3 py-2.5'
@@ -757,31 +806,6 @@ export function ProcessDialog({
         <p className={`mb-1.5 ${mini}`}>Journey</p>
         {journeyOf(r)}
       </div>
-      {/* Which packets to take for this one item: oldest first, press Issue this, or scan its sticker. */}
-      {tab === 'issue' && r.owed > 0 && r.stores.length > 0 && (
-        <div className={block}>
-          <p className={`mb-1.5 flex flex-wrap items-baseline gap-x-2 ${mini}`}>
-            Packets in {r.stores[0].name}
-            <span className="font-normal normal-case tracking-normal text-muted-foreground">oldest first · press Issue this, or scan its sticker</span>
-          </p>
-          <PickList
-            bare
-            item={r.l.item.name}
-            code={r.l.item.code}
-            shade={itemShade(r.l.item) || undefined}
-            itemId={r.l.item.id}
-            warehouseId={r.stores[0].id}
-            store={r.stores[0].name}
-            ownership={r.theirs ? 'CUSTOMER_OWNED' : 'OWNED'}
-            ownerCustomerId={r.theirs ? (r.l.ownerCustomer?.id ?? null) : null}
-            owner={r.l.ownerCustomer?.name ?? null}
-            unit={r.unit}
-            owed={r.owed}
-            refreshKey={pickRefresh}
-            onPick={(code) => setPicked({ code, n: Date.now() })}
-          />
-        </div>
-      )}
       <div className="grid gap-2 text-xs md:grid-cols-3">
         <div className={block}>
           <p className={`mb-1.5 ${mini}`}>Stock by store</p>
@@ -1219,6 +1243,13 @@ export function ProcessDialog({
                           </td>
                         </tr>
                       )}
+                      {openPk[r.l.id] && (
+                        <tr className="border-t border-border/60 bg-secondary/40">
+                          <td colSpan={heads.length} className="px-4 py-3">
+                            {packetsOf(r)}
+                          </td>
+                        </tr>
+                      )}
                     </Fragment>
                   ))}
                 </tbody>
@@ -1298,6 +1329,7 @@ export function ProcessDialog({
                     </div>
                   </div>
                   {open[r.l.id] && <div className="rounded-lg bg-secondary/40 px-3 py-2">{detailsOf(r)}</div>}
+                  {openPk[r.l.id] && <div className="rounded-lg bg-secondary/40 px-3 py-2">{packetsOf(r)}</div>}
                 </div>
               ))}
             </div>
