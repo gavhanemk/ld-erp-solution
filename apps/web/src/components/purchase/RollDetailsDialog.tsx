@@ -7,7 +7,7 @@ import { formatDate } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { PackageRows, type SizeRow } from '@/components/packages/PackageRows'
-import { qtyText } from '@/components/packages/packageTypes'
+import { packCount, packWord, qtyText } from '@/components/packages/packageTypes'
 
 /** Whose receipt the rolls came in on: ours from a supplier, or a customer's (Job Work In). */
 export type RollReceiptKind = 'PURCHASE' | 'CUSTOMER'
@@ -30,6 +30,8 @@ interface RollsOfReceipt {
     item: { code: string; name: string; uom: string }
     store: string
     lot: string | null
+    /** What its packages are: ROLL, CARTON, BOX… (OTHER: just "packages"). */
+    packType?: string
     rolls: Array<{
       id: string
       rollNo: number
@@ -167,6 +169,12 @@ export function RollDetailsDialog({
   // The figures across the receipt: rolls and notes counted, quantity said unit by unit, never added across units.
   const allRows = Object.values(rows).flat()
   const rollCount = allRows.length
+  // What the receipt's packages are (18 Dec 2026): all one kind names the window ("Carton details"),
+  // a mix is "Package details"; each item's own panel names its own kind either way.
+  const kinds = [...new Set((data?.lines ?? []).map((l) => l.packType ?? 'ROLL'))]
+  const oneKind = kinds.length === 1 ? kinds[0] : null
+  const one = packWord(oneKind).toLowerCase()
+  const many = packWord(oneKind, true).toLowerCase()
   const noted = allRows.filter((r) => r.note.trim()).length
   const byUnit = new Map<string, number>()
   for (const l of data?.lines ?? []) {
@@ -177,8 +185,8 @@ export function RollDetailsDialog({
   return (
     <FormFrame
       icon={Layers}
-      title="Roll details"
-      subtitle={data ? `${data.grnNumber} · each roll's Unique Key and note — change the note at any time` : 'Loading…'}
+      title={data ? `${packWord(oneKind)} details` : 'Package details'}
+      subtitle={data ? `${data.grnNumber} · each ${one}'s Unique Key and note — change the note at any time` : 'Loading…'}
       onClose={onClose}
       width="max-w-5xl"
       primaryInHeader={false}
@@ -206,7 +214,7 @@ export function RollDetailsDialog({
       {!data ? (
         <p className="text-muted-foreground text-sm">Loading…</p>
       ) : !data.lines.length ? (
-        <p className="text-muted-foreground text-sm">This receipt has no rolls: its packages were not listed when it was received.</p>
+        <p className="text-muted-foreground text-sm">This receipt has no packages listed: they were not listed one by one when it was received.</p>
       ) : (
         <div className="space-y-4">
           <Section icon={FileText} title="Receipt summary">
@@ -224,8 +232,8 @@ export function RollDetailsDialog({
               </Field>
             </div>
             <div className="border-border mt-4 grid grid-cols-2 gap-x-6 gap-y-4 border-t pt-4 sm:grid-cols-4 lg:divide-x lg:divide-border lg:gap-x-0">
-              <Figure icon={Package} value={data.lines.length} label={data.lines.length === 1 ? 'Item' : 'Items'} sub="on this receipt with rolls" />
-              <Figure icon={Layers} value={rollCount} label={rollCount === 1 ? 'Roll' : 'Rolls'} sub="each with its own Unique Key" />
+              <Figure icon={Package} value={data.lines.length} label={data.lines.length === 1 ? 'Item' : 'Items'} sub={`on this receipt, listed ${one} by ${one}`} />
+              <Figure icon={Layers} value={rollCount} label={packWord(oneKind, rollCount !== 1)} sub="each with its own Unique Key" />
               <Figure
                 icon={Ruler}
                 value={[...byUnit].map(([u, q]) => (
@@ -235,7 +243,7 @@ export function RollDetailsDialog({
                   </span>
                 ))}
                 label="Received"
-                sub="as labelled on the rolls"
+                sub={`as labelled on the ${many}`}
               />
               <Figure icon={NotebookPen} value={`${noted} of ${rollCount}`} label="Notes added" sub={noted ? 'printed on their stickers' : 'none yet'} />
             </div>
@@ -253,7 +261,7 @@ export function RollDetailsDialog({
                   <>
                     {l.lot && <span className="badge-neutral font-mono text-[11px]">Lot {l.lot}</span>}
                     <span className="text-muted-foreground text-xs tabular-nums">
-                      {list.length} {list.length === 1 ? 'roll' : 'rolls'} · {qtyText(qty)} {l.item.uom}
+                      {packCount(list.length, l.packType ?? 'ROLL')} · {qtyText(qty)} {l.item.uom}
                     </span>
                   </>
                 }
@@ -269,6 +277,7 @@ export function RollDetailsDialog({
                   rollColumns
                   fixed
                   customerColumns={customer}
+                  packName={packWord(l.packType ?? 'ROLL')}
                 />
               </Section>
             )

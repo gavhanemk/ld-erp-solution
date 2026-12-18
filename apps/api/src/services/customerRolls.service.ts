@@ -1,6 +1,7 @@
 import { prisma, Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { rollPlace } from './purchaseRolls.service'
+import { packTypeOfUnit } from './package.service'
 
 /**
  * Roll details for Job Work In (18 Dec 2026, the owner: "with notes"): a
@@ -71,6 +72,7 @@ export async function customerRollsOf(grnId: string) {
         select: {
           id: true,
           batchNumber: true,
+          packUom: { select: { name: true } },
           lot: { select: { lotNumber: true } },
           item: { select: { code: true, name: true, uom: { select: { symbol: true } } } },
           rolls: {
@@ -95,6 +97,8 @@ export async function customerRollsOf(grnId: string) {
       item: { code: l.item.code, name: l.item.name, uom: l.item.uom?.symbol ?? '' },
       store: grn.warehouse.name,
       lot: l.lot?.lotNumber ?? l.batchNumber,
+      // What its packages are, by the rule its stickers were made with: the unit it came packed in, else rolls.
+      packType: l.packUom ? packTypeOfUnit(l.packUom.name) : 'ROLL',
       rolls: l.rolls.map((r, i) => ({
         id: r.id,
         rollNo: r.rollNo ?? i + 1,

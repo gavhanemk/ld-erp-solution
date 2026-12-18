@@ -56,6 +56,7 @@ export function PackageRows({
   fixed = false,
   bare = false,
   customerColumns = false,
+  packName = 'Roll',
 }: {
   rows: SizeRow[]
   onChange: (rows: SizeRow[]) => void
@@ -78,6 +79,8 @@ export function PackageRows({
   bare?: boolean
   /** A Job Work In receipt's rolls: the customer's own barcode and the design and lot from their challan as well. */
   customerColumns?: boolean
+  /** What each row is, with `rollColumns`: "Roll", or "Carton" for buttons that came in cartons. */
+  packName?: string
 }) {
   const list = useRef<HTMLDivElement>(null)
   const box = (col: Col, i: number) => list.current?.querySelector<HTMLInputElement>(`[data-row-col="${col}-${i}"]`) ?? null
@@ -96,7 +99,7 @@ export function PackageRows({
       next.select()
     } else add(col)
   }
-  const what = rollColumns ? 'roll' : 'package'
+  const what = rollColumns ? packName.toLowerCase() : 'package'
   // A row's number in its labels: the roll's own when the list is fixed (rolls 1, 2, 4), else its place.
   const no = (r: SizeRow, i: number) => (fixed && r.rollNo ? r.rollNo : i + 1)
   const text = (col: Col, i: number, value: string, patch: (v: string) => Partial<SizeRow>, label: string, placeholder: string, maxLength: number) => (
@@ -119,7 +122,7 @@ export function PackageRows({
         <table className={`data-table w-full ${customerColumns ? 'min-w-[56rem]' : rollColumns ? 'min-w-[40rem]' : ''}`}>
           <thead className="sticky top-0 z-10">
             <tr className="bg-secondary">
-              <th style={{ width: rollColumns ? 64 : 44 }}>{rollColumns ? 'Roll' : '#'}</th>
+              <th style={{ width: rollColumns ? 64 : 44 }}>{rollColumns ? packName : '#'}</th>
               {rollColumns && <th style={{ width: customerColumns ? 230 : 250 }}>Unique Key</th>}
               {customerColumns && <th style={{ width: 150 }}>Customer barcode</th>}
               {customerColumns && <th style={{ width: 150 }}>Design · lot</th>}
@@ -166,7 +169,7 @@ export function PackageRows({
                       disabled={!!r.locked}
                       data-size-row={i}
                       data-row-col={`size-${i}`}
-                      aria-label={rollColumns ? `Qty of roll ${no(r, i)}` : `Size of package ${i + 1}`}
+                      aria-label={rollColumns ? `Qty of ${what} ${no(r, i)}` : `Size of package ${i + 1}`}
                     />
                   )}
                 </td>
@@ -194,7 +197,7 @@ export function PackageRows({
       </div>
       {!fixed && (
         <button type="button" className="btn-ghost border-border h-9 w-full justify-center border border-dashed text-sm" onClick={() => add()} disabled={rows.length >= max}>
-          <Plus size={14} /> {rollColumns ? 'Add a roll' : 'Add a package'}
+          <Plus size={14} /> {`Add a ${what}`}
         </button>
       )}
     </div>

@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { onPage, sectionOf } from '@/components/layout/inventorySections'
+import { replaceVisited } from '@/components/layout/Breadcrumb'
 
 /**
  * The tabs across the top of an inventory screen: the other screens in the
@@ -24,6 +25,10 @@ export default function InventoryLayout({ children }: { children: React.ReactNod
               <Link
                 key={t.href}
                 href={t.href}
+                // Another tab of the same screen, in place of this one: ← then goes back to where
+                // the screen was opened from, not to the tab before (18 Dec 2026).
+                replace
+                onClick={() => !active && replaceVisited(t.href)}
                 aria-current={active ? 'page' : undefined}
                 // On a phone the row scrolls: the tab you are on is the one to see.
                 ref={active ? (el) => el?.scrollIntoView({ block: 'nearest', inline: 'center' }) : undefined}

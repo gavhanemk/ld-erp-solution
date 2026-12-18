@@ -28,7 +28,7 @@ import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
 import { RackInput } from './RackInput'
 import { FifoOverride, isFifoStop } from './FifoOverride'
 import { FloorPanel } from './FloorPanel'
-import { PACK_TYPES, STATUS, openPrintTab, packLabel, printLabels, printOutward, qtyText, type OutwardRef, type PackageDetail } from './packageTypes'
+import { PACK_TYPES, STATUS, openPrintTab, packLabel, packWord, printLabels, printOutward, qtyText, type OutwardRef, type PackageDetail } from './packageTypes'
 
 /** What an action prints: a label for stock that went out, and the stickers that changed. */
 type Prints = (d: PackageDetail) => { out?: OutwardRef | null; ids: string[] }
@@ -230,13 +230,14 @@ export function PackageCard({
             {pkg.barcode && <Fact label="Barcode">{pkg.barcode}</Fact>}
             {pkg.notes && pkg.sourceType === 'GRN' && <Fact label="Receipt Note">{pkg.notes}</Fact>}
             {pkg.roll && (
-              <Fact label="Roll Number">
+              // Named for what it is (18 Dec 2026): a carton of buttons is not a roll.
+              <Fact label={`${packWord(pkg.packType)} Number`}>
                 <span className="font-semibold">
-                  Roll {pkg.roll.rollNo}
+                  {packWord(pkg.packType)} {pkg.roll.rollNo}
                   {pkg.roll.of ? ` of ${pkg.roll.of}` : pkg.roll.inLot ? ` · ${pkg.roll.inLot} in lot` : ''}
                 </span>
                 <button type="button" className="text-primary ml-2 text-xs font-semibold hover:underline" onClick={() => setRollsOpen(true)}>
-                  Roll details
+                  {packWord(pkg.packType)} details
                 </button>
                 {rollsOpen && <RollDetailsDialog grnId={pkg.roll.grnId} kind={pkg.roll.kind ?? 'PURCHASE'} onClose={() => setRollsOpen(false)} />}
               </Fact>

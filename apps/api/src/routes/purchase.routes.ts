@@ -3882,10 +3882,14 @@ router.get('/grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res)
         select: {
           id: true,
           batchNumber: true,
+          packType: true,
           poLine: { select: { po: { select: GRN_ORDER_SELECT } } },
           item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           warehouse: { select: { name: true } },
-          rolls: { orderBy: { sortOrder: 'asc' }, select: { id: true, rollNo: true, rollKey: true, qty: true, note: true } },
+          rolls: {
+            orderBy: { sortOrder: 'asc' },
+            select: { id: true, rollNo: true, rollKey: true, qty: true, note: true, packages: { select: { packType: true }, take: 1 } },
+          },
         },
       },
     },
@@ -3905,7 +3909,10 @@ router.get('/grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res)
         item: { code: l.item.code, name: l.item.name, uom: l.item.uom?.symbol ?? '' },
         store: l.warehouse.name,
         lot: l.batchNumber,
-        rolls: l.rolls.map((r) => ({ ...r, qty: Number(r.qty) })),
+        // What its packages are (18 Dec 2026, the owner: buttons came in cartons, not rolls): the
+        // line's own pack type, else what its stickers were made as; "packages" when neither says.
+        packType: l.packType ?? l.rolls.find((r) => r.packages.length)?.packages[0].packType ?? 'OTHER',
+        rolls: l.rolls.map(({ packages: _packages, ...r }) => ({ ...r, qty: Number(r.qty) })),
       })),
     },
   })

@@ -21,6 +21,17 @@ export type PackType = (typeof PACK_TYPES)[number]['value']
 
 export const packLabel = (t: string) => PACK_TYPES.find((p) => p.value === t)?.label ?? t
 
+/**
+ * What a package is, as a word in a heading: "Roll", "Carton" — "Package" for
+ * one with no type of its own (18 Dec 2026, the owner: buttons in cartons were
+ * called rolls). With `many`, the plural for a count: "Cartons", "Packages".
+ */
+export const packWord = (t: string | null | undefined, many = false) => {
+  const p = PACK_TYPES.find((x) => x.value === t)
+  if (!p || p.value === 'OTHER') return many ? 'Packages' : 'Package'
+  return many ? p.many.charAt(0).toUpperCase() + p.many.slice(1) : p.label
+}
+
 export const STATUS: Record<string, { label: string; cls: string }> = {
   IN_STOCK: { label: 'In stock', cls: 'badge-success' },
   ON_FLOOR: { label: 'On the floor', cls: 'badge-info' },
