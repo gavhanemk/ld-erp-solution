@@ -18,7 +18,7 @@ import { decidePending } from '../services/requisition.service'
 import { approveAdjustment, rejectAdjustment, brandLosses } from '../services/stockAdjustment.service'
 import { qcByGrnLine } from '../services/grnQc.service'
 import { checkFifo, cutOffForMove, lockPackage, packageRule, packageRules, positionOf, recordPackageMove, stickerDefaultsFrom } from '../services/package.service'
-import { getNumericPreference, getPreference } from '../lib/preferences'
+import { getNumericPreference } from '../lib/preferences'
 import { createPurchaseNoteIn } from './purchase-notes.routes'
 import { assertNotCancelling, soOfMo } from '../services/orderCancel.service'
 import { createNoteSchema } from '../schemas/purchase-note.schemas'
@@ -2819,11 +2819,13 @@ export async function issueRequisition(
   const issuedThisCall = new Map<string, number>()
   // What this call has issued of each material and owner, for the MO's permitted quantity.
   const permittedSoFar = new Map<string, number>()
-  // Settings → Preferences: stickered stock is handed over by scanning its
-  // packages. A typed issue (this, unless the caller scanned) may then take
-  // only what is not in a package.
+  // Stickered stock is always handed over by identifying its package — by
+  // scanning it, typing its code, or picking it from the list (18 Dec 2026:
+  // no longer a Settings choice, so a typed quantity can never silently pick
+  // a package itself). A typed issue (this, unless the caller scanned) may
+  // then take only what is not in a package.
   const typed = (opts.stickers ?? 'window') !== 'caller'
-  const scanOnly = typed && (await getPreference<boolean>('issueByScanOnly', false)) === true
+  const scanOnly = typed
   // Rolls kept tracked after issue (docs/16 R2) are always handed over by
   // scanning them: a typed quantity would say nothing of which roll went.
   const keptOnFloor = typed ? await onFloorRules(tx) : null

@@ -11,7 +11,6 @@ import { StepInput } from '@/components/ui/StepInput'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { fitsPlaces, placesMessage } from '@ld-erp/shared'
 import { formatDate, newRequestId } from '@/lib/utils'
-import { useAppSettings } from '@/lib/appSettings'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
 import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
@@ -125,8 +124,6 @@ export function ProcessDialog({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // Settings → Preferences: stickered stock is handed over by scanning it.
-  const { issueByScanOnly } = useAppSettings()
   // A packet chosen from a pick list, handed to the scan panel; and a count
   // that makes the pick lists read their packets again after an issue.
   const [picked, setPicked] = useState<{ code: string; n: number } | null>(null)
@@ -1353,11 +1350,9 @@ export function ProcessDialog({
               }}
             />
             <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
-            {issueByScanOnly && (
-              <p className="text-xs text-muted-foreground">
-                Stickered stock is issued by scan only — a typed quantity can only take stock that has no sticker. An item's own packets are under its row's "Details", above.
-              </p>
-            )}
+            <p className="text-xs text-muted-foreground">
+              Stickered stock is always issued by identifying its package — scan it here, or press "Packets" on the item's row, above. A typed quantity can only take stock that has no sticker.
+            </p>
           </div>
         )}
         <p className="border-t border-border px-4 py-2 text-[11px] text-muted-foreground">

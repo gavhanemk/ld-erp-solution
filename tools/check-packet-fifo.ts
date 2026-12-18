@@ -4,8 +4,9 @@
 // FIFO on what goes out (a newer packet waits for an older one unless the
 // store manager allows it, with a reason), part of a packet moved to another
 // store, the labels window after a typed issue, stock leaving without a scan,
-// "issued by scan only", the Packet Balances and FIFO Exceptions reports, and
-// packing set from the item import. Makes its own category, item, stock,
+// stickered stock always needing its package identified (never a typed
+// quantity, whatever the stock is), the Packet Balances and FIFO Exceptions
+// reports, and packing set from the item import. Makes its own category, item, stock,
 // packets and requisition, and deletes them all at the end.
 //
 // From apps/api, with the demo database in DATABASE_URL and DIRECT_URL:
@@ -39,7 +40,6 @@ async function main() {
   const { createPackages, olderPackage } = await import('../apps/api/src/services/package.service')
   const { learnPackSize } = await import('../apps/api/src/services/stickers.service')
   const { planImport, runImport } = await import('../apps/api/src/services/itemImport.service')
-  const { invalidatePreferences } = await import('../apps/api/src/lib/preferences')
 
   const [where] = await prisma.$queryRaw<Array<{ db: string; port: number }>>`select current_database() as db, inet_server_port() as port`
   if (where.db !== 'lderp_demo' || Number(where.port) !== 5433) throw new Error(`Not the demo database (${where.db}:${where.port}) — stopping.`)
@@ -74,7 +74,7 @@ async function main() {
   }
 
   const tag = `ZZCHK${Date.now().toString().slice(-6)}`
-  const made = { categoryId: '', itemId: '', mrId: '', requestIds: [] as string[], settingCreated: false, customerItemDone: false }
+  const made = { categoryId: '', itemId: '', mrId: '', requestIds: [] as string[], customerItemDone: false }
   try {
     const uom = await prisma.uOM.findFirstOrThrow({ where: { isActive: true, OR: [{ symbol: 'pcs' }, { name: { contains: 'Piece' } }] } })
     // Two general stores that issue: never a process floor, a transit or a sample store.
@@ -210,26 +210,17 @@ async function main() {
     const after = await prisma.stockPackage.findUniqueOrThrow({ where: { id: older.id } })
     check('16. stock going out without a scan comes off the oldest packet, same code', after.status === 'IN_STOCK' && Number(after.qty) === Number(before.qty) - 7 && after.code === older.code, `${before.qty} → ${after.qty}`)
 
-    // ── Issued by scan only ─────────────────────────────────────────────
-    const company = await prisma.company.findFirstOrThrow()
-    const had = await prisma.appSetting.findUnique({ where: { companyId_key: { companyId: company.id, key: 'issueByScanOnly' } } })
-    if (had) throw new Error('issueByScanOnly is already set on the demo; not touching it.')
-    await prisma.appSetting.create({ data: { companyId: company.id, key: 'issueByScanOnly', value: true } })
-    made.settingCreated = true
-    invalidatePreferences()
+    // ── Stickered stock can never be typed (18 Dec 2026: mandatory, not a Settings choice) ──
     r = await typed(5)
-    check('17. with scan-only on, typing an issue of stickered stock is refused', r.status === 400 && r.body.code === 'SCAN_TO_ISSUE', r.body.message)
+    check('17. typing an issue of stickered stock is always refused, with no setting to turn it off', r.status === 400 && r.body.code === 'SCAN_TO_ISSUE', r.body.message)
     await prisma.$transaction((tx) => recordMovement(tx, { itemId: item.id, warehouseId: storeA.id, transactionType: 'OPENING', direction: 'IN', qty: 3, unitRate: 2, referenceType: 'ZZCHECK', referenceId: `${tag}-LOOSE` }))
     const tooMuch = await typed(4)
     const loose = await typed(3)
     check('   only the 3 without a sticker can be typed', tooMuch.status === 400 && loose.status === 200, `${tooMuch.status} / ${loose.status}`)
     const byScan = await scanIssue(older.id, 2)
     check('   a scan still issues as before', byScan.status === 200, byScan.body.message)
-    await prisma.appSetting.deleteMany({ where: { companyId: company.id, key: 'issueByScanOnly' } })
-    made.settingCreated = false
-    invalidatePreferences()
-    r = await typed(1)
-    check('   switched off again, a typed issue works as it always did', r.status === 200, r.body.message)
+    const stillRefused = await typed(1)
+    check('   and still refused once the loose stock is used up, not just the first time', stillRefused.status === 400 && stillRefused.body.code === 'SCAN_TO_ISSUE', stillRefused.body.message)
 
     // ── Reports ─────────────────────────────────────────────────────────
     const bal = await call('GET', `/reports/packet-balances/run?warehouseId=${storeA.id}&categoryId=${cat.id}`)
@@ -252,10 +243,6 @@ async function main() {
     check('   the same packing again is skipped, as an unchanged row always was', same[0].plan.skipped === true && !same[0].packUpdate)
   } finally {
     // Everything this made, and nothing else.
-    if (made.settingCreated) {
-      await prisma.appSetting.deleteMany({ where: { key: 'issueByScanOnly' } })
-      invalidatePreferences()
-    }
     if (made.itemId) {
       const transfers = await prisma.stockTransferLine.findMany({ where: { itemId: made.itemId }, select: { transferId: true } })
       // The trace links its stickers made (docs/16): where they came from and where they went.
