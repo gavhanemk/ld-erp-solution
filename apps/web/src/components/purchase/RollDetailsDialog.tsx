@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { CheckCircle2, FileText, Layers, NotebookPen, Package, Ruler } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
@@ -182,11 +182,11 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
               <Figure icon={Layers} value={rollCount} label={rollCount === 1 ? 'Roll' : 'Rolls'} sub="each with its own Unique Key" />
               <Figure
                 icon={Ruler}
-                value={[...byUnit].map(([u, q], i) => (
-                  <Fragment key={u}>
-                    {i > 0 && ' + '}
+                value={[...byUnit].map(([u, q]) => (
+                  // One line per unit: pieces and rolls are never added into one figure.
+                  <span key={u} className="block">
                     {qtyText(q)} <span className="text-muted-foreground text-sm font-semibold">{u}</span>
-                  </Fragment>
+                  </span>
                 ))}
                 label="Received"
                 sub="as labelled on the rolls"
