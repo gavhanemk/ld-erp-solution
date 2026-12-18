@@ -14,7 +14,6 @@ import { formatDate, newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
 import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
-import { PickList } from '@/components/packages/PickList'
 import { ScanUsingMobile } from './ScanUsingMobile'
 import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
@@ -84,7 +83,7 @@ const when = (d: string) =>
   new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 
 const TABS: Array<{ key: ProcessTab; label: string; short: string; icon: LucideIcon; what: string; button: string }> = [
-  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Hand items over to the department now: scan a sticker to issue it at once, or type a quantity and press Review & Issue to check it before it leaves.', button: 'Review & Issue' },
+  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Hand items over to the department: scan each sticker, check the quantity, press Issue. Can’t scan one? Type its quantity and press Review & Issue — you’ll be asked to pick its exact sticker.', button: 'Review & Issue' },
   { key: 'reserve', label: 'Reserve stock', short: 'Reserve', icon: Lock, what: 'Keep items aside in the store for this order, so nobody else is given them. Issuing later uses them up.', button: 'Keep aside' },
   { key: 'buy', label: 'Raise indent', short: 'Indent', icon: ShoppingCart, what: 'Put what the store cannot give on the indent. The buyer raises the PO from Purchase Orders → New order → Select from indent.', button: 'Save indent' },
 ]
@@ -124,19 +123,12 @@ export function ProcessDialog({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // A packet chosen from a pick list, handed to the scan panel; and a count
-  // that makes the pick lists read their packets again after an issue.
-  const [picked, setPicked] = useState<{ code: string; n: number } | null>(null)
-  const [pickRefresh, setPickRefresh] = useState(0)
-  // A typed issue refused because the stock is stickered: issued by scan in a window over this one.
+  // Stickered items asked for by a typed quantity: not scanned, so they are
+  // issued in the warning window over this one, sticker by sticker.
   const [scanning, setScanning] = useState<ScanBlock[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [qty, setQty] = useState<Record<ProcessTab, Record<string, string>>>({ issue: {}, reserve: {}, buy: {} })
   const [open, setOpen] = useState<Record<string, boolean>>({})
-  // Separate from Details on purpose: Details is read-only history; this
-  // shows live packets with an "Issue this" that hands stock over at once,
-  // with no further confirmation — the two must never share one disclosure.
-  const [openPk, setOpenPk] = useState<Record<string, boolean>>({})
   const [showHistory, setShowHistory] = useState(false)
 
   const me = currentUser()
@@ -250,18 +242,35 @@ export function ProcessDialog({
     if (wrong) return setError(wrong)
     setDrawing(true)
     const body = issueBody()
+    // A stickered item typed here was not scanned: the warning window opens on
+    // it to pick its exact stickers. The server names one such line per refusal,
+    // so each is set aside and the rest asked again, and the window opens once
+    // on all of them — not once per press. Items kept without stickers wait for
+    // the next press, after the stickered ones are done.
+    const blocks: ScanBlock[] = []
+    let lines = body.lines
     try {
-      const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue/preview`, { ...body, requestId: issueId.current })
-      preview.open({ sheet: res.data, body })
-    } catch (err) {
-      // Issued already — its answer got lost on the way back: the issue itself answers with it.
-      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
-        await save(body)
-        return
+      for (;;) {
+        try {
+          const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue/preview`, { lines, requestId: issueId.current })
+          if (blocks.length) return setScanning(blocks)
+          preview.open({ sheet: res.data, body: { lines } })
+          return
+        } catch (err) {
+          // Issued already — its answer got lost on the way back: the issue itself answers with it.
+          if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
+            await save(body)
+            return
+          }
+          const block = scanBlockOf(err)
+          if (!block) throw err
+          blocks.push(block)
+          const before = lines.length
+          lines = lines.filter((l) => l.lineId !== block.lineId)
+          if (!lines.length || lines.length === before) return setScanning(blocks)
+        }
       }
-      // Stickered stock is issued by scan: the scan window, not a refusal across the top.
-      const block = scanBlockOf(err)
-      if (block) return setScanning([block])
+    } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
     } finally {
       setDrawing(false)
@@ -577,9 +586,6 @@ export function ProcessDialog({
   }
   const ariaWord = tab === 'issue' ? 'Issue' : tab === 'reserve' ? 'Reserve' : 'Buy (indent)'
 
-  /** Nothing left for this line to give: the Packets panel must never outlive that, even if it was already open. */
-  const packetsAvailable = (r: Row) => tab === 'issue' && r.owed > 0 && r.stores.length > 0
-
   const itemCell = (r: Row) => {
     const purpose = forWhat(r.l)
     const own = [
@@ -588,8 +594,6 @@ export function ProcessDialog({
       shared.store === undefined ? `asks ${r.l.warehouse.name}` : null,
     ].filter(Boolean)
     const isOpen = !!open[r.l.id]
-    const pkOpen = !!openPk[r.l.id]
-    const hasPackets = packetsAvailable(r)
     return (
       <>
         <div className="font-medium text-foreground">{r.l.item.name}</div>
@@ -604,26 +608,14 @@ export function ProcessDialog({
             {r.theirs && <span className="badge-purple">{r.l.ownerCustomer?.name ?? 'Customer'}&apos;s material</span>}
           </div>
         )}
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-          <button
-            type="button"
-            onClick={() => setOpen((o) => ({ ...o, [r.l.id]: !o[r.l.id] }))}
-            className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
-            aria-expanded={isOpen}
-          >
-            {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {isOpen ? 'Hide details' : 'Details'}
-          </button>
-          {hasPackets && (
-            <button
-              type="button"
-              onClick={() => setOpenPk((o) => ({ ...o, [r.l.id]: !o[r.l.id] }))}
-              className="inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
-              aria-expanded={pkOpen}
-            >
-              {pkOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {pkOpen ? 'Hide packets' : 'Packets'}
-            </button>
-          )}
-        </div>
+        <button
+          type="button"
+          onClick={() => setOpen((o) => ({ ...o, [r.l.id]: !o[r.l.id] }))}
+          className="mt-1 inline-flex items-center gap-0.5 text-[11px] font-medium text-primary hover:underline"
+          aria-expanded={isOpen}
+        >
+          {isOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />} {isOpen ? 'Hide details' : 'Details'}
+        </button>
       </>
     )
   }
@@ -765,40 +757,6 @@ export function ProcessDialog({
       </>
     )
   }
-
-  /**
-   * A live action, deliberately apart from `detailsOf` below: picking a
-   * packet here opens the same confirm step as scanning its sticker would
-   * (quantity, then its own Issue button) — history and stock figures never
-   * do that, so the two must never share one disclosure (18 Dec 2026, after
-   * a store manager pressed this thinking it was read-only; renamed its
-   * button from "Issue this" to "Use this" the same day, since the old name
-   * was what suggested it committed on the spot).
-   */
-  const packetsOf = (r: Row) => (
-    <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
-      <p className="mb-1.5 flex flex-wrap items-baseline gap-x-2 text-xs">
-        <span className="font-semibold text-primary">Pick a packet, check the quantity, then press its own Issue button</span>
-        <span className="text-muted-foreground">oldest first · or scan its sticker instead — nothing leaves the store until you confirm</span>
-      </p>
-      <PickList
-        bare
-        item={r.l.item.name}
-        code={r.l.item.code}
-        shade={itemShade(r.l.item) || undefined}
-        itemId={r.l.item.id}
-        warehouseId={r.stores[0].id}
-        store={r.stores[0].name}
-        ownership={r.theirs ? 'CUSTOMER_OWNED' : 'OWNED'}
-        ownerCustomerId={r.theirs ? (r.l.ownerCustomer?.id ?? null) : null}
-        owner={r.l.ownerCustomer?.name ?? null}
-        unit={r.unit}
-        owed={r.owed}
-        refreshKey={pickRefresh}
-        onPick={(code) => setPicked({ code, n: Date.now() })}
-      />
-    </div>
-  )
 
   const detailsOf = (r: Row) => {
     const buy = standing(r).buy
@@ -1246,13 +1204,6 @@ export function ProcessDialog({
                           </td>
                         </tr>
                       )}
-                      {openPk[r.l.id] && packetsAvailable(r) && (
-                        <tr className="border-t border-border/60 bg-secondary/40">
-                          <td colSpan={heads.length} className="px-4 py-3">
-                            {packetsOf(r)}
-                          </td>
-                        </tr>
-                      )}
                     </Fragment>
                   ))}
                 </tbody>
@@ -1332,7 +1283,6 @@ export function ProcessDialog({
                     </div>
                   </div>
                   {open[r.l.id] && <div className="rounded-lg bg-secondary/40 px-3 py-2">{detailsOf(r)}</div>}
-                  {openPk[r.l.id] && packetsAvailable(r) && <div className="rounded-lg bg-secondary/40 px-3 py-2">{packetsOf(r)}</div>}
                 </div>
               ))}
             </div>
@@ -1347,17 +1297,15 @@ export function ProcessDialog({
               mrId={mr.id}
               mrNumber={mr.mrNumber}
               itemIds={mr.lines.map((l) => l.item.id)}
-              pick={picked}
               onIssued={(message) => {
                 setNotice(message)
                 onDone(message)
-                setPickRefresh((k) => k + 1)
                 void read()
               }}
             />
             <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
             <p className="text-xs text-muted-foreground">
-              Stickered stock is always issued by identifying its package — scan it here, or press "Packets" on the item's row, above. A typed quantity can only take stock that has no sticker.
+              Stickered material is only ever issued by its sticker. If one won’t scan, type its quantity in the table and press Review & Issue — a warning window lists its stickers, oldest first, to pick the exact one.
             </p>
           </div>
         )}
@@ -1440,7 +1388,6 @@ export function ProcessDialog({
           onIssued={(message) => {
             setNotice(message)
             onDone(message)
-            setPickRefresh((k) => k + 1)
             void read()
           }}
           onClose={() => setScanning(null)}

@@ -138,7 +138,7 @@ export function PickList({
           No packets with a sticker in {store}.{' '}
           {pick.loose > 0 ? (
             <>
-              There is {qtyText(pick.loose)} {unit} without a sticker: type the quantity in the table below to give it, or put stickers on it first in{' '}
+              There is {qtyText(pick.loose)} {unit} without a sticker. It is issued only once it has one: put stickers on it first in{' '}
               <Link href="/inventory/packages" className="text-primary font-medium hover:underline">
                 Stickers → Packaging pending
               </Link>
@@ -240,7 +240,7 @@ export function PickList({
             <span>
               <b className="text-foreground">Use first</b> = came in earliest: use these before the others.
               {owed != null && covers.size > 0 && ` The green buttons are enough for the ${qtyText(owed)} ${unit} still to give.`}
-              {pick.loose > 0 && ` ${qtyText(pick.loose)} ${unit} has no sticker.`}
+              {pick.loose > 0 && ` ${qtyText(pick.loose)} ${unit} has no sticker yet — sticker it first (Stickers → Packaging pending) to issue it.`}
               {pick.held.packages > 0 && ` ${pick.held.packages} on hold (rejected, or to inspect), not shown.`}
             </span>
           </p>

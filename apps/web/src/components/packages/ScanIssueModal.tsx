@@ -61,8 +61,10 @@ function Field({ label, children, sub }: { label: string; children: ReactNode; s
  * is: what is being issued, then the scan box, then every packet of the item
  * in its store, oldest first (the order FIFO holds the store to), each panel
  * the full width so a packet's number and note fit on one line. Scan a
- * sticker or press Issue this on a packet, say how much, Issue: the stock
- * comes down off that sticker there and then. Several packets for one line, a
+ * sticker or press Use this on a packet, say how much, Issue: the stock
+ * comes down off that sticker there and then. This window is the only place
+ * a sticker is picked from a list rather than scanned (18 Dec 2026, the
+ * owner), and it says so at the top. Several packets for one line, a
  * part of one, and several lines one after another all work here. The
  * server's own checks (FIFO, the owner of the stock, held packets) stay
  * exactly as they are.
@@ -122,11 +124,11 @@ export function ScanIssueModal({
   return (
     <FormFrame
       icon={ScanLine}
-      title="Scan stickers to issue"
+      title="Not scanned — pick the exact sticker"
       subtitle={
         blocks.length === 1
-          ? `${b.mrNumber} · ${b.itemName} is in stickered packages, so it is issued by scanning`
-          : `${blocks.length} items are in stickered packages, so they are issued by scanning`
+          ? `${b.mrNumber} · ${b.itemName} is stickered: a typed quantity is not enough — name the sticker it comes off`
+          : `${blocks.length} items are stickered: a typed quantity is not enough — name the sticker each comes off`
       }
       onClose={onClose}
       width="max-w-6xl"
@@ -149,10 +151,10 @@ export function ScanIssueModal({
         <p className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
           <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-500" />
           <span>
-            <b className="text-foreground">Sticker scanning is required for this material.</b>{' '}
+            <b className="text-foreground">This was not scanned.</b>{' '}
             <span className="text-muted-foreground">
-              Stickered stock is never issued by a typed quantity: scan a sticker, or press <b>Issue this</b> on a packet below, then say how much. Packets marked{' '}
-              <b>Use first</b> came in earliest and go first.
+              Stickered material is only ever issued by its sticker. Scan the sticker in your hand, or press <b>Use this</b> on the exact packet below, then enter how
+              much — one packet or several, all of one or part of it. Packets marked <b>Use first</b> came in earliest and go first.
             </span>
           </span>
         </p>

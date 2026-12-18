@@ -6,7 +6,7 @@ import { api, ApiError } from '@/lib/api'
 import { newRequestId } from '@/lib/utils'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { StepInput } from '@/components/ui/StepInput'
-import { StickerScanner } from './StickerSearch'
+import { Scanner } from './Scanner'
 import { FifoOverride, isFifoStop } from './FifoOverride'
 import { Fact } from './PackageCard'
 import { STATUS, packCount, printLabels, qtyText, type PackageDetail } from './packageTypes'
@@ -207,15 +207,10 @@ export function ScanIssue({
           <span className="text-xs text-muted-foreground">each sticker comes out of stock the moment you press Issue</span>
         </p>
       )}
-      {/* Typing finds this requisition's own items in stock: a word, a lot, a challan, a supplier. */}
-      <StickerScanner
-        key={round}
-        onCode={(c) => void read(c)}
-        busy={busy}
-        status="IN_STOCK"
-        itemIds={itemIds}
-        placeholder="Scan a sticker, or type the item, lot, rack, challan or supplier"
-      />
+      {/* A sticker only: scanned, or its code typed off the sticker in hand when it won't scan.
+          No searching by item and picking from a list here (18 Dec 2026, the owner): picking a
+          sticker without scanning it happens only in the warning window, after Review & Issue. */}
+      <Scanner key={round} onCode={(c) => void read(c)} busy={busy} placeholder="Scan the sticker, or type the code printed under its bars" />
       {error && <p className="text-sm text-red-400">{error}</p>}
 
       {pkg && (choices || line) && (

@@ -210,14 +210,18 @@ async function main() {
     // ── Stickered stock can never be typed (18 Dec 2026: mandatory, not a Settings choice) ──
     r = await typed(5)
     check('16. typing an issue of stickered stock is always refused, with no setting to turn it off', r.status === 400 && r.body.code === 'SCAN_TO_ISSUE', r.body.message)
+    // Stock of a stickered item with no sticker yet is not typed out either: it is stickered first.
     await prisma.$transaction((tx) => recordMovement(tx, { itemId: item.id, warehouseId: storeA.id, transactionType: 'OPENING', direction: 'IN', qty: 3, unitRate: 2, referenceType: 'ZZCHECK', referenceId: `${tag}-LOOSE` }))
-    const tooMuch = await typed(4)
     const loose = await typed(3)
-    check('   only the 3 without a sticker can be typed', tooMuch.status === 400 && loose.status === 200, `${tooMuch.status} / ${loose.status}`)
+    check(
+      '   not even the 3 without a sticker can be typed: the refusal says to sticker it first',
+      loose.status === 400 && loose.body.code === 'SCAN_TO_ISSUE' && String(loose.body.message).includes('no sticker yet'),
+      loose.body.message,
+    )
     const byScan = await scanIssue(older.id, 2)
     check('   a scan still issues as before', byScan.status === 200, byScan.body.message)
     const stillRefused = await typed(1)
-    check('   and still refused once the loose stock is used up, not just the first time', stillRefused.status === 400 && stillRefused.body.code === 'SCAN_TO_ISSUE', stillRefused.body.message)
+    check('   and still refused afterwards, not just the first time', stillRefused.status === 400 && stillRefused.body.code === 'SCAN_TO_ISSUE', stillRefused.body.message)
 
     // ── Reports ─────────────────────────────────────────────────────────
     const bal = await call('GET', `/reports/packet-balances/run?warehouseId=${storeA.id}&categoryId=${cat.id}`)

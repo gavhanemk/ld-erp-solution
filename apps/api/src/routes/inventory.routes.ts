@@ -2819,13 +2819,14 @@ export async function issueRequisition(
   const issuedThisCall = new Map<string, number>()
   // What this call has issued of each material and owner, for the MO's permitted quantity.
   const permittedSoFar = new Map<string, number>()
-  // Stickered stock is always handed over by identifying its package — by
-  // scanning it, typing its code, or picking it from the list (18 Dec 2026:
-  // no longer a Settings choice, so a typed quantity can never silently pick
-  // a package itself). A typed issue (this, unless the caller scanned) may
-  // then take only what is not in a package.
+  // A stickered item — its category tracks packages, or it has packages in
+  // the store — is issued by naming its sticker, every time (18 Dec 2026, the
+  // owner: "never allow untracked material issuing"). A typed issue of it
+  // (this, unless the caller named the package) is refused outright, even out
+  // of stock not stickered yet: that is stickered first. Only an item the mill
+  // keeps without stickers is still typed.
   const typed = (opts.stickers ?? 'window') !== 'caller'
-  const scanOnly = typed
+  const stickerRule = typed ? await packageRules(tx) : null
   // Rolls kept tracked after issue (docs/16 R2) are always handed over by
   // scanning them: a typed quantity would say nothing of which roll went.
   const keptOnFloor = typed ? await onFloorRules(tx) : null
@@ -2888,13 +2889,16 @@ export async function issueRequisition(
           )
         }
       }
-      if (scanOnly) {
+      if (stickerRule) {
         const pos = await positionOf(tx, { itemId: line.itemId, warehouseId: a.warehouseId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId ?? null })
-        const loose = Math.max(0, pos.loose)
-        if (pos.inPackages > 0 && a.qty > loose + 1e-9) {
+        const tracked = pos.inPackages > 0 || (line.item.categoryId ? stickerRule(line.item.categoryId).tracked : false)
+        if (tracked) {
+          const loose = Math.max(0, pos.loose)
           throw new AppError(
-            `${nameWithShade(line.item)}: ${qtyText(pos.inPackages)} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} is in stickered packages, and stickered stock is issued by scan. ` +
-              (loose > 0 ? `Scan the packages to issue them; only ${qtyText(loose)} ${unit} without a sticker can be typed.` : 'Scan the packages to issue them.'),
+            `${nameWithShade(line.item)} is issued by its sticker, not a typed quantity: scan it, or pick the exact sticker from its list.` +
+              (loose > 0
+                ? ` ${qtyText(loose)} ${unit} of it in ${storeNames.get(a.warehouseId) ?? 'that store'} has no sticker yet — put stickers on it first (Stickers → Packaging pending).`
+                : ''),
             400,
             'SCAN_TO_ISSUE',
             scanData,
