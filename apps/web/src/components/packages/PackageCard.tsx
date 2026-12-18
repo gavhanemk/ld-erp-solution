@@ -181,18 +181,18 @@ export function PackageCard({
             {pkg.lotNo ? ` · Lot ${pkg.lotNo}` : ''}
           </p>
           <div className="grid grid-cols-2 gap-x-4 gap-y-1 pt-1 text-sm sm:grid-cols-3">
-            <Fact label="In it now">
+            <Fact label="Remaining Qty">
               <span className="text-2xl font-bold text-foreground">{qtyText(pkg.qty)}</span>{' '}
               <span className="text-muted-foreground">{pkg.unit}</span>
             </Fact>
             {pkg.reservation && (
-              <Fact label="Free to issue">
+              <Fact label="Available Qty">
                 {qtyText(pkg.reservation.freeQty)} {pkg.unit}
                 <span className="text-muted-foreground block text-[11px] font-normal normal-case tracking-normal">of {pkg.item.name} in {pkg.warehouse.name}</span>
               </Fact>
             )}
             {pkg.reservation && pkg.reservation.reservedQty > 0 && (
-              <Fact label="Reserved elsewhere">
+              <Fact label="Reserved Qty">
                 <span className="warn-text">
                   {qtyText(pkg.reservation.reservedQty)} {pkg.unit}
                 </span>
@@ -214,7 +214,7 @@ export function PackageCard({
                 <Fact label="Came from">{pkg.warehouse.name}</Fact>
               </>
             ) : (
-              <Fact label="Store">{pkg.warehouse.name}</Fact>
+              <Fact label="Location">{pkg.warehouse.name}</Fact>
             )}
             <Fact label="Rack">
               {pkg.rack ? <span className="font-semibold">{pkg.rack}</span> : <span className="text-muted-foreground">Not on a rack</span>}
@@ -224,13 +224,13 @@ export function PackageCard({
                 </button>
               )}
             </Fact>
-            <Fact label="Labelled with">
+            <Fact label="Labelled Qty">
               {qtyText(pkg.initialQty)} {pkg.unit}
             </Fact>
-            {pkg.barcode && <Fact label="Its own barcode">{pkg.barcode}</Fact>}
-            {pkg.notes && pkg.sourceType === 'GRN' && <Fact label="Note on receipt">{pkg.notes}</Fact>}
+            {pkg.barcode && <Fact label="Barcode">{pkg.barcode}</Fact>}
+            {pkg.notes && pkg.sourceType === 'GRN' && <Fact label="Receipt Note">{pkg.notes}</Fact>}
             {pkg.roll && (
-              <Fact label="Roll">
+              <Fact label="Roll Number">
                 <span className="font-semibold">
                   Roll {pkg.roll.rollNo}
                   {pkg.roll.of ? ` of ${pkg.roll.of}` : pkg.roll.inLot ? ` · ${pkg.roll.inLot} in lot` : ''}
@@ -242,7 +242,7 @@ export function PackageCard({
               </Fact>
             )}
             {pkg.grn && (
-              <Fact label="Received on">
+              <Fact label="Received Date">
                 {pkg.grn.grnNumber} · {day(pkg.grn.grnDate)}
                 {(pkg.grn.supplier ?? pkg.grn.po?.supplier) ? ` · ${(pkg.grn.supplier ?? pkg.grn.po?.supplier)!.name}` : ''}
               </Fact>
@@ -552,7 +552,7 @@ function IssuePanel({
       </div>
       {line && (
         <>
-          <QtyBox value={qty} onChange={setQty} max={pkg.qty} unit={pkg.unit} label="How much to issue" />
+          <QtyBox value={qty} onChange={setQty} max={pkg.qty} unit={pkg.unit} label="Issue Quantity" />
           {n > line.owed + 1e-9 && (
             <p className="text-sm text-red-400">
               {line.mrNumber} only wants {qtyText(line.owed)} {pkg.unit} more.
@@ -560,7 +560,7 @@ function IssuePanel({
           )}
           {pkg.keepsOnFloor && receivers && (
             <div className="max-w-md">
-              <label className="form-label">To whom</label>
+              <label className="form-label">Issue To</label>
               <SmartSelect className="form-input h-12" value={toWhom} onChange={(e) => setToWhom(e.target.value)}>
                 <option value="">{receivers.department.name} department</option>
                 {receivers.contractors.map((c) => (
