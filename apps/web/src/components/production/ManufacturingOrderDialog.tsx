@@ -1071,6 +1071,7 @@ export function ManufacturingOrderDialog({
         docName="Manufacturing Order"
         docType="MO"
         number={saved?.moNumber}
+        plain
         actionNote={
           preview.value?.release ? 'Saves the order and releases it to the floor.' : saved ? 'Saves the changes to this order.' : 'Saves the order as a draft.'
         }

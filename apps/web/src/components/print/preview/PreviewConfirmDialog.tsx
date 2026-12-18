@@ -18,6 +18,8 @@ import type { PreviewConfirm } from './usePreviewConfirm'
  *   - the body is the printed sheet itself — the document's own component,
  *     drawn by DocumentSheet in its preview mode, on the grey desk the print
  *     page lays it on — scaled down to fit a narrow screen, never cropped;
+ *     a form with no printed sheet behind it (`plain`, a Manufacturing Order)
+ *     draws its own card at its own width instead, with nothing scaled;
  *   - the footer has two buttons: Back to Edit, and Confirm & Save.
  *
  * It sits over the form, which stays open and untouched behind it, so Back
@@ -35,6 +37,7 @@ export function PreviewConfirmDialog<T>({
   number,
   actionNote,
   confirmLabel,
+  plain,
   onConfirm,
   children,
 }: {
@@ -50,6 +53,8 @@ export function PreviewConfirmDialog<T>({
   actionNote?: ReactNode
   /** The button's own words, when "Confirm & Save" would name a status the document doesn't get — e.g. a draft save, next to a real "Confirmed" state. */
   confirmLabel?: ReactNode
+  /** No printed sheet behind this one (a Manufacturing Order): drawn at its own natural width, never forced onto an A4 canvas and scaled down. */
+  plain?: boolean
   /** The form's own save, run once. It gets what `open` was called with. */
   onConfirm: (value: T) => unknown | Promise<unknown>
   /** The document, drawn from the form as it stands: the print page's own component. */
@@ -64,6 +69,7 @@ export function PreviewConfirmDialog<T>({
       number={number}
       actionNote={actionNote}
       confirmLabel={confirmLabel}
+      plain={plain}
       onConfirm={onConfirm}
     >
       {children}
@@ -78,6 +84,7 @@ function PreviewWindow<T>({
   number,
   actionNote,
   confirmLabel = 'Confirm & Save',
+  plain,
   onConfirm,
   children,
 }: Parameters<typeof PreviewConfirmDialog<T>>[0]) {
@@ -172,11 +179,18 @@ function PreviewWindow<T>({
           ) : (
             <DrawGuard onError={setDrawError}>
               <SheetModeProvider value="preview">
-                <SheetFit>
-                  {/* Built inside the guard: a slip in turning the form into the
-                      document is caught here too, not only one in drawing it. */}
-                  <Draw render={() => children(header, preview.value as T)} />
-                </SheetFit>
+                {plain ? (
+                  // No printed sheet behind this one: its own width, not an A4 canvas scaled to fit.
+                  <div className="mx-auto w-full max-w-3xl">
+                    <Draw render={() => children(header, preview.value as T)} />
+                  </div>
+                ) : (
+                  <SheetFit>
+                    {/* Built inside the guard: a slip in turning the form into the
+                        document is caught here too, not only one in drawing it. */}
+                    <Draw render={() => children(header, preview.value as T)} />
+                  </SheetFit>
+                )}
               </SheetModeProvider>
             </DrawGuard>
           )}
