@@ -4620,6 +4620,11 @@ model CustomerGRNRoll {
   /// corrected copy's rolls carry the same keys as the original's.
   rollNo    Int?
   rollKey   String?
+  /// A note on the roll (18 Dec 2026, as on a purchase roll): "short width",
+  /// "checked at cutting". Changed at any time from Roll details; the roll's
+  /// sticker takes it as its note. Carried by its key through a re-save and a
+  /// correction, as the key itself is.
+  note      String?
 
   /// The job-work challans it went out on to another unit.
   jobWorkRolls JobWorkChallanRoll[]

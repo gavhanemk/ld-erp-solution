@@ -77,6 +77,8 @@ import { chargeFor, chargeTerms, propose, recordCharge, undoChargesOf, type Char
 import { assertNotSavedAlready, createOnce, onceFor, requestIdOf } from '../lib/onceFor'
 import { assertStoresOffer, offeredSql } from '../services/availability.service'
 import { CGRN_STATUS_LABEL, HELD, heldByLine, lotsByItem, postGrnStock, releaseHeld, reverseGrnStock, takeHeldPackages } from '../services/customerGrn.service'
+import { customerRollsOf, saveCustomerRollDetails } from '../services/customerRolls.service'
+import { rollDetailsSchema } from '../schemas/grn.schemas'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { assertGeneralStores } from '../lib/sampleStore'
 import { assertLineQtyFitsUnits, assertQtyFitsUnits, assertRequisitionFitsUnits, otherUnitsOf } from '../services/unitQuantity.service'
@@ -3786,6 +3788,8 @@ export async function createCustomerGrn(
     keep: extra.keepLots ?? new Map(),
     receipt: extra.keepReceiptLot ?? { lotNo: null, lotSeq: 0 },
   })
+  // A corrected copy keeps the original's roll notes, as it keeps their keys.
+  const notes = await rollNotesOf(tx, extra.correctionOfId)
 
   const created = await tx.customerGRN.create({
     data: {
@@ -3802,7 +3806,7 @@ export async function createCustomerGrn(
       correctionOfId: extra.correctionOfId ?? null,
       lotNo: lot.lotNo,
       lotSeq: lot.lotSeq,
-      lines: { create: lotted.map(customerGrnLine) },
+      lines: { create: lotted.map((l) => customerGrnLine(l, notes)) },
     },
     include: { lines: true },
   })
@@ -3869,6 +3873,20 @@ type ReceiptLot = { lotNo: string | null; lotSeq: number }
 const under = (parent: string, n: number) => `${parent}-${String(n).padStart(2, '0')}`
 /** A roll's key: its material's lot and its number in it, JWLOT-2627-00001-02-03. */
 const rollKeyOf = under
+
+/**
+ * The notes on a receipt's rolls, by roll key (18 Dec 2026): a re-save rewrites
+ * the rolls and a correction copies them, each keeping its key, so the note
+ * goes across by that key rather than being lost with the old row.
+ */
+async function rollNotesOf(tx: Prisma.TransactionClient, grnId: string | null | undefined): Promise<Map<string, string>> {
+  if (!grnId) return new Map()
+  const rolls = await tx.customerGRNRoll.findMany({
+    where: { line: { grnId }, note: { not: null }, rollKey: { not: null } },
+    select: { rollKey: true, note: true },
+  })
+  return new Map(rolls.map((r) => [r.rollKey!, r.note!]))
+}
 
 /** The lots on a receipt's lines, to be kept when it is saved again or corrected. */
 async function keptLotsOf(tx: Prisma.TransactionClient, grnId: string): Promise<KeptLots> {
@@ -3972,7 +3990,7 @@ async function dropLooseLots(tx: Prisma.TransactionClient, lotIds: Array<string 
   }
 }
 
-function customerGrnLine(l: LottedLine) {
+function customerGrnLine(l: LottedLine, notes: Map<string, string> = new Map()) {
   return {
     itemId: l.itemId,
     challanQty: l.challanQty,
@@ -3995,6 +4013,7 @@ function customerGrnLine(l: LottedLine) {
             sortOrder: i,
             rollNo: r.rollNo,
             rollKey: r.rollKey,
+            note: notes.get(r.rollKey) ?? null,
           })),
         }
       : undefined,
@@ -4262,6 +4281,8 @@ async function editCustomerGrn(tx: Prisma.TransactionClient, id: string, data: z
     keep,
     receipt: { lotNo: was.lotNo, lotSeq: was.lotSeq },
   })
+  // Read before the old rows go: each roll's note comes back on its key.
+  const notes = await rollNotesOf(tx, was.id)
   await tx.customerGRNLine.deleteMany({ where: { grnId: was.id } })
   await tx.customerGRN.update({
     where: { id: was.id },
@@ -4271,7 +4292,7 @@ async function editCustomerGrn(tx: Prisma.TransactionClient, id: string, data: z
       ...(action === 'SUBMIT' && was.status === 'DRAFT' ? { status: 'SUBMITTED', submittedAt: new Date(), submittedById: userId } : {}),
       lotNo: lot.lotNo,
       lotSeq: lot.lotSeq,
-      lines: { create: lotted.map(customerGrnLine) },
+      lines: { create: lotted.map((l) => customerGrnLine(l, notes)) },
     },
   })
   await lotsCameIn(tx, lotted, was.id)
@@ -4742,6 +4763,35 @@ router.get('/customer-grn/:id', requirePermission(MODULE, 'view'), async (req, r
       lines: row.lines.map((l) => ({ ...l, hold: held.get(l.id) ?? null })),
       packages,
     },
+  })
+})
+
+/** Roll details for Job Work In (18 Dec 2026): the receipt's rolls, item by item, with each roll's note. */
+router.get('/customer-grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await customerRollsOf(req.params.id)
+  res.json({ success: true, data: { ...data, statusLabel: CGRN_STATUS_LABEL[data.status] ?? data.status } })
+})
+
+/** The notes on the receipt's rolls, changed at any time; each roll's sticker takes its note. */
+router.patch('/customer-grn/:id/rolls', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = rollDetailsSchema.parse(req.body)
+  const result = await prisma.$transaction((tx) => saveCustomerRollDetails(tx, req.params.id, data.rolls))
+  if (result.changed.length) {
+    await writeAuditLog(req, {
+      module: MODULE,
+      action: 'UPDATE',
+      entityType: 'CustomerGRNRoll',
+      entityId: req.params.id,
+      // Each roll by its id and key too: two items on one receipt both have a roll 2.
+      before: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ id: c.id, rollKey: c.rollKey, rollNo: c.rollNo, ...c.before })) },
+      after: { grnNumber: result.grnNumber, rolls: result.changed.map((c) => ({ id: c.id, rollKey: c.rollKey, rollNo: c.rollNo, ...c.after })) },
+    })
+  }
+  const n = result.changed.length
+  res.json({
+    success: true,
+    message: n ? `${result.grnNumber}: ${n === 1 ? '1 roll' : `${n} rolls`} saved.` : 'Nothing changed.',
+    data: { changed: n },
   })
 })
 

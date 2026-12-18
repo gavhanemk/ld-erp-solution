@@ -9,19 +9,37 @@ import { Section } from '@/components/purchase/Section'
 import { PackageRows, type SizeRow } from '@/components/packages/PackageRows'
 import { qtyText } from '@/components/packages/packageTypes'
 
+/** Whose receipt the rolls came in on: ours from a supplier, or a customer's (Job Work In). */
+export type RollReceiptKind = 'PURCHASE' | 'CUSTOMER'
+
 interface RollsOfReceipt {
   grnNumber: string
   status: string
+  /** A Job Work In receipt's status in words ("Posted"); a purchase receipt's is worded here. */
+  statusLabel?: string
   grnDate: string | null
   challanNo: string | null
-  supplier: string | null
-  poNumbers: string | null
+  /** A purchase receipt. */
+  supplier?: string | null
+  poNumbers?: string | null
+  /** A Job Work In receipt. */
+  customer?: string | null
+  soNumber?: string | null
   lines: Array<{
     lineId: string
     item: { code: string; name: string; uom: string }
     store: string
     lot: string | null
-    rolls: Array<{ id: string; rollNo: number; rollKey: string; qty: number; note: string | null }>
+    rolls: Array<{
+      id: string
+      rollNo: number
+      rollKey: string
+      qty: number
+      note: string | null
+      barcode?: string | null
+      designNo?: string | null
+      lotNo?: string | null
+    }>
   }>
 }
 
@@ -69,18 +87,35 @@ function Figure({ icon: Icon, value, label, sub }: { icon: React.ElementType; va
  *
  * Laid out as the purchase order is (18 Dec 2026, the owner: it looked dull):
  * the receipt's own summary panel first, then one titled panel per item.
+ *
+ * A Job Work In receipt's rolls too (18 Dec 2026, `kind` CUSTOMER): the same
+ * window, its summary naming the customer, their challan and the sales order,
+ * and each roll showing the customer's own barcode and the design and lot
+ * from their challan beside its key.
  */
-export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; onClose: () => void; onSaved?: (message: string) => void }) {
+export function RollDetailsDialog({
+  grnId,
+  kind = 'PURCHASE',
+  onClose,
+  onSaved,
+}: {
+  grnId: string
+  kind?: RollReceiptKind
+  onClose: () => void
+  onSaved?: (message: string) => void
+}) {
   const [data, setData] = useState<RollsOfReceipt | null>(null)
   const [rows, setRows] = useState<Record<string, Row[]>>({})
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
+  const customer = kind === 'CUSTOMER'
+  const path = customer ? `/inventory/customer-grn/${grnId}/rolls` : `/purchase/grn/${grnId}/rolls`
 
   useEffect(() => {
     let live = true
     api
-      .get<{ data: RollsOfReceipt }>(`/purchase/grn/${grnId}/rolls`)
+      .get<{ data: RollsOfReceipt }>(path)
       .then((res) => {
         if (!live) return
         setData(res.data)
@@ -88,7 +123,16 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
           Object.fromEntries(
             res.data.lines.map((l) => [
               l.lineId,
-              l.rolls.map((r) => ({ id: r.id, rollNo: r.rollNo, rollKey: r.rollKey, qty: String(r.qty), note: r.note ?? '' })),
+              l.rolls.map((r) => ({
+                id: r.id,
+                rollNo: r.rollNo,
+                rollKey: r.rollKey,
+                qty: String(r.qty),
+                note: r.note ?? '',
+                barcode: r.barcode ?? null,
+                designNo: r.designNo ?? null,
+                lotNo: r.lotNo ?? null,
+              })),
             ]),
           ),
         )
@@ -97,7 +141,7 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
     return () => {
       live = false
     }
-  }, [grnId])
+  }, [path])
 
   const cancelled = data?.status === 'CANCELLED'
 
@@ -106,7 +150,7 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
     setSaving(true)
     setError(null)
     try {
-      const res = await api.patch<{ message: string }>(`/purchase/grn/${grnId}/rolls`, {
+      const res = await api.patch<{ message: string }>(path, {
         rolls: Object.values(rows)
           .flat()
           .map((r) => ({ id: r.id, note: r.note.trim() || null })),
@@ -167,14 +211,16 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
         <div className="space-y-4">
           <Section icon={FileText} title="Receipt summary">
             <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-border lg:gap-x-0">
-              <Field label="Goods receipt" sub={data.grnDate ? formatDate(data.grnDate) : null}>
+              <Field label={customer ? 'Job Work In receipt' : 'Goods receipt'} sub={data.grnDate ? formatDate(data.grnDate) : null}>
                 <span className="font-mono">{data.grnNumber}</span>
               </Field>
-              <Field label="Supplier">{data.supplier ?? '—'}</Field>
-              <Field label="Supplier challan">{data.challanNo ?? '—'}</Field>
-              <Field label="Purchase order">{data.poNumbers ? <span className="font-mono">{data.poNumbers}</span> : '—'}</Field>
+              <Field label={customer ? 'Customer' : 'Supplier'}>{(customer ? data.customer : data.supplier) ?? '—'}</Field>
+              <Field label={customer ? 'Customer challan' : 'Supplier challan'}>{data.challanNo ?? '—'}</Field>
+              <Field label={customer ? 'Sales order' : 'Purchase order'}>
+                {(customer ? data.soNumber : data.poNumbers) ? <span className="font-mono">{customer ? data.soNumber : data.poNumbers}</span> : '—'}
+              </Field>
               <Field label="Status">
-                <span className={cancelled ? 'badge-danger' : 'badge-success'}>{words(data.status)}</span>
+                <span className={cancelled ? 'badge-danger' : 'badge-success'}>{data.statusLabel ?? words(data.status)}</span>
               </Field>
             </div>
             <div className="border-border mt-4 grid grid-cols-2 gap-x-6 gap-y-4 border-t pt-4 sm:grid-cols-4 lg:divide-x lg:divide-border lg:gap-x-0">
@@ -222,6 +268,7 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
                   idPrefix={`rd-${i}`}
                   rollColumns
                   fixed
+                  customerColumns={customer}
                 />
               </Section>
             )

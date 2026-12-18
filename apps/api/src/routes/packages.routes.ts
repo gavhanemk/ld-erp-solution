@@ -76,6 +76,7 @@ import { balanceOf, lockedBalanceOf } from '../services/stock.service'
 import { lotsByItem } from '../services/customerGrn.service'
 import { onceFor } from '../lib/onceFor'
 import { demandByItemOwner, findOptions, findPackages, findSchema } from '../services/packageFind.service'
+import { customerRollOfPackage } from '../services/customerRolls.service'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { ITEM_SHADE } from '../lib/fabric'
 import { rollPlace } from '../services/purchaseRolls.service'
@@ -332,9 +333,13 @@ async function detail(id: string) {
     ? await prisma.gRNRoll.findUnique({ where: { id: pkg.grnRollId }, select: { id: true, rollNo: true, rollKey: true, line: { select: { grnId: true, lot: { select: { rollCount: true, nextRollNo: true } } } } } })
     : null
   const place = rollRow ? rollPlace(rollRow.rollNo, rollRow.line.lot) : null
+  // Or the Job Work In roll it is (18 Dec 2026): found by the barcode it was made with.
+  const customerRoll = rollRow ? null : await customerRollOfPackage(pkg)
   return {
     ...pkg,
-    roll: rollRow ? { id: rollRow.id, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: place?.of ?? null, inLot: place?.inLot ?? null } : null,
+    roll: rollRow
+      ? { id: rollRow.id, kind: 'PURCHASE' as const, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: place?.of ?? null, inLot: place?.inLot ?? null }
+      : customerRoll,
     qty: Number(pkg.qty),
     initialQty: Number(pkg.initialQty),
     unit: pkg.item.uom?.symbol ?? '',

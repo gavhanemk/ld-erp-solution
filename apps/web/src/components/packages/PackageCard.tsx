@@ -238,7 +238,7 @@ export function PackageCard({
                 <button type="button" className="text-primary ml-2 text-xs font-semibold hover:underline" onClick={() => setRollsOpen(true)}>
                   Roll details
                 </button>
-                {rollsOpen && <RollDetailsDialog grnId={pkg.roll.grnId} onClose={() => setRollsOpen(false)} />}
+                {rollsOpen && <RollDetailsDialog grnId={pkg.roll.grnId} kind={pkg.roll.kind ?? 'PURCHASE'} onClose={() => setRollsOpen(false)} />}
               </Fact>
             )}
             {pkg.grn && (
