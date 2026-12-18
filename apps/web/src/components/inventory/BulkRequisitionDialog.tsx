@@ -109,7 +109,7 @@ interface Plan {
   /** Issue only: its items ready to hand over, one row each, with what it needs, has, and is giving. */
   issueRows?: IssueRow[]
 }
-type Result = { ok: boolean; message: string; outward?: OutwardRef; code?: string; data?: ScanBlock }
+type Result = { ok: boolean; message: string; outward?: OutwardRef; code?: string; blocks?: ScanBlock[] }
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 /** An item's name, its design no. and colour beside it when it has them: two "Cotton Twill" lines told apart. */
@@ -336,12 +336,59 @@ export function BulkRequisitionDialog({
         ? allIssueRows.filter((r) => rowTicked[r.lineId]).length
         : chosen.length
 
+  /**
+   * One requisition's issue call, several lines at a time: the server refuses
+   * the whole call the moment any one line on it is stickered, so a four-line
+   * call with one stickered line issues nothing at all. Sending it again with
+   * just that line set aside finds the next one the same way — every
+   * stickered line on the one requisition is found this way, not only the
+   * first, and whatever is left over (none stickered, or already resolved)
+   * goes through for real on the call that finally succeeds.
+   */
+  const runIssueCall = async (p: { mr: ProcessRequisition; call: NonNullable<Plan['call']> }): Promise<ScanBlock[]> => {
+    let lines = (p.call.body as { lines: Array<{ lineId: string; warehouseId: string; issueQty: number }> }).lines
+    const blocks: ScanBlock[] = []
+    for (;;) {
+      try {
+        const res = await api.post<{ message?: string }>(p.call.path, { lines, requestId: newRequestId() })
+        const outward: OutwardRef = { type: 'MR', id: p.mr.id, q: lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') }
+        setResults((r) => ({ ...r, [p.mr.id]: { ok: true, message: res.message ?? 'Done.', outward, blocks: blocks.length ? blocks : undefined } }))
+        return blocks
+      } catch (err) {
+        const block = scanBlockOf(err)
+        if (!block) {
+          setResults((r) => ({ ...r, [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.', code: err instanceof ApiError ? err.code : undefined } }))
+          return blocks
+        }
+        blocks.push(block)
+        const before = lines.length
+        lines = lines.filter((l) => l.lineId !== block.lineId)
+        if (!lines.length || lines.length === before) {
+          setResults((r) => ({
+            ...r,
+            [p.mr.id]: {
+              ok: false,
+              message: `${blocks.length} ${blocks.length === 1 ? 'item needs' : 'items need'} its sticker scanned, below.`,
+              code: 'SCAN_TO_ISSUE',
+              blocks,
+            },
+          }))
+          return blocks
+        }
+      }
+    }
+  }
+
   // One at a time, in order: each is its own save, and one refused does not stop the rest.
   const run = async () => {
     setRunning(true)
     setError(null)
     const toScan: ScanBlock[] = []
     for (const p of chosen) {
+      if (action === 'issue') {
+        toScan.push(...(await runIssueCall(p)))
+        continue
+      }
       try {
         const res =
           p.call!.method === 'patch'
@@ -349,11 +396,9 @@ export function BulkRequisitionDialog({
             : await api.post<{ message?: string }>(p.call!.path, p.call!.body)
         setResults((r) => ({ ...r, [p.mr.id]: { ok: true, message: res.message ?? 'Done.', outward: p.outward } }))
       } catch (err) {
-        const block = scanBlockOf(err) ?? undefined
-        if (block) toScan.push(block)
         setResults((r) => ({
           ...r,
-          [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.', code: err instanceof ApiError ? err.code : undefined, data: block },
+          [p.mr.id]: { ok: false, message: err instanceof ApiError ? err.message : 'Could not save it.', code: err instanceof ApiError ? err.code : undefined },
         }))
       }
     }
@@ -638,14 +683,17 @@ export function BulkRequisitionDialog({
                   <div className="mt-1.5 pl-8">
                     {r ? (
                       <>
-                        {!r.ok && r.data ? (
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                            <p className="warn-text text-xs font-medium">
-                              {r.data.itemName} is in stickered packages — it is issued by scanning its stickers.
-                            </p>
-                            <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => setScanning([r.data!])}>
-                              <ScanLine size={14} /> Scan to issue
-                            </button>
+                        {r.blocks?.length ? (
+                          <div className="space-y-1.5">
+                            {r.ok && <p className="text-xs text-foreground">{r.message}</p>}
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                              <p className="warn-text text-xs font-medium">
+                                {r.blocks.length === 1 ? `${r.blocks[0].itemName} is` : `${r.blocks.length} items are`} in stickered packages — issued by scanning stickers.
+                              </p>
+                              <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => setScanning(r.blocks!)}>
+                                <ScanLine size={14} /> Scan to issue
+                              </button>
+                            </div>
                           </div>
                         ) : (
                           <p className={`text-xs ${r.ok ? 'text-foreground' : 'text-red-500'}`}>{r.message}</p>
