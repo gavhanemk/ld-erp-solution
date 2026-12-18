@@ -57,8 +57,11 @@ const looksScanned = (t: string) => /^https?:\/\//i.test(t.trim()) || /^(PK|G|CT
 /**
  * The scan box, with the stickers that match what is being typed listed under
  * it: part of the item, a lot, a rack, the GRN, challan, PO or supplier it came
- * on, the requisition, MO or order it went to. Scanning works as before; a
- * typed word and Enter takes the first match, the arrows move through them.
+ * on, the requisition, MO or order it went to. Scanning works as before. A
+ * typed word and Enter opens the one match it has; with several, Enter pins
+ * the whole list below so every package can be seen (qty, store, rack, lot,
+ * came from, went to) and one picked — it never guesses which was meant. The
+ * arrows move through the live list, and Escape or typing again clears it.
  */
 export function StickerScanner({
   onCode,
@@ -79,16 +82,22 @@ export function StickerScanner({
   warehouseId?: string
 }) {
   const [text, setText] = useState('')
-  const [hits, setHits] = useState<{ for: string; list: FoundPackage[] } | null>(null)
+  const [hits, setHits] = useState<{ for: string; list: FoundPackage[]; total: number } | null>(null)
   const [searching, setSearching] = useState(false)
   const [active, setActive] = useState(-1)
+  // Every match for a word Enter was pressed on: stays up after the box clears, until picked or typed over.
+  const [shown, setShown] = useState<{ for: string; list: FoundPackage[]; total: number } | null>(null)
   // A fresh box after a pick from the list, so what was typed goes.
   const [round, setRound] = useState(0)
   const items = itemIds?.join(',')
+  const LIMIT = 25
 
   useEffect(() => {
     const t = text.trim()
     setActive(-1)
+    // A fresh word being typed: the last pinned list no longer applies. Left alone
+    // while the box is empty, so clearing on Enter (below) does not drop it too.
+    if (t.length >= 1) setShown(null)
     if (t.length < 2 || looksScanned(t)) {
       setHits(null)
       return
@@ -97,9 +106,9 @@ export function StickerScanner({
     setSearching(true)
     const timer = setTimeout(() => {
       api
-        .get<{ data: FoundPackage[] }>(`/packages/find?${query({ q: t, status, itemIds: items, warehouseId, limit: '12' })}`)
-        .then((r) => live && setHits({ for: t, list: r.data }))
-        .catch(() => live && setHits({ for: t, list: [] }))
+        .get<{ data: FoundPackage[]; total: number }>(`/packages/find?${query({ q: t, status, itemIds: items, warehouseId, limit: String(LIMIT) })}`)
+        .then((r) => live && setHits({ for: t, list: r.data, total: r.total }))
+        .catch(() => live && setHits({ for: t, list: [], total: 0 }))
         .finally(() => live && setSearching(false))
     }, 250)
     return () => {
@@ -109,21 +118,25 @@ export function StickerScanner({
   }, [text, status, items, warehouseId])
 
   const list = hits && hits.for === text.trim() ? hits.list : null
+  const total = hits && hits.for === text.trim() ? hits.total : 0
   const pick = (code: string) => {
     setText('')
     setHits(null)
+    setShown(null)
     setRound((r) => r + 1)
     onCode(code)
   }
   // Enter: the highlighted one; else the sticker whose number was typed; else, for a
-  // typed word, the first match — but only matches for what is in the box now, so a
-  // fast scanner gun is never answered with what it had typed half-way.
+  // typed word with exactly one match, that one — but only for what is in the box
+  // now, so a fast scanner gun is never answered with what it had typed half-way.
+  // Several matches: none is guessed at — they are pinned below instead, to pick from.
   const submit = (typed: string) => {
     const t = typed.trim()
     if (list && active >= 0 && list[active]) return pick(list[active].code)
     const code = asCode(t)
     if (code && list?.some((h) => h.code === code)) return pick(code)
-    if (!looksScanned(t) && !code && list?.length) return pick(list[0].code)
+    if (!looksScanned(t) && !code && list?.length === 1) return pick(list[0].code)
+    if (!looksScanned(t) && !code && list?.length) return setShown({ for: t, list, total })
     setText('')
     setHits(null)
     onCode(t)
@@ -146,41 +159,69 @@ export function StickerScanner({
   }
 
   return (
-    <Scanner
-      key={round}
-      onCode={submit}
-      busy={busy}
-      placeholder={placeholder}
-      focusKey={focusKey}
-      onType={setText}
-      onKeyDown={keys}
-      suggestions={
-        text.trim().length >= 2 && !looksScanned(text) ? (
-          <div className="glass-card absolute left-0 right-0 top-full z-30 mt-1 max-h-96 overflow-y-auto p-1 shadow-xl sm:right-[12.5rem]" role="listbox" aria-label="Matching stickers">
-            {list?.length ? (
-              list.map((p, i) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  role="option"
-                  aria-selected={i === active}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => pick(p.code)}
-                  className={`flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left ${i === active ? 'bg-primary/10' : 'hover:bg-secondary'}`}
-                >
-                  <span className="bg-primary/10 text-primary mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
-                    <Package size={15} />
-                  </span>
-                  <FoundText p={p} />
-                </button>
-              ))
-            ) : (
-              <p className="text-muted-foreground px-3 py-3 text-sm">{searching || !list ? 'Looking…' : `No sticker matches “${text.trim()}”.`}</p>
-            )}
+    <>
+      <Scanner
+        key={round}
+        onCode={submit}
+        busy={busy}
+        placeholder={placeholder}
+        focusKey={focusKey}
+        onType={setText}
+        onKeyDown={keys}
+        suggestions={
+          text.trim().length >= 2 && !looksScanned(text) ? (
+            <div className="glass-card absolute left-0 right-0 top-full z-30 mt-1 max-h-96 overflow-y-auto p-1 shadow-xl sm:right-[12.5rem]" role="listbox" aria-label="Matching stickers">
+              {list?.length ? (
+                <>
+                  {list.map((p, i) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      role="option"
+                      aria-selected={i === active}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => pick(p.code)}
+                      className={`flex w-full items-start gap-3 rounded-lg px-3 py-2 text-left ${i === active ? 'bg-primary/10' : 'hover:bg-secondary'}`}
+                    >
+                      <span className="bg-primary/10 text-primary mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg">
+                        <Package size={15} />
+                      </span>
+                      <FoundText p={p} />
+                    </button>
+                  ))}
+                  {total > list.length && (
+                    <p className="text-muted-foreground px-3 py-2 text-xs">
+                      {list.length} of {total} — press Enter to see all of them, or type more to narrow it down.
+                    </p>
+                  )}
+                </>
+              ) : (
+                <p className="text-muted-foreground px-3 py-3 text-sm">{searching || !list ? 'Looking…' : `No sticker matches “${text.trim()}”.`}</p>
+              )}
+            </div>
+          ) : null
+        }
+      />
+      {shown && (
+        <div className="glass-card overflow-hidden p-0">
+          <div className="border-border flex flex-wrap items-center gap-2 border-b px-4 py-3">
+            <Package size={15} className="text-primary" />
+            <h3 className="text-foreground text-sm font-semibold">
+              {shown.total} {shown.total === 1 ? 'match' : 'matches'} for “{shown.for}”
+            </h3>
+            <button type="button" className="btn-ghost ml-auto h-8 px-2 text-xs" onClick={() => setShown(null)}>
+              <X size={14} /> Close
+            </button>
           </div>
-        ) : null
-      }
-    />
+          {shown.total > shown.list.length && (
+            <p className="text-muted-foreground px-4 pt-2 text-xs">
+              The first {shown.list.length} of {shown.total} — type more of the item, colour, lot or rack to narrow it down.
+            </p>
+          )}
+          <FoundTable rows={shown.list} onOpen={pick} />
+        </div>
+      )}
+    </>
   )
 }
 
@@ -426,76 +467,85 @@ export function StickerFinder({ onOpen }: { onOpen: (code: string) => void }) {
               <p className="text-muted-foreground px-4 pt-2 text-xs">
                 {total > rows.length ? `The first ${rows.length} of ${total} stickers` : `${total} ${total === 1 ? 'sticker' : 'stickers'}`} — open one to see it, issue it or move it.
               </p>
-              <div className="hidden overflow-x-auto md:block">
-                <table className="data-table table-compact w-full">
-                  <thead>
-                    <tr className="bg-secondary">
-                      <th>Sticker</th>
-                      <th>Item</th>
-                      <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>In it</th>
-                      <th>Store · rack</th>
-                      <th>Lot</th>
-                      <th>Came in on</th>
-                      <th>Went to</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {rows.map((p, n) => {
-                      const st = statusOf(p)
-                      return (
-                        <tr key={p.id} className="cursor-pointer" onClick={() => onOpen(p.code)} data-row tabIndex={n === 0 ? 0 : -1}>
-                          <td className="text-primary whitespace-nowrap font-mono text-xs font-semibold">{p.code}</td>
-                          <td>
-                            <span className="text-foreground">{p.item.name}</span>
-                            {itemShade(p.item) && <span className="text-muted-foreground block text-xs">{itemShade(p.item)}</span>}
-                            <span className="text-muted-foreground block font-mono text-[11px]">
-                              {p.item.code}
-                              {p.item.style ? ` · ${p.item.style}` : ''}
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap text-right tabular-nums">{p.status === 'IN_STOCK' ? `${qtyText(p.qty)} ${p.unit}` : '—'}</td>
-                          <td className="whitespace-nowrap text-sm">
-                            {p.store}
-                            {p.rack && <span className="text-muted-foreground"> · {p.rack}</span>}
-                          </td>
-                          <td className="whitespace-nowrap text-sm">{p.lotNo ?? <span className="text-muted-foreground">—</span>}</td>
-                          <td className="text-xs">
-                            <span className="text-foreground">{p.came.ref}</span>
-                            <span className="text-muted-foreground block">{[p.came.challan ? `challan ${p.came.challan}` : null, p.came.po, p.came.from].filter(Boolean).join(' · ')}</span>
-                          </td>
-                          <td className="text-xs">
-                            {p.went.length ? (
-                              p.went.map((w) => (
-                                <span key={w.mr} className="block whitespace-nowrap">
-                                  <span className="text-foreground">{[w.mo, w.so].filter(Boolean).join(' · ') || w.mr}</span>
-                                  <span className="text-muted-foreground block">{[w.mr, w.department].filter(Boolean).join(' · ')}</span>
-                                </span>
-                              ))
-                            ) : (
-                              <span className="text-muted-foreground">—</span>
-                            )}
-                          </td>
-                          <td>
-                            <span className={st.cls}>{st.label}</span>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-              <div className="divide-border/60 divide-y md:hidden">
-                {rows.map((p) => (
-                  <button key={p.id} type="button" onClick={() => onOpen(p.code)} className="hover:bg-secondary/60 flex w-full items-start gap-3 px-4 py-3 text-left">
-                    <FoundText p={p} />
-                  </button>
-                ))}
-              </div>
+              <FoundTable rows={rows} onOpen={onOpen} />
             </>
           )}
         </div>
       )}
     </div>
+  )
+}
+
+/** Every matching sticker, as a table on a desk and a list on a phone — what it is, where it came from, where it went. */
+function FoundTable({ rows, onOpen }: { rows: FoundPackage[]; onOpen: (code: string) => void }) {
+  return (
+    <>
+      <div className="hidden overflow-x-auto md:block">
+        <table className="data-table table-compact w-full">
+          <thead>
+            <tr className="bg-secondary">
+              <th>Sticker</th>
+              <th>Item</th>
+              <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>In it</th>
+              <th>Store · rack</th>
+              <th>Lot</th>
+              <th>Came in on</th>
+              <th>Went to</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((p, n) => {
+              const st = statusOf(p)
+              return (
+                <tr key={p.id} className="cursor-pointer" onClick={() => onOpen(p.code)} data-row tabIndex={n === 0 ? 0 : -1}>
+                  <td className="text-primary whitespace-nowrap font-mono text-xs font-semibold">{p.code}</td>
+                  <td>
+                    <span className="text-foreground">{p.item.name}</span>
+                    {itemShade(p.item) && <span className="text-muted-foreground block text-xs">{itemShade(p.item)}</span>}
+                    <span className="text-muted-foreground block font-mono text-[11px]">
+                      {p.item.code}
+                      {p.item.style ? ` · ${p.item.style}` : ''}
+                    </span>
+                  </td>
+                  <td className="whitespace-nowrap text-right tabular-nums">{p.status === 'IN_STOCK' ? `${qtyText(p.qty)} ${p.unit}` : '—'}</td>
+                  <td className="whitespace-nowrap text-sm">
+                    {p.store}
+                    {p.rack && <span className="text-muted-foreground"> · {p.rack}</span>}
+                  </td>
+                  <td className="whitespace-nowrap text-sm">{p.lotNo ?? <span className="text-muted-foreground">—</span>}</td>
+                  <td className="text-xs">
+                    <span className="text-foreground">{p.came.ref}</span>
+                    <span className="text-muted-foreground block">{[p.came.challan ? `challan ${p.came.challan}` : null, p.came.po, p.came.from].filter(Boolean).join(' · ')}</span>
+                  </td>
+                  <td className="text-xs">
+                    {p.went.length ? (
+                      p.went.map((w) => (
+                        <span key={w.mr} className="block whitespace-nowrap">
+                          <span className="text-foreground">{[w.mo, w.so].filter(Boolean).join(' · ') || w.mr}</span>
+                          <span className="text-muted-foreground block">{[w.mr, w.department].filter(Boolean).join(' · ')}</span>
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td>
+                    <span className={st.cls}>{st.label}</span>
+                  </td>
+                </tr>
+              )
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="divide-border/60 divide-y md:hidden">
+        {rows.map((p) => (
+          <button key={p.id} type="button" onClick={() => onOpen(p.code)} className="hover:bg-secondary/60 flex w-full items-start gap-3 px-4 py-3 text-left">
+            <FoundText p={p} />
+          </button>
+        ))}
+      </div>
+    </>
   )
 }
