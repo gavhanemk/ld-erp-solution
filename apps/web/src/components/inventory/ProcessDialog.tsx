@@ -84,7 +84,7 @@ const when = (d: string) =>
   new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 
 const TABS: Array<{ key: ProcessTab; label: string; short: string; icon: LucideIcon; what: string; button: string }> = [
-  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Hand items over to the department now: scan their stickers, or type how much and press Issue.', button: 'Issue' },
+  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Hand items over to the department now: scan a sticker to issue it at once, or type a quantity and press Review & Issue to check it before it leaves.', button: 'Review & Issue' },
   { key: 'reserve', label: 'Reserve stock', short: 'Reserve', icon: Lock, what: 'Keep items aside in the store for this order, so nobody else is given them. Issuing later uses them up.', button: 'Keep aside' },
   { key: 'buy', label: 'Raise indent', short: 'Indent', icon: ShoppingCart, what: 'Put what the store cannot give on the indent. The buyer raises the PO from Purchase Orders → New order → Select from indent.', button: 'Save indent' },
 ]
@@ -577,6 +577,9 @@ export function ProcessDialog({
   }
   const ariaWord = tab === 'issue' ? 'Issue' : tab === 'reserve' ? 'Reserve' : 'Buy (indent)'
 
+  /** Nothing left for this line to give: the Packets panel must never outlive that, even if it was already open. */
+  const packetsAvailable = (r: Row) => tab === 'issue' && r.owed > 0 && r.stores.length > 0
+
   const itemCell = (r: Row) => {
     const purpose = forWhat(r.l)
     const own = [
@@ -586,7 +589,7 @@ export function ProcessDialog({
     ].filter(Boolean)
     const isOpen = !!open[r.l.id]
     const pkOpen = !!openPk[r.l.id]
-    const hasPackets = tab === 'issue' && r.owed > 0 && r.stores.length > 0
+    const hasPackets = packetsAvailable(r)
     return (
       <>
         <div className="font-medium text-foreground">{r.l.item.name}</div>
@@ -764,16 +767,19 @@ export function ProcessDialog({
   }
 
   /**
-   * A live action, deliberately apart from `detailsOf` below: "Issue this"
-   * hands stock over the moment it is pressed, no confirmation after — history
-   * and stock figures never do that, so the two must never share one disclosure
-   * (18 Dec 2026, after a store manager pressed this thinking it was read-only).
+   * A live action, deliberately apart from `detailsOf` below: picking a
+   * packet here opens the same confirm step as scanning its sticker would
+   * (quantity, then its own Issue button) — history and stock figures never
+   * do that, so the two must never share one disclosure (18 Dec 2026, after
+   * a store manager pressed this thinking it was read-only; renamed its
+   * button from "Issue this" to "Use this" the same day, since the old name
+   * was what suggested it committed on the spot).
    */
   const packetsOf = (r: Row) => (
     <div className="rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5">
       <p className="mb-1.5 flex flex-wrap items-baseline gap-x-2 text-xs">
-        <span className="font-semibold text-primary">Pressing "Issue this" hands it over now</span>
-        <span className="text-muted-foreground">oldest first · or scan its sticker instead</span>
+        <span className="font-semibold text-primary">Pick a packet, check the quantity, then press its own Issue button</span>
+        <span className="text-muted-foreground">oldest first · or scan its sticker instead — nothing leaves the store until you confirm</span>
       </p>
       <PickList
         bare
@@ -1240,7 +1246,7 @@ export function ProcessDialog({
                           </td>
                         </tr>
                       )}
-                      {openPk[r.l.id] && (
+                      {openPk[r.l.id] && packetsAvailable(r) && (
                         <tr className="border-t border-border/60 bg-secondary/40">
                           <td colSpan={heads.length} className="px-4 py-3">
                             {packetsOf(r)}
@@ -1326,7 +1332,7 @@ export function ProcessDialog({
                     </div>
                   </div>
                   {open[r.l.id] && <div className="rounded-lg bg-secondary/40 px-3 py-2">{detailsOf(r)}</div>}
-                  {openPk[r.l.id] && <div className="rounded-lg bg-secondary/40 px-3 py-2">{packetsOf(r)}</div>}
+                  {openPk[r.l.id] && packetsAvailable(r) && <div className="rounded-lg bg-secondary/40 px-3 py-2">{packetsOf(r)}</div>}
                 </div>
               ))}
             </div>

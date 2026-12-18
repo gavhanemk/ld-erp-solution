@@ -38,7 +38,9 @@ const SHOWN = 5
  * customer's material — as a plain table, in the order they are to be used:
  * "Use first" for the ones that came in earliest, "Later" for the rest. Each
  * says where it is, how much is left in it and when it came in. The button
- * on a packet issues it (in a requisition) or opens it (on the Scan page).
+ * on a packet selects it for the confirm step above (quantity, then its own
+ * Issue button) — the same as scanning its sticker — or opens it, on the Scan
+ * page. Neither one hands stock over by itself.
  */
 export function PickList({
   item,
@@ -54,7 +56,7 @@ export function PickList({
   owed,
   refreshKey,
   onPick,
-  action = 'Issue this',
+  action = 'Use this',
   bare = false,
 }: {
   item: string
@@ -74,7 +76,7 @@ export function PickList({
   /** Bumped after an issue, to read the packets again. */
   refreshKey: number
   onPick: (code: string) => void
-  /** What a packet's button says: "Issue this", or "View" on the Scan page. */
+  /** What a packet's button says: "Use this" selects it for the confirm step above (quantity, then its own Issue button) — never issues by itself. "View" on the Scan page instead. */
   action?: string
   /** Without the item's own header: the Scan page's list already names it. */
   bare?: boolean
