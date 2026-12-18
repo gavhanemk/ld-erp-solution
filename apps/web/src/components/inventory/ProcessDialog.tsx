@@ -768,14 +768,14 @@ export function ProcessDialog({
   const statusCell = (r: Row) => {
     const st = standing(r)
     const rest = tab === 'buy' && r.orders.length ? (r.free > 0 ? `${fmt(r.free)} ${r.unit} in store now` : null) : st.rest
-    // Ready to hand over now: the badge is this row's own Issue button — scan
-    // its sticker in the window that opens, oldest first (FIFO), or pick one.
+    // Ready to hand over now: a real button, not the status badge — this row's
+    // own Issue, opening the scan window on just this line (FIFO packets, or scan).
     const canIssueNow = tab === 'issue' && st.text === 'In store — issue it'
     return (
       <>
         {canIssueNow ? (
-          <button type="button" className={`${st.cls} cursor-pointer hover:brightness-110`} onClick={() => void attemptLine(r)} disabled={saving || drawing}>
-            {issuingLineId === r.l.id ? <Loader2 size={11} className="animate-spin" /> : <PackageCheck size={11} />} Issue
+          <button type="button" className="btn-primary h-7 px-2.5 text-xs" onClick={() => void attemptLine(r)} disabled={saving || drawing}>
+            {issuingLineId === r.l.id ? <Loader2 size={13} className="animate-spin" /> : <PackageCheck size={13} />} Issue
           </button>
         ) : (
           <span className={st.cls}>{st.text}</span>
