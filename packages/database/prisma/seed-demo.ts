@@ -89,6 +89,15 @@ async function wipe() {
     ['PO lines', () => prisma.purchaseOrderLine.deleteMany()],
     ['purchase orders', () => prisma.purchaseOrder.deleteMany()],
 
+    // Allocation (shared-expense split between brands) — ahead of the books
+    // below, since a run's lines and sources hold a voucher, ledger, cost
+    // centre and department none of those can go while it still names them.
+    ['allocation run sources', () => prisma.allocationRunSource.deleteMany()],
+    ['allocation run lines', () => prisma.allocationRunLine.deleteMany()],
+    ['allocation runs', () => prisma.allocationRun.deleteMany()],
+    ['allocation rule shares', () => prisma.allocationRuleShare.deleteMany()],
+    ['allocation rules', () => prisma.allocationRule.deleteMany()],
+
     // Stock and books
     ['stock ledger', () => prisma.stockLedger.deleteMany()],
     ['bill references', () => prisma.billRef.deleteMany()],
@@ -116,6 +125,34 @@ async function wipe() {
 
     ['notifications', () => prisma.notification.deleteMany()],
 
+    // Customer's own receipts (job work material coming in), lots, quotations,
+    // job-work rate cards and the stickers themselves — all ahead of Masters:
+    // items, customers, suppliers and warehouses each sit under one of these.
+    ['customer GRN rolls', () => prisma.customerGRNRoll.deleteMany()],
+    ['customer GRN lines', () => prisma.customerGRNLine.deleteMany()],
+    ['customer GRNs', () => prisma.customerGRN.deleteMany()],
+    ['lot renumbering log', () => prisma.lotRenumberLog.deleteMany()],
+    ['GRN/PO lots', () => prisma.grnPoLot.deleteMany()],
+    ['lots', () => prisma.lot.deleteMany()],
+    ['quotation charges', () => prisma.salesQuotationCharge.deleteMany()],
+    ['quotation line sizes', () => prisma.salesQuotationLineSize.deleteMany()],
+    ['quotation lines', () => prisma.salesQuotationLine.deleteMany()],
+    ['quotations', () => prisma.salesQuotation.deleteMany()],
+    ['job-work rate cards', () => prisma.jobWorkRate.deleteMany()],
+    ['wash lots', () => prisma.washLot.deleteMany()],
+    // Package moves cascade with their package.
+    ['stock packages (stickers)', () => prisma.stockPackage.deleteMany()],
+    // A variant's parent and an operation's job-work expense account both point
+    // at an item; neither stops the item going, but the foreign key would.
+    [
+      'item / operation cross-links',
+      async () => {
+        await prisma.item.updateMany({ data: { parentItemId: null } })
+        await prisma.operation.updateMany({ data: { jobWorkExpenseItemId: null } })
+        return { count: 0 }
+      },
+    ],
+
     // Masters
     ['routing steps', () => prisma.routingStep.deleteMany()],
     ['routings', () => prisma.routing.deleteMany()],
@@ -125,7 +162,8 @@ async function wipe() {
     ['styles', () => prisma.style.deleteMany()],
     ['items', () => prisma.item.deleteMany()],
     ['customers', () => prisma.customer.deleteMany()],
-    ['suppliers', () => prisma.supplier.deleteMany()],
+    // A job-work godown's own warehouse can name the supplier that works it.
+    ['suppliers', async () => (await prisma.warehouse.updateMany({ data: { jobWorkerId: null } }), prisma.supplier.deleteMany())],
     ['brokers', () => prisma.broker.deleteMany()],
     ['warehouses', () => prisma.warehouse.deleteMany()],
     ['sizes', () => prisma.size.deleteMany()],
