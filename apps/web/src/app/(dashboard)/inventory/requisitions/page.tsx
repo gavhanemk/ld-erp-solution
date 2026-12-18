@@ -401,13 +401,10 @@ function RequisitionsScreen() {
       setRows(all)
     } catch (err) {
       if (id !== latest.current) return
-      setError(
-        err instanceof ApiError
-          ? err.status === 403
-            ? 'Your role does not allow viewing requisitions.'
-            : err.message
-          : 'Could not reach the server. Is the API running?',
-      )
+      // The server already says exactly what is wrong and, for a plain
+      // permission gap, what to do about it (Settings → People) — a
+      // generic line here only hid that and left the real cause a guess.
+      setError(err instanceof ApiError ? err.message : 'Could not reach the server. Is the API running?')
       setRows([])
     } finally {
       if (id === latest.current) setLoading(false)
