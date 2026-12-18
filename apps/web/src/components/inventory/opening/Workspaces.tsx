@@ -1333,7 +1333,6 @@ function PackedAs({ item, lot, qty, row, onChange }: { item: MaterialOption; lot
           unit={unit}
           places={item.decimals}
           part={false}
-          noteLabel="Roll no. / reference (optional)"
           countForLater
           laterText="Saved as stock with packaging pending. Configure the packages later — from Stickers → Packaging pending, or the line in Opening Stock."
           saveLabel={() => 'Use this'}

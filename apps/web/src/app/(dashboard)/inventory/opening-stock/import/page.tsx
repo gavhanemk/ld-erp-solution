@@ -709,7 +709,6 @@ function ImportOpeningStock() {
           unit={packing.unit ?? ''}
           part={false}
           places={qtyRules.places({ uom: { symbol: packing.unit ?? '' } })}
-          noteLabel="Roll no. / reference (optional)"
           countForLater
           laterText="Saved as stock with packaging pending. Configure the packages later — from Stickers → Packaging pending, or the line in Opening Stock."
           saveLabel={() => 'Use this'}
