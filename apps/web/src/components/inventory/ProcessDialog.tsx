@@ -16,6 +16,7 @@ import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
 import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
 import { PickList } from '@/components/packages/PickList'
+import { ScanUsingMobile } from './ScanUsingMobile'
 import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
 import { isAdminRole } from '@/lib/access'
@@ -1172,6 +1173,7 @@ export function ProcessDialog({
                     void read()
                   }}
                 />
+                <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
                 {issueByScanOnly && (
                   <p className="text-xs text-muted-foreground">
                     Stickered stock is issued by scan only. A quantity typed below can take only stock that has no sticker.

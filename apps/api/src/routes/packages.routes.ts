@@ -77,6 +77,7 @@ import { lotsByItem } from '../services/customerGrn.service'
 import { onceFor } from '../lib/onceFor'
 import { demandByItemOwner, findOptions, findPackages, findSchema } from '../services/packageFind.service'
 import { customerRollOfPackage } from '../services/customerRolls.service'
+import { WRONG_MOBILE_SESSION } from '../services/sticker/mobileIssueScope'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { ITEM_SHADE } from '../lib/fabric'
 import { rollPlace } from '../services/purchaseRolls.service'
@@ -1491,6 +1492,10 @@ router.post('/:id/rack', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 /** Issuing from a scanned package against a requisition. The rest stays in the package. */
 router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'issue material against a requisition'), async (req: AuthRequest, res) => {
   const data = issueSchema.parse(req.body)
+  // A mobile issue session only ever issues the one requisition it was opened for.
+  if (req.user?.mobileIssueMrId && req.user.mobileIssueMrId !== data.mrId) {
+    throw new AppError(WRONG_MOBILE_SESSION, 403, 'NOT_FOR_MOBILE_ISSUE')
+  }
   await assertLineQtyFitsUnits(prisma, 'package', [{ lineId: req.params.id, qty: data.qty, what: 'From the package' }])
   // Kept for the audit trail of a first issue; a repeat writes none.
   let audit: { mr: unknown; handedOver: unknown } | null = null

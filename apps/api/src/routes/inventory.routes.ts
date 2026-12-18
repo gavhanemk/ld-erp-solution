@@ -3,6 +3,7 @@ import type { z } from 'zod'
 import { prisma, Prisma } from '@ld-erp/database'
 import type { ItemType, JobWorkByCountReason, LossPaidBy, MOStatus } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
+import jwt from 'jsonwebtoken'
 import { isAdmin, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { nextDocumentNumber, peekDocumentNumber } from '../lib/docNumber'
@@ -1762,6 +1763,29 @@ router.get('/requisitions/:id', requirePermission(MODULE, 'view'), async (req, r
   )
 
   res.json({ success: true, data: { ...mr, available, bought: await boughtFor(mr.lines) } })
+})
+
+/**
+ * "Scan using Mobile" (18 Dec 2026): a short-lived token for a phone to scan
+ * and issue this one requisition's stickers, under the signed-in person's own
+ * name — the same permissions check as issuing itself, so only whoever could
+ * issue it at the desk can open it on a phone. `mobileIssueMayCall`
+ * (middleware/auth.ts) then keeps that token to this one requisition and the
+ * handful of addresses scanning needs, whoever is carrying the phone.
+ */
+router.post('/requisitions/:id/mobile-session', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const mr = await prisma.materialRequisition.findUnique({ where: { id: req.params.id }, select: { id: true, mrNumber: true, status: true, closedAt: true } })
+  if (!mr) throw new AppError('Requisition not found', 404, 'NOT_FOUND')
+  if (mr.status !== 'APPROVED' || mr.closedAt) {
+    throw new AppError(`${mr.mrNumber} is not approved and open, so there is nothing for a phone to issue against it.`, 400, 'NOT_ISSUABLE')
+  }
+  const minutes = 20
+  const token = jwt.sign(
+    { id: req.user!.id, email: req.user!.email, name: req.user!.name, roleId: req.user!.roleId, role: req.user!.role, mobileIssueMrId: mr.id },
+    process.env.JWT_SECRET!,
+    { expiresIn: `${minutes}m` },
+  )
+  res.json({ success: true, data: { token, mrNumber: mr.mrNumber, expiresInMinutes: minutes } })
 })
 
 /**
