@@ -259,7 +259,7 @@ export function PackageGroups({
             <tr className="bg-secondary">
               <th className="w-8" />
               <th>Item</th>
-              <th>Store</th>
+              <th>Location</th>
               <th style={{ textAlign: 'right' }}>Packages</th>
               <th style={{ textAlign: 'right' }}>In them</th>
               <th>Lots</th>

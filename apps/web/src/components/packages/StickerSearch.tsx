@@ -23,6 +23,8 @@ export interface FoundPackage {
   owner: string | null
   came: { ref: string | null; date: string | null; challan: string | null; po: string | null; from: string | null }
   went: Array<{ mr: string; department: string | null; mo: string | null; so: string | null }>
+  /** A requisition still waiting on this item (same owner as this package), with what it's asked, got and is still owed. */
+  demand: Array<{ mr: string; mo: string | null; department: string; requestedQty: number; issuedQty: number; pendingQty: number }>
 }
 
 type Params = Record<string, string | undefined>
@@ -45,6 +47,10 @@ export const cameLine = (p: FoundPackage) =>
 /** Where it went, in one line: MR-2627-0001 → MO-2627-0001 (SO-2627-0001). */
 export const wentLine = (p: FoundPackage) =>
   p.went.map((w) => [w.mr, w.mo ? `→ ${w.mo}` : null, w.so ? `(${w.so})` : null].filter(Boolean).join(' ')).join(', ')
+
+/** A requisition still waiting on this item, in one line: MO-2627-0001 (Cutting): 50 of 100 pending. */
+export const demandLine = (p: FoundPackage) =>
+  p.demand.map((d) => `${d.mo ?? d.mr} (${d.department}): ${qtyText(d.pendingQty)} of ${qtyText(d.requestedQty)} pending`).join(', ')
 
 /** A typed sticker number as the code it is: "57", "pk 57" → PK-0057 (the server also finds an older PK-000057). */
 const asCode = (t: string) => {
@@ -243,6 +249,11 @@ function FoundText({ p }: { p: FoundPackage }) {
           .filter(Boolean)
           .join(' · ')}
       </span>
+      {p.demand.length > 0 && (
+        <span className="warn-text block truncate text-xs" title={demandLine(p)}>
+          Needed: {demandLine(p)}
+        </span>
+      )}
     </span>
   )
 }
@@ -484,48 +495,92 @@ function FoundTable({ rows, onOpen }: { rows: FoundPackage[]; onOpen: (code: str
         <table className="data-table table-compact w-full">
           <thead>
             <tr className="bg-secondary">
-              <th>Sticker</th>
-              <th>Item</th>
-              <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>In it</th>
-              <th>Store · rack</th>
-              <th>Lot</th>
-              <th>Came in on</th>
-              <th>Went to</th>
-              <th>Status</th>
+              <th>Sticker Code</th>
+              <th>Item Name</th>
+              <th style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>Remaining Qty</th>
+              <th>Location</th>
+              <th>Lot Number</th>
+              <th>Received Date</th>
+              <th>Issued To</th>
+              <th>Requisition Demand</th>
+              <th>Stock Status</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((p, n) => {
               const st = statusOf(p)
+              const shade = itemShade(p.item)
+              const itemCode = [p.item.code, p.item.style].filter(Boolean).join(' · ')
+              const location = [p.store, p.rack ? `rack ${p.rack}` : null].filter(Boolean).join(' · ')
+              const cameSecondLine = [p.came.challan ? `challan ${p.came.challan}` : null, p.came.po, p.came.from].filter(Boolean).join(' · ')
               return (
                 <tr key={p.id} className="cursor-pointer" onClick={() => onOpen(p.code)} data-row tabIndex={n === 0 ? 0 : -1}>
                   <td className="text-primary whitespace-nowrap font-mono text-xs font-semibold">{p.code}</td>
-                  <td>
-                    <span className="text-foreground">{p.item.name}</span>
-                    {itemShade(p.item) && <span className="text-muted-foreground block text-xs">{itemShade(p.item)}</span>}
-                    <span className="text-muted-foreground block font-mono text-[11px]">
-                      {p.item.code}
-                      {p.item.style ? ` · ${p.item.style}` : ''}
+                  <td className="max-w-[280px]">
+                    <span className="text-foreground block truncate" title={p.item.name}>
+                      {p.item.name}
+                    </span>
+                    {shade && (
+                      <span className="text-muted-foreground block truncate text-xs" title={shade}>
+                        {shade}
+                      </span>
+                    )}
+                    <span className="text-muted-foreground block truncate font-mono text-[11px]" title={itemCode}>
+                      {itemCode}
                     </span>
                   </td>
                   <td className="whitespace-nowrap text-right tabular-nums">{p.status === 'IN_STOCK' ? `${qtyText(p.qty)} ${p.unit}` : '—'}</td>
-                  <td className="whitespace-nowrap text-sm">
+                  <td className="max-w-[200px] truncate text-sm" title={location}>
                     {p.store}
                     {p.rack && <span className="text-muted-foreground"> · {p.rack}</span>}
                   </td>
-                  <td className="whitespace-nowrap text-sm">{p.lotNo ?? <span className="text-muted-foreground">—</span>}</td>
-                  <td className="text-xs">
-                    <span className="text-foreground">{p.came.ref}</span>
-                    <span className="text-muted-foreground block">{[p.came.challan ? `challan ${p.came.challan}` : null, p.came.po, p.came.from].filter(Boolean).join(' · ')}</span>
+                  <td className="max-w-[180px] truncate text-sm" title={p.lotNo ?? ''}>
+                    {p.lotNo ?? <span className="text-muted-foreground">—</span>}
                   </td>
-                  <td className="text-xs">
+                  <td className="max-w-[240px] text-xs">
+                    <span className="text-foreground block truncate" title={p.came.ref ?? ''}>
+                      {p.came.ref}
+                    </span>
+                    <span className="text-muted-foreground block truncate" title={cameSecondLine}>
+                      {cameSecondLine}
+                    </span>
+                  </td>
+                  <td className="max-w-[240px] text-xs">
                     {p.went.length ? (
-                      p.went.map((w) => (
-                        <span key={w.mr} className="block whitespace-nowrap">
-                          <span className="text-foreground">{[w.mo, w.so].filter(Boolean).join(' · ') || w.mr}</span>
-                          <span className="text-muted-foreground block">{[w.mr, w.department].filter(Boolean).join(' · ')}</span>
-                        </span>
-                      ))
+                      p.went.map((w) => {
+                        const top = [w.mo, w.so].filter(Boolean).join(' · ') || w.mr
+                        const bottom = [w.mr, w.department].filter(Boolean).join(' · ')
+                        return (
+                          <span key={w.mr} className="block">
+                            <span className="text-foreground block truncate" title={top}>
+                              {top}
+                            </span>
+                            <span className="text-muted-foreground block truncate" title={bottom}>
+                              {bottom}
+                            </span>
+                          </span>
+                        )
+                      })
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className="max-w-[240px] text-xs">
+                    {p.demand.length ? (
+                      p.demand.map((d, i) => {
+                        const top = d.mo ?? d.mr
+                        const bottom = `${d.department}: ${qtyText(d.pendingQty)} of ${qtyText(d.requestedQty)} pending`
+                        return (
+                          <span key={`${d.mr}-${i}`} className="block">
+                            <span className="warn-text block truncate font-medium" title={top}>
+                              {top}
+                            </span>
+                            <span className="text-muted-foreground block truncate" title={bottom}>
+                              {bottom}
+                            </span>
+                          </span>
+                        )
+                      })
                     ) : (
                       <span className="text-muted-foreground">—</span>
                     )}
