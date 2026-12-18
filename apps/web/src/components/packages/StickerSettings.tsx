@@ -1,11 +1,11 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { Loader2, Printer, Settings2, X } from 'lucide-react'
+import { Archive, Box, Boxes, Container, Loader2, Package, Package2, Printer, Settings2, ShoppingBag, type LucideIcon } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { useEscape } from '@/lib/useEscape'
+import { FormFrame } from '@/components/ui/FormFrame'
+import { Field, FieldGrid } from '@/components/settings/ui'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { PACK_TYPES } from './packageTypes'
@@ -30,6 +30,16 @@ export interface StickerTemplate {
 }
 type Templates = Record<string, StickerTemplate>
 
+const KIND_ICON: Record<string, LucideIcon> = {
+  DEFAULT: Boxes,
+  BOX: Box,
+  ROLL: Package2,
+  CARTON: Container,
+  BAG: ShoppingBag,
+  BUNDLE: Archive,
+  PACKET: Package,
+  OTHER: Package,
+}
 const KINDS = [{ value: 'DEFAULT', label: 'Any package' }, ...PACK_TYPES.map((p) => ({ value: p.value, label: p.label }))]
 // Quantity is always on a sticker: the rest can be left off.
 const FIELDS: Array<{ key: string; label: string }> = [
@@ -59,9 +69,6 @@ export function StickerSettings({ onClose, onSaved }: { onClose: () => void; onS
   const [kind, setKind] = useState('DEFAULT')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useEscape(() => {
-    if (!busy) onClose()
-  })
 
   useEffect(() => {
     api
@@ -98,54 +105,81 @@ export function StickerSettings({ onClose, onSaved }: { onClose: () => void; onS
     }
   }
 
-  return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm sm:left-[var(--sidebar-current-width)]">
-      <div className="glass-card flex max-h-full w-full max-w-3xl flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby="sticker-settings-title">
-        <div className="flex items-start gap-3 p-5 pb-3">
-          <span className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-lg">
-            <Settings2 size={20} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h2 id="sticker-settings-title" className="text-foreground text-lg font-semibold">
-              Sticker settings
-            </h2>
-            <p className="text-muted-foreground mt-0.5 text-sm">How each kind of package&apos;s sticker prints. Anything not set for a kind follows &quot;Any package&quot;.</p>
-          </div>
-          <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onClose} aria-label="Close" disabled={busy}>
-            <X size={18} />
-          </button>
-        </div>
+  const activeLabel = KINDS.find((k) => k.value === kind)?.label ?? kind
+  const ActiveIcon = KIND_ICON[kind] ?? Package
 
-        {!templates ? (
-          <p className="text-muted-foreground flex items-center gap-2 px-5 pb-5 text-sm">
-            {error ?? (
-              <>
-                <Loader2 size={15} className="animate-spin" /> Loading…
-              </>
-            )}
-          </p>
-        ) : (
-          <div className="flex min-h-0 flex-1 gap-4 overflow-hidden px-5">
-            <ul className="w-36 shrink-0 space-y-0.5 overflow-y-auto" role="tablist" aria-label="Kind of package">
-              {KINDS.map((k) => (
-                <li key={k.value}>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={kind === k.value}
-                    className={cn('w-full rounded-lg px-3 py-1.5 text-left text-sm', kind === k.value ? 'bg-primary/10 text-primary font-semibold' : 'text-muted-foreground hover:text-foreground')}
-                    onClick={() => setKind(k.value)}
+  return (
+    <FormFrame
+      icon={Settings2}
+      title="Sticker settings"
+      subtitle="How each kind of package's sticker prints. Anything not set for a kind follows “Any package”."
+      primary={
+        <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy || !templates}>
+          {busy && <Loader2 size={15} className="animate-spin" />} Save settings
+        </button>
+      }
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+          Cancel
+        </button>
+      }
+      footerNote={
+        <span className="flex items-center gap-1.5">
+          <Printer size={13} className="shrink-0" /> Each print can still change the size or codes for that print.
+        </span>
+      }
+      error={error}
+      onClose={onClose}
+      busy={busy}
+      width="max-w-4xl"
+    >
+      {!templates ? (
+        <p className="text-muted-foreground flex items-center justify-center gap-2 py-12 text-sm">
+          <Loader2 size={15} className="animate-spin" /> Loading…
+        </p>
+      ) : (
+        <div className="grid gap-3 lg:h-[30rem] lg:grid-cols-[13rem_minmax(0,1fr)]">
+          <nav aria-label="Kind of package" className="border-border bg-card no-scrollbar flex gap-1 overflow-auto rounded-xl border p-1.5 shadow-sm lg:flex-col">
+            {KINDS.map((k) => {
+              const Icon = KIND_ICON[k.value] ?? Package
+              const on = kind === k.value
+              return (
+                <button
+                  key={k.value}
+                  type="button"
+                  role="tab"
+                  aria-selected={on}
+                  onClick={() => setKind(k.value)}
+                  className={cn(
+                    'flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left transition-colors lg:shrink',
+                    on ? 'bg-primary/10' : 'hover:bg-secondary',
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
+                      on ? 'border-primary/30 bg-primary/15 text-primary' : 'border-border bg-secondary/60 text-muted-foreground',
+                    )}
                   >
-                    {k.label}
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {t && (
-              <div className="min-w-0 flex-1 space-y-4 overflow-y-auto pb-2">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="space-y-1 text-sm">
-                    <span className="text-foreground font-medium">Size</span>
+                    <Icon size={14} />
+                  </span>
+                  <span className={cn('truncate text-sm font-medium', on ? 'text-primary' : 'text-foreground')}>{k.label}</span>
+                </button>
+              )
+            })}
+          </nav>
+
+          {t && (
+            <section className="border-border bg-card flex min-h-0 flex-col overflow-hidden rounded-xl border shadow-sm">
+              <header className="border-border/70 flex items-center gap-3 border-b px-4 py-3">
+                <span className="bg-primary/10 border-primary/20 text-primary flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border">
+                  <ActiveIcon size={16} />
+                </span>
+                <h3 className="text-foreground text-[15px] font-semibold">{activeLabel}</h3>
+              </header>
+              <div className="flex-1 space-y-5 overflow-y-auto p-4">
+                <FieldGrid cols={2}>
+                  <Field label="Size">
                     <SmartSelect className="form-input" value={t.size} onChange={(e) => set({ size: e.target.value as StickerTemplate['size'] })} aria-label="Sticker size">
                       {SIZES.map((s) => (
                         <option key={s.value} value={s.value}>
@@ -153,81 +187,59 @@ export function StickerSettings({ onClose, onSaved }: { onClose: () => void; onS
                         </option>
                       ))}
                     </SmartSelect>
-                  </label>
+                  </Field>
                   {t.size === 'custom' && (
-                    <div className="flex items-end gap-2 text-sm">
-                      <label className="space-y-1">
-                        <span className="text-foreground font-medium">Width (mm)</span>
-                        <StepInput className="form-input w-24 text-right" value={t.width ? String(t.width) : ''} min={0} max={150} onValueChange={(v) => set({ width: v ? Number(v) : null })} aria-label="Width in mm" />
-                      </label>
-                      <span className="text-muted-foreground pb-2">×</span>
-                      <label className="space-y-1">
-                        <span className="text-foreground font-medium">Height (mm)</span>
-                        <StepInput className="form-input w-24 text-right" value={t.height ? String(t.height) : ''} min={0} max={150} onValueChange={(v) => set({ height: v ? Number(v) : null })} aria-label="Height in mm" />
-                      </label>
-                    </div>
+                    <Field label="Width × height (mm)">
+                      <div className="flex items-center gap-2">
+                        <StepInput className="form-input text-right" value={t.width ? String(t.width) : ''} min={0} max={150} onValueChange={(v) => set({ width: v ? Number(v) : null })} aria-label="Width in mm" placeholder="Width" />
+                        <span className="text-muted-foreground shrink-0">×</span>
+                        <StepInput className="form-input text-right" value={t.height ? String(t.height) : ''} min={0} max={150} onValueChange={(v) => set({ height: v ? Number(v) : null })} aria-label="Height in mm" placeholder="Height" />
+                      </div>
+                    </Field>
                   )}
-                  <label className="space-y-1 text-sm">
-                    <span className="text-foreground font-medium">Codes</span>
+                  <Field label="Codes">
                     <SmartSelect className="form-input" value={t.codes} onChange={(e) => set({ codes: e.target.value as StickerTemplate['codes'] })} aria-label="Codes">
                       <option value="both">QR code and barcode</option>
                       <option value="qr">QR code only</option>
                       <option value="barcode">Barcode only</option>
                     </SmartSelect>
-                  </label>
-                  <label className="space-y-1 text-sm">
-                    <span className="text-foreground font-medium">Writing</span>
+                  </Field>
+                  <Field label="Writing">
                     <SmartSelect className="form-input" value={t.font} onChange={(e) => set({ font: e.target.value as StickerTemplate['font'] })} aria-label="Writing size">
                       <option value="S">Small</option>
                       <option value="M">Medium</option>
                       <option value="L">Large</option>
                     </SmartSelect>
-                  </label>
-                  <label className="space-y-1 text-sm">
-                    <span className="text-foreground font-medium">Copies of each sticker</span>
+                  </Field>
+                  <Field label="Copies of each sticker" help="An item can ask for more in Masters → Items.">
                     <StepInput className="form-input w-24 text-right" value={String(t.copies)} min={1} max={5} onValueChange={(v) => set({ copies: Math.min(5, Math.max(1, Number(v) || 1)) })} aria-label="Copies" />
-                    <span className="text-muted-foreground block text-xs">An item can ask for more in Masters → Items.</span>
-                  </label>
-                  <label className="flex items-center gap-2 self-end text-sm">
-                    <input type="checkbox" checked={t.logo} onChange={(e) => set({ logo: e.target.checked })} />
-                    <span className="text-foreground">Company logo</span>
-                    {!hasLogo && <span className="text-muted-foreground text-xs">(none uploaded yet — Settings → Company)</span>}
-                  </label>
-                </div>
-                <fieldset className="space-y-1.5">
-                  <legend className="text-foreground mb-1 text-sm font-medium">What it shows (the quantity always)</legend>
-                  <div className="grid gap-1 sm:grid-cols-2">
+                  </Field>
+                  <Field label="Company logo" help={!hasLogo ? 'None uploaded yet — Settings → Company.' : undefined}>
+                    <label className="border-border bg-secondary/30 flex h-9 w-fit cursor-pointer items-center gap-2 rounded-lg border px-3 text-sm">
+                      <input type="checkbox" checked={t.logo} onChange={(e) => set({ logo: e.target.checked })} />
+                      <span className="text-foreground">Print it on the sticker</span>
+                    </label>
+                  </Field>
+                </FieldGrid>
+
+                <div className="border-border/70 border-t pt-4">
+                  <h4 className="text-foreground text-sm font-semibold">
+                    What it shows <span className="text-muted-foreground font-normal">(the quantity always)</span>
+                  </h4>
+                  <div className="mt-2.5 grid gap-x-4 gap-y-1.5 sm:grid-cols-2">
                     {FIELDS.map((f) => (
-                      <label key={f.key} className="flex items-center gap-2 text-sm">
+                      <label key={f.key} className="flex cursor-pointer items-center gap-2 text-sm">
                         <input type="checkbox" checked={t.fields.includes(f.key)} onChange={(e) => toggleField(f.key, e.target.checked)} />
                         <span className="text-foreground">{f.label}</span>
                       </label>
                     ))}
                   </div>
-                </fieldset>
+                </div>
               </div>
-            )}
-          </div>
-        )}
-
-        {error && templates && (
-          <p className="px-5 pt-2 text-sm text-red-400" role="alert">
-            {error}
-          </p>
-        )}
-        <div className="flex flex-wrap items-center justify-end gap-2 p-5">
-          <span className="text-muted-foreground mr-auto flex items-center gap-1 text-xs">
-            <Printer size={12} /> Each print can still change the size or codes for that print.
-          </span>
-          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
-            Cancel
-          </button>
-          <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy || !templates}>
-            {busy && <Loader2 size={15} className="animate-spin" />} Save settings
-          </button>
+            </section>
+          )}
         </div>
-      </div>
-    </div>,
-    document.body,
+      )}
+    </FormFrame>
   )
 }
