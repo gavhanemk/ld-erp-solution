@@ -1029,8 +1029,15 @@ function RequisitionsScreen() {
     const list = ids.map((id) => rows.find((m) => m.id === id)).filter((m): m is Requisition => !!m)
     const head = list[0]
     if (!head) return undefined
-    // Short on more than one of these, right from the Process window — not only reachable from the list behind it.
+    // Short on more than one of these, or ready to issue on more than one — both
+    // right from the Process window, not only reachable from the list behind it.
     const forIndent = list.filter((m) => ['handover', 'split', 'partly'].includes(fact(m).stage) && m.lines.some(shortNotBought))
+    const forIssue = list.filter(
+      (m) =>
+        !(m.so && !m.mo) &&
+        ['arrived', 'handover', 'split', 'partly'].includes(fact(m).stage) &&
+        m.lines.some((l) => owedOf(l) > 1e-9 && (l.available ?? 0) > 0),
+    )
     return (
       <div className="border-border bg-card rounded-xl border px-4 py-3">
         <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1.5">
@@ -1038,18 +1045,30 @@ function RequisitionsScreen() {
             <span className="text-primary font-mono font-semibold">{head.mo?.moNumber ?? head.so?.soNumber}</span>
             {head.mo && head.so && <span className="text-muted-foreground font-mono"> · {head.so.soNumber}</span>}
             {head.so && <span className="text-foreground font-medium"> · {head.so.customer.name}</span>}
-            <span className="text-muted-foreground"> — {list.length} requisitions to process. Pick one; each is issued on its own, as from its row.</span>
+            <span className="text-muted-foreground"> — {list.length} requisitions to process. Pick one to work on it alone, or act on several at once below.</span>
           </p>
-          {forIndent.length > 1 && (
-            <button
-              type="button"
-              className="btn-secondary h-7 shrink-0 px-2.5 text-xs"
-              onClick={() => setOrderBulk({ action: 'indent', mrs: forIndent })}
-              title="Every short material across this order's requisitions, in one table"
-            >
-              <ShoppingCart size={13} /> Bulk purchase indent ({forIndent.length})
-            </button>
-          )}
+          <span className="flex shrink-0 flex-wrap gap-1.5">
+            {forIssue.length > 1 && (
+              <button
+                type="button"
+                className="btn-secondary h-7 px-2.5 text-xs"
+                onClick={() => setOrderBulk({ action: 'issue', mrs: forIssue })}
+                title="Everything ready to issue across this order's requisitions, in one table"
+              >
+                <PackageCheck size={13} /> Issue in stock ({forIssue.length})
+              </button>
+            )}
+            {forIndent.length > 1 && (
+              <button
+                type="button"
+                className="btn-secondary h-7 px-2.5 text-xs"
+                onClick={() => setOrderBulk({ action: 'indent', mrs: forIndent })}
+                title="Every short material across this order's requisitions, in one table"
+              >
+                <ShoppingCart size={13} /> Bulk purchase indent ({forIndent.length})
+              </button>
+            )}
+          </span>
         </div>
         <div className="mt-2.5 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4" role="tablist" aria-label="Requisitions of this order">
           {list.map((m, n) => {
@@ -1101,6 +1120,18 @@ function RequisitionsScreen() {
 
   /** A row inside an order's group: a thin line down the left ties it to the header. */
   const inGroup = (mr: Requisition) => (orderKey(mr) ? 'border-l-2 border-l-primary/40' : '')
+
+  // The same requisitions "Process all" would gather, worked out from the one
+  // now open rather than waiting for that button: so its own order's bulk
+  // issue / bulk purchase show up in the Process window however it was
+  // opened — not only when it was opened by "Process all" itself. Against
+  // `rows`, not `shown`, so a filter on the list behind does not hide a
+  // sibling requisition from its own order.
+  const autoGroup =
+    fulfilling && orderKey(fulfilling)
+      ? rows.filter((m) => orderKey(m) === orderKey(fulfilling) && !rowFacts(m).canDecide && rowFacts(m).canFulfil).map((m) => m.id)
+      : null
+  const groupIds = fulfilGroup ?? autoGroup
 
   return (
     <div className="space-y-3">
@@ -1564,7 +1595,7 @@ function RequisitionsScreen() {
           key={fulfilling.id}
           mr={fulfilling}
           startTab={processTab}
-          switcher={fulfilGroup && fulfilGroup.length > 1 ? groupSwitcher(fulfilGroup, fulfilling.id) : undefined}
+          switcher={groupIds && groupIds.length > 1 ? groupSwitcher(groupIds, fulfilling.id) : undefined}
           onClose={() => {
             setFulfilling(null)
             setFulfilGroup(null)
