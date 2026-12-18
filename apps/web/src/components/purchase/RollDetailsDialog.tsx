@@ -1,14 +1,21 @@
 'use client'
 
-import { useEffect, useState } from 'react'
-import { CheckCircle2, Layers } from 'lucide-react'
+import { Fragment, useEffect, useState, type ReactNode } from 'react'
+import { CheckCircle2, FileText, Layers, NotebookPen, Package, Ruler } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
+import { formatDate } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { PackageRows, type SizeRow } from '@/components/packages/PackageRows'
+import { qtyText } from '@/components/packages/packageTypes'
 
 interface RollsOfReceipt {
   grnNumber: string
   status: string
+  grnDate: string | null
+  challanNo: string | null
+  supplier: string | null
+  poNumbers: string | null
   lines: Array<{
     lineId: string
     item: { code: string; name: string; uom: string }
@@ -20,12 +27,48 @@ interface RollsOfReceipt {
 
 type Row = SizeRow & { id: string }
 
+/** "PARTLY_RECEIVED" → "Partly received". */
+const words = (s: string) => {
+  const t = s.replace(/_/g, ' ').toLowerCase()
+  return t.charAt(0).toUpperCase() + t.slice(1)
+}
+
+/** One field of the summary, as the requisition and order windows draw them: a small label over its value. */
+function Field({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="min-w-0 px-0 lg:px-4 lg:first:pl-0">
+      <div className="text-muted-foreground text-xs">{label}</div>
+      <div className="text-foreground mt-0.5 break-words font-semibold">{children}</div>
+      {sub && <div className="text-muted-foreground break-words text-sm">{sub}</div>}
+    </div>
+  )
+}
+
+/** One figure of the summary: a round tinted icon, the number, what it counts. */
+function Figure({ icon: Icon, value, label, sub }: { icon: React.ElementType; value: ReactNode; label: string; sub?: ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 lg:px-4 lg:first:pl-0">
+      <span className="bg-primary/15 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-full">
+        <Icon size={19} />
+      </span>
+      <div className="min-w-0">
+        <div className="text-foreground break-words text-xl font-bold leading-tight tabular-nums">{value}</div>
+        <div className="text-foreground text-sm font-semibold">{label}</div>
+        {sub && <div className="text-muted-foreground text-xs">{sub}</div>}
+      </div>
+    </div>
+  )
+}
+
 /**
  * Roll details (owner, 10 Dec 2026): a receipt's rolls, lot by lot, each with
  * its Unique Key and a note — the note filled in or changed at any time, after QC and after issue, as the fabric is opened and
  * measured. Quantities are not changed here: that is a correction of the
  * receipt. Each change is recorded, and the rolls' stickers take it as their
  * note.
+ *
+ * Laid out as the purchase order is (18 Dec 2026, the owner: it looked dull):
+ * the receipt's own summary panel first, then one titled panel per item.
  */
 export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; onClose: () => void; onSaved?: (message: string) => void }) {
   const [data, setData] = useState<RollsOfReceipt | null>(null)
@@ -77,6 +120,16 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
     }
   }
 
+  // The figures across the receipt: rolls and notes counted, quantity said unit by unit, never added across units.
+  const allRows = Object.values(rows).flat()
+  const rollCount = allRows.length
+  const noted = allRows.filter((r) => r.note.trim()).length
+  const byUnit = new Map<string, number>()
+  for (const l of data?.lines ?? []) {
+    const sum = l.rolls.reduce((t, r) => t + r.qty, 0)
+    byUnit.set(l.item.uom, (byUnit.get(l.item.uom) ?? 0) + sum)
+  }
+
   return (
     <FormFrame
       icon={Layers}
@@ -112,20 +165,56 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
         <p className="text-muted-foreground text-sm">This receipt has no rolls: its packages were not listed when it was received.</p>
       ) : (
         <div className="space-y-4">
+          <Section icon={FileText} title="Receipt summary">
+            <div className="grid grid-cols-2 gap-x-6 gap-y-3 text-sm sm:grid-cols-3 lg:grid-cols-5 lg:divide-x lg:divide-border lg:gap-x-0">
+              <Field label="Goods receipt" sub={data.grnDate ? formatDate(data.grnDate) : null}>
+                <span className="font-mono">{data.grnNumber}</span>
+              </Field>
+              <Field label="Supplier">{data.supplier ?? '—'}</Field>
+              <Field label="Supplier challan">{data.challanNo ?? '—'}</Field>
+              <Field label="Purchase order">{data.poNumbers ? <span className="font-mono">{data.poNumbers}</span> : '—'}</Field>
+              <Field label="Status">
+                <span className={cancelled ? 'badge-danger' : 'badge-success'}>{words(data.status)}</span>
+              </Field>
+            </div>
+            <div className="border-border mt-4 grid grid-cols-2 gap-x-6 gap-y-4 border-t pt-4 sm:grid-cols-4 lg:divide-x lg:divide-border lg:gap-x-0">
+              <Figure icon={Package} value={data.lines.length} label={data.lines.length === 1 ? 'Item' : 'Items'} sub="on this receipt with rolls" />
+              <Figure icon={Layers} value={rollCount} label={rollCount === 1 ? 'Roll' : 'Rolls'} sub="each with its own Unique Key" />
+              <Figure
+                icon={Ruler}
+                value={[...byUnit].map(([u, q], i) => (
+                  <Fragment key={u}>
+                    {i > 0 && ' + '}
+                    {qtyText(q)} <span className="text-muted-foreground text-sm font-semibold">{u}</span>
+                  </Fragment>
+                ))}
+                label="Received"
+                sub="as labelled on the rolls"
+              />
+              <Figure icon={NotebookPen} value={`${noted} of ${rollCount}`} label="Notes added" sub={noted ? 'printed on their stickers' : 'none yet'} />
+            </div>
+          </Section>
+
           {data.lines.map((l, i) => {
             const list = rows[l.lineId] ?? []
+            const qty = l.rolls.reduce((t, r) => t + r.qty, 0)
             return (
-              <section key={l.lineId} className="border-border overflow-hidden rounded-lg border" aria-label={`Rolls of ${l.item.name}`}>
-                <div className="bg-secondary/40 border-border flex flex-wrap items-baseline gap-x-3 gap-y-0.5 border-b px-3 py-2">
-                  <h3 className="text-foreground text-sm font-semibold">{l.item.name}</h3>
-                  <span className="text-muted-foreground font-mono text-xs">{l.item.code}</span>
-                  <span className="text-muted-foreground text-xs">{l.store}</span>
-                  {l.lot && (
-                    <span className="text-foreground ml-auto font-mono text-xs">
-                      Lot {l.lot} · {list.length} {list.length === 1 ? 'roll' : 'rolls'}
+              <Section
+                key={l.lineId}
+                icon={Package}
+                title={l.item.name}
+                actions={
+                  <>
+                    {l.lot && <span className="badge-neutral font-mono text-[11px]">Lot {l.lot}</span>}
+                    <span className="text-muted-foreground text-xs tabular-nums">
+                      {list.length} {list.length === 1 ? 'roll' : 'rolls'} · {qtyText(qty)} {l.item.uom}
                     </span>
-                  )}
-                </div>
+                  </>
+                }
+              >
+                <p className="text-muted-foreground mb-2.5 text-xs">
+                  <span className="font-mono">{l.item.code}</span> · {l.store}
+                </p>
                 <PackageRows
                   rows={list}
                   onChange={(next) => setRows((prev) => ({ ...prev, [l.lineId]: next as Row[] }))}
@@ -133,9 +222,8 @@ export function RollDetailsDialog({ grnId, onClose, onSaved }: { grnId: string; 
                   idPrefix={`rd-${i}`}
                   rollColumns
                   fixed
-                  bare
                 />
-              </section>
+              </Section>
             )
           })}
         </div>

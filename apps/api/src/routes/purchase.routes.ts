@@ -3872,12 +3872,17 @@ router.get('/grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res)
     select: {
       grnNumber: true,
       status: true,
+      grnDate: true,
+      challanNo: true,
+      supplier: { select: { name: true } },
+      po: { select: GRN_ORDER_SELECT },
       lines: {
         where: { rolls: { some: {} } },
         orderBy: { id: 'asc' },
         select: {
           id: true,
           batchNumber: true,
+          poLine: { select: { po: { select: GRN_ORDER_SELECT } } },
           item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           warehouse: { select: { name: true } },
           rolls: { orderBy: { sortOrder: 'asc' }, select: { id: true, rollNo: true, rollKey: true, qty: true, note: true } },
@@ -3891,6 +3896,10 @@ router.get('/grn/:id/rolls', requirePermission(MODULE, 'view'), async (req, res)
     data: {
       grnNumber: grn.grnNumber,
       status: grn.status,
+      grnDate: grn.grnDate,
+      challanNo: grn.challanNo,
+      supplier: grn.supplier?.name ?? null,
+      poNumbers: poNumbersText(ordersOfReceipt(grn)) || null,
       lines: grn.lines.map((l) => ({
         lineId: l.id,
         item: { code: l.item.code, name: l.item.name, uom: l.item.uom?.symbol ?? '' },
