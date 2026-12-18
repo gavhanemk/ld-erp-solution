@@ -173,7 +173,7 @@ export function PickList({
                           <span className="text-muted-foreground text-xs">Later</span>
                         )}
                       </td>
-                      <td className="text-primary px-3 py-2 font-mono text-xs font-semibold">{p.code}</td>
+                      <td className="text-primary whitespace-nowrap px-3 py-2 font-mono text-xs font-semibold">{p.code}</td>
                       <td className="px-3 py-2 text-xs">
                         {p.rack ? (
                           <span className="text-foreground inline-flex items-center gap-1 whitespace-nowrap">

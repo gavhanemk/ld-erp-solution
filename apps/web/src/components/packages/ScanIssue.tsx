@@ -54,6 +54,7 @@ export function ScanIssue({
   itemIds,
   onIssued,
   pick,
+  bare = false,
 }: {
   mrId?: string
   mrNumber?: string
@@ -64,6 +65,8 @@ export function ScanIssue({
   onIssued: (message: string, mrId: string) => void
   /** A packet chosen from the pick list: read as if its sticker had been scanned. */
   pick?: { code: string; n: number } | null
+  /** Without its own "Scan items to issue" heading: a titled panel around it already says so. */
+  bare?: boolean
 }) {
   const allowed = mrs ?? (mrId ? [{ id: mrId, mrNumber: mrNumber ?? '' }] : [])
   const [pkg, setPkg] = useState<PackageDetail | null>(null)
@@ -194,11 +197,13 @@ export function ScanIssue({
 
   return (
     <div ref={panel} className="relative z-20 space-y-3">
-      <p className="flex flex-wrap items-center gap-x-2 text-sm">
-        <ScanLine size={16} className="text-primary" />
-        <span className="font-semibold text-foreground">Scan items to issue</span>
-        <span className="text-xs text-muted-foreground">each sticker comes out of stock the moment you press Issue</span>
-      </p>
+      {!bare && (
+        <p className="flex flex-wrap items-center gap-x-2 text-sm">
+          <ScanLine size={16} className="text-primary" />
+          <span className="font-semibold text-foreground">Scan items to issue</span>
+          <span className="text-xs text-muted-foreground">each sticker comes out of stock the moment you press Issue</span>
+        </p>
+      )}
       {/* Typing finds this requisition's own items in stock: a word, a lot, a challan, a supplier. */}
       <StickerScanner
         key={round}

@@ -1,9 +1,10 @@
 'use client'
 
-import { useState } from 'react'
-import { AlertTriangle, CheckCircle2, ExternalLink, ScanLine } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { AlertTriangle, CheckCircle2, ClipboardList, ExternalLink, Package, ScanLine } from 'lucide-react'
 import { api } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { PickList } from './PickList'
 import { ScanIssue } from './ScanIssue'
 import { qtyText } from './packageTypes'
@@ -41,17 +42,30 @@ export const scanBlockOf = (err: unknown): ScanBlock | null => {
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 
+/** One field of the summary, as the requisition and order windows draw them: a small label over its value. */
+function Field({ label, children, sub }: { label: string; children: ReactNode; sub?: ReactNode }) {
+  return (
+    <div className="min-w-0 px-0 lg:px-4 lg:first:pl-0">
+      <div className="text-muted-foreground text-xs">{label}</div>
+      <div className="text-foreground mt-0.5 break-words font-semibold">{children}</div>
+      {sub && <div className="text-muted-foreground break-words text-sm">{sub}</div>}
+    </div>
+  )
+}
+
 /**
  * Issuing by scan, in a window of its own (18 Dec 2026, the owner: a refusal
  * under the line was too small to work in). Opens where a typed issue of
  * stickered stock was refused — the bulk issue, or one requisition's own
- * window — over it, so nothing behind is lost. For each line: what is still
- * to issue, a scan box, and every packet of the item in its store, oldest
- * first (the order FIFO holds the store to). Scan a sticker or press Issue
- * this on a packet, say how much, Issue: the stock comes down off that
- * sticker there and then. Several packets for one line, a part of one, and
- * several lines one after another all work here. The server's own checks
- * (FIFO, the owner of the stock, held packets) stay exactly as they are.
+ * window — over it, so nothing behind is lost. Laid out as the purchase order
+ * is: what is being issued, then the scan box, then every packet of the item
+ * in its store, oldest first (the order FIFO holds the store to), each panel
+ * the full width so a packet's number and note fit on one line. Scan a
+ * sticker or press Issue this on a packet, say how much, Issue: the stock
+ * comes down off that sticker there and then. Several packets for one line, a
+ * part of one, and several lines one after another all work here. The
+ * server's own checks (FIFO, the owner of the stock, held packets) stay
+ * exactly as they are.
  */
 export function ScanIssueModal({
   blocks,
@@ -103,7 +117,7 @@ export function ScanIssueModal({
   }
 
   if (!b) return null
-  const whose = b.ownership === 'CUSTOMER_OWNED' ? `${b.owner ?? 'the customer'}'s material` : 'our stock'
+  const whose = b.ownership === 'CUSTOMER_OWNED' ? `${b.owner ?? 'the customer'}'s material` : 'Our stock'
 
   return (
     <FormFrame
@@ -132,16 +146,16 @@ export function ScanIssueModal({
       }
     >
       <div className="space-y-4">
-        <div className="flex items-start gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5">
-          <AlertTriangle size={18} className="mt-0.5 shrink-0 text-amber-500" />
-          <div className="text-sm">
-            <p className="font-semibold text-foreground">Sticker scanning is required for this material.</p>
-            <p className="text-muted-foreground">
-              Stickered stock is never issued by a typed quantity, so every piece issued is recorded against its own sticker. Scan a sticker, or press <b>Issue this</b> on
-              a packet below, then say how much. Packets marked <b>Use first</b> came in earliest and go first.
-            </p>
-          </div>
-        </div>
+        <p className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-500" />
+          <span>
+            <b className="text-foreground">Sticker scanning is required for this material.</b>{' '}
+            <span className="text-muted-foreground">
+              Stickered stock is never issued by a typed quantity: scan a sticker, or press <b>Issue this</b> on a packet below, then say how much. Packets marked{' '}
+              <b>Use first</b> came in earliest and go first.
+            </span>
+          </span>
+        </p>
 
         {blocks.length > 1 && (
           <div className="flex flex-wrap gap-2" role="tablist" aria-label="Items to issue by scan">
@@ -154,8 +168,8 @@ export function ScanIssueModal({
                   role="tab"
                   aria-selected={i === active}
                   onClick={() => setActive(i)}
-                  className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors ${
-                    i === active ? 'border-primary bg-primary/10 ring-primary/30 ring-2' : 'border-border hover:border-primary/50'
+                  className={`bg-card flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors ${
+                    i === active ? 'border-primary ring-primary/30 ring-2' : 'border-border hover:border-primary/50'
                   }`}
                 >
                   {done ? <CheckCircle2 size={15} className="shrink-0 text-emerald-500" /> : <ScanLine size={15} className="text-primary shrink-0" />}
@@ -171,85 +185,86 @@ export function ScanIssueModal({
           </div>
         )}
 
-        <section className="border-border overflow-hidden rounded-lg border" aria-label={`Issue ${b.itemName} by scan`}>
-          <div className="bg-secondary/40 border-border flex flex-wrap items-start justify-between gap-3 border-b px-4 py-3">
-            <div className="min-w-0">
-              <p className="text-foreground text-base font-semibold">
-                <span className="text-muted-foreground mr-2 font-mono text-xs font-normal">{b.itemCode}</span>
-                {b.itemName}
-                {b.shade && <span className="text-muted-foreground ml-2 text-xs font-normal">{b.shade}</span>}
-              </p>
-              <p className="text-muted-foreground text-sm">
-                {[b.store, whose].filter(Boolean).join(' · ')}
-              </p>
-              <p className="text-muted-foreground mt-0.5 text-sm">
-                For <span className="text-foreground font-mono font-semibold">{b.mrNumber}</span> · {b.department}
-                {b.moNumber ? ` · ${b.moNumber}` : ''}
-                <a
-                  href={`/inventory/requisitions?open=${encodeURIComponent(b.mrId)}`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-primary ml-3 inline-flex items-center gap-1 text-xs font-semibold hover:underline"
-                >
-                  Open {b.mrNumber} on its own <ExternalLink size={12} />
-                </a>
-              </p>
-            </div>
-            <div className="text-right">
-              <p className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">Still to issue</p>
+        <Section
+          icon={ClipboardList}
+          title="What is being issued"
+          actions={
+            <a
+              href={`/inventory/requisitions?open=${encodeURIComponent(b.mrId)}`}
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+            >
+              Open {b.mrNumber} on its own <ExternalLink size={12} />
+            </a>
+          }
+        >
+          <div className="grid grid-cols-2 items-center gap-x-6 gap-y-3 text-sm sm:grid-cols-4 lg:divide-x lg:divide-border lg:gap-x-0">
+            <Field label="Item" sub={b.shade ?? <span className="font-mono text-xs">{b.itemCode}</span>}>
+              {b.itemName}
+            </Field>
+            <Field label="From store" sub={whose}>
+              {b.store ?? '—'}
+            </Field>
+            <Field label="Requisition" sub={[b.department, b.moNumber].filter(Boolean).join(' · ')}>
+              <span className="font-mono">{b.mrNumber}</span>
+            </Field>
+            <div className="min-w-0 lg:px-4">
+              <div className="text-muted-foreground text-xs">Still to issue</div>
               {isDone(b) ? (
-                <p className="flex items-center justify-end gap-1.5 text-lg font-bold text-emerald-600">
+                <div className="mt-0.5 flex items-center gap-1.5 text-lg font-bold text-emerald-600">
                   <CheckCircle2 size={18} /> Issued in full
-                </p>
+                </div>
               ) : (
-                <p className="text-foreground text-2xl font-bold tabular-nums">
-                  {qtyText(left(b))} <span className="text-muted-foreground text-sm font-normal">{b.unit}</span>
-                </p>
+                <div className="text-foreground text-2xl font-bold leading-tight tabular-nums">
+                  {qtyText(left(b))} <span className="text-muted-foreground text-sm font-semibold">{b.unit}</span>
+                </div>
               )}
             </div>
           </div>
+        </Section>
 
-          <div className="grid gap-4 p-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-            <div className="min-w-0">
-              {isDone(b) ? (
-                <p className="rounded-lg bg-emerald-500/10 px-3 py-3 text-sm text-foreground">
-                  Everything {b.mrNumber} asked for of {b.itemName} has been issued.
-                  {doneCount < blocks.length ? ' Pick the next item above.' : ' Press Done to go back.'}
-                </p>
-              ) : (
-                <ScanIssue
-                  key={b.lineId}
-                  mrId={b.mrId}
-                  mrNumber={b.mrNumber}
-                  itemIds={[b.itemId]}
-                  pick={picks[b.lineId] ?? null}
-                  onIssued={(message, mrId) => void issued(message, mrId)}
-                />
-              )}
-            </div>
-            <div className="min-w-0">
-              <p className="text-foreground mb-2 text-sm font-semibold">
-                Packets in {b.store ?? 'the store'} <span className="text-muted-foreground text-xs font-normal">oldest first · the order they go out in</span>
-              </p>
-              <PickList
-                item={b.itemName}
-                code={b.itemCode}
-                shade={b.shade ?? undefined}
-                itemId={b.itemId}
-                warehouseId={b.warehouseId}
-                store={b.store ?? ''}
-                ownership={b.ownership}
-                ownerCustomerId={b.ownerCustomerId}
-                owner={b.owner}
-                unit={b.unit}
-                owed={isDone(b) ? undefined : left(b)}
-                refreshKey={refresh[b.lineId] ?? 0}
-                onPick={(code) => setPicks((p) => ({ ...p, [b.lineId]: { code, n: Date.now() } }))}
-                bare
-              />
-            </div>
-          </div>
-        </section>
+        <Section icon={ScanLine} title="Scan a sticker" actions={<span className="text-muted-foreground text-xs">it comes out of stock the moment you press Issue</span>}>
+          {isDone(b) ? (
+            <p className="rounded-lg bg-emerald-500/10 px-3 py-3 text-sm text-foreground">
+              Everything {b.mrNumber} asked for of {b.itemName} has been issued.
+              {doneCount < blocks.length ? ' Pick the next item above.' : ' Press Done to go back.'}
+            </p>
+          ) : (
+            <ScanIssue
+              key={b.lineId}
+              mrId={b.mrId}
+              mrNumber={b.mrNumber}
+              itemIds={[b.itemId]}
+              pick={picks[b.lineId] ?? null}
+              onIssued={(message, mrId) => void issued(message, mrId)}
+              bare
+            />
+          )}
+        </Section>
+
+        <Section
+          icon={Package}
+          title={`Packets in ${b.store ?? 'the store'}`}
+          actions={<span className="text-muted-foreground text-xs">oldest first · the order they go out in</span>}
+        >
+          <PickList
+            item={b.itemName}
+            code={b.itemCode}
+            shade={b.shade ?? undefined}
+            itemId={b.itemId}
+            warehouseId={b.warehouseId}
+            store={b.store ?? ''}
+            ownership={b.ownership}
+            ownerCustomerId={b.ownerCustomerId}
+            owner={b.owner}
+            unit={b.unit}
+            owed={isDone(b) ? undefined : left(b)}
+            refreshKey={refresh[b.lineId] ?? 0}
+            onPick={(code) => setPicks((p) => ({ ...p, [b.lineId]: { code, n: Date.now() } }))}
+            bare
+          />
+        </Section>
       </div>
     </FormFrame>
   )
