@@ -8847,6 +8847,11 @@ model StockPackage {
   /// on "Ready to print".
   printCount      Int            @default(0)
   lastPrintedAt   DateTime?
+  /// The sticker link address its last print carried in the QR (19 Dec 2026):
+  /// "" for the bare code — every sticker printed before then — or the
+  /// address it pointed at. The sticker drawn on a screen uses it, so it is
+  /// always the one on the roll, whatever Settings → Company says now.
+  printedLinkAddress String?
   grnLineId       String?
   /// The purchase roll it is (10 Dec 2026), or a piece of after a split.
   grnRollId       String?
