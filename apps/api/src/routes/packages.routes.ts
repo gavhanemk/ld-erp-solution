@@ -55,6 +55,7 @@ import {
   normaliseCode,
   normaliseRack,
   packageRule,
+  peekPackageCodes,
   positionOf,
   recordPackageMove,
   round3,
@@ -1201,6 +1202,21 @@ router.get('/find/options', requirePermission(MODULE, 'view'), async (_req, res)
 router.get('/racks', requirePermission(MODULE, 'view'), async (req, res) => {
   const warehouseId = typeof req.query.warehouseId === 'string' ? req.query.warehouseId : null
   res.json({ success: true, data: await racksIn(prisma, warehouseId) })
+})
+
+/**
+ * The sticker number each package being typed out now would get, shown
+ * before anything is saved (owner, 18 Dec 2026) — same idea as a GRN number
+ * preview. Nothing is reserved: saving still hands them out for real, so two
+ * windows previewing at once can show the same numbers, and whichever saves
+ * first takes them.
+ */
+router.get('/next-codes', requirePermission(MODULE, 'view'), async (req, res) => {
+  const itemCode = typeof req.query.itemCode === 'string' ? req.query.itemCode.trim() : ''
+  const count = Math.max(0, Math.min(1000, Number(req.query.count) || 0))
+  if (!itemCode || !count) return res.json({ success: true, data: { codes: [] } })
+  const codes = await prisma.$transaction((tx) => peekPackageCodes(tx, { code: itemCode }, count))
+  res.json({ success: true, data: { codes } })
 })
 
 /**

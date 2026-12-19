@@ -57,6 +57,7 @@ export function PackageRows({
   bare = false,
   customerColumns = false,
   packName = 'Roll',
+  previewCodes,
 }: {
   rows: SizeRow[]
   onChange: (rows: SizeRow[]) => void
@@ -70,6 +71,14 @@ export function PackageRows({
   noteLabel?: string
   /** Each row is a roll: Roll · Unique Key · Qty · Note. */
   rollColumns?: boolean
+  /**
+   * The sticker code each row would be given, lined up with `rows` — read
+   * before saving, from the same count saving itself takes from, so it is
+   * shown as what it is: likely, not fixed (opening stock, the owner, 18 Dec
+   * 2026). Ignored with `rollColumns`, which already carries its own
+   * (different) Unique Key column.
+   */
+  previewCodes?: Array<string | null>
   /**
    * The rows are saved rolls whose details only change (Roll details): no
    * quantity typed, none added or taken off, each named by its roll number.
@@ -102,6 +111,13 @@ export function PackageRows({
   const what = rollColumns ? packName.toLowerCase() : 'package'
   // A row's number in its labels: the roll's own when the list is fixed (rolls 1, 2, 4), else its place.
   const no = (r: SizeRow, i: number) => (fixed && r.rollNo ? r.rollNo : i + 1)
+  // previewCodes is one per row with a real quantity, in that order — an
+  // empty row (still being typed, or waiting to be filled) gets none.
+  const previewIdx: Array<number | null> = []
+  if (previewCodes) {
+    let n = 0
+    for (const r of rows) previewIdx.push(Number(r.qty) > 0 ? n++ : null)
+  }
   const text = (col: Col, i: number, value: string, patch: (v: string) => Partial<SizeRow>, label: string, placeholder: string, maxLength: number) => (
     <input
       id={`${idPrefix}-${col}-${i}`}
@@ -124,6 +140,7 @@ export function PackageRows({
             <tr className="bg-secondary">
               <th style={{ width: rollColumns ? 64 : 44 }}>{rollColumns ? packName : '#'}</th>
               {rollColumns && <th style={{ width: customerColumns ? 230 : 250 }}>Unique Key</th>}
+              {previewCodes && !rollColumns && <th style={{ width: 190 }}>Unique Key</th>}
               {customerColumns && <th style={{ width: 150 }}>Customer barcode</th>}
               {customerColumns && <th style={{ width: 150 }}>Design · lot</th>}
               <th style={{ width: withNotes ? (rollColumns ? 130 : 160) : undefined, textAlign: 'right' }}>
@@ -143,6 +160,17 @@ export function PackageRows({
                 {rollColumns && (
                   <td className="truncate font-mono text-xs" title={r.rollKey || undefined}>
                     {r.rollKey || <span className="text-muted-foreground font-sans italic">given on save</span>}
+                  </td>
+                )}
+                {previewCodes && !rollColumns && (
+                  <td className="truncate font-mono text-xs text-muted-foreground" title={previewIdx[i] != null ? (previewCodes[previewIdx[i]!] ?? undefined) : undefined}>
+                    {previewIdx[i] == null ? (
+                      '—'
+                    ) : previewCodes[previewIdx[i]!] ? (
+                      previewCodes[previewIdx[i]!]
+                    ) : (
+                      <span className="italic">given on save</span>
+                    )}
                   </td>
                 )}
                 {customerColumns && (

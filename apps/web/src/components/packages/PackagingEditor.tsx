@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Boxes, ClipboardPaste, Loader2, Package, Printer } from 'lucide-react'
+import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -168,6 +169,7 @@ export function PackagingEditor({
   idPrefix = 'packing',
   methods,
   tried = false,
+  itemCode,
 }: {
   value: PackValue
   onChange: (v: PackValue) => void
@@ -188,6 +190,13 @@ export function PackagingEditor({
   methods?: PackMethod[]
   /** Save was pressed: what stops it is said loudly. */
   tried?: boolean
+  /**
+   * The item each package is of: with it, the sticker code each row would be
+   * given shows as it is typed, read before anything is saved (the owner, 18
+   * Dec 2026). Without it (an item not made yet, on an import) no preview is
+   * shown — there is nothing yet to read one for.
+   */
+  itemCode?: string
 }) {
   const [pasting, setPasting] = useState(false)
   const [pasted, setPasted] = useState('')
@@ -197,6 +206,25 @@ export function PackagingEditor({
   // Into "Different sizes", what was worked out so far is the start: change any row that differs.
   const switchTo = (method: PackMethod) => set(method === 'LIST' && value.method !== 'LIST' && plan.qtys.length > 1 ? { method, rows: rowsOf(plan.qtys) } : { method })
   const hint = value.method === 'LATER' && laterText ? laterText : PACK_METHODS.find((m) => m.value === value.method)?.hint
+
+  // The sticker code each row's package would be given — read again whenever
+  // how many packages there would be changes, not on every keystroke in an
+  // already-filled box. Nothing is reserved by looking (peekPackageCodes):
+  // a package stickered elsewhere in between takes the number shown here.
+  const [previewCodes, setPreviewCodes] = useState<string[] | null>(null)
+  const previewCount = value.method === 'LIST' ? plan.qtys.length : 0
+  useEffect(() => {
+    if (!itemCode || !previewCount) return setPreviewCodes(null)
+    let live = true
+    api
+      .get<{ data: { codes: string[] } }>(`/packages/next-codes?itemCode=${encodeURIComponent(itemCode)}&count=${previewCount}`)
+      .then((r) => live && setPreviewCodes(r.data.codes))
+      .catch(() => live && setPreviewCodes(null))
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemCode, previewCount])
 
   return (
     <div className="space-y-3">
@@ -298,7 +326,15 @@ export function PackagingEditor({
               </button>
             </div>
           )}
-          <PackageRows rows={value.rows} onChange={(rows) => set({ rows })} unit={unit} idPrefix={idPrefix} noteLabel={noteLabel} max={1000} />
+          <PackageRows
+            rows={value.rows}
+            onChange={(rows) => set({ rows })}
+            unit={unit}
+            idPrefix={idPrefix}
+            noteLabel={noteLabel}
+            max={1000}
+            previewCodes={itemCode ? previewCodes ?? [] : undefined}
+          />
         </div>
       )}
 
@@ -359,6 +395,7 @@ export function PackagingDialog({
   onSave,
   onSaveAndPrint,
   onClose,
+  itemCode,
 }: {
   title: string
   subtitle: ReactNode
@@ -379,6 +416,8 @@ export function PackagingDialog({
   /** "Save & print" beside it, when there are stickers to print. */
   onSaveAndPrint?: (plan: PackPlan, value: PackValue) => void
   onClose: () => void
+  /** With it, "Different sizes" shows each row's own sticker code as it is typed. */
+  itemCode?: string
 }) {
   const [value, setValue] = useState<PackValue>(!allowLater && initial.method === 'LATER' ? { ...initial, method: 'ONE' } : initial)
   const [tried, setTried] = useState(false)
@@ -397,7 +436,7 @@ export function PackagingDialog({
       icon={Package}
       title={title}
       subtitle={subtitle}
-      width={value.method === 'LIST' ? 'max-w-2xl' : 'max-w-xl'}
+      width={value.method === 'LIST' ? 'max-w-3xl' : 'max-w-xl'}
       primaryInHeader={false}
       error={error}
       busy={busy}
@@ -437,6 +476,7 @@ export function PackagingDialog({
             noteLabel={noteLabel}
             countForLater={countForLater}
             laterText={laterText}
+            itemCode={itemCode}
           />
       </Section>
     </FormFrame>

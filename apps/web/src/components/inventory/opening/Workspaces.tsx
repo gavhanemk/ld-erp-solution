@@ -1341,6 +1341,7 @@ function PackedAs({ item, lot, qty, row, onChange }: { item: MaterialOption; lot
             setOpen(false)
           }}
           onClose={() => setOpen(false)}
+          itemCode={item.code}
         />
       )}
     </>

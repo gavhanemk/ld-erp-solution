@@ -719,6 +719,7 @@ function ImportOpeningStock() {
             void check(file, date, next, resolve, false)
           }}
           onClose={() => setPacking(null)}
+          itemCode={packing.item?.code}
         />
       )}
 
