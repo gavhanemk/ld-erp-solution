@@ -154,7 +154,11 @@ const columnsFor = (l: ListDef): Column<DropdownValue>[] => [
     ? [{ key: 'behavesAs', header: 'Works like', render: (r: DropdownValue) => <span className="text-muted-foreground">{worksLike(r.behavesAs)}</span> }]
     : l.key === 'GARMENT_TYPE'
       ? [{ key: 'behavesAs', header: 'Short code', render: (r: DropdownValue) => <span className="font-mono text-xs">{r.behavesAs ?? '—'}</span> }]
-      : []),
+      : l.key === 'CITY'
+        ? [{ key: 'behavesAs', header: 'PIN Code', render: (r: DropdownValue) => <span className="font-mono text-xs">{r.behavesAs ?? '—'}</span> }]
+        : l.key === 'STATE'
+          ? [{ key: 'behavesAs', header: 'GST Code', render: (r: DropdownValue) => <span className="font-mono text-xs">{r.behavesAs ?? '—'}</span> }]
+          : []),
   { key: 'isActive', header: 'Status', render: (r) => <ActiveBadge isActive={r.isActive} /> },
 ]
 

@@ -34,7 +34,7 @@ export const brokerFormFields: FormField[] = [
   { name: 'pan', label: 'PAN', section: 'Identity & Contact', placeholder: 'AAACL1234M (for TDS)', uppercase: true },
   { name: 'address', label: 'Address', type: 'textarea', section: 'Address', span: 2, rows: 1 },
   cityField('Address'),
-  stateField('Address'),
+  stateField('Address', 'stateCode'),
   {
     name: 'brokeragePercent',
     label: 'Brokerage %',

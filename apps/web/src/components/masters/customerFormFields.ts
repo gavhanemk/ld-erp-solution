@@ -54,8 +54,8 @@ export const customerFormFields: FormField[] = [
   { name: 'email', label: 'Email', section: 'Identity & Contact', placeholder: 'accounts@example.com' },
   { name: 'billingAddress', label: 'Billing Address', type: 'textarea', section: 'Address', span: 2, rows: 1 },
   { name: 'shippingAddress', label: 'Shipping Address', type: 'textarea', section: 'Address', span: 2, rows: 1 },
-  billingCityField('Address'),
-  billingStateField('Address'),
+  billingCityField('Address', 'billingPincode'),
+  billingStateField('Address', 'billingStateCode'),
   { name: 'billingPincode', label: 'PIN Code', section: 'Address', placeholder: '395010' },
   {
     name: 'shippingStateCode',
