@@ -40,6 +40,7 @@ import {
 import { ApiError, can, masterResource, type Paginated, type Single } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
+import { NO_AUTOFILL } from '@/lib/autofill'
 import { looksLikeSameName } from '@ld-erp/shared'
 import { DuplicateConfirmDialog, type DuplicateMatch } from '@/components/masters/DuplicateConfirmDialog'
 import { Section } from '@/components/purchase/Section'
@@ -1391,6 +1392,7 @@ function Field({
           rows={field.rows ?? 2}
           className={inputClass}
           placeholder={hint}
+          autoComplete={NO_AUTOFILL}
           value={String(value ?? '')}
           onChange={(e) => onChange(e.target.value)}
         />
@@ -1453,6 +1455,7 @@ function Field({
           decimals
           className={inputClass}
           placeholder={hint}
+          autoComplete={NO_AUTOFILL}
           value={String(value ?? '')}
           min={field.min ?? 0}
           max={field.max}
@@ -1468,6 +1471,7 @@ function Field({
             max={type === 'number' ? field.max : undefined}
             className={inputClass}
             placeholder={hint}
+            autoComplete={NO_AUTOFILL}
             value={String(value ?? '')}
             onChange={(e) => onChange(e.target.value)}
             // The minus key does nothing where a number cannot be negative.
