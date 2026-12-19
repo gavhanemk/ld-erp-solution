@@ -1,10 +1,10 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Loader2, MapPin, ScanLine } from 'lucide-react'
 import { api } from '@/lib/api'
-import { QrCode } from './QrCode'
-import { packLabel, packWord, qtyText } from './packageTypes'
+import { StickerFace } from './StickerFace'
+import { packWord, qtyText } from './packageTypes'
 
 /** The one packet FIFO lets go next, as /packages/pick sends it. */
 interface First {
@@ -37,6 +37,7 @@ const ago = (days: number) => (days === 0 ? 'today' : days === 1 ? 'yesterday' :
  * same as scanning it. FIFO picks it: the packet that came in earliest.
  */
 export function StickerToUse({
+  mrId,
   itemId,
   warehouseId,
   ownership,
@@ -48,7 +49,10 @@ export function StickerToUse({
   owner,
   refreshKey,
   onUse,
+  onFirst,
 }: {
+  /** The requisition it is for: only a packet it may take is offered (its MO's brand, or central). */
+  mrId: string
   itemId: string
   warehouseId: string
   ownership: 'OWNED' | 'CUSTOMER_OWNED'
@@ -63,20 +67,29 @@ export function StickerToUse({
   /** Changes when the stock may have: the packet is looked up again. */
   refreshKey: string | number
   onUse: (code: string) => void
+  /** Told which sticker this is (null: none), so another button can take the very same one. */
+  onFirst?: (code: string | null) => void
 }) {
   const [first, setFirst] = useState<First | null | undefined>(undefined)
+  const tell = useRef(onFirst)
+  tell.current = onFirst
 
   useEffect(() => {
     let live = true
-    const qs = new URLSearchParams({ itemId, warehouseId, ownership, ...(ownerCustomerId ? { ownerCustomerId } : {}) })
+    const qs = new URLSearchParams({ itemId, warehouseId, ownership, mrId, ...(ownerCustomerId ? { ownerCustomerId } : {}) })
+    const found = (p: First | null) => {
+      if (!live) return
+      setFirst(p)
+      tell.current?.(p?.code ?? null)
+    }
     api
       .get<{ data: { packages: First[] } }>(`/packages/pick?${qs}`)
-      .then((r) => live && setFirst(r.data.packages.find((p) => p.takeFirst) ?? null))
-      .catch(() => live && setFirst(null))
+      .then((r) => found(r.data.packages.find((p) => p.takeFirst) ?? null))
+      .catch(() => found(null))
     return () => {
       live = false
     }
-  }, [itemId, warehouseId, ownership, ownerCustomerId, refreshKey])
+  }, [mrId, itemId, warehouseId, ownership, ownerCustomerId, refreshKey])
 
   if (first === undefined) {
     return (
@@ -91,28 +104,20 @@ export function StickerToUse({
   const kind = packWord(first.packType).toLowerCase()
   return (
     <div className="flex flex-col gap-4 rounded-lg border border-border bg-card p-3 sm:flex-row sm:items-start">
-      {/* The sticker as printed: white, black ink, its number across the top, its QR on the left. */}
-      <div className="w-full max-w-[320px] shrink-0 self-center rounded-md border-2 border-black bg-white p-2 text-black shadow-sm sm:self-start" aria-label={`Sticker ${first.code}`}>
-        {owner && <div className="-mx-2 -mt-2 mb-1.5 rounded-t-[3px] bg-black px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">Job Work In · {owner}</div>}
-        <div className="flex items-baseline justify-between gap-2 border-b border-black pb-1">
-          <span className="break-all font-mono text-[13px] font-bold leading-tight">{first.code}</span>
-          <span className="shrink-0 text-[10px] font-bold uppercase">{packLabel(first.packType)}</span>
-        </div>
-        <div className="mt-2 flex gap-2.5">
-          <div className="shrink-0">
-            <QrCode text={first.qr ?? first.code} size="132px" />
-          </div>
-          <div className="min-w-0 space-y-1">
-            <div className="line-clamp-2 text-[13px] font-bold leading-tight">{item}</div>
-            {shade && <div className="text-[11px] font-semibold leading-tight">{shade}</div>}
-            <div className="text-2xl font-extrabold leading-none">
-              {qtyText(first.qty)} <span className="text-sm font-bold">{unit}</span>
-            </div>
-            {first.lotNo && <div className="break-all text-[11px] font-bold leading-tight">Lot {first.lotNo}</div>}
-            {first.rack && <div className="text-[11px] font-bold leading-tight">Rack {first.rack}</div>}
-            <div className="text-[11px] leading-tight">{store}</div>
-          </div>
-        </div>
+      <div className="self-center sm:self-start">
+        <StickerFace
+          code={first.code}
+          qr={first.qr}
+          packType={first.packType}
+          item={item}
+          shade={shade}
+          qty={first.qty}
+          unit={unit}
+          lotNo={first.lotNo}
+          rack={first.rack}
+          store={store}
+          owner={owner}
+        />
       </div>
 
       <div className="min-w-0 flex-1 space-y-2.5">

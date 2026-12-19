@@ -79,7 +79,6 @@ import { lotsByItem } from '../services/customerGrn.service'
 import { onceFor } from '../lib/onceFor'
 import { demandByItemOwner, findOptions, findPackages, findSchema } from '../services/packageFind.service'
 import { customerRollOfPackage } from '../services/customerRolls.service'
-import { WRONG_MOBILE_SESSION } from '../services/sticker/mobileIssueScope'
 import { fillJobCardBlanks } from '../services/jobCard.service'
 import { ITEM_SHADE } from '../lib/fabric'
 import { rollPlace } from '../services/purchaseRolls.service'
@@ -477,6 +476,8 @@ const pickSchema = z.object({
   warehouseId: z.string().min(1),
   ownership: z.enum(['OWNED', 'CUSTOMER_OWNED']).optional(),
   ownerCustomerId: z.string().optional().nullable(),
+  /** Picking for this requisition: only the rolls it may take (its MO's brand and central), as the issue itself checks. */
+  mrId: z.string().optional(),
 })
 
 /**
@@ -493,18 +494,23 @@ const pickSchema = z.object({
 router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
   const q = pickSchema.parse(req.query)
   const spot = { itemId: q.itemId, warehouseId: q.warehouseId, ownership: q.ownership ?? 'OWNED', ownerCustomerId: q.ownerCustomerId || null }
-  const [rows, pos, company] = await Promise.all([
+  const [rows, pos, company, forMr] = await Promise.all([
     prisma.stockPackage.findMany({
       where: { ...spot, status: 'IN_STOCK' },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
       take: 500,
-      select: { id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true },
+      select: { id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true, brandId: true },
     }),
     positionOf(prisma, spot),
     prisma.company.findFirst({ select: { stickerLinkAddress: true } }),
+    q.mrId ? prisma.materialRequisition.findUnique({ where: { id: q.mrId }, select: { mo: { select: { brandId: true } } } }) : null,
   ])
+  // For a requisition, the shares its issue may take — the same rule as POST /:id/issue: an MO's own
+  // brand's rolls and central ones for our stock, central alone otherwise. Another brand's earmarked
+  // roll is neither offered nor counted first, so "use first" is always one that can actually go.
+  const shares: Array<string | null> | null = q.mrId ? (spot.ownership === 'OWNED' && forMr?.mo?.brandId ? [forMr.mo.brandId, null] : [null]) : null
   // Rejected (R) and waiting for inspection (Q) are held: never offered to take.
-  const usable = rows.filter((r) => r.grade !== 'R' && r.grade !== 'Q')
+  const usable = rows.filter((r) => r.grade !== 'R' && r.grade !== 'Q' && (!shares || shares.includes(r.brandId ?? null)))
   const held = rows.filter((r) => r.grade === 'R' || r.grade === 'Q')
   // Oldest first, exactly as FIFO itself enforces it (olderPackage): received
   // time, then package number for two off the same receipt at the same instant
@@ -1518,10 +1524,6 @@ router.post('/:id/rack', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 /** Issuing from a scanned package against a requisition. The rest stays in the package. */
 router.post('/:id/issue', allowedOnAnyOf(['inventory.requisitions'], 'edit', 'issue material against a requisition'), async (req: AuthRequest, res) => {
   const data = issueSchema.parse(req.body)
-  // A mobile issue session only ever issues the one requisition it was opened for.
-  if (req.user?.mobileIssueMrId && req.user.mobileIssueMrId !== data.mrId) {
-    throw new AppError(WRONG_MOBILE_SESSION, 403, 'NOT_FOR_MOBILE_ISSUE')
-  }
   await assertLineQtyFitsUnits(prisma, 'package', [{ lineId: req.params.id, qty: data.qty, what: 'From the package' }])
   // Kept for the audit trail of a first issue; a repeat writes none.
   let audit: { mr: unknown; handedOver: unknown } | null = null

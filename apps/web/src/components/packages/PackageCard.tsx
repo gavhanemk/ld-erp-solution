@@ -28,6 +28,7 @@ import { RollDetailsDialog } from '@/components/purchase/RollDetailsDialog'
 import { RackInput } from './RackInput'
 import { FifoOverride, isFifoStop } from './FifoOverride'
 import { FloorPanel } from './FloorPanel'
+import { IssueStep } from './IssueStep'
 import { PACK_TYPES, STATUS, openPrintTab, packLabel, packWord, printLabels, printOutward, qtyText, type OutwardRef, type PackageDetail } from './packageTypes'
 
 /** What an action prints: a label for stock that went out, and the stickers that changed. */
@@ -380,19 +381,32 @@ export function PackageCard({
           <p className="text-sm text-muted-foreground">This package has nothing in it, so it cannot be issued, moved or split.</p>
         )}
         {live && action === 'issue' && (
-          <IssuePanel
+          // The same issue step as the requisition window's, so a phone and a desk read alike.
+          <IssueStep
+            key={pkg.qty}
             pkg={pkg}
+            lines={pkg.requisitions}
             busy={busy}
+            none={
+              <div className="rounded-lg border border-dashed border-border p-5 text-center text-sm text-muted-foreground">
+                No approved requisition is waiting for {pkg.item.name}.{' '}
+                <Link href="/inventory/requisitions" className="font-semibold text-primary hover:underline">
+                  Material Requisitions
+                </Link>{' '}
+                is where one is raised and approved.
+              </div>
+            }
             // A label for what goes to the floor. What stays keeps its sticker:
             // "Print label" above prints it again with the balance, if wanted.
-            onIssue={(b) =>
-              run('issue', b, (d) =>
+            onConfirm={({ line, qty, toContractorId }) => {
+              const b = { mrId: line.mrId, lineId: line.lineId, qty, ...(toContractorId !== undefined ? { toContractorId } : {}) }
+              void run('issue', b, (d) =>
                 // A roll kept tracked on the floor keeps its sticker; part of one goes on a sticker of its own, to print.
                 pkg.keepsOnFloor
                   ? { ids: d.newSticker ? [d.newSticker.id] : [] }
                   : { out: { type: 'MR', id: b.mrId, q: `${b.lineId}:${b.qty}:${pkg.warehouse.id}` }, ids: [] },
               )
-            }
+            }}
           />
         )}
         {live && action === 'move' && (
@@ -469,125 +483,6 @@ function QtyBox({
               : 'The package will be empty.'
             : `${qtyText(max)} ${unit} in the package.`}
       </p>
-    </div>
-  )
-}
-
-type Receivers = { department: { id: string; name: string }; contractors: Array<{ id: string; label: string; onOrder: boolean }>; default: { kind: string; id: string } }
-
-function IssuePanel({
-  pkg,
-  busy,
-  onIssue,
-}: {
-  pkg: PackageDetail
-  busy: boolean
-  onIssue: (b: { mrId: string; lineId: string; qty: number; toContractorId?: string | null }) => void
-}) {
-  // One requisition waiting: it is chosen, with what it still wants (or all the package has).
-  const only = pkg.requisitions.length === 1 ? pkg.requisitions[0] : null
-  const [lineId, setLineId] = useState(only?.lineId ?? '')
-  const [qty, setQty] = useState(only ? String(Math.min(only.owed, pkg.qty)) : '')
-  const line = pkg.requisitions.find((r) => r.lineId === lineId)
-  const n = Number(qty) || 0
-  // "To whom" (docs/16 R2): a roll kept tracked on the floor goes to a contractor or the department.
-  const [receivers, setReceivers] = useState<Receivers | null>(null)
-  const [toWhom, setToWhom] = useState('')
-  useEffect(() => {
-    setReceivers(null)
-    if (!pkg.keepsOnFloor || !line) return
-    api
-      .get<{ data: Receivers }>(`/packages/requisitions/${line.mrId}/receivers`)
-      .then((r) => {
-        setReceivers(r.data)
-        setToWhom(r.data.default.kind === 'CONTRACTOR' ? r.data.default.id : '')
-      })
-      .catch(() => setReceivers(null))
-  }, [pkg.keepsOnFloor, line?.mrId]) // eslint-disable-line react-hooks/exhaustive-deps
-  const toName = receivers ? (receivers.contractors.find((c) => c.id === toWhom)?.label ?? receivers.department.name) : null
-
-  if (!pkg.requisitions.length) {
-    return (
-      <div className="rounded-lg border border-dashed border-border p-5 text-center text-sm text-muted-foreground">
-        No approved requisition is waiting for {pkg.item.name}.{' '}
-        <Link href="/inventory/requisitions" className="font-semibold text-primary hover:underline">
-          Material Requisitions
-        </Link>{' '}
-        is where one is raised and approved.
-      </div>
-    )
-  }
-
-  return (
-    <div className="space-y-4">
-      <div>
-        <p className="form-label">Issue against</p>
-        <div className="grid gap-2 md:grid-cols-2">
-          {pkg.requisitions.map((r) => (
-            <button
-              key={r.lineId}
-              type="button"
-              onClick={() => {
-                setLineId(r.lineId)
-                if (!qty) setQty(String(Math.min(r.owed, pkg.qty)))
-              }}
-              className={`rounded-lg border p-3 text-left transition-colors ${
-                lineId === r.lineId ? 'border-primary bg-primary/10 ring-2 ring-primary/30' : 'border-border hover:border-primary/50'
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-mono font-semibold text-foreground">{r.mrNumber}</span>
-                <span className="text-sm font-semibold text-foreground">
-                  wants {qtyText(r.owed)} {pkg.unit}
-                </span>
-              </div>
-              <div className="mt-0.5 text-sm text-muted-foreground">
-                {r.department}
-                {r.moNumber ? ` · ${r.moNumber}` : ''}
-                {r.soNumber ? ` · ${r.soNumber}` : ''}
-                {r.styleNo ? ` · Style ${r.styleNo}` : ''}
-                {r.requiredDate ? ` · by ${day(r.requiredDate)}` : ''}
-              </div>
-            </button>
-          ))}
-        </div>
-      </div>
-      {line && (
-        <>
-          <QtyBox value={qty} onChange={setQty} max={pkg.qty} unit={pkg.unit} label="Issue Quantity" />
-          {n > line.owed + 1e-9 && (
-            <p className="text-sm text-red-400">
-              {line.mrNumber} only wants {qtyText(line.owed)} {pkg.unit} more.
-            </p>
-          )}
-          {pkg.keepsOnFloor && receivers && (
-            <div className="max-w-md">
-              <label className="form-label">Issue To</label>
-              <SmartSelect className="form-input h-12" value={toWhom} onChange={(e) => setToWhom(e.target.value)}>
-                <option value="">{receivers.department.name} department</option>
-                {receivers.contractors.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.label}
-                    {c.onOrder ? ' (on this order)' : ''}
-                  </option>
-                ))}
-              </SmartSelect>
-              <p className="mt-1 text-sm text-muted-foreground">
-                This roll stays tracked on the floor{n > 0 && n < pkg.qty - 1e-9 ? '; the part issued gets a sticker of its own, which opens for printing' : ''}. It is theirs once they count it in.
-              </p>
-            </div>
-          )}
-          <button
-            type="button"
-            className="btn-primary h-12 w-full justify-center text-base sm:w-auto"
-            disabled={busy || !(n > 0) || n > pkg.qty + 1e-9 || n > line.owed + 1e-9}
-            onClick={() => onIssue({ mrId: line.mrId, lineId: line.lineId, qty: n, ...(pkg.keepsOnFloor ? { toContractorId: toWhom || null } : {}) })}
-          >
-            {busy ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
-            Issue {n > 0 ? `${qtyText(n)} ${pkg.unit}` : ''} to {toName ?? (line.department || line.mrNumber)}
-          </button>
-        </>
-      )}
     </div>
   )
 }
