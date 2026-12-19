@@ -595,6 +595,7 @@ export function BulkRequisitionDialog({
                 onDone()
                 void refreshOne(mrId)
               }}
+              bare
             />
           </Section>
           <Section

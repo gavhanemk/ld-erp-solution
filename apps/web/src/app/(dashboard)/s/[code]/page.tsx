@@ -3,12 +3,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useParams } from 'next/navigation'
-import { AlertTriangle, ExternalLink, Loader2, Lock, MapPin, PackageCheck, Printer, RefreshCw, Route, ScanLine } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, Lock, MapPin, PackageCheck, Printer, RefreshCw, Route, ScanLine } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Lineage } from '@/components/sticker/Lineage'
 import { StickerHistory } from '@/components/sticker/StickerHistory'
 import { KIND_WORD, PRINT_PAGE, TONE_BADGE, type Sticker } from '@/components/sticker/stickerTypes'
 import { isContractorLogin } from '@/lib/contractorLogin'
+import { PackageCard } from '@/components/packages/PackageCard'
+import type { PackageDetail } from '@/components/packages/packageTypes'
 
 const when = (d: string | null) =>
   d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : null
@@ -19,6 +21,8 @@ const amount = (n: number) => Number(n.toFixed(3)).toLocaleString('en-IN')
  * What it is, how much is left, who has it and since when, the order it is
  * for, where it came from, where it went, and its history. Opened from a
  * sticker's QR (<address>/s/<code>), from the scan screen, or from a link.
+ * A roll or box in the store opens on its own card instead, issue first —
+ * the same card Stickers & Scan shows — with where it came from and went below.
  */
 export default function StickerPage() {
   const params = useParams<{ code: string }>()
@@ -26,11 +30,22 @@ export default function StickerPage() {
   const [s, setS] = useState<Sticker | null>(null)
   const [state, setState] = useState<'loading' | 'ready' | 'missing' | 'forbidden' | 'error'>('loading')
   const [message, setMessage] = useState('')
+  // A roll or box in the store, opened on its own card (19 Dec 2026, the owner: a
+  // sticker scanned to issue opens straight onto issuing it, not one tap away).
+  const [pkg, setPkg] = useState<PackageDetail | null>(null)
+  const [done, setDone] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     setState('loading')
     try {
       const r = await api.get<{ data: Sticker }>(`/scan/${encodeURIComponent(code)}`)
+      // The card needs the store's own view of the package; without it (another
+      // role's screen), the page below still says what it is and links to it.
+      const card =
+        r.data.kind === 'PACKAGE' && r.data.status === 'In store' && !isContractorLogin()
+          ? await api.get<{ data: PackageDetail }>(`/packages/scan/${encodeURIComponent(r.data.code)}`).then((p) => p.data).catch(() => null)
+          : null
+      setPkg(card)
       setS(r.data)
       setState('ready')
     } catch (err) {
@@ -98,6 +113,26 @@ export default function StickerPage() {
         {scanAnother}
       </div>
 
+      {pkg && (
+        <>
+          {done && (
+            <div className="flex items-start gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4 text-emerald-600" role="status">
+              <CheckCircle2 size={20} className="mt-0.5 shrink-0" />
+              <p className="text-base font-medium">{done}</p>
+            </div>
+          )}
+          <PackageCard key={pkg.id} pkg={pkg} onChange={setPkg} onDone={setDone} />
+          {s.trace && (
+            <div className="flex justify-end">
+              <Link href={`/inventory/trace?${s.trace}`} className="btn-ghost min-h-[44px]">
+                <Route size={15} /> Track &amp; trace
+              </Link>
+            </div>
+          )}
+        </>
+      )}
+
+      {!pkg && (
       <section className="glass-card space-y-4 p-4" aria-label="What it is now">
         <div className="flex flex-wrap items-center gap-2">
           <span className="badge-info">{KIND_WORD[s.kind]}</span>
@@ -176,6 +211,7 @@ export default function StickerPage() {
         </div>
         )}
       </section>
+      )}
 
       {s.traceKind && (
         <div className="grid gap-4 lg:grid-cols-2">

@@ -1,13 +1,13 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, ClipboardList, ExternalLink, Package, ScanLine } from 'lucide-react'
 import { api } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { PickList } from './PickList'
 import { ScanIssue } from './ScanIssue'
-import { ScanUsingMobile } from '../inventory/ScanUsingMobile'
+import { StickerToUse } from './StickerToUse'
 import { qtyText } from './packageTypes'
 
 /**
@@ -63,9 +63,10 @@ function Field({ label, children, sub }: { label: string; children: ReactNode; s
  * in its store, oldest first (the order FIFO holds the store to), each panel
  * the full width so a packet's number and note fit on one line.
  *
- * Two ways in, not treated alike (18 Dec 2026, the owner): scanning — a
- * phone's camera (Scan using Mobile needs none on the desktop) or a sticker
- * typed by hand — is the normal way and sits first. Picking a packet by eye
+ * Two ways in, not treated alike (18 Dec 2026, the owner): scanning — the
+ * sticker on the roll, or the same sticker drawn here on the screen (19 Dec
+ * 2026: one sticker, never a second QR of the screen's own), by a scanner or a
+ * phone — is the normal way and sits first. Picking a packet by eye
  * from the list and typing how much is the fallback for when neither is to
  * hand, kept one section down, always reachable, never the lead. Either way
  * the stock comes down the moment Issue is pressed. Several packets for one
@@ -109,7 +110,11 @@ export function ScanIssueModal({
     }
   }
 
+  // When this window last issued: a change the next look finds just after is its own, not a phone's.
+  const issuedHereAt = useRef(0)
+
   const issued = async (message: string, mrId: string) => {
+    issuedHereAt.current = Date.now()
     setLast(message)
     onIssued(message, mrId)
     const now = await readOwed(b)
@@ -122,12 +127,29 @@ export function ScanIssueModal({
     }
   }
 
-  /** A phone scanning in the background: read this line's figures again, same as after a scan here. */
-  const poll = async () => {
+  /*
+   * A phone issuing the same line — the sticker on this screen, or the roll's,
+   * scanned with it — shows up here by itself (19 Dec 2026): the line's
+   * figures are read again every few seconds while the window is open and
+   * something is still to issue, and the window behind is told when they move.
+   */
+  const watch = useRef<() => Promise<void>>(async () => {})
+  watch.current = async () => {
+    if (!b || isDone(b) || document.visibilityState !== 'visible') return
+    const before = left(b)
     const now = await readOwed(b)
+    if (now >= before - 0.0005) return
     setOwed((o) => ({ ...o, [b.lineId]: now }))
     setRefresh((r) => ({ ...r, [b.lineId]: (r[b.lineId] ?? 0) + 1 }))
+    if (Date.now() - issuedHereAt.current < 10_000) return
+    const message = `${qtyText(before - now)} ${b.unit} of ${b.itemName} issued against ${b.mrNumber} from a phone or another screen.`
+    setLast(message)
+    onIssued(message, b.mrId)
   }
+  useEffect(() => {
+    const id = window.setInterval(() => void watch.current(), 5000)
+    return () => window.clearInterval(id)
+  }, [])
 
   if (!b) return null
   const whose = b.ownership === 'CUSTOMER_OWNED' ? `${b.owner ?? 'the customer'}'s material` : 'Our stock'
@@ -135,11 +157,11 @@ export function ScanIssueModal({
   return (
     <FormFrame
       icon={ScanLine}
-      title="Not scanned — pick the exact sticker"
+      title="Issue by sticker"
       subtitle={
         blocks.length === 1
-          ? `${b.mrNumber} · ${b.itemName} is stickered: a typed quantity is not enough — name the sticker it comes off`
-          : `${blocks.length} items are stickered: a typed quantity is not enough — name the sticker each comes off`
+          ? `${b.mrNumber} · ${b.itemName} is stickered: scan or select the sticker it comes off`
+          : `${blocks.length} items are stickered: scan or select the sticker each comes off`
       }
       onClose={onClose}
       width="max-w-6xl"
@@ -154,7 +176,7 @@ export function ScanIssueModal({
         last ? (
           <span className="text-primary">{last}</span>
         ) : (
-          `${doneCount} of ${blocks.length} ${blocks.length === 1 ? 'item' : 'items'} issued in full · each sticker comes out of stock the moment you press Issue`
+          `${doneCount} of ${blocks.length} ${blocks.length === 1 ? 'item' : 'items'} issued in full · each sticker comes out of stock the moment you press Confirm issue`
         )
       }
     >
@@ -162,10 +184,10 @@ export function ScanIssueModal({
         <p className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm">
           <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-500" />
           <span>
-            <b className="text-foreground">This was not scanned.</b>{' '}
+            <b className="text-foreground">Stickered material is issued by its sticker, not a typed quantity.</b>{' '}
             <span className="text-muted-foreground">
-              Stickered material is only ever issued by its sticker. Scan it with a phone or a scanner below — the usual way. No scanner to hand? Select the exact
-              packet further down and enter how much, one packet or several. Packets marked <b>Use first</b> came in earliest and go first.
+              Scan its sticker — on the material, or the same sticker shown below — or press <b>Use this</b>; then check the quantity and confirm. Every packet
+              of it is listed further down; the one marked <b>Use first</b> came in earliest and goes first.
             </span>
           </span>
         </p>
@@ -237,7 +259,7 @@ export function ScanIssueModal({
           </div>
         </Section>
 
-        <Section icon={ScanLine} title="Scan a sticker" actions={<span className="text-muted-foreground text-xs">it comes out of stock the moment you press Issue</span>}>
+        <Section icon={ScanLine} title="Scan or select the sticker" actions={<span className="text-muted-foreground text-xs">nothing is issued until you press Confirm issue</span>}>
           {isDone(b) ? (
             <p className="rounded-lg bg-emerald-500/10 px-3 py-3 text-sm text-foreground">
               Everything {b.mrNumber} asked for of {b.itemName} has been issued.
@@ -254,21 +276,30 @@ export function ScanIssueModal({
                 onIssued={(message, mrId) => void issued(message, mrId)}
                 bare
               />
-              {/* The normal way: no desktop camera needed. */}
-              <ScanUsingMobile mrId={b.mrId} onPoll={() => void poll()} />
+              {/* The same sticker as on the roll to use first: scanned off the screen with a phone, or Use this. */}
+              <StickerToUse
+                mrId={b.mrId}
+                itemId={b.itemId}
+                warehouseId={b.warehouseId}
+                ownership={b.ownership}
+                ownerCustomerId={b.ownerCustomerId}
+                item={b.itemName}
+                shade={b.shade}
+                unit={b.unit}
+                store={b.store ?? ''}
+                owner={b.ownership === 'CUSTOMER_OWNED' ? b.owner : null}
+                refreshKey={`${b.lineId}:${refresh[b.lineId] ?? 0}`}
+                onUse={(code) => setPicks((p) => ({ ...p, [b.lineId]: { code, n: Date.now() } }))}
+              />
             </div>
           )}
         </Section>
 
-        {/* The fallback, for when neither a phone nor a scanner is to hand: pick the exact
-            packet by eye and type how much — never the primary way in, just always within reach. */}
-        <Section
-          icon={Package}
-          title="Select sticker manually"
-          actions={<span className="text-muted-foreground text-xs">if you can't scan it · oldest first</span>}
-        >
+        {/* Every packet of the item in its store, oldest first: where each is and what is left in it. */}
+        <Section icon={Package} title="All its packets" actions={<span className="text-muted-foreground text-xs">oldest first</span>}>
           <p className="mb-2.5 text-xs text-muted-foreground">
-            Only when scanning isn't possible. Find the packet below, press <b>Use this</b>, then enter how much.
+            The one marked <b>Use first</b> is the sticker shown above; the rest wait their turn. <b>Use this</b> opens the issue step on it, the same as
+            scanning it.
           </p>
           <PickList
             item={b.itemName}
@@ -282,6 +313,7 @@ export function ScanIssueModal({
             owner={b.owner}
             unit={b.unit}
             owed={isDone(b) ? undefined : left(b)}
+            mrId={b.mrId}
             refreshKey={refresh[b.lineId] ?? 0}
             onPick={(code) => setPicks((p) => ({ ...p, [b.lineId]: { code, n: Date.now() } }))}
             bare
