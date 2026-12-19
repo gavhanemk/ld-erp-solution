@@ -6,6 +6,12 @@ import { Fact, Go, Section } from './TraceBits'
 import { Timeline } from './Timeline'
 import { MO_STATUS, badge, fmtDay, qty, type Step, type Target } from './traceTypes'
 
+/** "RAW_MATERIAL" → "Raw material". */
+const sentenceCase = (v: string) => {
+  const s = v.replace(/_/g, ' ').toLowerCase()
+  return s.charAt(0).toUpperCase() + s.slice(1)
+}
+
 /** One order an item's material went to, and what became of that order since. */
 export interface ItemOrderRow {
   moId: string
@@ -52,7 +58,7 @@ export function ItemTrace({ i, open }: { i: ItemStory; open: (t: Target) => void
         </p>
         <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
           <Fact label="Unit">{it.unit}</Fact>
-          <Fact label="Type">{it.type.replace(/_/g, ' ').toLowerCase()}</Fact>
+          <Fact label="Type">{sentenceCase(it.type)}</Fact>
         </div>
       </div>
 
