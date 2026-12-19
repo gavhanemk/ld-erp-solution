@@ -83,7 +83,7 @@ function figure(key: string, f: RegisterFigures): React.ReactNode {
 }
 
 /** A column a style row and an MO row show the same way — everything but Sr., Style Code, SO No., MO No. and Production Date. */
-function commonCell(c: { key: string }, obj: RegisterFigures & { styleName: string; customer: string; colours: string; bomVersion: string; status: string }) {
+function commonCell(c: { key: string }, obj: RegisterFigures & { styleName: string; customer: string; colours: string; bomVersion: string; status: string }, freeze?: string) {
   switch (c.key) {
     case 'styleName':
       return (
@@ -112,11 +112,38 @@ function commonCell(c: { key: string }, obj: RegisterFigures & { styleName: stri
       )
     default:
       return (
-        <td key={c.key} className={`whitespace-nowrap text-right tabular-nums ${c.key === 'actual' ? 'font-semibold' : ''}`}>
+        <td key={c.key} data-freeze={freeze} className={`whitespace-nowrap text-right tabular-nums ${c.key === 'actual' ? 'font-semibold' : ''}`}>
           {figure(c.key, obj)}
         </td>
       )
   }
+}
+
+/** Each column group's tint, solid-backed for a held heading (TONE's colours at the same 15%). */
+const TONE_RGB: Record<string, string> = {
+  slate: 'rgb(100 116 139 / 0.15)',
+  sky: 'rgb(14 165 233 / 0.15)',
+  teal: 'rgb(20 184 166 / 0.15)',
+  green: 'rgb(16 185 129 / 0.15)',
+  rose: 'rgb(249 115 22 / 0.15)',
+  indigo: 'rgb(99 102 241 / 0.15)',
+}
+const toneVar = (tone: string) => ({ '--tone': TONE_RGB[tone] }) as React.CSSProperties
+
+/**
+ * A style's MOs, rolled up one row per colour (owner, 19 Dec 2026: "colour
+ * wise separate sub rows like white blue per style") — every MO of that
+ * colour added together, the same way the style row adds every one of its
+ * MOs together. An MO that itself made more than one colour (its own
+ * colourSplit) is shared out between them first.
+ */
+function colourRows(mos: RegisterRow[]) {
+  const flat = mos.flatMap((r) => (r.colourSplit.length ? r.colourSplit.map((cf) => ({ ...r, ...cf })) : [{ ...r, itemCode: null }]))
+  return styleCostingRollup(flat, (r) => r.colours).map((g) => ({
+    ...g,
+    colours: g.mos[0]?.colours ?? '—',
+    itemCode: g.mos.find((m) => m.itemCode)?.itemCode ?? null,
+  }))
 }
 
 /**
@@ -400,6 +427,37 @@ export default function StyleCostingPage() {
   const shownGroups = REGISTER_GROUPS.map((g) => ({ ...g, span: g.cols.filter((c) => isShown(c.key)).length })).filter((g) => g.span > 0)
   // The Production Record's columns on: the Grand Total's label sits across them.
   const recordSpan = REGISTER_GROUPS[0].cols.filter((c) => isShown(c.key)).length
+  // Held still while the rest scroll (owner, 19 Dec 2026): Sr. (its arrow opens a style) and Style Code at
+  // the left, Total Actual Cost and Cost per Pc at the right. All but Cost per Pc are locked on.
+  const costShown = isShown('costPerPc')
+  const freezeOf = (key: string) =>
+    key === 'sr' ? 'l1' : key === 'styleCode' ? 'l2' : key === 'costPerPc' ? 'r1' : key === 'actual' ? (costShown ? 'r2' : 'r1e') : undefined
+  const freezeAt = (key: string) => (freezeOf(key) ? toneVar(cols.find((c) => c.key === key)?.tone ?? 'slate') : undefined)
+
+  // Where the second held column at each side sits: past the first column's width, before the last one's.
+  const tableRef = useRef<HTMLTableElement>(null)
+  const hasRows = rows.length > 0
+  useEffect(() => {
+    const t = tableRef.current
+    if (!t) return
+    const heads = () => t.querySelectorAll<HTMLElement>(':scope > thead > tr:last-child > th')
+    const place = () => {
+      const ths = heads()
+      if (!ths.length) return
+      // Exact, not offsetWidth's whole pixels: rounded, a hairline of the scrolling columns showed between two held ones.
+      t.style.setProperty('--freeze-l2', `${ths[0].getBoundingClientRect().width}px`)
+      t.style.setProperty('--freeze-r2', `${ths[ths.length - 1].getBoundingClientRect().width}px`)
+    }
+    place()
+    const watch = new ResizeObserver(place)
+    watch.observe(t)
+    const ths = heads()
+    if (ths.length) {
+      watch.observe(ths[0])
+      watch.observe(ths[ths.length - 1])
+    }
+    return () => watch.disconnect()
+  }, [hasRows, visibleCols])
 
   // What the register covers, as the sample's second line says it.
   const covers = useMemo(() => {
@@ -625,19 +683,37 @@ export default function StyleCostingPage() {
             <p className="text-muted-foreground px-4 py-8 text-center text-sm">No MO matches these filters.</p>
           ) : (
             <ScrollBothEnds>
-              <table className="data-table table-compact table-totals w-max min-w-full text-xs [&>thead>tr>th]:normal-case [&>thead>tr>th]:tracking-normal">
+              <table ref={tableRef} className="data-table table-compact table-totals freeze-cols w-max min-w-full text-xs [&>thead>tr>th]:normal-case [&>thead>tr>th]:tracking-normal">
                 <thead>
-                  {/* The six column groups, each over its columns. */}
+                  {/* The six column groups, each over its columns; the first's part over the held columns held with them. */}
                   <tr>
-                    {shownGroups.map((g) => (
-                      <th key={g.label} colSpan={g.span} className={`${TONE[g.tone]} text-foreground text-center text-xs font-semibold`}>
-                        {g.label}
-                      </th>
-                    ))}
+                    {shownGroups.map((g, gi) => {
+                      const cls = `${TONE[g.tone]} text-foreground text-center text-xs font-semibold`
+                      if (gi === 0)
+                        return (
+                          <Fragment key={g.label}>
+                            <th colSpan={2} data-freeze="l1e" style={toneVar(g.tone)} className={cls} />
+                            <th colSpan={g.span - 2} className={cls}>
+                              {g.label}
+                            </th>
+                          </Fragment>
+                        )
+                      const held = g.cols.some((c) => c.key === 'actual')
+                      return (
+                        <th key={g.label} colSpan={g.span} data-freeze={held ? 'r1e' : undefined} style={held ? toneVar(g.tone) : undefined} className={cls}>
+                          {g.label}
+                        </th>
+                      )
+                    })}
                   </tr>
                   <tr>
                     {shownCols.map((c) => (
-                      <th key={c.key} className={`${TONE[c.tone]} text-foreground max-w-[110px] whitespace-normal align-bottom ${c.kind === 'text' ? '' : 'text-right'}`}>
+                      <th
+                        key={c.key}
+                        data-freeze={freezeOf(c.key)}
+                        style={freezeAt(c.key)}
+                        className={`${TONE[c.tone]} text-foreground max-w-[110px] whitespace-normal align-bottom ${c.kind === 'text' ? '' : 'text-right'}`}
+                      >
                         {c.head}
                       </th>
                     ))}
@@ -648,12 +724,12 @@ export default function StyleCostingPage() {
                     const isOpen = expanded.has(s.styleId)
                     return (
                       <Fragment key={s.styleId}>
-                        <tr className="bg-secondary/50 font-medium">
+                        <tr className="bg-secondary/50 font-medium" style={{ '--row-tint': 'hsl(var(--secondary) / 0.5)' } as React.CSSProperties}>
                           {shownCols.map((c) => {
                             switch (c.key) {
                               case 'sr':
                                 return (
-                                  <td key={c.key} className="text-right tabular-nums">
+                                  <td key={c.key} data-freeze="l1" className="text-right tabular-nums">
                                     <button
                                       type="button"
                                       className="text-muted-foreground hover:text-foreground inline-flex items-center gap-1"
@@ -669,7 +745,7 @@ export default function StyleCostingPage() {
                                 )
                               case 'styleCode':
                                 return (
-                                  <td key={c.key} className="whitespace-nowrap font-mono">
+                                  <td key={c.key} data-freeze="l2" className="whitespace-nowrap font-mono">
                                     {styleId ? (
                                       s.styleCode
                                     ) : (
@@ -698,47 +774,49 @@ export default function StyleCostingPage() {
                                   </td>
                                 )
                               default:
-                                return commonCell(c, s)
+                                return commonCell(c, s, freezeOf(c.key))
                             }
                           })}
                         </tr>
                         {isOpen &&
-                          s.mos.map((r) => (
-                            <tr key={r.moId} className="text-muted-foreground">
+                          colourRows(s.mos).map((g) => (
+                            <tr key={g.colours} className="text-muted-foreground">
                               {shownCols.map((c) => {
                                 switch (c.key) {
                                   case 'sr':
+                                    // The cell solid (it is held still), only its dash hidden.
                                     return (
-                                      <td key={c.key} className="text-right text-[11px] opacity-0">
-                                        —
+                                      <td key={c.key} data-freeze="l1" className="text-right text-[11px]">
+                                        <span className="opacity-0">—</span>
                                       </td>
                                     )
                                   case 'styleCode':
+                                    // The colour's own item code (SKU) under the style's code; the style's code where it has none.
                                     return (
-                                      <td key={c.key} className="text-muted-foreground whitespace-nowrap pl-5 font-mono text-[11px]">
-                                        {r.styleCode}
+                                      <td key={c.key} data-freeze="l2" className="whitespace-nowrap pl-5 font-mono text-[11px]" title={g.itemCode ? `Item code of ${g.colours}` : 'No item in this colour yet'}>
+                                        {g.itemCode ? <span className="text-foreground">{g.itemCode}</span> : <span className="text-muted-foreground">{g.styleCode}</span>}
                                       </td>
                                     )
                                   case 'soNumber':
                                     return (
                                       <td key={c.key} className="whitespace-nowrap">
-                                        {r.soNumber ?? '—'}
+                                        {g.soNumber}
                                       </td>
                                     )
                                   case 'moNumber':
                                     return (
                                       <td key={c.key} className="text-foreground whitespace-nowrap font-semibold">
-                                        {r.moNumber}
+                                        {g.moNumber}
                                       </td>
                                     )
                                   case 'date':
                                     return (
                                       <td key={c.key} className="whitespace-nowrap">
-                                        {dmyOf(r.date)}
+                                        {stylePeriod(g.dateFrom, g.dateTo)}
                                       </td>
                                     )
                                   default:
-                                    return commonCell(c, r)
+                                    return commonCell(c, g, freezeOf(c.key))
                                 }
                               })}
                             </tr>
@@ -750,13 +828,15 @@ export default function StyleCostingPage() {
                 <tfoot>
                   <tr className="bg-secondary font-semibold">
                     {/* Sr. and Style Code are always on, so the label has its two places and the count the rest. */}
-                    <td />
-                    <td className="whitespace-nowrap">Grand Total</td>
+                    <td data-freeze="l1" />
+                    <td data-freeze="l2" className="whitespace-nowrap">
+                      Grand Total
+                    </td>
                     <td colSpan={recordSpan - 2} className="whitespace-nowrap">
                       {styleRows.length} style{styleRows.length === 1 ? '' : 's'} · {rows.length} MO{rows.length === 1 ? '' : 's'}
                     </td>
                     {shownCols.slice(recordSpan).map((c) => (
-                      <td key={c.key} className="whitespace-nowrap text-right tabular-nums">
+                      <td key={c.key} data-freeze={freezeOf(c.key)} className="whitespace-nowrap text-right tabular-nums">
                         {figure(c.key, total)}
                       </td>
                     ))}
