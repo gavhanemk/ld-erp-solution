@@ -47,6 +47,21 @@ export interface RegisterFigures {
   costPerPc: number | null
 }
 
+/**
+ * One colour of an MO's pieces (19 Dec 2026, the owner: colour-wise sub
+ * rows). Order Qty and Produced Qty are this colour's own; every other
+ * figure is the MO's, shared out by this colour's share of its Order Qty —
+ * the store and the floor do not keep fabric, labour or losses apart by
+ * colour.
+ */
+export interface RegisterColourRow extends RegisterFigures {
+  colours: string
+  /** This colour's own finished-good item (its SKU), where the style has one. */
+  itemCode: string | null
+  bomVersion: string
+  status: RegisterStatus | string
+}
+
 /** One MO. */
 export interface RegisterRow extends RegisterFigures {
   sr: number
@@ -63,6 +78,7 @@ export interface RegisterRow extends RegisterFigures {
   bomVersion: string
   status: RegisterStatus | string
   closed: boolean
+  colourSplit: RegisterColourRow[]
 }
 
 export interface CostingRegister {

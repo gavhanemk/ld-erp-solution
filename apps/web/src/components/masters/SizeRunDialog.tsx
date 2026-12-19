@@ -128,15 +128,8 @@ export function SizeRunDialog({
   }, [focusKey, rows])
 
   const set = (key: string, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)))
-  /** "Shown as" follows the code until somebody types something else in it. */
   const setCode = (key: string, value: string) =>
-    setRows((rs) =>
-      rs.map((r) => {
-        if (r.key !== key) return r
-        const code = value.toUpperCase()
-        return { ...r, code, label: r.label === '' || r.label === r.code ? code : r.label }
-      }),
-    )
+    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, code: value.toUpperCase(), label: value.toUpperCase() } : r)))
   const move = (i: number, d: -1 | 1) =>
     setRows((rs) => {
       const j = i + d
@@ -334,10 +327,9 @@ export function SizeRunDialog({
           </p>
         ) : (
           <div className="space-y-1.5">
-            <div className="text-muted-foreground hidden grid-cols-[2rem_9rem_minmax(0,1fr)_minmax(0,1.3fr)_5.5rem] gap-x-2 px-1 text-[11px] font-medium uppercase tracking-wide sm:grid">
+            <div className="text-muted-foreground hidden grid-cols-[2rem_9rem_minmax(0,1.3fr)_5.5rem] gap-x-2 px-1 text-[11px] font-medium uppercase tracking-wide sm:grid">
               <span>#</span>
               <span>Code</span>
-              <span>Shown as</span>
               <span>Used on</span>
               <span />
             </div>
@@ -346,7 +338,7 @@ export function SizeRunDialog({
               return (
                 <div
                   key={r.key}
-                  className="border-border bg-card grid grid-cols-[1.75rem_minmax(0,1fr)_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg border px-1 py-1.5 sm:grid-cols-[2rem_9rem_minmax(0,1fr)_minmax(0,1.3fr)_5.5rem]"
+                  className="border-border bg-card grid grid-cols-[1.75rem_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1 rounded-lg border px-1 py-1.5 sm:grid-cols-[2rem_9rem_minmax(0,1.3fr)_5.5rem]"
                 >
                   <span className="text-primary pl-1 font-mono text-xs">{i + 1}</span>
                   <input
@@ -366,20 +358,6 @@ export function SizeRunDialog({
                       }
                     }}
                     aria-label={`Size ${i + 1} code`}
-                  />
-                  <input
-                    className="form-input h-9"
-                    value={r.label}
-                    maxLength={40}
-                    placeholder={r.code || 'XL'}
-                    onChange={(e) => set(r.key, { label: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault()
-                        onEnter(i)
-                      }
-                    }}
-                    aria-label={`Size ${i + 1} shown as`}
                   />
                   <span
                     className={`order-last col-span-full min-w-0 truncate pl-9 text-[11px] sm:order-none sm:col-span-1 sm:pl-0 ${
@@ -425,8 +403,7 @@ export function SizeRunDialog({
           </div>
         )}
         <p className="text-muted-foreground mt-2 text-[11px]">
-          The code prints on orders, cutting sheets and invoices; &ldquo;Shown as&rdquo; is what the screens show, and is the code
-          unless you type something else. Enter moves to the next row.
+          The code prints on orders, cutting sheets and invoices, and is what every screen shows. Enter moves to the next row.
         </p>
       </Section>
     </FormFrame>

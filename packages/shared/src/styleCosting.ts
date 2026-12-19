@@ -149,10 +149,10 @@ const distinct = (vs: unknown[]) => [...new Set(vs.flatMap((v) => String(v ?? ''
  * their pieces, as the Grand Total's. The screen, the Excel and the PDF all
  * roll up through here, so the three can never disagree.
  */
-export function styleCostingRollup<T extends StyleCostingMoLike>(rows: T[]): Array<StyleCostingStyle<T>> {
+export function styleCostingRollup<T extends StyleCostingMoLike>(rows: T[], keyOf: (r: T) => string = (r) => String(r.styleId)): Array<StyleCostingStyle<T>> {
   const byStyle = new Map<string, T[]>()
   for (const r of rows) {
-    const key = String(r.styleId)
+    const key = keyOf(r)
     const list = byStyle.get(key)
     if (list) list.push(r)
     else byStyle.set(key, [r])
@@ -164,6 +164,7 @@ export function styleCostingRollup<T extends StyleCostingMoLike>(rows: T[]): Arr
     const closedProduced = done.reduce((t, r) => t + n(r.producedQty), 0)
     const customers = distinct(mos.map((r) => r.customer))
     const orders = distinct(mos.map((r) => r.soNumber))
+    const colourList = distinct(mos.map((r) => r.colours))
     const dates = mos.map((r) => String(r.date ?? '')).filter(Boolean).sort()
     const statuses = new Set(mos.map((r) => String(r.status)))
     const status =
@@ -183,7 +184,7 @@ export function styleCostingRollup<T extends StyleCostingMoLike>(rows: T[]): Arr
       customer: customers.length === 1 ? customers[0] : plural(customers.length, 'customer'),
       soNumber: orders.length === 0 ? '—' : orders.length === 1 ? orders[0] : plural(orders.length, 'SO'),
       moNumber: plural(mos.length, 'MO'),
-      colours: distinct(mos.map((r) => r.colours)).join(', '),
+      colours: plural(colourList.length, 'colour'),
       bomVersion: distinct(mos.map((r) => r.bomVersion)).join(', '),
       status,
       dateFrom: dates[0] ?? '',

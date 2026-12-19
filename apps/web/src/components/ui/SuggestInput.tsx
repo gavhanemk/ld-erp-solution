@@ -3,6 +3,7 @@
 import { useMemo, useRef, useState, type InputHTMLAttributes, type KeyboardEvent } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { Plus } from 'lucide-react'
+import { NO_AUTOFILL } from '@/lib/autofill'
 
 /**
  * A text box that suggests as you type, styled like SmartSelect's list.
@@ -116,7 +117,7 @@ export function SuggestInput({
           {...rest}
           ref={inputRef}
           value={value}
-          autoComplete="off"
+          autoComplete={NO_AUTOFILL}
           className={className}
           onChange={(e) => {
             onValueChange(e.target.value)

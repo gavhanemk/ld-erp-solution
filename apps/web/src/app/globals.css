@@ -617,6 +617,68 @@
     }
   }
 
+  /* Columns held still at either side of a wide table while the rest scroll
+     between them (Style Costing, owner 19 Dec 2026: "freeze Style Code column
+     and last two columns"). A cell says where with data-freeze: l1 (the first
+     column), l2 (the second, --freeze-l2 from the left: the first's width),
+     r1 (the last), r2 (the second-last, --freeze-r2 from the right); an `e`
+     adds the soft edge the scrolling columns go under. Opaque, so nothing
+     shows through — a row's shade comes back as --row-tint, a heading's as
+     --tone — and its lines are shadows, since a collapsed border stays
+     behind when its cell is held. After the header band above, which it
+     must outrank. */
+  .freeze-cols > * > tr > [data-freeze] {
+    position: sticky;
+    z-index: 2;
+    background-color: hsl(var(--card));
+    background-image: linear-gradient(var(--row-tint, transparent), var(--row-tint, transparent));
+    --fz-line: inset 0 -1px 0 hsl(var(--border) / 0.6);
+    box-shadow: var(--fz-line), var(--fz-side, 0 0 transparent);
+  }
+  table.freeze-cols > thead > tr > th[data-freeze] {
+    z-index: 1;
+    background-color: hsl(var(--secondary));
+    background-image: linear-gradient(var(--tone, transparent), var(--tone, transparent));
+    --fz-line: inset 0 -1px 0 hsl(var(--border));
+    box-shadow: var(--fz-line), var(--fz-side, 0 0 transparent);
+  }
+  .freeze-cols > tfoot > tr > [data-freeze] {
+    background-color: hsl(var(--secondary));
+    background-image: none;
+    --fz-line: inset 0 1px 0 hsl(var(--border));
+  }
+  .freeze-cols > tbody > tr:nth-child(even) {
+    --row-tint: hsl(var(--secondary) / 0.55);
+  }
+  .freeze-cols > tbody > tr:hover > [data-freeze] {
+    background-image: linear-gradient(var(--hover-overlay), var(--hover-overlay)), linear-gradient(var(--row-tint, transparent), var(--row-tint, transparent));
+  }
+  .freeze-cols [data-freeze='l1'] {
+    left: 0;
+    --fz-side: inset -1px 0 0 hsl(var(--border) / 0.75);
+  }
+  .freeze-cols [data-freeze='l1e'] {
+    left: 0;
+    --fz-side: 1px 0 0 hsl(var(--border)), 8px 0 10px -8px rgb(0 0 0 / 0.18);
+  }
+  /* The second held column laps 1px over the first: a table's half-pixel seam
+     between them let a hairline of the scrolling columns show through. */
+  .freeze-cols [data-freeze='l2'] {
+    left: calc(var(--freeze-l2, 1px) - 1px);
+    --fz-side: inset 1px 0 0 hsl(var(--border) / 0.75), 1px 0 0 hsl(var(--border)), 8px 0 10px -8px rgb(0 0 0 / 0.18);
+  }
+  .freeze-cols [data-freeze='r2'] {
+    right: calc(var(--freeze-r2, 1px) - 1px);
+    --fz-side: inset -1px 0 0 hsl(var(--border) / 0.75), -1px 0 0 hsl(var(--border)), -8px 0 10px -8px rgb(0 0 0 / 0.18);
+  }
+  .freeze-cols [data-freeze='r1'],
+  .freeze-cols [data-freeze='r1e'] {
+    right: 0;
+  }
+  .freeze-cols [data-freeze='r1e'] {
+    --fz-side: -1px 0 0 hsl(var(--border)), -8px 0 10px -8px rgb(0 0 0 / 0.18);
+  }
+
 
   /* ── The table inside an expanded row ────────────────────────────────────
 
