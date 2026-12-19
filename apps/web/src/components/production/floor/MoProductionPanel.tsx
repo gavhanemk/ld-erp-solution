@@ -1,14 +1,16 @@
 'use client'
 
-import { Fragment, useState } from 'react'
-import { AlertTriangle, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronRight, Circle, ExternalLink, Factory, Lock, Pause, Play, Route } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
+import { AlertTriangle, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronRight, Circle, ClipboardList, ExternalLink, Factory, Lock, Pause, PencilLine, Play, Route } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { cn, formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
+import { FormFrame } from '@/components/ui/FormFrame'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { oldCutNote } from '../MoFlowStrip'
 import { StagesDialog } from '../StagesDialog'
-import { isCheck, PROGRESS, type Flow, type FlowStep } from './types'
+import { SheetView } from './SheetView'
+import { isCheck, PROGRESS, type Flow, type FlowStep, type StepFigures } from './types'
 
 /**
  * An order's production, in two screens (19 Dec 2026, the owner):
@@ -17,15 +19,24 @@ import { isCheck, PROGRESS, type Flow, type FlowStep } from './types'
  *                          routing: set up once the materials are issued, and
  *                          each stage's settings looked after.
  *   Production Progress  — where the pieces are, stage by stage: received, in
- *                          hand, passed on, waste. Read only.
+ *                          hand, passed on, waste; and Record on each stage.
  *
- * The work itself (cutting, stitching, every stage) is recorded on Production
- * Floor alone, which Production Progress points to (17 Dec 2026, the owner:
- * this screen had grown its own copy of the job-card board, two screens for
- * the same task; it stays status and setup only).
+ * Record opens that stage's sheet for this order — the very sheet Production
+ * Floor opens, with its own rules, not a copy (19 Dec 2026, the owner: "we are
+ * doing all process in one page… can we do production entries from here
+ * also"). An order of several colours has a work card a colour, so the colour
+ * is picked first.
  */
 
 type Tab = 'stages' | 'progress'
+
+/** One of the order's work cards (a colour), with its own figures at each stage. */
+interface Card {
+  id: string
+  jobCardNumber: string
+  moLine: { color: string; totalQty: number; style: { code: string } }
+  steps: Array<{ id: string; figures: StepFigures | null }>
+}
 
 const STATE: Record<string, { label: string; cls: string }> = {
   NOT_STARTED: { label: 'Not started', cls: 'badge-neutral' },
@@ -69,6 +80,38 @@ export function MoProductionPanel({
   // Opens on where the work is: the stages until it has started, then its progress.
   const [tab, setTab] = useState<Tab>(() => (staged && mo.progress && mo.progress !== 'NOT_STARTED' ? 'progress' : 'stages'))
 
+  // Record: the order's work cards, the stage whose colour is being picked, and the sheet open.
+  const [cards, setCards] = useState<Card[] | null>(null)
+  const [cardsError, setCardsError] = useState<string | null>(null)
+  const [picking, setPicking] = useState<FlowStep | null>(null)
+  const [sheet, setSheet] = useState<{ jobCardId: string; stepId: string } | null>(null)
+  const [saved, setSaved] = useState<string | null>(null)
+  const loadCards = useCallback(async () => {
+    try {
+      const res = await api.get<{ data: Card[] }>(`/production/job-cards?moId=${mo.id}&show=all&limit=200`)
+      setCards(res.data)
+      setCardsError(null)
+    } catch (err) {
+      setCardsError(err instanceof ApiError ? err.message : 'Could not load the work cards.')
+    }
+  }, [mo.id])
+  useEffect(() => {
+    if (tab === 'progress' && staged) void loadCards()
+  }, [tab, staged, loadCards])
+
+  /** Record at a stage: its sheet straight away for a one-colour order, the colour picked first otherwise. */
+  const record = (s: FlowStep) => {
+    if (cards?.length === 1) setSheet({ jobCardId: cards[0].id, stepId: s.id })
+    else setPicking(s)
+  }
+  /** The sheet closed: the order's figures read again once, if anything was saved on it. */
+  const closeSheet = () => {
+    setSheet(null)
+    void loadCards()
+    if (saved) onChanged(saved)
+    setSaved(null)
+  }
+
   const post = async (path: string, body: unknown, fallback: string) => {
     setBusy(true)
     setError(null)
@@ -89,6 +132,8 @@ export function MoProductionPanel({
   const steps = flow?.steps ?? []
   const floorHref = `/production/floor?tab=cards&q=${encodeURIComponent(mo.moNumber)}`
   const mayChangeStages = live && !!flow && can('production', mo.status === 'DRAFT' ? 'edit' : 'approve')
+  // The sheets themselves decide what may be entered; the button says Open where nothing can be.
+  const mayRecord = live && !mo.heldAt && (can('production', 'create') || can('production', 'edit'))
 
   /** One prerequisite, ticked once done: what has to happen before the stages can be loaded. */
   const need = (doneIt: boolean, title: string, body: React.ReactNode) => (
@@ -265,10 +310,17 @@ export function MoProductionPanel({
           </p>
         ) : (
           <div className="space-y-3">
-            <StageProgress steps={steps} />
+            {cardsError && (
+              <p className="text-destructive flex items-start gap-1.5 text-xs">
+                <AlertTriangle size={13} className="mt-px shrink-0" /> {cardsError}
+              </p>
+            )}
+            <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} recordLabel={mayRecord ? 'Record' : 'Open'} />
             <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-              <p className="text-muted-foreground text-xs">Cutting, stitching and every stage of this order are recorded on Production Floor — the same sheets, not a separate system.</p>
-              <a href={floorHref} className="btn-primary h-9">
+              <p className="text-muted-foreground text-xs">
+                {mayRecord ? 'Record' : 'Open'} on a stage opens its sheet for this order — the same sheet as on Production Floor, so an entry made here shows there too.
+              </p>
+              <a href={floorHref} className="btn-secondary h-9">
                 Open on Production Floor <ArrowRight size={15} />
               </a>
             </div>
@@ -306,7 +358,72 @@ export function MoProductionPanel({
           onConfirm={(reason) => void post(`/production/orders/${mo.id}/hold`, { reason }, 'On hold.')}
         />
       )}
+      {picking && cards && (
+        <PickCard
+          step={picking}
+          moNumber={mo.moNumber}
+          cards={cards}
+          onPick={(c) => {
+            setPicking(null)
+            setSheet({ jobCardId: c.id, stepId: picking.id })
+          }}
+          onClose={() => setPicking(null)}
+        />
+      )}
+      {sheet && <SheetView jobCardId={sheet.jobCardId} stepId={sheet.stepId} onClose={closeSheet} onChanged={(m) => m && setSaved(m)} />}
     </>
+  )
+}
+
+/**
+ * Record on an order of several colours: which colour's work card. Each says
+ * what waits for it at this stage, so the one with work is plain to see.
+ */
+function PickCard({ step, moNumber, cards, onPick, onClose }: { step: FlowStep; moNumber: string; cards: Card[]; onPick: (c: Card) => void; onClose: () => void }) {
+  return (
+    <FormFrame
+      icon={ClipboardList}
+      title={`${step.name} — pick the colour`}
+      subtitle={`${moNumber} has a work card for each colour; its ${step.name.toLowerCase()} sheet opens next.`}
+      width="max-w-xl"
+      primary={null}
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose}>
+          Cancel
+        </button>
+      }
+      onClose={onClose}
+    >
+      <ul className="space-y-2">
+        {cards.map((c) => {
+          const f = c.steps.find((s) => s.id === step.id)?.figures
+          const toCount = (f?.inTransit ?? 0) + (f?.waiting ?? 0)
+          const inHand = (f?.inHand ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0)
+          const passed = step.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0)
+          return (
+            <li key={c.id}>
+              <button
+                type="button"
+                onClick={() => onPick(c)}
+                className="border-border hover:border-primary hover:bg-primary/5 flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-foreground font-semibold">
+                    {c.moLine.color} <span className="text-muted-foreground text-xs font-normal">· {c.moLine.style.code} · {n(c.moLine.totalQty)} pcs</span>
+                  </div>
+                  <div className="text-muted-foreground font-mono text-[11px]">{c.jobCardNumber}</div>
+                  <div className="text-muted-foreground mt-0.5 text-xs">
+                    {[toCount ? `${n(toCount)} to count in` : null, inHand ? `${n(inHand)} in hand` : null, passed ? `${n(passed)} ${step.last ? 'packed' : 'passed on'}` : null].filter(Boolean).join(' · ') ||
+                      'Nothing here yet'}
+                  </div>
+                </div>
+                <ChevronRight size={16} className="text-muted-foreground shrink-0" />
+              </button>
+            </li>
+          )
+        })}
+      </ul>
+    </FormFrame>
   )
 }
 
@@ -359,9 +476,20 @@ function StageFlow({ steps }: { steps: FlowStep[] }) {
  * nothing entered here: pieces received, in hand (being worked, at an outside
  * unit or in rework), passed on to the next stage (packed, at the last), and
  * waste (damaged, rejected, scrapped). A table on a desk, a card a stage on a
- * phone.
+ * phone. Each stage not left out has Record, which opens its sheet.
  */
-function StageProgress({ steps }: { steps: FlowStep[] }) {
+function StageProgress({ steps, onRecord, recordLabel }: { steps: FlowStep[]; onRecord?: (s: FlowStep) => void; recordLabel: string }) {
+  const recordButton = (s: FlowStep, wide = false) =>
+    onRecord && !s.skippedAt ? (
+      <button
+        type="button"
+        className={cn('btn-secondary h-8 px-3 text-xs', wide && 'w-full justify-center')}
+        onClick={() => onRecord(s)}
+        title={`${recordLabel} the ${s.name.toLowerCase()} sheet of this order`}
+      >
+        <PencilLine size={13} /> {recordLabel}
+      </button>
+    ) : null
   const rows = steps.map((s, i) => {
     const f = s.figures
     const state = s.skippedAt ? 'SKIPPED' : (f?.state ?? 'NOT_STARTED')
@@ -390,6 +518,7 @@ function StageProgress({ steps }: { steps: FlowStep[] }) {
               <th className="px-3 py-2.5 text-right font-semibold">Passed on</th>
               <th className="px-3 py-2.5 text-right font-semibold">Waste</th>
               <th className="px-3 py-2.5 text-left font-semibold">Status</th>
+              {onRecord && <th className="px-3 py-2.5" aria-label="Record" />}
             </tr>
           </thead>
           <tbody>
@@ -411,6 +540,7 @@ function StageProgress({ steps }: { steps: FlowStep[] }) {
                 <td className="px-3 py-2.5">
                   <span className={r.state.cls}>{r.state.label}</span>
                 </td>
+                {onRecord && <td className="px-3 py-2 text-right">{recordButton(r.s)}</td>}
               </tr>
             ))}
           </tbody>
@@ -443,6 +573,7 @@ function StageProgress({ steps }: { steps: FlowStep[] }) {
                 </div>
               ))}
             </div>
+            {onRecord && !r.s.skippedAt && <div className="mt-2">{recordButton(r.s, true)}</div>}
           </li>
         ))}
       </ul>
