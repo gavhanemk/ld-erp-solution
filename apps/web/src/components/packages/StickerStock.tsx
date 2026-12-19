@@ -120,7 +120,8 @@ export function StickerStock({ onOpen }: { onOpen: (code: string) => void }) {
 
       {/* Find by what is known: a word, a lot, a rack; a store; whose. */}
       <div className="border-border flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
-        <label className="relative min-w-[14rem] flex-1">
+        {/* A line of its own on a phone, the two lists side by side under it. */}
+        <label className="relative w-full sm:w-auto sm:min-w-[14rem] sm:flex-1">
           <Search size={14} className="text-muted-foreground pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2" />
           <input
             id="sticker-stock-search"
@@ -131,7 +132,7 @@ export function StickerStock({ onOpen }: { onOpen: (code: string) => void }) {
             aria-label="Find stock on stickers"
           />
         </label>
-        <SmartSelect id="sticker-stock-store" className="form-input h-9 w-44 text-sm" value={store} onChange={(e) => setStore(e.target.value)} aria-label="Store">
+        <SmartSelect id="sticker-stock-store" className="form-input h-9 min-w-0 flex-1 text-sm sm:w-44 sm:flex-none" value={store} onChange={(e) => setStore(e.target.value)} aria-label="Store">
           <option value="">All stores</option>
           {stores.map((s) => (
             <option key={s.id} value={s.id}>
@@ -139,7 +140,7 @@ export function StickerStock({ onOpen }: { onOpen: (code: string) => void }) {
             </option>
           ))}
         </SmartSelect>
-        <SmartSelect id="sticker-stock-owner" className="form-input h-9 w-52 text-sm" value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="Whose stock">
+        <SmartSelect id="sticker-stock-owner" className="form-input h-9 min-w-0 flex-1 text-sm sm:w-52 sm:flex-none" value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="Whose stock">
           <option value="">Ours and customers'</option>
           <option value="OWNED">Our own stock</option>
           {owners.map((o) => (
@@ -178,7 +179,7 @@ export function StickerStock({ onOpen }: { onOpen: (code: string) => void }) {
                   >
                     {isOpen ? <ChevronDown size={15} className="text-primary shrink-0" /> : <ChevronRight size={15} className="text-muted-foreground shrink-0" />}
                     <span className="min-w-0 flex-1">
-                      <span className="text-foreground block truncate text-sm font-semibold">
+                      <span className="text-foreground block text-sm font-semibold sm:truncate">
                         {g.item}
                         {g.owner && <span className="badge-purple ml-2 align-middle text-[10px]">{g.owner}&apos;s material</span>}
                       </span>
@@ -188,7 +189,8 @@ export function StickerStock({ onOpen }: { onOpen: (code: string) => void }) {
                         {g.category ? ` · ${g.category}` : ''}
                       </span>
                     </span>
-                    <span className="w-44 text-xs">
+                    {/* On a phone: under the name, past the arrow; on a desk, its own column. */}
+                    <span className="order-last flex w-full flex-wrap gap-x-3 pl-[27px] text-xs sm:order-none sm:block sm:w-44 sm:pl-0">
                       <span className="text-foreground flex items-center gap-1">
                         <Warehouse size={12} className="text-muted-foreground" /> {g.store}
                       </span>
@@ -197,7 +199,7 @@ export function StickerStock({ onOpen }: { onOpen: (code: string) => void }) {
                         {g.racks.length ? `Rack ${g.racks.slice(0, 3).join(', ')}${g.racks.length > 3 ? ' …' : ''}` : 'No rack yet'}
                       </span>
                     </span>
-                    <span className="text-foreground w-40 text-right text-xs tabular-nums">
+                    <span className="text-foreground shrink-0 text-right text-xs tabular-nums sm:w-40">
                       <b className="text-sm">
                         {qtyText(g.qty)} {g.unit}
                       </b>

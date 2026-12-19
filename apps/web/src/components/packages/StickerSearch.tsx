@@ -77,10 +77,13 @@ export function StickerScanner({
   status = 'ALL',
   itemIds,
   warehouseId,
+  cameraLabel,
 }: {
   onCode: (code: string) => void
   busy?: boolean
   placeholder?: string
+  /** The big camera button's words on a phone: "Scan next sticker" once one is open. */
+  cameraLabel?: string
   focusKey?: number
   status?: 'IN_STOCK' | 'ALL'
   /** Only these items: what a requisition still asks for. */
@@ -171,6 +174,7 @@ export function StickerScanner({
         onCode={submit}
         busy={busy}
         placeholder={placeholder}
+        cameraLabel={cameraLabel}
         focusKey={focusKey}
         onType={setText}
         onKeyDown={keys}

@@ -81,8 +81,11 @@ export function PackageGroups({
   const [busy, setBusy] = useState(false)
   // Each item's line, to bring it back into view when it is opened or closed.
   const lineRefs = useRef(new Map<string, HTMLTableRowElement>())
+  // The same item's card on a phone, where the table is not shown.
+  const cardRefs = useRef(new Map<string, HTMLLIElement>())
+  const shown = (el: HTMLElement | undefined) => (el && el.offsetParent !== null ? el : undefined)
   const showLine = (key: string) =>
-    requestAnimationFrame(() => lineRefs.current.get(key)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
+    requestAnimationFrame(() => (shown(lineRefs.current.get(key)) ?? shown(cardRefs.current.get(key)))?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }))
 
   /*
    * The open item's box reaches down to the bottom of the screen: as many
@@ -101,8 +104,9 @@ export function PackageGroups({
       if (!el) return
       setBoxMax(Math.max(240, Math.floor(window.innerHeight - el.getBoundingClientRect().top - 20)))
     }
-    // A line opened low on the screen is lifted first, so its box has room.
-    const line = lineRefs.current.get(openKey)
+    // A line opened low on the screen is lifted first, so its box has room — the table's
+    // row on a desk, the item's card on a phone (whichever is shown).
+    const line = shown(lineRefs.current.get(openKey)) ?? shown(cardRefs.current.get(openKey))
     if (line && line.getBoundingClientRect().top > window.innerHeight * 0.45) line.scrollIntoView({ block: 'start' })
     fit()
     window.addEventListener('resize', fit)
@@ -208,7 +212,7 @@ export function PackageGroups({
     <div>
       {error && <p className="px-4 pt-3 text-sm text-red-400">{error}</p>}
       {picked.size > 0 && (
-        <div className="flex items-center gap-3 border-b border-border bg-primary/5 px-4 py-2">
+        <div className="flex flex-wrap items-center gap-3 border-b border-border bg-primary/5 px-4 py-2">
           <span className="text-sm font-medium text-foreground">
             {picked.size} {picked.size === 1 ? 'package' : 'packages'} selected
           </span>
@@ -255,7 +259,123 @@ export function PackageGroups({
           </span>
         </div>
       )}
-      <ScrollableTable>
+      {/* On a phone: one card per item and store; a tap opens its stickers under it, one card each. */}
+      <ul className="divide-y divide-border md:hidden">
+        {groups.map((g) => {
+          const isOpen = open.has(g.key)
+          const list = rows[g.key]
+          const allPicked = Boolean(list?.length) && list!.every((p) => picked.has(p.id))
+          return (
+            <li
+              key={g.key}
+              ref={(el) => {
+                if (el) cardRefs.current.set(g.key, el)
+                else cardRefs.current.delete(g.key)
+              }}
+              className="scroll-mt-20"
+            >
+              <button type="button" className={`flex w-full items-start gap-3 px-4 py-3 text-left ${isOpen ? 'bg-primary/5' : ''}`} onClick={() => void toggle(g)} aria-expanded={isOpen}>
+                <span className="mt-0.5 shrink-0 text-muted-foreground">{isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium leading-snug text-foreground">{g.item}</span>
+                  {itemShade(g) && <span className="block text-xs text-muted-foreground">{itemShade(g)}</span>}
+                  <span className="block text-xs text-muted-foreground">
+                    <span className="font-mono">{g.itemCode}</span>
+                    {g.owner ? ` · Job Work In: ${g.owner}` : ''}
+                  </span>
+                  <span className="mt-1 block text-xs text-muted-foreground">
+                    {g.store}
+                    {g.racks.length ? ` · Rack ${g.racks.join(', ')}` : ''} · last {day(g.lastAt)}
+                  </span>
+                  {((g.loose ?? 0) > 0.0005 || (g.changed ?? 0) > 0) && (
+                    <span className="mt-1 flex flex-wrap gap-1">
+                      {(g.loose ?? 0) > 0.0005 && <span className="badge-warning text-[10px]">+{qtyText(g.loose!)} pending</span>}
+                      {(g.changed ?? 0) > 0 && <span className="badge-warning text-[10px]">{g.changed} to reprint</span>}
+                    </span>
+                  )}
+                  {g.demand.slice(0, 2).map((d, i) => (
+                    <span key={`${d.mr}-${i}`} className="warn-text mt-1 block truncate text-xs">
+                      Wanted: {d.mo ?? d.mr} · {d.department} · {qtyText(d.pendingQty)} pending
+                    </span>
+                  ))}
+                </span>
+                <span className="shrink-0 text-right">
+                  <span className="block font-semibold tabular-nums text-foreground">
+                    {qtyText(g.qty)} <span className="text-xs font-normal text-muted-foreground">{g.unit}</span>
+                  </span>
+                  <span className="block text-[11px] text-muted-foreground">{packCount(g.packages, g.packTypes[0] ?? 'OTHER')}</span>
+                </span>
+              </button>
+              {isOpen && (
+                <div className="border-t border-primary/20 bg-secondary/30">
+                  <div className="flex flex-wrap items-center gap-3 px-4 py-2">
+                    {list && (
+                      <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-foreground">
+                        <input
+                          type="checkbox"
+                          className="h-5 w-5"
+                          aria-label={`Select every package of ${g.item}`}
+                          checked={allPicked}
+                          onChange={(e) => pick(list.map((p) => p.id), e.target.checked)}
+                        />
+                        Select all {list.length}
+                      </label>
+                    )}
+                    <button className="btn-secondary ml-auto h-9" onClick={() => void printGroup(g)}>
+                      <Printer size={14} /> Print all {g.packages}
+                    </button>
+                  </div>
+                  {loadingKey === g.key || !list ? (
+                    <p className="flex items-center gap-2 px-4 pb-4 text-sm text-muted-foreground">
+                      <Loader2 size={15} className="animate-spin" /> Loading the packages…
+                    </p>
+                  ) : (
+                    <ul className="divide-y divide-border border-t border-border bg-card">
+                      {list.map((p) => {
+                        const st = STATUS[p.status] ?? { label: p.status, cls: 'badge-neutral' }
+                        return (
+                          <li key={p.id} className="flex items-start gap-3 px-4 py-2.5">
+                            <input
+                              type="checkbox"
+                              className="mt-0.5 h-5 w-5 shrink-0"
+                              aria-label={`Select ${p.code}`}
+                              checked={picked.has(p.id)}
+                              onChange={(e) => pick([p.id], e.target.checked)}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <Link href={`/inventory/scan?code=${p.code}`} className="block break-all font-mono text-xs font-semibold text-primary hover:underline">
+                                {p.code}
+                              </Link>
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                                <span className={`badge ${st.cls}`}>{st.label}</span>
+                                {changedIds?.has(p.id) && <span className="badge-warning">Reprint</span>}
+                                <span>{packLabel(p.packType)}</span>
+                                {p.lotNo && <span>Lot {p.lotNo}</span>}
+                                {p.rack && <span>Rack {p.rack}</span>}
+                                <span>{day(p.createdAt)}</span>
+                              </div>
+                            </div>
+                            <div className="shrink-0 text-right tabular-nums">
+                              <div className="font-semibold text-foreground">
+                                {qtyText(p.qty)} <span className="text-xs font-normal text-muted-foreground">{p.unit}</span>
+                              </div>
+                              {p.status === 'IN_STOCK' && Math.abs(p.qty - p.initialQty) > 0.0005 && <div className="text-[11px] text-muted-foreground">of {qtyText(p.initialQty)}</div>}
+                            </div>
+                            <button className="btn-ghost shrink-0 p-2" title="Print this sticker" aria-label={`Print ${p.code}`} onClick={() => printLabels([p.id])}>
+                              <Printer size={16} />
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+      <ScrollableTable className="hidden md:block">
         <table className="data-table table-compact min-w-full">
           <thead>
             <tr className="bg-secondary">
