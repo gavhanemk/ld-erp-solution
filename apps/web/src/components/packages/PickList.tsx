@@ -58,6 +58,7 @@ export function PickList({
   onPick,
   action = 'Use this',
   bare = false,
+  token,
 }: {
   item: string
   /** The item's code, shown before its name so the storeman knows which item the packets are. */
@@ -80,6 +81,8 @@ export function PickList({
   action?: string
   /** Without the item's own header: the Scan page's list already names it. */
   bare?: boolean
+  /** A phone-issue session's own token (/m/issue), as ScanIssue takes it. Omitted everywhere else. */
+  token?: string | null
 }) {
   const [pick, setPick] = useState<Pick | null>(null)
   const [all, setAll] = useState(false)
@@ -88,12 +91,14 @@ export function PickList({
     let live = true
     const qs = new URLSearchParams({ itemId, warehouseId, ownership: ownership ?? 'OWNED', ...(ownerCustomerId ? { ownerCustomerId } : {}) })
     api
-      .get<{ data: Pick }>(`/packages/pick?${qs}`)
+      .get<{ data: Pick }>(`/packages/pick?${qs}`, token !== undefined ? { token } : undefined)
       .then((r) => live && setPick(r.data))
       .catch(() => live && setPick(null))
     return () => {
       live = false
     }
+    // The token is read once per mount; a new one comes with a new session, which remounts this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [itemId, warehouseId, ownership, ownerCustomerId, refreshKey])
 
   const whose = ownership === 'CUSTOMER_OWNED' ? `${owner ?? 'the customer'}'s material` : 'our stock'

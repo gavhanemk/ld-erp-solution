@@ -274,7 +274,7 @@ function ScanScreen() {
               <Package size={16} className="shrink-0" />
               <span>
                 Scan the QR on a box, roll or carton — with a scanner gun just scan, on a phone press{' '}
-                <span className="font-semibold text-foreground">Use camera</span>. Or pick a packet from the stock below.
+                <span className="font-semibold text-foreground">Scan sticker</span>. Or pick a packet from the stock below.
               </span>
             </p>
             <StickerStock

@@ -83,12 +83,19 @@ export function ScanUsingMobile({ mrId, onPoll }: { mrId: string; onPoll: () => 
         </div>
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <Smartphone size={15} className="text-primary" /> Open the phone's own Camera app, not this screen's Use camera
+            <Smartphone size={15} className="text-primary" /> Issue from your phone
           </p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Point it at this QR like any other — it opens this requisition on the phone, in its browser. Scan its stickers there and
-            they come out of stock here too, straight away. Valid {session!.expiresInMinutes} minutes.
-          </p>
+          {/* Two scans, two cameras — said as two steps, so the phone's Camera app is never
+              pointed at a roll (the owner, 19 Dec 2026: that opened a sign-in page instead). */}
+          <ol className="mt-1.5 space-y-1 text-sm text-foreground">
+            <li>
+              <span className="font-semibold">1.</span> Point your phone's Camera at this QR — the requisition opens on the phone.
+            </li>
+            <li>
+              <span className="font-semibold">2.</span> On the phone, press <span className="font-semibold">Scan sticker</span> and point it at the roll or box.
+            </li>
+          </ol>
+          <p className="mt-1 text-xs text-muted-foreground">Each sticker comes out of stock here too, straight away. This QR works for {session!.expiresInMinutes} minutes.</p>
           <div className="mt-2 flex flex-wrap items-center gap-2">
             <code className="min-w-0 flex-1 truncate rounded border border-border bg-card px-2 py-1 text-[11px] text-muted-foreground">{session!.url}</code>
             <button type="button" className="btn-ghost h-7 px-2 text-xs" onClick={() => void copy()}>

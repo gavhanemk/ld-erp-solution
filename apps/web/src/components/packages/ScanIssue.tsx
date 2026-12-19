@@ -1,7 +1,7 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
-import { CheckCircle2, Loader2, Printer, ScanLine } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { AlertTriangle, CheckCircle2, Loader2, Printer, ScanLine } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { newRequestId } from '@/lib/utils'
 import { itemShade, type ShadeFields } from '@/lib/items'
@@ -33,6 +33,8 @@ interface Issued {
   kind: string
   lot: string | null
   store: string
+  /** Who it went to: the department, or the requisition when it names none. */
+  to: string
 }
 
 /**
@@ -57,6 +59,7 @@ export function ScanIssue({
   pick,
   bare = false,
   token,
+  fallback,
 }: {
   mrId?: string
   mrNumber?: string
@@ -71,6 +74,8 @@ export function ScanIssue({
   bare?: boolean
   /** A phone-issue session's own token (/m/issue): calls go out under it instead of this browser's sign-in. Omitted everywhere else. */
   token?: string | null
+  /** On a phone, under "Sticker won't scan?": another way to name the sticker, such as a list to pick from. */
+  fallback?: ReactNode
 }) {
   const allowed = mrs ?? (mrId ? [{ id: mrId, mrNumber: mrNumber ?? '' }] : [])
   const [pkg, setPkg] = useState<PackageDetail | null>(null)
@@ -81,6 +86,8 @@ export function ScanIssue({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [issued, setIssued] = useState<Issued[]>([])
+  // The last issue just went through: its green panel shows until the next sticker is read.
+  const [justIssued, setJustIssued] = useState(false)
   // FIFO stopped this one: the server's words, naming the older package.
   const [fifo, setFifo] = useState<string | null>(null)
   // Bumped after each issue, so the scan box is fresh and focused for the next sticker.
@@ -102,6 +109,7 @@ export function ScanIssue({
     setError(null)
     setFifo(null)
     setChoices(null)
+    setJustIssued(false)
     // The "Scan using Mobile" QR itself, scanned again by mistake: it opens
     // this very page, never a package — said plainly, not sent to the server.
     if (isMobileIssueLink(code)) {
@@ -188,6 +196,7 @@ export function ScanIssue({
           kind: packCount(1, pkg.packType).replace(/^1 /, ''),
           lot: pkg.lotNo,
           store: pkg.warehouse.name,
+          to: line.department || line.mrNumber,
         },
         ...list,
       ])
@@ -195,6 +204,7 @@ export function ScanIssue({
       setLine(null)
       setQty('')
       setRound((r) => r + 1)
+      setJustIssued(true)
       onIssued(res.message, line.mrId)
     } catch (err) {
       if (err instanceof ApiError && isFifoStop(err.code)) setFifo(err.message)
@@ -205,22 +215,64 @@ export function ScanIssue({
     }
   }
 
+  // A sticker read and waiting for its quantity: the scan box steps aside, one thing at a time.
+  const confirming = !!pkg && !!(choices || line)
+  const latest = issued[0] ?? null
+  // The one in the green panel is not listed again under it.
+  const earlier = justIssued ? issued.slice(1) : issued
+  const leftOf = (d: Issued) =>
+    d.newSticker ? `${qtyText(d.left)} ${d.unit} left — now on a new sticker, ${d.newSticker.code}` : d.left > 0 ? `${qtyText(d.left)} ${d.unit} left on ${d.code}` : `${d.code} is now empty`
+
   return (
     <div ref={panel} className="relative z-20 space-y-3">
       {!bare && (
-        <p className="flex flex-wrap items-center gap-x-2 text-sm">
-          <ScanLine size={16} className="text-primary" />
-          <span className="font-semibold text-foreground">Scan items to issue</span>
-          <span className="text-xs text-muted-foreground">each sticker comes out of stock the moment you press Issue</span>
+        <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
+          <ScanLine size={16} className="text-primary" /> Scan items to issue
         </p>
       )}
-      {/* A sticker only: scanned, or its code typed off the sticker in hand when it won't scan.
-          No searching by item and picking from a list here (18 Dec 2026, the owner): picking a
-          sticker without scanning it happens only in the warning window, after Review & Issue. */}
-      <Scanner key={round} onCode={(c) => void read(c)} busy={busy} placeholder="Scan the sticker, or type the code printed under its bars" />
-      {error && <p className="text-sm text-red-400">{error}</p>}
 
-      {pkg && (choices || line) && (
+      {/* Just issued: said big, so nobody wonders whether it went through. */}
+      {justIssued && latest && !confirming && (
+        <div className="flex items-start gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4" role="status">
+          <CheckCircle2 size={28} className="mt-0.5 shrink-0 text-emerald-600" />
+          <div className="min-w-0 flex-1">
+            <p className="text-lg font-bold text-foreground">
+              Issued {qtyText(latest.qty)} {latest.unit}
+            </p>
+            <p className="text-sm text-foreground">
+              {latest.item}
+              {latest.shade ? ` (${latest.shade})` : ''} · to {latest.to}
+            </p>
+            <p className="text-xs text-muted-foreground">{leftOf(latest)}</p>
+            {latest.newSticker && (
+              <button type="button" className="btn-secondary mt-2 h-10 px-3 text-sm" onClick={() => printLabels([latest.newSticker!.id])}>
+                <Printer size={15} /> Print {latest.newSticker.code}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* A sticker only: scanned, or its code typed off the sticker in hand when it won't scan. */}
+      {!confirming && (
+        <Scanner
+          key={round}
+          onCode={(c) => void read(c)}
+          busy={busy}
+          placeholder="Scan the sticker, or type the code printed under its bars"
+          cameraLabel={latest ? 'Scan next sticker' : 'Scan sticker'}
+          fallback={fallback}
+        />
+      )}
+
+      {error && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-red-500/40 bg-red-500/10 px-3.5 py-3 text-sm text-foreground" role="alert">
+          <AlertTriangle size={18} className="mt-0.5 shrink-0 text-red-500" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {confirming && pkg && (
         <div className="space-y-3 rounded-lg border border-primary/40 bg-primary/5 p-3">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
@@ -244,7 +296,7 @@ export function ScanIssue({
             </div>
             <button
               type="button"
-              className="btn-ghost h-8 shrink-0 px-2 text-xs"
+              className="btn-ghost h-10 shrink-0 px-3 text-sm"
               onClick={() => {
                 setPkg(null)
                 setLine(null)
@@ -260,13 +312,13 @@ export function ScanIssue({
 
           {choices && !line && (
             <>
-              <p className="text-xs font-semibold text-foreground">Which requisition does it go to?</p>
+              <p className="text-sm font-semibold text-foreground">Which requisition does it go to?</p>
               <div className="grid gap-2 sm:grid-cols-2">
                 {choices.map((w) => (
                   <button
                     key={w.lineId}
                     type="button"
-                    className="rounded-lg border border-border p-2.5 text-left transition-colors hover:border-primary/50"
+                    className="min-h-[56px] rounded-lg border border-border bg-card p-3 text-left transition-colors hover:border-primary/50"
                     onClick={() => choose(w, pkg)}
                   >
                     <div className="font-mono text-sm font-semibold text-foreground">{w.mrNumber}</div>
@@ -287,11 +339,11 @@ export function ScanIssue({
                 <span className="font-mono font-semibold text-foreground">{line.mrNumber}</span>
                 {line.moNumber ? ` (${line.moNumber})` : ''}, which still needs {qtyText(line.owed)} {pkg.unit}.
               </p>
-              <label className="text-xs text-muted-foreground">
+              <label className="text-sm text-muted-foreground">
                 How much goes
                 <div className="mt-1 flex items-center gap-1.5">
                   <StepInput
-                    className="form-input h-10 w-28 text-right text-base"
+                    className="form-input h-12 w-32 text-right text-lg"
                     value={qty}
                     onValueChange={setQty}
                     decimals
@@ -306,8 +358,8 @@ export function ScanIssue({
                   <span className="text-sm text-foreground">{pkg.unit}</span>
                 </div>
               </label>
-              <button type="button" className="btn-primary h-10" onClick={() => void issue()} disabled={busy || !!problem || !!fifo}>
-                {busy ? <Loader2 size={15} className="animate-spin" /> : <CheckCircle2 size={15} />}
+              <button type="button" className="btn-primary h-12 w-full justify-center text-base sm:w-auto" onClick={() => void issue()} disabled={busy || !!problem || !!fifo}>
+                {busy ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
                 Issue {n > 0 ? `${qtyText(n)} ${pkg.unit}` : ''}
               </button>
               {problem && n > 0 && <p className="w-full text-sm text-red-400">{problem}</p>}
@@ -321,9 +373,11 @@ export function ScanIssue({
         </div>
       )}
 
-      {issued.length > 0 && (
+      {earlier.length > 0 && (
+        <div>
+        <p className="mb-1 text-xs font-semibold text-muted-foreground">Issued so far</p>
         <ul className="divide-y divide-border rounded-lg border border-border text-sm">
-          {issued.map((d, i) => (
+          {earlier.map((d, i) => (
             <li key={`${d.code}-${i}`} className="flex flex-wrap items-center gap-2 px-3 py-2">
               <CheckCircle2 size={14} className="shrink-0 text-emerald-500" />
               <span className="min-w-0 flex-1">
@@ -365,6 +419,7 @@ export function ScanIssue({
             </li>
           ))}
         </ul>
+        </div>
       )}
     </div>
   )

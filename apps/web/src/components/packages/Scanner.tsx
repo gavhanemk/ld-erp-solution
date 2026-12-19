@@ -55,6 +55,9 @@ export function Scanner({
   compact = false,
   ariaLabel = 'Package code',
   submitLabel = 'Add',
+  cameraLabel = 'Scan sticker',
+  hint = 'Point the camera at the sticker.',
+  fallback,
 }: {
   onCode: (code: string) => void
   busy?: boolean
@@ -80,6 +83,12 @@ export function Scanner({
   ariaLabel?: string
   /** The compact box's button once something is typed. */
   submitLabel?: string
+  /** On a phone: the one big button's words — "Scan next sticker" once one has gone. */
+  cameraLabel?: string
+  /** On a phone: the single line under that button. */
+  hint?: string
+  /** On a phone, inside "Sticker won't scan?": another way in, such as a list of the packets to pick from. */
+  fallback?: React.ReactNode
 }) {
   const [typed, setTyped] = useState('')
   const [camera, setCamera] = useState(false)
@@ -88,6 +97,14 @@ export function Scanner({
   // A phone or tablet: a touch screen, which is where the camera is used.
   const [touch, setTouch] = useState(false)
   useEffect(() => setTouch(typeof window !== 'undefined' && (!!window.matchMedia?.('(pointer: coarse)').matches || (navigator.maxTouchPoints ?? 0) > 0)), [])
+  // A phone, held in the hand (the owner, 19 Dec 2026: the box, the camera button
+  // and the scanner switch side by side confused the store floor). Its primary
+  // pointer is a finger — a laptop with a touch screen still answers "fine" here,
+  // so it keeps the desk's box for its scanner gun.
+  const [phone, setPhone] = useState(false)
+  useEffect(() => setPhone(typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches), [])
+  // "Sticker won't scan?" open: the typed code, the fallback, the scanner switch.
+  const [more, setMore] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   // What reaches the screen is a code: a sticker's link is read back to the code it carries.
@@ -272,6 +289,87 @@ export function Scanner({
     )
   }
 
+  const toggleCamera = () => {
+    setCamError(null)
+    setCamera((c) => !c)
+  }
+  const viewport = camera && (
+    <div className="relative mx-auto aspect-square w-full max-w-sm overflow-hidden rounded-xl bg-black">
+      <video ref={videoRef} className="h-full w-full object-cover" muted playsInline />
+      {/* A square to aim with. */}
+      <div className="pointer-events-none absolute inset-[18%] rounded-lg border-4 border-white/80" />
+      <p className="absolute inset-x-0 bottom-2 text-center text-sm font-medium text-white drop-shadow">Hold the sticker inside the square</p>
+    </div>
+  )
+  const scannerSwitch = (label: React.ReactNode) => (
+    <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+      <input type="checkbox" className="h-4 w-4 accent-teal-500" checked={scannerMode} onChange={(e) => switchScannerMode(e.target.checked)} />
+      <span>{label}</span>
+    </label>
+  )
+
+  // A phone (scanner mode off): one thing to press. The camera reads a QR code
+  // or a barcode alike; typing the number, picking from a list and the switch
+  // for a built-in scanner wait under "Sticker won't scan?". Not for a search
+  // box (Track & Trace), where typing a customer, order or lot is the point.
+  if (phone && !scannerMode && !searchBox) {
+    return (
+      <div className="space-y-3">
+        <button type="button" className={`h-16 w-full justify-center text-lg font-semibold ${camera ? 'btn-secondary' : 'btn-primary'}`} onClick={toggleCamera} disabled={busy}>
+          {camera ? <CameraOff size={22} /> : <Camera size={22} />}
+          {camera ? 'Stop camera' : cameraLabel}
+        </button>
+        {camError && <p className="text-sm text-red-400">{camError}</p>}
+        {camera ? viewport : <p className="text-center text-sm text-muted-foreground">{hint}</p>}
+        <div className="text-center">
+          <button type="button" className="min-h-[44px] px-2 text-sm font-medium text-primary hover:underline" onClick={() => setMore((m) => !m)} aria-expanded={more}>
+            {more ? 'Hide' : 'Sticker won’t scan?'}
+          </button>
+        </div>
+        {more && (
+          <div className="space-y-3 rounded-xl border border-border bg-secondary/30 p-3">
+            <div>
+              <label className="form-label" htmlFor="scan-typed">
+                Type the number printed under the code
+              </label>
+              <div className="relative flex gap-2">
+                <input
+                  id="scan-typed"
+                  ref={inputRef}
+                  className="form-input h-12 min-w-0 flex-1 text-base"
+                  value={typed}
+                  onChange={(e) => {
+                    setTyped(e.target.value)
+                    onType?.(e.target.value)
+                  }}
+                  onKeyDown={(e) => {
+                    if (onKeyDown?.(e)) return
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      submit()
+                    }
+                  }}
+                  disabled={busy}
+                  autoFocus
+                  autoComplete="off"
+                  autoCapitalize="characters"
+                  spellCheck={false}
+                  aria-label={ariaLabel}
+                />
+                <button type="button" className="btn-primary h-12 px-5" onClick={submit} disabled={busy || !typed.trim()}>
+                  Find
+                </button>
+                {suggestions}
+              </div>
+            </div>
+            {fallback}
+            {scannerSwitch('This phone has a built-in scanner')}
+          </div>
+        )}
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-3">
       <div className="relative flex flex-col gap-2 sm:flex-row">
@@ -307,35 +405,19 @@ export function Scanner({
             </button>
           )}
         </div>
-        <button
-          type="button"
-          className={`h-14 justify-center text-base ${camera ? 'btn-secondary' : 'btn-primary'} sm:w-48`}
-          onClick={() => {
-            setCamError(null)
-            setCamera((c) => !c)
-          }}
-          disabled={busy}
-        >
+        <button type="button" className={`h-14 justify-center text-base ${camera ? 'btn-secondary' : 'btn-primary'} sm:w-48`} onClick={toggleCamera} disabled={busy}>
           {camera ? <CameraOff size={20} /> : <Camera size={20} />}
           {camera ? 'Stop camera' : 'Use camera'}
         </button>
         {suggestions}
       </div>
-      <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-        <input type="checkbox" className="h-4 w-4 accent-teal-500" checked={scannerMode} onChange={(e) => switchScannerMode(e.target.checked)} />
-        <span>
+      {scannerSwitch(
+        <>
           This device has a scanner <span className="hidden sm:inline">(built in or Bluetooth): the box keeps the cursor and the on-screen keyboard stays shut</span>
-        </span>
-      </label>
-      {camError && <p className="text-sm text-red-400">{camError}</p>}
-      {camera && (
-        <div className="relative mx-auto aspect-square w-full max-w-sm overflow-hidden rounded-xl bg-black">
-          <video ref={videoRef} className="h-full w-full object-cover" muted playsInline />
-          {/* A square to aim with. */}
-          <div className="pointer-events-none absolute inset-[18%] rounded-lg border-4 border-white/80" />
-          <p className="absolute inset-x-0 bottom-2 text-center text-sm font-medium text-white drop-shadow">Hold the QR inside the square</p>
-        </div>
+        </>,
       )}
+      {camError && <p className="text-sm text-red-400">{camError}</p>}
+      {viewport}
     </div>
   )
 }
