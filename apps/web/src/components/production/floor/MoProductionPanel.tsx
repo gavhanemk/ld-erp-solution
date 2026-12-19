@@ -395,7 +395,8 @@ function PickCard({ step, moNumber, cards, onPick, onClose }: { step: FlowStep; 
       onClose={onClose}
     >
       <ul className="space-y-2">
-        {cards.map((c) => {
+        {/* In work card order, JC1 first (the list comes newest first). */}
+        {[...cards].sort((a, b) => a.jobCardNumber.localeCompare(b.jobCardNumber, undefined, { numeric: true })).map((c) => {
           const f = c.steps.find((s) => s.id === step.id)?.figures
           // Waiting = done here, to send on: in hand, not to count in.
           const toCount = f?.inTransit ?? 0
