@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertCircle, ArrowLeft, ClipboardList, Factory, History, Loader2, Package, Palette, ScanLine, Shirt, User, Layers, Scissors } from 'lucide-react'
+import { AlertCircle, ArrowLeft, Boxes, ClipboardList, Factory, History, Loader2, Package, Palette, ScanLine, Shirt, User, Layers, Scissors } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { Scanner } from '@/components/packages/Scanner'
 import { looksLikeGarment } from '@/components/packages/GarmentCard'
@@ -11,10 +11,11 @@ import { OrderTrace, type OrderStory } from '@/components/trace/OrderTrace'
 import { CustomerTrace, StyleTrace, type CustomerStory, type StyleStory } from '@/components/trace/PartyTrace'
 import { PackageTrace, type PackageStory } from '@/components/trace/PackageTrace'
 import { FloorTrace, type FloorStory } from '@/components/trace/FloorTrace'
+import { ItemTrace, type ItemStory } from '@/components/trace/ItemTrace'
 import { hitTarget, useAfterPrint, type Hit, type Target } from '@/components/trace/traceTypes'
 import { FILTER_KEYS, FilterBar, PieceResults, type FilterOptions, type Filters } from '@/components/trace/TraceFilters'
 
-const KINDS = ['g', 'so', 'mo', 'c', 's', 'p', 'b', 'l'] as const
+const KINDS = ['g', 'so', 'mo', 'c', 's', 'p', 'b', 'l', 'i'] as const
 
 const HIT: Record<Hit['kind'], { label: string; icon: React.ElementType }> = {
   GARMENT: { label: 'Garment', icon: Shirt },
@@ -25,6 +26,7 @@ const HIT: Record<Hit['kind'], { label: string; icon: React.ElementType }> = {
   STYLE: { label: 'Style', icon: Palette },
   BUNDLE: { label: 'Bundle', icon: Layers },
   LAY: { label: 'Cutting lay', icon: Scissors },
+  ITEM: { label: 'Item', icon: Boxes },
 }
 
 type Loaded =
@@ -34,6 +36,7 @@ type Loaded =
   | { kind: 's'; body: StyleStory }
   | { kind: 'p'; body: PackageStory }
   | { kind: 'b' | 'l'; body: FloorStory }
+  | { kind: 'i'; body: ItemStory }
 
 interface Recent {
   target: Target
@@ -54,7 +57,9 @@ const urlOf = (t: Target) =>
             ? `/trace/package/${t.id}`
             : t.kind === 'b' || t.kind === 'l'
               ? `/scan/${encodeURIComponent(t.id)}/story`
-              : `/trace/style/${t.id}`
+              : t.kind === 'i'
+                ? `/trace/item/${t.id}`
+                : `/trace/style/${t.id}`
 
 /** What a lookup is called in the recent list. */
 function summary(l: Loaded): { title: string; sub: string } {
@@ -76,6 +81,8 @@ function summary(l: Loaded): { title: string; sub: string } {
       return { title: l.body.sticker.code, sub: l.body.sticker.title }
     case 'p':
       return { title: l.body.package.code, sub: [l.body.package.item.name, l.body.roll ? `Roll ${l.body.roll.rollNo}` : null].filter(Boolean).join(' · ') }
+    case 'i':
+      return { title: l.body.item.code, sub: l.body.item.name }
   }
 }
 
@@ -308,7 +315,7 @@ function TraceScreen() {
           autoFocus={!target}
           clearOnCode={false}
           searchBox
-          placeholder={filtering ? 'Type to narrow the list: a tag, lot, challan, order or colour' : 'Scan a tag or sticker, or type a code, roll key, lot, order, PO, challan, customer or style'}
+          placeholder={filtering ? 'Type to narrow the list: a tag, lot, challan, order or colour' : 'Scan a tag or sticker, or type a code, roll key, lot, order, PO, challan, customer, style or item'}
           onType={(t) => {
             setTyped(t)
             setResults(null)
@@ -369,6 +376,7 @@ function TraceScreen() {
           {loaded.kind === 's' && <StyleTrace s={loaded.body} open={open} />}
           {loaded.kind === 'p' && <PackageTrace p={loaded.body} open={open} />}
           {(loaded.kind === 'b' || loaded.kind === 'l') && <FloorTrace f={loaded.body} open={open} />}
+          {loaded.kind === 'i' && <ItemTrace i={loaded.body} open={open} />}
         </>
       )}
 
@@ -395,7 +403,22 @@ function TraceScreen() {
               </div>
               <div className="grid gap-1 p-1 sm:grid-cols-2">
                 {recent.map((r) => {
-                  const k = HIT[r.target.kind === 'g' ? 'GARMENT' : r.target.kind === 'so' ? 'SO' : r.target.kind === 'mo' ? 'MO' : r.target.kind === 'c' ? 'CUSTOMER' : r.target.kind === 'p' ? 'PACKAGE' : 'STYLE']
+                  const k =
+                    HIT[
+                      r.target.kind === 'g'
+                        ? 'GARMENT'
+                        : r.target.kind === 'so'
+                          ? 'SO'
+                          : r.target.kind === 'mo'
+                            ? 'MO'
+                            : r.target.kind === 'c'
+                              ? 'CUSTOMER'
+                              : r.target.kind === 'p'
+                                ? 'PACKAGE'
+                                : r.target.kind === 'i'
+                                  ? 'ITEM'
+                                  : 'STYLE'
+                    ]
                   return (
                     <button key={`${r.target.kind}-${r.target.id}`} type="button" onClick={() => open(r.target)} className="flex items-center gap-3 rounded-lg px-3 py-2 text-left hover:bg-secondary">
                       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">

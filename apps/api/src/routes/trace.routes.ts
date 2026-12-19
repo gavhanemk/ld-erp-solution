@@ -4,7 +4,7 @@ import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission } from '../middleware/auth'
 import { normaliseGarmentCode } from '../services/garment.service'
-import { customerTrace, filterOptions, findPieces, garmentTrace, orderTrace, packageTrace, search, styleTrace } from '../services/trace.service'
+import { customerTrace, filterOptions, findPieces, garmentTrace, itemTrace, orderTrace, packageTrace, search, styleTrace } from '../services/trace.service'
 import { garmentDetail } from './garments.routes'
 
 /*
@@ -72,6 +72,11 @@ router.get('/package/:id', requirePermission(MODULE, 'view'), async (req, res) =
 
 router.get('/style/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   res.json({ success: true, data: await styleTrace(req.params.id) })
+})
+
+/** One item (a SKU): every store movement, and the orders its material went to. */
+router.get('/item/:id', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await itemTrace(req.params.id) })
 })
 
 export default router

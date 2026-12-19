@@ -9,6 +9,8 @@ import { scanWhere } from './package.service'
 import { rollChangesInWords, rollPlace } from './purchaseRolls.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
 import { BACK_REF, BY_COUNT_EVENT, BY_COUNT_REF, CANCELLED_REF, JOB_WORK_OUT_REF, MADE_INTO_EVENT, REOPEN_REF, REWORK_HOLD_REF, SENT_ON_BY_COUNT_REF, UNUSED_REF } from './jobWork/rollsBack.service'
+import { ISSUE_REF } from './sticker/custody.service'
+import { movementDocs } from './movementDocs.service'
 
 /*
  * Track & trace: one place to look anything up — a garment by its tag, an
@@ -47,7 +49,7 @@ const day = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 
 // ── Search ──────────────────────────────────────────────────────────────────
 
 export interface Hit {
-  kind: 'GARMENT' | 'SO' | 'MO' | 'CUSTOMER' | 'STYLE' | 'PACKAGE' | 'BUNDLE' | 'LAY'
+  kind: 'GARMENT' | 'SO' | 'MO' | 'CUSTOMER' | 'STYLE' | 'PACKAGE' | 'BUNDLE' | 'LAY' | 'ITEM'
   id: string
   title: string
   sub: string
@@ -64,7 +66,7 @@ export async function search(raw: string): Promise<Hit[]> {
   const code = /^\d{1,8}$/.test(q) ? `G-${q.padStart(8, '0')}` : normaliseGarmentCode(q)
   const digits = q.replace(/^g-?/i, '').replace(/^0+/, '')
 
-  const [garments, sos, mos, challans, receipts, customers, styles, packages, bundles, lays] = await Promise.all([
+  const [garments, sos, mos, challans, receipts, customers, styles, items, packages, bundles, lays] = await Promise.all([
     /^G-\d{8}$/.test(code) || /^\d{3,}$/.test(digits)
       ? prisma.garment.findMany({
           where: /^G-\d{8}$/.test(code) ? { OR: [{ code }, ...(digits.length >= 3 ? [{ code: { contains: digits } }] : [])] } : { code: { contains: digits } },
@@ -104,6 +106,13 @@ export async function search(raw: string): Promise<Hit[]> {
     prisma.style.findMany({
       where: { OR: [{ code: like }, { name: like }] },
       select: { id: true, code: true, name: true },
+      take: 5,
+    }),
+    // An item by its code (its SKU) or name — raw material, semi-finished or finished.
+    prisma.item.findMany({
+      where: { OR: [{ code: like }, { name: like }] },
+      select: { id: true, code: true, name: true, color: true, size: true, category: { select: { name: true } } },
+      orderBy: { code: 'asc' },
       take: 5,
     }),
     // A sticker or roll (10 Dec 2026): by its PK code, a roll's key, or every one of a lot.
@@ -146,6 +155,12 @@ export async function search(raw: string): Promise<Hit[]> {
     ...receipts.map((r) => ({ kind: 'MO' as const, id: r.moId!, title: r.fgrNumber, sub: `Finished goods in for ${r.mo?.moNumber ?? 'an order'}` })),
     ...customers.map((c) => ({ kind: 'CUSTOMER' as const, id: c.id, title: c.name, sub: [c.code, c.billingCity].filter(Boolean).join(' · ') })),
     ...styles.map((s) => ({ kind: 'STYLE' as const, id: s.id, title: s.code, sub: s.name })),
+    ...items.map((i) => ({
+      kind: 'ITEM' as const,
+      id: i.id,
+      title: i.code,
+      sub: [i.name, i.color, i.size ? `size ${i.size}` : null, i.category.name].filter(Boolean).join(' · '),
+    })),
     ...packages,
     ...bundles.map((b) => ({ kind: 'BUNDLE' as const, id: b.code, title: b.code, sub: [b.moLine.style.code, b.moLine.color, b.size ? `size ${b.size.code}` : null, pcsOf(b.qty)].filter(Boolean).join(' · ') })),
     ...lays.map((c) => ({ kind: 'LAY' as const, id: c.cutOrderNumber, title: c.cutOrderNumber, sub: [`Lay on ${c.mo.moNumber}`, c.cutterName].filter(Boolean).join(' · ') })),
@@ -1580,6 +1595,187 @@ export async function styleTrace(id: string) {
     },
     orders,
     pieces,
+  }
+}
+
+/** Every store movement's phase and plain title, by the ledger's own transaction type and which way it moved. */
+const LEDGER_MOVE: Record<string, { phase: Phase; in: string; out: string }> = {
+  PURCHASE: { phase: 'purchase', in: 'Received', out: 'Purchase return' },
+  SALE: { phase: 'despatch', in: 'Sales return', out: 'Despatched' },
+  TRANSFER: { phase: 'store', in: 'Transferred in', out: 'Transferred out' },
+  ADJUSTMENT: { phase: 'store', in: 'Stock count — added', out: 'Stock count — removed' },
+  RETURN: { phase: 'return', in: 'Returned to store', out: 'Returned from store' },
+  OPENING: { phase: 'store', in: 'Opening stock', out: 'Opening stock reversed' },
+  ISSUE: { phase: 'material', in: 'Issue reversed', out: 'Issued' },
+  PRODUCTION: { phase: 'production', in: 'Finished goods received', out: 'Consumed in production' },
+  CUSTOMER_MATERIAL: { phase: 'material', in: "Customer's material received", out: "Returned to the customer" },
+  REALLOCATION: { phase: 'store', in: 'Brand share moved in', out: 'Brand share moved out' },
+}
+
+/**
+ * One item (a SKU): every time it moved in or out of a store, and — for raw
+ * material issued to a manufacturing order — what became of that order
+ * afterwards (cut, finished goods received), so its story does not go dark
+ * the moment it leaves the store. Fixed-asset tags and a garment's own trace
+ * cover what happens to a piece once it is a finished good; this is the
+ * item's side of the same story.
+ *
+ * Opening work-in-progress placed straight onto the production floor names
+ * no item at all when it is entered, so it cannot appear here — only a
+ * change to that entry screen could close that, and is not done by this.
+ */
+export async function itemTrace(id: string) {
+  const item = await prisma.item.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      code: true,
+      name: true,
+      type: true,
+      color: true,
+      size: true,
+      isToolOrDie: true,
+      uom: { select: { symbol: true } },
+      category: { select: { id: true, name: true, parent: { select: { id: true, name: true } } } },
+      style: { select: { code: true, name: true } },
+    },
+  })
+  if (!item) throw new AppError('That item does not exist', 404, 'NOT_FOUND')
+  const unit = item.uom.symbol
+
+  const moves = await prisma.stockLedger.findMany({
+    where: { itemId: id },
+    orderBy: { transactionDate: 'desc' },
+    take: 500,
+    select: {
+      id: true,
+      transactionType: true,
+      transactionDate: true,
+      inQty: true,
+      outQty: true,
+      unitRate: true,
+      notes: true,
+      referenceType: true,
+      referenceId: true,
+      warehouse: { select: { name: true } },
+      size: { select: { code: true } },
+      createdBy: { select: { name: true } },
+    },
+  })
+  const docs = await movementDocs(moves.map((m) => m.id))
+  // Oldest first, as Timeline expects — moves above was fetched newest-first so `take` keeps the latest 500, not the earliest.
+  const ledger: Step[] = [...moves].reverse().map((m) => {
+    const inQty = n(m.inQty)
+    const outQty = n(m.outQty)
+    const moving = inQty > 0 ? inQty : outQty
+    const kind = LEDGER_MOVE[m.transactionType] ?? { phase: 'store' as Phase, in: m.transactionType, out: m.transactionType }
+    const d = docs.get(m.id)
+    return {
+      at: m.transactionDate,
+      phase: kind.phase,
+      title: inQty > 0 ? kind.in : kind.out,
+      detail:
+        [
+          moving ? `${moving.toLocaleString('en-IN', { maximumFractionDigits: 3 })} ${unit}` : null,
+          m.warehouse?.name ?? null,
+          m.size ? `size ${m.size.code}` : null,
+          d?.partyName ?? null,
+          m.notes,
+        ]
+          .filter(Boolean)
+          .join(' · ') || null,
+      ref: d?.doc ?? null,
+      by: m.createdBy?.name ?? null,
+    }
+  })
+
+  // Issued to a requisition that named a manufacturing order: which order, how
+  // much, and — the order's own cutting and finished-goods receipts — what
+  // happened to it afterwards.
+  const issues = moves.filter((m) => m.transactionType === 'ISSUE' && m.referenceType === ISSUE_REF && m.referenceId)
+  const mrIds = [...new Set(issues.map((m) => m.referenceId!))]
+  const mrs = mrIds.length
+    ? await prisma.materialRequisition.findMany({ where: { id: { in: mrIds } }, select: { id: true, mrNumber: true, moId: true } })
+    : []
+  const mrById = new Map(mrs.map((r) => [r.id, r]))
+  const moIds = [...new Set(mrs.map((r) => r.moId).filter((x): x is string => !!x))]
+
+  const [mos, cuts, receipts] = await Promise.all([
+    moIds.length
+      ? prisma.manufacturingOrder.findMany({
+          where: { id: { in: moIds } },
+          select: {
+            id: true,
+            moNumber: true,
+            status: true,
+            so: { select: { soNumber: true, customer: { select: { name: true } } } },
+            lines: { select: { style: { select: { code: true } }, color: true }, take: 3 },
+          },
+        })
+      : [],
+    moIds.length
+      ? prisma.cuttingOrder.findMany({
+          where: { moId: { in: moIds }, fabricItemId: id, status: { not: 'CANCELLED' } },
+          select: { moId: true, cutDate: true, actualPieces: true, fabricUsed: true },
+          orderBy: { cutDate: 'asc' },
+        })
+      : [],
+    moIds.length
+      ? prisma.finishedGoodsReceipt.findMany({
+          where: { moId: { in: moIds }, cancelledAt: null },
+          select: { moId: true, receiptDate: true, lines: { select: { qty: true } } },
+          orderBy: { receiptDate: 'asc' },
+        })
+      : [],
+  ])
+  const moById = new Map(mos.map((m) => [m.id, m]))
+  const issuedByMo = new Map<string, number>()
+  for (const m of issues) {
+    const mr = mrById.get(m.referenceId!)
+    if (!mr?.moId) continue
+    issuedByMo.set(mr.moId, (issuedByMo.get(mr.moId) ?? 0) + n(m.outQty))
+  }
+  const cutsByMo = new Map<string, { qty: number; pieces: number; at: Date }[]>()
+  for (const c of cuts) cutsByMo.set(c.moId, [...(cutsByMo.get(c.moId) ?? []), { qty: n(c.fabricUsed), pieces: c.actualPieces, at: c.cutDate }])
+  const fgByMo = new Map<string, { qty: number; at: Date }[]>()
+  for (const r of receipts) {
+    const qty = r.lines.reduce((t, l) => t + n(l.qty), 0)
+    fgByMo.set(r.moId!, [...(fgByMo.get(r.moId!) ?? []), { qty, at: r.receiptDate }])
+  }
+  const orders = [...issuedByMo.entries()]
+    .map(([moId, issuedQty]) => {
+      const mo = moById.get(moId)
+      if (!mo) return null
+      const cutRows = cutsByMo.get(moId) ?? []
+      const fgRows = fgByMo.get(moId) ?? []
+      return {
+        moId,
+        moNumber: mo.moNumber,
+        status: mo.status,
+        soNumber: mo.so?.soNumber ?? null,
+        customer: mo.so?.customer.name ?? null,
+        styles: mo.lines.map((l) => `${l.style.code}${l.color ? ` ${l.color}` : ''}`),
+        issuedQty,
+        // Only set for the fabric actually cut on this order's own lays.
+        cut: cutRows.length ? { qty: cutRows.reduce((t, c) => t + c.qty, 0), pieces: cutRows.reduce((t, c) => t + c.pieces, 0), at: cutRows[cutRows.length - 1].at } : null,
+        fgReceived: fgRows.length ? { qty: fgRows.reduce((t, r) => t + r.qty, 0), at: fgRows[fgRows.length - 1].at } : null,
+      }
+    })
+    .filter((o): o is NonNullable<typeof o> => o !== null)
+    .sort((a, b) => b.issuedQty - a.issuedQty)
+
+  return {
+    item: {
+      ...item,
+      category: item.category.parent?.name ?? item.category.name,
+      unit,
+    },
+    figures: {
+      orders: orders.length,
+      issued: orders.reduce((t, o) => t + o.issuedQty, 0),
+    },
+    orders,
+    ledger,
   }
 }
 
