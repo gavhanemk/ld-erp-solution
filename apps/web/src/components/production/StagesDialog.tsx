@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ChevronDown, ChevronRight, ExternalLink, Info, Layers, Loader2, Lock, RefreshCw, Route, Save } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { RoutingFormDialog } from '@/components/masters/RoutingFormDialog'
@@ -136,6 +136,10 @@ const rowsOfFlow = (flow: Flow): Row[] => {
 /** What a row would save, to tell whether anything was changed. */
 const shape = (rows: Row[]) => JSON.stringify(rows.map((r) => [r.execution, r.workstationId, r.isQcStep, r.ratePerPiece, r.instructions.trim()]))
 
+/** A routing's stages as they stand, to tell whether it was changed since it was read. */
+const stepsKey = (r?: RoutingOption) =>
+  r ? JSON.stringify([r.id, r.version, r.steps.map((s) => [s.operationId, s.execution, s.isQcStep, s.workstationId, num(s.ratePerPiece), s.instructions ?? '', s.skip])]) : ''
+
 export function StagesDialog({
   moId,
   moNumber,
@@ -166,8 +170,13 @@ export function StagesDialog({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // The routing was changed since this order's stages were loaded: what taking its new stages would do.
-  const routingMoved = loaded && !!flow?.mo.routing && flow.mo.routing.latest !== flow.mo.routing.version
+  // Known when the window opened, or found on coming back from changing it in Masters.
+  const flowMoved = loaded && !!flow?.mo.routing && flow.mo.routing.latest !== flow.mo.routing.version
+  const [movedLive, setMovedLive] = useState(false)
+  const routingMoved = flowMoved || (loaded && movedLive)
   const [fresh, setFresh] = useState<FromRouting | null>(null)
+  // What changed when the routing was read again, said once above the stages.
+  const [notice, setNotice] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -176,7 +185,7 @@ export function StagesDialog({
       masterResource<Operation>('operations').list({ limit: 300, sort: 'sortOrder', order: 'asc' }),
       masterResource<Unit>('workstations').list({ limit: 300, active: true }),
       loaded ? Promise.resolve(null) : api.get<{ data: RoutingOption[] }>(`/production/routings/for?styleIds=${encodeURIComponent(styleIds.join(','))}`),
-      routingMoved ? api.get<{ data: FromRouting }>(`/production/orders/${moId}/route/from-routing`) : Promise.resolve(null),
+      flowMoved ? api.get<{ data: FromRouting }>(`/production/orders/${moId}/route/from-routing`) : Promise.resolve(null),
     ])
       .then(([o, w, r, f]) => {
         if (!alive) return
@@ -199,7 +208,72 @@ export function StagesDialog({
     return () => {
       alive = false
     }
-  }, [loaded, styleIds, routingMoved, moId])
+  }, [loaded, styleIds, flowMoved, moId])
+
+  // The latest of what the read-again below compares, without re-binding it on every keystroke.
+  const live = useRef({ routings, routingId, rows, start })
+  live.current = { routings, routingId, rows, start }
+
+  /**
+   * The routing read again (19 Dec 2026, the owner: what is changed in Masters
+   * → Routings shows here without reopening the window) — on coming back to
+   * this tab from Masters, or after a routing was made from here. Not loaded
+   * yet: when the routing's stages changed, they are taken as they now are, and
+   * so said. Loaded: the "routing changed — take its new stages" box appears.
+   */
+  const reread = useCallback(
+    async (why: 'back' | 'made') => {
+      if (loaded) {
+        const f = await api.get<{ data: FromRouting }>(`/production/orders/${moId}/route/from-routing`)
+        if (f.data.loadedVersion != null && f.data.routing.version !== f.data.loadedVersion) {
+          setFresh(f.data)
+          setMovedLive(true)
+        }
+        return
+      }
+      const before = live.current
+      if (!before.routings) return
+      const r = await api.get<{ data: RoutingOption[] }>(`/production/routings/for?styleIds=${encodeURIComponent(styleIds.join(','))}`)
+      setRoutings(r.data)
+      const old = before.routings.find((x) => x.id === before.routingId)
+      // A routing of this style's own that was not there before (a copy made for it) is the one now;
+      // otherwise the one picked here stays picked.
+      const bestBefore = before.routings.find((x) => !x.problem)?.id
+      const bestNow = r.data.find((x) => !x.problem)
+      const next = bestNow && bestNow.id !== bestBefore ? bestNow : (r.data.find((x) => x.id === before.routingId && !x.problem) ?? bestNow)
+      if (!next || stepsKey(next) === stepsKey(old)) return
+      const fromRouting = rowsOfRouting(next)
+      const reset = !!old && shape(before.rows) !== before.start
+      setRoutingId(next.id)
+      setRows(fromRouting)
+      setStart(shape(fromRouting))
+      setMore({})
+      setNotice(
+        `${next.code} ${why === 'back' ? 'was changed in Masters' : 'is ready'}: the stages below are now its ${next.steps.length}.${
+          reset ? ' Settings you had changed here went back to the routing’s.' : ''
+        }`,
+      )
+    },
+    [loaded, moId, styleIds],
+  )
+  useEffect(() => {
+    let reading = false
+    const back = () => {
+      if (document.visibilityState !== 'visible' || reading) return
+      reading = true
+      void reread('back')
+        .catch(() => {})
+        .finally(() => {
+          reading = false
+        })
+    }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('focus', back)
+    return () => {
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('focus', back)
+    }
+  }, [reread])
 
   const opById = useMemo(() => new Map(ops.map((o) => [o.id, o])), [ops])
   const routing = routings?.find((r) => r.id === routingId)
@@ -286,6 +360,16 @@ export function StagesDialog({
           ? `Every ${routing.category} style`
           : 'Any style'
     : '—'
+  // "Open in Masters": the order's routing opened to change — or, when it is shared with other styles, a copy
+  // for this style, so a change made for this order never moves another style's orders (19 Dec 2026).
+  const sharedRouting = !loaded && !!routing && routing.applies !== 'STYLE' && styleIds.length === 1
+  const routingLinkId = loaded ? (flow?.mo.routing?.id ?? null) : (routing?.id ?? null)
+  const back = `&for=${encodeURIComponent(moNumber)}`
+  const mastersHref = !routingLinkId
+    ? '/masters/routings'
+    : sharedRouting
+      ? `/masters/routings?customise=${routingLinkId}&style=${styleIds[0]}${back}`
+      : `/masters/routings?open=${routingLinkId}${back}`
   const qcCount = rows.filter((r) => r.isQcStep).length
   const outsideCount = rows.filter((r) => r.execution === 'OUTSOURCED').length
   const summary = rows.length
@@ -398,8 +482,14 @@ export function StagesDialog({
                   Create from existing routing
                 </button>
               )}
-              <a className="text-primary inline-flex items-center gap-1 text-xs font-semibold hover:underline" href="/masters/routings" target="_blank" rel="noopener">
-                Open in Masters <ExternalLink size={12} />
+              <a
+                className="text-primary inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+                href={mastersHref}
+                target="_blank"
+                rel="noopener"
+                title={sharedRouting ? `${routingCode} is shared with other styles: this opens a copy for this style to change` : `Opens ${routingCode ?? 'the routing'} to change; come back here and the stages follow`}
+              >
+                {sharedRouting ? 'Customise in Masters' : 'Open in Masters'} <ExternalLink size={12} />
               </a>
             </div>
           }
@@ -456,9 +546,18 @@ export function StagesDialog({
             <Info size={13} className="mt-px shrink-0" />
             <span>
               Which stages there are, and their order, come from the routing: to leave one out or change the order, change {routingCode ?? 'the routing'} in Masters →
-              Routings{loaded ? ', then take its new stages here.' : '. Here you set each stage’s settings for this order.'}
+              Routings{loaded ? ', then take its new stages here.' : ' — this window follows when you come back. Here you set each stage’s settings for this order.'}
             </span>
           </p>
+          {notice && (
+            <p className="mt-3 flex items-start gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-sm text-foreground" role="status">
+              <RefreshCw size={14} className="mt-0.5 shrink-0 text-emerald-600" />
+              <span className="min-w-0 flex-1">{notice}</span>
+              <button type="button" className="text-muted-foreground hover:text-foreground shrink-0 text-xs" onClick={() => setNotice(null)}>
+                Dismiss
+              </button>
+            </p>
+          )}
 
           {/* The routing changed after the stages were loaded: the stages ahead of the pieces can follow it. */}
           {routingMoved && (
@@ -502,13 +601,9 @@ export function StagesDialog({
               onClose={() => setCreatingRouting(false)}
               preset={routingPreset}
               onSaved={() => {
-                void api
-                  .get<{ data: RoutingOption[] }>(`/production/routings/for?styleIds=${encodeURIComponent(styleIds.join(','))}`)
-                  .then((r) => {
-                    setRoutings(r.data)
-                    setError(null)
-                  })
-                  .catch(() => setError('Routing saved. Reopen this window to refresh the routing choices.'))
+                // The routing just made is read in, and its stages taken when it is now this style's one.
+                setError(null)
+                void reread('made').catch(() => setError('Routing saved. Reopen this window to refresh the routing choices.'))
               }}
             />
           )}

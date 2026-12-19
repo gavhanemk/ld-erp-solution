@@ -31,17 +31,31 @@ export default function RoutingsPage() {
   // with `from`, a copy of another routing to change for that style alone.
   const [dialog, setDialog] = useState<{ open: boolean; record: Routing | null; preset?: { styleId?: string; from?: Routing | null } | null }>({ open: false, record: null })
   const [importing, setImporting] = useState<'routings' | 'styles' | null>(null)
+  // Opened from a manufacturing order's stages window ("Open in Masters"): its number, to say where to go back to.
+  const [forOrder, setForOrder] = useState<string | null>(null)
 
   // "Customise for this style" on the Style form: ?customise=<routing>&style=<style> opens a copy of that routing for the style.
+  // "Open in Masters" on an order's stages window: ?open=<routing> opens that routing to change, or ?customise=… a copy for
+  // its style when the routing is shared; &for=<MO number> says which order to go back to (19 Dec 2026).
   useEffect(() => {
     const p = new URLSearchParams(window.location.search)
     const from = p.get('customise')
     const styleId = p.get('style')
-    if (!from || !styleId) return
+    const open = p.get('open')
+    const order = p.get('for')
+    if (!(from && styleId) && !open) return
     window.history.replaceState(null, '', window.location.pathname)
+    if (order) setForOrder(order)
+    if (open) {
+      api
+        .get<{ data: Routing }>(`/masters/routings/${open}`)
+        .then((r) => setDialog({ open: true, record: r.data }))
+        .catch((err) => setError(apiErrorMessage(err, 'That routing could not be opened.')))
+      return
+    }
     api
       .get<{ data: Routing }>(`/masters/routings/${from}`)
-      .then((r) => setDialog({ open: true, record: null, preset: { styleId, from: r.data } }))
+      .then((r) => setDialog({ open: true, record: null, preset: { styleId: styleId!, from: r.data } }))
       .catch((err) => setError(apiErrorMessage(err, 'That routing could not be opened to copy.')))
   }, [])
 
@@ -108,6 +122,18 @@ export default function RoutingsPage() {
           <p className="text-primary text-sm">{message}</p>
         </div>
       )}
+      {forOrder && (
+        // Where this tab came from, and that the order follows by itself: no copying anything back.
+        <div className="border-border bg-card flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border p-3 text-sm">
+          <span className="text-foreground">
+            Opened from <span className="font-semibold">{forOrder}</span>&apos;s stages. Save the routing here, then go back to that tab: its stages update by
+            themselves.
+          </span>
+          <button type="button" className="btn-ghost ml-auto h-8 text-xs" onClick={() => setForOrder(null)}>
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {tab === 'styles' ? (
         <RoutingsByStyle
@@ -134,7 +160,7 @@ export default function RoutingsPage() {
         preset={dialog.preset ?? null}
         onClose={() => setDialog({ open: false, record: null })}
         onSaved={(m) => {
-          setMessage(m)
+          setMessage(forOrder ? `${m} Go back to ${forOrder}'s tab: its stages show the change.` : m)
           setReloadKey((k) => k + 1)
         }}
       />
