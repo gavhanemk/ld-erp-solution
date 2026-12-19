@@ -1,4 +1,5 @@
 import type { FormField } from './MasterFormDialog'
+import { cityField, stateField } from './locationFields'
 
 /*
  * The Agent / Broker form: Masters → Agents & Brokers, and the same form
@@ -32,8 +33,8 @@ export const brokerFormFields: FormField[] = [
   { name: 'stateCode', label: 'GST State Code', section: 'Identity & Contact', placeholder: '27 (from the GSTIN)' },
   { name: 'pan', label: 'PAN', section: 'Identity & Contact', placeholder: 'AAACL1234M (for TDS)', uppercase: true },
   { name: 'address', label: 'Address', type: 'textarea', section: 'Address', span: 2, rows: 1 },
-  { name: 'city', label: 'City', section: 'Address', placeholder: 'Surat' },
-  { name: 'state', label: 'State', section: 'Address', placeholder: 'Maharashtra' },
+  cityField('Address'),
+  stateField('Address', 'stateCode'),
   {
     name: 'brokeragePercent',
     label: 'Brokerage %',

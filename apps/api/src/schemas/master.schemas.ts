@@ -827,8 +827,10 @@ export const updateHsnCodeSchema = hsnFields.partial().superRefine(slabBothOrNei
  * The lists Masters → Dropdown Lists keeps: return reasons, what a style is
  * picked out by (2 Dec 2026) — garment type, collar, sleeve and fit — and
  * its wash care (5 Dec 2026), each with the symbol its retail tag prints.
+ * City and State (19 Dec 2026) pick a party's city and state from here
+ * instead of each being typed afresh on every supplier, customer and agent.
  */
-export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT', 'WASH_CARE'] as const
+export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT', 'WASH_CARE', 'CITY', 'STATE'] as const
 
 const dropdownFields = z.object({
   // Defaults to the only list there is, so a form that does not ask still

@@ -1,6 +1,7 @@
 import { createElement } from 'react'
 import type { FormField } from '@/components/masters/MasterFormDialog'
 import { JobWorkerStore } from '@/components/masters/JobWorkerStore'
+import { cityField, stateField } from '@/components/masters/locationFields'
 
 /*
  * The supplier form, shared by Masters → Suppliers and by "Add new supplier"
@@ -71,8 +72,8 @@ export const supplierFormFields: FormField[] = [
   { name: 'phone', label: 'Phone', section: 'Identity & Contact', placeholder: '+91 98765 43210' },
   { name: 'email', label: 'Email', section: 'Identity & Contact', placeholder: 'sales@example.com' },
   { name: 'address', label: 'Address', type: 'textarea', section: 'Address & Terms', span: 2, rows: 1 },
-  { name: 'city', label: 'City', section: 'Address & Terms', placeholder: 'Bhiwandi' },
-  { name: 'state', label: 'State', section: 'Address & Terms', placeholder: 'Maharashtra' },
+  cityField('Address & Terms', 'pincode'),
+  stateField('Address & Terms', 'stateCode'),
   { name: 'pincode', label: 'PIN Code', section: 'Address & Terms', placeholder: '421302' },
   {
     name: 'leadTimeDays',

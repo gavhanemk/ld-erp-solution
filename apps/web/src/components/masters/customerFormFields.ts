@@ -1,4 +1,5 @@
 import type { FormField } from './MasterFormDialog'
+import { billingCityField, billingStateField } from './locationFields'
 
 /*
  * The Customer form: Masters → Customers, and the same form opened from a
@@ -53,8 +54,8 @@ export const customerFormFields: FormField[] = [
   { name: 'email', label: 'Email', section: 'Identity & Contact', placeholder: 'accounts@example.com' },
   { name: 'billingAddress', label: 'Billing Address', type: 'textarea', section: 'Address', span: 2, rows: 1 },
   { name: 'shippingAddress', label: 'Shipping Address', type: 'textarea', section: 'Address', span: 2, rows: 1 },
-  { name: 'billingCity', label: 'City', section: 'Address', placeholder: 'Surat' },
-  { name: 'billingState', label: 'State', section: 'Address', placeholder: 'Gujarat' },
+  billingCityField('Address', 'billingPincode'),
+  billingStateField('Address', 'billingStateCode'),
   { name: 'billingPincode', label: 'PIN Code', section: 'Address', placeholder: '395010' },
   {
     name: 'shippingStateCode',
