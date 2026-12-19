@@ -1,6 +1,6 @@
 'use client'
 
-import { ClipboardList } from 'lucide-react'
+import { CheckCircle2, ClipboardList, Scissors, ShoppingCart, TrendingUp } from 'lucide-react'
 import { Go, Section } from './TraceBits'
 import { Timeline } from './Timeline'
 import { MO_STATUS, badge, fmtDay, qty, type Step, type Target } from './traceTypes'
@@ -32,6 +32,21 @@ export interface ItemStory {
   ledger: Step[]
 }
 
+/** One figure, with its icon badge — the item header's stat row. */
+function Stat({ icon: Icon, tone, value, label }: { icon: React.ElementType; tone: string; value: React.ReactNode; label: string }) {
+  return (
+    <div className="border-border bg-card flex min-w-0 flex-1 items-center gap-3 rounded-xl border px-3.5 py-3">
+      <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${tone}`}>
+        <Icon size={18} />
+      </span>
+      <div className="min-w-0">
+        <div className="text-foreground truncate text-xl font-bold tabular-nums leading-tight">{value}</div>
+        <div className="text-muted-foreground truncate text-xs">{label}</div>
+      </div>
+    </div>
+  )
+}
+
 /**
  * An item's story (19 Dec 2026): every time it moved in or out of a store,
  * and — for raw material issued to a manufacturing order — what happened to
@@ -41,10 +56,12 @@ export interface ItemStory {
  */
 export function ItemTrace({ i, open }: { i: ItemStory; open: (t: Target) => void }) {
   const it = i.item
+  const totalCut = i.orders.reduce((s, o) => s + (o.cut?.qty ?? 0), 0)
+  const totalFg = i.orders.reduce((s, o) => s + (o.fgReceived?.qty ?? 0), 0)
   return (
     <div className="space-y-4">
-      <div className="glass-card flex flex-col gap-4 p-4 sm:flex-row sm:items-start sm:justify-between sm:p-5">
-        <div className="min-w-0">
+      <div className="glass-card flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:p-5">
+        <div className="min-w-0 sm:w-56 sm:shrink-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-2xl font-bold tracking-wide text-primary">{it.code}</span>
             {it.isToolOrDie && <span className="badge badge-info">Tool / die — tagged one by one</span>}
@@ -56,17 +73,43 @@ export function ItemTrace({ i, open }: { i: ItemStory; open: (t: Target) => void
               .join(' · ')}
           </p>
         </div>
-        <div className="flex shrink-0 gap-6 sm:gap-8 sm:border-l sm:border-border sm:pl-6">
-          <div>
-            <div className="text-2xl font-bold tabular-nums text-foreground">{qty(i.figures.orders)}</div>
-            <div className="text-xs text-muted-foreground">{i.figures.orders === 1 ? 'order issued to' : 'orders issued to'}</div>
-          </div>
-          <div>
-            <div className="text-2xl font-bold tabular-nums text-foreground">
-              {qty(i.figures.issued)} <span className="text-base font-medium text-muted-foreground">{it.unit}</span>
-            </div>
-            <div className="text-xs text-muted-foreground">issued to production</div>
-          </div>
+        <div className="grid flex-1 grid-cols-2 gap-3 sm:grid-cols-4">
+          <Stat
+            icon={ShoppingCart}
+            tone="bg-primary/10 text-primary"
+            value={qty(i.figures.orders)}
+            label={i.figures.orders === 1 ? 'order issued to' : 'orders issued to'}
+          />
+          <Stat
+            icon={TrendingUp}
+            tone="bg-sky-500/10 text-sky-500"
+            value={
+              <>
+                {qty(i.figures.issued)} <span className="text-sm font-medium text-muted-foreground">{it.unit}</span>
+              </>
+            }
+            label="issued to production"
+          />
+          <Stat
+            icon={Scissors}
+            tone="bg-orange-500/10 text-orange-500"
+            value={
+              <>
+                {qty(totalCut)} <span className="text-sm font-medium text-muted-foreground">{it.unit}</span>
+              </>
+            }
+            label="total cut"
+          />
+          <Stat
+            icon={CheckCircle2}
+            tone="bg-teal-500/10 text-teal-500"
+            value={
+              <>
+                {qty(totalFg)} <span className="text-sm font-medium text-muted-foreground">pcs</span>
+              </>
+            }
+            label="finished goods in"
+          />
         </div>
       </div>
 

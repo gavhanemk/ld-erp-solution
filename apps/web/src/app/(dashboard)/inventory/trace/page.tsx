@@ -294,10 +294,10 @@ function TraceScreen() {
 
   return (
     <div className="space-y-5">
-      <div className="page-header gap-3">
+      <div className="page-header mb-0 gap-3">
         <div className="min-w-0">
           <h1 className="page-title text-xl sm:text-2xl">Track &amp; Trace</h1>
-          <p className="page-subtitle hidden sm:block">Scan a garment&apos;s tag, or look up an order, style or customer — its whole story in one place</p>
+          {!target && <p className="page-subtitle hidden sm:block">Scan a garment&apos;s tag, or look up an order, style or customer — its whole story in one place</p>}
         </div>
         {target && (
           <button type="button" className="btn-secondary shrink-0" onClick={() => router.back()}>
@@ -330,7 +330,7 @@ function TraceScreen() {
         />
       </div>
 
-      <FilterBar options={options} f={filters} set={setFilters} clear={() => router.replace('/inventory/trace')} />
+      {!target && <FilterBar options={options} f={filters} set={setFilters} clear={() => router.replace('/inventory/trace')} />}
 
       {!target && story && (
         <div className="glass-card flex flex-wrap items-center justify-between gap-3 px-4 py-3">

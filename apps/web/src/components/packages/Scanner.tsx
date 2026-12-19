@@ -301,8 +301,9 @@ export function Scanner({
       <p className="absolute inset-x-0 bottom-2 text-center text-sm font-medium text-white drop-shadow">Hold the sticker inside the square</p>
     </div>
   )
-  const scannerSwitch = (label: React.ReactNode) => (
-    <label className="flex min-h-[44px] cursor-pointer items-center gap-2 text-xs text-muted-foreground">
+  // A search box (Track & Trace) is a desk screen: the switch is one short line, not a 44px tap target.
+  const scannerSwitch = (label: React.ReactNode, title?: string) => (
+    <label className={`flex cursor-pointer items-center gap-2 text-xs text-muted-foreground ${searchBox ? 'w-fit' : 'min-h-[44px]'}`} title={title}>
       <input type="checkbox" className="h-4 w-4 accent-teal-500" checked={scannerMode} onChange={(e) => switchScannerMode(e.target.checked)} />
       <span>{label}</span>
     </label>
@@ -371,7 +372,7 @@ export function Scanner({
   }
 
   return (
-    <div className="space-y-3">
+    <div className={searchBox ? 'space-y-1.5' : 'space-y-3'}>
       <div className="relative flex flex-col gap-2 sm:flex-row">
         <div className="flex h-14 flex-1 items-center gap-3 rounded-xl border-2 border-primary/40 bg-secondary px-4 focus-within:border-primary">
           <ScanLine size={22} className="shrink-0 text-primary" aria-hidden />
@@ -411,11 +412,13 @@ export function Scanner({
         </button>
         {suggestions}
       </div>
-      {scannerSwitch(
-        <>
-          This device has a scanner <span className="hidden sm:inline">(built in or Bluetooth): the box keeps the cursor and the on-screen keyboard stays shut</span>
-        </>,
-      )}
+      {searchBox
+        ? scannerSwitch('This device has a scanner', 'Built in or Bluetooth: the box keeps the cursor and the on-screen keyboard stays shut')
+        : scannerSwitch(
+            <>
+              This device has a scanner <span className="hidden sm:inline">(built in or Bluetooth): the box keeps the cursor and the on-screen keyboard stays shut</span>
+            </>,
+          )}
       {camError && <p className="text-sm text-red-400">{camError}</p>}
       {viewport}
     </div>
