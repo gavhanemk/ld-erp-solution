@@ -5,6 +5,7 @@ import { CheckCircle2, Loader2, Printer, ScanLine } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { newRequestId } from '@/lib/utils'
 import { itemShade, type ShadeFields } from '@/lib/items'
+import { isMobileIssueLink } from '@/lib/stickerLink'
 import { StepInput } from '@/components/ui/StepInput'
 import { Scanner } from './Scanner'
 import { FifoOverride, isFifoStop } from './FifoOverride'
@@ -101,6 +102,12 @@ export function ScanIssue({
     setError(null)
     setFifo(null)
     setChoices(null)
+    // The "Scan using Mobile" QR itself, scanned again by mistake: it opens
+    // this very page, never a package — said plainly, not sent to the server.
+    if (isMobileIssueLink(code)) {
+      setError('That is the QR that opened this page on your phone, not a sticker. Scan the roll or box’s own sticker to issue it.')
+      return
+    }
     setBusy(true)
     try {
       const res = await api.get<{ data: PackageDetail }>(`/packages/scan/${encodeURIComponent(code)}`, token !== undefined ? { token } : undefined)

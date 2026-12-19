@@ -57,6 +57,29 @@ export async function nextPackageCode(tx: Prisma.TransactionClient, item: { code
 }
 
 /**
+ * The codes the next `count` packages of this item would be given, as a
+ * preview while someone is still typing out a roll-wise or box-wise entry
+ * (opening stock, the owner, 18 Dec 2026) — before anything is saved. Nothing
+ * is taken: the shared count is only read, never opened or bumped, so a
+ * package stickered elsewhere in between takes the number shown here, and
+ * this one the next. Same shape as `nextPackageCode` (one shared count for
+ * every item, item code only for how it reads), kept apart so looking does
+ * not cost what saving does.
+ */
+export async function peekPackageCodes(tx: Prisma.TransactionClient, item: { code: string }, count: number, date: Date = new Date()): Promise<string[]> {
+  if (!(count > 0)) return []
+  const company = await tx.company.findFirst({ select: { id: true, fyStartMonth: true } })
+  if (!company) return []
+  const fy = financialYearOf(date, company.fyStartMonth ?? 4)
+  const series = await tx.numberSeries.findUnique({
+    where: { companyId_docType_financialYear: { companyId: company.id, docType: PACKAGE_DOC_TYPE, financialYear: fy } },
+    select: { lastNumber: true },
+  })
+  const start = series?.lastNumber ?? 0
+  return Array.from({ length: Math.min(count, 1000) }, (_, i) => `${item.code}-${fy}-${String(start + i + 1).padStart(5, '0')}`)
+}
+
+/**
  * The code at the end of a link a phone's camera hands over — a sticker link
  * (`…/s/<code>`, decoded) or any other web address (its last part). Text
  * that is not a link comes back as it was, slashes and all.
