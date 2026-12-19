@@ -1,13 +1,14 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { ListPlus, Loader2, Maximize2, Ruler, Scissors, Shirt, Undo2, WashingMachine, X, type LucideIcon } from 'lucide-react'
+import { Landmark, ListPlus, Loader2, Maximize2, MapPin, Ruler, Scissors, Shirt, Undo2, WashingMachine, X, type LucideIcon } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
 import { RETURN_REASON_TYPES, returnReasonFields } from '@/components/purchase/returnReasons'
 import { styleListFields } from '@/components/masters/styleFormFields'
 import { washCareFields } from '@/components/masters/washCareFields'
+import { locationListFields } from '@/components/masters/locationFields'
 import { WashSymbol } from '@/components/packages/WashCare'
 import type { FormField } from '@/components/masters/MasterFormDialog'
 
@@ -102,6 +103,24 @@ const LISTS: ListDef[] = [
     fields: washCareFields,
     icon: WashingMachine,
     hint: 'Style form · retail tag',
+  },
+  {
+    key: 'CITY',
+    label: 'Cities',
+    entity: 'City',
+    note: 'Offered as City on the supplier, customer and agent forms, so it is picked, not typed afresh each time. Add your own here, or with "+ Add new" in those dropdowns.',
+    fields: locationListFields('CITY', 'City', 'Mumbai'),
+    icon: MapPin,
+    hint: 'Supplier, customer, agent forms',
+  },
+  {
+    key: 'STATE',
+    label: 'States',
+    entity: 'State',
+    note: 'Offered as State on the supplier, customer and agent forms. Every GST state and union territory is here to start; add your own only for somewhere outside India.',
+    fields: locationListFields('STATE', 'State', 'Maharashtra'),
+    icon: Landmark,
+    hint: 'Supplier, customer, agent forms',
   },
 ]
 
