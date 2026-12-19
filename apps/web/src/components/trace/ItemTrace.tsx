@@ -1,8 +1,7 @@
 'use client'
 
-import { Boxes, ClipboardList } from 'lucide-react'
-import { KpiTile, TONE } from '@/components/dashboard/DashKit'
-import { Fact, Go, Section } from './TraceBits'
+import { ClipboardList } from 'lucide-react'
+import { Go, Section } from './TraceBits'
 import { Timeline } from './Timeline'
 import { MO_STATUS, badge, fmtDay, qty, type Step, type Target } from './traceTypes'
 
@@ -44,27 +43,31 @@ export function ItemTrace({ i, open }: { i: ItemStory; open: (t: Target) => void
   const it = i.item
   return (
     <div className="space-y-4">
-      <div className="glass-card p-4 sm:p-5">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-2xl font-bold tracking-wide text-primary">{it.code}</span>
-          {it.isToolOrDie && <span className="badge badge-info">Tool / die — tagged one by one</span>}
+      <div className="glass-card flex flex-col gap-4 p-4 sm:flex-row sm:items-start sm:justify-between sm:p-5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-mono text-2xl font-bold tracking-wide text-primary">{it.code}</span>
+            {it.isToolOrDie && <span className="badge badge-info">Tool / die — tagged one by one</span>}
+          </div>
+          <h2 className="text-foreground mt-1 text-xl font-semibold leading-tight">{it.name}</h2>
+          <p className="text-muted-foreground mt-1 text-sm">
+            {[it.category, it.color, it.size ? `size ${it.size}` : null, it.style ? `${it.style.code} ${it.style.name}` : null, sentenceCase(it.type), it.unit]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
         </div>
-        <h2 className="text-foreground mt-1 text-xl font-semibold leading-tight">{it.name}</h2>
-        <p className="text-muted-foreground text-sm">
-          {it.category}
-          {it.color ? ` · ${it.color}` : ''}
-          {it.size ? ` · size ${it.size}` : ''}
-          {it.style ? ` · ${it.style.code} ${it.style.name}` : ''}
-        </p>
-        <div className="mt-3 grid grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4">
-          <Fact label="Unit">{it.unit}</Fact>
-          <Fact label="Type">{sentenceCase(it.type)}</Fact>
+        <div className="flex shrink-0 gap-6 sm:gap-8 sm:border-l sm:border-border sm:pl-6">
+          <div>
+            <div className="text-2xl font-bold tabular-nums text-foreground">{qty(i.figures.orders)}</div>
+            <div className="text-xs text-muted-foreground">{i.figures.orders === 1 ? 'order issued to' : 'orders issued to'}</div>
+          </div>
+          <div>
+            <div className="text-2xl font-bold tabular-nums text-foreground">
+              {qty(i.figures.issued)} <span className="text-base font-medium text-muted-foreground">{it.unit}</span>
+            </div>
+            <div className="text-xs text-muted-foreground">issued to production</div>
+          </div>
         </div>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <KpiTile icon={ClipboardList} tone={TONE.sky} label="Orders" value={qty(i.figures.orders)} sub="issued to" />
-        <KpiTile icon={Boxes} tone={TONE.amber} label="Issued" value={`${qty(i.figures.issued)} ${it.unit}`} sub="to production" />
       </div>
 
       <Section icon={ClipboardList} title="Issued to these orders" note="Open one for its whole story">
