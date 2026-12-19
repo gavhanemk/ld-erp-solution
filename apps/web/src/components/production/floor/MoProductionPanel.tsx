@@ -1,23 +1,39 @@
 'use client'
 
-import { useState } from 'react'
-import { AlertTriangle, ArrowUp, CheckCircle2, Circle, ExternalLink, Factory, Lock, Pause, Play, Route } from 'lucide-react'
+import { Fragment, useState } from 'react'
+import { AlertTriangle, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronRight, Circle, ExternalLink, Factory, Lock, Pause, Play, Route } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
-import { formatDate } from '@/lib/utils'
+import { cn, formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { oldCutNote } from '../MoFlowStrip'
 import { StagesDialog } from '../StagesDialog'
-import { isCheck, PROGRESS, type Flow } from './types'
+import { isCheck, PROGRESS, type Flow, type FlowStep } from './types'
 
 /**
- * An order's production, in the order it happens: its materials issued, its
- * stages loaded from the routing (and changed for this order if need be),
- * then a single pointer to Production Floor — the one place the work itself
- * (cutting, stitching, every stage) is recorded (17 Dec 2026, the owner: this
- * screen had grown its own copy of the job-card board, two screens for the
- * same task; now this screen is status and setup only).
+ * An order's production, in two screens (19 Dec 2026, the owner):
+ *
+ *   Routing Stages       — the stages its pieces go through, from its style's
+ *                          routing: set up once the materials are issued, and
+ *                          each stage's settings looked after.
+ *   Production Progress  — where the pieces are, stage by stage: received, in
+ *                          hand, passed on, waste. Read only.
+ *
+ * The work itself (cutting, stitching, every stage) is recorded on Production
+ * Floor alone, which Production Progress points to (17 Dec 2026, the owner:
+ * this screen had grown its own copy of the job-card board, two screens for
+ * the same task; it stays status and setup only).
  */
+
+type Tab = 'stages' | 'progress'
+
+const STATE: Record<string, { label: string; cls: string }> = {
+  NOT_STARTED: { label: 'Not started', cls: 'badge-neutral' },
+  IN_PROGRESS: { label: 'In progress', cls: 'badge-info' },
+  DONE: { label: 'Done', cls: 'badge-success' },
+  SKIPPED: { label: 'Skipped', cls: 'badge-neutral' },
+}
+const n = (v: number) => v.toLocaleString('en-IN')
 
 export function MoProductionPanel({
   mo,
@@ -50,6 +66,8 @@ export function MoProductionPanel({
   /** Stages may still be loaded on it: the server refuses a completed order too. */
   const mayStage = live && mo.status !== 'COMPLETED'
   const oldCut = mayStage && cutWithoutStages.length > 0
+  // Opens on where the work is: the stages until it has started, then its progress.
+  const [tab, setTab] = useState<Tab>(() => (staged && mo.progress && mo.progress !== 'NOT_STARTED' ? 'progress' : 'stages'))
 
   const post = async (path: string, body: unknown, fallback: string) => {
     setBusy(true)
@@ -67,10 +85,16 @@ export function MoProductionPanel({
   }
 
   const progress = PROGRESS[mo.progress ?? 'NOT_STARTED'] ?? PROGRESS.NOT_STARTED
-  const step = (n: number, doneIt: boolean, title: string, body: React.ReactNode) => (
+  const routing = flow?.mo.routing ?? null
+  const steps = flow?.steps ?? []
+  const floorHref = `/production/floor?tab=cards&q=${encodeURIComponent(mo.moNumber)}`
+  const mayChangeStages = live && !!flow && can('production', mo.status === 'DRAFT' ? 'edit' : 'approve')
+
+  /** One prerequisite, ticked once done: what has to happen before the stages can be loaded. */
+  const need = (doneIt: boolean, title: string, body: React.ReactNode) => (
     <li className="flex items-start gap-3">
       <span className={`mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full border text-xs font-semibold ${doneIt ? 'border-primary bg-primary/10 text-primary' : 'border-border text-muted-foreground'}`}>
-        {doneIt ? <CheckCircle2 size={14} /> : n}
+        {doneIt ? <CheckCircle2 size={14} /> : <Circle size={10} />}
       </span>
       <div className="min-w-0 flex-1">
         <p className="text-foreground text-sm font-medium">{title}</p>
@@ -78,6 +102,11 @@ export function MoProductionPanel({
       </div>
     </li>
   )
+
+  const tabs: Array<{ key: Tab; label: string; icon: React.ElementType }> = [
+    { key: 'stages', label: 'Routing Stages', icon: Route },
+    { key: 'progress', label: 'Production Progress', icon: BarChart3 },
+  ]
 
   return (
     <>
@@ -107,108 +136,147 @@ export function MoProductionPanel({
             <AlertTriangle size={13} className="mt-px shrink-0" /> {error}
           </p>
         )}
-        <ol className="space-y-3">
-          {step(
-            1,
-            materialsIssued,
-            'Materials issued',
-            materialsIssued
-              ? 'The store has issued materials to this order.'
-              : mo.status === 'DRAFT'
-                ? 'Release the order, then raise its requisitions in Materials from the BOM above.'
-                : requisitionsRaised
-                  ? 'Requisitions are raised; waiting for the store to issue them (Inventory → Requisitions). Production starts after that.'
-                  : 'Raise the requisitions in Materials from the BOM above, and have the store issue them. Production starts after that.',
-          )}
-          {step(
-            2,
-            staged,
-            'Stages loaded',
-            staged ? (
-              <div className="space-y-1.5">
-                <div className="flex flex-wrap items-center gap-1">
-                  {(flow?.steps ?? []).map((s, i) => (
-                    <span key={s.id} className="flex items-center gap-1">
-                      {i > 0 && <span className="text-muted-foreground">→</span>}
-                      <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${s.skippedAt ? 'border-border line-through opacity-60' : isCheck(s) ? 'border-primary/40 text-primary' : 'border-border text-foreground'}`}>
-                        {s.name}
-                        {s.execution === 'OUTSOURCED' ? ' (outside)' : ''}
-                      </span>
-                    </span>
-                  ))}
-                </div>
-                {flow?.mo.routing && (
-                  <p>
-                    From routing {flow.mo.routing.code} v{flow.mo.routing.version}
-                    {flow.mo.routing.latest !== flow.mo.routing.version ? ` — the routing is now v${flow.mo.routing.latest}: open Stages to take its new stages` : ''}. To change the stages or their order, change the routing in Masters → Routings.
-                  </p>
-                )}
-                {live && flow && can('production', mo.status === 'DRAFT' ? 'edit' : 'approve') && (
-                  <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => setOpen({ kind: 'route' })}>
-                    <Route size={13} /> Stages
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div className="space-y-1.5">
-                {oldCut ? (
-                  // The server refuses stages for it (CUT_WITHOUT_ROUTE), so no button that looks as if it works.
-                  <div className="border-border bg-secondary/40 flex items-start gap-1.5 rounded-lg border border-dashed px-2.5 py-2">
-                    <Lock size={13} className="mt-px shrink-0" />
-                    <span>{oldCutNote(cutWithoutStages, packed, 'under Cutting below')}</span>
-                  </div>
-                ) : (
-                  <p>The stages come from the style&apos;s routing in Masters → Routings, in its order.</p>
-                )}
-                {mayStage && can('production', 'edit') && !oldCut &&
-                  (materialsIssued ? (
-                    <button type="button" className="btn-primary h-7 px-2.5 text-xs" onClick={onLoadStages}>
-                      <Route size={13} /> Set up stages
-                    </button>
+
+        {/* The two screens. */}
+        <div className="border-border mb-4 flex gap-1 border-b" role="tablist" aria-label="Stages and production">
+          {tabs.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.key}
+              onClick={() => setTab(t.key)}
+              className={cn(
+                '-mb-px flex items-center gap-1.5 whitespace-nowrap border-b-2 px-2 py-2 text-[13px] font-medium transition-colors sm:px-3 sm:text-sm',
+                tab === t.key ? 'border-primary text-primary' : 'text-muted-foreground hover:text-foreground border-transparent',
+              )}
+            >
+              <t.icon size={15} /> {t.label}
+            </button>
+          ))}
+        </div>
+
+        {tab === 'stages' ? (
+          staged ? (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-muted-foreground text-xs">
+                  {routing ? (
+                    <>
+                      From routing <span className="text-foreground font-semibold">{routing.code}</span> — {routing.name} · version {routing.version}
+                    </>
                   ) : (
-                    // Stages are loaded once materials are issued (12 Oct 2026). Said in words,
-                    // not only in a tooltip on a button that looks as if it works.
-                    <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-2 rounded-lg border border-dashed px-2.5 py-2">
-                      <span className="text-muted-foreground inline-flex items-center gap-1.5">
-                        <Lock size={13} className="shrink-0" />
-                        Set up stages once the store has issued this order&apos;s materials{requisitionsRaised ? '' : ' — raise the requisitions first'}.
-                      </span>
-                      {!requisitionsRaised && (
-                        <button
-                          type="button"
-                          className="btn-secondary h-7 px-2.5 text-xs"
-                          onClick={() => document.getElementById('mo-materials')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
-                        >
-                          <ArrowUp size={13} /> Go to materials
-                        </button>
-                      )}
+                    'The stages of this order.'
+                  )}
+                  {' · '}
+                  {steps.length} {steps.length === 1 ? 'stage' : 'stages'}
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {routing?.id && (
+                    <a
+                      href={`/masters/routings?open=${routing.id}&for=${encodeURIComponent(mo.moNumber)}`}
+                      target="_blank"
+                      rel="noopener"
+                      className="text-primary inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+                    >
+                      Open in Masters <ExternalLink size={12} />
+                    </a>
+                  )}
+                  {mayChangeStages && (
+                    <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => setOpen({ kind: 'route' })}>
+                      <Route size={13} /> Stage settings
+                    </button>
+                  )}
+                </div>
+              </div>
+              {routing && routing.latest !== routing.version && (
+                <p className="warn-text flex items-start gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+                  <AlertTriangle size={13} className="mt-px shrink-0" />
+                  {routing.code} is now version {routing.latest}. Open Stage settings to take its new stages ahead of the pieces.
+                </p>
+              )}
+              <div className="border-border bg-secondary/30 rounded-lg border px-3 py-3">
+                <StageFlow steps={steps} />
+              </div>
+              <p className="text-muted-foreground text-[11px]">To change the stages or their order, change the routing in Masters → Routings; each stage&apos;s own settings for this order are in Stage settings.</p>
+            </div>
+          ) : (
+            // Not loaded yet: what has to happen first, and Set up stages once it can.
+            <ol className="space-y-3">
+              {need(
+                materialsIssued,
+                'Materials issued',
+                materialsIssued
+                  ? 'The store has issued materials to this order.'
+                  : mo.status === 'DRAFT'
+                    ? 'Release the order, then raise its requisitions in Materials from the BOM above.'
+                    : requisitionsRaised
+                      ? 'Requisitions are raised; waiting for the store to issue them (Inventory → Requisitions). Production starts after that.'
+                      : 'Raise the requisitions in Materials from the BOM above, and have the store issue them. Production starts after that.',
+              )}
+              {need(
+                false,
+                'Stages loaded',
+                <div className="space-y-1.5">
+                  {oldCut ? (
+                    // The server refuses stages for it (CUT_WITHOUT_ROUTE), so no button that looks as if it works.
+                    <div className="border-border bg-secondary/40 flex items-start gap-1.5 rounded-lg border border-dashed px-2.5 py-2">
+                      <Lock size={13} className="mt-px shrink-0" />
+                      <span>{oldCutNote(cutWithoutStages, packed, 'under Cutting below')}</span>
                     </div>
-                  ))}
-              </div>
-            ),
-          )}
-          {step(
-            3,
-            false,
-            'Record the work',
-            !staged ? (
-              oldCut ? (
-                'None for this order while it carries on without stages: its cuttings are listed under Cutting below, and what is packed is booked in Inventory → Finished Goods In.'
-              ) : (
-                'Once the stages are loaded, cutting, stitching and every stage to the last check is recorded on Production Floor.'
-              )
-            ) : (
-              <div className="mt-1 flex flex-wrap items-center gap-2">
-                <span>Cutting, stitching and every stage of this order — the same sheets, not a separate system.</span>
-                <a href={`/production/floor?tab=cards&q=${encodeURIComponent(mo.moNumber)}`} className="btn-secondary h-7 shrink-0 px-2.5 text-xs">
-                  <ExternalLink size={13} /> Open on Production Floor
-                </a>
-              </div>
-            ),
-          )}
-        </ol>
+                  ) : (
+                    <p>The stages come from the style&apos;s routing in Masters → Routings, in its order.</p>
+                  )}
+                  {mayStage &&
+                    can('production', 'edit') &&
+                    !oldCut &&
+                    (materialsIssued ? (
+                      <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={onLoadStages}>
+                        <Route size={13} /> Set up stages
+                      </button>
+                    ) : (
+                      // Stages are loaded once materials are issued (12 Oct 2026). Said in words,
+                      // not only in a tooltip on a button that looks as if it works.
+                      <div className="border-border bg-secondary/40 flex flex-wrap items-center gap-2 rounded-lg border border-dashed px-2.5 py-2">
+                        <span className="text-muted-foreground inline-flex items-center gap-1.5">
+                          <Lock size={13} className="shrink-0" />
+                          Set up stages once the store has issued this order&apos;s materials{requisitionsRaised ? '' : ' — raise the requisitions first'}.
+                        </span>
+                        {!requisitionsRaised && (
+                          <button
+                            type="button"
+                            className="btn-secondary h-7 px-2.5 text-xs"
+                            onClick={() => document.getElementById('mo-materials')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+                          >
+                            <ArrowUp size={13} /> Go to materials
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                </div>,
+              )}
+            </ol>
+          )
+        ) : !staged ? (
+          <p className="border-border bg-secondary/40 text-muted-foreground rounded-lg border border-dashed px-3 py-3 text-sm">
+            {oldCut
+              ? 'None for this order while it carries on without stages: its cuttings are listed under Cutting below, and what is packed is booked in Inventory → Finished Goods In.'
+              : 'Production progress shows here, stage by stage, once the stages are loaded (Routing Stages).'}
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <StageProgress steps={steps} />
+            <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
+              <p className="text-muted-foreground text-xs">Cutting, stitching and every stage of this order are recorded on Production Floor — the same sheets, not a separate system.</p>
+              <a href={floorHref} className="btn-primary h-9">
+                Open on Production Floor <ArrowRight size={15} />
+              </a>
+            </div>
+          </div>
+        )}
+
         {mo.heldAt && (
-          <p className="warn-text mt-2 flex items-center gap-1.5 text-xs">
+          <p className="warn-text mt-3 flex items-center gap-1.5 text-xs">
             <Circle size={10} /> On hold since {formatDate(mo.heldAt)}: nothing can be recorded on its sheets until it is resumed.
           </p>
         )}
@@ -238,6 +306,146 @@ export function MoProductionPanel({
           onConfirm={(reason) => void post(`/production/orders/${mo.id}/hold`, { reason }, 'On hold.')}
         />
       )}
+    </>
+  )
+}
+
+/**
+ * The order's stages, numbered, left to right with an arrow between each —
+ * the same picture the routing page draws: its department under its name, and
+ * a check, an outside unit, a stage that may be skipped or one left out each
+ * marked. Scrolls sideways on a phone rather than squeezing.
+ */
+function StageFlow({ steps }: { steps: FlowStep[] }) {
+  return (
+    <ol className="flex items-start overflow-x-auto pb-1" aria-label="The order's stages">
+      {steps.map((s, i) => {
+        const check = isCheck(s)
+        const notes = [
+          s.skippedAt ? 'Left out' : null,
+          check ? 'Check' : null,
+          s.execution === 'OUTSOURCED' ? 'Outside unit' : null,
+          !s.skippedAt && s.skip !== 'NEVER' ? 'Can be skipped' : null,
+        ].filter(Boolean)
+        return (
+          <Fragment key={s.id}>
+            <li className={cn('flex w-28 shrink-0 flex-col items-center text-center', s.skippedAt && 'opacity-60')}>
+              <span
+                className={cn(
+                  'flex h-8 w-8 items-center justify-center rounded-full text-sm font-bold tabular-nums text-white shadow-sm',
+                  s.skippedAt ? 'bg-muted-foreground' : check ? 'bg-emerald-600 ring-4 ring-emerald-500/15' : 'bg-primary ring-primary/15 ring-4',
+                )}
+              >
+                {i + 1}
+              </span>
+              <span className={cn('text-foreground mt-2 text-sm font-medium leading-tight', s.skippedAt && 'line-through')}>{s.name}</span>
+              <span className="text-muted-foreground mt-0.5 text-[11px] leading-tight">{s.department.name}</span>
+              {notes.length > 0 && <span className="text-primary mt-0.5 text-[11px] leading-tight">{notes.join(' · ')}</span>}
+            </li>
+            {i < steps.length - 1 && (
+              <li aria-hidden className="relative mt-4 h-px min-w-[20px] flex-1 bg-border">
+                <ChevronRight size={14} className="text-muted-foreground absolute -right-1 -top-[7px]" />
+              </li>
+            )}
+          </Fragment>
+        )
+      })}
+    </ol>
+  )
+}
+
+/**
+ * Where the pieces are, stage by stage — read off the order's own figures,
+ * nothing entered here: pieces received, in hand (being worked, at an outside
+ * unit or in rework), passed on to the next stage (packed, at the last), and
+ * waste (damaged, rejected, scrapped). A table on a desk, a card a stage on a
+ * phone.
+ */
+function StageProgress({ steps }: { steps: FlowStep[] }) {
+  const rows = steps.map((s, i) => {
+    const f = s.figures
+    const state = s.skippedAt ? 'SKIPPED' : (f?.state ?? 'NOT_STARTED')
+    return {
+      s,
+      i,
+      received: f?.received ?? 0,
+      inHand: (f?.inHand ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0),
+      passed: s.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0),
+      waste: (f?.damaged ?? 0) + (f?.rejected ?? 0) + (f?.scrapped ?? 0),
+      coming: (f?.inTransit ?? 0) + (f?.waiting ?? 0),
+      state: STATE[state] ?? STATE.NOT_STARTED,
+    }
+  })
+  return (
+    <>
+      <div className="border-border hidden overflow-x-auto rounded-lg border md:block">
+        <table className="w-full text-sm">
+          <thead className="bg-secondary text-muted-foreground text-[11px] uppercase tracking-wide">
+            <tr>
+              <th className="w-10 px-3 py-2.5 text-left font-semibold">#</th>
+              <th className="px-3 py-2.5 text-left font-semibold">Stage</th>
+              <th className="px-3 py-2.5 text-left font-semibold">Department</th>
+              <th className="px-3 py-2.5 text-right font-semibold">Received</th>
+              <th className="px-3 py-2.5 text-right font-semibold">In hand</th>
+              <th className="px-3 py-2.5 text-right font-semibold">Passed on</th>
+              <th className="px-3 py-2.5 text-right font-semibold">Waste</th>
+              <th className="px-3 py-2.5 text-left font-semibold">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.s.id} className={cn('border-border border-t', r.s.skippedAt && 'opacity-60')}>
+                <td className="text-muted-foreground px-3 py-2.5 tabular-nums">{r.i + 1}</td>
+                <td className="px-3 py-2.5">
+                  <span className="text-foreground font-semibold">{r.s.name}</span>
+                  {r.coming > 0 && <div className="text-muted-foreground text-[11px]">{n(r.coming)} on the way to it</div>}
+                </td>
+                <td className="text-muted-foreground px-3 py-2.5">{r.s.department.name}</td>
+                <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.received)}</td>
+                <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.inHand)}</td>
+                <td className="text-foreground px-3 py-2.5 text-right tabular-nums">
+                  {n(r.passed)}
+                  {r.s.last && r.passed > 0 && <span className="text-muted-foreground text-[11px]"> packed</span>}
+                </td>
+                <td className={cn('px-3 py-2.5 text-right tabular-nums', r.waste > 0 ? 'text-red-500' : 'text-foreground')}>{n(r.waste)}</td>
+                <td className="px-3 py-2.5">
+                  <span className={r.state.cls}>{r.state.label}</span>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {/* On a phone: a card a stage. */}
+      <ul className="space-y-2 md:hidden">
+        {rows.map((r) => (
+          <li key={r.s.id} className={cn('border-border bg-card rounded-lg border p-3', r.s.skippedAt && 'opacity-60')}>
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-muted-foreground mr-1.5 text-xs tabular-nums">{r.i + 1}.</span>
+                <span className="text-foreground font-semibold">{r.s.name}</span>
+                <div className="text-muted-foreground text-xs">{r.s.department.name}</div>
+              </div>
+              <span className={cn(r.state.cls, 'shrink-0')}>{r.state.label}</span>
+            </div>
+            <div className="mt-2 grid grid-cols-4 gap-2 text-center">
+              {(
+                [
+                  ['Received', r.received],
+                  ['In hand', r.inHand],
+                  [r.s.last ? 'Packed' : 'Passed on', r.passed],
+                  ['Waste', r.waste],
+                ] as const
+              ).map(([label, value]) => (
+                <div key={label} className="bg-secondary/50 rounded-md px-1 py-1.5">
+                  <div className={cn('text-sm font-semibold tabular-nums', label === 'Waste' && value > 0 ? 'text-red-500' : 'text-foreground')}>{n(value)}</div>
+                  <div className="text-muted-foreground text-[10px]">{label}</div>
+                </div>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
     </>
   )
 }
