@@ -14,7 +14,7 @@ import { formatDate, newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 import { ScanIssue } from '@/components/packages/ScanIssue'
 import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
-import { ScanUsingMobile } from './ScanUsingMobile'
+import { StickerToUse } from '@/components/packages/StickerToUse'
 import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
 import { isAdminRole } from '@/lib/access'
@@ -157,6 +157,50 @@ export function ProcessDialog({
   /** One item's figures, the same on every tab. */
   const rows = useMemo(() => (data ? planRows(mr.lines, data) : []), [mr.lines, data])
   type Row = (typeof rows)[number]
+
+  // A sticker chosen by "Use this" on a sticker card: the scan box reads it as if scanned.
+  const [pick, setPick] = useState<{ code: string; n: number } | null>(null)
+  // When the scan box here last issued: a change the next look finds just after is its own, not a phone's.
+  const scannedHereAt = useRef(0)
+  /*
+   * A phone issuing this requisition — the sticker on this screen, or the
+   * roll's own, scanned with it — shows up here by itself (19 Dec 2026): on
+   * the Issue tab the figures are read again every few seconds, quietly, and
+   * only taken in when something more was issued.
+   */
+  const watch = useRef<() => Promise<void>>(async () => {})
+  watch.current = async () => {
+    if (!data || saving || drawing || document.visibilityState !== 'visible') return
+    try {
+      const res = await api.get<{ data: Data }>(`/inventory/requisitions/${mr.id}/fulfil`)
+      const was = new Map(data.lines.map((l) => [l.id, Number(l.issuedQty)]))
+      const more = res.data.lines.filter((l) => Number(l.issuedQty) > (was.get(l.id) ?? 0) + 0.0005)
+      if (!more.length) return
+      setData(res.data)
+      if (Date.now() - scannedHereAt.current < 10_000) return
+      const what = more.map((l) => {
+        const line = mr.lines.find((x) => x.id === l.id)
+        return `${fmt(r3(Number(l.issuedQty) - (was.get(l.id) ?? 0)))} ${line?.item.uom.symbol ?? ''} of ${line?.item.name ?? 'an item'}`
+      })
+      const message = `${what.join(', ')} issued from a phone or another screen.`
+      setNotice(message)
+      onDone(message)
+    } catch {
+      // The next look tries again.
+    }
+  }
+  // Paused under the sticker window, which watches its own line.
+  const watching = tab === 'issue' && !scanning && !needsMo && canIssue && rows.some((r) => r.owed > 0)
+  useEffect(() => {
+    if (!watching) return
+    const id = window.setInterval(() => void watch.current(), 5000)
+    return () => window.clearInterval(id)
+  }, [watching])
+  /** Each item still owed that has a stickered packet to give: the store FIFO takes it from first. */
+  const firsts = rows.flatMap((r) => {
+    const s = r.owed > 0 ? r.stores.find((x) => x.oldestCode && x.free > 0) : undefined
+    return s ? [{ r, s }] : []
+  })
 
 
   // Each tab starts filled in: issue what stock covers, the reservation as it
@@ -1250,13 +1294,38 @@ export function ProcessDialog({
               mrId={mr.id}
               mrNumber={mr.mrNumber}
               itemIds={mr.lines.map((l) => l.item.id)}
+              pick={pick}
               onIssued={(message) => {
+                scannedHereAt.current = Date.now()
                 setNotice(message)
                 onDone(message)
                 void read()
               }}
             />
-            <ScanUsingMobile mrId={mr.id} onPoll={() => void read()} />
+            {/* The same sticker as on the roll to use first, item by item: scanned off the screen with a phone, or Use this. */}
+            {firsts.length > 0 && (
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-muted-foreground">{firsts.length === 1 ? 'Sticker to use first' : `Stickers to use first — one for each item (${firsts.length})`}</p>
+                <div className={`grid gap-3 ${firsts.length > 1 ? 'xl:grid-cols-2' : ''}`}>
+                  {firsts.map(({ r, s }) => (
+                    <StickerToUse
+                      key={r.l.id}
+                      itemId={r.l.item.id}
+                      warehouseId={s.id}
+                      ownership={r.theirs ? 'CUSTOMER_OWNED' : 'OWNED'}
+                      ownerCustomerId={r.theirs ? (r.l.ownerCustomer?.id ?? null) : null}
+                      item={r.l.item.name}
+                      shade={itemShade(r.l.item) || null}
+                      unit={r.unit}
+                      store={s.name}
+                      owner={r.theirs ? (r.l.ownerCustomer?.name ?? null) : null}
+                      refreshKey={`${s.oldestCode}:${s.oldestQty}:${r.issued}`}
+                      onUse={(code) => setPick({ code, n: Date.now() })}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
             <p className="text-xs text-muted-foreground">
               Scan a sticker first — it issues straight away. Can’t scan one? Type its quantity in the table below and press Review & Issue — a warning window lists its stickers, oldest first, to pick the exact one.
             </p>

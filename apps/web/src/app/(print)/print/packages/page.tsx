@@ -563,7 +563,9 @@ function Stickers() {
     ])
       .then(([pk, ow]) => {
         setOutward(ow?.labels ?? [])
-        const loaded: Payload = { company: pk?.company || ow?.company || '', logo: pk?.logo ?? null, templates: pk?.templates, packages: pk?.packages ?? [] }
+        // With the sticker link address (19 Dec 2026: it was dropped here, so every package sticker carried the
+        // bare code whatever Settings → Company said, and differed from the same sticker drawn on screen).
+        const loaded: Payload = { company: pk?.company || ow?.company || '', logo: pk?.logo ?? null, linkAddress: pk?.linkAddress ?? null, templates: pk?.templates, packages: pk?.packages ?? [] }
         setData(loaded)
         // The size this computer picked before; else the one the usual kind is set to.
         const usual = usualTemplate(loaded)

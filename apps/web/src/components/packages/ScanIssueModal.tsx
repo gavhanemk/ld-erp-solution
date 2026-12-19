@@ -1,13 +1,13 @@
 'use client'
 
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertTriangle, CheckCircle2, ClipboardList, ExternalLink, Package, ScanLine } from 'lucide-react'
 import { api } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { PickList } from './PickList'
 import { ScanIssue } from './ScanIssue'
-import { ScanUsingMobile } from '../inventory/ScanUsingMobile'
+import { StickerToUse } from './StickerToUse'
 import { qtyText } from './packageTypes'
 
 /**
@@ -63,9 +63,10 @@ function Field({ label, children, sub }: { label: string; children: ReactNode; s
  * in its store, oldest first (the order FIFO holds the store to), each panel
  * the full width so a packet's number and note fit on one line.
  *
- * Two ways in, not treated alike (18 Dec 2026, the owner): scanning — a
- * phone's camera (Scan using Mobile needs none on the desktop) or a sticker
- * typed by hand — is the normal way and sits first. Picking a packet by eye
+ * Two ways in, not treated alike (18 Dec 2026, the owner): scanning — the
+ * sticker on the roll, or the same sticker drawn here on the screen (19 Dec
+ * 2026: one sticker, never a second QR of the screen's own), by a scanner or a
+ * phone — is the normal way and sits first. Picking a packet by eye
  * from the list and typing how much is the fallback for when neither is to
  * hand, kept one section down, always reachable, never the lead. Either way
  * the stock comes down the moment Issue is pressed. Several packets for one
@@ -109,7 +110,11 @@ export function ScanIssueModal({
     }
   }
 
+  // When this window last issued: a change the next look finds just after is its own, not a phone's.
+  const issuedHereAt = useRef(0)
+
   const issued = async (message: string, mrId: string) => {
+    issuedHereAt.current = Date.now()
     setLast(message)
     onIssued(message, mrId)
     const now = await readOwed(b)
@@ -122,12 +127,29 @@ export function ScanIssueModal({
     }
   }
 
-  /** A phone scanning in the background: read this line's figures again, same as after a scan here. */
-  const poll = async () => {
+  /*
+   * A phone issuing the same line — the sticker on this screen, or the roll's,
+   * scanned with it — shows up here by itself (19 Dec 2026): the line's
+   * figures are read again every few seconds while the window is open and
+   * something is still to issue, and the window behind is told when they move.
+   */
+  const watch = useRef<() => Promise<void>>(async () => {})
+  watch.current = async () => {
+    if (!b || isDone(b) || document.visibilityState !== 'visible') return
+    const before = left(b)
     const now = await readOwed(b)
+    if (now >= before - 0.0005) return
     setOwed((o) => ({ ...o, [b.lineId]: now }))
     setRefresh((r) => ({ ...r, [b.lineId]: (r[b.lineId] ?? 0) + 1 }))
+    if (Date.now() - issuedHereAt.current < 10_000) return
+    const message = `${qtyText(before - now)} ${b.unit} of ${b.itemName} issued against ${b.mrNumber} from a phone or another screen.`
+    setLast(message)
+    onIssued(message, b.mrId)
   }
+  useEffect(() => {
+    const id = window.setInterval(() => void watch.current(), 5000)
+    return () => window.clearInterval(id)
+  }, [])
 
   if (!b) return null
   const whose = b.ownership === 'CUSTOMER_OWNED' ? `${b.owner ?? 'the customer'}'s material` : 'Our stock'
@@ -254,8 +276,20 @@ export function ScanIssueModal({
                 onIssued={(message, mrId) => void issued(message, mrId)}
                 bare
               />
-              {/* The normal way: no desktop camera needed. */}
-              <ScanUsingMobile mrId={b.mrId} onPoll={() => void poll()} />
+              {/* The same sticker as on the roll to use first: scanned off the screen with a phone, or Use this. */}
+              <StickerToUse
+                itemId={b.itemId}
+                warehouseId={b.warehouseId}
+                ownership={b.ownership}
+                ownerCustomerId={b.ownerCustomerId}
+                item={b.itemName}
+                shade={b.shade}
+                unit={b.unit}
+                store={b.store ?? ''}
+                owner={b.ownership === 'CUSTOMER_OWNED' ? b.owner : null}
+                refreshKey={`${b.lineId}:${refresh[b.lineId] ?? 0}`}
+                onUse={(code) => setPicks((p) => ({ ...p, [b.lineId]: { code, n: Date.now() } }))}
+              />
             </div>
           )}
         </Section>

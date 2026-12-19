@@ -146,7 +146,8 @@ export function PackageCard({
       {/* What it is, readable at arm's length. */}
       <div className="flex flex-col gap-4 border-b border-border p-4 sm:flex-row sm:items-start">
         <div className="mx-auto w-28 shrink-0 rounded-lg bg-white p-1.5 sm:mx-0">
-          <QrCode text={pkg.code} />
+          {/* The printed sticker's own QR, so scanning this screen opens the same as scanning the roll. */}
+          <QrCode text={pkg.qr ?? pkg.code} />
         </div>
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">

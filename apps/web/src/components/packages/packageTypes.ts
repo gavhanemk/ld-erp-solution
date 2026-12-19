@@ -125,6 +125,8 @@ export interface PackageMove {
 export interface PackageDetail {
   id: string
   code: string
+  /** What its printed sticker's QR carries, word for word: the one drawn on screen scans the same. */
+  qr?: string
   status: string
   packType: string
   qty: number

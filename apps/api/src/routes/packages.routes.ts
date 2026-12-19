@@ -71,6 +71,7 @@ import {
   trackedCategoryIds,
   type PackageSource,
 } from '../services/package.service'
+import { stickerLink } from '../services/sticker/resolve'
 import { OUTWARD, OUTWARD_TYPES, loadOutward } from '../services/outward.service'
 import { INWARD_SOURCES, autoStickers, labelGroup, planStickers, restickStickers, sourceRefOf } from '../services/stickers.service'
 import { balanceOf, lockedBalanceOf } from '../services/stock.service'
@@ -261,7 +262,7 @@ async function detail(id: string) {
   if (!pkg) throw new AppError('That package does not exist', 404, 'NOT_FOUND')
 
   const spot = { itemId: pkg.itemId, warehouseId: pkg.warehouseId, ownership: pkg.ownership, ownerCustomerId: pkg.ownerCustomerId }
-  const [position, stores, grn, wanting, racks] = await Promise.all([
+  const [position, stores, grn, wanting, racks, company] = await Promise.all([
     positionOf(prisma, spot),
     prisma.warehouse.findMany({ where: { isActive: true }, select: { id: true, name: true }, orderBy: { name: 'asc' } }),
     pkg.sourceType === 'GRN' && pkg.sourceId
@@ -303,6 +304,7 @@ async function detail(id: string) {
     }),
     // The racks already in use in its store, for the rack box to offer.
     racksIn(prisma, pkg.warehouseId),
+    prisma.company.findFirst({ select: { stickerLinkAddress: true } }),
   ])
   // A retired sticker: the stickers now on what is left of its roll, or the package it was put into.
   const [replacedBy, changed, mergedInto, mergedFrom] = await Promise.all([
@@ -339,6 +341,8 @@ async function detail(id: string) {
   const customerRoll = rollRow ? null : await customerRollOfPackage(pkg)
   return {
     ...pkg,
+    /** What its printed sticker's QR carries, word for word: the one drawn on screen scans the same. */
+    qr: stickerLink(company?.stickerLinkAddress, pkg.code),
     roll: rollRow
       ? { id: rollRow.id, kind: 'PURCHASE' as const, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: place?.of ?? null, inLot: place?.inLot ?? null }
       : customerRoll,
@@ -489,7 +493,7 @@ const pickSchema = z.object({
 router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
   const q = pickSchema.parse(req.query)
   const spot = { itemId: q.itemId, warehouseId: q.warehouseId, ownership: q.ownership ?? 'OWNED', ownerCustomerId: q.ownerCustomerId || null }
-  const [rows, pos] = await Promise.all([
+  const [rows, pos, company] = await Promise.all([
     prisma.stockPackage.findMany({
       where: { ...spot, status: 'IN_STOCK' },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
@@ -497,6 +501,7 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
       select: { id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true },
     }),
     positionOf(prisma, spot),
+    prisma.company.findFirst({ select: { stickerLinkAddress: true } }),
   ])
   // Rejected (R) and waiting for inspection (Q) are held: never offered to take.
   const usable = rows.filter((r) => r.grade !== 'R' && r.grade !== 'Q')
@@ -516,6 +521,9 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
       packages: usable.map((r) => ({
         id: r.id,
         code: r.code,
+        // What its printed sticker's QR carries, word for word (the label print's own rule):
+        // the sticker shown on a screen scans exactly as the one on the roll (owner, 19 Dec 2026).
+        qr: stickerLink(company?.stickerLinkAddress, r.code),
         qty: round3(Number(r.qty)),
         initialQty: round3(Number(r.initialQty)),
         packType: r.packType,
