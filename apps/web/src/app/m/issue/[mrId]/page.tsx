@@ -2,11 +2,12 @@
 
 import { use, useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
-import { AlertTriangle, CheckCircle2, ClipboardList, Loader2, ScanLine } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ClipboardList, Loader2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { mobileToken } from '@/lib/mobileIssueToken'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { ScanIssue } from '@/components/packages/ScanIssue'
+import { PickList } from '@/components/packages/PickList'
 import { qtyText } from '@/components/packages/packageTypes'
 
 interface Line {
@@ -14,8 +15,9 @@ interface Line {
   requestedQty: number | string
   issuedQty: number | string
   item: ShadeFields & { id: string; code: string; name: string; uom: { symbol: string } }
+  warehouse: { id: string; name: string }
   ownership: 'OWNED' | 'CUSTOMER_OWNED'
-  ownerCustomer: { name: string } | null
+  ownerCustomer: { id: string; name: string } | null
 }
 interface Mr {
   mrNumber: string
@@ -44,7 +46,12 @@ export default function MobileIssuePage({ params }: { params: Promise<{ mrId: st
   const [ready, setReady] = useState(false)
   const [mr, setMr] = useState<Mr | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // The last issue's words, kept for when it was the one that finished the requisition.
   const [notice, setNotice] = useState<string | null>(null)
+  // A packet picked from the list under "Sticker won't scan?": read as if scanned.
+  const [pick, setPick] = useState<{ code: string; n: number } | null>(null)
+  // Bumped after each issue, so the list shows what is left in each packet.
+  const [refresh, setRefresh] = useState(0)
 
   // The QR's short code, traded for the real session token — this one call needs none itself.
   // The code is spent the moment it is redeemed, so a reload of this same tab
@@ -115,20 +122,14 @@ export default function MobileIssuePage({ params }: { params: Promise<{ mrId: st
         </div>
       </div>
 
-      {notice && (
-        <p className="flex items-start gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-foreground">
-          <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-600" /> {notice}
-        </p>
-      )}
-
       {done ? (
-        <div className="flex items-center gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3.5 py-3">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-emerald-500/15 text-emerald-600">
-            <CheckCircle2 size={18} />
-          </span>
-          <p className="text-sm font-medium text-foreground">
-            {mr!.closedAt ? `${mr!.mrNumber} is closed.` : 'Everything on this requisition has been issued.'}
-          </p>
+        <div className="flex items-start gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-4">
+          <CheckCircle2 size={28} className="mt-0.5 shrink-0 text-emerald-600" />
+          <div className="min-w-0">
+            <p className="text-lg font-bold text-foreground">{mr!.closedAt ? `${mr!.mrNumber} is closed` : 'All issued'}</p>
+            {!mr!.closedAt && <p className="text-sm text-foreground">Everything on {mr!.mrNumber} has been handed over.</p>}
+            {notice && <p className="mt-1 text-xs text-muted-foreground">{notice}</p>}
+          </div>
         </div>
       ) : (
         <>
@@ -148,19 +149,44 @@ export default function MobileIssuePage({ params }: { params: Promise<{ mrId: st
               ))}
             </ul>
           </div>
+          {/* One big button to scan; everything else waits under "Sticker won't scan?" (the owner, 19 Dec 2026). */}
           <div className="rounded-xl border border-border bg-card p-3">
-            <p className="mb-2 flex items-center gap-2 text-sm font-semibold text-foreground">
-              <ScanLine size={16} className="text-primary" /> Scan a sticker
-            </p>
             <ScanIssue
+              bare
               mrId={mrId}
               mrNumber={mr!.mrNumber}
               itemIds={mr!.lines.map((l) => l.item.id)}
               token={mobileToken.get()}
+              pick={pick}
               onIssued={(message) => {
                 setNotice(message)
+                setRefresh((r) => r + 1)
                 void read()
               }}
+              fallback={
+                <div className="space-y-2">
+                  <p className="text-sm font-semibold text-foreground">Or pick the sticker from the list</p>
+                  {owed.map((l) => (
+                    <PickList
+                      key={l.id}
+                      item={l.item.name}
+                      code={l.item.code}
+                      shade={itemShade(l.item) || undefined}
+                      itemId={l.item.id}
+                      warehouseId={l.warehouse.id}
+                      store={l.warehouse.name}
+                      ownership={l.ownership}
+                      ownerCustomerId={l.ownerCustomer?.id ?? null}
+                      owner={l.ownerCustomer?.name ?? null}
+                      unit={l.item.uom.symbol}
+                      owed={owedOf(l)}
+                      refreshKey={refresh}
+                      onPick={(c) => setPick({ code: c, n: Date.now() })}
+                      token={mobileToken.get()}
+                    />
+                  ))}
+                </div>
+              }
             />
           </div>
         </>
