@@ -6,11 +6,18 @@ import {
   AlertTriangle,
   ArrowRight,
   Ban,
+  BarChart3,
+  CalendarCheck,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  ClipboardList,
+  Clock3,
   ExternalLink,
   Factory,
   History,
+  Info,
   LayoutGrid,
   List,
   Lock,
@@ -19,7 +26,6 @@ import {
   RotateCcw,
   Route,
   Search,
-  Share2,
   Trash2,
   Unlock,
   X,
@@ -28,7 +34,6 @@ import { api, ApiError, can } from '@/lib/api'
 import { cn, formatDate } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
 import type { Routing } from '@/components/masters/RoutingFormDialog'
-import { KpiTile, TONE } from '@/components/dashboard/DashKit'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { RowPanel } from '@/components/tables/RowPanel'
@@ -299,13 +304,15 @@ export function RoutingsByStyle({
   const [search, setSearch] = useState('')
   const [debounced, setDebounced] = useState('')
   const [show, setShow] = useState<Show>('ALL')
-  /** Table or cards — a reading preference, not a narrower or wider screen's doing. */
-  const [view, setView] = useState<View>('table')
+  /** Cards (the routing cards, 19 Dec 2026) or the table — a reading preference, not a narrower or wider screen's doing. */
+  const [view, setView] = useState<View>('cards')
   /** The style opened, by its id. One at a time. */
   const [expanded, setExpanded] = useState<string | null>(null)
   /** The window of deleted routings, to bring one back. */
   const [binOpen, setBinOpen] = useState(false)
   const latest = useRef(0)
+  // The first style is opened once, on the first list; after that, only by hand.
+  const openedFirst = useRef(false)
 
   useEffect(() => {
     const t = setTimeout(() => setDebounced(search), 350)
@@ -324,6 +331,11 @@ export function RoutingsByStyle({
       const res = await api.get<ListResponse>(`/masters/routings/by-style?${qs}`)
       if (ticket !== latest.current) return
       setGroups(res.data)
+      if (!openedFirst.current) {
+        openedFirst.current = true
+        const first = res.data.find((x) => x.routings.length)
+        if (first) setExpanded(first.style.id)
+      }
       setCounts(res.counts)
       setTotal(res.pagination.total)
     } catch (err) {
@@ -394,30 +406,35 @@ export function RoutingsByStyle({
   const mayEdit = can('masters', 'edit')
   const mayDelete = can('masters', 'delete')
   const perms = { mayEdit, mayDelete }
-  const tiles: Array<{ key: Show; icon: React.ElementType; tone: string; label: string; sub: string; warn?: boolean }> = [
-    { key: 'OWN', icon: Route, tone: TONE.teal, label: 'Own routing', sub: 'a routing made for the style' },
-    { key: 'SHARED', icon: Share2, tone: TONE.sky, label: 'Shared routing', sub: "a category's or any style's" },
-    { key: 'NONE', icon: AlertTriangle, tone: TONE.amber, label: 'No routing', sub: 'orders have no steps to load', warn: true },
-    { key: 'ON_ORDERS', icon: Factory, tone: TONE.violet, label: 'Orders in work', sub: 'manufacturing orders running' },
-  ]
-
   return (
     <div className="space-y-3">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        {tiles.map((t) => (
-          <KpiTile
-            key={t.key}
-            compact
-            icon={t.icon}
-            tone={t.tone}
-            label={t.label}
-            value={counts ? String(counts[t.key]) : '…'}
-            valueClass={t.warn && counts?.[t.key] ? 'text-amber-500' : 'text-foreground'}
-            sub={show === t.key ? 'showing only these · click to show all' : t.sub}
-            onClick={() => pick(t.key)}
-            active={show === t.key}
-          />
-        ))}
+      {/* Three counts, as the reference has them. Need Routing and Active Orders narrow the list; own and shared are in the list's own filter. */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        <RoutingTile
+          icon={CheckCircle2}
+          tone="bg-primary/10 text-primary"
+          value={counts ? String(counts.OWN + counts.SHARED) : '…'}
+          label="Routing Created"
+          sub={counts ? `${counts.OWN} own · ${counts.SHARED} shared` : undefined}
+        />
+        <RoutingTile
+          icon={AlertTriangle}
+          tone="bg-amber-500/15 text-amber-600"
+          value={counts ? String(counts.NONE) : '…'}
+          label="Need Routing"
+          sub={show === 'NONE' ? 'showing only these · click to show all' : 'orders have no steps to load'}
+          active={show === 'NONE'}
+          onClick={() => pick('NONE')}
+        />
+        <RoutingTile
+          icon={CalendarCheck}
+          tone="bg-violet-500/15 text-violet-600"
+          value={counts ? String(counts.ON_ORDERS) : '…'}
+          label="Active Orders"
+          sub={show === 'ON_ORDERS' ? 'showing only these · click to show all' : 'styles with orders in work'}
+          active={show === 'ON_ORDERS'}
+          onClick={() => pick('ON_ORDERS')}
+        />
       </div>
 
       <div className={cn('glass-card list-scope overflow-hidden p-0 transition-opacity', loading && groups && 'opacity-70')}>
@@ -489,9 +506,9 @@ export function RoutingsByStyle({
         </div>
 
         {loading && !groups ? (
-          <div className={view === 'cards' ? 'grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 xl:grid-cols-3' : 'space-y-2 p-4'}>
+          <div className={view === 'cards' ? 'space-y-3 p-3' : 'space-y-2 p-4'}>
             {[0, 1, 2, 3].map((i) => (
-              <div key={i} className={view === 'cards' ? 'skeleton h-40 w-full rounded-xl' : 'skeleton h-12 w-full rounded-lg'} />
+              <div key={i} className={view === 'cards' ? 'skeleton h-20 w-full rounded-xl' : 'skeleton h-12 w-full rounded-lg'} />
             ))}
           </div>
         ) : !groups || groups.length === 0 ? (
@@ -504,9 +521,9 @@ export function RoutingsByStyle({
           </div>
         ) : view === 'cards' ? (
           <>
-            <div className="grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 xl:grid-cols-3">
+            <div className="bg-secondary/20 space-y-3 p-3">
               {groups.map((g) => (
-                <StyleCard
+                <RoutingCard
                   key={g.style.id}
                   group={g}
                   open={expanded === g.style.id}
@@ -742,13 +759,15 @@ function OrdersCell({ orders }: { orders: StyleOrder[] }) {
 }
 
 /**
- * One style as a card: the same figures the table's row carries — routing,
- * status, steps, orders, where the work is, last changed — read top to
- * bottom instead of across, so a phone or a quick scan down a long list
- * reads it as easily as a wide desk does. "Full details" opens the same
- * three panels the table's own row does.
+ * One style as a routing card (19 Dec 2026, the owner's reference design): its
+ * name, code, active orders and one status chip across the top; opened, the
+ * routing in use as a numbered process flow, then the style's manufacturing
+ * orders beside the routing's own details. A style with no routing says so,
+ * with Create Routing beside it. Every action the table row has is here too:
+ * the menu on the right (lock, stop, delete, the style page) and, underneath,
+ * every routing the style has ever had.
  */
-function StyleCard({
+function RoutingCard({
   group: g,
   open,
   onToggle,
@@ -769,114 +788,360 @@ function StyleCard({
 }) {
   const v = deriveStyle(g)
   const { routings, primary } = v
-  const running = moCount(g.orders.filter((o) => o.open))
-  const finished = moCount(g.orders) - running
+  const active = moCount(g.orders.filter((o) => o.open))
   const actions = summaryActions(g, v, handlers, perms)
+  const [versions, setVersions] = useState(false)
+  // One chip for the style: a routing new orders take, none at all, or every one stopped.
+  const chip = !routings.length
+    ? { cls: 'badge-warning', icon: AlertTriangle, label: 'Routing Required' }
+    : v.status.label === 'In use'
+      ? { cls: 'badge-success', icon: CheckCircle2, label: 'Routing Assigned' }
+      : { cls: 'badge-warning', icon: Ban, label: 'Routing Stopped' }
+  const ChipIcon = chip.icon
+  const stylePage = `/masters/routings/style/${g.style.id}`
 
   return (
-    <div className="border-border bg-card overflow-hidden rounded-xl border">
-      <div className="p-3">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Link href={`/masters/routings/style/${g.style.id}`} className="text-primary font-mono text-xs font-semibold hover:underline">
+    <section className={cn('border-border bg-card overflow-hidden rounded-xl border shadow-sm', routings.length ? 'border-l-primary border-l-4' : 'border-l-4 border-l-amber-500')}>
+      <div className={cn('flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3', open && 'bg-primary/5')}>
+        <span className="bg-primary/10 text-primary flex h-10 w-10 shrink-0 items-center justify-center rounded-lg">
+          <BarChart3 size={18} />
+        </span>
+        {/* Room for the name before anything else: on a phone the buttons go to a line of their own instead of squeezing it. */}
+        <div className="min-w-[11rem] flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-foreground text-base font-semibold leading-snug">{g.style.name}</h3>
+            <span className={cn(chip.cls, 'inline-flex items-center gap-1')}>
+              <ChipIcon size={12} /> {chip.label}
+            </span>
+            {g.style.brandType === 'VHAGAR' && <span className="vhagar-accent text-[11px] font-bold">VHAGAR</span>}
+          </div>
+          <div className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-x-2 text-xs">
+            <span>
+              Style Code:{' '}
+              <Link href={stylePage} className="text-primary font-mono font-semibold hover:underline" title="Open the style page: each step, and where its orders stand at each">
                 {g.style.code}
               </Link>
-              {g.style.category && <span className="text-muted-foreground text-[11px]">{g.style.category}</span>}
-              {g.style.brandType === 'VHAGAR' && <span className="vhagar-accent text-[11px] font-bold">VHAGAR</span>}
-            </div>
-            <p className="text-foreground mt-0.5 truncate text-sm font-medium" title={g.style.name}>
-              {g.style.name}
-            </p>
+            </span>
+            {g.style.category && <span>· {g.style.category}</span>}
+            <span className="text-border">|</span>
+            <span>
+              {active} Active {active === 1 ? 'Order' : 'Orders'}
+            </span>
           </div>
-          <span className={cn(v.status.badge, 'shrink-0')}>{v.status.label}</span>
         </div>
-
-        <div className="border-border/70 mt-2.5 border-t pt-2.5">
-          {routings.length === 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-muted-foreground text-sm">No routing yet</span>
-              {mayCreate && (
-                <button className="btn-primary h-7 px-2.5 text-xs" onClick={() => onNewRouting(g.style.id)} disabled={busy}>
-                  <Plus size={13} /> Make routing
-                </button>
-              )}
-            </div>
-          ) : (
-            <>
-              <p className="text-foreground truncate text-sm font-medium" title={primary!.name}>
-                {primary!.name}
-              </p>
-              <p className="text-muted-foreground truncate text-[11px]">
-                <span className="font-mono">v{primary!.version}</span>
-                {primary!.fabric ? ` · ${primary!.fabric}` : ''}
-                {routings.length > 1 ? ` · +${routings.length - 1} more ${routings.length - 1 === 1 ? 'version' : 'versions'}` : ''}
-              </p>
-            </>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          {!routings.length && mayCreate && (
+            <button className="btn-primary h-9" onClick={() => onNewRouting(g.style.id)} disabled={busy}>
+              <Plus size={15} /> Create Routing
+            </button>
           )}
-        </div>
-
-        <dl className="mt-2.5 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
-          <dt className="text-muted-foreground">Steps</dt>
-          <dd className="text-foreground min-w-0">
-            {primary ? (
-              <>
-                {plural(primary.steps.length, 'step')}
-                {v.preview && <span className="text-muted-foreground"> · {v.preview}</span>}
-              </>
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            )}
-          </dd>
-          <dt className="text-muted-foreground">Orders</dt>
-          <dd className="text-foreground min-w-0">
-            {g.orders.length ? (
-              [running ? `${running} in work` : '', finished ? `${finished} finished` : ''].filter(Boolean).join(' · ')
-            ) : (
-              <span className="text-muted-foreground">None yet</span>
-            )}
-          </dd>
-          <dt className="text-muted-foreground">Where</dt>
-          <dd className="text-foreground min-w-0 truncate" title={v.where ?? undefined}>
-            {v.where ?? <span className="text-muted-foreground">—</span>}
-          </dd>
-          <dt className="text-muted-foreground">Changed</dt>
-          <dd className="text-foreground min-w-0">
-            {v.lastChanged ? (
-              <>
-                {formatDate(v.lastChanged.updatedAt)}
-                {v.lastChanged.updatedBy ? <span className="text-muted-foreground"> · {v.lastChanged.updatedBy}</span> : ''}
-              </>
-            ) : (
-              <span className="text-muted-foreground">—</span>
-            )}
-          </dd>
-        </dl>
-
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={onToggle}
-            disabled={!v.hasDetail}
-            className={cn(
-              'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors',
-              !v.hasDetail ? 'text-muted-foreground cursor-not-allowed opacity-50' : 'bg-primary/10 text-primary hover:bg-primary/20',
-            )}
-            aria-expanded={open}
-          >
-            {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-            {open ? 'Hide details' : 'Full details'}
-          </button>
-          <ActionMenu label={`Actions for ${g.style.code}`} items={actions} />
+          <ActionMenu compact label={`Actions for ${g.style.code}`} items={actions} />
+          {v.hasDetail && (
+            <button
+              type="button"
+              onClick={onToggle}
+              className="text-muted-foreground hover:bg-secondary hover:text-foreground flex h-9 w-9 items-center justify-center rounded-lg"
+              aria-expanded={open}
+              aria-label={`${open ? 'Hide' : 'Show'} the routing and orders of ${g.style.code}`}
+              title={open ? 'Hide details' : 'Show the routing and its orders'}
+            >
+              {open ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+            </button>
+          )}
         </div>
       </div>
 
-      {open && (
-        <div className="border-border bg-secondary/30 border-t p-2">
-          <StyleDetail group={g} view={v} busy={busy} mayCreate={mayCreate} perms={perms} handlers={handlers} onNewRouting={onNewRouting} stacked />
+      {/* No routing: said plainly, under the header, whether opened or not. */}
+      {!routings.length && (
+        <div className="bg-secondary/60 text-foreground mx-4 mb-3 flex items-start gap-2 rounded-lg px-3 py-2 text-sm">
+          <Info size={15} className="text-primary mt-0.5 shrink-0" />
+          <span>
+            No production process has been defined for this style.
+            {g.orders.length ? ` ${plural(moCount(g.orders), 'order')} ${moCount(g.orders) === 1 ? 'waits' : 'wait'} for its stages.` : ''}
+          </span>
         </div>
       )}
-    </div>
+
+      {open && (
+        <div className="border-border border-t">
+          {primary && (
+            <div className="px-4 py-4">
+              <SectionTitle>Production Process Flow</SectionTitle>
+              <div className="border-border bg-secondary/30 mt-3 rounded-lg border px-3 py-3">
+                <ProcessFlow steps={primary.steps} />
+              </div>
+            </div>
+          )}
+
+          <div className={cn('border-border grid border-t', primary && 'lg:divide-border lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)] lg:divide-x')}>
+            {/* The style's manufacturing orders. */}
+            <div className="min-w-0 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-foreground flex items-center gap-2 text-sm font-semibold">
+                  <ClipboardList size={16} className="text-primary" /> Manufacturing Orders
+                </h4>
+                {g.orders.length > 0 && (
+                  <Link href={stylePage} className="bg-primary/10 text-primary inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-semibold hover:bg-primary/20">
+                    {plural(moCount(g.orders), 'Order')} <ArrowRight size={12} />
+                  </Link>
+                )}
+              </div>
+              {g.orders.length === 0 ? (
+                <p className="text-muted-foreground mt-3 text-sm">No manufacturing order for this style yet.</p>
+              ) : (
+                <>
+                  <div className="border-border mt-3 hidden overflow-x-auto rounded-lg border sm:block">
+                    <table className="w-full text-sm">
+                      <thead className="bg-secondary text-muted-foreground text-xs">
+                        <tr>
+                          <th className="px-3 py-2 text-left font-semibold">MO No.</th>
+                          <th className="px-3 py-2 text-left font-semibold">Quantity</th>
+                          <th className="px-3 py-2 text-left font-semibold">Colour</th>
+                          <th className="px-3 py-2 text-left font-semibold">Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {g.orders.map((o) => {
+                          const r = o.routingId ? v.routingsById.get(o.routingId) : undefined
+                          return (
+                            <tr key={o.lineId} className="border-border border-t">
+                              <td className="px-3 py-2.5">
+                                <Link href={`/production/orders?open=${o.moId}`} className="text-foreground font-mono font-semibold hover:text-primary hover:underline">
+                                  {o.moNumber}
+                                </Link>
+                                <div className="text-muted-foreground truncate text-[11px]">{o.so ? `${o.so.soNumber} · ${o.so.customer}` : 'For stock'}</div>
+                              </td>
+                              <td className="text-foreground whitespace-nowrap px-3 py-2.5 tabular-nums">{o.planned.toLocaleString('en-IN')} Pieces</td>
+                              <td className="text-foreground px-3 py-2.5">{o.color || '—'}</td>
+                              <td className="px-3 py-2.5">
+                                <OrderChip o={o} />
+                                {r && o.routingVersion != null && o.routingVersion < r.version && <div className="warn-text mt-0.5 text-[11px]">on older steps (v{o.routingVersion})</div>}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                  {/* On a phone: one line per order. */}
+                  <ul className="divide-border border-border mt-3 divide-y rounded-lg border sm:hidden">
+                    {g.orders.map((o) => (
+                      <li key={o.lineId} className="flex items-start justify-between gap-2 px-3 py-2.5">
+                        <div className="min-w-0">
+                          <Link href={`/production/orders?open=${o.moId}`} className="text-foreground font-mono text-sm font-semibold hover:underline">
+                            {o.moNumber}
+                          </Link>
+                          <div className="text-muted-foreground text-xs">
+                            {o.planned.toLocaleString('en-IN')} pcs{o.color ? ` · ${o.color}` : ''}
+                          </div>
+                        </div>
+                        <OrderChip o={o} />
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </div>
+
+            {/* The routing in use: what it is, its version and state, who changed it last. */}
+            {primary && (
+              <div className="min-w-0 p-4">
+                <h4 className="text-foreground flex items-center gap-2 text-sm font-semibold">
+                  <Clock3 size={16} className="text-primary" /> Routing Details
+                </h4>
+                <dl className="mt-3 grid grid-cols-[8rem_minmax(0,1fr)] gap-x-3 gap-y-2.5 text-sm">
+                  <dt className="text-muted-foreground">Routing</dt>
+                  <dd className="text-foreground min-w-0 font-medium">
+                    {primary.name}
+                    {sharedText(primary) && <div className="text-primary text-xs font-normal">{sharedText(primary)}</div>}
+                  </dd>
+                  <dt className="text-muted-foreground">Routing Version</dt>
+                  <dd className="text-foreground font-semibold tabular-nums">{primary.version}</dd>
+                  <dt className="text-muted-foreground">Status</dt>
+                  <dd className="flex flex-wrap items-center gap-1.5">
+                    {(() => {
+                      const s = statusOf(primary, v.ordersByRouting.get(primary.id) ?? [])
+                      return (
+                        <span className={cn(s.badge, 'inline-flex items-center gap-1')}>
+                          {s.label === 'In use' && <CheckCircle2 size={12} />} {s.label}
+                        </span>
+                      )
+                    })()}
+                    {primary.isLocked && (
+                      <span className="badge-neutral inline-flex items-center gap-1" title="Locked: nobody changes its steps until it is unlocked">
+                        <Lock size={11} /> Locked
+                      </span>
+                    )}
+                  </dd>
+                  {primary.fabric && (
+                    <>
+                      <dt className="text-muted-foreground">Fabric</dt>
+                      <dd className="text-foreground min-w-0">
+                        {primary.fabric}
+                        {primary.fabricShade ? <span className="text-muted-foreground"> · {primary.fabricShade}</span> : ''}
+                      </dd>
+                    </>
+                  )}
+                  <dt className="text-muted-foreground">Last Updated</dt>
+                  <dd className="text-foreground min-w-0">
+                    {formatDate(primary.updatedAt)}
+                    {primary.updatedBy ? ` by ${primary.updatedBy}` : ''}
+                  </dd>
+                  {primary.boms > 0 && (
+                    <>
+                      <dt className="text-muted-foreground">BOMs</dt>
+                      <dd className="text-foreground">{plural(primary.boms, 'BOM')} point at it</dd>
+                    </>
+                  )}
+                </dl>
+                <div className="mt-4 flex flex-wrap justify-end gap-2">
+                  {perms.mayEdit && (
+                    <button className="btn-secondary h-10" onClick={() => handlers.onEdit(primary.id)} disabled={busy}>
+                      <Pencil size={15} /> Edit Routing
+                    </button>
+                  )}
+                  <Link href={stylePage} className="btn-primary h-10">
+                    <List size={15} /> View Orders
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Every routing the style has ever had — the old and stopped ones too — folded away. */}
+          {routings.length > 0 && (
+            <div className="border-border border-t">
+              <button
+                type="button"
+                onClick={() => setVersions((x) => !x)}
+                className="text-muted-foreground hover:text-foreground flex w-full items-center gap-2 px-4 py-2.5 text-left text-sm font-medium"
+                aria-expanded={versions}
+              >
+                {versions ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                <History size={15} /> Every routing of this style ({routings.length})
+              </button>
+              {versions && (
+                <div className="border-border border-t">
+                  <div className="hidden md:block">
+                    <RoutingsSubtable routings={routings} ordersByRouting={v.ordersByRouting} styleId={g.style.id} busy={busy} perms={perms} handlers={handlers} />
+                  </div>
+                  <div className="md:hidden">
+                    <RoutingsList routings={routings} ordersByRouting={v.ordersByRouting} styleId={g.style.id} busy={busy} perms={perms} handlers={handlers} />
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
+/** A heading inside a routing card: a short teal bar before it, as the reference has. */
+function SectionTitle({ children }: { children: React.ReactNode }) {
+  return (
+    <h4 className="text-foreground flex items-center gap-2 text-sm font-semibold">
+      <span className="bg-primary h-4 w-1 rounded-full" aria-hidden />
+      {children}
+    </h4>
+  )
+}
+
+/**
+ * The routing's steps, numbered, left to right with an arrow between each:
+ * spread across the card on a desk, scrolled sideways on a phone rather than
+ * squeezed. A check, an outside unit and a step that may be skipped each say
+ * so under its name.
+ */
+function ProcessFlow({ steps }: { steps: StyleRouting['steps'] }) {
+  return (
+    <ol className="flex items-start overflow-x-auto pb-1" aria-label="Production process flow">
+      {steps.map((s, i) => {
+        const notes = [s.isQcStep ? 'Check' : null, s.execution === 'OUTSOURCED' ? 'Outside unit' : null, s.skip !== 'NEVER' ? 'Can be skipped' : null].filter(Boolean)
+        return (
+          <Fragment key={`${s.sequence}-${i}`}>
+            <li className="flex w-24 shrink-0 flex-col items-center text-center">
+              <span
+                className={cn(
+                  'flex h-8 w-8 items-center justify-center rounded-full text-sm font-bold tabular-nums text-white shadow-sm',
+                  s.isQcStep ? 'bg-emerald-600 ring-4 ring-emerald-500/15' : 'bg-primary ring-primary/15 ring-4',
+                )}
+              >
+                {s.sequence}
+              </span>
+              <span className="text-foreground mt-2 text-sm font-medium leading-tight">{s.name}</span>
+              {notes.length > 0 && <span className="text-muted-foreground mt-0.5 text-[11px] leading-tight">{notes.join(' · ')}</span>}
+            </li>
+            {i < steps.length - 1 && (
+              <li aria-hidden className="relative mt-4 h-px min-w-[20px] flex-1 bg-border">
+                <ChevronRight size={14} className="text-muted-foreground absolute -right-1 -top-[7px]" />
+              </li>
+            )}
+          </Fragment>
+        )
+      })}
+    </ol>
+  )
+}
+
+/** Where one order stands, as a chip: stages still to load, at a step, through them all, done. */
+function OrderChip({ o }: { o: StyleOrder }) {
+  const chip =
+    o.status === 'CLOSED'
+      ? { cls: 'badge-neutral', icon: null, label: 'Closed' }
+      : o.status === 'COMPLETED'
+        ? { cls: 'badge-success', icon: CheckCircle2, label: 'Completed' }
+        : !o.staged
+          ? { cls: 'badge-warning', icon: Clock3, label: 'Stages Pending' }
+          : o.total > 0 && o.done === o.total
+            ? { cls: 'badge-success', icon: CheckCircle2, label: 'Through every step' }
+            : { cls: 'badge-info', icon: null, label: o.at ? `At ${o.at}` : `${o.done} of ${o.total} done` }
+  const Icon = chip.icon
+  return (
+    <span className={cn(chip.cls, 'inline-flex items-center gap-1 whitespace-nowrap')} title={whereText(o)}>
+      {Icon && <Icon size={12} />} {chip.label}
+    </span>
+  )
+}
+
+/** A count over the list, as the reference draws them: a round icon, the figure, what it counts. Pressed, it narrows the list. */
+function RoutingTile({
+  icon: Icon,
+  tone,
+  value,
+  label,
+  sub,
+  active,
+  onClick,
+}: {
+  icon: React.ElementType
+  tone: string
+  value: string
+  label: string
+  sub?: string
+  active?: boolean
+  onClick?: () => void
+}) {
+  const body = (
+    <>
+      <span className={cn('flex h-12 w-12 shrink-0 items-center justify-center rounded-full', tone)}>
+        <Icon size={22} />
+      </span>
+      <span className="min-w-0 text-left">
+        <span className="text-foreground block text-2xl font-bold leading-none tabular-nums">{value}</span>
+        <span className="text-foreground mt-1 block text-sm font-medium">{label}</span>
+        {sub && <span className="text-muted-foreground block truncate text-xs">{sub}</span>}
+      </span>
+    </>
+  )
+  const cls = cn('border-border bg-card flex items-center gap-4 rounded-xl border p-4 shadow-sm', active && 'border-primary ring-primary/20 ring-2')
+  return onClick ? (
+    <button type="button" className={cn(cls, 'hover:border-primary/50 transition-colors')} onClick={onClick} aria-pressed={active}>
+      {body}
+    </button>
+  ) : (
+    <div className={cls}>{body}</div>
   )
 }
 

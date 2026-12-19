@@ -68,8 +68,8 @@ export default function RoutingsPage() {
     <div className="space-y-4">
       <div className="page-header">
         <div>
-          <h1 className="page-title text-xl sm:text-2xl">Routings</h1>
-          <p className="page-subtitle hidden sm:block">Which processes each style goes through, in what order — and which orders were made with each routing</p>
+          <h1 className="page-title text-xl sm:text-2xl">Production Routing</h1>
+          <p className="page-subtitle hidden sm:block">Define and manage the production process for each garment style — and see which orders were made with each routing</p>
         </div>
         <div className="flex items-center gap-2">
           <button className="btn-ghost" onClick={() => setReloadKey((k) => k + 1)} aria-label="Refresh">
