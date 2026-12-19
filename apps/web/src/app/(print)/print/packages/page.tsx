@@ -582,7 +582,8 @@ function Stickers() {
     const mark = () => {
       if (marked.current) return
       marked.current = true
-      void api.post('/packages/printed', { ids: data.packages.map((p) => p.id) }).catch(() => {})
+      // With the link address these QRs were drawn with: the screen draws each sticker as it was printed.
+      void api.post('/packages/printed', { ids: data.packages.map((p) => p.id), linkAddress: data.linkAddress ?? '' }).catch(() => {})
     }
     window.addEventListener('beforeprint', mark)
     return () => window.removeEventListener('beforeprint', mark)

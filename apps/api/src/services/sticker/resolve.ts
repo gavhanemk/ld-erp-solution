@@ -86,3 +86,14 @@ export function stickerLink(address: string | null | undefined, code: string): s
   if (!base) return code
   return `${base}${STICKER_PATH}${encodeURIComponent(code)}`
 }
+
+/**
+ * What a package's sticker QR says on the roll, for drawing it on a screen
+ * (19 Dec 2026): the address its last print carried — "" for the bare code.
+ * Printed with nothing recorded, it carries the bare code too: no package
+ * sticker was ever printed with a link before prints were recorded. Never
+ * printed, it is what its first print will carry: today's address.
+ */
+export function printedQr(pkg: { code: string; printedLinkAddress: string | null; printCount: number }, address: string | null | undefined): string {
+  return stickerLink(pkg.printedLinkAddress ?? (pkg.printCount > 0 ? '' : address), pkg.code)
+}

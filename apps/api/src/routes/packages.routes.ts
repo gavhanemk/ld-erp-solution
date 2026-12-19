@@ -71,7 +71,7 @@ import {
   trackedCategoryIds,
   type PackageSource,
 } from '../services/package.service'
-import { stickerLink } from '../services/sticker/resolve'
+import { printedQr } from '../services/sticker/resolve'
 import { OUTWARD, OUTWARD_TYPES, loadOutward } from '../services/outward.service'
 import { INWARD_SOURCES, autoStickers, labelGroup, planStickers, restickStickers, sourceRefOf } from '../services/stickers.service'
 import { balanceOf, lockedBalanceOf } from '../services/stock.service'
@@ -340,8 +340,8 @@ async function detail(id: string) {
   const customerRoll = rollRow ? null : await customerRollOfPackage(pkg)
   return {
     ...pkg,
-    /** What its printed sticker's QR carries, word for word: the one drawn on screen scans the same. */
-    qr: stickerLink(company?.stickerLinkAddress, pkg.code),
+    /** What its printed sticker's QR carries, word for word — as it was printed: the one drawn on screen scans the same. */
+    qr: printedQr(pkg, company?.stickerLinkAddress),
     roll: rollRow
       ? { id: rollRow.id, kind: 'PURCHASE' as const, grnId: rollRow.line.grnId, rollNo: rollRow.rollNo, rollKey: rollRow.rollKey, of: place?.of ?? null, inLot: place?.inLot ?? null }
       : customerRoll,
@@ -499,7 +499,10 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
       where: { ...spot, status: 'IN_STOCK' },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
       take: 500,
-      select: { id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true, brandId: true },
+      select: {
+        id: true, code: true, qty: true, initialQty: true, rack: true, lotNo: true, sourceRef: true, sourceType: true, createdAt: true, grade: true, notes: true, packType: true, brandId: true,
+        printCount: true, printedLinkAddress: true,
+      },
     }),
     positionOf(prisma, spot),
     prisma.company.findFirst({ select: { stickerLinkAddress: true } }),
@@ -527,9 +530,9 @@ router.get('/pick', requirePermission(MODULE, 'view'), async (req, res) => {
       packages: usable.map((r) => ({
         id: r.id,
         code: r.code,
-        // What its printed sticker's QR carries, word for word (the label print's own rule):
-        // the sticker shown on a screen scans exactly as the one on the roll (owner, 19 Dec 2026).
-        qr: stickerLink(company?.stickerLinkAddress, r.code),
+        // What its printed sticker's QR carries, word for word, as it was printed: the sticker
+        // shown on a screen scans exactly as the one on the roll (owner, 19 Dec 2026).
+        qr: printedQr(r, company?.stickerLinkAddress),
         qty: round3(Number(r.qty)),
         initialQty: round3(Number(r.initialQty)),
         packType: r.packType,
@@ -1455,11 +1458,24 @@ router.post('/restick', requirePermission(MODULE, 'create'), async (req: AuthReq
 
 /** Counted once the print box opens on them: that is a print, opening the page is not. */
 router.post('/printed', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
-  const { ids } = z.object({ ids: z.array(z.string().min(1)).min(1).max(500) }).parse(req.body)
+  const { ids, linkAddress } = z
+    .object({
+      ids: z.array(z.string().min(1)).min(1).max(500),
+      /** The sticker link address the label page drew the QRs with ("" for the bare code). */
+      linkAddress: z.string().max(500).nullish(),
+    })
+    .parse(req.body)
+  // What the QRs on this print carry (19 Dec 2026), so the sticker drawn on a screen stays the one on
+  // the roll. The page's own word is taken when it is the bare code or today's address — a page opened
+  // before the address changed printed the old way; anything else, today's address. Never a link of
+  // the page's own making.
+  const current = ((await prisma.company.findFirst({ select: { stickerLinkAddress: true } }))?.stickerLinkAddress ?? '').trim()
+  const said = linkAddress == null ? null : linkAddress.trim()
+  const printedWith = said !== null && (said === '' || said === current) ? said : current
   const updated = await prisma.$transaction(async (tx) => {
     const live = await tx.stockPackage.findMany({ where: { id: { in: ids }, status: 'IN_STOCK' }, select: { id: true, warehouseId: true, qty: true, printCount: true } })
     if (!live.length) return 0
-    await tx.stockPackage.updateMany({ where: { id: { in: live.map((p) => p.id) } }, data: { printCount: { increment: 1 }, lastPrintedAt: new Date() } })
+    await tx.stockPackage.updateMany({ where: { id: { in: live.map((p) => p.id) } }, data: { printCount: { increment: 1 }, lastPrintedAt: new Date(), printedLinkAddress: printedWith } })
     // The same code every time: a reprint is logged against it, never a new sticker.
     await tx.stockPackageMove.createMany({
       data: live.map((p) => ({
