@@ -23,7 +23,7 @@ import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
-import { SheetHeader, SizeTable } from './SheetHeader'
+import { SheetFigures, SheetHeader, SizeTable } from './SheetHeader'
 import { NextSteps, type NextStep } from './NextSteps'
 import { CountInDialog } from './CountInDialog'
 import { SettleDialog } from './SettleDialog'
@@ -419,9 +419,12 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
           <p className="text-destructive text-sm">{error}</p>
         </div>
       )}
-      <SheetHeader d={d} step={step} />
+      {/* Figures, then what to do, then the work card's details (19 Dec 2026, the owner). */}
+      <SheetFigures d={d} step={step} />
 
       <NextSteps items={steps} idle={idle} />
+
+      <SheetHeader d={d} step={step} />
 
       {/* A washing stage's wash lots (docs/16 R25, R26). */}
       <WashLotsPanel d={d} step={step} onChanged={onChanged} />

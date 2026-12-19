@@ -19,7 +19,7 @@ import { isCheck, PROGRESS, type Flow, type FlowStep, type StepFigures } from '.
  *                          routing: set up once the materials are issued, and
  *                          each stage's settings looked after.
  *   Production Progress  — where the pieces are, stage by stage: received, in
- *                          hand, passed on, waste; and Record on each stage.
+ *                          hand, passed on, damaged; and Record on each stage.
  *
  * Record opens that stage's sheet for this order — the very sheet Production
  * Floor opens, with its own rules, not a copy (19 Dec 2026, the owner: "we are
@@ -397,8 +397,9 @@ function PickCard({ step, moNumber, cards, onPick, onClose }: { step: FlowStep; 
       <ul className="space-y-2">
         {cards.map((c) => {
           const f = c.steps.find((s) => s.id === step.id)?.figures
-          const toCount = (f?.inTransit ?? 0) + (f?.waiting ?? 0)
-          const inHand = (f?.inHand ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0)
+          // Waiting = done here, to send on: in hand, not to count in.
+          const toCount = f?.inTransit ?? 0
+          const inHand = (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0)
           const passed = step.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0)
           return (
             <li key={c.id}>
@@ -473,10 +474,12 @@ function StageFlow({ steps }: { steps: FlowStep[] }) {
 
 /**
  * Where the pieces are, stage by stage — read off the order's own figures,
- * nothing entered here: pieces received, in hand (being worked, at an outside
- * unit or in rework), passed on to the next stage (packed, at the last), and
- * waste (damaged, rejected, scrapped). A table on a desk, a card a stage on a
- * phone. Each stage not left out has Record, which opens its sheet.
+ * nothing entered here: pieces received, in hand (being worked, done and
+ * waiting to send on, at an outside unit or in rework), passed on to the next
+ * stage (packed, at the last), and damaged — as the stage's own sheet counts
+ * them: damaged and failed there; at cutting, its waste pieces. A table on a
+ * desk, a card a stage on a phone. Each stage not left out has Record, which
+ * opens its sheet.
  */
 function StageProgress({ steps, onRecord, recordLabel }: { steps: FlowStep[]; onRecord?: (s: FlowStep) => void; recordLabel: string }) {
   const recordButton = (s: FlowStep, wide = false) =>
@@ -497,10 +500,11 @@ function StageProgress({ steps, onRecord, recordLabel }: { steps: FlowStep[]; on
       s,
       i,
       received: f?.received ?? 0,
-      inHand: (f?.inHand ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0),
+      inHand: (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0),
       passed: s.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0),
-      waste: (f?.damaged ?? 0) + (f?.rejected ?? 0) + (f?.scrapped ?? 0),
-      coming: (f?.inTransit ?? 0) + (f?.waiting ?? 0),
+      // Damaged pieces later written off are counted once, as damaged (scrapped is what was decided about them).
+      waste: (f?.damaged ?? 0) + (f?.rejected ?? 0) + (s.kind === 'CUTTING' ? (f?.scrapped ?? 0) : 0),
+      coming: f?.inTransit ?? 0,
       state: STATE[state] ?? STATE.NOT_STARTED,
     }
   })
@@ -516,7 +520,7 @@ function StageProgress({ steps, onRecord, recordLabel }: { steps: FlowStep[]; on
               <th className="px-3 py-2.5 text-right font-semibold">Received</th>
               <th className="px-3 py-2.5 text-right font-semibold">In hand</th>
               <th className="px-3 py-2.5 text-right font-semibold">Passed on</th>
-              <th className="px-3 py-2.5 text-right font-semibold">Waste</th>
+              <th className="px-3 py-2.5 text-right font-semibold">Damaged</th>
               <th className="px-3 py-2.5 text-left font-semibold">Status</th>
               {onRecord && <th className="px-3 py-2.5" aria-label="Record" />}
             </tr>
@@ -564,11 +568,11 @@ function StageProgress({ steps, onRecord, recordLabel }: { steps: FlowStep[]; on
                   ['Received', r.received],
                   ['In hand', r.inHand],
                   [r.s.last ? 'Packed' : 'Passed on', r.passed],
-                  ['Waste', r.waste],
+                  ['Damaged', r.waste],
                 ] as const
               ).map(([label, value]) => (
                 <div key={label} className="bg-secondary/50 rounded-md px-1 py-1.5">
-                  <div className={cn('text-sm font-semibold tabular-nums', label === 'Waste' && value > 0 ? 'text-red-500' : 'text-foreground')}>{n(value)}</div>
+                  <div className={cn('text-sm font-semibold tabular-nums', label === 'Damaged' && value > 0 ? 'text-red-500' : 'text-foreground')}>{n(value)}</div>
                   <div className="text-muted-foreground text-[10px]">{label}</div>
                 </div>
               ))}
