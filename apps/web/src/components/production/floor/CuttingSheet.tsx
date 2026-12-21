@@ -130,6 +130,12 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
             </>
           ) : null}{' '}
           — receive them when cut
+          {/* Two ways to receive one lay: said, so nobody wonders which is right. */}
+          {mayCreate && (
+            <span className="text-muted-foreground mt-0.5 block text-xs">
+              Use one: <b className="text-foreground font-medium">Receive cut</b> to type the fabric used in total, or <b className="text-foreground font-medium">Receive with rolls</b> to scan each roll and its layers.
+            </span>
+          )}
         </>
       ),
       actions: [
