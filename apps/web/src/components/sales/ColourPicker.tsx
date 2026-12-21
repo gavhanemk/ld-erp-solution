@@ -25,6 +25,7 @@ export function ColourPicker({
   onChange,
   className = '',
   label,
+  allLabel,
 }: {
   choices: ColourChoice[]
   picked: string[]
@@ -32,6 +33,8 @@ export function ColourPicker({
   className?: string
   /** For screen readers: "Row 1 colours". */
   label: string
+  /** Shown on the box when every colour is ticked ("All colours"), in place of the names. */
+  allLabel?: string
 }) {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -63,7 +66,7 @@ export function ColourPicker({
           data-colour-picker
         >
           <span className="truncate">
-            {names.length === 0 ? 'Pick colours' : names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} +${names.length - 2}`}
+            {all && allLabel ? allLabel : names.length === 0 ? 'Pick colours' : names.length <= 2 ? names.join(', ') : `${names.slice(0, 2).join(', ')} +${names.length - 2}`}
           </span>
           <ChevronDown size={13} className="text-muted-foreground pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
         </button>
