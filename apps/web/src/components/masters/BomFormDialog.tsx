@@ -1299,8 +1299,9 @@ export function BomFormDialog({
   /**
    * A line of a material for one colour, made from another line of it: the
    * same item's variant in that colour, found by its colour in the Colour
-   * master (WHITE → FAB-002/WT), with the quantity. A rate typed on the line
-   * was its own item's, so another variant takes its own standard rate. An
+   * master (WHITE → FAB-002/WT), with the quantity and the rate typed on the
+   * line: every colour starts at it, to be changed where a colour costs more
+   * (the owner, 21 Dec 2026); left blank, each colour's own standard rate. An
    * item with no variants comes across as it is; a colour with no variant
    * waits, amber, for one to be made in the item's own Variants window.
    */
@@ -1312,18 +1313,17 @@ export function BomFormDialog({
       // An item of one colour with no variants ("Cotton Twill — Beige") is not another colour's: that
       // colour's line waits, empty, for its own item. An item with no colour (interlining) comes across.
       const c = itemColour(item)
-      if (item && c && colourKey(c) !== colourKey(colour)) return { ...fresh, componentItemId: '', unitCost: '', carried: nothingCarried }
+      if (item && c && colourKey(c) !== colourKey(colour)) return { ...fresh, componentItemId: '', carried: nothingCarried }
       return fresh
     }
     const v = (await variantsByColour(parentId)).get(colourKey(colour))
     const parentCode = item?.parentItem?.code ?? base.pending?.parentCode ?? item?.code.split('/')[0] ?? ''
-    if (!v) return { ...fresh, componentItemId: '', unitCost: '', pending: { parentId, parentCode, colour } }
+    if (!v) return { ...fresh, componentItemId: '', pending: { parentId, parentCode, colour } }
     const at = placeOf(v)
     return {
       ...fresh,
       componentItemId: v.id,
       ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-      unitCost: v.id === base.componentItemId ? base.unitCost : '',
     }
   }
 
