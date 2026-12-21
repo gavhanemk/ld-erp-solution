@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Landmark, ListPlus, Loader2, Maximize2, MapPin, Ruler, Scissors, Shirt, Undo2, WashingMachine, X, type LucideIcon } from 'lucide-react'
+import { FileSpreadsheet, Landmark, ListPlus, Loader2, Maximize2, MapPin, Ruler, Scissors, Shirt, Undo2, WashingMachine, X, type LucideIcon } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
@@ -9,6 +9,7 @@ import { RETURN_REASON_TYPES, returnReasonFields } from '@/components/purchase/r
 import { styleListFields } from '@/components/masters/styleFormFields'
 import { washCareFields } from '@/components/masters/washCareFields'
 import { locationListFields } from '@/components/masters/locationFields'
+import { ImportLocationsDialog } from '@/components/masters/ImportLocationsDialog'
 import { WashSymbol } from '@/components/packages/WashCare'
 import type { FormField } from '@/components/masters/MasterFormDialog'
 
@@ -168,6 +169,9 @@ export default function DropdownListsPage() {
   // How many switched-on values each list has, for its tile.
   const [counts, setCounts] = useState<Record<string, number>>({})
   const list = LISTS.find((l) => l.key === tab) ?? LISTS[0]
+  // Cities and States come in from a sheet too (21 Dec 2026); the other lists are short enough to type.
+  const importable = list.key === 'CITY' || list.key === 'STATE' ? list.key : null
+  const [importing, setImporting] = useState<'CITY' | 'STATE' | null>(null)
 
   const loadCounts = useCallback(async () => {
     const pairs = await Promise.all(
@@ -242,6 +246,13 @@ export default function DropdownListsPage() {
         refreshKey={refreshKey}
         onChanged={() => void loadCounts()}
         subHeader={tiles}
+        actions={
+          importable && (
+            <button type="button" className="btn-secondary" onClick={() => setImporting(importable)}>
+              <FileSpreadsheet size={16} /> Import
+            </button>
+          )
+        }
         searchPlaceholder={`Search ${list.label.toLowerCase()}...`}
         emptyMessage={
           list.key === 'RETURN_REASON'
@@ -249,6 +260,7 @@ export default function DropdownListsPage() {
             : `No ${list.label.toLowerCase()} yet. Add them here, or bring in the ones your styles already use.`
         }
       />
+      {importing && <ImportLocationsDialog list={importing} onClose={() => setImporting(null)} onImported={() => setRefreshKey((k) => k + 1)} />}
     </div>
   )
 }

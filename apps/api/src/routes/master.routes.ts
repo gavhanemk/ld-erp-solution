@@ -23,6 +23,7 @@ import * as styleImport from '../services/styleImport.service'
 import * as customerImport from '../services/customerImport.service'
 import * as supplierImport from '../services/supplierImport.service'
 import * as brokerImport from '../services/brokerImport.service'
+import * as locationImport from '../services/locationImport.service'
 import * as workstationImport from '../services/workstationImport.service'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { writeAuditLog } from '../lib/audit'
@@ -2329,6 +2330,55 @@ router.post('/dropdown-values/used-on-styles', requirePermission(MODULE, 'create
       ? `Added ${made.length} to ${plural}: ${made.map((v) => v.label).join(', ')}.`
       : `Nothing to add: every value the styles use is already in ${plural}.`,
     data: { made },
+  })
+})
+
+/*
+ * Cities and States from a spreadsheet (21 Dec 2026): the States template
+ * comes with every GST state, the Cities one with every city on a party.
+ * Checked first, then all or nothing. Ahead of the CRUD, whose GET /:id
+ * would otherwise take "import-template" for an id.
+ */
+const locationListQuery = z.object({ list: z.enum(locationImport.LOCATION_LISTS) })
+router.get('/dropdown-values/import-template', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { list } = locationListQuery.parse(req.query)
+  const withCurrent = req.query.withCurrent === 'true'
+  const buffer = await locationImport.buildTemplate(list, withCurrent)
+  const noun = list === 'STATE' ? 'states' : 'cities'
+  const name = withCurrent ? (list === 'STATE' ? 'gst-states.xlsx' : 'cities-with-current-list.xlsx') : `${noun}-import-template.xlsx`
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  res.setHeader('Content-Disposition', `attachment; filename="${name}"`)
+  res.send(buffer)
+})
+
+router.post('/dropdown-values/import', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { list } = locationListQuery.parse(req.query)
+  const { fileName, file, confirm } = importBody.parse(req.body)
+  const rows = await locationImport.readSheet(list, Buffer.from(file, 'base64'), fileName)
+  const plans = await locationImport.planImport(list, rows)
+  const summary = {
+    rows: plans.length,
+    added: plans.filter((p) => p.plan.action === 'new').length,
+    codes: plans.filter((p) => p.plan.action === 'code').length,
+    skipped: plans.filter((p) => p.plan.skipped).length,
+    problems: plans.filter((p) => p.plan.problems.length > 0).length,
+  }
+  if (!confirm) {
+    return res.json({ success: true, data: { summary, rows: plans.map((p) => p.plan) } })
+  }
+
+  const made = await locationImport.runImport(list, plans)
+  await writeAuditLog(req, {
+    module: MODULE,
+    action: 'CREATE',
+    entityType: 'DropdownValueImport',
+    entityId: `IMPORT-${Date.now()}`,
+    after: { list, fileName, created: made.created.map((v) => v.label), coded: made.coded },
+  })
+  res.status(made.created.length ? 201 : 200).json({
+    success: true,
+    message: locationImport.importMessage(list, made),
+    data: made,
   })
 })
 

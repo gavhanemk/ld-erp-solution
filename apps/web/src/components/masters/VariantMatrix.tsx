@@ -148,12 +148,15 @@ function pendingOf(parentCode: string | null, parameters: Parameter[], add: Comb
   for (const combo of add) {
     const key = comboKey(combo, parameters)
     if (have.has(key) || seen.has(key)) continue
-    const vals = parameters.map((p) => lookup(p, combo[p.id]))
+    // By the parameters it carries: a size alone is one variant too (21 Dec 2026).
+    const here = parameters.filter((p) => combo[p.id])
+    if (!here.length) continue
+    const vals = here.map((p) => lookup(p, combo[p.id]))
     if (vals.some((v) => !v)) continue
     seen.add(key)
     // An item not saved yet has no code: its new variants show only their own part, WT or BK-18L (8 Dec 2026).
     const own = vals.map((v) => v!.code).join('-')
-    out.push({ key, code: parentCode ? `${parentCode}/${own}` : own, values: Object.fromEntries(parameters.map((p, i) => [p.id, vals[i]])), combo })
+    out.push({ key, code: parentCode ? `${parentCode}/${own}` : own, values: Object.fromEntries(here.map((p, i) => [p.id, vals[i]])), combo })
   }
   return out
 }
@@ -341,6 +344,15 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
    * comes in; its own variants, if it has any, switched back on. Unpicked: its
    * new boxes untaken and its own variants switched off on Save.
    */
+  /*
+   * A size alone is one variant while no colour is picked (21 Dec 2026, the
+   * owner: a label needs its size, its colour optional). The first colour
+   * picked puts the sizes on the grid instead, to tick by colour; the last one
+   * taken off a new item takes it back to its sizes alone.
+   */
+  const bySizeAlone = (ids: string[]): Combination[] => ids.map((c) => ({ [colP.id]: c }))
+  const withoutSizeAlone = (base: VariantChanges): VariantChanges => ({ ...base, add: base.add.filter((c) => c[rowP.id]) })
+
   const toggleRow = (r: string) => {
     if (readOnly) return
     const every = cols.map((c): [string, string] => [r, c.id])
@@ -348,11 +360,14 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
       const next = withHeld(withCells(value, every, false), every, false)
       // One with nothing made in it leaves the grid; one with variants stays, shown as switched off.
       if (!heldRows.has(r)) setRowIds((ids) => ids.filter((x) => x !== r))
-      onChange({ ...next, add: next.add.filter((c) => c[rowP.id] !== r || heldRows.has(r)) })
+      const last = !variants.length && rows.every((x) => x.id === r)
+      onChange({ ...next, add: last ? bySizeAlone(cols.map((c) => c.id)) : next.add.filter((c) => c[rowP.id] !== r || heldRows.has(r)) })
       return
     }
     setRowIds((ids) => (ids.includes(r) ? ids : [...ids, r]))
-    if (heldRows.has(r)) onChange(withHeld(value, every, true))
+    const base = rows.length ? value : withoutSizeAlone(value)
+    if (heldRows.has(r)) onChange(withHeld(base, every, true))
+    else if (base !== value) onChange(base)
   }
   /** A size ticked or unticked, the same way. */
   const toggleCol = (c: string) => {
@@ -366,6 +381,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
     }
     setColIds((ids) => (ids.includes(c) ? ids : [...ids, c]))
     if (heldCols.has(c)) onChange(withHeld(value, every, true))
+    else if (!rows.length) onChange({ ...value, add: [...value.add.filter((x) => x[colP.id] !== c), ...bySizeAlone([c])] })
   }
 
   // ← → ↑ ↓ move between the cells; Space ticks (the box's own).
@@ -400,6 +416,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
           onAdded={(v) => {
             added(rowP, v)
             setRowIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
+            if (!rows.length) onChange(withoutSizeAlone(value))
           }}
         />
         <ValuePicker
@@ -413,6 +430,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
           onAdded={(v) => {
             added(colP, v)
             setColIds((ids) => (ids.includes(v.id) ? ids : [...ids, v.id]))
+            if (!rows.length) onChange({ ...value, add: [...value.add.filter((x) => x[colP.id] !== v.id), ...bySizeAlone([v.id])] })
           }}
         />
       </div>
@@ -508,9 +526,14 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
             </tbody>
           </table>
         </div>
+      ) : cols.length > 0 ? (
+        <p className="border-border text-muted-foreground rounded-lg border border-dashed px-3 py-3 text-center text-sm">
+          By {lower(colP)} alone: each {lower(colP)} picked is one variant, made when you save. {rowP.name}s are optional — pick them too to make
+          each {lower(colP)} in a {lower(rowP)}.
+        </p>
       ) : (
         <p className="border-border text-muted-foreground rounded-lg border border-dashed px-3 py-4 text-center text-sm">
-          Pick the {lower(rowP)}s and {lower(colP)}s it comes in above.
+          Pick the {lower(colP)}s it comes in above, and {lower(rowP)}s too if it comes in them.
         </p>
       )}
       {!readOnly && rows.length > 0 && cols.length > 0 && (() => {

@@ -124,7 +124,10 @@ export function freshFromCombos(parentCode: string | null, used: Parameter[], co
     const key = comboKey(c, used)
     if (have.has(key) || seen.has(key)) continue
     seen.add(key)
-    const vals = used.map((p) => lookup(p, c[p.id]))
+    // By the parameters it carries: a label's size alone is one variant (21 Dec 2026), coded by its size.
+    const here = used.filter((p) => c[p.id])
+    if (!here.length) continue
+    const vals = here.map((p) => lookup(p, c[p.id]))
     if (vals.some((v) => !v)) continue
     // An item not saved yet has no code: its new variants show only their own part, WT or BK-18L (8 Dec 2026).
     const own = vals.map((v) => v!.code).join('-')

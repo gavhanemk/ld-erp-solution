@@ -442,11 +442,33 @@ async function variantShapeOf(db: Db, parentId: string, parameters: ParameterWit
  * was: for a parent, against its variants; for an item with none yet, against
  * every parameter its category has. Returns the parameters they go by.
  */
+/**
+ * What a parent with no variants yet goes by, from the combinations sent
+ * (21 Dec 2026, the owner: a label needs its size, its colour optional): the
+ * parameters they carry, in the category's order — a size alone, or a colour
+ * and a size. All of them alike, since a parent's variants all go by the same;
+ * a colour can be given to them later (the Edit form's "add colour").
+ */
+export function shapeOfCombinations(parameters: ParameterWithValues[], combinations: Combination[]): ParameterWithValues[] {
+  const kind = (c: Combination) => parameters.filter((p) => c[p.id]).map((p) => p.id).join('+')
+  if (!combinations.length) return parameters
+  const first = kind(combinations[0])
+  if (combinations.some((c) => kind(c) !== first)) {
+    throw new AppError(
+      'Some of the combinations ticked have a colour and some do not. Tick them all the same way: each with its colour and size, or each by its size alone.',
+      400,
+      'MIXED_COMBINATIONS',
+    )
+  }
+  const used = parameters.filter((p) => combinations[0][p.id])
+  return used.length ? used : parameters
+}
+
 export async function assertCombinationsFor(db: Db, item: { id?: string; code?: string }, categoryId: string, combinations: Combination[]) {
   const parameters = await parametersOfCategory(db, categoryId)
   if (!parameters.length) throw new AppError("This category doesn't come in colours or sizes. Set them in Masters → Item Categories.", 400, 'NO_PARAMETERS')
   const shape = item.id ? await variantShapeOf(db, item.id, parameters) : { existing: [], offButHeld: [], theirs: null }
-  const used = shape.theirs ?? parameters
+  const used = shape.theirs ?? shapeOfCombinations(parameters, combinations)
   resolveCombinations(item.code ?? 'The item', parameters, used, combinations, shape.offButHeld, Boolean(shape.theirs))
   return used
 }
@@ -661,10 +683,11 @@ export async function makeVariantsIn(tx: Prisma.TransactionClient, parentId: str
   const anyTicked = Object.values(ticked).some((ids) => ids.length > 0)
   /*
    * The parameters its variants go by: the ones they have already; for a
-   * parent with none yet, every one its category has when combinations are
-   * sent (a cell of the matrix is a colour and a size), else the ones ticked.
+   * parent with none yet, the ones the combinations sent carry (a cell of the
+   * matrix is a colour and a size; a label's size can come alone), else the
+   * ones ticked.
    */
-  const used = theirs ?? (asked.length ? parameters : parameters.filter((p) => (ticked[p.id] ?? []).length > 0))
+  const used = theirs ?? (asked.length ? shapeOfCombinations(parameters, asked) : parameters.filter((p) => (ticked[p.id] ?? []).length > 0))
   if (!used.length) throw new AppError('Tick at least one value.', 400, 'NOTHING_TICKED')
 
   let combos: Resolved[] = []
