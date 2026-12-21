@@ -116,6 +116,8 @@ export async function bomFabrics(db: Db) {
     where: { componentItem: { ...fabricItemWhere, isActive: true }, bom: { isActive: true, status: { not: 'OBSOLETE' }, style: { isActive: true } } },
     select: {
       componentItem: { select: { id: true, code: true, name: true, uom: { select: { symbol: true } }, ...ITEM_SHADE } },
+      // A line for particular colours is only theirs (21 Dec 2026): the yellow fabric is Yellow's, not every colour's.
+      colors: true,
       bom: { select: { styleId: true, color: true, colors: true } },
     },
   })
@@ -129,7 +131,7 @@ export async function bomFabrics(db: Db) {
     fabrics.set(it.id, { id: it.id, code: it.code, name: it.name, designNo: it.designNo, color: it.color, styleId: it.styleId, uom: it.uom?.symbol ?? '' })
     const key = `${l.bom.styleId}|${it.id}`
     const pair = pairs.get(key) ?? { styleId: l.bom.styleId, fabricItemId: it.id, colors: [] }
-    for (const c of bomColoursOf(l.bom)) if (!pair.colors.includes(c)) pair.colors.push(c)
+    for (const c of l.colors.length ? l.colors : bomColoursOf(l.bom)) if (!pair.colors.includes(c)) pair.colors.push(c)
     pairs.set(key, pair)
   }
   return { pairs: [...pairs.values()], fabrics: [...fabrics.values()] }

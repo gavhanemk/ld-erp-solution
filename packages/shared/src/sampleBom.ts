@@ -26,6 +26,8 @@ export interface BomForSample {
     categoryName: string | null
     /** A size whose quantity differs from the line's own. */
     sizes: Array<{ sizeId: string; qtyPerUnit: number }>
+    /** The BOM colours it is for (21 Dec 2026); none or left out = every colour, a common material. */
+    colors?: string[]
   }>
 }
 
@@ -54,8 +56,13 @@ export function materialsFromBoms(
     const covers = bomColours(bom)
     const coversAll = !covers.length || made.every((c) => covers.some((x) => sameColour(x, c)))
     const colours: Array<string | null> = coversAll ? [null] : made.filter((c) => covers.some((x) => sameColour(x, c)))
-    for (const line of bom.lines)
-      for (const colour of colours) {
+    for (const line of bom.lines) {
+      // A line for particular colours (a colour-wise BOM): a row for each of them the round makes, never "every colour".
+      const own = (line.colors ?? []).filter((c) => c.trim())
+      const lineColours: Array<string | null> = own.length
+        ? (coversAll ? made : (colours as string[])).filter((c) => own.some((x) => sameColour(x, c)))
+        : colours
+      for (const colour of lineColours) {
         const component = line.component?.trim() || line.categoryName?.trim() || 'Material'
         const sizeQty = line.sizes.length ? Object.fromEntries(line.sizes.map((z) => [z.sizeId, Number(z.qtyPerUnit)])) : null
         const at = previous.findIndex(
@@ -86,6 +93,7 @@ export function materialsFromBoms(
           sizeQty,
         })
       }
+    }
   }
   return out
 }

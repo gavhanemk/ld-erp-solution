@@ -3,7 +3,7 @@ import { offeredStock, issuingStore } from './availability.service'
 import { qtyPlaces, roundUpToPlaces } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
-import { bomColourless, bomCovers } from '../lib/bomColours'
+import { bomColourless, bomCovers, linesForColour } from '../lib/bomColours'
 import { netSizeChanges } from './sizeChanges.service'
 import { openingPiecesAt } from './openingFloor.service'
 
@@ -266,6 +266,8 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
                 select: {
                   effectiveQty: true,
                   customerSupplied: true,
+                  // The colours it is for: a colour's materials are its common lines and its own.
+                  colors: true,
                   department: { select: { id: true, name: true } },
                   componentItem: {
                     select: {
@@ -374,7 +376,9 @@ export async function materialPlan(db: Db, moId: string, opts: { swap?: Set<stri
     // Each size as it is now made: the plan moved by size jumps at stitching
     // (20 cut as M made as L: M 180, L 170). The line's total is the same.
     const revised = line.sizes.map((sz) => ({ sizeId: sz.sizeId, qty: Math.max(0, sz.qty + jumped(line.id, sz.sizeId)) }))
-    for (const b of line.bom.lines) {
+    // Only this line's colour's materials (21 Dec 2026): the BOM's common lines and the lines for its colour,
+    // so a Yellow line asks for the yellow fabric. A BOM whose lines are all common reads as it always has.
+    for (const b of linesForColour(line.bom.lines, line.color)) {
       const cat = b.componentItem.category
       const isFabric = /fabric/i.test(cat?.name ?? '') || /fabric/i.test(cat?.parent?.name ?? '')
       const bySize = new Map(b.sizes.map((s) => [s.sizeId, Number(s.effectiveQty)]))
