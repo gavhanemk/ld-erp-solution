@@ -21,7 +21,20 @@ import { ColourFabricNote } from './ColourFabricRule'
  */
 
 type Reason = { id: string; name: string; paidBy: string; appliesTo: string }
-type Row = { packageId: string; code: string; plies: string; endBit: string; damage: string; damageReasonId: string; short: string }
+type Row = {
+  packageId: string
+  code: string
+  /** What its sticker says, the moment it is scanned: metres on it, the item, who holds it. */
+  held: number | null
+  unit: string
+  item: string
+  holder: string | null
+  plies: string
+  endBit: string
+  damage: string
+  damageReasonId: string
+  short: string
+}
 type SizeRow = { perPly: string; cut: string; rejected: string }
 
 interface Preview {
@@ -89,6 +102,8 @@ export function RollLayDialog({
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
+  // Save pressed with something missing: the list turns from a hint to a stop.
+  const [tried, setTried] = useState(false)
   const scanBox = useRef<HTMLInputElement>(null)
   const manager = can('production', 'approve')
 
@@ -152,7 +167,9 @@ export function RollLayDialog({
     if (!code) return
     setScanError(null)
     try {
-      const res = await api.get<{ data: { kind: string; id: string; code: string } }>(`/scan/${encodeURIComponent(code)}`)
+      const res = await api.get<{ data: { kind: string; id: string; code: string; title?: string; left?: { qty: number; unit: string } | null; holder?: { name: string } | null } }>(
+        `/scan/${encodeURIComponent(code)}`,
+      )
       if (res.data.kind !== 'PACKAGE') {
         setScanError(`${res.data.code} is not a roll.`)
         return
@@ -160,7 +177,11 @@ export function RollLayDialog({
       if (rows.some((r) => r.packageId === res.data.id)) {
         setScanError(`${res.data.code} is already on this lay.`)
       } else {
-        setRows((rs) => [...rs, { packageId: res.data.id, code: res.data.code, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' }])
+        const r = res.data
+        setRows((rs) => [
+          ...rs,
+          { packageId: r.id, code: r.code, held: r.left?.qty ?? null, unit: r.left?.unit ?? '', item: r.title ?? '', holder: r.holder?.name ?? null, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' },
+        ])
       }
       setScan('')
     } catch (err) {
@@ -179,7 +200,20 @@ export function RollLayDialog({
       return next
     })
 
+  /** What the lay still needs before it can be worked out, in the order it is filled in. */
+  const noPlies = rows.filter((r) => !(n(r.plies) > 0)).map((r) => r.code)
+  const missing = [
+    !(n(marker) > 0) && 'the marker length',
+    !rows.length && 'a roll scanned',
+    noPlies.length > 0 && `the plies on ${noPlies.join(', ')}`,
+    !body.sizes.some((z) => z.perPly > 0) && 'how many of each size the marker holds',
+  ].filter((x): x is string => !!x)
+
   const save = async () => {
+    if (missing.length) {
+      setTried(true)
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -194,7 +228,6 @@ export function RollLayDialog({
 
   const figure = (code: string) => preview?.rolls.find((r) => r.code === code)
   const unit = preview?.rolls[0]?.unit ?? 'm'
-  const blocked = !ready || !preview || preview.problems.length > 0
 
   return (
     <FormFrame
@@ -203,7 +236,7 @@ export function RollLayDialog({
       subtitle={`${issue.cutterName ?? 'Cutting'} · ${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
       width="max-w-5xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || blocked}>
+        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving}>
           {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save the lay{preview?.totals.pieces ? ` · ${pcs(preview.totals.pieces)} pcs` : ''}
         </button>
       }
@@ -213,8 +246,8 @@ export function RollLayDialog({
         </button>
       }
       footerNote={
-        !ready ? (
-          <span className="text-muted-foreground">Scan the rolls, give the plies on each, the marker length and the ratio.</span>
+        missing.length ? (
+          <span className={tried ? 'warn-text font-medium' : 'text-muted-foreground'}>Still needed: {missing.join(' · ')}.</span>
         ) : checking ? (
           <span className="text-muted-foreground">Working it out…</span>
         ) : preview?.problems.length ? (
@@ -246,7 +279,7 @@ export function RollLayDialog({
           </label>
           <label className="block">
             <span className="form-label">Marker length ({unit} a ply)</span>
-            <StepInput decimals className="form-input text-right tabular-nums" value={marker} placeholder="9.20" onValueChange={setMarker} aria-label="Marker length" />
+            <StepInput decimals className="form-input text-right tabular-nums" value={marker} onValueChange={setMarker} aria-label="Marker length" />
           </label>
           <label className="block">
             <span className="form-label">Pieces to a bundle</span>
@@ -307,14 +340,16 @@ export function RollLayDialog({
                       <td className="text-xs tabular-nums">{i + 1}</td>
                       <td className="text-xs">
                         <span className="font-mono font-semibold">{r.code}</span>
-                        {f && (
+                        {f ? (
                           <span className="text-muted-foreground block">
                             plies {f.plyFrom}–{f.plyTo} · {f.held}
                             {f.lotNo ? ` · lot ${f.lotNo}` : ''}
                           </span>
+                        ) : (
+                          <span className="text-muted-foreground block max-w-56 truncate">{[r.item, r.holder].filter(Boolean).join(' · ')}</span>
                         )}
                       </td>
-                      <td className="text-right text-xs tabular-nums">{f ? m(f.received) : '—'}</td>
+                      <td className="text-right text-xs tabular-nums">{f ? m(f.received) : r.held != null ? `${m(r.held)} ${r.unit}` : '—'}</td>
                       <td className="w-20">
                         <StepInput className="form-input h-8 text-right text-xs tabular-nums" value={r.plies} placeholder="0" onValueChange={(v) => setRow(i, { plies: v })} aria-label={`${r.code} plies`} />
                       </td>

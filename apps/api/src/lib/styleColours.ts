@@ -180,6 +180,15 @@ export async function useMasterSpelling(colour: string, valueId: string) {
       for (const m of await tx.bOM.findMany({ where: { styleId: s.id, colors: { has: colour } }, select: { id: true, colors: true } })) {
         await tx.bOM.update({ where: { id: m.id }, data: { colors: m.colors.map((c) => (c === colour ? value.name : c)) } })
       }
+      // Its lines for that colour, and the colour's own costs and price (colour-wise BOM, 21 Dec 2026), too: else
+      // the colour would lose its own fabric in planning and cutting.
+      const same = (c: string) => colourKey(c) === colourKey(colour)
+      for (const l of await tx.bOMLine.findMany({ where: { bom: { styleId: s.id }, NOT: { colors: { isEmpty: true } } }, select: { id: true, colors: true } })) {
+        if (l.colors.some((c) => same(c) && c !== value.name)) await tx.bOMLine.update({ where: { id: l.id }, data: { colors: l.colors.map((c) => (same(c) ? value.name : c)) } })
+      }
+      for (const c of await tx.bomColourCost.findMany({ where: { bom: { styleId: s.id } }, select: { id: true, colour: true } })) {
+        if (same(c.colour) && c.colour !== value.name) await tx.bomColourCost.update({ where: { id: c.id }, data: { colour: value.name } })
+      }
     }
     return { colour, to: value.name, styles: styles.map((s) => s.code), items, boms }
   })

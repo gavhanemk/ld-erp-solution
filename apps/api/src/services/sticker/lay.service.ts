@@ -175,7 +175,15 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
     }
     if (p.ownership !== 'CUSTOMER_OWNED' && jobWorkFor) problems.push(`${p.code} is our own fabric, and ${mo.moNumber} is a job-work order cut from the customer's fabric.`)
   }
-  if (items.size > 1) problems.push(`A lay cuts one fabric: ${[...new Set([...pkgs.values()].map((p) => p.item.name))].join(' and ')} are on it.`)
+  if (items.size > 1) {
+    // Each fabric by its code too: a fabric's colour variants share its name.
+    const byFabric = new Map<string, string[]>()
+    for (const p of pkgs.values()) {
+      const it = `${p.item.code} ${p.item.name}`
+      byFabric.set(it, [...(byFabric.get(it) ?? []), p.code])
+    }
+    problems.push(`A lay cuts one fabric, and these rolls are ${byFabric.size}: ${[...byFabric].map(([it, rolls]) => `${rolls.join(', ')} ${rolls.length === 1 ? 'is' : 'are'} ${it}`).join('; ')}. Take one fabric's rolls off.`)
+  }
 
   // A colour-wise BOM (21 Dec 2026): the rolls are the colour's own fabric, or the one its issue went with (allowed
   // then), or another with a production manager's reason — asked for on the screen, kept on the lay's note.

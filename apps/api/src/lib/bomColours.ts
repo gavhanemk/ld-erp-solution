@@ -130,9 +130,9 @@ export function itemColourAmong(item: { name: string; color?: string | null }, c
 }
 
 /**
- * A colour's line whose item is another colour's — Beige twill on Navy's
- * line — and not marked a contrast: that colour would be planned and cut from
- * the wrong fabric. Common lines are not looked at (they are every colour's).
+ * A colour's line whose item is another of the BOM's colours — Beige twill on
+ * Navy's line — and not marked a contrast: that colour would be planned and cut
+ * from the wrong fabric. Common lines are not looked at (they are every colour's).
  */
 export function wrongColourLines<L extends { colors?: string[] | null; contrast?: boolean | null }>(
   lines: L[],
@@ -144,7 +144,10 @@ export function wrongColourLines<L extends { colors?: string[] | null; contrast?
     const it = itemOf(l)
     if (!own.length || l.contrast || !it) return []
     const itemColour = itemColourAmong(it, bomColours)
-    const off = itemColour ? own.filter((c) => key(c) !== key(itemColour)) : []
+    // Only another of this BOM's colours is a slip. A colour the BOM is not for (a Blue check on Lavender) is a
+    // warning on the screen, not a refusal: a fabric's colour can be named apart from the garment's.
+    const onBom = !!itemColour && bomColours.some((c) => key(c) === key(itemColour))
+    const off = onBom ? own.filter((c) => key(c) !== key(itemColour)) : []
     return off.length ? [{ line: l, itemColour: itemColour!, colours: off }] : []
   })
 }
