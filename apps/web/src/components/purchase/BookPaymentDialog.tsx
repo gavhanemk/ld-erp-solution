@@ -504,12 +504,12 @@ export function BookPaymentDialog({
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+        className="glass-card po-form purchase-sheet flex h-full max-h-full w-full flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="book-pay-title"
       >
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <IndianRupee size={19} className="text-primary" />
@@ -525,13 +525,13 @@ export function BookPaymentDialog({
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {/* Preview & Confirm Payment is at the bottom, beside the total (owner, 10 Dec 2026). */}
-            <button type="button" onClick={onClose} className="btn-ghost p-1.5" aria-label="Close">
+            <button type="button" onClick={onClose} className="btn-ghost p-2" aria-label="Close">
               <X size={18} />
             </button>
           </div>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {error && (
             <div id="book-pay-error" tabIndex={-1} role="alert" className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3 outline-none">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
@@ -587,7 +587,7 @@ export function BookPaymentDialog({
                       Supplier Name<span className="ml-0.5 text-red-400">*</span>
                     </span>
                     <SmartSelect
-                      className="form-input h-8 text-xs"
+                      className="form-input h-9 text-sm"
                       value={supplierId}
                       onChange={(e) => chooseSupplier(e.target.value)}
                     >
@@ -603,7 +603,7 @@ export function BookPaymentDialog({
                     <>
                       <label className="block">
                         <span className="form-label">PO No</span>
-                        <SmartSelect className="form-input h-8 text-xs" value={filterPo} onChange={(e) => setFilterPo(e.target.value)}>
+                        <SmartSelect className="form-input h-9 text-sm" value={filterPo} onChange={(e) => setFilterPo(e.target.value)}>
                           <option value="">All orders</option>
                           {poChoices.map(([id, label]) => (
                             <option key={id} value={id}>
@@ -614,7 +614,7 @@ export function BookPaymentDialog({
                       </label>
                       <label className="block">
                         <span className="form-label">Receipt No (GRN)</span>
-                        <SmartSelect className="form-input h-8 text-xs" value={filterGrn} onChange={(e) => setFilterGrn(e.target.value)}>
+                        <SmartSelect className="form-input h-9 text-sm" value={filterGrn} onChange={(e) => setFilterGrn(e.target.value)}>
                           <option value="">All receipts</option>
                           {grnChoices.map(([id, label]) => (
                             <option key={id} value={id}>
@@ -625,7 +625,7 @@ export function BookPaymentDialog({
                       </label>
                       <label className="block">
                         <span className="form-label">Supplier Bill No</span>
-                        <SmartSelect className="form-input h-8 text-xs" value={filterBill} onChange={(e) => setFilterBill(e.target.value)}>
+                        <SmartSelect className="form-input h-9 text-sm" value={filterBill} onChange={(e) => setFilterBill(e.target.value)}>
                           <option value="">All bill numbers</option>
                           {billChoices.map((no) => (
                             <option key={no} value={no}>
@@ -655,7 +655,7 @@ export function BookPaymentDialog({
                       )}
                     </p>
                     <div className="border-border bg-card mt-1 max-h-[50vh] overflow-auto rounded-lg border">
-                      <table className="w-full min-w-[1080px] border-collapse text-xs">
+                      <table className="sheet-table w-full min-w-[1080px] border-collapse text-xs">
                         <thead className="sticky top-0 z-10">
                           <tr className="bg-secondary">
                             <th className="bg-secondary border-border text-muted-foreground w-14 border-b px-2 py-1.5 text-left text-[10px] font-semibold uppercase tracking-wider">
@@ -951,7 +951,7 @@ export function BookPaymentDialog({
         </div>
 
         {/* The total and the buttons, always in view at the bottom (owner, 10 Dec 2026). Ctrl+S presses Preview. */}
-        <div className="border-border bg-secondary/40 flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
+        <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3.5">
           <div className="flex items-baseline gap-3">
             <span className="text-muted-foreground text-sm">Total payment</span>
             <span className="text-foreground text-lg font-semibold tabular-nums">

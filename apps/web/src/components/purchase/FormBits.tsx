@@ -65,7 +65,7 @@ export function IconField({
   return (
     <div className="min-w-0">
       {label && <span className="form-label">{label}</span>}
-      <div className="relative">
+      <div className="icon-field relative">
         <Icon
           size={15}
           className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2"

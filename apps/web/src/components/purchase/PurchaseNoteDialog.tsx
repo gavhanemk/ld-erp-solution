@@ -1295,15 +1295,15 @@ export function PurchaseNoteDialog({
       <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
         <div
           ref={dialogRef}
-          className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+          className="glass-card po-form purchase-sheet flex h-full max-h-full w-full flex-col overflow-hidden"
           role="dialog"
           aria-modal="true"
           aria-labelledby="note-dialog-title"
         >
-          <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-4 py-2.5">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <div className="bg-primary/10 border-primary/20 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border">
-                <Icon size={16} className="text-primary" />
+          <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
+                <Icon size={19} className="text-primary" />
               </div>
               <div className="min-w-0">
                 <h2
@@ -1322,37 +1322,16 @@ export function PurchaseNoteDialog({
                 </p>
               </div>
             </div>
+            {/* Only the ✕ up here, as on the order (21 Dec 2026): Save as draft and Confirm & Post are at the foot. */}
             <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="submit"
-                form="note-form"
-                className={mayPost ? 'btn-secondary' : 'btn-primary'}
-                disabled={saving}
-              >
-                {saving ? <Loader2 size={15} className="animate-spin" /> : <Icon size={15} />}
-                <span className="hidden sm:inline">
-                  {isEdit ? 'Save changes' : 'Save as draft'}
-                </span>
-              </button>
-              {mayPost && (
-                <button
-                  type="button"
-                  onClick={openConfirmPost}
-                  className="btn-primary"
-                  disabled={saving}
-                >
-                  <Landmark size={15} />
-                  <span className="hidden sm:inline">Confirm &amp; Post</span>
-                </button>
-              )}
-              <button onClick={onClose} className="btn-ghost p-1.5" aria-label="Close">
+              <button onClick={onClose} className="btn-ghost p-2" aria-label="Close">
                 <X size={18} />
               </button>
             </div>
           </div>
 
           <form id="note-form" onSubmit={submit} className="flex flex-1 flex-col overflow-hidden">
-            <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+            <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
               {error && (
                 <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
                   <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
@@ -1758,7 +1737,7 @@ export function PurchaseNoteDialog({
                       one picks freely, so the two rows differ only in that one
                       cell. */}
                       <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
-                        <table className="w-full min-w-[52rem] text-sm">
+                        <table className="sheet-table w-full min-w-[52rem] text-sm">
                           <thead>
                             <tr className="border-border bg-secondary border-b text-left">
                               <th className="text-muted-foreground px-2 py-2 text-xs font-medium">
@@ -2039,7 +2018,7 @@ export function PurchaseNoteDialog({
                     mis-keys, and this form's whole job is getting a quantity
                     right. The same split the bill and receipt forms use. */}
                     <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
-                      <table className="w-full min-w-[54rem] text-sm">
+                      <table className="sheet-table w-full min-w-[54rem] text-sm">
                         <thead>
                           <tr className="border-border bg-secondary border-b text-left">
                             <th className="w-8 px-2 py-1.5"></th>
@@ -2559,14 +2538,14 @@ export function PurchaseNoteDialog({
               </Section>
             </div>
 
-            <div className="border-border flex shrink-0 items-center justify-between gap-3 border-t px-4 py-2.5">
+            <div className="sheet-foot border-border flex shrink-0 items-center justify-between gap-3 border-t px-5 py-3.5">
               <p className="text-muted-foreground hidden text-[11px] sm:block">
                 {mayPost
                   ? "Save as draft leaves what the supplier is owed untouched. Confirm & Post changes it, once you've checked the figures."
                   : 'Saving makes a draft. It is posted separately once someone with the right to post has looked at it.'}
               </p>
               <div className="ml-auto flex items-center gap-2">
-                <button type="button" onClick={onClose} className="btn-ghost">
+                <button type="button" onClick={onClose} className="btn-secondary">
                   Cancel
                 </button>
                 <button

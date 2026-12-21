@@ -959,7 +959,7 @@ export function BookGrnDialog({
                   </div>
                   {tickedPos.length > 0 && (
                     <div className="border-border overflow-x-auto rounded-lg border">
-                      <table className="data-table table-compact w-full">
+                      <table className="sheet-table data-table table-compact w-full">
                         <thead>
                           <tr className="divide-border/60 divide-x">
                             <th>PO No</th>

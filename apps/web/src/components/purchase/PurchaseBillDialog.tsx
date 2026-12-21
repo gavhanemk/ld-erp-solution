@@ -2745,10 +2745,10 @@ export function PurchaseBillDialog({
         </PreviewConfirmDialog>
 
         {/* Header — stays put while the body scrolls. */}
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="bg-primary/10 border-primary/20 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border">
-              <Receipt size={16} className="text-primary" />
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
+              <Receipt size={19} className="text-primary" />
             </div>
             <div className="min-w-0">
               <h2
@@ -2778,21 +2778,9 @@ export function PurchaseBillDialog({
               </p>
             </div>
           </div>
-          {/* The primary action sits in the header as well as the footer, as
-            it does on the goods receipt form — but desk only there too,
-            wrapped in its own `hidden md:block`. Without a `min-w-0` chain
-            above, the title never actually truncated despite carrying the
-            class — a flex child's default min-width is its content's, not
-            zero — and this button ran off the right edge of a phone
-            instead of the header ever giving the title room to give up. */}
+          {/* Only the ✕ up here, as on the order (21 Dec 2026): the ways to save are at the foot. */}
           <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden md:block">
-              <button type="submit" form="bill-form" className="btn-primary" disabled={saving}>
-                {saving ? <Loader2 size={15} className="animate-spin" /> : <Receipt size={15} />}
-                {isEdit ? 'Save changes' : payNow && expenseMode ? 'Book & pay' : 'Book bill'}
-              </button>
-            </div>
-            <button onClick={onClose} className="btn-ghost p-1.5" aria-label="Close">
+            <button onClick={onClose} className="btn-ghost p-2" aria-label="Close">
               <X size={18} />
             </button>
           </div>
@@ -2804,7 +2792,7 @@ export function PurchaseBillDialog({
             space-y-5, which on a form this tall reads as a different app —
             twice the air of every other dialog, and a band of nothing under
             the header before anything to fill in. */}
-          <div className="flex-1 space-y-2.5 overflow-y-auto px-5 py-3">
+          <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
             {error && (
               <div
                 id="bill-form-error"
@@ -2872,7 +2860,7 @@ export function PurchaseBillDialog({
                           Supplier Name<span className="ml-0.5 text-red-400">*</span>
                         </span>
                         <SmartSelect
-                          className="form-input h-8 text-xs"
+                          className="form-input h-9 text-sm"
                           value={supplierId}
                           onChange={(e) => chooseSupplier(e.target.value)}
                           disabled={pulling}
@@ -2888,7 +2876,7 @@ export function PurchaseBillDialog({
                       <label className="block">
                         <span className="form-label">PO No</span>
                         <SmartSelect
-                          className="form-input h-8 text-xs"
+                          className="form-input h-9 text-sm"
                           value={filterPo}
                           onChange={(e) => choosePo(e.target.value)}
                           disabled={pulling}
@@ -2906,7 +2894,7 @@ export function PurchaseBillDialog({
                       <label className="block">
                         <span className="form-label">Receipt no. (ours)</span>
                         <SmartSelect
-                          className="form-input h-8 text-xs"
+                          className="form-input h-9 text-sm"
                           value={filterGrn}
                           onChange={(e) => chooseGrn(e.target.value)}
                           disabled={pulling}
@@ -2923,7 +2911,7 @@ export function PurchaseBillDialog({
                       <label className="block">
                         <span className="form-label">Supplier Bill No</span>
                         <SmartSelect
-                          className="form-input h-8 text-xs"
+                          className="form-input h-9 text-sm"
                           value={filterBill}
                           onChange={(e) => chooseBill(e.target.value)}
                           disabled={pulling || billChoices.length === 0}
@@ -3001,7 +2989,7 @@ export function PurchaseBillDialog({
                           )}
                         </p>
                         <div className="border-border bg-card mt-1 max-h-60 overflow-auto rounded-lg border">
-                          <table className="w-full min-w-[760px] border-collapse text-xs">
+                          <table className="sheet-table w-full min-w-[760px] border-collapse text-xs">
                             <thead className="sticky top-0 z-10">
                               <tr className="bg-secondary">
                                 {/* Select all, before PO No (owner, 10 Dec 2026): ticks
@@ -3571,7 +3559,7 @@ export function PurchaseBillDialog({
                 </p>
               )}
               <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
-                <table className="w-full min-w-[900px] text-sm">
+                <table className="sheet-table w-full min-w-[900px] text-sm">
                   <thead>
                     <tr className="border-border bg-secondary/70 border-b">
                       {[
@@ -4206,7 +4194,7 @@ export function PurchaseBillDialog({
           </div>
 
           {/* Footer — stays put, so Save is always one press away. */}
-          <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-3 border-t px-5 py-3.5">
+          <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-3 border-t px-5 py-3.5">
             <button type="button" onClick={onClose} className="btn-secondary" disabled={saving}>
               Cancel
             </button>
