@@ -3319,16 +3319,6 @@ export function PurchaseOrderDialog({
           <div className="flex h-9 items-center justify-end gap-0.5">
             <button
               type="button"
-              onClick={() => removeRow(i)}
-              className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
-              aria-label={`Remove row ${nos[i] ?? i + 1}`}
-              aria-keyshortcuts="Alt+Delete"
-              data-grid-remove
-            >
-              <Trash2 size={14} />
-            </button>
-            <button
-              type="button"
               className="btn-ghost text-muted-foreground hover:text-primary p-1"
               onClick={() => copyLine(i)}
               aria-label={`Copy row ${nos[i] ?? i + 1}`}
@@ -3337,6 +3327,16 @@ export function PurchaseOrderDialog({
               data-grid-copy
             >
               <Copy size={14} />
+            </button>
+            <button
+              type="button"
+              onClick={() => removeRow(i)}
+              className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+              aria-label={`Remove row ${nos[i] ?? i + 1}`}
+              aria-keyshortcuts="Alt+Delete"
+              data-grid-remove
+            >
+              <Trash2 size={14} />
             </button>
           </div>
         </td>
@@ -4366,7 +4366,7 @@ export function PurchaseOrderDialog({
           aria-labelledby="po-dialog-title"
         >
           {/* Header — stays put while the body scrolls, so it is always clear what is being filled in */}
-          <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+          <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
             <div className="flex min-w-0 items-center gap-3">
               <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
                 <ShoppingCart size={19} className="text-primary" />
@@ -4403,7 +4403,7 @@ export function PurchaseOrderDialog({
           </div>
 
           {/* Body — the only thing that scrolls */}
-          <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+          <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
             {error && (
               <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
                 <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
@@ -4473,12 +4473,12 @@ export function PurchaseOrderDialog({
                 )}
               </div>
             )}
-            <Section icon={FileText} title="Order details">
+            <Section icon={FileText} title={serviceMode ? "Service Order Details" : "Purchase Order Details"}>
               {/* Supplier and dates first — what an order is decided by — then
                 where it goes and how it is referred to. DOM order is the
                 order on screen, so Tab follows what the eye reads. */}
-              <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="sm:col-span-2">
+              <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-[1.35fr_1fr_1fr_1fr]">
+                <div>
                   <label className="form-label" htmlFor="po-supplier">
                     Supplier Name<span className="ml-0.5 text-red-500">*</span>
                   </label>
@@ -4584,6 +4584,28 @@ export function PurchaseOrderDialog({
                 </div>
 
                 <div>
+                  <label className="form-label" htmlFor="po-brand">
+                    Brand
+                  </label>
+                  {/* Optional. A purchase for one of the mill's own brands is
+                    tagged to it, for purchase and accounts reference; blank is
+                    a common purchase. It does not split stock. */}
+                  <SmartSelect
+                    id="po-brand"
+                    className="form-input"
+                    value={brandId}
+                    onChange={(e) => setBrandId(e.target.value)}
+                  >
+                    <option value="">Common — no brand</option>
+                    {brands.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </div>
+
+                <div>
                   <label className="form-label" htmlFor="po-location">
                     Location
                   </label>
@@ -4675,28 +4697,6 @@ export function PurchaseOrderDialog({
                       onChange={(e) => setReference(e.target.value)}
                     />
                   </div>
-                </div>
-
-                <div>
-                  <label className="form-label" htmlFor="po-brand">
-                    Brand
-                  </label>
-                  {/* Optional. A purchase for one of the mill's own brands is
-                    tagged to it, for purchase and accounts reference; blank is
-                    a common purchase. It does not split stock. */}
-                  <SmartSelect
-                    id="po-brand"
-                    className="form-input"
-                    value={brandId}
-                    onChange={(e) => setBrandId(e.target.value)}
-                  >
-                    <option value="">Common — no brand</option>
-                    {brands.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </SmartSelect>
                 </div>
 
                 <div>
@@ -4870,7 +4870,7 @@ export function PurchaseOrderDialog({
                   {!serviceMode && (
                     <button
                       type="button"
-                      className="btn-secondary h-7 px-2.5 text-xs"
+                      className="border-primary/30 bg-primary/10 text-primary hover:bg-primary/15 inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors"
                       onClick={() => setIndentOpen(true)}
                     >
                       <ClipboardList size={14} /> Select from indent
@@ -4882,7 +4882,7 @@ export function PurchaseOrderDialog({
                   {!serviceMode && SAMPLING_ON && (
                     <button
                       type="button"
-                      className="btn-secondary h-7 px-2.5 text-xs"
+                      className="border-primary/30 bg-primary/10 text-primary hover:bg-primary/15 inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors"
                       onClick={() => setSampleNeedsOpen(true)}
                     >
                       <Layers size={14} /> Select from sample needs
@@ -4893,7 +4893,7 @@ export function PurchaseOrderDialog({
                   </label>
                   <SmartSelect
                     id="po-type"
-                    className="form-input h-7 w-auto px-2 py-0 text-xs"
+                    className="form-input h-8 w-auto px-3 py-0 text-xs font-medium"
                     value={poType}
                     onChange={(e) => setPoType(e.target.value as PoType)}
                   >
@@ -4920,7 +4920,7 @@ export function PurchaseOrderDialog({
               )}
 
               <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                <table className={`w-full table-fixed border-collapse text-sm ${poType === 'ITEM_LEVEL' ? 'min-w-[1460px]' : 'min-w-[1220px]'}`}>
+                <table className={`sheet-table w-full table-fixed border-collapse text-sm ${poType === 'ITEM_LEVEL' ? 'min-w-[1460px]' : 'min-w-[1220px]'}`}>
                   <thead>
                     <tr className="bg-secondary">
                       {[
@@ -5285,7 +5285,7 @@ export function PurchaseOrderDialog({
                   data-grid-add
                   aria-keyshortcuts="Alt+A"
                   title="Add item row (Alt+A)"
-                  className="text-primary border-primary/40 hover:bg-primary/10 focus:ring-ring inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors duration-200 focus:outline-none focus:ring-2"
+                  className="text-primary border-primary/40 hover:bg-primary/10 focus:ring-ring inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors duration-200 focus:outline-none focus:ring-2"
                 >
                   <Plus size={14} /> Add item row
                 </button>
@@ -5809,7 +5809,7 @@ export function PurchaseOrderDialog({
           </div>
 
           {/* Footer — stays put, so Save never has to be hunted for at the bottom of a long form */}
-          <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5">
+          <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-3 py-2.5 sm:gap-3 sm:px-5 sm:py-3.5">
             {showMissing && incomplete && (
               <p
                 role="alert"

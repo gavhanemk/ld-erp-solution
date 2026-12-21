@@ -1071,6 +1071,70 @@
     height: 2.625rem;
   }
 
+  /* The purchase windows' look (21 Dec 2026, the owner's reference image of
+     the Purchase Order). Only inside `.purchase-sheet`, so every other screen
+     keeps its own: white panels with a soft shadow, a round tinted icon by a
+     bold title, 36px boxes under 14px labels, the item table's column names
+     dark with a hairline between the columns, and full-size buttons at the
+     foot. The heights are `:where()`, so an `h-8` or `h-9` in the markup still
+     wins; the rest is two classes deep, so it wins over the panel's own
+     utilities. The hooks: `sheet-head`, `sheet-body`, `sheet-foot` and
+     `sheet-table` on the window, `form-section…` on Section. */
+  :where(.purchase-sheet) :where(input:not([type='checkbox']):not([type='radio']), select, .smart-select-trigger).form-input {
+    height: 2.25rem;
+  }
+  :where(.purchase-sheet) .form-label {
+    @apply mb-1.5 text-sm font-medium text-foreground;
+  }
+  .purchase-sheet .sheet-head h2 {
+    @apply text-[22px] font-bold;
+  }
+  .purchase-sheet .sheet-head h2 + p {
+    @apply text-sm;
+  }
+  /* One light ground for the whole window, header and foot included. */
+  .light .purchase-sheet {
+    background: hsl(210 25% 97%);
+  }
+  .light .purchase-sheet .sheet-foot .btn-secondary {
+    background: hsl(0 0% 100%);
+  }
+  .light .purchase-sheet .sheet-foot .btn-secondary:hover:not(:disabled) {
+    background: hsl(210 25% 95%);
+  }
+  .purchase-sheet .form-section {
+    @apply rounded-2xl;
+    box-shadow:
+      0 1px 2px hsl(215 25% 20% / 0.05),
+      0 2px 8px hsl(215 25% 20% / 0.04);
+  }
+  .light .purchase-sheet .form-section {
+    border-color: hsl(214 20% 90%);
+  }
+  .purchase-sheet .form-section-head {
+    @apply px-5 py-3.5;
+  }
+  .purchase-sheet .form-section-icon {
+    @apply h-8 w-8 rounded-full border-0;
+  }
+  .purchase-sheet .form-section-title {
+    @apply text-[17px] font-bold;
+  }
+  .purchase-sheet .form-section-body {
+    @apply px-5 pb-5 pt-4;
+  }
+  .purchase-sheet .sheet-table thead th {
+    @apply py-2.5 text-[11px] font-semibold tracking-wide;
+    color: hsl(var(--foreground) / 0.85);
+  }
+  .purchase-sheet .sheet-table th + th,
+  .purchase-sheet .sheet-table td + td {
+    border-left: 1px solid hsl(var(--border) / 0.7);
+  }
+  .purchase-sheet .sheet-foot :is(.btn-primary, .btn-secondary) {
+    @apply h-11 rounded-xl px-5 text-[15px];
+  }
+
   /* Divider */
   .divider {
     @apply border-t border-border my-4;

@@ -1181,16 +1181,6 @@ export function PurchaseEnquiryDialog({
         <div className="flex h-9 items-center justify-end gap-0.5">
           <button
             type="button"
-            onClick={() => removeLine(l.key)}
-            className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
-            aria-label={`Remove row ${nos[i] ?? i + 1}`}
-            aria-keyshortcuts="Alt+Delete"
-            data-grid-remove
-          >
-            <Trash2 size={14} />
-          </button>
-          <button
-            type="button"
             className="btn-ghost text-muted-foreground hover:text-primary p-1"
             onClick={() => copyLine(i)}
             aria-label={`Copy row ${nos[i] ?? i + 1}`}
@@ -1199,6 +1189,16 @@ export function PurchaseEnquiryDialog({
             data-grid-copy
           >
             <Copy size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => removeLine(l.key)}
+            className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+            aria-label={`Remove row ${nos[i] ?? i + 1}`}
+            aria-keyshortcuts="Alt+Delete"
+            data-grid-remove
+          >
+            <Trash2 size={14} />
           </button>
         </div>
       </td>
@@ -1705,7 +1705,7 @@ export function PurchaseEnquiryDialog({
         aria-labelledby="enquiry-dialog-title"
       >
         {/* The same chrome the order, receipt, bill and payment forms wear. */}
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <FileText size={19} className="text-primary" />
@@ -1732,7 +1732,7 @@ export function PurchaseEnquiryDialog({
           </div>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {error && (
             <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
@@ -1740,7 +1740,7 @@ export function PurchaseEnquiryDialog({
             </div>
           )}
 
-          <Section icon={FileText} title="Enquiry details">
+          <Section icon={FileText} title="Purchase Enquiry Details">
             {/* As the order's details (21 Dec 2026, the owner's reference): four
               across at a desk, two on a tablet, one on a phone; the dates
               first, then where it goes and how it is referred to. */}
@@ -1874,7 +1874,7 @@ export function PurchaseEnquiryDialog({
               <button
                 type="button"
                 onClick={() => setIndentOpen(true)}
-                className="btn-secondary h-7 px-2.5 text-xs"
+                className="border-primary/30 bg-primary/10 text-primary hover:bg-primary/15 inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors"
                 title="What production has asked for and nobody has ordered yet"
               >
                 <ClipboardList size={14} /> Select from indent
@@ -1959,7 +1959,7 @@ export function PurchaseEnquiryDialog({
                   # | Item & description | Quantity | Expected rate | Amount | actions; a fabric's
                   colours are rows under it, tied to it by a green bar. */}
                 <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                  <table className="w-full min-w-[1160px] table-fixed border-collapse text-sm">
+                  <table className="sheet-table w-full min-w-[1160px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
@@ -2000,7 +2000,7 @@ export function PurchaseEnquiryDialog({
                 data-grid-add
                 aria-keyshortcuts="Alt+A"
                 title="Add item row (Alt+A)"
-                className="text-primary border-primary/40 hover:bg-primary/10 focus:ring-ring inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors duration-200 focus:outline-none focus:ring-2"
+                className="text-primary border-primary/40 hover:bg-primary/10 focus:ring-ring inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors duration-200 focus:outline-none focus:ring-2"
               >
                 <Plus size={14} /> Add item row
               </button>
@@ -2170,7 +2170,7 @@ export function PurchaseEnquiryDialog({
         </div>
 
         {/* The foot, as on the order: what is still missing, then the buttons, on the right. */}
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3.5">
+        <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3.5">
           {problems.length > 0 && (
             <p className="text-muted-foreground mr-1 max-w-[320px] text-right text-xs">
               {problems[0]}

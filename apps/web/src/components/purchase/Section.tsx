@@ -23,6 +23,10 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
  * thousand lines of order form to get it. The order, bill and receipt forms
  * all wear it; `PurchaseOrderDialog` re-exports it for the imports that
  * already pointed there.
+ *
+ * The `form-section…` class names are hooks only (21 Dec 2026): inside a
+ * purchase window (`.purchase-sheet`) the stylesheet gives the panel the
+ * owner's reference look; everywhere else they do nothing.
  */
 export function Section({
   icon: Icon,
@@ -73,17 +77,17 @@ export function Section({
    */
   const heading = (
     <>
-      <span className="bg-primary/10 border-primary/20 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border">
+      <span className="form-section-icon bg-primary/10 border-primary/20 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border">
         <Icon size={15} className="text-primary" />
       </span>
-      <span className="text-foreground text-[15px] font-semibold">{title}</span>
+      <span className="form-section-title text-foreground text-[15px] font-semibold">{title}</span>
     </>
   )
 
   return (
-    <section id={id} className="border-border bg-card scroll-mt-4 rounded-xl border">
+    <section id={id} className="form-section border-border bg-card scroll-mt-4 rounded-xl border">
       <div
-        className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5 ${
+        className={`form-section-head flex flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2.5 ${
           shut ? '' : 'border-border/70 border-b'
         }`}
       >
@@ -120,7 +124,7 @@ export function Section({
           <div className="ml-auto flex flex-wrap items-center gap-2 [&>*]:ml-0">{actions}</div>
         )}
       </div>
-      {!shut && <div className="px-4 pb-3.5 pt-3">{children}</div>}
+      {!shut && <div className="form-section-body px-4 pb-3.5 pt-3">{children}</div>}
     </section>
   )
 }
