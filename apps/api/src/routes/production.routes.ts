@@ -32,6 +32,7 @@ import { moChanges, moHistory, orderJourney } from '../services/moHistory.servic
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
+import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
 /**
  * Manufacturing orders: what the factory is to make — for a sales order, or,
@@ -1390,10 +1391,12 @@ router.get('/direct/item-template', requirePermission(MODULE, 'view'), async (re
   }
   // The rate: the approved BOM's cost per piece, this colour's or the style's colourless one.
   const picked = await findBom(prisma, style.id, color || null)
-  const bom = picked ? await prisma.bOM.findUnique({ where: { id: picked.id }, select: { id: true, version: true, color: true, costPerPiece: true, approvedAt: true } }) : null
+  const bom = picked ? await prisma.bOM.findUnique({ where: { id: picked.id }, select: { id: true, version: true, color: true, costPerPiece: true, approvedAt: true, colourCosts: COLOUR_FIGURES } }) : null
+  // This colour's own cost on a colour-wise BOM (21 Dec 2026), else the BOM's.
+  const costOfColour = bom ? bomFiguresFor(bom, color || null).cost : null
   const rateFrom =
-    bom?.costPerPiece != null
-      ? { bomId: bom.id, style: style.code, version: bom.version, color: bom.color, costPerPiece: Number(bom.costPerPiece), approvedAt: bom.approvedAt }
+    bom && costOfColour != null
+      ? { bomId: bom.id, style: style.code, version: bom.version, color: color || bom.color, costPerPiece: costOfColour, approvedAt: bom.approvedAt }
       : null
   if (rateFrom) values.standardRate = rateFrom.costPerPiece
   res.json({ success: true, data: { values, copiedFrom, rateFrom, bom: picked ? { version: picked.version, color: picked.color } : null } })

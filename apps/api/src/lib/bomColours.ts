@@ -86,3 +86,34 @@ export function coloursOverlap(a: { colors?: string[] | null }, b: { colors?: st
   if (!x.length || !y.length) return true
   return x.some((c) => y.some((d) => key(c) === key(d)))
 }
+
+/** One colour's own figures on a colour-wise BOM (bom_colour_costs). */
+type ColourFigures = { colour: string; materialCost?: unknown; costPerPiece?: unknown; marginPercent?: unknown; sellingPrice?: unknown }
+
+const money = (v: unknown) => (v === null || v === undefined || v === '' ? null : Number(v))
+
+/**
+ * A BOM's figures for one colour (21 Dec 2026), wherever a cost or a price is
+ * read from a BOM for an order line, an item or a challan: a colour-wise BOM's
+ * own row for that colour — its material, its cost a piece — and its own price
+ * when it is priced by colour, else the BOM's one price. A BOM whose lines are
+ * all common has no rows, and one set of figures for every colour, as always.
+ */
+export function bomFiguresFor(
+  bom: { totalCost?: unknown; costPerPiece?: unknown; sellingPrice?: unknown; marginPercent?: unknown; colourCosts?: ColourFigures[] | null },
+  colour: string | null | undefined,
+) {
+  const row = key(colour) ? (bom.colourCosts ?? []).find((c) => key(c.colour) === key(colour)) : undefined
+  const ownPrice = row ? money(row.sellingPrice) : null
+  return {
+    material: row ? money(row.materialCost) : money(bom.totalCost),
+    cost: row ? money(row.costPerPiece) : money(bom.costPerPiece),
+    price: ownPrice ?? money(bom.sellingPrice),
+    margin: ownPrice != null ? money(row!.marginPercent) : money(bom.marginPercent),
+    /** Whether these are the colour's own figures, not the BOM's. */
+    byColour: !!row,
+  }
+}
+
+/** What a reader selects of a BOM's colour rows for bomFiguresFor. */
+export const COLOUR_FIGURES = { select: { colour: true, materialCost: true, costPerPiece: true, marginPercent: true, sellingPrice: true } } as const

@@ -2,6 +2,7 @@ import type { Prisma, RateBasis } from '@prisma/client'
 import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { getNumericPreference } from '../../lib/preferences'
+import { linesForColour } from '../../lib/bomColours'
 import { jobWorkerOf, rateFor } from './order.service'
 import { rateWords } from './rates'
 import { FLOOR_LIVE } from './floorOrders'
@@ -114,19 +115,23 @@ const bomPick = {
   color: true,
   status: true,
   style: { select: { code: true, name: true } },
-  lines: { select: { departmentId: true, totalCost: true, customerSupplied: true } },
+  lines: { select: { departmentId: true, totalCost: true, customerSupplied: true, colors: true } },
 } as const
 
 /** The MO line's own BOM once approved (it stays its BOM if made obsolete later), else the approved one of its style and colour. */
 async function bomOf(tx: Tx, moLineId: string) {
   const line = await tx.mOLine.findUnique({ where: { id: moLineId }, select: { styleId: true, color: true, bom: { select: bomPick } } })
   if (!line) return null
-  if (line.bom && line.bom.status !== 'DRAFT') return line.bom
-  return tx.bOM.findFirst({
-    where: { styleId: line.styleId, status: 'APPROVED', OR: [{ color: line.color }, { colors: { has: line.color } }, { color: null }] },
-    orderBy: [{ color: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }],
-    select: bomPick,
-  })
+  const bom =
+    line.bom && line.bom.status !== 'DRAFT'
+      ? line.bom
+      : await tx.bOM.findFirst({
+          where: { styleId: line.styleId, status: 'APPROVED', OR: [{ color: line.color }, { colors: { has: line.color } }, { color: null }] },
+          orderBy: [{ color: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }],
+          select: bomPick,
+        })
+  // Only the line's colour's materials (21 Dec 2026): the BOM's common lines and its colour's own.
+  return bom ? { ...bom, lines: linesForColour(bom.lines, line.color) } : null
 }
 
 /**

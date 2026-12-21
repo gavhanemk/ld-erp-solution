@@ -13,7 +13,7 @@ import { writeAuditLog } from '../lib/audit'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { amountInWords, getPrintHeader } from '../lib/printData'
 import { stateName } from '../lib/gstStates'
-import { bomColourless, bomColoursOf, bomCovers } from '../lib/bomColours'
+import { bomColourless, bomColoursOf, bomCovers, bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 import { createSalesOrderSchema, prepareOrder } from './sales.routes'
 import { findBom, findDraftBom } from '../services/manufacturing.service'
 import { saleChargeSchema } from '../services/salesCharges'
@@ -127,7 +127,8 @@ function pickBom<T extends QuoteBom>(boms: T[], color?: string | null, status: '
 
 const QUOTE_BOM = {
   where: { isActive: true, status: { in: ['APPROVED', 'DRAFT'] as Array<'APPROVED' | 'DRAFT'> }, OR: [{ costPerPiece: { not: null } }, { sellingPrice: { not: null } }] },
-  select: { id: true, status: true, color: true, colors: true, version: true, costPerPiece: true, sellingPrice: true, marginPercent: true },
+  // Each colour's own cost (and price, when priced by colour) on a colour-wise BOM (21 Dec 2026).
+  select: { id: true, status: true, color: true, colors: true, version: true, costPerPiece: true, sellingPrice: true, marginPercent: true, colourCosts: COLOUR_FIGURES },
   orderBy: [{ approvedAt: 'desc' as const }, { updatedAt: 'desc' as const }],
 }
 
@@ -151,13 +152,15 @@ async function bomPrice(db: Prisma.TransactionClient | typeof prisma, itemId: st
     const draft = pickBom(boms, colour, 'DRAFT')
     return draft ? { version: draft.version, status: 'DRAFT', color: draft.color, cost: null, price: null, marginPercent: null } : null
   }
+  // The line's colour's own figures on a colour-wise BOM; the BOM's own on one whose lines are all common.
+  const fig = bomFiguresFor(bom, colour)
   return {
     version: bom.version,
     status: bom.status,
     color: bom.color,
-    cost: bom.costPerPiece != null ? Number(bom.costPerPiece) : null,
-    price: bom.sellingPrice != null ? Number(bom.sellingPrice) : null,
-    marginPercent: bom.marginPercent != null ? Number(bom.marginPercent) : null,
+    cost: fig.cost,
+    price: fig.price,
+    marginPercent: fig.margin,
   }
 }
 
@@ -348,6 +351,14 @@ router.get('/styles', requirePermission(MODULE, 'view'), async (req: AuthRequest
         // A draft's figures are not agreed yet: never sent for a sale to use.
         cost: seeCosts && b.status === 'APPROVED' && b.costPerPiece != null ? Number(b.costPerPiece) : null,
         price: b.status === 'APPROVED' && b.sellingPrice != null ? Number(b.sellingPrice) : null,
+        // A colour-wise BOM's figures colour by colour (21 Dec 2026): the form prices a line from its colour's.
+        byColour:
+          b.status === 'APPROVED'
+            ? b.colourCosts.map((c) => {
+                const fig = bomFiguresFor(b, c.colour)
+                return { colour: c.colour, cost: seeCosts ? fig.cost : null, price: fig.price }
+              })
+            : [],
       })),
     })),
   })

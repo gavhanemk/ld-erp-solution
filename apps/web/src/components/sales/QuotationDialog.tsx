@@ -55,6 +55,8 @@ interface StyleBom {
   version: string
   cost: number | null
   price: number | null
+  /** A colour-wise BOM's own figures for each colour (21 Dec 2026): a line prices from its colour's. */
+  byColour?: Array<{ colour: string; cost: number | null; price: number | null }>
 }
 
 interface StyleOption {
@@ -175,7 +177,10 @@ function pickBom(boms: StyleBom[], color: string, status: 'APPROVED' | 'DRAFT' =
   const pool = boms.filter((b) => b.status === status)
   // A BOM may cover several colours (8 Dec 2026): any of them is that colour's.
   const covers = (b: StyleBom) => same(b.color, color) || (b.colors ?? []).some((c) => same(c, color))
-  return (color.trim() ? pool.find(covers) : undefined) ?? pool.find((b) => !b.color?.trim() && !(b.colors ?? []).length) ?? null
+  const bom = (color.trim() ? pool.find(covers) : undefined) ?? pool.find((b) => !b.color?.trim() && !(b.colors ?? []).length) ?? null
+  // A colour-wise BOM: the line's colour's own cost and price, as the server works the guide out.
+  const own = bom?.byColour?.find((c) => same(c.colour, color))
+  return bom && own ? { ...bom, cost: own.cost, price: own.price } : bom
 }
 const draftBom = (boms: StyleBom[], color: string) => pickBom(boms, color, 'DRAFT')
 
@@ -208,7 +213,8 @@ function styleRunIn(list: StyleOption[], item: Pick<ItemOption, 'styleId'> | und
 function bomNote(st: StyleOption) {
   const priced = st.boms.filter((b) => b.price != null)
   if (priced.length) {
-    const prices = [...new Set(priced.map((b) => b.price as number))]
+    // A colour-wise BOM's price colour by colour (the same unless it is priced by colour).
+    const prices = [...new Set(priced.flatMap((b) => (b.byColour?.length ? b.byColour.map((c) => c.price ?? (b.price as number)) : [b.price as number])))]
     return `BOM price ₹${prices.length === 1 ? inr(prices[0]) : `${inr(Math.min(...prices))}–${inr(Math.max(...prices))}`}`
   }
   if (st.boms.some((b) => b.cost != null)) return 'BOM costed, no selling price yet'
