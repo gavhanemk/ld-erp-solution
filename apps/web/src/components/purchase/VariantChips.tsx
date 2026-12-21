@@ -62,6 +62,7 @@ export function VariantChips({
   busy,
   problem,
   layout = 'grid',
+  summary,
 }: {
   info: GroupInfo | undefined
   picked: Record<string, string[]>
@@ -72,11 +73,13 @@ export function VariantChips({
   busy: boolean
   problem: string | null
   layout?: 'grid' | 'stack'
+  /** A line under the picker, in its own place: what is picked ("2 of 10 colours picked"). */
+  summary?: string
 }) {
   if (!info) {
-    if (problem) return <p className="warn-text mt-1.5 text-[11px]">{problem}</p>
+    if (problem) return <p className="warn-text mt-1.5 text-xs">{problem}</p>
     return (
-      <p className="text-muted-foreground mt-1.5 flex items-center gap-1.5 text-[11px]">
+      <p className="text-muted-foreground mt-1.5 flex items-center gap-1.5 text-xs">
         <Loader2 size={12} className="animate-spin" /> Loading its colours and sizes…
       </p>
     )
@@ -107,17 +110,23 @@ export function VariantChips({
           </div>
         ))}
       </div>
+      {/* What is picked, under the picker it is about (21 Dec 2026): "2 of 10 colours picked". */}
+      {summary && (
+        <div className={layout === 'stack' ? '' : 'grid grid-cols-[1fr_1fr_1fr_1.5fr] gap-1.5'}>
+          <p className={`text-muted-foreground mt-1 text-xs ${layout === 'stack' ? '' : params.length === 1 ? 'col-start-3 col-span-2' : 'col-start-2 col-span-3'}`}>{summary}</p>
+        </div>
+      )}
       {busy && (
-        <p className="text-muted-foreground mt-1 flex items-center gap-1.5 text-[11px]">
+        <p className="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
           <Loader2 size={12} className="animate-spin" /> Adding it to the item…
         </p>
       )}
       {waiting && (
-        <p className="text-muted-foreground mt-1 text-[11px]">
+        <p className="text-muted-foreground mt-1 text-xs">
           Pick its {waiting.name.toLowerCase()} too: each colour line is one {params.map((p) => p.name.toLowerCase()).join(' and ')}.
         </p>
       )}
-      {problem && <p className="warn-text mt-1 text-[11px]">{problem}</p>}
+      {problem && <p className="warn-text mt-1 text-xs">{problem}</p>}
     </div>
   )
 }
