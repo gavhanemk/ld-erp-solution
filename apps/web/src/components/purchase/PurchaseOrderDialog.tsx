@@ -2938,7 +2938,24 @@ export function PurchaseOrderDialog({
   const madeOf = (parentId: string) => {
     const info = infoOf(parentId)
     const first = info ? usedParameters(info)[0] : undefined
-    return { count: info && first ? madeValues(first, info).length : 0, word: (first?.name ?? 'Colour').toLowerCase() }
+    const values = info && first ? madeValues(first, info) : []
+    return { count: values.length, word: (first?.name ?? 'Colour').toLowerCase(), values, parameterId: first?.id }
+  }
+
+  /**
+   * Of a fabric's colours (or sizes), the ones with no order line yet — so
+   * "8 of 10 colours" can say which 2, not just leave a bare gap. This has to
+   * hold up on its own, on a reopened order, not only right after a tick: the
+   * warning text next to the chips (`groupProblem`) is cleared on reload, so a
+   * gap from a creation that failed days ago would otherwise go unexplained
+   * forever (the owner, 21 Dec 2026).
+   */
+  const missingOf = (parentId: string, rows: Array<{ l: PoLine }>) => {
+    const info = infoOf(parentId)
+    const made = madeOf(parentId)
+    if (!info || !made.parameterId) return []
+    const have = new Set(rows.map(({ l }) => info.variants.find((v) => v.id === l.itemId)?.values[made.parameterId!]?.id).filter(Boolean))
+    return made.values.filter((v) => !have.has(v.id))
   }
 
   /** A fabric line's colours added up: quantity (one unit only), amount, unit. */
@@ -3095,6 +3112,7 @@ export function PurchaseOrderDialog({
     const p = line.parentItemId!
     const f = lineFigures(p)
     const made = madeOf(p)
+    const missing = f.colours < made.count ? missingOf(p, f.rows) : []
     return (
       <tr key={`h${i}`} data-grid-row data-grid-nocol="" className={`bg-secondary/40 ${ROW}`}>
         <td className={COL.num}>
@@ -3131,6 +3149,11 @@ export function PurchaseOrderDialog({
           <p className="text-muted-foreground mt-1 text-[11px]">
             {f.colours} of {made.count} {made.word}s
           </p>
+          {missing.length > 0 && (
+            <p className="warn-text mt-0.5 text-[11px]">
+              No line yet for {missing.map((v) => v.name).join(', ')} — pick {missing.length === 1 ? 'it' : 'them'} again, or add in Masters → Items.
+            </p>
+          )}
         </td>
         <td className={`${COL.qty} text-right`}>
           {f.rows.length > 0 && (
