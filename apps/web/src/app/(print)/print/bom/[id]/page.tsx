@@ -31,8 +31,12 @@ interface Bom {
   style: { code: string; name: string; colors: string[]; brand?: { name: string } | null }
   baseSize?: { code: string; label: string } | null
   routing?: { code: string; name: string; steps?: Array<{ sequence: number; operation?: { name: string } | null; department?: { name: string } | null }> } | null
+  /** Each colour's cost, on a BOM whose lines differ by colour (21 Dec 2026); cost and price absent for whoever may not see costs. */
+  colourCosts?: Array<{ colour: string; materialCost: string | number | null; costPerPiece: string | number | null; sellingPrice: string | number | null }>
   lines: Array<{
     id: string
+    /** The BOM colours it is for; none = every colour. */
+    colors?: string[]
     effectiveQty: string | number
     unitCost?: string | number | null
     totalCost?: string | number | null
@@ -92,6 +96,10 @@ export default function PrintBom() {
   const cost = num(bom.costPerPiece) ?? material + labour + jobWork + overhead
   const price = num(bom.sellingPrice)
   const margin = num(bom.marginPercent) ?? (price && price > 0 ? ((price - cost) / price) * 100 : null)
+  // A BOM whose lines differ by colour (21 Dec 2026): each line says its colours; each colour's cost below.
+  const order = colours.map((c) => c.trim().toLowerCase())
+  const colourCosts = [...(bom.colourCosts ?? [])].sort((a, b) => order.indexOf(a.colour.trim().toLowerCase()) - order.indexOf(b.colour.trim().toLowerCase()))
+  const byColour = colourCosts.length > 0
 
   const columns: SheetColumn[] = [
     { key: 'sn', head: 'S.N', width: '5%', align: 'center' },
@@ -119,6 +127,7 @@ export default function PrintBom() {
             <div style={{ fontWeight: 700 }}>{it.name}</div>
             {shade && <SubLine>{shade}</SubLine>}
             <SubLine>{[it.code, category].filter(Boolean).join(' · ')}</SubLine>
+            {byColour && <SubLine>For: {l.colors?.length ? l.colors.join(', ') : 'all colours'}</SubLine>}
             {l.notes && <SubLine>{l.notes}</SubLine>}
           </>
         ),
@@ -219,6 +228,29 @@ export default function PrintBom() {
                 style={{ marginTop: '3px' }}
               />
               <SubLine>A size not set uses the base size&rsquo;s quantity{bom.baseSize ? ` (${bom.baseSize.label || bom.baseSize.code})` : ''}.</SubLine>
+            </div>
+          )}
+          {byColour && (
+            <div style={{ marginTop: '8px' }}>
+              <Eyebrow>{costs ? 'Cost per colour' : 'Material per colour'}</Eyebrow>
+              <DocTable
+                columns={[
+                  { key: 'colour', head: 'Colour', weight: 3 },
+                  { key: 'material', head: 'Material / Pc (₹)', weight: 2, align: 'right' as const },
+                  ...(costs ? [{ key: 'cost', head: 'Cost / Pc (₹)', weight: 2, align: 'right' as const }, { key: 'price', head: 'Selling price (₹)', weight: 2, align: 'right' as const }] : []),
+                ]}
+                rows={colourCosts.map((c) => ({
+                  key: `c-${c.colour}`,
+                  cells: {
+                    colour: c.colour,
+                    material: num(c.materialCost) == null ? '—' : money(Number(c.materialCost)),
+                    cost: num(c.costPerPiece) == null ? '—' : money(Number(c.costPerPiece)),
+                    price: num(c.sellingPrice) == null ? 'Style price' : money(Number(c.sellingPrice)),
+                  },
+                }))}
+                style={{ marginTop: '3px' }}
+              />
+              <SubLine>Each colour&rsquo;s material is the lines for all colours plus its own. The costing below is {colours[0] ?? 'the first colour'}&rsquo;s.</SubLine>
             </div>
           )}
           {costs ? (

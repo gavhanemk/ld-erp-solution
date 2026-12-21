@@ -3999,9 +3999,15 @@ function forViewer<T extends object>(req: AuthRequest, bom: T): T {
     pricedBy: _pricedBy,
     pricedAt: _pricedAt,
     costLines: _costLines,
+    colourCosts,
     ...rest
   } = bom as T & Record<string, unknown>
-  return rest as T
+  // Each colour's material stays, as the BOM's own material does; its cost and price go, as the BOM's do.
+  return (
+    Array.isArray(colourCosts)
+      ? { ...rest, colourCosts: (colourCosts as Array<{ colour: string; materialCost: unknown }>).map((c) => ({ colour: c.colour, materialCost: c.materialCost, costPerPiece: null, marginPercent: null, sellingPrice: null })) }
+      : rest
+  ) as T
 }
 
 /** Only someone who may approve BOMs, and may see costs, writes the costing. */
