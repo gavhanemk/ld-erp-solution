@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment, useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronRight, Circle, ClipboardList, ExternalLink, Factory, Lock, Pause, PencilLine, Play, Route } from 'lucide-react'
+import { AlertTriangle, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronRight, Circle, ExternalLink, Eye, Factory, Lock, Palette, Pause, PencilLine, Play, Route } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { cn, formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
@@ -46,6 +46,7 @@ const STATE: Record<string, { label: string; cls: string }> = {
   SKIPPED: { label: 'Skipped', cls: 'badge-neutral' },
 }
 const n = (v: number) => v.toLocaleString('en-IN')
+const sum = (a: number[]) => a.reduce((s, v) => s + v, 0)
 
 export function MoProductionPanel({
   mo,
@@ -357,11 +358,11 @@ export function MoProductionPanel({
             {view === 'matrix' ? (
               <ColourSizeView moId={mo.id} steps={steps} version={version} onOpen={(jobCardId, stepId) => setSheet({ jobCardId, stepId })} />
             ) : (
-              <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} recordLabel={mayRecord ? 'Record' : 'Open'} />
+              <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} mayRecord={mayRecord} />
             )}
             <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
               <p className="text-muted-foreground text-xs">
-                {mayRecord ? 'Record' : 'Open'} on a stage opens its sheet for this order — the same sheet as on Production Floor, so an entry made here shows there too.
+                Record opens a stage's sheet where pieces are waiting; View opens one nothing has reached yet. It is the same sheet as on Production Floor, so an entry made here shows there too.
               </p>
               <a href={floorHref} className="btn-secondary h-9">
                 Open on Production Floor <ArrowRight size={15} />
@@ -406,6 +407,7 @@ export function MoProductionPanel({
           step={picking}
           moNumber={mo.moNumber}
           cards={cards}
+          mayRecord={mayRecord}
           onPick={(c) => {
             setPicking(null)
             setSheet({ jobCardId: c.id, stepId: picking.id })
@@ -419,55 +421,136 @@ export function MoProductionPanel({
 }
 
 /**
- * Record on an order of several colours: which colour's work card. Each says
- * what waits for it at this stage, so the one with work is plain to see.
+ * Whether a stage has work to record for the order, or for one colour of it:
+ * at cutting, until all is cut and sent on; at any other stage, once pieces
+ * are there or on their way. A stage nothing has reached yet has nothing to
+ * record (21 Dec 2026, the owner: "I didn't even issue anything to those
+ * process so how can I record") — its sheet can only be viewed.
  */
-function PickCard({ step, moNumber, cards, onPick, onClose }: { step: FlowStep; moNumber: string; cards: Card[]; onPick: (c: Card) => void; onClose: () => void }) {
+function workAt(s: FlowStep, f: StepFigures | null | undefined) {
+  if (s.skippedAt) return false
+  if (!f) return s.kind === 'CUTTING'
+  if (s.kind === 'CUTTING') return f.state !== 'DONE'
+  return f.inTransit + f.inHand + f.waiting + f.atVendor + f.inRework + f.damagedNow + f.rejectedNow + f.short > 0
+}
+
+/** The nearest stage before this one, not left out: where its pieces come from. */
+const stageBefore = (steps: FlowStep[], i: number) => [...steps.slice(0, i)].reverse().find((s) => !s.skippedAt) ?? null
+
+/**
+ * Record (or View) on an order of several colours: which colour's work card,
+ * in a table like the order's other windows — each colour with its figures at
+ * this stage and its state, and Record where it has work, View where nothing
+ * has reached it yet.
+ */
+function PickCard({ step, moNumber, cards, mayRecord, onPick, onClose }: { step: FlowStep; moNumber: string; cards: Card[]; mayRecord: boolean; onPick: (c: Card) => void; onClose: () => void }) {
+  const cutting = step.kind === 'CUTTING'
+  const cols = cutting ? ['Cut', 'Cut, to send', 'Sent on'] : ['Received', 'In hand', step.last ? 'Packed' : 'Passed on']
+  // In work card order, JC1 first (the list comes newest first).
+  const rows = [...cards]
+    .sort((a, b) => a.jobCardNumber.localeCompare(b.jobCardNumber, undefined, { numeric: true }))
+    .map((c) => {
+      const f = c.steps.find((s) => s.id === step.id)?.figures ?? null
+      const figs = cutting
+        ? [f?.completed ?? 0, f?.waiting ?? 0, f?.sentOn ?? 0]
+        : [f?.received ?? 0, (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0), step.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0)]
+      return { c, f, figs, coming: f?.inTransit ?? 0, work: mayRecord && workAt(step, f), state: STATE[f?.state ?? 'NOT_STARTED'] ?? STATE.NOT_STARTED }
+    })
+  const total = sum(cards.map((c) => c.moLine.totalQty))
+  const action = (r: (typeof rows)[number], wide = false) => (
+    <button
+      type="button"
+      onClick={() => onPick(r.c)}
+      className={cn(r.work ? 'btn-primary' : 'btn-secondary', 'h-8 whitespace-nowrap px-3 text-xs', wide && 'w-full justify-center')}
+    >
+      {r.work ? <PencilLine size={13} /> : <Eye size={13} />} {r.work ? 'Record' : 'View'}
+    </button>
+  )
   return (
     <FormFrame
-      icon={ClipboardList}
-      title={`${step.name} — pick the colour`}
-      subtitle={`${moNumber} has a work card for each colour; its ${step.name.toLowerCase()} sheet opens next.`}
-      width="max-w-xl"
+      icon={Palette}
+      title={`${step.name} — choose a colour`}
+      subtitle={`${moNumber} · ${cards.length} colours · ${n(total)} pcs · each colour has its own work card`}
+      width="max-w-4xl"
       primary={null}
       footer={
         <button type="button" className="btn-secondary" onClick={onClose}>
           Cancel
         </button>
       }
+      footerNote={`Record opens the colour's ${step.name.toLowerCase()} sheet where it has work; View opens it when nothing has reached ${step.name} yet.`}
       onClose={onClose}
     >
-      <ul className="space-y-2">
-        {/* In work card order, JC1 first (the list comes newest first). */}
-        {[...cards].sort((a, b) => a.jobCardNumber.localeCompare(b.jobCardNumber, undefined, { numeric: true })).map((c) => {
-          const f = c.steps.find((s) => s.id === step.id)?.figures
-          // Waiting = done here, to send on: in hand, not to count in.
-          const toCount = f?.inTransit ?? 0
-          const inHand = (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0)
-          const passed = step.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0)
-          return (
-            <li key={c.id}>
-              <button
-                type="button"
-                onClick={() => onPick(c)}
-                className="border-border hover:border-primary hover:bg-primary/5 flex w-full items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors"
-              >
-                <div className="min-w-0 flex-1">
-                  <div className="text-foreground font-semibold">
-                    {c.moLine.color} <span className="text-muted-foreground text-xs font-normal">· {c.moLine.style.code} · {n(c.moLine.totalQty)} pcs</span>
-                  </div>
-                  <div className="text-muted-foreground font-mono text-[11px]">{c.jobCardNumber}</div>
-                  <div className="text-muted-foreground mt-0.5 text-xs">
-                    {[toCount ? `${n(toCount)} to count in` : null, inHand ? `${n(inHand)} in hand` : null, passed ? `${n(passed)} ${step.last ? 'packed' : 'passed on'}` : null].filter(Boolean).join(' · ') ||
-                      'Nothing here yet'}
+      <Section icon={Palette} title={`${step.name} by colour`}>
+        {/* A desk: a row a colour. */}
+        <div className="border-border hidden overflow-x-auto rounded-lg border md:block">
+          <table className="w-full text-sm">
+            <thead className="bg-secondary text-muted-foreground text-[11px] uppercase tracking-wide">
+              <tr>
+                <th className="whitespace-nowrap px-3 py-2.5 text-left font-semibold">Colour</th>
+                <th className="whitespace-nowrap px-3 py-2.5 text-left font-semibold">Work card</th>
+                <th className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">Order qty</th>
+                {cols.map((h) => (
+                  <th key={h} className="whitespace-nowrap px-3 py-2.5 text-right font-semibold">
+                    {h}
+                  </th>
+                ))}
+                <th className="whitespace-nowrap px-3 py-2.5 text-left font-semibold">Status</th>
+                <th className="px-3 py-2.5" aria-label="Open" />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.c.id} className="border-border hover:bg-secondary/50 cursor-pointer border-t" onClick={() => onPick(r.c)}>
+                  <td className="px-3 py-2.5">
+                    <span className="text-foreground font-semibold">{r.c.moLine.color}</span>
+                    <div className="text-muted-foreground whitespace-nowrap text-[11px]">{r.coming > 0 ? `${n(r.coming)} on the way here` : r.c.moLine.style.code}</div>
+                  </td>
+                  <td className="text-muted-foreground px-3 py-2.5 font-mono text-xs">{r.c.jobCardNumber.split('-').pop()}</td>
+                  <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.c.moLine.totalQty)}</td>
+                  {r.figs.map((v, i) => (
+                    <td key={cols[i]} className={cn('px-3 py-2.5 text-right tabular-nums', v ? 'text-foreground font-medium' : 'text-muted-foreground')}>
+                      {v ? n(v) : '—'}
+                    </td>
+                  ))}
+                  <td className="px-3 py-2.5">
+                    <span className={cn(r.state.cls, 'whitespace-nowrap')}>{r.state.label}</span>
+                  </td>
+                  <td className="px-3 py-2 text-right" onClick={(e) => e.stopPropagation()}>
+                    {action(r)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {/* A phone: a card a colour. */}
+        <ul className="space-y-2 md:hidden">
+          {rows.map((r) => (
+            <li key={r.c.id} className="border-border bg-card rounded-lg border p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="text-foreground font-semibold">{r.c.moLine.color}</span>{' '}
+                  <span className="text-muted-foreground font-mono text-[11px]">{r.c.jobCardNumber.split('-').pop()}</span>
+                  <div className="text-muted-foreground text-xs">
+                    {n(r.c.moLine.totalQty)} pcs{r.coming > 0 ? ` · ${n(r.coming)} on the way here` : ''}
                   </div>
                 </div>
-                <ChevronRight size={16} className="text-muted-foreground shrink-0" />
-              </button>
+                <span className={cn(r.state.cls, 'shrink-0')}>{r.state.label}</span>
+              </div>
+              <div className="mt-2 grid grid-cols-3 gap-2 text-center">
+                {r.figs.map((v, i) => (
+                  <div key={cols[i]} className="bg-secondary/50 rounded-md px-1 py-1.5">
+                    <div className="text-foreground text-sm font-semibold tabular-nums">{v ? n(v) : '—'}</div>
+                    <div className="text-muted-foreground text-[10px]">{cols[i]}</div>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-2">{action(r, true)}</div>
             </li>
-          )
-        })}
-      </ul>
+          ))}
+        </ul>
+      </Section>
     </FormFrame>
   )
 }
@@ -522,27 +605,35 @@ function StageFlow({ steps }: { steps: FlowStep[] }) {
  * waiting to send on, at an outside unit or in rework), passed on to the next
  * stage (packed, at the last), and damaged — as the stage's own sheet counts
  * them: damaged and failed there; at cutting, its waste pieces. A table on a
- * desk, a card a stage on a phone. Each stage not left out has Record, which
- * opens its sheet.
+ * desk, a card a stage on a phone. A stage with work has Record, which opens
+ * its sheet; one nothing has reached yet has View, and says which stage its
+ * pieces wait on.
  */
-function StageProgress({ steps, onRecord, recordLabel }: { steps: FlowStep[]; onRecord?: (s: FlowStep) => void; recordLabel: string }) {
-  const recordButton = (s: FlowStep, wide = false) =>
-    onRecord && !s.skippedAt ? (
+function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRecord?: (s: FlowStep) => void; mayRecord: boolean }) {
+  const recordButton = (s: FlowStep, wide = false) => {
+    if (!onRecord || s.skippedAt) return null
+    const work = mayRecord && workAt(s, s.figures)
+    return (
       <button
         type="button"
-        className={cn('btn-secondary h-8 px-3 text-xs', wide && 'w-full justify-center')}
+        className={cn(work ? 'btn-secondary' : 'btn-ghost text-muted-foreground', 'h-8 px-3 text-xs', wide && 'w-full justify-center')}
         onClick={() => onRecord(s)}
-        title={`${recordLabel} the ${s.name.toLowerCase()} sheet of this order`}
+        title={work ? `Record the work at ${s.name} for this order` : `View the ${s.name.toLowerCase()} sheet: nothing to record there yet`}
       >
-        <PencilLine size={13} /> {recordLabel}
+        {work ? <PencilLine size={13} /> : <Eye size={13} />} {work ? 'Record' : 'View'}
       </button>
-    ) : null
+    )
+  }
   const rows = steps.map((s, i) => {
     const f = s.figures
     const state = s.skippedAt ? 'SKIPPED' : (f?.state ?? 'NOT_STARTED')
+    // Nothing has reached it, nor is on its way: say what it waits on.
+    const before = stageBefore(steps, i)
+    const waitingOn = !s.skippedAt && s.kind !== 'CUTTING' && before && !workAt(s, f) && (f?.state ?? 'NOT_STARTED') === 'NOT_STARTED' ? before.name : null
     return {
       s,
       i,
+      waitingOn,
       received: f?.received ?? 0,
       inHand: (f?.inHand ?? 0) + (f?.waiting ?? 0) + (f?.atVendor ?? 0) + (f?.inRework ?? 0),
       passed: s.last ? (f?.packed ?? 0) : (f?.sentOn ?? 0),
@@ -576,6 +667,7 @@ function StageProgress({ steps, onRecord, recordLabel }: { steps: FlowStep[]; on
                 <td className="px-3 py-2.5">
                   <span className="text-foreground font-semibold">{r.s.name}</span>
                   {r.coming > 0 && <div className="text-muted-foreground text-[11px]">{n(r.coming)} on the way to it</div>}
+                  {r.waitingOn && <div className="text-muted-foreground text-[11px]">Waiting for {r.waitingOn}</div>}
                 </td>
                 <td className="text-muted-foreground px-3 py-2.5">{r.s.department.name}</td>
                 <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.received)}</td>
@@ -603,6 +695,7 @@ function StageProgress({ steps, onRecord, recordLabel }: { steps: FlowStep[]; on
                 <span className="text-muted-foreground mr-1.5 text-xs tabular-nums">{r.i + 1}.</span>
                 <span className="text-foreground font-semibold">{r.s.name}</span>
                 <div className="text-muted-foreground text-xs">{r.s.department.name}</div>
+                {r.waitingOn && <div className="text-muted-foreground text-[11px]">Waiting for {r.waitingOn}</div>}
               </div>
               <span className={cn(r.state.cls, 'shrink-0')}>{r.state.label}</span>
             </div>
