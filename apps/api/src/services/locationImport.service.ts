@@ -44,7 +44,7 @@ const LISTS: Record<LocationList, { sheet: string; noun: string; nouns: string; 
     codeName: 'PIN Code',
     columns: [
       { key: 'name', head: 'City *', width: 32 },
-      { key: 'code', head: 'PIN Code', width: 12, note: 'Six digits. Picking the city on a supplier, customer or agent fills its PIN Code with it.' },
+      { key: 'code', head: 'PIN Code', width: 12, note: 'Six digits, for reference. A supplier, customer or agent has its own PIN Code, typed on its form.' },
     ],
   },
 }
@@ -104,7 +104,7 @@ export async function buildTemplate(list: LocationList, withCurrent: boolean): P
       : [
           'One row per city. Required: City.',
           'Filled in with the cities already listed and every city on a supplier, customer or agent. Add more at the bottom, or paste in your own list.',
-          'PIN Code: six digits. Picking the city on a supplier, customer or agent fills in its PIN Code.',
+          'PIN Code: six digits, for reference. A supplier, customer or agent has its own PIN Code, typed on its form.',
           'A city already in the list (capitals and spaces ignored) is left as it is; only a PIN code it has none of is filled in.',
           `The same city twice is taken once. Up to ${MAX_ROWS} ${nouns} at a time.`,
           'Nothing is saved until you have seen what each row will do and pressed Import. If any row has a problem, nothing is imported.',

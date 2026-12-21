@@ -4,7 +4,7 @@ import type { FormField } from '@/components/masters/MasterFormDialog'
  * The form for a new value of the City or State list in Masters → Dropdown
  * Lists, as its own tab there uses and "+ Add new" opens over the supplier,
  * customer or agent form. The list it belongs to rides along unseen. A city
- * carries a PIN code to start from, a state its two-digit GST code — kept in
+ * carries a PIN code for reference, a state its two-digit GST code — kept in
  * `behavesAs`, the same spare column garment type keeps its short code in.
  */
 export const locationListFields = (list: 'CITY' | 'STATE', label: string, example: string): FormField[] => [
@@ -15,7 +15,7 @@ export const locationListFields = (list: 'CITY' | 'STATE', label: string, exampl
         name: 'behavesAs',
         label: 'PIN Code',
         placeholder: '400001',
-        help: 'One to start from — picking this city offers it on the PIN Code box, left there to change',
+        help: 'For reference only: a party’s PIN Code is typed on its own form',
       }
     : {
         name: 'behavesAs',
@@ -32,10 +32,10 @@ export const locationListFields = (list: 'CITY' | 'STATE', label: string, exampl
  * picked for. "+ Add new" adds one to the list without leaving the form. A
  * city or state a party already had that the list does not is kept, marked.
  *
- * Picking one can fill another box on the same form from its PIN code or GST
- * code — `fillsField` names it — the way a GSTIN already fills its state
- * code. Only over a box still empty, or one this same filling last set, so a
- * PIN code typed by hand is never overwritten by a city picked afterwards.
+ * Picking a state can fill the form's GST state code from its code —
+ * `fillsField` names that box — the way a GSTIN already fills it. Only over a
+ * box still empty, or one this same filling last set. A city fills nothing
+ * (21 Dec 2026, the owner): one city has many PIN codes, so PIN Code is typed.
  */
 const locationSelect = (name: string, label: string, list: 'CITY' | 'STATE', example: string, section: string, fillsField?: string): FormField => ({
   name,
@@ -57,11 +57,11 @@ const locationSelect = (name: string, label: string, list: 'CITY' | 'STATE', exa
   ...(fillsField ? { fills: { field: fillsField, from: (row: Record<string, unknown>) => (row.behavesAs as string | null) ?? null } } : {}),
 })
 
-export const cityField = (section: string, fillsPincode?: string) => locationSelect('city', 'City', 'CITY', 'Mumbai', section, fillsPincode)
+export const cityField = (section: string) => locationSelect('city', 'City', 'CITY', 'Mumbai', section)
 export const stateField = (section: string, fillsStateCode?: string) => locationSelect('state', 'State', 'STATE', 'Maharashtra', section, fillsStateCode)
 /** The customer form's billing fields are named `billingCity` / `billingState`. */
-export const billingCityField = (section: string, fillsPincode?: string) => ({
-  ...locationSelect('city', 'City', 'CITY', 'Mumbai', section, fillsPincode),
+export const billingCityField = (section: string) => ({
+  ...locationSelect('city', 'City', 'CITY', 'Mumbai', section),
   name: 'billingCity',
 })
 export const billingStateField = (section: string, fillsStateCode?: string) => ({

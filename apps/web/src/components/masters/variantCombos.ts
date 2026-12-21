@@ -44,9 +44,29 @@ export interface VariantChanges {
    * Variants window, `variantExtend` from Edit Item.
    */
   extend?: Record<string, string>
+  /**
+   * An item with stock of its own given colours on Edit (21 Dec 2026): the
+   * colour (and size) it itself is, { parameterId: valueId }. It stays as it
+   * is, as that one, under a new item; the cells in `add` are made beside it.
+   * Sent as `variantAdopt`.
+   */
+  adopt?: Record<string, string>
 }
 export const NO_CHANGES: VariantChanges = { add: [], off: [], on: [] }
-export const hasChanges = (c: VariantChanges) => c.add.length + c.off.length + c.on.length + Object.keys(c.extend ?? {}).length > 0
+export const hasChanges = (c: VariantChanges) => c.add.length + c.off.length + c.on.length + Object.keys(c.extend ?? {}).length + Object.keys(c.adopt ?? {}).length > 0
+
+/**
+ * A name without a colour's (or size's) name on the end, as the server names
+ * the new item an item is kept under (lib/itemMaster withoutColour): "Cotton
+ * Oxford 20s — Navy" less Navy is "Cotton Oxford 20s". Kept when it does not
+ * end in it.
+ */
+export function withoutValueName(name: string, value: string): string {
+  const c = value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (!c) return name
+  const plain = name.replace(new RegExp(`\\s*[-–—_/]?\\s*\\(?\\s*${c}\\s*\\)?\\s*$`, 'i'), '').trim()
+  return plain || name
+}
 /** A form's value as changes: anything else is none. A bare list is new cells only. */
 export function changesIn(value: unknown): VariantChanges {
   const ids = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : [])
@@ -54,11 +74,13 @@ export function changesIn(value: unknown): VariantChanges {
   if (Array.isArray(value)) return { ...NO_CHANGES, add: combos(value) }
   if (!value || typeof value !== 'object') return NO_CHANGES
   const v = value as Record<string, unknown>
-  const extend =
-    v.extend && typeof v.extend === 'object' && !Array.isArray(v.extend)
-      ? Object.fromEntries(Object.entries(v.extend as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].length > 0))
+  const picks = (x: unknown) =>
+    x && typeof x === 'object' && !Array.isArray(x)
+      ? Object.fromEntries(Object.entries(x as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].length > 0))
       : {}
-  return { add: combos(v.add), off: ids(v.off), on: ids(v.on), ...(Object.keys(extend).length ? { extend } : {}) }
+  const extend = picks(v.extend)
+  const adopt = picks(v.adopt)
+  return { add: combos(v.add), off: ids(v.off), on: ids(v.on), ...(Object.keys(extend).length ? { extend } : {}), ...(Object.keys(adopt).length ? { adopt } : {}) }
 }
 
 /**

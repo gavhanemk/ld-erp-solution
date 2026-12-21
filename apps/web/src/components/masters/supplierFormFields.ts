@@ -72,7 +72,7 @@ export const supplierFormFields: FormField[] = [
   { name: 'phone', label: 'Phone', section: 'Identity & Contact', placeholder: '+91 98765 43210' },
   { name: 'email', label: 'Email', section: 'Identity & Contact', placeholder: 'sales@example.com' },
   { name: 'address', label: 'Address', type: 'textarea', section: 'Address & Terms', span: 2, rows: 1 },
-  cityField('Address & Terms', 'pincode'),
+  cityField('Address & Terms'),
   stateField('Address & Terms', 'stateCode'),
   { name: 'pincode', label: 'PIN Code', section: 'Address & Terms', placeholder: '421302' },
   {

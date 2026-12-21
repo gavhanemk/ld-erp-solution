@@ -34,7 +34,7 @@ import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
-import { assertNoVariantParents, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
+import { assertNoVariantParents, canBecomeParent, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { bomNotYetApprovable } from '../lib/styleStage'
 import { colourCheck, colourMaster, useMasterSpelling } from '../lib/styleColours'
@@ -1087,6 +1087,17 @@ router.patch('/item-categories/:id/parameters', requirePermission(MODULE, 'edit'
 /** A parent's Variants window: the values it may take, and the variants it has, with their stock. */
 router.get('/items/:id/variants', requirePermission(MODULE, 'view'), async (req, res) => {
   res.json({ success: true, data: await variantsOf(prisma, req.params.id) })
+})
+
+/*
+ * Whether an item could take colours as their parent, and if not why (21 Dec
+ * 2026): its Edit form asks, so an item with stock of its own is offered to
+ * stay as one of its colours instead (lib/itemMaster adoptAsColour).
+ */
+router.get('/items/:id/parent-check', requirePermission(MODULE, 'view'), async (req, res) => {
+  const item = await prisma.item.findUnique({ where: { id: req.params.id }, select: { id: true, code: true } })
+  if (!item) throw new AppError('That item does not exist.', 404, 'NOT_FOUND')
+  res.json({ success: true, data: await canBecomeParent(prisma, item) })
 })
 
 /**

@@ -360,6 +360,9 @@ export const createItemSchema = z
       .nullable(),
     // A colour or size given to the variants it has on Edit (2 Dec 2026: made by size only, now in colours too), { parameterId: valueId }.
     variantExtend: z.record(z.string().min(1)).optional().nullable(),
+    // An item with stock of its own given colours on Edit (21 Dec 2026): the colour (and size) it
+    // itself is, { parameterId: valueId }. It stays as it is, as that one, under a new item.
+    variantAdopt: z.record(z.string().min(1)).optional().nullable(),
     // A finished good's colours (8 Dec 2026): its style's colours ticked, each made a variant of
     // the one item for the style. Never a field of the item.
     variantColours: z.array(z.string().trim().min(1).max(60)).max(100).optional().nullable(),
