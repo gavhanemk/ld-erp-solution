@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { lineForColour } from '../lib/bomColours'
 
 /**
  * Closing an order with everything accounted for.
@@ -83,7 +84,7 @@ export async function orderReconciliation(db: Db, soId: string) {
     db.jobWorkChallan.findMany({ where: { soId, cancelledAt: null }, select: { id: true } }),
     db.mOLine.findMany({
       where: { mo: { soId } },
-      select: { id: true, moId: true, totalQty: true, bomId: true, sizes: { select: { sizeId: true, qty: true } } },
+      select: { id: true, moId: true, color: true, totalQty: true, bomId: true, sizes: { select: { sizeId: true, qty: true } } },
     }),
     // Our own material on its requisitions.
     db.materialRequisitionLine.findMany({
@@ -142,17 +143,26 @@ export async function orderReconciliation(db: Db, soId: string) {
   const bomLines = bomIds.length
     ? await db.bOMLine.findMany({
         where: { bomId: { in: bomIds }, componentItemId: { in: itemIds } },
-        select: { bomId: true, componentItemId: true, effectiveQty: true, sizes: { select: { sizeId: true, effectiveQty: true } } },
+        select: { bomId: true, componentItemId: true, effectiveQty: true, colors: true, sizes: { select: { sizeId: true, effectiveQty: true } } },
       })
     : []
-  const perPiece = (bomId: string | null | undefined, itemId: string, sizeId?: string | null) => {
-    const b = bomLines.find((x) => x.bomId === bomId && x.componentItemId === itemId)
-    if (!b) return null
-    const bySize = sizeId ? b.sizes.find((z) => z.sizeId === sizeId) : undefined
-    return Number(bySize?.effectiveQty ?? b.effectiveQty)
+  /*
+   * What one piece takes of the item: every line of it on the BOM added up — a
+   * fabric on the body and on the collar is two lines (it was the first line
+   * only, under-counting) — and only the lines for the MO line's colour on a
+   * colour-wise BOM (21 Dec 2026). Null when the BOM has none of it.
+   */
+  const perPiece = (bomId: string | null | undefined, itemId: string, sizeId?: string | null, colour?: string | null) => {
+    const lines = bomLines.filter((x) => x.bomId === bomId && x.componentItemId === itemId && lineForColour(x, colour))
+    if (!lines.length) return null
+    return round3(
+      lines.reduce((t, b) => {
+        const bySize = sizeId ? b.sizes.find((z) => z.sizeId === sizeId) : undefined
+        return t + Number(bySize?.effectiveQty ?? b.effectiveQty)
+      }, 0),
+    )
   }
-  const bomOf = (moLineId: string | null, moId: string) =>
-    (moLineId ? moLines.find((l) => l.id === moLineId) : moLines.find((l) => l.moId === moId))?.bomId ?? null
+  const lineOf = (moLineId: string | null, moId: string) => (moLineId ? moLines.find((l) => l.id === moLineId) : moLines.find((l) => l.moId === moId))
 
   const fabric = itemIds.map((itemId) => {
     const info = grnLines.find((l) => l.itemId === itemId)?.item ?? issueLines.find((l) => l.itemId === itemId)!.item
@@ -195,15 +205,17 @@ export async function orderReconciliation(db: Db, soId: string) {
     // The BOM's allowance for what was cut, and for the whole order.
     let bomForCut: number | null = null
     for (const c of cut) {
-      const bomId = bomOf(c.moLineId, c.moId)
+      const ml = lineOf(c.moLineId, c.moId)
+      const bomId = ml?.bomId ?? null
+      const colour = ml?.color ?? null
       const sizes = c.sizeBreakup && typeof c.sizeBreakup === 'object' ? Object.entries(c.sizeBreakup as Record<string, number>) : []
       const each = sizes.length
         ? sizes.reduce<number | null>((t, [sizeId, q]) => {
-            const per = perPiece(bomId, itemId, sizeId)
+            const per = perPiece(bomId, itemId, sizeId, colour)
             return per == null || t == null ? null : t + per * Number(q)
           }, 0)
         : (() => {
-            const per = perPiece(bomId, itemId)
+            const per = perPiece(bomId, itemId, null, colour)
             return per == null ? null : per * c.actualPieces
           })()
       if (each == null) {
@@ -214,11 +226,11 @@ export async function orderReconciliation(db: Db, soId: string) {
     }
     let bomForOrder: number | null = 0
     for (const l of moLines) {
-      const per = perPiece(l.bomId, itemId)
+      const per = perPiece(l.bomId, itemId, null, l.color)
       if (per == null) continue
       bomForOrder = round3(
         (bomForOrder ?? 0) +
-          (l.sizes.length ? l.sizes.reduce((t, z) => t + (perPiece(l.bomId, itemId, z.sizeId) ?? per) * z.qty, 0) : per * l.totalQty),
+          (l.sizes.length ? l.sizes.reduce((t, z) => t + (perPiece(l.bomId, itemId, z.sizeId, l.color) ?? per) * z.qty, 0) : per * l.totalQty),
       )
     }
     if (!bomLines.some((b) => b.componentItemId === itemId)) bomForOrder = null
