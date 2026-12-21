@@ -52,14 +52,17 @@ export function SheetView({
       title={step ? `${step.name} sheet` : 'Process sheet'}
       subtitle={d ? `${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color} · ${pcs(d.line?.totalQty ?? 0)} pcs · ${moWithRef(d.mo)}${moCustomer(d.mo) ? ` · ${moCustomer(d.mo)}` : ''}` : undefined}
       width="max-w-7xl"
+      // Print once, in the title bar: the footer is only Close.
+      primaryInFooter={false}
       primary={
         <button
           type="button"
           className="btn-secondary"
           disabled={!step}
+          aria-label="Print sheet"
           onClick={() => window.open(`/print/sheet/${jobCardId}?step=${step?.id ?? ''}`, '_blank', 'noopener')}
         >
-          <Printer size={15} /> Print sheet
+          <Printer size={15} /> <span className="hidden sm:inline">Print sheet</span>
         </button>
       }
       footer={
@@ -82,6 +85,7 @@ export function SheetView({
             withCutters={d.cuttings.filter((c) => c.status === 'IN_PROGRESS').reduce((t, c) => t + c.plannedPieces, 0)}
             fabric={d.fabric}
             label={`${d.card.jobCardNumber} route`}
+            variant="steps"
           />
           {message && (
             <div className="border-primary/40 bg-primary/5 rounded-lg border p-2.5">

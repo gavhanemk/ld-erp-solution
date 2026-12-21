@@ -1,7 +1,8 @@
 'use client'
 
 import { Fragment } from 'react'
-import { ChevronRight, Truck } from 'lucide-react'
+import { Check, ChevronRight, Truck } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { fabricLine, fabricName, fabricQty, pcs, whoHas, type FabricRecord, type StepFigures } from './types'
 
 /**
@@ -109,6 +110,7 @@ export function RouteStrip({
   withCutters = 0,
   fabric = [],
   label = 'Route',
+  variant = 'boxes',
 }: {
   steps: StripStep[]
   /** The stage being looked at, ringed. */
@@ -120,7 +122,10 @@ export function RouteStrip({
   /** The job card's fabric record, shown on the cutting stage. */
   fabric?: FabricRecord[]
   label?: string
+  /** Boxes on the board; numbered steps at the top of a sheet (19 Dec 2026, the owner). */
+  variant?: 'boxes' | 'steps'
 }) {
+  if (variant === 'steps') return <Steps steps={steps} current={current} onPick={onPick} withCutters={withCutters} fabric={fabric} label={label} />
   return (
     <div className="-mx-1 flex items-stretch gap-1 overflow-x-auto px-1 pb-1" role="list" aria-label={label}>
       {steps.map((s, i) => {
@@ -173,5 +178,99 @@ export function RouteStrip({
         )
       })}
     </div>
+  )
+}
+
+/** The number's circle: filled for the stage open, ticked once done, amber with something to sort out. */
+const DOT: Record<Tone, string> = {
+  here: 'border-2 border-primary bg-primary/10 text-primary',
+  coming: 'border border-border bg-card text-foreground',
+  warn: 'bg-amber-500 text-white',
+  done: 'border border-border bg-card text-foreground',
+  idle: 'border border-border bg-card text-muted-foreground',
+  skipped: 'border border-dashed border-border text-muted-foreground',
+}
+
+/**
+ * The route as numbered steps, the way the routing page draws it: each stage's
+ * number, its name, and under it the same words the board's boxes say — where
+ * the pieces are there, and its record. A click opens that stage's sheet.
+ * Scrolls sideways on a phone rather than squeezing.
+ */
+function Steps({
+  steps,
+  current,
+  onPick,
+  withCutters,
+  fabric,
+  label,
+}: {
+  steps: StripStep[]
+  current?: string | null
+  onPick?: (stepId: string) => void
+  withCutters: number
+  fabric: FabricRecord[]
+  label: string
+}) {
+  return (
+    <ol className="border-border bg-card flex items-start overflow-x-auto rounded-lg border p-2" aria-label={label}>
+      {steps.map((s, i) => {
+        const note = stripNote(s, s.kind === 'CUTTING' ? withCutters : 0)
+        const record = stepRecord(s, s.kind === 'CUTTING' ? fabric : [])
+        const on = s.id === current
+        const done = !s.skipped && s.figures?.state === 'DONE'
+        const outside = s.execution === 'OUTSOURCED'
+        const lines = note.lines.map((l) => (l === '—' ? 'Nothing yet' : l))
+        const body = (
+          <>
+            <span
+              className={cn(
+                'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold tabular-nums',
+                on ? 'bg-primary ring-primary/15 text-white ring-4' : done ? 'bg-emerald-600 text-white' : DOT[note.tone],
+              )}
+            >
+              {done && !on ? <Check size={14} strokeWidth={3} /> : i + 1}
+            </span>
+            <span className="min-w-0">
+              <span className={cn('flex items-center gap-1 whitespace-nowrap text-sm font-semibold', on ? 'text-primary' : 'text-foreground', s.skipped && 'line-through')}>
+                {s.name}
+                {outside && <Truck size={12} className="text-muted-foreground" aria-label="done at an outside unit" />}
+              </span>
+              {lines.map((l) => (
+                <span key={l} className={cn('block whitespace-nowrap text-[11px] leading-tight', note.tone === 'idle' ? 'text-muted-foreground' : NOTE[note.tone])}>
+                  {l}
+                </span>
+              ))}
+              {record.map((r) => (
+                <span key={r.text} title={r.title} className={cn('block whitespace-nowrap text-[11px] leading-tight', r.warn ? 'warn-text font-semibold' : 'text-muted-foreground')}>
+                  {r.text}
+                </span>
+              ))}
+            </span>
+          </>
+        )
+        const cls = cn('flex items-start gap-2 rounded-lg px-2 py-1.5 text-left', on && 'bg-primary/5', s.skipped && 'opacity-60')
+        return (
+          <Fragment key={s.id}>
+            {i > 0 && <li aria-hidden className="bg-border mt-[22px] h-px w-4 shrink-0 sm:w-8" />}
+            <li className="flex shrink-0">
+              {onPick ? (
+                <button
+                  type="button"
+                  className={cn(cls, 'hover:bg-secondary transition-colors')}
+                  onClick={() => onPick(s.id)}
+                  aria-current={on ? 'step' : undefined}
+                  title={`Open the ${s.name} sheet${outside ? ' (done at an outside unit)' : ''}`}
+                >
+                  {body}
+                </button>
+              ) : (
+                <div className={cls}>{body}</div>
+              )}
+            </li>
+          </Fragment>
+        )
+      })}
+    </ol>
   )
 }

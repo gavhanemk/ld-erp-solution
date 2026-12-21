@@ -6,6 +6,8 @@ import {
   AlertTriangle,
   ArrowLeftRight,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   History,
   Loader2,
   MapPin,
@@ -29,6 +31,7 @@ import { RackInput } from './RackInput'
 import { FifoOverride, isFifoStop } from './FifoOverride'
 import { FloorPanel } from './FloorPanel'
 import { IssueStep } from './IssueStep'
+import { StickerFace } from './StickerFace'
 import { PACK_TYPES, STATUS, openPrintTab, packLabel, packWord, printLabels, printOutward, qtyText, type OutwardRef, type PackageDetail } from './packageTypes'
 
 /** What an action prints: a label for stock that went out, and the stickers that changed. */
@@ -91,6 +94,8 @@ export function PackageCard({
   const [action, setAction] = useState<Action | null>(floorWork ? 'floor' : live && !held ? 'issue' : 'history')
   // Roll details (10 Dec 2026), over the sticker's details.
   const [rollsOpen, setRollsOpen] = useState(false)
+  // On a phone, the facts past the first few open under "More details".
+  const [details, setDetails] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   // The rack box, open while the rack is being changed.
@@ -133,26 +138,43 @@ export function PackageCard({
     if (await run('rack', { rack: value })) setRack(null)
   }
 
-  const tabs: Array<{ key: Action; label: string; icon: typeof History; show: boolean }> = [
-    { key: 'issue', label: 'Issue', icon: PackageMinus, show: live && editable && !held },
-    { key: 'move', label: 'Move', icon: ArrowLeftRight, show: live && editable && !held },
-    { key: 'split', label: 'Split / Repack', icon: Scissors, show: live && editable },
-    { key: 'floor', label: pkg.floor?.inTransit ? 'Count in' : 'On the floor', icon: PackageCheck, show: Boolean(pkg.floor) && floorWork },
-    { key: 'history', label: 'History', icon: History, show: true },
-    { key: 'more', label: 'More', icon: MoreHorizontal, show: editable && pkg.status !== 'VOID' },
+  // `short`: the word under the icon on a phone, where every action sits on one row.
+  const tabs: Array<{ key: Action; label: string; short: string; icon: typeof History; show: boolean }> = [
+    { key: 'issue', label: 'Issue', short: 'Issue', icon: PackageMinus, show: live && editable && !held },
+    { key: 'move', label: 'Move', short: 'Move', icon: ArrowLeftRight, show: live && editable && !held },
+    { key: 'split', label: 'Split / Repack', short: 'Split', icon: Scissors, show: live && editable },
+    { key: 'floor', label: pkg.floor?.inTransit ? 'Count in' : 'On the floor', short: pkg.floor?.inTransit ? 'Count in' : 'Floor', icon: PackageCheck, show: Boolean(pkg.floor) && floorWork },
+    { key: 'history', label: 'History', short: 'History', icon: History, show: true },
+    { key: 'more', label: 'More', short: 'More', icon: MoreHorizontal, show: editable && pkg.status !== 'VOID' },
   ]
 
   return (
     <div className="glass-card overflow-hidden p-0">
       {/* What it is, readable at arm's length. */}
       <div className="flex flex-col gap-4 border-b border-border p-4 sm:flex-row sm:items-start">
-        <div className="mx-auto w-28 shrink-0 rounded-lg bg-white p-1.5 sm:mx-0">
+        {/* On a phone: the sticker itself, as printed, first — what was just scanned (19 Dec 2026). */}
+        <div className="flex justify-center sm:hidden">
+          <StickerFace
+            code={pkg.code}
+            qr={pkg.qr}
+            packType={pkg.packType}
+            item={pkg.item.name}
+            shade={itemShade(pkg.item) || null}
+            qty={pkg.qty}
+            unit={pkg.unit}
+            lotNo={pkg.lotNo}
+            rack={pkg.rack}
+            store={pkg.warehouse.name}
+            owner={pkg.ownerCustomer?.name ?? null}
+          />
+        </div>
+        <div className="mx-auto hidden w-28 shrink-0 rounded-lg bg-white p-1.5 sm:mx-0 sm:block">
           {/* The printed sticker's own QR, so scanning this screen opens the same as scanning the roll. */}
           <QrCode text={pkg.qr ?? pkg.code} />
         </div>
         <div className="min-w-0 flex-1 space-y-1.5">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-lg font-bold tracking-wide text-primary">{pkg.code}</span>
+            <span className="hidden font-mono text-lg font-bold tracking-wide text-primary sm:inline">{pkg.code}</span>
             <span className={`badge ${st.cls}`}>{st.label}</span>
             <span className="badge badge-neutral">{packLabel(pkg.packType)}</span>
             {pkg.ownerCustomer && <span className="badge badge-purple">Job Work In · {pkg.ownerCustomer.name}</span>}
@@ -226,6 +248,8 @@ export function PackageCard({
                 </button>
               )}
             </Fact>
+            {/* The rest: on a phone behind "More details", on a desk in the same grid as ever. */}
+            <div className={details ? 'contents' : 'hidden sm:contents'}>
             <Fact label="Labelled Qty">
               {qtyText(pkg.initialQty)} {pkg.unit}
             </Fact>
@@ -269,7 +293,16 @@ export function PackageCard({
                 ))}
               </Fact>
             )}
+            </div>
           </div>
+          <button
+            type="button"
+            className="flex items-center gap-1 pt-1 text-sm font-semibold text-primary sm:hidden"
+            onClick={() => setDetails((x) => !x)}
+            aria-expanded={details}
+          >
+            {details ? <ChevronUp size={15} /> : <ChevronDown size={15} />} {details ? 'Fewer details' : 'More details'}
+          </button>
           {rack !== null && (
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <RackInput value={rack} onChange={setRack} racks={pkg.racks} autoFocus className="form-input h-10 w-36" onEnter={() => rack.trim() && void saveRack(rack)} />
@@ -298,7 +331,7 @@ export function PackageCard({
         {live && (
           <button
             type="button"
-            className={`${(pkg.changedSincePrint?.length ?? 0) > 0 ? 'btn-primary' : 'btn-secondary'} shrink-0 self-start`}
+            className={`${(pkg.changedSincePrint?.length ?? 0) > 0 ? 'btn-primary' : 'btn-secondary'} h-11 w-full shrink-0 justify-center self-start sm:h-auto sm:w-auto`}
             onClick={() => printLabels([pkg.id])}
           >
             <Printer size={15} /> {(pkg.changedSincePrint?.length ?? 0) > 0 ? 'Print again' : 'Print label'}
@@ -307,8 +340,9 @@ export function PackageCard({
       </div>
 
       {/* The actions this package allows. */}
-      {/* Wraps on a phone rather than scrolling, so no action is hidden off the edge. */}
-      <div className="flex flex-wrap gap-1 border-b border-border bg-secondary/40 px-2 pt-2">
+      {/* On a phone every action sits on one row, icon over a short word, so none is hidden off
+          the edge or pushed to a second line; on a desk, icon beside the full word, as before. */}
+      <div className="grid auto-cols-fr grid-flow-col gap-1 border-b border-border bg-secondary/40 px-2 pt-2 sm:flex sm:flex-wrap">
         {tabs
           .filter((t) => t.show)
           .map((t) => (
@@ -320,11 +354,13 @@ export function PackageCard({
                 setError(null)
                 setFifo(null)
               }}
-              className={`flex shrink-0 items-center gap-2 rounded-t-lg px-4 py-2.5 text-sm font-semibold transition-colors ${
+              className={`flex min-w-0 flex-col items-center gap-1 rounded-t-lg px-1 py-2 text-xs font-semibold transition-colors sm:shrink-0 sm:flex-row sm:gap-2 sm:px-4 sm:py-2.5 sm:text-sm ${
                 action === t.key ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground'
               }`}
             >
-              <t.icon size={16} /> {t.label}
+              <t.icon size={16} />
+              <span className="truncate sm:hidden">{t.short}</span>
+              <span className="hidden sm:inline">{t.label}</span>
             </button>
           ))}
       </div>
@@ -434,7 +470,8 @@ export function Fact({ label, children }: { label: string; children: React.React
   return (
     <div className="min-w-0">
       <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</div>
-      <div className="truncate text-foreground">{children}</div>
+      {/* Wraps on a phone, where a cut-off line would hide a button such as "Put on a rack". */}
+      <div className="break-words text-foreground sm:truncate">{children}</div>
     </div>
   )
 }

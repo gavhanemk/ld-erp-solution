@@ -47,7 +47,7 @@ import { processCode } from '../services/challanNo'
 import { stageReport } from '../services/stageReport.service'
 import { balancesOf } from '../services/wip.service'
 import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema } from '../services/cutting.service'
-import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
+import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, orderColourSizes, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
 import { FLOOR_LIVE, FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
 import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, challanValueFor, floorTerms, rejectChallanValue } from '../services/jobWork/floorOrder.service'
@@ -772,6 +772,11 @@ async function auditSizeChangeUndo(req: AuthRequest, eventId: string, moId: stri
 router.get('/orders/:id/sizes', requirePermission(MODULE, 'view'), async (req, res) => {
   const [lines, history] = await Promise.all([orderSizes(prisma, req.params.id), sizeChangeHistory(prisma, { moId: req.params.id })])
   res.json({ success: true, data: { lines, history } })
+})
+
+/** GET /orders/:id/colour-size — every colour's figures size by size at each stage, as its work card's sheets count them. Reads only. */
+router.get('/orders/:id/colour-size', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await orderColourSizes(prisma, req.params.id) })
 })
 
 /**

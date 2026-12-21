@@ -35,6 +35,7 @@ export function FormFrame({
   busy = false,
   width = 'max-w-5xl',
   primaryInHeader = true,
+  primaryInFooter = true,
   layer = 'z-50',
   children,
 }: {
@@ -54,6 +55,11 @@ export function FormFrame({
   width?: string
   /** False keeps the main button in the footer only, for a window busy enough without it twice. */
   primaryInHeader?: boolean
+  /**
+   * False keeps it in the title bar only, on every screen: for a window whose
+   * main button is not a save (a sheet's Print), so it is not there twice.
+   */
+  primaryInFooter?: boolean
   /**
    * How high it sits. A window opened over a window that is not a FormFrame
    * (the packing window over Stickers ready, itself z-50) says z-[60], so it
@@ -106,7 +112,7 @@ export function FormFrame({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {primaryInHeader && <div className="hidden md:block">{primary}</div>}
+            {primaryInHeader && <div className={primaryInFooter ? 'hidden md:block' : ''}>{primary}</div>}
             <button
               type="button"
               onClick={onClose}
@@ -135,9 +141,11 @@ export function FormFrame({
           )}
           {footer}
           {/* What Ctrl+S presses: this button, not a copy of it. */}
-          <span data-hotkey="save" className="contents">
-            {primary}
-          </span>
+          {primaryInFooter && (
+            <span data-hotkey="save" className="contents">
+              {primary}
+            </span>
+          )}
         </div>
       </div>
     </div>,

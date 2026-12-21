@@ -1,9 +1,9 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useState } from 'react'
+import { Suspense, useCallback, useEffect, useState, type ReactNode } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertTriangle, CheckCircle2, Filter, History, Loader2, MapPin, Package, Tags, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Filter, History, Loader2, MapPin, Package, Tags, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { stickerPage } from '@/lib/stickerLink'
 import { itemShade, type ShadeFields } from '@/lib/items'
@@ -19,10 +19,23 @@ import { StickerStock } from '@/components/packages/StickerStock'
 /** Where it came from, where it went and its whole history: the sticker's own page. */
 function StickerPageLink({ code }: { code: string }) {
   return (
-    <div className="flex justify-end">
+    <div className="flex justify-center sm:justify-end">
       <Link href={stickerPage(code)} className="btn-ghost text-sm">
         <History size={15} /> Sticker page: where it came from and went
       </Link>
+    </div>
+  )
+}
+
+/** A phone, where the page is one narrow column: what was scanned is brought to the top of it. */
+const narrow = () => typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
+
+/** What was scanned, with its sticker-page link: above it on a desk, under it on a phone so the card comes first. */
+function Opened({ link, children }: { link: ReactNode; children: ReactNode }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="order-last md:order-first">{link}</div>
+      {children}
     </div>
   )
 }
@@ -69,6 +82,8 @@ function ScanScreen() {
   const onRack = rack.trim()
   // The dropdowns for finding stickers by what is known of them.
   const [finding, setFinding] = useState(false)
+  // On a phone, finding by details and putting stock on a rack fold away under "More ways".
+  const [moreWays, setMoreWays] = useState(false)
 
   const find = useCallback(
     async (code: string) => {
@@ -139,14 +154,26 @@ function ScanScreen() {
     setFocusKey((k) => k + 1)
   }
 
+  // What was just scanned, on a phone: brought to the top of the screen, details first (owner, 19 Dec 2026).
+  const opened = pkg?.id ?? garment?.id ?? carton?.id ?? null
+  useEffect(() => {
+    if (!opened || !narrow()) return
+    const t = window.setTimeout(() => document.getElementById('scan-result')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 80)
+    return () => window.clearTimeout(t)
+  }, [opened])
+
   return (
     <div className="mx-auto max-w-7xl space-y-4">
       <div className="page-header">
         <div>
           <h1 className="page-title">Scan</h1>
-          <p className="page-subtitle">Scan any sticker: a package to issue, move or split it; a garment, carton, bundle, lay or document number to see where it came from and where it went</p>
+          {/* On a phone the button below says it all; the long line is for the desk. */}
+          <p className="page-subtitle hidden sm:block">
+            Scan any sticker: a package to issue, move or split it; a garment, carton, bundle, lay or document number to see where it came from and where it went
+          </p>
         </div>
-        <Link href="/inventory/packages" className="btn-ghost">
+        {/* The Stickers tab above already leads there on a phone. */}
+        <Link href="/inventory/packages" className="btn-ghost hidden sm:inline-flex">
           <Tags size={15} /> Stickers
         </Link>
       </div>
@@ -159,7 +186,20 @@ function ScanScreen() {
           focusKey={focusKey}
           status={onRack ? 'IN_STOCK' : 'ALL'}
           placeholder={onRack ? `Scan stickers for rack ${onRack}, or type the item, lot or challan` : undefined}
+          cameraLabel={opened ? 'Scan next sticker' : undefined}
         />
+        {/* On a phone: the other ways to find a sticker, and putting stock on a rack, fold away. */}
+        {!onRack && (
+          <button
+            type="button"
+            className="flex w-full items-center justify-center gap-1.5 text-sm font-medium text-muted-foreground sm:hidden"
+            onClick={() => setMoreWays((x) => !x)}
+            aria-expanded={moreWays}
+          >
+            {moreWays ? <ChevronUp size={15} /> : <ChevronDown size={15} />} {moreWays ? 'Fewer options' : 'More: find by details, put on a rack'}
+          </button>
+        )}
+        <div className={`${moreWays || onRack ? 'space-y-3' : 'hidden'} sm:block sm:space-y-3`}>
         {!onRack && (
           <button type="button" className={`h-8 px-2.5 text-xs ${finding ? 'btn-secondary' : 'btn-ghost'}`} onClick={() => setFinding((x) => !x)} aria-expanded={finding}>
             <Filter size={14} /> {finding ? 'Hide find by details' : "Don't know the number? Find by details"}
@@ -193,6 +233,7 @@ function ScanScreen() {
             )}
           </div>
         )}
+        </div>
       </div>
 
       {/* A sticker opened from the list: brought into view, below a list that can be long. */}
@@ -222,7 +263,8 @@ function ScanScreen() {
         </div>
       )}
 
-      <div id="scan-result" className="scroll-mt-4" />
+      {/* Clear of the phone's top bar when brought into view. */}
+      <div id="scan-result" className="scroll-mt-20 sm:scroll-mt-4" />
       {onRack ? (
         putAway.length > 0 && (
           <div className="glass-card overflow-hidden p-0">
@@ -252,20 +294,17 @@ function ScanScreen() {
           </div>
         )
       ) : carton ? (
-        <>
-          <StickerPageLink code={carton.code} />
+        <Opened link={<StickerPageLink code={carton.code} />}>
           <CartonCard key={carton.id} c={carton} />
-        </>
+        </Opened>
       ) : garment ? (
-        <>
-          <StickerPageLink code={garment.code} />
+        <Opened link={<StickerPageLink code={garment.code} />}>
           <GarmentCard key={garment.id} g={garment} onChange={setGarment} onDone={setMessage} />
-        </>
+        </Opened>
       ) : pkg ? (
-        <>
-          <StickerPageLink code={pkg.code} />
+        <Opened link={<StickerPageLink code={pkg.code} />}>
           <PackageCard key={pkg.id} pkg={pkg} onChange={setPkg} onDone={setMessage} />
-        </>
+        </Opened>
       ) : (
         !busy && (
           // Nothing scanned yet: what is on the racks, to browse and open without a scanner.

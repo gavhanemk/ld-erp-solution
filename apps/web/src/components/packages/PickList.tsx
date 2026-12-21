@@ -111,6 +111,25 @@ export function PickList({
     left -= p.qty
   }
 
+  // A packet's button — the table's and the phone card's alike.
+  // FIFO at a glance, not only when a click is refused: while an older packet
+  // still has stock, a newer one is not even offered.
+  const actionFor = (p: PickPackage) =>
+    owed != null && !p.takeFirst ? (
+      <span className="text-muted-foreground inline-flex items-center justify-end gap-1 whitespace-nowrap text-xs" title={`${p.code} is not next: an older packet of this item still has stock`}>
+        <Lock size={12} /> Use older stock first
+      </span>
+    ) : (
+      <button
+        type="button"
+        className={`${owed != null && covers.has(p.id) ? 'btn-primary' : 'btn-secondary'} h-8 whitespace-nowrap px-2.5 text-xs`}
+        onClick={() => onPick(p.code)}
+        title={owed != null ? `Give from ${p.code}, the same as scanning its sticker` : `See ${p.code}: what is left, where it is, and its history`}
+      >
+        <ScanLine size={13} /> {action}
+      </button>
+    )
+
   return (
     <div className="border-border overflow-hidden rounded-lg border">
       {!bare && (
@@ -153,7 +172,29 @@ export function PickList({
         </p>
       ) : (
         <>
-          <div className="overflow-x-auto">
+          {/* On a phone: one card per packet, oldest first, its button on the right. */}
+          <ul className="divide-border divide-y md:hidden">
+            {shown.map((p) => (
+              <li key={p.id} className={`flex items-start gap-3 px-3 py-2.5 ${p.takeFirst ? 'bg-primary/5' : ''}`}>
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {p.takeFirst ? <span className="badge-success whitespace-nowrap text-[11px]">Use first</span> : <span className="text-muted-foreground text-xs">Later</span>}
+                    <span className="text-primary break-all font-mono text-xs font-semibold">{p.code}</span>
+                  </div>
+                  <div className="text-foreground text-xs tabular-nums">
+                    <b className="text-sm">{qtyText(p.qty)}</b> {p.opened ? `of ${qtyText(p.initialQty)} ${unit}` : `${unit} full`}
+                  </div>
+                  <div className="text-muted-foreground text-xs">
+                    {p.rack ? `Rack ${p.rack}` : <span className="warn-text">No rack</span>} · came {day(p.receivedOn)} ({ago(p.days)})
+                    {p.sourceRef ? ` · ${p.sourceRef}` : ''}
+                    {p.note ? ` · ${p.note}` : p.lotNo ? ` · Lot ${p.lotNo}` : ''}
+                  </div>
+                </div>
+                <div className="shrink-0 pt-0.5">{actionFor(p)}</div>
+              </li>
+            ))}
+          </ul>
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full min-w-[640px] text-sm">
               <thead>
                 <tr className="text-muted-foreground border-b border-border text-left text-[11px] uppercase tracking-wide">
@@ -216,27 +257,7 @@ export function PickList({
                       <td className="text-muted-foreground max-w-[12rem] truncate px-3 py-2 text-xs" title={p.note ?? undefined}>
                         {p.note || (p.lotNo ? `Lot ${p.lotNo}` : '—')}
                       </td>
-                      <td className="px-3 py-2 text-right">
-                        {/* FIFO at a glance, not only when a click is refused: while an
-                            older packet still has stock, a newer one is not even offered. */}
-                        {owed != null && !p.takeFirst ? (
-                          <span
-                            className="text-muted-foreground inline-flex items-center justify-end gap-1 whitespace-nowrap text-xs"
-                            title={`${p.code} is not next: an older packet of this item still has stock`}
-                          >
-                            <Lock size={12} /> Use older stock first
-                          </span>
-                        ) : (
-                          <button
-                            type="button"
-                            className={`${owed != null && covers.has(p.id) ? 'btn-primary' : 'btn-secondary'} h-8 whitespace-nowrap px-2.5 text-xs`}
-                            onClick={() => onPick(p.code)}
-                            title={owed != null ? `Give from ${p.code}, the same as scanning its sticker` : `See ${p.code}: what is left, where it is, and its history`}
-                          >
-                            <ScanLine size={13} /> {action}
-                          </button>
-                        )}
-                      </td>
+                      <td className="px-3 py-2 text-right">{actionFor(p)}</td>
                     </tr>
                   )
                 })}

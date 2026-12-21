@@ -169,19 +169,27 @@ function PackagesScreen() {
         <h1 className="page-title mr-auto" title="Every labelled box, roll and carton, and stock still waiting for a sticker">
           Stickers
         </h1>
-        <Figure icon={Boxes} value={summary.packages} label={`stickers · ${summary.items} ${summary.items === 1 ? 'item' : 'items'}`} />
-        <Figure icon={Warehouse} value={summary.stores} label={summary.stores === 1 ? 'store' : 'stores'} />
-        <Figure icon={Tags} value={waiting} label="packaging pending" tone={waiting ? 'warn' : undefined} onClick={() => go('label')} />
-        <Figure
-          icon={AlertTriangle}
-          value={summary.mismatches}
-          label="don't match the stock"
-          tone={summary.mismatches ? 'bad' : undefined}
-          title="Items issued without scanning: scan their packages and correct the quantity"
-        />
+        {/* On a phone the four figures are tiles of their own, two by two, under the title and buttons. */}
+        <div className="order-last grid w-full grid-cols-2 gap-2 sm:order-none sm:flex sm:w-auto sm:flex-wrap sm:items-center">
+          <Figure icon={Boxes} value={summary.packages} label={`stickers · ${summary.items} ${summary.items === 1 ? 'item' : 'items'}`} />
+          <Figure icon={Warehouse} value={summary.stores} label={summary.stores === 1 ? 'store' : 'stores'} />
+          <Figure icon={Tags} value={waiting} label="packaging pending" tone={waiting ? 'warn' : undefined} onClick={() => go('label')} />
+          <Figure
+            icon={AlertTriangle}
+            value={summary.mismatches}
+            label="don't match the stock"
+            tone={summary.mismatches ? 'bad' : undefined}
+            title="Items issued without scanning: scan their packages and correct the quantity"
+          />
+        </div>
         {can('inventory', 'edit') && (
-          <button className="btn-ghost h-9" onClick={() => setSettings(true)} title="How each kind of package's sticker prints: size, codes, what it shows, logo, copies">
-            <Settings2 size={15} /> Sticker settings
+          <button
+            className="btn-ghost h-9"
+            onClick={() => setSettings(true)}
+            title="How each kind of package's sticker prints: size, codes, what it shows, logo, copies"
+            aria-label="Sticker settings"
+          >
+            <Settings2 size={15} /> <span className="hidden sm:inline">Sticker settings</span>
           </button>
         )}
         <button className="btn-ghost h-9" onClick={() => void load()} disabled={loading} title="Refresh">
@@ -218,7 +226,8 @@ function PackagesScreen() {
       {/* The tabs share the bar with the search, rather than taking a row of their own. */}
       <div className="glass-card overflow-hidden p-0">
         <div className="relative z-20 flex flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-          <div className="inline-flex shrink-0 rounded-lg border border-border bg-secondary p-0.5" role="tablist">
+          {/* Two by two on a phone, so no list is hidden off the edge; one row on a desk. */}
+          <div className="grid w-full shrink-0 grid-cols-2 gap-0.5 rounded-lg border border-border bg-secondary p-0.5 sm:inline-flex sm:w-auto" role="tablist">
             {(
               [
                 ['ready', `Ready to print (${ready?.count ?? 0})`],
@@ -232,7 +241,7 @@ function PackagesScreen() {
                 role="tab"
                 aria-selected={tab === key}
                 onClick={() => go(key)}
-                className={`h-8 rounded-md px-3 text-sm font-semibold ${tab === key ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+                className={`h-9 whitespace-nowrap rounded-md px-2 text-[13px] font-semibold sm:h-8 sm:px-3 sm:text-sm ${tab === key ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
               >
                 {label}
               </button>
@@ -251,7 +260,7 @@ function PackagesScreen() {
                   data-hotkey="search"
                 />
               </div>
-              <SmartSelect className="form-input h-9 w-40" value={status} onChange={(e) => setStatus(e.target.value)}>
+              <SmartSelect className="form-input h-9 min-w-0 flex-1 sm:w-40 sm:flex-none" value={status} onChange={(e) => setStatus(e.target.value)}>
                 <option value="IN_STOCK">In stock</option>
                 <option value="EMPTY">Empty</option>
                 <option value="SPLIT">Split</option>
@@ -259,7 +268,7 @@ function PackagesScreen() {
                 <option value="VOID">Withdrawn</option>
                 <option value="ALL">All</option>
               </SmartSelect>
-              <SmartSelect className="form-input h-9 w-44" value={store} onChange={(e) => setStore(e.target.value)}>
+              <SmartSelect className="form-input h-9 min-w-0 flex-1 sm:w-44 sm:flex-none" value={store} onChange={(e) => setStore(e.target.value)}>
                 <option value="">All stores</option>
                 {stores.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -271,7 +280,7 @@ function PackagesScreen() {
           )}
           {tab === 'label' && (
             <>
-              <div className="inline-flex shrink-0 rounded-lg border border-border p-0.5" role="tablist" aria-label="Which stock to label">
+              <div className="grid w-full shrink-0 grid-cols-2 rounded-lg border border-border p-0.5 sm:inline-flex sm:w-auto" role="tablist" aria-label="Which stock to label">
                 {(
                   [
                     ['grn', `Received on GRNs (${grnRows.length})`],
@@ -285,7 +294,7 @@ function PackagesScreen() {
                       role="tab"
                       aria-selected={from === key}
                       onClick={() => go('label', key)}
-                      className={`h-8 rounded-md px-3 text-xs font-semibold ${from === key ? 'bg-primary text-white' : 'text-muted-foreground hover:text-foreground'}`}
+                      className={`h-8 whitespace-nowrap rounded-md px-2 text-xs font-semibold sm:px-3 ${from === key ? 'bg-primary text-white' : 'text-muted-foreground hover:text-foreground'}`}
                     >
                       {label}
                     </button>
@@ -307,7 +316,7 @@ function PackagesScreen() {
                   </button>
                 )}
               </div>
-              <SmartSelect className="form-input h-9 w-44" value={lstore} onChange={(e) => setLstore(e.target.value)}>
+              <SmartSelect className="form-input h-9 min-w-0 flex-1 sm:w-44 sm:flex-none" value={lstore} onChange={(e) => setLstore(e.target.value)}>
                 <option value="">All stores</option>
                 {stores.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -425,7 +434,8 @@ function Figure({
       <span className="text-muted-foreground">{label}</span>
     </>
   )
-  const cls = 'inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 text-sm'
+  // A full tile on a phone (two by two), a pill on the title line on a desk.
+  const cls = 'inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-left text-sm sm:h-9 sm:py-0'
   return onClick ? (
     <button type="button" className={`${cls} hover:border-primary/50`} onClick={onClick} title={title}>
       {body}
@@ -473,11 +483,58 @@ function ChangedView({ rows, loading }: { rows: ChangedRow[] | null; loading: bo
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
         <span className="text-sm text-muted-foreground">Changed since their stickers were printed. A scan always shows what a package holds now; print again for the sticker to say so too.</span>
-        <button className="btn-primary h-9" onClick={() => printLabels(chosen)}>
+        <button className="btn-primary h-10 w-full justify-center sm:h-9 sm:w-auto" onClick={() => printLabels(chosen)}>
           <Printer size={15} /> Print {picked.size ? `${picked.size} selected` : `all ${rows.length}`} again
         </button>
       </div>
-      <ScrollableTable>
+      {/* On a phone: one card per sticker, ticked to print a few. */}
+      <ul className="divide-y divide-border md:hidden">
+        {rows.map((r) => (
+          <li key={r.id} className="flex gap-3 px-4 py-3">
+            <input
+              type="checkbox"
+              className="mt-1 h-5 w-5 shrink-0"
+              aria-label={`Select ${r.code}`}
+              checked={picked.has(r.id)}
+              onChange={(e) =>
+                setPicked((p) => {
+                  const n = new Set(p)
+                  if (e.target.checked) n.add(r.id)
+                  else n.delete(r.id)
+                  return n
+                })
+              }
+            />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="font-medium leading-snug text-foreground">{r.item.name}</div>
+                  {itemShade(r.item) && <div className="text-xs text-muted-foreground">{itemShade(r.item)}</div>}
+                </div>
+                <div className="shrink-0 text-right tabular-nums">
+                  <span className="font-semibold text-foreground">{qtyText(r.qty)}</span> <span className="text-xs text-muted-foreground">{r.unit}</span>
+                  {Math.abs(r.qty - r.initialQty) > 0.0005 && <div className="text-[11px] text-muted-foreground">of {qtyText(r.initialQty)}</div>}
+                </div>
+              </div>
+              <Link href={`/inventory/scan?code=${r.code}`} className="block break-all font-mono text-xs font-semibold text-primary hover:underline">
+                {r.code}
+              </Link>
+              <div className="text-xs text-muted-foreground">
+                {r.warehouse.name}
+                {r.rack ? ` · Rack ${r.rack}` : ''}
+                {r.lotNo ? ` · Lot ${r.lotNo}` : ''} · printed {r.lastPrintedAt ? day(r.lastPrintedAt) : '—'}
+              </div>
+              <div className="text-xs">
+                <span className="text-muted-foreground">Changed:</span> <span className="text-foreground">{r.changed.join(', ')}</span>
+              </div>
+              <button className="btn-secondary mt-1 h-10 w-full justify-center" onClick={() => printLabels([r.id])}>
+                <Printer size={14} /> Print again
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <ScrollableTable className="hidden md:block">
         <table className="data-table table-compact min-w-full">
           <thead>
             <tr className="bg-secondary">
@@ -585,11 +642,51 @@ function ReadyView({ ready, loading, onChanged }: { ready: ReadyList | null; loa
     <>
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2">
         <span className="text-sm text-muted-foreground">Made when the stock came in. Print them and stick one on each roll or box.</span>
-        <button className="btn-primary h-9" onClick={() => printLabels(all)}>
+        <button className="btn-primary h-10 w-full justify-center sm:h-9 sm:w-auto" onClick={() => printLabels(all)}>
           <Printer size={15} /> Print all {all.length}
         </button>
       </div>
-      <ScrollableTable>
+      {/* On a phone: one card per line, read top to bottom, its buttons at the foot. */}
+      <ul className="divide-y divide-border md:hidden">
+        {ready.groups.map((g) => (
+          <li key={g.key} className="space-y-2.5 px-4 py-3">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-medium leading-snug text-foreground">{g.item}</div>
+                {itemShade(g) && <div className="text-xs text-muted-foreground">{itemShade(g)}</div>}
+                <div className="break-words text-xs text-muted-foreground">
+                  <span className="font-mono">{g.itemCode}</span>
+                  {g.lots?.length ? ` · Lot ${g.lots.join(', ')}` : ''}
+                </div>
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="text-lg font-bold leading-none tabular-nums text-foreground">{g.ids.length}</div>
+                <div className="text-[11px] text-muted-foreground">{g.ids.length === 1 ? 'sticker' : 'stickers'}</div>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+              <span>{g.store}</span>
+              <span>
+                <span className="font-mono">{g.sourceRef ?? '—'}</span> · {day(g.date)}
+              </span>
+              <span>
+                {g.ids.length === 1 || g.each != null
+                  ? `${qtyText(g.ids.length === 1 ? g.qty : (g.each ?? 0))} ${g.unit} each`
+                  : `${qtyText(g.qty)} ${g.unit} in all`}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <button className="btn-secondary h-10 justify-center" onClick={() => setChanging(g)} title="Make more or fewer stickers, or change how much is on each">
+                Change
+              </button>
+              <button className="btn-secondary h-10 justify-center" onClick={() => printLabels(g.ids)}>
+                <Printer size={14} /> Print {g.ids.length}
+              </button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <ScrollableTable className="hidden md:block">
         <table className="data-table table-compact min-w-full">
           <thead>
             <tr className="bg-secondary">
@@ -655,6 +752,46 @@ type LabelFrom = 'grn' | 'racks'
 type GrnRow = ToLabel['lines'][number]
 type RackRow = ToLabel['loose'][number]
 
+/** What "Make stickers" opens on, for a line received on a GRN: the table's button and the phone card's alike. */
+const grnTarget = (l: GrnRow): LabelTarget => ({
+  itemId: l.itemId,
+  item: l.item,
+  itemCode: l.itemCode,
+  designNo: l.designNo,
+  color: l.color,
+  styleId: l.styleId,
+  unit: l.unit,
+  warehouseId: l.warehouseId,
+  store: l.store,
+  ownership: 'OWNED',
+  ownerCustomerId: null,
+  grnLineId: l.grnLineId,
+  sourceRef: l.grnNumber,
+  lotNo: l.lotNo,
+  packType: l.packType,
+  perPack: l.perPack,
+  max: l.toLabel,
+})
+
+/** The same for stock already on the racks without a sticker. */
+const rackTarget = (l: RackRow): LabelTarget => ({
+  itemId: l.itemId,
+  item: l.item,
+  itemCode: l.itemCode,
+  designNo: l.designNo,
+  color: l.color,
+  styleId: l.styleId,
+  unit: l.unit,
+  warehouseId: l.warehouseId,
+  store: l.store,
+  ownership: l.ownership,
+  ownerCustomerId: l.ownerCustomerId,
+  owner: l.owner,
+  packType: l.packType,
+  perPack: l.perPack,
+  max: l.qty,
+})
+
 /**
  * Stock waiting for stickers, one list at a time: what came in on a GRN, or
  * what was already on the racks. Searched and filtered from the bar above, so
@@ -710,7 +847,39 @@ function ToLabelView({
         {grnRows.length === 0 ? (
           <p className="p-6 text-center text-sm text-muted-foreground">{searching ? 'Nothing received matches that.' : 'Everything received is labelled.'}</p>
         ) : (
-          <ScrollableTable>
+          <>
+          {/* On a phone: one card per line received, its button at the foot. */}
+          <ul className="divide-y divide-border md:hidden">
+            {grnRows.map((l) => (
+              <li key={l.grnLineId} className="space-y-2 px-4 py-3">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-medium leading-snug text-foreground">{l.item}</div>
+                    {itemShade(l) && <div className="text-xs text-muted-foreground">{itemShade(l)}</div>}
+                    <div className="font-mono text-xs text-muted-foreground">{l.itemCode}</div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div className="font-semibold tabular-nums text-foreground">
+                      {qtyText(l.toLabel)} <span className="text-xs font-normal text-muted-foreground">{l.unit}</span>
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">to label, of {qtyText(l.accepted)}</div>
+                  </div>
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  <span className="font-mono">{l.grnNumber}</span> · {day(l.grnDate)} · {l.supplier}
+                  <br />
+                  {l.store}
+                  {l.lotNo ? ` · Lot ${l.lotNo}` : ''}
+                </div>
+                {creator && (
+                  <button className="btn-primary h-10 w-full justify-center" onClick={() => onLabel(grnTarget(l))}>
+                    <Tags size={14} /> Make stickers
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <ScrollableTable className="hidden md:block">
             <table className="data-table table-compact min-w-full">
               <thead>
                 <tr className="bg-secondary">
@@ -747,31 +916,7 @@ function ToLabelView({
                     </td>
                     <td className="text-right">
                       {creator && (
-                        <button
-                          data-row-open
-                          className="btn-primary h-9"
-                          onClick={() =>
-                            onLabel({
-                              itemId: l.itemId,
-                              item: l.item,
-                              itemCode: l.itemCode,
-                              designNo: l.designNo,
-                              color: l.color,
-                              styleId: l.styleId,
-                              unit: l.unit,
-                              warehouseId: l.warehouseId,
-                              store: l.store,
-                              ownership: 'OWNED',
-                              ownerCustomerId: null,
-                              grnLineId: l.grnLineId,
-                              sourceRef: l.grnNumber,
-                              lotNo: l.lotNo,
-                              packType: l.packType,
-                              perPack: l.perPack,
-                              max: l.toLabel,
-                            })
-                          }
-                        >
+                        <button data-row-open className="btn-primary h-9" onClick={() => onLabel(grnTarget(l))}>
                           <Tags size={14} /> Make stickers
                         </button>
                       )}
@@ -781,6 +926,7 @@ function ToLabelView({
               </tbody>
             </table>
           </ScrollableTable>
+          </>
         )}
       </>
     )
@@ -794,7 +940,36 @@ function ToLabelView({
       {rackRows.length === 0 ? (
         <p className="p-6 text-center text-sm text-muted-foreground">{searching ? 'Nothing on the racks matches that.' : 'All the stock of these items is in labelled packages.'}</p>
       ) : (
-        <ScrollableTable>
+        <>
+        {/* On a phone: one card per item and store, its button at the foot. */}
+        <ul className="divide-y divide-border md:hidden">
+          {rackRows.map((l) => (
+            <li key={`${l.itemId}-${l.warehouseId}-${l.ownerCustomerId ?? ''}`} className="space-y-2 px-4 py-3">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-medium leading-snug text-foreground">{l.item}</div>
+                  {itemShade(l) && <div className="text-xs text-muted-foreground">{itemShade(l)}</div>}
+                  <div className="font-mono text-xs text-muted-foreground">{l.itemCode}</div>
+                </div>
+                <div className="shrink-0 text-right">
+                  <div className="font-semibold tabular-nums text-foreground">
+                    {qtyText(l.qty)} <span className="text-xs font-normal text-muted-foreground">{l.unit}</span>
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">without a sticker</div>
+                </div>
+              </div>
+              <div className="text-xs text-muted-foreground">
+                {l.store} · {l.owner ?? 'Ours'} · came in {l.lastIn ? day(l.lastIn) : '—'}
+              </div>
+              {creator && (
+                <button className="btn-secondary h-10 w-full justify-center" onClick={() => onLabel(rackTarget(l))}>
+                  <Tags size={14} /> Make stickers
+                </button>
+              )}
+            </li>
+          ))}
+        </ul>
+        <ScrollableTable className="hidden md:block">
           <table className="data-table table-compact min-w-full">
             <thead>
               <tr className="bg-secondary">
@@ -822,29 +997,7 @@ function ToLabelView({
                   </td>
                   <td className="text-right">
                     {creator && (
-                      <button
-                        data-row-open
-                        className="btn-secondary h-9"
-                        onClick={() =>
-                          onLabel({
-                            itemId: l.itemId,
-                            item: l.item,
-                            itemCode: l.itemCode,
-                            designNo: l.designNo,
-                            color: l.color,
-                            styleId: l.styleId,
-                            unit: l.unit,
-                            warehouseId: l.warehouseId,
-                            store: l.store,
-                            ownership: l.ownership,
-                            ownerCustomerId: l.ownerCustomerId,
-                            owner: l.owner,
-                            packType: l.packType,
-                            perPack: l.perPack,
-                            max: l.qty,
-                          })
-                        }
-                      >
+                      <button data-row-open className="btn-secondary h-9" onClick={() => onLabel(rackTarget(l))}>
                         <Tags size={14} /> Make stickers
                       </button>
                     )}
@@ -854,6 +1007,7 @@ function ToLabelView({
             </tbody>
           </table>
         </ScrollableTable>
+        </>
       )}
     </>
   )

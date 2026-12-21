@@ -4,9 +4,9 @@ import { useState } from 'react'
 import { AlertTriangle, Ban, Boxes, CalendarDays, FileSpreadsheet, Layers, PackageOpen, Palette, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
-import { Section } from '@/components/purchase/Section'
+import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
-import { SheetHeader, SizeTable } from './SheetHeader'
+import { SheetFigures, SheetHeader, SizeTable } from './SheetHeader'
 import { NextSteps, type NextStep } from './NextSteps'
 import { CutterIssueDialog } from './CutterIssueDialog'
 import { CutterReceiveDialog } from './CutterReceiveDialog'
@@ -22,6 +22,11 @@ import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobC
  * been issued to each cutting contractor and received back cut, the bundles
  * and their stickers, and — as the paper sheet had it — each day's pieces in
  * (cut) and out (sent to the next department), size by size.
+ *
+ * Laid out like a standard ERP form (19 Dec 2026, the owner): the figures in
+ * tiles, the next action, the work card's details, then the sizes, the
+ * contractors' lays (a table, each lay's main button with the rest in its ⋯
+ * menu) and the day-by-day register as tabs.
  */
 
 type Open =
@@ -44,7 +49,8 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
   const [open, setOpen] = useState<Open | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const live = !['DRAFT', 'CLOSED'].includes(d.mo.status) && !d.mo.held
+  const [tab, setTab] = useState<'sizes' | 'lays' | 'days'>('sizes')
+  const live =!['DRAFT', 'CLOSED'].includes(d.mo.status) && !d.mo.held
   const mayCreate = can('production', 'create') && live
   const sizes = d.line?.sizes ?? []
   const fig = (sizeId: string) => d.sizeFigures[sizeId]?.find((f) => f.stepId === step.id)
@@ -158,6 +164,89 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
   }
   const idle = f?.state === 'DONE' ? `All ${pcs(toMake)} pcs cut and sent to ${next?.name ?? 'the next stage'}.` : 'Nothing waiting at cutting right now.'
 
+  // The cutting contractors' lays, a row each: what each column says.
+  const lays = d.cuttings.filter((c) => c.status !== 'CANCELLED').length
+  /** Its sizes: issued, or cut of issued once received. */
+  const sizeText = (c: JobCardCutting) => {
+    const planned = c.plannedBreakup ?? {}
+    const actual = c.sizeBreakup ?? {}
+    return sizes
+      .filter((z) => planned[z.id] || actual[z.id])
+      .map((z) => (c.status === 'COMPLETED' ? `${z.code} ${actual[z.id] ?? 0}/${planned[z.id] ?? 0}` : `${z.code} ${planned[z.id] ?? 0}`))
+      .join(' · ')
+  }
+  const layPieces = (c: JobCardCutting) => (c.status === 'COMPLETED' ? `Cut ${pcs(c.actualPieces)} of ${pcs(c.plannedPieces)} issued` : `${pcs(c.plannedPieces)} pcs issued`)
+  /** Lot, ratio, layers, bundles, a lay with other colours. */
+  const layNotes = (c: JobCardCutting) =>
+    [
+      c.lotNo ? `lot ${c.lotNo}` : null,
+      c.ratio ? `ratio ${c.ratio}` : null,
+      Number(c.noOfLayers) > 0 ? `${Number(c.noOfLayers)} layers` : null,
+      c._count.bundles ? `${c._count.bundles} bundles` : null,
+      c.layGroup ? `laid with other colours, lay ${c.layGroup}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ')
+  /** Its fabric: which, given, used and waste — and, once received, left over with the contractor or more used than given. */
+  const layFabric = (c: JobCardCutting) => {
+    const unit = c.fabricItem?.uom?.symbol ?? ''
+    const leftOver = c.status === 'COMPLETED' && c.fabricIssued != null ? Math.round((Number(c.fabricIssued) - Number(c.fabricUsed ?? 0) - Number(c.wastage ?? 0)) * 1000) / 1000 : null
+    const amounts = [
+      c.fabricIssued != null ? `${fabricQty(Number(c.fabricIssued), unit)} given` : null,
+      c.status === 'COMPLETED' && c.fabricUsed != null ? `${Number(c.fabricUsed)} used, ${Number(c.wastage ?? 0)} waste` : null,
+    ].filter(Boolean)
+    if (!c.fabricItem && !amounts.length) return <span className="text-muted-foreground">—</span>
+    return (
+      <>
+        {c.fabricItem && (
+          <div className="text-foreground max-w-[16rem] truncate font-medium" title={fabricName(c.fabricItem)}>
+            {fabricName(c.fabricItem)}
+          </div>
+        )}
+        {amounts.length > 0 && <div className="text-muted-foreground">{amounts.join(' · ')}</div>}
+        {leftOver ? (
+          <div className="warn-text font-semibold">{leftOver > 0 ? `${fabricQty(leftOver, unit)} left over` : `${fabricQty(-leftOver, unit)} more used than given`}</div>
+        ) : leftOver === 0 ? (
+          <div className="text-muted-foreground">All accounted for</div>
+        ) : c.status === 'COMPLETED' && c.fabricIssued == null && Number(c.fabricUsed ?? 0) > 0 ? (
+          <div className="warn-text">Fabric given not recorded</div>
+        ) : null}
+      </>
+    )
+  }
+  /** Receive cut, the lay's main button while it is with its contractor; everything else in its ⋯ menu. */
+  const layButtons = (c: JobCardCutting) => {
+    const withThem = c.status === 'IN_PROGRESS'
+    const menu: RowAction[] = [
+      // Roll by roll (docs/16 Phase 2): rolls scanned in the order laid, bundles by ply range.
+      ...(mayCreate && withThem ? [{ key: 'rolls', label: 'Receive with rolls', icon: <Layers size={14} />, onClick: () => setOpen({ kind: 'rolls', issue: c }) }] : []),
+      // Several colours of the order laid together on one table (docs/16 §23).
+      ...(mayCreate && withThem ? [{ key: 'colours', label: 'Receive with other colours', icon: <Palette size={14} />, onClick: () => setOpen({ kind: 'colours', issue: c }) }] : []),
+      // Until it comes back cut: its lot no., fabric given, layers, contractor… put right.
+      ...(can('production', 'edit') && withThem ? [{ key: 'edit', label: 'Edit lay details', icon: <Pencil size={14} />, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
+      ...(can('production', 'edit') && d.mo.status !== 'CLOSED' && c.status === 'COMPLETED'
+        ? [{ key: 'fabric', label: 'Fabric given, used, waste', icon: <Ruler size={14} />, onClick: () => setOpen({ kind: 'fabric', issue: c }) }]
+        : []),
+      // The lay sheet, for the cutter to fill in by hand (docs/16 §22): while the lay is still to come.
+      ...(c.status === 'PENDING' || withThem ? [{ key: 'lay-sheet', label: 'Print lay sheet', icon: <FileSpreadsheet size={14} />, onClick: () => openWindow(`/print/lay-sheet/${c.id}`) }] : []),
+      ...(c._count.bundles > 0 ? [{ key: 'stickers', label: 'Print bundle stickers', icon: <Boxes size={14} />, onClick: () => openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${c.id}`) }] : []),
+      ...(c.status === 'COMPLETED' ? [{ key: 'print', label: 'Print the lay', icon: <Printer size={14} />, onClick: () => openWindow(`/print/cutting/${c.id}`) }] : []),
+      ...(can('production', 'edit') && live && c.status !== 'CANCELLED'
+        ? [{ key: 'cancel', label: c.layGroup ? 'Undo the lay, every colour' : 'Cancel the lay', icon: <Ban size={14} />, danger: true, onClick: () => setOpen({ kind: 'cancel', issue: c }) }]
+        : []),
+    ]
+    return (
+      <>
+        {mayCreate && withThem && (
+          <button type="button" className="btn-secondary h-8 whitespace-nowrap px-3 text-xs" onClick={() => setOpen({ kind: 'receive', issue: c })}>
+            <PackageOpen size={13} /> Receive cut
+          </button>
+        )}
+        {menu.length > 0 && <ActionMenu label={`${c.cutOrderNumber} actions`} items={menu} />}
+      </>
+    )
+  }
+
   return (
     <>
       {error && (
@@ -166,224 +255,216 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
           <p className="text-destructive text-sm">{error}</p>
         </div>
       )}
-      <SheetHeader d={d} step={step} />
+      {/* Figures, then what to do, then the work card's details, then the rest in tabs (19 Dec 2026, the owner). */}
+      <SheetFigures d={d} step={step} />
 
       <NextSteps items={steps} idle={idle} />
 
-      <Section icon={Scissors} title="Size details">
-        <SizeTable
-          d={d}
-          rows={[
-            { label: 'Count (order)', of: (id) => sizes.find((z) => z.id === id)?.qty ?? 0 },
-            { label: 'With contractors', of: withCutters, tone: 'muted' },
-            { label: 'Actual cutting', of: (id) => fig(id)?.completed ?? 0, tone: 'primary' },
-            { label: `Sent to ${next?.name ?? 'next'}`, of: (id) => fig(id)?.sentOn ?? 0 },
-            // Cut and back from the contractor, not yet sent to the next stage. Was
-            // "At cutting now", which read as "being cut" — those are With contractors.
-            { label: 'Cut, waiting to send', of: (id) => fig(id)?.waiting ?? 0, tone: 'warn' },
-          ]}
-        />
-      </Section>
+      <SheetHeader d={d} step={step} />
 
-      <Section
-        icon={Users}
-        title={`Cutting contractors (${d.cuttings.filter((c) => c.status !== 'CANCELLED').length})`}
-        actions={
-          d.bundles.length > 0 ? (
-            <button type="button" className="btn-ghost h-7 px-2.5 text-xs" onClick={() => openWindow(`/print/bundles?mo=${d.mo.id}&line=${d.card.moLineId}`)}>
+      <section className="border-border bg-card rounded-xl border">
+        <div className="border-border/70 flex flex-wrap items-center justify-between gap-x-3 border-b px-2">
+          <div className="-mb-px flex gap-1 overflow-x-auto" role="tablist" aria-label="Cutting sheet">
+            {(
+              [
+                // A shorter name on a phone, so the three fit across.
+                ['sizes', 'Size-wise status', 'Sizes', Scissors],
+                ['lays', `Cutting contractors (${lays})`, `Contractors (${lays})`, Users],
+                ['days', 'Day-by-day register', 'Day by day', CalendarDays],
+              ] as const
+            ).map(([key, label, short, Icon]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={tab === key}
+                onClick={() => setTab(key)}
+                aria-label={label}
+                className={`flex items-center gap-1.5 whitespace-nowrap border-b-2 px-2.5 py-2.5 text-[13px] font-medium transition-colors sm:px-3 sm:text-sm ${
+                  tab === key ? 'border-primary text-primary' : 'text-muted-foreground hover:text-foreground border-transparent'
+                }`}
+              >
+                <Icon size={15} className="hidden sm:block" /> <span className="sm:hidden">{short}</span>
+                <span className="hidden sm:inline">{label}</span>
+              </button>
+            ))}
+          </div>
+          {d.bundles.length > 0 && (
+            <button type="button" className="btn-ghost my-1.5 h-7 px-2.5 text-xs" onClick={() => openWindow(`/print/bundles?mo=${d.mo.id}&line=${d.card.moLineId}`)}>
               <Boxes size={13} /> All {d.bundles.length} bundle stickers
             </button>
-          ) : undefined
-        }
-      >
-        {!d.cuttings.length ? (
-          <p className="text-muted-foreground text-sm">Nothing issued for cutting yet. Issue sizes to a cutting contractor to start.</p>
-        ) : (
-          <div className="space-y-2">
-            {/*
-             * The job card's fabric, all lays together: given, used, wasted, and what is left over with whom —
-             * fabric by fabric (each design and colour its own line), with the unit's total after two or more.
-             */}
-            {fabricRecordLines(d.fabric).map((r) => (
-              <p
-                key={r.key}
-                className={`rounded-lg border px-2.5 py-1.5 text-xs ${r.warn ? 'warn-text border-amber-500/40 bg-amber-500/5' : 'border-border text-muted-foreground'}`}
-              >
-                <span className="text-foreground font-semibold">{r.total ? 'All fabric: ' : 'Fabric: '}</span>
-                {r.fabric && <span className="text-foreground font-medium">{r.fabric} — </span>}
-                {r.text}
-              </p>
-            ))}
-            {d.cuttings.map((c) => {
-              const planned = c.plannedBreakup ?? {}
-              const actual = c.sizeBreakup ?? {}
-              const sizeText = sizes
-                .filter((z) => planned[z.id] || actual[z.id])
-                .map((z) => (c.status === 'COMPLETED' ? `${z.code} ${actual[z.id] ?? 0}/${planned[z.id] ?? 0}` : `${z.code} ${planned[z.id] ?? 0}`))
-                .join(' · ')
-              // A received lay's fabric: given, less used and waste — left over with the contractor, or more used than given.
-              const unit = c.fabricItem?.uom?.symbol ?? ''
-              const leftOver =
-                c.status === 'COMPLETED' && c.fabricIssued != null ? Math.round((Number(c.fabricIssued) - Number(c.fabricUsed ?? 0) - Number(c.wastage ?? 0)) * 1000) / 1000 : null
-              return (
-                <div key={c.id} className={`border-border bg-card rounded-lg border p-2.5 text-sm ${c.status === 'CANCELLED' ? 'opacity-60' : ''}`}>
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p>
-                        <span className="font-mono text-xs">{c.cutOrderNumber}</span> <span className="text-foreground font-medium">{c.cutterName ?? '—'}</span>{' '}
-                        <span className={c.status === 'IN_PROGRESS' ? 'badge-warning' : c.status === 'COMPLETED' ? 'badge-success' : 'badge-neutral'}>
-                          {c.status === 'IN_PROGRESS' ? 'With contractor' : c.status === 'COMPLETED' ? 'Received' : 'Cancelled'}
-                        </span>
-                      </p>
-                      <p className="text-muted-foreground mt-0.5 text-xs">
-                        Issued {formatDate(c.cutDate)}
-                        {c.status === 'COMPLETED' ? ` · received ${formatDate(c.updatedAt)}` : ''}
-                        {c.lotNo ? ` · lot ${c.lotNo}` : ''}
-                        {c.ratio ? ` · ratio ${c.ratio}` : ''}
-                        {Number(c.noOfLayers) > 0 ? ` · ${Number(c.noOfLayers)} layers` : ''}
-                        {c.fabricItem ? ` · ${fabricName(c.fabricItem)}` : ''}
-                        {c.fabricIssued != null ? ` · ${fabricQty(Number(c.fabricIssued), unit)} given` : ''}
-                        {c.status === 'COMPLETED' && c.fabricUsed != null ? ` · ${Number(c.fabricUsed)} used, ${Number(c.wastage ?? 0)} waste` : ''}
-                        {leftOver ? (
-                          <span className="warn-text font-semibold">{leftOver > 0 ? ` · ${fabricQty(leftOver, unit)} left over` : ` · ${fabricQty(-leftOver, unit)} more used than given`}</span>
-                        ) : leftOver === 0 ? (
-                          ' · all accounted for'
-                        ) : c.status === 'COMPLETED' && c.fabricIssued == null && Number(c.fabricUsed ?? 0) > 0 ? (
-                          <span className="warn-text"> · fabric given not recorded</span>
-                        ) : null}
-                      </p>
-                      <p className="text-xs tabular-nums">
-                        {c.status === 'COMPLETED' ? `Cut ${pcs(c.actualPieces)} of ${pcs(c.plannedPieces)} issued` : `${pcs(c.plannedPieces)} pcs issued`}
-                        {sizeText ? <span className="text-muted-foreground"> — {sizeText}</span> : null}
-                        {c._count.bundles ? <span className="text-muted-foreground"> · {c._count.bundles} bundles</span> : null}
-                        {c.layGroup ? <span className="text-muted-foreground"> · laid with other colours, lay {c.layGroup}</span> : null}
-                      </p>
-                    </div>
-                    <span className="flex items-center gap-1">
-                      {mayCreate && c.status === 'IN_PROGRESS' && (
-                        <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => setOpen({ kind: 'receive', issue: c })}>
-                          <PackageOpen size={13} /> Receive cut
-                        </button>
-                      )}
-                      {mayCreate && c.status === 'IN_PROGRESS' && (
-                        <button type="button" className="btn-ghost h-7 px-2.5 text-xs" title="Scan the rolls laid, with their plies: bundles are tied by ply range" onClick={() => setOpen({ kind: 'rolls', issue: c })}>
-                          <Layers size={13} /> With rolls
-                        </button>
-                      )}
-                      {mayCreate && c.status === 'IN_PROGRESS' && (
-                        <button type="button" className="btn-ghost h-7 px-2.5 text-xs" title="Lay this colour together with other colours of the order on one table" onClick={() => setOpen({ kind: 'colours', issue: c })}>
-                          <Palette size={13} /> With other colours
-                        </button>
-                      )}
-                      {can('production', 'edit') && c.status === 'IN_PROGRESS' && (
-                        <button
-                          type="button"
-                          className="btn-ghost h-7 px-2 text-xs"
-                          title="Change this lay's lot no., fabric given, layers, contractor… until it comes back cut"
-                          aria-label={`Edit ${c.cutOrderNumber}`}
-                          onClick={() => setOpen({ kind: 'edit', issue: c })}
-                        >
-                          <Pencil size={13} /> Edit
-                        </button>
-                      )}
-                      {can('production', 'edit') && d.mo.status !== 'CLOSED' && c.status === 'COMPLETED' && (
-                        <button
-                          type="button"
-                          className="btn-ghost h-7 px-2 text-xs"
-                          title="Put right the fabric given, used and wasted on this lay"
-                          aria-label={`Fabric on ${c.cutOrderNumber}`}
-                          onClick={() => setOpen({ kind: 'fabric', issue: c })}
-                        >
-                          <Ruler size={13} /> Fabric
-                        </button>
-                      )}
-                      {/* The lay sheet, for the cutter to fill in by hand (docs/16 §22): while the lay is still to come. */}
-                      {(c.status === 'PENDING' || c.status === 'IN_PROGRESS') && (
-                        <button type="button" className="btn-ghost h-7 px-2 text-xs" title="The lay sheet, for the cutter to fill in" onClick={() => openWindow(`/print/lay-sheet/${c.id}`)}>
-                          <FileSpreadsheet size={13} /> Lay sheet
-                        </button>
-                      )}
-                      {c._count.bundles > 0 && (
-                        <button type="button" className="btn-ghost h-7 px-2 text-xs" title="Print the bundle stickers" onClick={() => openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${c.id}`)}>
-                          <Boxes size={13} /> Stickers
-                        </button>
-                      )}
-                      {c.status === 'COMPLETED' && (
-                        <button type="button" className="btn-ghost p-1" title="Print the lay" aria-label={`Print ${c.cutOrderNumber}`} onClick={() => openWindow(`/print/cutting/${c.id}`)}>
-                          <Printer size={13} />
-                        </button>
-                      )}
-                      {can('production', 'edit') && live && c.status !== 'CANCELLED' && (
-                        <button type="button" className="btn-ghost text-muted-foreground hover:text-destructive p-1" aria-label={`Cancel ${c.cutOrderNumber}`} onClick={() => setOpen({ kind: 'cancel', issue: c })}>
-                          <Ban size={13} />
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-        )}
-      </Section>
+          )}
+        </div>
 
-      <Section icon={CalendarDays} title={opening ? 'Day by day: in (cut, or opening stock) and out (sent on)' : 'Day by day: in (cut) and out (sent on)'}>
-        {!days.length ? (
-          <p className="text-muted-foreground text-sm">Nothing cut yet.</p>
-        ) : (
-          <div className="border-border overflow-x-auto rounded-lg border">
-            <table className="data-table w-full">
-              <thead>
-                <tr className="bg-secondary">
-                  <th rowSpan={2}>Size</th>
-                  {days.map((dt) => (
-                    <th key={dt} colSpan={2} style={{ textAlign: 'center' }} className="whitespace-nowrap">
-                      {formatDate(dt)}
-                    </th>
-                  ))}
-                </tr>
-                <tr className="bg-secondary">
-                  {days.map((dt) => (
-                    <th key={dt} colSpan={2} className="p-0">
-                      <div className="grid grid-cols-2 text-[11px]">
-                        <span className="text-center">In</span>
-                        <span className="text-center">Out</span>
-                      </div>
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {sizes.map((z) => (
-                  <tr key={z.id}>
-                    <td className="text-xs font-medium">{z.code}</td>
-                    {days.map((dt) => {
-                      const i = sumOf(inOf, dt, z.id)
-                      const o = sumOf(outOf, dt, z.id)
-                      return (
-                        <td key={dt} colSpan={2} className="p-0">
-                          <div className="grid grid-cols-2 text-xs tabular-nums">
-                            <span className="text-center">{i ? pcs(i) : ''}</span>
-                            <span className="text-center">{o ? pcs(o) : ''}</span>
-                          </div>
-                        </td>
-                      )
-                    })}
-                  </tr>
+        <div className="p-3 sm:p-4" role="tabpanel">
+          {tab === 'sizes' && (
+            <SizeTable
+              d={d}
+              rows={[
+                { label: 'Count (order)', of: (id) => sizes.find((z) => z.id === id)?.qty ?? 0 },
+                { label: 'With contractors', of: withCutters, tone: 'muted' },
+                { label: 'Actual cutting', of: (id) => fig(id)?.completed ?? 0, tone: 'primary' },
+                { label: `Sent to ${next?.name ?? 'next'}`, of: (id) => fig(id)?.sentOn ?? 0 },
+                // Cut and back from the contractor, not yet sent to the next stage. Was
+                // "At cutting now", which read as "being cut" — those are With contractors.
+                { label: 'Cut, waiting to send', of: (id) => fig(id)?.waiting ?? 0, tone: 'warn' },
+              ]}
+            />
+          )}
+
+          {tab === 'lays' &&
+            (!d.cuttings.length ? (
+              <p className="text-muted-foreground text-sm">Nothing issued for cutting yet. Issue sizes to a cutting contractor to start.</p>
+            ) : (
+              <div className="space-y-3">
+                {/*
+                 * The job card's fabric, all lays together: given, used, wasted, and what is left over with whom —
+                 * fabric by fabric (each design and colour its own line), with the unit's total after two or more.
+                 */}
+                {fabricRecordLines(d.fabric).map((r) => (
+                  <p
+                    key={r.key}
+                    className={`rounded-lg border px-2.5 py-1.5 text-xs ${r.warn ? 'warn-text border-amber-500/40 bg-amber-500/5' : 'border-border text-muted-foreground'}`}
+                  >
+                    <span className="text-foreground font-semibold">{r.total ? 'All fabric: ' : 'Fabric: '}</span>
+                    {r.fabric && <span className="text-foreground font-medium">{r.fabric} — </span>}
+                    {r.text}
+                  </p>
                 ))}
-                <tr className="bg-secondary">
-                  <td className="text-xs font-medium">Sign</td>
-                  {days.map((dt) => (
-                    <td key={dt} colSpan={2} className="text-muted-foreground text-center text-[11px]">
-                      {signOf(dt)}
-                    </td>
+
+                {/* A desk: one row a lay. */}
+                <div className="border-border hidden overflow-x-auto rounded-lg border md:block">
+                  <table className="data-table w-full">
+                    <thead>
+                      <tr className="bg-secondary">
+                        <th>Lay no.</th>
+                        <th>Contractor</th>
+                        <th>Dates</th>
+                        <th>Pieces</th>
+                        <th>Fabric</th>
+                        <th>Status</th>
+                        <th aria-label="Actions" />
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {d.cuttings.map((c) => (
+                        <tr key={c.id} className={c.status === 'CANCELLED' ? 'opacity-60' : ''}>
+                          <td className="align-top">
+                            <div className="font-mono text-xs font-semibold">{c.cutOrderNumber}</div>
+                            {layNotes(c) && <div className="text-muted-foreground mt-0.5 text-[11px]">{layNotes(c)}</div>}
+                          </td>
+                          <td className="text-foreground align-top text-sm font-medium">{c.cutterName ?? '—'}</td>
+                          <td className="whitespace-nowrap align-top text-xs">
+                            Issued {formatDate(c.cutDate)}
+                            {c.status === 'COMPLETED' && <div className="text-muted-foreground">Received {formatDate(c.updatedAt)}</div>}
+                          </td>
+                          <td className="align-top text-xs">
+                            <div className="text-foreground text-sm font-semibold tabular-nums">{layPieces(c)}</div>
+                            {sizeText(c) && <div className="text-muted-foreground mt-0.5 tabular-nums">{sizeText(c)}</div>}
+                          </td>
+                          <td className="align-top text-xs">{layFabric(c)}</td>
+                          <td className="align-top">
+                            <LayStatus c={c} />
+                          </td>
+                          <td className="align-top">
+                            <div className="flex items-center justify-end gap-1">{layButtons(c)}</div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* A phone: a card a lay. */}
+                <ul className="space-y-2 md:hidden">
+                  {d.cuttings.map((c) => (
+                    <li key={c.id} className={`border-border bg-card rounded-lg border p-3 ${c.status === 'CANCELLED' ? 'opacity-60' : ''}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono text-xs font-semibold">{c.cutOrderNumber}</div>
+                          <div className="text-foreground text-sm font-medium">{c.cutterName ?? '—'}</div>
+                        </div>
+                        <LayStatus c={c} />
+                      </div>
+                      <div className="mt-2 space-y-1 text-xs">
+                        <div className="text-foreground font-semibold tabular-nums">{layPieces(c)}</div>
+                        {sizeText(c) && <div className="text-muted-foreground tabular-nums">{sizeText(c)}</div>}
+                        <div className="text-muted-foreground">
+                          Issued {formatDate(c.cutDate)}
+                          {c.status === 'COMPLETED' ? ` · received ${formatDate(c.updatedAt)}` : ''}
+                        </div>
+                        {layNotes(c) && <div className="text-muted-foreground">{layNotes(c)}</div>}
+                        <div>{layFabric(c)}</div>
+                      </div>
+                      <div className="mt-2 flex items-center justify-end gap-1">{layButtons(c)}</div>
+                    </li>
                   ))}
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Section>
+                </ul>
+              </div>
+            ))}
+
+          {tab === 'days' && (
+            <>
+              <p className="text-muted-foreground mb-2 text-xs">{opening ? 'Each day: in (cut, or opening stock) and out (sent on), size by size.' : 'Each day: in (cut) and out (sent on), size by size.'}</p>
+              {!days.length ? (
+                <p className="text-muted-foreground text-sm">Nothing cut yet.</p>
+              ) : (
+                <div className="border-border overflow-x-auto rounded-lg border">
+                  <table className="data-table w-full">
+                    <thead>
+                      <tr className="bg-secondary">
+                        <th rowSpan={2}>Size</th>
+                        {days.map((dt) => (
+                          <th key={dt} colSpan={2} style={{ textAlign: 'center' }} className="whitespace-nowrap">
+                            {formatDate(dt)}
+                          </th>
+                        ))}
+                      </tr>
+                      <tr className="bg-secondary">
+                        {days.map((dt) => (
+                          <th key={dt} colSpan={2} className="p-0">
+                            <div className="grid grid-cols-2 text-[11px]">
+                              <span className="text-center">In</span>
+                              <span className="text-center">Out</span>
+                            </div>
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {sizes.map((z) => (
+                        <tr key={z.id}>
+                          <td className="text-xs font-medium">{z.code}</td>
+                          {days.map((dt) => {
+                            const i = sumOf(inOf, dt, z.id)
+                            const o = sumOf(outOf, dt, z.id)
+                            return (
+                              <td key={dt} colSpan={2} className="p-0">
+                                <div className="grid grid-cols-2 text-xs tabular-nums">
+                                  <span className="text-center">{i ? pcs(i) : ''}</span>
+                                  <span className="text-center">{o ? pcs(o) : ''}</span>
+                                </div>
+                              </td>
+                            )
+                          })}
+                        </tr>
+                      ))}
+                      <tr className="bg-secondary">
+                        <td className="text-xs font-medium">Sign</td>
+                        {days.map((dt) => (
+                          <td key={dt} colSpan={2} className="text-muted-foreground text-center text-[11px]">
+                            {signOf(dt)}
+                          </td>
+                        ))}
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </section>
 
       {open?.kind === 'issue' && <CutterIssueDialog d={d} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'edit' && <MoDetailsDialog moId={d.mo.id} issueId={open.issue.id} onClose={() => setOpen(null)} onSaved={done} />}
@@ -450,5 +531,14 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
         />
       )}
     </>
+  )
+}
+
+/** A lay's status, in words. */
+function LayStatus({ c }: { c: JobCardCutting }) {
+  return (
+    <span className={`whitespace-nowrap ${c.status === 'IN_PROGRESS' ? 'badge-warning' : c.status === 'COMPLETED' ? 'badge-success' : 'badge-neutral'}`}>
+      {c.status === 'IN_PROGRESS' ? 'With contractor' : c.status === 'COMPLETED' ? 'Received' : c.status === 'PENDING' ? 'Pending' : 'Cancelled'}
+    </span>
   )
 }
