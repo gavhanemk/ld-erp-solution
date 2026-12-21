@@ -33,7 +33,7 @@ export const variantValuesField: FormField = {
   name: 'variantCombinations',
   sendMany: (v) => {
     const c = changesIn(v)
-    return { variantCombinations: c.add, variantSwitch: { off: c.off, on: c.on }, variantExtend: c.extend ?? null }
+    return { variantCombinations: c.add, variantSwitch: { off: c.off, on: c.on }, variantExtend: c.extend ?? null, variantAdopt: c.adopt ?? null }
   },
   label: 'Tick the colours and sizes it comes in',
   type: 'custom',
@@ -55,6 +55,9 @@ export const variantValuesField: FormField = {
         typedColour={values.code ? String(values.fabricColour ?? '').trim() : ''}
         // A saved item's code, so its variants' codes can be shown before Save.
         code={values.code ? String(values.code) : undefined}
+        // A saved one with stock of its own stays as one of its colours (21 Dec 2026): asked about by id, named by its name.
+        itemId={record?.id ? String(record.id) : undefined}
+        itemName={String(values.name ?? '')}
       />
     ),
 }

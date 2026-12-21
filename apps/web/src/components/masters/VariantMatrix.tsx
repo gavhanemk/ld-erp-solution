@@ -58,6 +58,7 @@ export function VariantMatrix({
   madeWhen = 'when you save',
   showHas = true,
   onDelete,
+  heldFixed = false,
 }: {
   /** The item's code, for the preview; null for an item not saved yet. */
   parentCode: string | null
@@ -83,6 +84,12 @@ export function VariantMatrix({
    * no bin is shown.
    */
   onDelete?: (v: HeldVariant) => Promise<string | null>
+  /**
+   * The variants shown are fixed (21 Dec 2026): an item kept as its own colour
+   * of a new item (VariantAdopt) shows in its cell, never unticked or switched
+   * off from here.
+   */
+  heldFixed?: boolean
 }) {
   // Values added to the Parameter Master from here, by parameter, until the host reloads.
   const [extra, setExtra] = useState<Record<string, Value[]>>({})
@@ -96,12 +103,12 @@ export function VariantMatrix({
   const ons = variants.filter((v) => !v.isActive && value.on.includes(v.id))
   /** A variant it has, clicked: an active one unticked (or ticked back), a switched-off one ticked (or unticked back). */
   const toggleHeld = (v: HeldVariant) => {
-    if (readOnly) return
+    if (readOnly || heldFixed) return
     if (v.isActive) onChange({ ...value, off: value.off.includes(v.id) ? value.off.filter((x) => x !== v.id) : [...value.off, v.id] })
     else onChange({ ...value, on: value.on.includes(v.id) ? value.on.filter((x) => x !== v.id) : [...value.on, v.id] })
   }
 
-  const shared = { parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, madeWhen, showHas, offs, ons, toggleHeld, onDelete }
+  const shared = { parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, madeWhen, showHas, offs, ons, toggleHeld, onDelete, heldFixed }
   if (parameters.length === 2) return <Grid {...shared} />
   if (parameters.length === 1) return <Chips {...shared} />
   return <ManyChips {...shared} />
@@ -126,6 +133,7 @@ interface Shared {
   ons: HeldVariant[]
   toggleHeld: (v: HeldVariant) => void
   onDelete?: (v: HeldVariant) => Promise<string | null>
+  heldFixed: boolean
 }
 
 const lower = (p: Parameter) => p.name.toLowerCase()
@@ -249,7 +257,7 @@ function Preview({
  * Colour × Size
  * ------------------------------------------------------------------------- */
 
-function Grid({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, offs, ons, onDelete, showHas, toggleHeld }: Shared) {
+function Grid({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, offs, ons, onDelete, showHas, toggleHeld, heldFixed }: Shared) {
   // Sizes across, colours down; with neither called Size, the first parameter down.
   const colP = parameters.find((p) => p.code === 'SIZE') ?? parameters[1]
   const rowP = parameters.find((p) => p !== colP)!
@@ -410,6 +418,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
           values={lists[rowP.id] ?? []}
           isTicked={rowTicked}
           isMade={(id) => heldRows.has(id)}
+          isFixed={heldFixed ? (id) => heldRows.has(id) : undefined}
           onToggle={toggleRow}
           readOnly={readOnly}
           mayAdd={mayAddValues}
@@ -424,6 +433,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
           values={lists[colP.id] ?? []}
           isTicked={colTicked}
           isMade={(id) => heldCols.has(id)}
+          isFixed={heldFixed ? (id) => heldCols.has(id) : undefined}
           onToggle={toggleCol}
           readOnly={readOnly}
           mayAdd={mayAddValues}
@@ -487,7 +497,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
                         <td
                           key={c.id}
                           className="border-border text-muted-foreground border-l px-2 py-2 text-center"
-                          title={`${h.code}: already made — switch it off or delete it in the list below`}
+                          title={heldFixed ? `${h.code}: stays just as it is` : `${h.code}: already made — switch it off or delete it in the list below`}
                           data-held={h.isActive ? 'on' : 'off'}
                           data-change={change ?? undefined}
                         >
@@ -564,6 +574,7 @@ function Grid({ parentCode, parameters, variants, value, onChange, readOnly, may
           readOnly={readOnly}
           toggleHeld={toggleHeld}
           onDelete={onDelete}
+          heldFixed={heldFixed}
         />
       )}
     </div>
@@ -587,6 +598,7 @@ function HeldList({
   readOnly,
   toggleHeld,
   onDelete,
+  heldFixed = false,
 }: {
   rowP: Parameter
   /** The second parameter, when its variants go by two (Colour and Size). */
@@ -600,6 +612,7 @@ function HeldList({
   readOnly: boolean
   toggleHeld: (v: HeldVariant) => void
   onDelete?: (v: HeldVariant) => Promise<string | null>
+  heldFixed?: boolean
 }) {
   const [asking, setAsking] = useState<HeldVariant | null>(null)
   const [deleting, setDeleting] = useState(false)
@@ -689,14 +702,23 @@ function HeldList({
             )}
             {sorted.map((v) => {
               const change = changeOf(v, value)
-              const status = change === 'off' ? 'Switches off on save' : change === 'on' ? 'Switches on on save' : v.isActive ? 'Active' : 'Switched off'
+              const status = heldFixed
+                ? 'Stays as it is'
+                : change === 'off'
+                  ? 'Switches off on save'
+                  : change === 'on'
+                    ? 'Switches on on save'
+                    : v.isActive
+                      ? 'Active'
+                      : 'Switched off'
               return (
                 <tr key={v.id} className={v.isActive && change !== 'off' ? undefined : 'opacity-60'}>
                   <td className="whitespace-nowrap font-mono text-xs">{v.code}</td>
                   <td className="whitespace-nowrap">{v.values[rowP.id]?.name ?? '—'}</td>
                   {colP && <td className="whitespace-nowrap">{v.values[colP.id]?.name ?? '—'}</td>}
                   <td className={`whitespace-nowrap text-xs ${change === 'off' ? 'text-red-400' : change === 'on' ? 'text-primary' : ''}`}>{status}</td>
-                  {!readOnly && (
+                  {!readOnly && heldFixed && <td />}
+                  {!readOnly && !heldFixed && (
                     <td className="whitespace-nowrap text-right">
                       <button
                         type="button"
@@ -786,6 +808,7 @@ export function ValuePicker({
   values,
   isTicked,
   isMade,
+  isFixed,
   onToggle,
   readOnly,
   mayAdd,
@@ -798,6 +821,8 @@ export function ValuePicker({
   values: Value[]
   isTicked: (id: string) => boolean
   isMade: (id: string) => boolean
+  /** Shown picked and never unpicked here (an item kept as its own colour, 21 Dec 2026). */
+  isFixed?: (id: string) => boolean
   onToggle: (id: string) => void
   readOnly: boolean
   mayAdd: boolean
@@ -856,7 +881,7 @@ export function ValuePicker({
         {picked.slice(0, TAGS).map((v) => (
           <span key={v.id} className="border-primary/30 bg-primary/10 text-foreground inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs">
             {v.name}
-            {!readOnly && (
+            {!readOnly && !isFixed?.(v.id) && (
               <button
                 type="button"
                 aria-label={`Remove ${v.name}`}
@@ -914,8 +939,8 @@ export function ValuePicker({
                     type="button"
                     role="option"
                     aria-selected={on}
-                    onClick={() => onToggle(v.id)}
-                    title={made ? (on ? `Untick to switch ${v.name}'s variants off when you save` : `Tick to switch ${v.name}'s variants back on when you save`) : undefined}
+                    onClick={() => !isFixed?.(v.id) && onToggle(v.id)}
+                    title={isFixed?.(v.id) ? `${v.name} stays as it is` : made ? (on ? `Untick to switch ${v.name}'s variants off when you save` : `Tick to switch ${v.name}'s variants back on when you save`) : undefined}
                     className="hover:bg-secondary flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm"
                   >
                     <span className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${on ? 'border-primary bg-primary text-primary-foreground' : 'border-border'}`}>
@@ -974,7 +999,7 @@ export function ValuePicker({
  * One parameter: a chip per value, each one variant
  * ------------------------------------------------------------------------- */
 
-function Chips({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, showHas, offs, ons, toggleHeld, onDelete }: Shared) {
+function Chips({ parentCode, parameters, variants, value, onChange, readOnly, mayAddValues, lists, lookup, have, fresh, added, showHas, offs, ons, toggleHeld, onDelete, heldFixed }: Shared) {
   // Laid out as the colour × size grid is (3 Dec 2026, the owner: "open in a more structured way"):
   // a dropdown field to pick from, a line of what Save does, and its variants listed under.
   const p = parameters[0]
@@ -1008,6 +1033,7 @@ function Chips({ parentCode, parameters, variants, value, onChange, readOnly, ma
           values={lists[p.id] ?? []}
           isTicked={isOn}
           isMade={(id) => held.has(id)}
+          isFixed={heldFixed ? (id) => held.has(id) : undefined}
           onToggle={toggle}
           readOnly={readOnly}
           mayAdd={mayAddValues}
@@ -1050,6 +1076,7 @@ function Chips({ parentCode, parameters, variants, value, onChange, readOnly, ma
           readOnly={readOnly}
           toggleHeld={toggleHeld}
           onDelete={onDelete}
+          heldFixed={heldFixed}
         />
       )}
     </div>

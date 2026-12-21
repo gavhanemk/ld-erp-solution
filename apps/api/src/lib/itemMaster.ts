@@ -14,6 +14,7 @@ import {
   assertSwitchable,
   assertTickable,
   assertTicksFitVariants,
+  canBecomeParent,
   changeVariants,
   combinationsOf,
   extensionOf,
@@ -25,9 +26,11 @@ import {
   parametersOfCategory,
   planExtension,
   resolveCombinations,
+  shapeOfCombinations,
   styleColourParameters,
   switchOf,
   tickedOf,
+  variantKeyOf,
 } from './variants'
 import { writeAuditLog } from './audit'
 import type { AuthRequest } from '../middleware/auth'
@@ -152,7 +155,7 @@ export async function itemBeforeSave(
   data: Record<string, unknown>,
   before?: Record<string, unknown>,
 ): Promise<{ data: Record<string, unknown>; onSaveError: (err: unknown) => void }> {
-  const { variantValues, variantCombinations, variantSwitch, variantExtend, variantColours, ...rest } = data
+  const { variantValues, variantCombinations, variantSwitch, variantExtend, variantAdopt, variantColours, ...rest } = data
   /*
    * A finished good is its style, one item, its colours its variants (8 Dec
    * 2026): made with the colours ticked on its form, or one that has them
@@ -214,6 +217,35 @@ export async function itemBeforeSave(
     }
     return out
   }
+  /*
+   * An item with stock, orders or documents of its own, given colours on its
+   * Edit (21 Dec 2026, the owner): it stays just as it is, as one of them —
+   * the one picked as its own — under a new item made for them all, and the
+   * colours ticked are added beside it (adoptAsColour, after the save).
+   * Checked now, so a refusal leaves the edit unsaved.
+   */
+  const adopt = combinationsOf([variantAdopt])[0]
+  if (adopt && combos.length) {
+    if (!before?.id) throw new AppError('A new item has nothing of its own to keep: tick its colours and sizes as usual.', 400, 'NOTHING_TO_ADOPT')
+    if (before.parentItemId) throw new AppError('A variant has no variants of its own: its colours and sizes are set on its parent.', 400, 'VARIANT_OF_VARIANT')
+    if (String(out.data.type ?? before.type ?? '') === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
+    if ((out.data.isActive ?? before.isActive) === false) throw new AppError('Tick Active to make its colours and sizes.', 400, 'ITEM_INACTIVE')
+    if (Object.keys(ticked).length) throw new AppError('Tick the new colours and sizes as cells on the matrix.', 400, 'TICKED_WITH_ADOPT')
+    if (await prisma.item.count({ where: { parentItemId: String(before.id) } })) throw new AppError(`${before.code} has colours already: add more in its Colours & sizes.`, 400, 'ALREADY_PARENT')
+    const parameters = await parametersOfCategory(prisma, String(out.data.categoryId ?? before.categoryId ?? ''))
+    const goBy = shapeOfCombinations(parameters, combos)
+    const missing = goBy.find((p) => !adopt[p.id])
+    if (missing) throw new AppError(`Pick which ${missing.name.toLowerCase()} ${before.code} itself is.`, 400, 'ADOPT_INCOMPLETE')
+    if (Object.keys(adopt).some((pid) => !goBy.some((p) => p.id === pid))) {
+      throw new AppError(`${before.code}'s own colour and size must be the same kind as the ones ticked.`, 400, 'ADOPT_SHAPE')
+    }
+    const own = resolveCombinations(String(before.code), parameters, goBy, [adopt], [], false)[0]
+    resolveCombinations(String(before.code), parameters, goBy, combos, [], false)
+    const name = adoptedName(String(out.data.name ?? before.name), own)
+    const taken = await prisma.item.findFirst({ where: { name: { equals: name, mode: 'insensitive' }, NOT: { id: String(before.id) } }, select: { code: true } })
+    if (taken) throw new AppError(`${name} is already another item (${taken.code}): its colours go there. A second item of that name is not made.`, 409, 'ADOPT_NAME_TAKEN')
+    return out
+  }
   if (!Object.keys(ticked).length && !combos.length) return out
   if (before?.parentItemId) throw new AppError('A variant has no variants of its own: its colours and sizes are set on its parent.', 400, 'VARIANT_OF_VARIANT')
   if (String(out.data.type ?? before?.type ?? '') === 'FINISHED_GOOD') throw new AppError("A finished good's colours and sizes come from its style.", 400, 'FG_VARIANTS')
@@ -241,8 +273,16 @@ export async function itemBeforeSave(
       return out
     }
     // An item saved before, ticked on its edit (1 Dec 2026): refused now, before the edit is saved, rather
-    // than by makeVariants after it, which would leave the edit made (its typed colour cleared) and no variants.
-    await assertCanBecomeParent(prisma, { id: String(before.id), code: String(before.code) })
+    // than by makeVariants after it, which would leave the edit made (its typed colour cleared) and no variants —
+    // saying how it can have colours anyway: as one of them (variantAdopt, above).
+    const can = await canBecomeParent(prisma, { id: String(before.id), code: String(before.code) })
+    if (!can.ok) {
+      throw new AppError(
+        `${can.why.split(/, so it can't|\. /)[0]}. Pick which colour ${before.code} itself is, under Colours & sizes: it stays just as it is, as that colour of a new item, and the colours ticked are added beside it.`,
+        409,
+        'PARENT_NEEDS_OWN_COLOUR',
+      )
+    }
   }
   return {
     ...out,
@@ -360,6 +400,89 @@ export function withoutColour(name: string, colour: string): string {
   if (!c) return name
   const plain = name.replace(new RegExp(`\\s*[-–—_/]?\\s*\\(?\\s*${c}\\s*\\)?\\s*$`, 'i'), '').trim()
   return plain || name
+}
+
+/** The name of the new item an item is kept under as one colour: its own name without its colour (and size) on the end. */
+function adoptedName(name: string, own: Array<{ value: { name: string } }>): string {
+  return own.reduce((n, c) => withoutColour(n, c.value.name), name)
+}
+
+/**
+ * An item with stock, orders or documents of its own, kept as one colour of a
+ * new item (21 Dec 2026, the owner): nothing of it moves. The new item takes
+ * its name without its colour ("Cotton Oxford 20s — Navy" → "Cotton Oxford
+ * 20s"), the next code of its category, and its unit, HSN, tax, rate and
+ * sticker settings; the item itself becomes its variant in its own colour,
+ * keeping its code, stock, stickers and every document; and the colours
+ * ticked are made beside it. All together, or none.
+ */
+export async function adoptAsColour(itemId: string, own: Record<string, string>, combinations: ReturnType<typeof combinationsOf>) {
+  for (let attempt = 0; attempt < CODE_ATTEMPTS; attempt += 1) {
+    try {
+      return await prisma.$transaction(
+        async (tx) => {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('ld_erp.items.create')::bigint)`
+          const x = await tx.item.findUniqueOrThrow({ where: { id: itemId }, include: { buyUnits: true } })
+          if (x.parentItemId) throw new AppError(`${x.code} is a colour of another item already.`, 409, 'VARIANT_OF_VARIANT')
+          if (await tx.item.count({ where: { parentItemId: x.id } })) throw new AppError(`${x.code} has colours already.`, 409, 'ALREADY_PARENT')
+          const parameters = await parametersOfCategory(tx, x.categoryId)
+          const goBy = parameters.filter((p) => own[p.id])
+          const values = resolveCombinations(x.code, parameters, goBy, [own], [], false)[0]
+          const valueOf = (code: string) => values.find((c) => c.parameter.code === code)?.value.name ?? null
+          const name = adoptedName(x.name, values)
+          const code = await nextMasterCode('item', { categoryId: x.categoryId }, attempt, tx)
+          const parent = await tx.item.create({
+            data: {
+              code,
+              name,
+              description: x.description,
+              type: x.type,
+              categoryId: x.categoryId,
+              uomId: x.uomId,
+              departmentId: x.departmentId,
+              hsnCode: x.hsnCode,
+              taxRateId: x.taxRateId,
+              tdsSectionId: x.tdsSectionId,
+              standardRate: x.standardRate,
+              designNo: x.designNo,
+              imageUrl: x.imageUrl,
+              packType: x.packType,
+              packUnit: x.packUnit,
+              packQty: x.packQty,
+              contentQty: x.contentQty,
+              contentUnit: x.contentUnit,
+              labelCopies: x.labelCopies,
+              decimalPlaces: x.decimalPlaces,
+              isToolOrDie: x.isToolOrDie,
+              buyUnits: { create: x.buyUnits.map((u) => ({ uomId: u.uomId, factor: u.factor, isDefault: u.isDefault })) },
+            },
+            select: { id: true, code: true, name: true },
+          })
+          // The item itself: its own colour (and size), its name as its new item's — the colour shows beside it, as on every colour.
+          await tx.itemParameterValue.deleteMany({ where: { itemId: x.id, parameterId: { in: goBy.map((p) => p.id) } } })
+          const after = { parentItemId: parent.id, name, color: valueOf('COLOUR') ?? x.color, size: valueOf('SIZE') ?? x.size }
+          await tx.item.update({
+            where: { id: x.id },
+            data: {
+              ...after,
+              variantKey: variantKeyOf(values.map((c) => c.value.id)),
+              parameterValues: { create: values.map((c) => ({ parameterId: c.parameter.id, valueId: c.value.id })) },
+            },
+          })
+          const made = await makeVariantsIn(tx, parent.id, {}, combinations)
+          return {
+            parent,
+            adopted: { id: x.id, code: x.code, before: { parentItemId: null, name: x.name, color: x.color, size: x.size }, after },
+            made: made.made,
+          }
+        },
+        { timeout: 60_000, maxWait: 15_000 },
+      )
+    } catch (err) {
+      if (!isDuplicateCode(err)) throw err
+    }
+  }
+  throw new AppError(`Could not find a free item code after ${CODE_ATTEMPTS} tries. Nothing was changed: save again.`, 409, 'CODE_BUSY')
 }
 
 export function withOwnColour(own: string, colours: string[]): string[] {
@@ -496,6 +619,15 @@ export async function itemAfterSave(saved: Record<string, any>, input: Record<st
   }
   const ticked = tickedOf(input.variantValues)
   const combos = combinationsOf(input.variantCombinations)
+  // Kept as one colour of a new item (21 Dec 2026), checked in itemBeforeSave: the new item, the item itself and the colours ticked.
+  const adopt = combinationsOf([input.variantAdopt])[0]
+  if (before && adopt && combos.length && !saved.parentItemId) {
+    const out = await adoptAsColour(String(saved.id), adopt, combos)
+    await writeAuditLog(req, { module: 'masters', action: 'CREATE', entityType: 'Item', entityId: out.parent.id, after: { ...out.parent, madeFor: `${out.adopted.code} and its colours` } })
+    await writeAuditLog(req, { module: 'masters', action: 'UPDATE', entityType: 'Item', entityId: out.adopted.id, before: out.adopted.before, after: out.adopted.after })
+    for (const v of out.made) await writeAuditLog(req, { module: 'masters', action: 'CREATE', entityType: 'Item', entityId: v.id, after: { ...v, parentItemId: out.parent.id } })
+    return
+  }
   const sw = switchOf(input.variantSwitch)
   const extend = extensionOf(input.variantExtend)
   if (!Object.keys(ticked).length && !combos.length && !hasSwitch(sw) && !hasExtension(extend)) return

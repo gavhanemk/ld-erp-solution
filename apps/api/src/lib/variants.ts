@@ -290,6 +290,21 @@ export async function openDocumentsOn(db: Db, itemId: string): Promise<string[]>
  * item just as it was.
  */
 export async function assertCanBecomeParent(db: Db, item: { id: string; code: string }) {
+  const refused = await parentRefusal(db, item)
+  if (refused) throw refused
+}
+
+/**
+ * Whether the item could become a parent, and if not, why, in words (21 Dec
+ * 2026): for its Edit form, which then offers to keep it as one colour of a
+ * new item instead (adoptAsColour, lib/itemMaster).
+ */
+export async function canBecomeParent(db: Db, item: { id: string; code: string }): Promise<{ ok: true } | { ok: false; why: string; reason: string }> {
+  const refused = await parentRefusal(db, item)
+  return refused ? { ok: false, why: refused.message, reason: refused.code ?? 'PARENT_IN_USE' } : { ok: true }
+}
+
+async function parentRefusal(db: Db, item: { id: string; code: string }): Promise<AppError | null> {
   const [moved, ordered, bom] = await Promise.all([
     db.stockLedger.count({ where: { itemId: item.id } }),
     db.purchaseOrderLine.count({ where: { itemId: item.id } }),
@@ -297,7 +312,7 @@ export async function assertCanBecomeParent(db: Db, item: { id: string; code: st
   ])
   if (moved || ordered || bom) {
     const why = [moved && 'stock entries', ordered && 'purchase order lines', bom && 'BOM lines'].filter(Boolean).join(', ')
-    throw new AppError(
+    return new AppError(
       `${item.code} already has ${why} of its own, so it can't become a parent: they would belong to no colour or size. Set up a new item for its colours and sizes.`,
       409,
       'PARENT_IN_USE',
@@ -306,12 +321,13 @@ export async function assertCanBecomeParent(db: Db, item: { id: string; code: st
   const open = await openDocumentsOn(db, item.id)
   if (open.length) {
     const named = open.slice(0, 6).join(', ') + (open.length > 6 ? ` and ${open.length - 6} more` : '')
-    throw new AppError(
+    return new AppError(
       `${item.code} is on ${open.length === 1 ? 'a document' : 'documents'} not finished yet: ${named}. ${open.length === 1 ? 'It' : 'They'} would be left on no colour or size. Finish, cancel or close ${open.length === 1 ? 'it' : 'them'} first, or set up a new item for its colours and sizes.`,
       409,
       'PARENT_ON_OPEN_DOCUMENTS',
     )
   }
+  return null
 }
 
 /**

@@ -6,6 +6,7 @@ import { Palette } from 'lucide-react'
 import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
 import { isAdminRole } from '@/lib/access'
 import { ItemVariantsDialog } from '@/components/masters/ItemVariantsDialog'
+import { VariantAdopt } from '@/components/masters/VariantAdopt'
 import { VariantExtend } from '@/components/masters/VariantExtend'
 import { VariantMatrix } from '@/components/masters/VariantMatrix'
 import { changesIn, extendedShape, hasChanges, NO_CHANGES, type HeldVariant, type Parameter, type VariantChanges } from '@/components/masters/variantCombos'
@@ -33,6 +34,8 @@ export function VariantPicker({
   locked,
   typedColour,
   code,
+  itemId,
+  itemName = '',
 }: {
   /** The sub-category picked, or the main category when it has none. */
   categoryId: string
@@ -44,6 +47,10 @@ export function VariantPicker({
   typedColour?: string
   /** A saved item's code, for the preview of its variants' codes; none for a new item. */
   code?: string
+  /** A saved item's id: one with stock of its own is kept as one of its colours (VariantAdopt). */
+  itemId?: string
+  /** Its name as typed, for the new item's name. */
+  itemName?: string
 }) {
   const [params, setParams] = useState<Parameter[] | null>(null)
   // The category's own parameters and name, for "Use colours for Fabric".
@@ -51,6 +58,21 @@ export function VariantPicker({
   const [reload, setReload] = useState(0)
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
+  // A saved item: whether it can take colours as it is, or has stock of its own and stays as one of them.
+  const [check, setCheck] = useState<{ ok: boolean; why?: string } | null>(itemId && !locked ? null : { ok: true })
+
+  useEffect(() => {
+    if (!itemId || locked) return
+    let live = true
+    api
+      .get<{ data: { ok: boolean; why?: string } }>(`/masters/items/${itemId}/parent-check`, { fresh: true })
+      .then((r) => live && setCheck(r.data))
+      // Not known: the plain grid, and Save says why if it is refused.
+      .catch(() => live && setCheck({ ok: true }))
+    return () => {
+      live = false
+    }
+  }, [itemId, locked])
 
   useEffect(() => {
     let live = true
@@ -97,7 +119,7 @@ export function VariantPicker({
       </div>
     )
   }
-  if (params === null) return <div className="form-readout text-muted-foreground min-h-[2.625rem] text-sm">Loading its colours and sizes…</div>
+  if (params === null || check === null) return <div className="form-readout text-muted-foreground min-h-[2.625rem] text-sm">Loading its colours and sizes…</div>
   // A fabric or thread whose category has no colours set up yet.
   if (params.length === 0) {
     const name = category?.name || 'This category'
@@ -126,6 +148,19 @@ export function VariantPicker({
   }
 
   const changes = changesIn(value)
+  if (!check.ok && code) {
+    return (
+      <VariantAdopt
+        code={code}
+        name={itemName}
+        why={check.why ?? `${code} has stock of its own`}
+        parameters={params}
+        value={changes}
+        onChange={(next) => onChange(hasChanges(next) ? next : '')}
+        mayAddValues={can('masters', 'create')}
+      />
+    )
+  }
   return (
     <div className="space-y-2">
       {typedColour && (
