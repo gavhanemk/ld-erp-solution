@@ -30,6 +30,45 @@ export function colourFabricProblem(line: CutLine | null | undefined, fabric: Pi
   return reason.trim() ? null : `Say why ${line!.color} is cut from ${fabric!.code}.`
 }
 
+/** The note itself: which fabric is the colour's, and a production manager's reason for another. */
+export function ColourFabricNote({
+  colour,
+  own,
+  fabric,
+  reason,
+  onReason,
+  manager,
+}: {
+  colour: string
+  own: string[]
+  fabric: string
+  reason: string
+  onReason: (v: string) => void
+  manager: boolean
+}) {
+  return (
+    <div className="warn-text mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
+      <p>
+        <b>
+          {fabric} is not {colour}&apos;s fabric.
+        </b>{' '}
+        {colour} is cut from {own.join(' or ')}.
+        {manager ? ' To cut it from this one anyway, say why: it is kept on the lay.' : ' Only a production manager can allow another fabric.'}
+      </p>
+      {manager && (
+        <input
+          className="form-input mt-1.5 h-8 text-xs"
+          value={reason}
+          maxLength={300}
+          placeholder="Why this fabric, e.g. the buyer agreed to it"
+          aria-label="Why this fabric"
+          onChange={(e) => onReason(e.target.value)}
+        />
+      )}
+    </div>
+  )
+}
+
 /** Under the fabric box: which fabric is the colour's, and a production manager's reason for another. */
 export function ColourFabricRule({
   line,
@@ -45,27 +84,7 @@ export function ColourFabricRule({
   manager: boolean
 }) {
   if (!notOwnFabric(line, fabric)) return null
-  return (
-    <div className="warn-text mt-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-      <p>
-        <b>
-          {fabric!.code} is not {line!.color}&apos;s fabric.
-        </b>{' '}
-        {line!.color} is cut from {line!.ownFabricCodes.join(' or ')}.
-        {manager ? ' To cut it from this one anyway, say why: it is kept on the lay.' : ' Only a production manager can allow another fabric.'}
-      </p>
-      {manager && (
-        <input
-          className="form-input mt-1.5 h-8 text-xs"
-          value={reason}
-          maxLength={300}
-          placeholder="Why this fabric, e.g. the buyer agreed to it"
-          aria-label="Why this fabric"
-          onChange={(e) => onReason(e.target.value)}
-        />
-      )}
-    </div>
-  )
+  return <ColourFabricNote colour={line!.color} own={line!.ownFabricCodes} fabric={fabric!.code} reason={reason} onReason={onReason} manager={manager} />
 }
 
 /** The colour's own fabrics first in a fabric list, then the rest. */

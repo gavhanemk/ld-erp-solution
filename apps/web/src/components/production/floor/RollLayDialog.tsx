@@ -9,6 +9,7 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
+import { ColourFabricNote } from './ColourFabricRule'
 
 /*
  * A lay with its rolls recorded (docs/16 Phase 2, R8–R14). The cutter scans
@@ -32,6 +33,8 @@ interface Preview {
   problems: string[]
   oneRoll: boolean
   bundleSize: number | null
+  /** The rolls are not the colour's own fabric (a colour-wise BOM): a production manager's reason is asked for. */
+  colourFabric?: { colour: string; own: string[]; fabric: string } | null
 }
 
 const n = (v: string) => Number(v) || 0
@@ -79,6 +82,8 @@ export function RollLayDialog({
   const [reasons, setReasons] = useState<Reason[]>([])
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
+  // Rolls not of the colour's own fabric (a colour-wise BOM): a production manager's reason, kept on the lay.
+  const [overrideReason, setOverrideReason] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
   const [checking, setChecking] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -113,10 +118,11 @@ export function RollLayDialog({
       }),
       rolls: rows.map((r) => ({ packageId: r.packageId, plies: n(r.plies), endBit: n(r.endBit), damage: n(r.damage), damageReasonId: r.damageReasonId || null, short: n(r.short) })),
       allowExcess: allowExcess && manager,
+      fabricOverrideReason: overrideReason.trim() || null,
       notes: notes.trim() || null,
       clientKey,
     }),
-    [issue, date, contractorId, marker, bundleSize, sizes, perSize, rows, allowExcess, manager, notes, clientKey],
+    [issue, date, contractorId, marker, bundleSize, sizes, perSize, rows, allowExcess, manager, overrideReason, notes, clientKey],
   )
   const ready = rows.length > 0 && n(marker) > 0 && rows.every((r) => n(r.plies) > 0) && body.sizes.some((z) => z.perPly > 0)
 
@@ -415,6 +421,17 @@ export function RollLayDialog({
           <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} aria-label="Note" />
         </label>
       </Section>
+
+      {preview?.colourFabric && (
+        <ColourFabricNote
+          colour={preview.colourFabric.colour}
+          own={preview.colourFabric.own}
+          fabric={preview.colourFabric.fabric}
+          reason={overrideReason}
+          onReason={setOverrideReason}
+          manager={manager}
+        />
+      )}
 
       {preview && (preview.problems.length > 0 || preview.warnings.length > 0) && (
         <div className="space-y-1.5">

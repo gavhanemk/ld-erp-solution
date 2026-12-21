@@ -4295,6 +4295,8 @@ router.get('/bom', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
 
 const similaritySchema = z.object({
   styleId: z.string().optional(), color: z.string().nullable().optional(), excludeId: z.string().optional(),
+  // Every colour ticked on the new BOM (21 Dec 2026): a style BOM is the same target when it covers any of them.
+  colors: z.array(z.string()).max(60).optional(),
   lines: z.array(z.object({ componentItemId: z.string().min(1), departmentId: z.string().nullable().optional(),
     component: z.string().nullable().optional(), qtyPerUnit: z.number().finite().min(0),
     wastagePercent: z.number().finite().min(0).max(100).optional(), unitCost: z.number().finite().min(0).nullable(),
@@ -4309,14 +4311,17 @@ router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthR
   const overlap = ids.length ? await prisma.$queryRaw<Array<{ bomId: string }>>`
     SELECT "bomId" FROM bom_lines WHERE "componentItemId" = ANY(${ids}::text[])
     GROUP BY "bomId" ORDER BY COUNT(DISTINCT "componentItemId") DESC, "bomId" LIMIT 80` : []
-  const sameStyle = input.styleId ? await prisma.bOM.findMany({ where: { styleId: input.styleId, ...(input.color ? bomForAnyColour([input.color]) : { color: null }) }, select: { id: true }, take: 40, orderBy: { createdAt: 'desc' } }) : []
-  const candidates = await prisma.bOM.findMany({ where: { id: { in: [...new Set([...overlap.map(r => r.bomId), ...sameStyle.map(r => r.id)])], not: input.excludeId } }, include: bomInclude })
+  // The colours asked about: every one ticked, else the one given. A retired (obsolete) BOM is never offered.
+  const wanted = (input.colors?.length ? input.colors : input.color ? [input.color] : []).filter((c) => c.trim())
+  const sameStyle = input.styleId ? await prisma.bOM.findMany({ where: { styleId: input.styleId, status: { not: 'OBSOLETE' }, ...(wanted.length ? bomForAnyColour(wanted) : { color: null }) }, select: { id: true }, take: 40, orderBy: { createdAt: 'desc' } }) : []
+  const candidates = await prisma.bOM.findMany({ where: { id: { in: [...new Set([...overlap.map(r => r.bomId), ...sameStyle.map(r => r.id)])], not: input.excludeId }, status: { not: 'OBSOLETE' } }, include: bomInclude })
   const results = candidates.map(bom => {
     const lines: BomComparableLine[] = bom.lines.map(l => ({ componentItemId: l.componentItemId, departmentId: l.departmentId, component: l.component,
       qtyPerUnit: Number(l.qtyPerUnit), wastagePercent: Number(l.wastagePercent), unitCost: l.unitCost == null ? null : Number(l.unitCost),
       sizes: l.sizes.map(s => ({ sizeId: s.sizeId, qtyPerUnit: Number(s.qtyPerUnit) })), colors: l.colors }))
     const comparison = compareBomLines(input.lines, lines)
-    const sameTarget = bom.styleId === input.styleId && (bom.color ?? '') === (input.color ?? '')
+    const covers = bomColoursOf(bom).map((c) => c.toLowerCase())
+    const sameTarget = bom.styleId === input.styleId && (wanted.length ? wanted.some((c) => covers.includes(c.trim().toLowerCase())) : !covers.length)
     return { bom: forViewer(req, bom), comparison, kind: comparison.exact ? sameTarget ? 'EXACT' : 'IDENTICAL_COMPONENTS' : comparison.similar ? 'SIMILAR' : 'SAME_TARGET', sameTarget }
   }).filter(r => r.comparison.similar || r.sameTarget)
     .sort((a,b) => Number(b.comparison.exact) - Number(a.comparison.exact) || b.comparison.score - a.comparison.score || Number(b.sameTarget) - Number(a.sameTarget))

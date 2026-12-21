@@ -1206,11 +1206,16 @@ router.get('/orders/:id/details', requirePermission(MODULE, 'view'), async (req,
             sizes: (line?.sizes ?? []).map((z) => ({ sizeId: z.sizeId, code: z.code, toMake: z.planned, cut: z.cut, qty: Number(mine[z.sizeId] ?? 0) })),
             // A colour without sizes: its pieces as one number, against the same totals.
             line: line ? { toMake: line.totalQty, cut: line.cut } : null,
+            // A colour-wise BOM (21 Dec 2026): the colour and its own fabrics, cut from them only (or another with a reason).
+            colour: line?.color ?? null,
+            ownFabrics: line?.ownFabrics ?? null,
+            ownFabricCodes: line?.ownFabricCodes ?? [],
           }
         }),
       fabrics: prep.fabrics
         .filter((f) => f.issued > 0)
-        .map((f) => ({ itemId: f.itemId, code: f.code, name: f.name, designNo: f.designNo, color: f.color, styleId: f.styleId, uom: f.uom })),
+        // What is left to give of it: issued, less used and wasted, less what cutters hold on lays still out.
+        .map((f) => ({ itemId: f.itemId, code: f.code, name: f.name, designNo: f.designNo, color: f.color, styleId: f.styleId, uom: f.uom, free: f.free })),
     },
   })
 })

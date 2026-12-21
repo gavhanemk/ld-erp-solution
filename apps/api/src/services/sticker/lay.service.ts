@@ -77,6 +77,12 @@ export interface LayCheck {
   problems: string[]
   oneRoll: boolean
   bundleSize: number | null
+  /**
+   * A colour-wise BOM's line cut from rolls not of its own fabric (21 Dec 2026):
+   * the colour, its own fabrics and the rolls' fabric, so the screen can ask a
+   * production manager for the reason. Null when the rolls are its own.
+   */
+  colourFabric: { colour: string; own: string[]; fabric: string } | null
 }
 
 type Held = Awaited<ReturnType<typeof lockPackage>>
@@ -91,7 +97,7 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
   const warnings: string[] = []
   const prep = await cuttingPrep(tx, moId)
   const { mo } = prep
-  const issue = opts.issueId ? await tx.cuttingOrder.findUnique({ where: { id: opts.issueId }, select: { moId: true, moLineId: true, status: true, cutOrderNumber: true, cutterName: true } }) : null
+  const issue = opts.issueId ? await tx.cuttingOrder.findUnique({ where: { id: opts.issueId }, select: { moId: true, moLineId: true, status: true, cutOrderNumber: true, cutterName: true, fabricItemId: true } }) : null
   if (opts.issueId && (!issue || issue.moId !== moId)) throw new AppError('That issue to a cutting contractor was not found', 404, 'NOT_FOUND')
   const lineId = issue?.moLineId ?? data.moLineId ?? (prep.lines.length === 1 ? prep.lines[0].id : null)
   const line = lineId ? prep.lines.find((l) => l.id === lineId) : undefined
@@ -171,6 +177,18 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
   }
   if (items.size > 1) problems.push(`A lay cuts one fabric: ${[...new Set([...pkgs.values()].map((p) => p.item.name))].join(' and ')} are on it.`)
 
+  // A colour-wise BOM (21 Dec 2026): the rolls are the colour's own fabric, or the one its issue went with (allowed
+  // then), or another with a production manager's reason — asked for on the screen, kept on the lay's note.
+  let colourFabric: LayCheck['colourFabric'] = null
+  const rollItem = items.size === 1 ? [...items][0] : null
+  if (line?.ownFabrics && rollItem && !line.ownFabrics.includes(rollItem) && issue?.fabricItemId !== rollItem) {
+    const code = [...pkgs.values()][0].item.code
+    colourFabric = { colour: line.color, own: line.ownFabricCodes, fabric: code }
+    const reason = data.fabricOverrideReason?.trim()
+    if (!reason) problems.push(`${line.color} is cut from its own fabric, ${line.ownFabricCodes.join(' or ')}: ${code} is not ${line.color}'s. A production manager can allow it with a reason.`)
+    else warnings.push(`Cut from ${code} instead of ${line.color}'s own fabric: ${reason}.`)
+  }
+
   // The roll figures and their balance (R10, R11).
   const [endAllowanceCm, tolerance, oneRollPref] = await Promise.all([
     getNumericPreference('stickerEndAllowanceCm', 0),
@@ -245,6 +263,7 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
     problems,
     oneRoll,
     bundleSize,
+    colourFabric,
   }
   return { check, prep, line, contractor, pkgs, issue, itemId: [...items][0] ?? null }
 }

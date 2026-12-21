@@ -13,6 +13,8 @@ interface Match {
   bom: Bom
   comparison: Comparison
   kind: string
+  /** The same style, for any of the colours ticked: a BOM this one would stand beside. */
+  sameTarget?: boolean
 }
 export interface BomReuseHandle {
   checkBeforeSave: (proceed: () => void) => Promise<void>
@@ -20,6 +22,8 @@ export interface BomReuseHandle {
 interface Props {
   styleId: string
   color: string
+  /** Every colour ticked on the new BOM (21 Dec 2026): a style BOM for any of them is the same target. */
+  colours?: string[]
   lines: BomComparableLine[]
   onCopy: (bom: Bom) => void
   source?: Bom | null
@@ -28,7 +32,9 @@ interface Props {
   processLabels: Record<string, string>
   disabled?: boolean
 }
-const nameOf = (b: Bom) => `${b.style?.code ?? 'BOM'} · ${b.color || 'No colour'} · v${b.version}`
+/** Every colour a BOM is for, its first first: one style BOM covers several (8 Dec 2026). */
+const coloursOf = (b: Bom) => [...new Set([b.color ?? '', ...(b.colors ?? [])].filter((c) => c.trim()))]
+const nameOf = (b: Bom) => `${b.style?.code ?? 'BOM'} · ${coloursOf(b).join(', ') || 'No colour'} · v${b.version}`
 const asLines = (b: Bom): BomComparableLine[] =>
   (b.lines ?? []).map((l) => ({
     componentItemId: l.componentItemId,
@@ -41,7 +47,7 @@ const asLines = (b: Bom): BomComparableLine[] =>
   }))
 
 export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReusePanel(
-  { styleId, color, lines, source, onCopy, disabled, itemLabels, processLabels },
+  { styleId, color, colours = [], lines, source, onCopy, disabled, itemLabels, processLabels },
   ref
 ) {
   const panelRef = useRef<HTMLElement>(null)
@@ -60,7 +66,7 @@ export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReuse
   const pendingSave = useRef<(() => void) | null>(null)
   const reviewed = useRef('')
   const checking = useRef(false)
-  const fingerprint = JSON.stringify({ styleId, color, lines, excludeId: source?.id })
+  const fingerprint = JSON.stringify({ styleId, color, colors: colours, lines, excludeId: source?.id })
   const currentFingerprint = useRef(fingerprint)
   currentFingerprint.current = fingerprint
   const lastSuggestions = useRef('')
@@ -215,6 +221,21 @@ export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReuse
             </button>
           </div>
           {error && <p className="text-destructive text-xs">{error}</p>}
+          {(() => {
+            // The style already has a BOM in use for these colours: change that one, rather than make another.
+            const own = matches.find((m) => m.sameTarget && m.bom.status !== 'OBSOLETE')
+            if (!own) return null
+            return (
+              <p className="text-foreground rounded-md bg-amber-500/10 px-2.5 py-1.5 text-xs" data-testid="bom-already-for-colours">
+                <b>
+                  {own.bom.style?.code} already has a BOM for {coloursOf(own.bom).join(', ')}
+                </b>{' '}
+                (v{own.bom.version}, {own.bom.status === 'APPROVED' ? 'approved' : 'a draft'}). To change it, close this and Edit it in the BOM list
+                {own.bom.status === 'APPROVED' ? ': a change to an approved BOM is saved as a new version' : ''}. Use Existing BOM only copies a
+                BOM&apos;s materials into the new one you are making.
+              </p>
+            )
+          })()}
           {matches.slice(0, 3).map((m) => (
             <div
               key={m.bom.id}
@@ -232,7 +253,7 @@ export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReuse
                     : m.kind === 'IDENTICAL_COMPONENTS'
                       ? 'Identical components'
                       : m.kind === 'SAME_TARGET'
-                        ? 'Same style and colour'
+                        ? 'Same style and colours'
                         : `${m.comparison.rows.filter((r) => r.kind !== 'unchanged').length} differences`}{' '}
                   · {formatRupees(Number(m.bom.costPerPiece ?? m.bom.totalCost ?? 0))}
                 </p>
