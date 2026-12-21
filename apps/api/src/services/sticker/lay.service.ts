@@ -59,6 +59,8 @@ export const laySchema = z.object({
   bundleSize: z.number().int().min(1).max(1000).optional(),
   rolls: z.array(layRollSchema).min(1, 'Scan at least one roll').max(100),
   allowExcess: z.boolean().optional(),
+  /** A colour cut from rolls not of its own fabric (colour-wise BOM): a production manager's reason. */
+  fabricOverrideReason: z.string().trim().max(300).nullish(),
   notes: z.string().trim().max(1000).nullish(),
   clientKey: z.string().trim().max(100).nullish(),
 })
@@ -296,6 +298,7 @@ export async function saveLay(tx: Db, moId: string, data: LayInput, userId: stri
       bundleSize: check.bundleSize ?? undefined,
       ...(sized ? { sizes: check.sizes.map((z) => ({ sizeId: z.sizeId!, qty: z.good })) } : { pieces: t.pieces }),
       allowExcess: data.allowExcess,
+      fabricOverrideReason: data.fabricOverrideReason ?? null,
       notes: data.notes ?? null,
       clientKey: data.clientKey ?? null,
       // The lay's own cutter, when picked from the master (R23); else the cutting step's.

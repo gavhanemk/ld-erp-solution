@@ -10,6 +10,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { ContractorPicker } from './ContractorPicker'
 import { pcs, type JobCardDetail } from './types'
+import { ColourFabricRule, colourFabricProblem, notOwnFabric, ownFirst, type CutLine } from './ColourFabricRule'
 
 /**
  * The first entry on a cutting sheet: sizes issued to a cutting contractor —
@@ -27,6 +28,8 @@ interface Fabric extends ShadeFields {
   fabric: boolean
   issued: number
   left: number
+  /** Not yet used, wasted or with cutters on other lays: what may be given now. */
+  free?: number
 }
 
 export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; onClose: () => void; onSaved: (message: string) => void }) {
@@ -41,6 +44,9 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   const [layers, setLayers] = useState('')
   const [fabricItemId, setFabricItemId] = useState('')
   const [fabricGiven, setFabricGiven] = useState('')
+  // This colour's own fabrics (a colour-wise BOM), and a manager's reason for cutting it from another.
+  const [cutLine, setCutLine] = useState<CutLine | null>(null)
+  const [overrideReason, setOverrideReason] = useState('')
   const [qty, setQty] = useState<Record<string, string>>({})
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
@@ -50,12 +56,15 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   useEffect(() => {
     let alive = true
     api
-      .get<{ data: { fabrics: Fabric[] } }>(`/production/orders/${d.mo.id}/cutting`)
+      .get<{ data: { fabrics: Fabric[]; lines: CutLine[] } }>(`/production/orders/${d.mo.id}/cutting`)
       .then((res) => {
         if (!alive) return
-        const list = res.data.fabrics.filter((f) => f.issued > 0)
+        const line = res.data.lines.find((l) => l.id === d.card.moLineId) ?? null
+        // The colour's own fabric first (a colour-wise BOM), then the rest.
+        const list = ownFirst(res.data.fabrics.filter((f) => f.issued > 0), line)
+        setCutLine(line)
         setFabrics(list)
-        const first = list.find((f) => f.fabric) ?? list[0]
+        const first = (line?.ownFabrics ? list.find((f) => line.ownFabrics!.includes(f.itemId)) : undefined) ?? list.find((f) => f.fabric) ?? list[0]
         if (first) setFabricItemId(first.itemId)
       })
       .catch(() => alive && setError('Could not load the fabric issued to the order.'))
@@ -102,9 +111,19 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   const total = sizes.reduce((s, z) => s + n(qty[z.id]), 0)
   const over = sizes.find((z) => n(qty[z.id]) > z.left)
   const manager = can('production', 'approve')
+  const picked = fabrics.find((f) => f.itemId === fabricItemId)
+  // A colour-wise BOM: the colour's own fabric issued, the fabric its own (or a manager's reason), no more given than is left.
+  const ownIssued = !cutLine?.ownFabrics || fabrics.some((f) => cutLine.ownFabrics!.includes(f.itemId) && f.issued > 0)
+  const overGiven = !!cutLine?.ownFabrics && !!picked && picked.free != null && Number(fabricGiven) > picked.free + 1e-9
   const blocker = !d.materials.issued
     ? 'The order’s materials have not been issued yet.'
-    : !cutterName.trim()
+    : !ownIssued && !(notOwnFabric(cutLine, picked) && overrideReason.trim())
+      ? `${cutLine!.color}’s fabric (${cutLine!.ownFabricCodes.join(', ')}) has not been issued to the order yet.`
+      : colourFabricProblem(cutLine, picked, overrideReason, manager)
+        ? colourFabricProblem(cutLine, picked, overrideReason, manager)
+        : overGiven
+          ? `Only ${picked!.free} ${picked!.uom ?? ''} of ${picked!.code} is left to give.`
+          : !cutterName.trim()
       ? 'Name the cutting contractor.'
       : !total
         ? 'Enter the pieces of each size issued for cutting.'
@@ -126,6 +145,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
         noOfLayers: layers ? Number(layers) : null,
         fabricItemId: fabricItemId || null,
         fabricGiven: fabricGiven ? Number(fabricGiven) : null,
+        ...(notOwnFabric(cutLine, picked) && overrideReason.trim() ? { fabricOverrideReason: overrideReason.trim() } : {}),
         planned: sizes.map((z) => ({ sizeId: z.id, qty: n(qty[z.id]) })).filter((z) => z.qty > 0),
         allowExcess: allowExcess && manager,
         notes: notes.trim() || null,
@@ -189,7 +209,18 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
               <option value="">—</option>
               {fabrics.map((f) => (
                 // The code and the design and colour under the name, searched too.
-                <option key={f.itemId} value={f.itemId} data-sub={[f.code, `${f.left} ${f.uom ?? ''} not yet used`, itemShade(f)].filter(Boolean).join(' · ')}>
+                <option
+                  key={f.itemId}
+                  value={f.itemId}
+                  data-sub={[
+                    cutLine?.ownFabrics ? (cutLine.ownFabrics.includes(f.itemId) ? `${cutLine.color}’s fabric` : `not ${cutLine.color}’s`) : null,
+                    f.code,
+                    `${f.free ?? f.left} ${f.uom ?? ''} left`,
+                    itemShade(f),
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                >
                   {f.name}
                 </option>
               ))}
@@ -200,7 +231,16 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
           <label className="block">
             <span className="form-label">Fabric given{fabric?.uom ? ` (${fabric.uom})` : ''}</span>
             <StepInput decimals className="form-input text-right tabular-nums" value={fabricGiven} placeholder="0" onValueChange={setFabricGiven} aria-label="Fabric given" />
+            {/* What may still be given: issued, less used and wasted, less what other cutters hold. */}
+            {cutLine?.ownFabrics && fabric?.free != null && (
+              <span className={`mt-1 block text-xs ${overGiven ? 'warn-text' : 'text-muted-foreground'}`}>
+                {fabric.free} {fabric.uom ?? ''} left to give
+              </span>
+            )}
           </label>
+          <div className="sm:col-span-2 lg:col-span-4">
+            <ColourFabricRule line={cutLine} fabric={fabric} reason={overrideReason} onReason={setOverrideReason} manager={manager} />
+          </div>
           <label className="block sm:col-span-2 lg:col-span-4">
             <span className="form-label">Note</span>
             <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />

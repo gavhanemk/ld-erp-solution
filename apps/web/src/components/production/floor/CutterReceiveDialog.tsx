@@ -9,6 +9,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { fabricQty, newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
+import { ColourFabricRule, colourFabricProblem, notOwnFabric, ownFirst, type CutLine } from './ColourFabricRule'
 
 /**
  * What came back cut from a cutting contractor, against what was issued to
@@ -50,6 +51,9 @@ export function CutterReceiveDialog({
   const [bundleSize, setBundleSize] = useState(String(DEFAULT_BUNDLE))
   const [fabrics, setFabrics] = useState<Fabric[]>([])
   const [fabricItemId, setFabricItemId] = useState(issue.fabricItem?.id ?? '')
+  // This colour's own fabrics (a colour-wise BOM), and a manager's reason for another than the lay went with.
+  const [cutLine, setCutLine] = useState<CutLine | null>(null)
+  const [overrideReason, setOverrideReason] = useState('')
   // What the contractor was given with the lay: as issued, or put in here when it was left off.
   const [fabricGiven, setFabricGiven] = useState(num(issue.fabricIssued))
   const [fabricUsed, setFabricUsed] = useState(num(issue.fabricIssued))
@@ -63,12 +67,15 @@ export function CutterReceiveDialog({
   useEffect(() => {
     let alive = true
     api
-      .get<{ data: { fabrics: Fabric[] } }>(`/production/orders/${d.mo.id}/cutting`)
+      .get<{ data: { fabrics: Fabric[]; lines: CutLine[] } }>(`/production/orders/${d.mo.id}/cutting`)
       .then((res) => {
         if (!alive) return
-        const list = res.data.fabrics.filter((f) => f.issued > 0)
+        const line = res.data.lines.find((l) => l.id === d.card.moLineId) ?? null
+        const list = ownFirst(res.data.fabrics.filter((f) => f.issued > 0), line)
+        setCutLine(line)
         setFabrics(list)
-        setFabricItemId((cur) => cur || (list.find((f) => f.fabric) ?? list[0])?.itemId || '')
+        const own = line?.ownFabrics ? list.find((f) => line.ownFabrics!.includes(f.itemId)) : undefined
+        setFabricItemId((cur) => cur || (own ?? list.find((f) => f.fabric) ?? list[0])?.itemId || '')
       })
       .catch(() => alive && setError('Could not load the fabric issued to the order.'))
     return () => {
@@ -100,10 +107,13 @@ export function CutterReceiveDialog({
           ? { warn: true, text: `Used and waste come to ${fabricQty(-leftOver!, unit)} more than the ${fabricQty(given, unit)} given — check the figures.` }
           : { warn: false, text: `All ${fabricQty(given, unit)} given is accounted for: used and waste.` }
 
+  // Another fabric than the lay went with, not the colour's own: a production manager's reason (a colour-wise BOM).
+  const fabricRule = fabricItemId !== (issue.fabricItem?.id ?? '') ? colourFabricProblem(cutLine, fabric, overrideReason, manager) : null
   /** What is wrong as filled, each shown under its own box; Save goes to the first. */
   const problems: Array<{ at: string; text: string }> = [
     ...(!total ? [{ at: 'receive-pieces', text: 'Enter the pieces received cut, by size.' }] : []),
     ...(!fabricItemId ? [{ at: 'receive-fabric', text: 'Say which fabric was cut.' }] : []),
+    ...(fabricRule ? [{ at: 'receive-fabric', text: fabricRule }] : []),
   ]
   const problemAt = (at: string) => {
     const p = problems.find((x) => x.at === at)
@@ -130,6 +140,7 @@ export function CutterReceiveDialog({
         planned: Object.entries(planned).map(([sizeId, q]) => ({ sizeId, qty: Number(q) })),
         sizes: sizes.map((z) => ({ sizeId: z.id, qty: n(qty[z.id]) })).filter((z) => z.qty > 0),
         allowExcess: allowExcess && manager,
+        ...(notOwnFabric(cutLine, fabric) && overrideReason.trim() ? { fabricOverrideReason: overrideReason.trim() } : {}),
         notes: notes.trim() || null,
         clientKey,
       })
@@ -192,6 +203,9 @@ export function CutterReceiveDialog({
             </SmartSelect>
             {/* The box shows the name only: which design and colour was picked, under it. */}
             {fabric && itemShade(fabric) && <span className="text-muted-foreground mt-1 block text-xs">{itemShade(fabric)}</span>}
+            {fabricItemId !== (issue.fabricItem?.id ?? '') && (
+              <ColourFabricRule line={cutLine} fabric={fabric} reason={overrideReason} onReason={setOverrideReason} manager={manager} />
+            )}
             {problemAt('receive-fabric')}
           </label>
           <label className="block">

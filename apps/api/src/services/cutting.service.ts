@@ -9,6 +9,7 @@ import { nextChallanNo } from './challanNo'
 import { syncProgress } from './floor.service'
 import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
 import { captureFields, captureOf } from './sticker/floorCapture'
+import { bomByColour, linesForColour } from '../lib/bomColours'
 
 /**
  * Cutting, recorded against a manufacturing order — the cutting document.
@@ -79,6 +80,8 @@ export const cuttingSchema = z.object({
   pieces: z.number().int().min(0).optional(),
   /** Cut more than the order plans — an allowance — with a manager's say-so. */
   allowExcess: z.boolean().optional(),
+  /** A colour cut from a fabric not its own on a colour-wise BOM: a production manager's reason, kept on the lay. */
+  fabricOverrideReason: z.string().trim().max(300).optional().nullable(),
   /** Put the cut panels into a store, as this semi-finished item (orders without a route only). */
   panelItemId: z.string().optional().nullable(),
   panelWarehouseId: z.string().optional().nullable(),
@@ -110,6 +113,8 @@ export async function cuttingPrep(db: Db, moId: string) {
           totalQty: true,
           style: { select: { code: true, name: true } },
           sizes: { select: { sizeId: true, qty: true, size: { select: { code: true, sequence: true } } } },
+          // Its BOM's lines and their colours: on a colour-wise BOM a colour is cut from its own fabric.
+          bom: { select: { lines: { select: { componentItemId: true, colors: true, componentItem: { select: { code: true, category: { select: { name: true, parent: { select: { name: true } } } } } } } } } },
         },
       },
       steps: { orderBy: { sequence: 'asc' }, select: { id: true, name: true, kind: true } },
@@ -212,6 +217,10 @@ export async function cuttingPrep(db: Db, moId: string) {
       // until one of them goes back to the store.
       const owners = [...f.owners.values()].filter((o) => o.issued > 0.0005)
       const only = owners.length === 1 ? owners[0] : null
+      // Given to cutters on lays still out (not yet used or wasted): not free to give again.
+      const withCutters = round3(
+        mo.cuttingOrders.filter((c) => c.fabricItemId === f.itemId && c.status === 'IN_PROGRESS').reduce((s, c) => s + Number(c.fabricIssued ?? 0), 0),
+      )
       return {
         itemId: f.itemId,
         code: f.code,
@@ -227,6 +236,8 @@ export async function cuttingPrep(db: Db, moId: string) {
         mixed: owners.length > 1 ? owners.map((o) => o.name) : null,
         accounted,
         left: round3(f.issued - accounted),
+        withCutters,
+        free: round3(f.issued - accounted - withCutters),
       }
     })
     // Same-name fabrics (one per design and colour) side by side, in code order.
@@ -254,11 +265,15 @@ export async function cuttingPrep(db: Db, moId: string) {
     const mine = mo.cuttingOrders.filter((c) => c.moLineId === l.id)
     const cutBySize = new Map<string, number>()
     for (const c of mine) for (const [sizeId, qty] of Object.entries(breakupOf(c.sizeBreakup))) cutBySize.set(sizeId, (cutBySize.get(sizeId) ?? 0) + Number(qty))
+    // A colour-wise BOM (21 Dec 2026): this colour's own fabrics, what it is cut from. Null: any fabric issued, as before.
+    const own = l.bom && bomByColour(l.bom.lines) ? linesForColour(l.bom.lines, l.color).filter((b) => isFabric(b.componentItem.category)) : null
     return {
       id: l.id,
       style: l.style,
       color: l.color,
       totalQty: l.totalQty,
+      ownFabrics: own ? [...new Set(own.map((b) => b.componentItemId))] : null,
+      ownFabricCodes: own ? [...new Set(own.map((b) => b.componentItem.code))] : [],
       cut: mine.reduce((s, c) => s + c.actualPieces, 0),
       sizes: [...l.sizes]
         .sort((a, b) => a.size.sequence - b.size.sequence)
@@ -332,6 +347,8 @@ export const cutterIssueSchema = z.object({
   /** Pieces to cut, for a line without sizes. */
   pieces: z.number().int().min(0).optional(),
   allowExcess: z.boolean().optional(),
+  /** A colour given a fabric not its own on a colour-wise BOM: a production manager's reason, kept on the lay. */
+  fabricOverrideReason: z.string().trim().max(300).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
 })
 
@@ -396,6 +413,41 @@ export async function contractorsFor(db: Db, operationId: string) {
 }
 
 type PrepLine = Awaited<ReturnType<typeof cuttingPrep>>['lines'][number]
+type PrepFabric = Awaited<ReturnType<typeof cuttingPrep>>['fabrics'][number]
+
+/**
+ * A colour is cut from its own fabric (colour-wise BOM, 21 Dec 2026): another
+ * fabric only with a production manager's reason, which is kept on the lay's
+ * note. Returns that note, or null. A line whose BOM is not colour-wise may be
+ * cut from any fabric issued to the order, as before.
+ */
+function colourFabricNote(line: PrepLine, fabric: Pick<PrepFabric, 'itemId' | 'code'> | undefined, reason: string | null | undefined, mayApprove: boolean): string | null {
+  if (!line.ownFabrics || !fabric || line.ownFabrics.includes(fabric.itemId)) return null
+  const own = line.ownFabricCodes.join(' or ')
+  if (!reason?.trim()) {
+    throw new AppError(`${line.color} is cut from its own fabric, ${own}: ${fabric.code} is not ${line.color}'s. A production manager can allow it with a reason.`, 400, 'WRONG_COLOUR_FABRIC')
+  }
+  if (!mayApprove) throw new AppError(`Cutting ${line.color} from ${fabric.code} instead of its own fabric needs a production manager.`, 403, 'NEEDS_APPROVAL')
+  return `Cut from ${fabric.code} instead of ${line.color}'s own fabric (${own}): ${reason.trim()}`
+}
+
+/**
+ * The fabric given to a cutter on a colour-wise BOM's line: no more than is
+ * left of it — issued to the order, less what lays used and wasted, less what
+ * other cutters still hold (`alsoFree`: this lay's own, when it is changed).
+ */
+function checkFabricGiven(line: PrepLine, fabric: PrepFabric | undefined, given: number | null | undefined, moNumber: string, alsoFree = 0) {
+  if (!line.ownFabrics || !fabric || !given) return
+  const free = round3(fabric.free + alsoFree)
+  if (given > free + 1e-9) {
+    const unit = fabric.uom ? ` ${fabric.uom}` : ''
+    throw new AppError(
+      `${fabric.issued}${unit} of ${fabricWords(fabric)} issued to ${moNumber}: ${fabric.accounted}${unit} used and wasted, ${round3(fabric.withCutters - alsoFree)}${unit} with cutters on other lays, so ${free}${unit} is left. ${given}${unit} is more than that.`,
+      400,
+      'MORE_THAN_LEFT',
+    )
+  }
+}
 
 /**
  * The pieces on one lay, by size, checked against what is left of each size:
@@ -456,6 +508,17 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
   }
   if (d.allowExcess && !opts.mayApprove) throw new AppError('Cutting more than the order plans needs a production manager.', 403, 'NEEDS_APPROVAL')
   const excessOk = !!(d.allowExcess && opts.mayApprove)
+  // A colour-wise BOM: nothing goes to a cutter for a colour until its own fabric is issued (or another is allowed).
+  if (line.ownFabrics && !prep.fabrics.some((f) => line.ownFabrics!.includes(f.itemId) && f.issued > 0) && !(d.fabricItemId && d.fabricOverrideReason?.trim())) {
+    throw new AppError(
+      `${line.color}'s fabric (${line.ownFabricCodes.join(', ')}) has not been issued to ${mo.moNumber} yet. Have the store issue it on the order's requisition before cutting ${line.color}.`,
+      409,
+      'COLOUR_FABRIC_NOT_ISSUED',
+    )
+  }
+  const fabric = prep.fabrics.find((f) => f.itemId === d.fabricItemId)
+  const override = colourFabricNote(line, fabric, d.fabricOverrideReason, !!opts.mayApprove)
+  checkFabricGiven(line, fabric, d.fabricGiven, mo.moNumber)
 
   // With the contractors still: issued and not yet received back.
   const open = prep.cuttings.filter((c) => c.moLineId === line.id && c.status === 'IN_PROGRESS')
@@ -478,7 +541,7 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
       plannedPieces: pieces,
       actualPieces: 0,
       status: 'IN_PROGRESS',
-      notes: d.notes ?? null,
+      notes: [d.notes, override].filter(Boolean).join(' · ') || null,
       createdById: userId,
     },
   })
@@ -504,6 +567,7 @@ export const cutterIssueDetailsSchema = cutterIssueSchema
     planned: true,
     pieces: true,
     allowExcess: true,
+    fabricOverrideReason: true,
   })
   .extend({ id: z.string().min(1) })
 
@@ -535,7 +599,7 @@ export async function updateCutterIssue(
   d: z.infer<typeof cutterIssueDetailsSchema>,
   opts: { mayApprove?: boolean; saving?: Map<string, LayHolding> } = {},
 ) {
-  const issue = await tx.cuttingOrder.findUnique({ where: { id: d.id }, select: { id: true, moId: true, moLineId: true, status: true, cutOrderNumber: true } })
+  const issue = await tx.cuttingOrder.findUnique({ where: { id: d.id }, select: { id: true, moId: true, moLineId: true, status: true, cutOrderNumber: true, fabricItemId: true, fabricIssued: true } })
   if (!issue || issue.moId !== moId) throw new AppError('That issue to a cutting contractor is not on this order', 404, 'NOT_FOUND')
   if (issue.status !== 'IN_PROGRESS') {
     throw new AppError(`${issue.cutOrderNumber} is ${issue.status === 'CANCELLED' ? 'cancelled' : 'already received'}, so it can no longer be changed.`, 409, 'NOT_WITH_CUTTER')
@@ -543,9 +607,18 @@ export async function updateCutterIssue(
   const changingPieces = d.planned !== undefined || d.pieces !== undefined
   // Pieces are checked against the other lays, so the order is locked first, as an issue does.
   if (changingPieces) await lockMo(tx, moId)
-  const prep = d.fabricItemId || changingPieces ? await cuttingPrep(tx, moId) : null
+  const prep = d.fabricItemId || changingPieces || d.fabricGiven ? await cuttingPrep(tx, moId) : null
   if (prep && d.fabricItemId && !prep.fabrics.some((f) => f.itemId === d.fabricItemId && f.issued > 0)) {
     throw new AppError(`That fabric has not been issued to ${prep.mo.moNumber}. Issue it on the order's requisition first.`, 400, 'FABRIC_NOT_ISSUED')
+  }
+  // A colour-wise BOM's line: its own fabric, or another with a manager's reason; no more than is left of it.
+  let override: string | null = null
+  const layLine = prep ? prep.lines.find((l) => l.id === issue.moLineId) : undefined
+  if (prep && layLine) {
+    const fabric = prep.fabrics.find((f) => f.itemId === (d.fabricItemId || issue.fabricItemId))
+    if (d.fabricItemId && d.fabricItemId !== issue.fabricItemId) override = colourFabricNote(layLine, fabric, d.fabricOverrideReason, !!opts.mayApprove)
+    // This lay's own given counts back in when its fabric stays the same.
+    checkFabricGiven(layLine, fabric, d.fabricGiven, prep.mo.moNumber, fabric && fabric.itemId === issue.fabricItemId ? Number(issue.fabricIssued ?? 0) : 0)
   }
   let pieces: { plannedBreakup?: Breakup; plannedPieces: number } | null = null
   if (prep && changingPieces) {
@@ -570,7 +643,7 @@ export async function updateCutterIssue(
       noOfLayers: d.noOfLayers ?? null,
       fabricItemId: d.fabricItemId || null,
       fabricIssued: d.fabricGiven ?? null,
-      notes: d.notes || null,
+      notes: [d.notes, override].filter(Boolean).join(' · ') || null,
     },
   })
 }
@@ -730,6 +803,12 @@ export async function createCutting(
   if (!line && mo.routed) {
     if (prep.lines.length !== 1) throw new AppError('Say which line — style and colour — was cut.', 400, 'NO_LINE')
     line = prep.lines[0]
+  }
+  // A colour-wise BOM: cut from the colour's own fabric, or another with a manager's reason (the
+  // reason given at issue stands when the fabric is the one it was issued with).
+  if (line && !(issue && issue.fabricItemId === fabric.itemId)) {
+    const override = colourFabricNote(line, fabric, data.fabricOverrideReason, !!opts.mayApprove)
+    if (override) data = { ...data, notes: [data.notes, override].filter(Boolean).join(' · ') }
   }
   const excessOk = !!(data.allowExcess && opts.mayApprove)
   if (data.allowExcess && !opts.mayApprove) throw new AppError('Cutting more than the order plans needs a production manager.', 403, 'NEEDS_APPROVAL')
