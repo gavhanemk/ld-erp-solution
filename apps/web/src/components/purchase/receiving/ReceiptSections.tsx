@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, ClipboardList, Layers, Loader2, MapPin, PackageCheck, Paperclip, Pencil, Truck, X } from 'lucide-react'
+import { AlertCircle, ClipboardList, FileText, Layers, Loader2, MapPin, PackageCheck, Paperclip, Pencil, Receipt, Truck, User, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { Section } from '@/components/purchase/Section'
@@ -89,10 +89,11 @@ export function ReceiptWindow({
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       {/* `h-full`, not a cap: filling the height makes the margin the padding and nothing else. */}
-      <div ref={dialogRef} className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby={titleId}>
+      <div ref={dialogRef} className="glass-card po-form purchase-sheet flex h-full max-h-full w-full flex-col overflow-hidden" role="dialog" aria-modal="true" aria-labelledby={titleId}>
         {/* Header — stays put while the body scrolls, so it is always clear
-          what is being filled in and Save is always one press away. */}
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+          what is being filled in. Only the ✕ up here, as on the order (21 Dec
+          2026, the owner's reference): the ways to save are at the foot. */}
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <PackageCheck size={19} className="text-primary" />
@@ -105,13 +106,6 @@ export function ReceiptWindow({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {draftAction && <div className="hidden md:block">{draftAction}</div>}
-            <div className="hidden md:block">
-              <button className="btn-primary" onClick={onSave} disabled={saveDisabled}>
-                {icon}
-                {saveLabel}
-              </button>
-            </div>
             <button onClick={onClose} className="btn-ghost p-2" aria-label="Close">
               <X size={18} />
             </button>
@@ -119,12 +113,11 @@ export function ReceiptWindow({
         </div>
 
         {/* Body — the only thing that scrolls */}
-        <div className="flex-1 space-y-2 overflow-y-auto px-4 py-2.5">{children}</div>
+        <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">{children}</div>
 
         {/* Footer — pinned, so Save stays one press away no matter how far
-          the body has scrolled. Repeated from the header's own button, which
-          a phone hides. */}
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-3 border-t px-5 py-3.5">
+          the body has scrolled. */}
+        <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-3 border-t px-5 py-3.5">
           <button className="btn-secondary" onClick={onClose} disabled={saving}>
             Cancel
           </button>
@@ -253,21 +246,23 @@ export function ReceiptFacts({
   const supplier = (
     <label key="supplier" className="block">
       <span className="form-label">Supplier Name</span>
-      {supplierField}
+      <IconField icon={User}>{supplierField}</IconField>
     </label>
   )
   const vehicle = (
     <label key="vehicle" className="block">
       <span className="form-label">Vehicle number</span>
       {/* This supplier's vehicles from before, or a new one typed (owner, 10 Dec 2026). */}
-      <SupplierVehicleInput
-        className="form-input h-9"
-        supplierId={supplierId}
-        supplierName={supplierName}
-        value={vehicleNo}
-        onChange={onVehicleNo}
-        emptyHint={supplierFirst ? 'Pick the supplier first' : undefined}
-      />
+      <IconField icon={Truck}>
+        <SupplierVehicleInput
+          className="form-input h-9"
+          supplierId={supplierId}
+          supplierName={supplierName}
+          value={vehicleNo}
+          onChange={onVehicleNo}
+          emptyHint={supplierFirst ? 'Pick the supplier first' : undefined}
+        />
+      </IconField>
     </label>
   )
   const date = (
@@ -283,7 +278,7 @@ export function ReceiptFacts({
     </label>
   )
   return (
-    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+    <div className="grid gap-x-6 gap-y-4 sm:grid-cols-2 lg:grid-cols-3">
       <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 sm:contents">
         {supplierFirst ? [supplier, grn, po] : [grn, po, supplier]}
       </div>
@@ -463,17 +458,9 @@ export function PaperworkSection({
   const paper = (
     label: string,
     field: keyof Delivery,
-    opts: { type?: string; placeholder?: string; help?: ReactNode; min?: number; required?: boolean } = {},
-  ) => (
-    <label className="block">
-      <span className="form-label">
-        {label}
-        {opts.required && (
-          <span className="ml-0.5 text-red-400" aria-hidden>
-            *
-          </span>
-        )}
-      </span>
+    opts: { type?: string; placeholder?: string; help?: ReactNode; min?: number; required?: boolean; icon?: typeof User } = {},
+  ) => {
+    const box = (
       <input
         id={idPrefix ? `${idPrefix}-${field}` : undefined}
         type={opts.type ?? 'text'}
@@ -492,9 +479,23 @@ export function PaperworkSection({
         }}
         placeholder={opts.placeholder}
       />
-      {opts.help && <span className="form-help">{opts.help}</span>}
-    </label>
-  )
+    )
+    return (
+      <label className="block">
+        <span className="form-label">
+          {label}
+          {opts.required && (
+            <span className="ml-0.5 text-red-400" aria-hidden>
+              *
+            </span>
+          )}
+        </span>
+        {/* An icon in the boxes that hold a name or a number, as on the order (21 Dec 2026). */}
+        {opts.icon ? <IconField icon={opts.icon}>{box}</IconField> : box}
+        {opts.help && <span className="form-help">{opts.help}</span>}
+      </label>
+    )
+  }
 
   return (
     <Section
@@ -506,16 +507,17 @@ export function PaperworkSection({
       summary="Challan number and date needed — gate entry and the supplier's bill optional"
     >
       {/* `auto-fit`, not a fixed two columns: one column on a phone too narrow for two. */}
-      <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-2.5 lg:grid-cols-4">
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(105px,1fr))] gap-x-6 gap-y-4 lg:grid-cols-4">
         {paper('Gate entry number', 'gateEntryNo')}
         {paper('Gate entry date', 'gateEntryDate', { type: 'date' })}
         {paper('Challan number', 'challanNo', {
           required: true,
+          icon: FileText,
           help: challanTaken ? <span className="text-destructive">{challanTaken}</span> : 'A range is fine when one delivery covers several',
         })}
         {paper('Challan date', 'challanDate', { type: 'date', required: true })}
 
-        {paper('Supplier bill number', 'supplierInvoiceNo', { help: 'What accounts will book the bill against' })}
+        {paper('Supplier bill number', 'supplierInvoiceNo', { help: 'What accounts will book the bill against', icon: Receipt })}
         {paper('Supplier bill date', 'supplierInvoiceDate', { type: 'date' })}
         {paper('Packages', 'packageCount', {
           type: 'number',
@@ -528,10 +530,10 @@ export function PaperworkSection({
           min: 0,
         })}
 
-        {paper('Driver name', 'driverName')}
-        {paper('Client name', 'clientName')}
-        {paper('Ordered by', 'orderedBy')}
-        {paper('Reference', 'referenceNo')}
+        {paper('Driver name', 'driverName', { icon: User })}
+        {paper('Client name', 'clientName', { icon: User })}
+        {paper('Ordered by', 'orderedBy', { icon: User })}
+        {paper('Reference', 'referenceNo', { icon: FileText })}
       </div>
     </Section>
   )
@@ -602,7 +604,7 @@ export function ArrivedLines({
   return (
     <>
       <div className="border-border hidden overflow-x-auto rounded-lg border sm:block">
-        <table className="data-table table-compact w-full min-w-[1180px] table-fixed">
+        <table className="sheet-table data-table table-compact w-full min-w-[1180px] table-fixed">
           <colgroup>
             <col style={{ width: '19%' }} />
             <col style={{ width: '8%' }} />
@@ -788,7 +790,7 @@ export function OverOrderSection({ overLines, reasons, onReason }: { overLines: 
         <p className="text-muted-foreground mt-0.5 text-xs">These lines brought more than the order needs. You can write why for each (optional).</p>
       </div>
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[34rem] text-sm">
+        <table className="sheet-table w-full min-w-[34rem] text-sm">
           <thead>
             <tr className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
               <th className="px-3 py-1.5 text-left">Item</th>
@@ -856,7 +858,7 @@ export function ShortLinesSection({
         <h4 className="text-foreground text-sm font-semibold">Less than ordered arrived</h4>
         <p className="text-muted-foreground mt-0.5 text-xs">If the balance will not come, tick it to close it. The order will stop waiting for it.</p>
       </div>
-      <table className="w-full text-sm">
+      <table className="sheet-table w-full text-sm">
         <thead>
           <tr className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
             <th className="px-3 py-1.5 text-left">Item</th>

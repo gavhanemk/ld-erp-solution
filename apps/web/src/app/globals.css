@@ -1131,6 +1131,10 @@
   .purchase-sheet .sheet-table td + td {
     border-left: 1px solid hsl(var(--border) / 0.7);
   }
+  /* A box with an icon in it (FormBits IconField) clears the icon by itself. */
+  .purchase-sheet .icon-field .form-input {
+    padding-left: 2.25rem;
+  }
   .purchase-sheet .sheet-foot :is(.btn-primary, .btn-secondary) {
     @apply h-11 rounded-xl px-5 text-[15px];
   }
