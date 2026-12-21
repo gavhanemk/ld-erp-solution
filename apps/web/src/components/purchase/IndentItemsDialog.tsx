@@ -3,12 +3,13 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
-import { X, Loader2, AlertCircle, Search } from 'lucide-react'
+import { X, Loader2, AlertCircle, ClipboardList, Inbox, Plus, Search } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { useEscape } from '@/lib/useEscape'
 import { formatDate } from '@/lib/utils'
 import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
+import { Section } from '@/components/purchase/Section'
 
 /**
  * Picking the order's items off the indents that asked for them.
@@ -343,218 +344,234 @@ export function IndentItemsDialog({
    * it means the window, and the offset below is applied once.
    */
   return createPortal(
-    <div className="fixed inset-0 z-[60] flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
+    /* The purchase windows' look (21 Dec 2026): a window over the order, sized
+      to what it holds — an empty list is a short card, not a screen of grey. */
+    <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-6">
       <div
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+        className="glass-card po-form purchase-sheet flex max-h-full w-full max-w-6xl flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="indent-items-title"
       >
-        <div className="border-border flex shrink-0 items-center gap-3 border-b px-4 py-3">
-          <div className="min-w-0">
-            <h3 id="indent-items-title" className="text-foreground text-base font-semibold">
-              Select from indent
-            </h3>
-            <p className="text-muted-foreground text-xs">
-              What production has asked for and nobody has ordered yet, under the customer&apos;s order it is for
-            </p>
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+          <div className="flex min-w-0 items-center gap-3">
+            <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
+              <ClipboardList size={19} className="text-primary" />
+            </div>
+            <div className="min-w-0">
+              <h2 id="indent-items-title" className="text-foreground truncate text-xl font-semibold tracking-tight">
+                Select from indent
+              </h2>
+              <p className="text-muted-foreground mt-0.5 text-[13px]">
+                What production has asked for and nobody has ordered yet, under the customer&apos;s order it is for
+              </p>
+            </div>
           </div>
-          <button
-            className="btn-ghost ml-auto shrink-0 p-1.5"
-            onClick={onClose}
-            aria-label="Close indent items"
-          >
+          <button className="btn-ghost shrink-0 p-2" onClick={onClose} aria-label="Close indent items">
             <X size={18} />
           </button>
         </div>
 
-        <div className="border-border flex shrink-0 flex-wrap items-center gap-3 border-b px-4 py-2.5">
-          <div className="border-field-edge bg-field flex min-w-0 flex-1 basis-full items-center gap-2 rounded-lg border px-3 py-2 sm:basis-auto sm:max-w-md">
-            <Search size={14} className="text-muted-foreground shrink-0" />
-            <input
-              className="text-foreground placeholder:text-muted-foreground min-w-0 flex-1 border-0 bg-transparent text-sm outline-none"
-              placeholder="Customer, SO, MO, indent no or item…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              aria-label="Search indent items"
-            />
-          </div>
-          {selectable.length > 0 && (
-            <label className="text-foreground flex items-center gap-2 text-xs">
-              <input type="checkbox" checked={allTicked} onChange={() => toggleMany(shown)} aria-label="Select every line shown" />
-              Select all shown
-            </label>
+        <div className="sheet-body min-h-0 flex-1 space-y-4 overflow-auto px-5 py-4">
+          {error && (
+            <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
+              <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
+              <p className="text-sm text-red-400">{error}</p>
+            </div>
           )}
-          <span className="text-muted-foreground ml-auto text-xs">
-            {groups.length} {groups.length === 1 ? 'order' : 'orders'} · {shown.length} {shown.length === 1 ? 'item' : 'items'}
-            {picks.length > 0 && ` · ${picks.length} picked`}
-          </span>
-        </div>
 
-        {error && (
-          <div className="flex items-start gap-3 border-b border-red-500/40 bg-red-500/5 px-4 py-3">
-            <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
-            <p className="text-sm text-red-400">{error}</p>
-          </div>
-        )}
-
-        <div className="flex-1 overflow-auto">
-          {loading ? (
-            <p className="text-muted-foreground flex items-center gap-2 px-4 py-10 text-sm">
-              <Loader2 size={15} className="animate-spin" /> Loading…
-            </p>
-          ) : shown.length === 0 ? (
-            <div className="px-4 py-10 text-center">
-              <p className="text-muted-foreground text-sm">
-                {rows.length === 0
-                  ? 'Nothing is waiting to be bought.'
-                  : 'Nothing matches that. Clear the search to see the rest.'}
-              </p>
-              {/* Where these come from, said on the screen that has none.
-                "Indent" is the mill's word and "Material Requisition" is this
-                system's, and somebody looking at an empty list needs to be told
-                both — and told which two conditions a line has to meet before it
-                arrives here, because neither is obvious from the purchase side. */}
-              {rows.length === 0 && (
-                <p className="text-muted-foreground mx-auto mt-2 max-w-md text-xs">
-                  Indents are raised in{' '}
-                  <Link href="/inventory/requisitions" className="text-primary hover:underline">
-                    Inventory &rarr; Requisitions
-                  </Link>
-                  . A line reaches this list once its requisition is{' '}
-                  <span className="text-foreground">approved</span> and the store puts it on the indent
-                  under <span className="text-foreground">Buy what&apos;s short</span>.
-                </p>
+          <Section
+            icon={ClipboardList}
+            title="Indent items"
+            actions={
+              <span className="text-muted-foreground text-xs">
+                <span className="text-foreground font-semibold">{groups.length}</span> {groups.length === 1 ? 'order' : 'orders'} ·{' '}
+                <span className="text-foreground font-semibold">{shown.length}</span> {shown.length === 1 ? 'item' : 'items'}
+                {picks.length > 0 && (
+                  <>
+                    {' · '}
+                    <span className="text-primary font-semibold">{picks.length} picked</span>
+                  </>
+                )}
+              </span>
+            }
+          >
+            {/* The search and the box for everything shown, over the list they act on. */}
+            <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-2">
+              <div className="relative w-full sm:max-w-md">
+                <Search size={15} className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2" />
+                <input
+                  className="form-input pl-9"
+                  placeholder="Customer, SO, MO, indent no or item…"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  aria-label="Search indent items"
+                />
+              </div>
+              {selectable.length > 0 && (
+                <label className="text-foreground flex items-center gap-2 text-sm">
+                  <input type="checkbox" checked={allTicked} onChange={() => toggleMany(shown)} aria-label="Select every line shown" />
+                  Select all shown
+                </label>
               )}
             </div>
-          ) : (
-            <div className="p-4">
-              {/* Cards below the width the columns can still be read at, the
-                table above it — the same `list-scope` switch every purchase
-                list uses. */}
-              <div className="list-scope">
-                <div className="list-cards space-y-4">
-                  {groups.map((g) => (
-                    <div key={g.key} className="border-border overflow-hidden rounded-xl border">
-                      <div className="bg-secondary/70 border-border border-b px-3 py-2.5">{groupHead(g)}</div>
-                      <div className="divide-border/70 divide-y">
-                        {g.rows.map((r) => {
-                          const taken = alreadyPicked.has(r.mrLineId)
-                          const on = ticked.has(r.mrLineId)
-                          return (
-                            <div key={r.mrLineId} className={`p-3 ${taken ? 'opacity-50' : on ? 'bg-primary/5' : 'bg-card'}`}>
-                              <div className="flex items-start gap-2.5">
-                                <input
-                                  type="checkbox"
-                                  className="mt-1 shrink-0"
-                                  checked={on}
-                                  disabled={taken}
-                                  onChange={() => toggle(r.mrLineId)}
-                                  aria-label={`Order ${r.item.name} from ${r.mrNumber}`}
-                                />
-                                <div className="min-w-0 flex-1">
-                                  {itemOf(r, g)}
-                                  <div className="mt-1">{indentOf(r, true)}</div>
-                                </div>
-                              </div>
-                              <div className="mt-2.5 grid grid-cols-3 gap-2">
-                                <div>
-                                  <p className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">Required</p>
-                                  <p className="text-foreground text-sm tabular-nums">
-                                    {qty(r.indentQty)} <span className="text-muted-foreground text-[11px]">{unit(r)}</span>
-                                  </p>
-                                </div>
-                                <div>
-                                  <p className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">Ordered</p>
-                                  <p className="text-foreground text-sm tabular-nums">{qty(r.orderedQty)}</p>
-                                </div>
-                                <div>
-                                  <p className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">Pending PO</p>
-                                  {pendingBox(r, false)}
-                                </div>
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
 
-                <div className="list-rows border-border bg-card overflow-x-auto rounded-xl border">
-                  <table className="w-full min-w-[820px] text-sm">
-                    <thead className="bg-secondary sticky top-0 z-10">
-                      <tr className="border-border border-b">
-                        <th className={`${TH} w-10`} />
-                        <th className={TH}>Indent no &amp; date</th>
-                        <th className={TH}>Item</th>
-                        <th className={`${TH} !text-right`}>Required qty</th>
-                        <th className={`${TH} !text-right`}>Already ordered</th>
-                        <th className={`${TH} !text-right`}>Pending PO qty</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {groups.map((g) => (
-                        <Fragment key={g.key}>
-                          <tr className="border-border bg-secondary/60 border-y">
-                            <td colSpan={6} className="px-3 py-2.5">
-                              {groupHead(g)}
-                            </td>
-                          </tr>
+            {loading ? (
+              <p className="text-muted-foreground flex items-center justify-center gap-2 py-12 text-sm">
+                <Loader2 size={15} className="animate-spin" /> Loading the indents…
+              </p>
+            ) : shown.length === 0 ? (
+              <div className="border-border/70 flex flex-col items-center rounded-xl border border-dashed px-6 py-10 text-center">
+                <span className="bg-primary/10 text-primary flex h-12 w-12 items-center justify-center rounded-full">
+                  <Inbox size={22} />
+                </span>
+                <p className="text-foreground mt-3 text-base font-semibold">
+                  {rows.length === 0 ? 'Nothing is waiting to be bought' : 'Nothing matches that search'}
+                </p>
+                {/* Where these come from, said on the screen that has none.
+                  "Indent" is the mill's word and "Material Requisition" is this
+                  system's, and somebody looking at an empty list needs to be told
+                  both — and told which two conditions a line has to meet before it
+                  arrives here, because neither is obvious from the purchase side. */}
+                {rows.length === 0 ? (
+                  <>
+                    <p className="text-muted-foreground mx-auto mt-1.5 max-w-md text-sm">
+                      Indents are raised in Inventory → Requisitions. A line reaches this list once its requisition is{' '}
+                      <span className="text-foreground">approved</span> and the store puts it on the indent under{' '}
+                      <span className="text-foreground">Buy what&apos;s short</span>.
+                    </p>
+                    <Link href="/inventory/requisitions" className="btn-secondary mt-4 h-9 px-4 text-sm">
+                      <ClipboardList size={15} /> Open Requisitions
+                    </Link>
+                  </>
+                ) : (
+                  <p className="text-muted-foreground mt-1.5 text-sm">Clear the search to see the rest.</p>
+                )}
+              </div>
+            ) : (
+                <div className="list-scope">
+                  <div className="list-cards space-y-4">
+                    {groups.map((g) => (
+                      <div key={g.key} className="border-border overflow-hidden rounded-xl border">
+                        <div className="bg-secondary/70 border-border border-b px-3 py-2.5">{groupHead(g)}</div>
+                        <div className="divide-border/70 divide-y">
                           {g.rows.map((r) => {
                             const taken = alreadyPicked.has(r.mrLineId)
                             const on = ticked.has(r.mrLineId)
                             return (
-                              <tr
-                                key={r.mrLineId}
-                                className={`border-border/40 cursor-pointer border-b last:border-0 ${
-                                  taken ? 'opacity-50' : on ? 'bg-primary/10' : 'bg-card hover:bg-secondary/40'
-                                }`}
-                                // The whole row ticks it, not only the small box.
-                                onClick={(e) => {
-                                  if (taken || (e.target as HTMLElement).closest('input')) return
-                                  toggle(r.mrLineId)
-                                }}
-                              >
-                                <td className={`${TD} pl-5`}>
+                              <div key={r.mrLineId} className={`p-3 ${taken ? 'opacity-50' : on ? 'bg-primary/5' : 'bg-card'}`}>
+                                <div className="flex items-start gap-2.5">
                                   <input
                                     type="checkbox"
+                                    className="mt-1 shrink-0"
                                     checked={on}
                                     disabled={taken}
                                     onChange={() => toggle(r.mrLineId)}
                                     aria-label={`Order ${r.item.name} from ${r.mrNumber}`}
                                   />
-                                </td>
-                                <td className={`${TD} whitespace-nowrap`}>{indentOf(r)}</td>
-                                <td className={TD}>{itemOf(r, g)}</td>
-                                <td className={`${TD} whitespace-nowrap text-right tabular-nums`}>
-                                  <span className="text-sm font-semibold">{qty(r.indentQty)}</span>{' '}
-                                  <span className="text-muted-foreground text-[11px]">{unit(r)}</span>
-                                </td>
-                                <td className={`${TD} text-right tabular-nums`}>
-                                  {r.orderedQty > 0 ? qty(r.orderedQty) : <span className="text-muted-foreground">—</span>}
-                                </td>
-                                <td className={`${TD} text-right`}>
-                                  <div className="flex justify-end">{pendingBox(r, true)}</div>
-                                </td>
-                              </tr>
+                                  <div className="min-w-0 flex-1">
+                                    {itemOf(r, g)}
+                                    <div className="mt-1">{indentOf(r, true)}</div>
+                                  </div>
+                                </div>
+                                <div className="mt-2.5 grid grid-cols-3 gap-2">
+                                  <div>
+                                    <p className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">Required</p>
+                                    <p className="text-foreground text-sm tabular-nums">
+                                      {qty(r.indentQty)} <span className="text-muted-foreground text-[11px]">{unit(r)}</span>
+                                    </p>
+                                  </div>
+                                  <div>
+                                    <p className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">Ordered</p>
+                                    <p className="text-foreground text-sm tabular-nums">{qty(r.orderedQty)}</p>
+                                  </div>
+                                  <div>
+                                    <p className="text-muted-foreground text-[10px] font-semibold uppercase tracking-wider">Pending PO</p>
+                                    {pendingBox(r, false)}
+                                  </div>
+                                </div>
+                              </div>
                             )
                           })}
-                        </Fragment>
-                      ))}
-                    </tbody>
-                  </table>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="list-rows border-border bg-card overflow-x-auto rounded-xl border">
+                    <table className="sheet-table w-full min-w-[820px] text-sm">
+                      <thead className="bg-secondary sticky top-0 z-10">
+                        <tr className="border-border border-b">
+                          <th className={`${TH} w-10`} />
+                          <th className={TH}>Indent no &amp; date</th>
+                          <th className={TH}>Item</th>
+                          <th className={`${TH} !text-right`}>Required qty</th>
+                          <th className={`${TH} !text-right`}>Already ordered</th>
+                          <th className={`${TH} !text-right`}>Pending PO qty</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {groups.map((g) => (
+                          <Fragment key={g.key}>
+                            <tr className="border-border bg-secondary/60 border-y">
+                              <td colSpan={6} className="px-3 py-2.5">
+                                {groupHead(g)}
+                              </td>
+                            </tr>
+                            {g.rows.map((r) => {
+                              const taken = alreadyPicked.has(r.mrLineId)
+                              const on = ticked.has(r.mrLineId)
+                              return (
+                                <tr
+                                  key={r.mrLineId}
+                                  className={`border-border/40 cursor-pointer border-b last:border-0 ${
+                                    taken ? 'opacity-50' : on ? 'bg-primary/10' : 'bg-card hover:bg-secondary/40'
+                                  }`}
+                                  // The whole row ticks it, not only the small box.
+                                  onClick={(e) => {
+                                    if (taken || (e.target as HTMLElement).closest('input')) return
+                                    toggle(r.mrLineId)
+                                  }}
+                                >
+                                  <td className={`${TD} pl-5`}>
+                                    <input
+                                      type="checkbox"
+                                      checked={on}
+                                      disabled={taken}
+                                      onChange={() => toggle(r.mrLineId)}
+                                      aria-label={`Order ${r.item.name} from ${r.mrNumber}`}
+                                    />
+                                  </td>
+                                  <td className={`${TD} whitespace-nowrap`}>{indentOf(r)}</td>
+                                  <td className={TD}>{itemOf(r, g)}</td>
+                                  <td className={`${TD} whitespace-nowrap text-right tabular-nums`}>
+                                    <span className="text-sm font-semibold">{qty(r.indentQty)}</span>{' '}
+                                    <span className="text-muted-foreground text-[11px]">{unit(r)}</span>
+                                  </td>
+                                  <td className={`${TD} text-right tabular-nums`}>
+                                    {r.orderedQty > 0 ? qty(r.orderedQty) : <span className="text-muted-foreground">—</span>}
+                                  </td>
+                                  <td className={`${TD} text-right`}>
+                                    <div className="flex justify-end">{pendingBox(r, true)}</div>
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </Fragment>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              </div>
-            </div>
-          )}
+            )}
+          </Section>
         </div>
 
-        <div className="border-border flex shrink-0 flex-col gap-3 border-t px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <div className="sheet-foot border-border flex shrink-0 flex-col gap-3 border-t px-5 py-3.5 sm:flex-row sm:flex-wrap sm:items-center">
           {/* A warning, not a refusal. Ordering more than was asked for is
             ordinary — the supplier sells thread in full cones — and the extra
             simply is not credited against the request. */}
-          <p className="text-muted-foreground min-w-0 flex-1 text-xs">
+          <p className={`min-w-0 flex-1 text-xs ${overBooked.length > 0 ? 'warn-text' : 'text-muted-foreground'}`}>
             {overBooked.length > 0
               ? `${overBooked.length} ${
                   overBooked.length === 1 ? 'line is' : 'lines are'
@@ -574,6 +591,7 @@ export function IndentItemsDialog({
               disabled={picks.length === 0}
               onClick={() => onAdd(picks)}
             >
+              <Plus size={15} />
               Add {picks.length > 0 ? `${picks.length} ` : ''}
               {picks.length === 1 ? 'item' : 'items'} to the order
             </button>
