@@ -12,9 +12,11 @@ import {
   FileText,
   Loader2,
   MapPin,
+  MessageSquare,
   Package,
   Paperclip,
   Plus,
+  Save as SaveIcon,
   Search,
   Trash2,
   Truck,
@@ -1179,16 +1181,6 @@ export function PurchaseEnquiryDialog({
         <div className="flex h-9 items-center justify-end gap-0.5">
           <button
             type="button"
-            onClick={() => removeLine(l.key)}
-            className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
-            aria-label={`Remove row ${nos[i] ?? i + 1}`}
-            aria-keyshortcuts="Alt+Delete"
-            data-grid-remove
-          >
-            <Trash2 size={14} />
-          </button>
-          <button
-            type="button"
             className="btn-ghost text-muted-foreground hover:text-primary p-1"
             onClick={() => copyLine(i)}
             aria-label={`Copy row ${nos[i] ?? i + 1}`}
@@ -1197,6 +1189,16 @@ export function PurchaseEnquiryDialog({
             data-grid-copy
           >
             <Copy size={14} />
+          </button>
+          <button
+            type="button"
+            onClick={() => removeLine(l.key)}
+            className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+            aria-label={`Remove row ${nos[i] ?? i + 1}`}
+            aria-keyshortcuts="Alt+Delete"
+            data-grid-remove
+          >
+            <Trash2 size={14} />
           </button>
         </div>
       </td>
@@ -1692,18 +1694,18 @@ export function PurchaseEnquiryDialog({
 
   return createPortal(
     /* The module's own shell: offset past the sidebar so the menu stays
-      reachable, full height, and `po-form` so the labels and fields match the
-      order, bill and receipt forms rather than inventing a third look. */
+      reachable, full height, and `po-form purchase-sheet` so the labels and the
+      white boxes match the order (21 Dec 2026, the owner's reference). */
     <div className="fixed inset-0 z-40 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div
         ref={dialogRef}
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+        className="glass-card po-form purchase-sheet flex h-full max-h-full w-full flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="enquiry-dialog-title"
       >
         {/* The same chrome the order, receipt, bill and payment forms wear. */}
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <FileText size={19} className="text-primary" />
@@ -1722,26 +1724,15 @@ export function PurchaseEnquiryDialog({
               </p>
             </div>
           </div>
+          {/* Only the ✕ up here, as on the order: the ways to save are at the foot. */}
           <div className="flex shrink-0 items-center gap-2">
-            {/* Desktop only, as on Receive goods: on a phone the footer
-              already has it, and a second copy here squeezed the title to
-              "New Pur…". */}
-            <button
-              type="button"
-              className="btn-primary hidden md:inline-flex"
-              onClick={() => void openPreview()}
-              disabled={saving || problems.length > 0}
-            >
-              {saving && <Loader2 size={15} className="animate-spin" />}
-              {editing ? 'Save changes' : 'Raise enquiry'}
-            </button>
-            <button onClick={onClose} className="btn-ghost p-1.5" aria-label="Close">
+            <button onClick={onClose} className="btn-ghost p-2" aria-label="Close">
               <X size={18} />
             </button>
           </div>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {error && (
             <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
@@ -1749,24 +1740,35 @@ export function PurchaseEnquiryDialog({
             </div>
           )}
 
-          {/* Said once, and small. An enquiry that reads like an order is the
-            one way this document could do harm, so the line stays — but at the
-            weight of a caption rather than a banner, because it is the same
-            sentence every time and nobody needs it twice. */}
-          <p className="text-muted-foreground text-[11px]">
-            Nothing here commits the mill. No stock is expected, nothing is owed, and the indent
-            this answers still shows as needing to be ordered until a purchase order is raised.
-          </p>
-
-          <Section icon={FileText} title="Basic Details">
-            {/* Six short fields in one row at a desk, not two rows of three.
-              Every one of them is a date, a code or a line — nothing here holds
-              a sentence — so three columns spent half the width on whitespace
-              and pushed the item table, which is the part being worked on,
-              below the fold. Three columns on a tablet; on a phone, side by side only
-              while each box is 160px or more — any narrower and the location and
-              reference boxes clip to "Head offic" and "Job no, indent sli". */}
-            <div className="grid grid-cols-[repeat(auto-fit,minmax(160px,1fr))] gap-x-3 gap-y-2 md:grid-cols-3 xl:grid-cols-6">
+          <Section icon={FileText} title="Purchase Enquiry Details">
+            {/* As the order's details (21 Dec 2026, the owner's reference): four
+              across at a desk, two on a tablet, one on a phone; the dates
+              first, then where it goes and how it is referred to. */}
+            <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="form-label" htmlFor="enq-date">
+                  Enquiry date
+                </label>
+                <input
+                  id="enq-date"
+                  type="date"
+                  value={enquiryDate}
+                  onChange={(e) => setEnquiryDate(e.target.value)}
+                  className="form-input"
+                />
+              </div>
+              <div>
+                <label className="form-label" htmlFor="enq-needed">
+                  Needed by
+                </label>
+                <input
+                  id="enq-needed"
+                  type="date"
+                  value={requiredDate}
+                  onChange={(e) => setRequiredDate(e.target.value)}
+                  className="form-input"
+                />
+              </div>
               <div>
                 <label className="form-label" htmlFor="enq-location">
                   Location
@@ -1812,7 +1814,7 @@ export function PurchaseEnquiryDialog({
               </div>
               <div>
                 <label className="form-label" htmlFor="enq-no">
-                  Purchase Enquiry No.
+                  Enquiry No
                 </label>
                 {/* Read-only, and said so. The number is allotted by the server
                   on save so two people raising an enquiry at the same moment
@@ -1826,82 +1828,57 @@ export function PurchaseEnquiryDialog({
                 />
               </div>
               <div>
-                <label className="form-label" htmlFor="enq-date">
-                  Enquiry Date
-                </label>
-                <input
-                  id="enq-date"
-                  type="date"
-                  value={enquiryDate}
-                  onChange={(e) => setEnquiryDate(e.target.value)}
-                  className="form-input"
-                />
-              </div>
-              <div>
                 <label className="form-label" htmlFor="enq-ref">
                   Reference
                 </label>
-                <input
-                  id="enq-ref"
+                <div className="relative">
+                  <FileText
+                    size={14}
+                    className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2"
+                  />
+                  <input
+                    id="enq-ref"
                   value={reference}
                   onChange={(e) => setReference(e.target.value)}
                   placeholder="Job no, indent slip, your own reference"
-                  className="form-input"
-                />
-              </div>
-              <div>
-                <label className="form-label" htmlFor="enq-needed">
-                  Needed by
-                </label>
-                <input
-                  id="enq-needed"
-                  type="date"
-                  value={requiredDate}
-                  onChange={(e) => setRequiredDate(e.target.value)}
-                  className="form-input"
-                />
+                  className="form-input pl-9"
+                  />
+                </div>
               </div>
               <div>
                 <label className="form-label" htmlFor="enq-remark">
                   Remark
                 </label>
-                <input
-                  id="enq-remark"
+                <div className="relative">
+                  <MessageSquare
+                    size={14}
+                    className="text-muted-foreground pointer-events-none absolute left-3 top-1/2 z-10 -translate-y-1/2"
+                  />
+                  <input
+                    id="enq-remark"
                   value={remark}
                   onChange={(e) => setRemark(e.target.value)}
                   placeholder="Internal — never printed"
-                  className="form-input"
-                />
+                  className="form-input pl-9"
+                  />
+                </div>
               </div>
             </div>
           </Section>
 
           <Section
             icon={Package}
-            title="Items"
+            title="Item Details"
             actions={
-              <>
-                <button
-                  type="button"
-                  onClick={() => setIndentOpen(true)}
-                  className="btn-ghost text-xs"
-                  title="What production has asked for and nobody has ordered yet"
-                >
-                  <ClipboardList size={14} />
-                  Select Items From Indent Items
-                </button>
-                <button
-                  type="button"
-                  onClick={addLine}
-                  className="btn-ghost text-xs"
-                  data-grid-add
-                  aria-keyshortcuts="Alt+A"
-                  title="Add line (Alt+A)"
-                >
-                  <Plus size={14} />
-                  Add line
-                </button>
-              </>
+              // As on the order: the indent on the items bar, the new row under the table.
+              <button
+                type="button"
+                onClick={() => setIndentOpen(true)}
+                className="border-primary/30 bg-primary/10 text-primary hover:bg-primary/15 inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors"
+                title="What production has asked for and nobody has ordered yet"
+              >
+                <ClipboardList size={14} /> Select from indent
+              </button>
             }
           >
             {lines.length === 0 ? (
@@ -1982,7 +1959,7 @@ export function PurchaseEnquiryDialog({
                   # | Item & description | Quantity | Expected rate | Amount | actions; a fabric's
                   colours are rows under it, tied to it by a green bar. */}
                 <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                  <table className="w-full min-w-[1160px] table-fixed border-collapse text-sm">
+                  <table className="sheet-table w-full min-w-[1160px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
@@ -2014,6 +1991,30 @@ export function PurchaseEnquiryDialog({
                 </div>
               </>
             )}
+
+            {/* Under the table, as on the order: a new row, and what the lines come to. */}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+              <button
+                type="button"
+                onClick={addLine}
+                data-grid-add
+                aria-keyshortcuts="Alt+A"
+                title="Add item row (Alt+A)"
+                className="text-primary border-primary/40 hover:bg-primary/10 focus:ring-ring inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-xs font-semibold transition-colors duration-200 focus:outline-none focus:ring-2"
+              >
+                <Plus size={14} /> Add item row
+              </button>
+              {/* Labelled an estimate every time it is shown: it is built from
+                rates nobody has agreed to, and a bare total would read as a price. */}
+              <p className="text-muted-foreground text-xs">
+                <span className="text-foreground font-semibold">{lines.filter((l) => !l.groupOf && (l.itemId || l.parentItemId)).length}</span> items ·{' '}
+                <span className="text-foreground font-semibold">{lines.filter((l) => l.itemId).length}</span> lines when printed · Estimate{' '}
+                <span className="text-foreground font-semibold tabular-nums">
+                  ₹ {estimate.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </span>{' '}
+                before tax · not a quotation
+              </p>
+            </div>
           </Section>
 
           {/* The three side panels in one row.
@@ -2168,48 +2169,27 @@ export function PurchaseEnquiryDialog({
           </div>
         </div>
 
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3.5">
-          <div className="min-w-0">
-            {/* Labelled an estimate every time it is shown. It is built from
-              rates nobody has agreed to, and a bare total here would read as a
-              price. */}
-            {/* Lines, and rows on paper (each colour one), as on the order. */}
-            <p className="text-muted-foreground text-[11px]">
-              <span className="text-foreground font-semibold">{lines.filter((l) => !l.groupOf && (l.itemId || l.parentItemId)).length}</span> items ·{' '}
-              <span className="text-foreground font-semibold">{lines.filter((l) => l.itemId).length}</span> lines when printed · our own estimate
+        {/* The foot, as on the order: what is still missing, then the buttons, on the right. */}
+        <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3.5">
+          {problems.length > 0 && (
+            <p className="text-muted-foreground mr-1 max-w-[320px] text-right text-xs">
+              {problems[0]}
             </p>
-            <p className="text-foreground text-sm font-semibold tabular-nums">
-              ₹
-              {estimate.toLocaleString('en-IN', {
-                minimumFractionDigits: 2,
-                maximumFractionDigits: 2,
-              })}
-              <span className="text-muted-foreground ml-1.5 text-[11px] font-normal">
-                before tax · not a quotation
-              </span>
-            </p>
-          </div>
-          <div className="flex items-center gap-2">
-            {problems.length > 0 && (
-              <p className="text-muted-foreground max-w-[280px] text-right text-[11px]">
-                {problems[0]}
-              </p>
-            )}
-            <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void openPreview()}
-              disabled={saving || problems.length > 0}
-              className="btn-primary"
-              data-hotkey="save"
-              aria-keyshortcuts="Control+S Meta+S"
-            >
-              {saving && <Loader2 size={15} className="animate-spin" />}
-              {editing ? 'Save changes' : 'Raise enquiry'}
-            </button>
-          </div>
+          )}
+          <button type="button" className="btn-secondary hidden sm:inline-flex" onClick={onClose} disabled={saving}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            onClick={() => void openPreview()}
+            disabled={saving || problems.length > 0}
+            className="btn-primary"
+            data-hotkey="save"
+            aria-keyshortcuts="Control+S Meta+S"
+          >
+            {saving ? <Loader2 size={15} className="animate-spin" /> : <SaveIcon size={15} />}
+            {editing ? 'Save changes' : 'Raise enquiry'}
+          </button>
         </div>
       </div>
 
