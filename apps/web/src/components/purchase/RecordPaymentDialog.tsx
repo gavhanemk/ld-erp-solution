@@ -344,13 +344,13 @@ export function RecordPaymentDialog({
      */
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+        className="glass-card po-form purchase-sheet flex h-full max-h-full w-full flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="pay-dialog-title"
       >
         {/* The same chrome the order, receipt and bill forms wear. */}
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <IndianRupee size={19} className="text-primary" />
@@ -368,25 +368,15 @@ export function RecordPaymentDialog({
               </p>
             </div>
           </div>
+          {/* Only the ✕ up here, as on the order (21 Dec 2026): Record payment is at the foot. */}
           <div className="flex shrink-0 items-center gap-2">
-            {/* Desktop only: on a phone the footer has it, and a second
-              copy here squeezed the title to "Rec…". */}
-            <button
-              type="button"
-              className="btn-primary hidden md:inline-flex"
-              onClick={review}
-              disabled={busy}
-            >
-              {busy ? <Loader2 size={15} className="animate-spin" /> : <IndianRupee size={15} />}
-              Record payment
-            </button>
-            <button onClick={onClose} className="btn-ghost p-1.5" aria-label="Close">
+            <button onClick={onClose} className="btn-ghost p-2" aria-label="Close">
               <X size={18} />
             </button>
           </div>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+        <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {error && (
             <div
               id="pay-form-error"
@@ -709,7 +699,7 @@ export function RecordPaymentDialog({
         </div>
 
         {/* Footer — stays put, so Record payment is always one press away. */}
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-3 border-t px-5 py-3.5">
+        <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-3 border-t px-5 py-3.5">
           <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
             Cancel
           </button>

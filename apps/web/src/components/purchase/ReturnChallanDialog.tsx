@@ -617,12 +617,12 @@ export function ReturnChallanDialog({
     <div className="fixed inset-0 z-50 flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3">
       <div
         ref={dialogRef}
-        className="glass-card po-form flex h-full max-h-full w-full flex-col overflow-hidden"
+        className="glass-card po-form purchase-sheet flex h-full max-h-full w-full flex-col overflow-hidden"
         role="dialog"
         aria-modal="true"
         aria-labelledby="return-dialog-title"
       >
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <PackageMinus size={19} className="text-primary" />
@@ -642,20 +642,12 @@ export function ReturnChallanDialog({
               </p>
             </div>
           </div>
+          {/* Only the ✕ up here, as on the order (21 Dec 2026): Save & dispatch is at the foot. */}
           <div className="flex shrink-0 items-center gap-2">
             <button
               type="button"
-              className="btn-primary"
-              onClick={() => void review()}
-              disabled={saving || preparing || loading || problems.length > 0}
-            >
-              {saving || preparing ? <Loader2 size={15} className="animate-spin" /> : <Truck size={15} />}
-              <span className="hidden sm:inline">Save &amp; dispatch</span>
-            </button>
-            <button
-              type="button"
               onClick={onClose}
-              className="btn-ghost p-1.5"
+              className="btn-ghost p-2"
               aria-label="Close"
               disabled={saving}
             >
@@ -664,7 +656,7 @@ export function ReturnChallanDialog({
           </div>
         </div>
 
-        <div className="flex-1 space-y-2.5 overflow-y-auto px-5 py-3">
+        <div className="sheet-body flex-1 space-y-4 overflow-y-auto px-5 py-4">
           <p className="text-muted-foreground text-[11px]">
             Saving takes the goods out of stock and prints as the gate pass. A draft debit note for
             the same goods is written for accounts to check and post.
@@ -974,7 +966,7 @@ export function ReturnChallanDialog({
                 </div>
 
                 <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                  <table className="w-full min-w-[1120px] table-fixed border-collapse text-sm">
+                  <table className="sheet-table w-full min-w-[1120px] table-fixed border-collapse text-sm">
                     <thead>
                       <tr className="bg-secondary">
                         {[
@@ -1195,7 +1187,7 @@ export function ReturnChallanDialog({
           )}
         </div>
 
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3">
+        <div className="sheet-foot border-border flex shrink-0 flex-wrap items-center justify-between gap-3 border-t px-5 py-3.5">
           <div className="text-xs">
             <p className="text-muted-foreground">Value going back, at the bill&rsquo;s rates</p>
             <p className="text-foreground text-base font-semibold tabular-nums">
