@@ -19,7 +19,7 @@ import { createRequisitionSchema } from '../schemas/inventory.schemas'
 import { createRequisition } from './inventory.routes'
 import { ensureJobCards, jobCardSchema, updateJobCard } from '../services/jobCard.service'
 import { outsideBrand } from '../lib/outsideBrand'
-import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, workStarted, type MoStage } from '../services/manufacturing.service'
+import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, standardUseByColour, workStarted, type MoStage } from '../services/manufacturing.service'
 import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
@@ -1832,6 +1832,11 @@ router.post('/orders/:id/close', requirePermission(MODULE, 'edit'), async (req: 
     message: `${after.moNumber} cancelled. It stays in the list, struck through: Undo cancel or Delete it from Actions.${closed.length ? ` ${closed.join(', ')} ${closed.length === 1 ? 'is' : 'are'} closed with it, and any stock held for ${closed.length === 1 ? 'it' : 'them'} is free again.` : ''}`,
     data: after,
   })
+})
+
+/** GET /api/production/orders/:id/standard-use — each colour's materials at its BOM quantities, planned and cut (21 Dec 2026). */
+router.get('/orders/:id/standard-use', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await standardUseByColour(prisma, req.params.id) })
 })
 
 /** GET /api/production/orders/:id/materials — the material plan from the BOM. */

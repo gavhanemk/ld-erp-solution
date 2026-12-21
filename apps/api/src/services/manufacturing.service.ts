@@ -841,3 +841,94 @@ export async function stageWhere(db: Db, stage: MoStage, within: Prisma.Manufact
     }
   }
 }
+
+/**
+ * Standard use by colour (colour-wise BOM, 21 Dec 2026, plan 6.4): for each
+ * line of an MO — a style in one colour — the materials its BOM gives that
+ * colour (the common ones and its own), each at its quantity a piece, for the
+ * pieces planned and for the pieces cut so far, size by size where the BOM has
+ * a size's own quantity. Read only: what a colour should have used, to set
+ * beside what the store issued and the floor cut.
+ */
+export async function standardUseByColour(db: Db, moId: string) {
+  const mo = await db.manufacturingOrder.findUnique({
+    where: { id: moId },
+    select: {
+      moNumber: true,
+      lines: {
+        orderBy: { id: 'asc' },
+        select: {
+          id: true,
+          color: true,
+          totalQty: true,
+          style: { select: { code: true } },
+          sizes: { select: { sizeId: true, qty: true } },
+          bom: {
+            select: {
+              version: true,
+              lines: {
+                orderBy: { sortOrder: 'asc' },
+                select: {
+                  effectiveQty: true,
+                  colors: true,
+                  sizes: { select: { sizeId: true, effectiveQty: true } },
+                  componentItem: { select: { id: true, code: true, name: true, ...ITEM_SHADE, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } } } },
+                },
+              },
+            },
+          },
+        },
+      },
+      cuttingOrders: { where: { status: { not: 'CANCELLED' } }, select: { moLineId: true, actualPieces: true, sizeBreakup: true } },
+    },
+  })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  const round3 = (n: number) => Math.round(n * 1000) / 1000
+  return mo.lines.map((l) => {
+    // Cut so far, size by size where the cutting has sizes.
+    const cuts = mo.cuttingOrders.filter((c) => c.moLineId === l.id)
+    const cutBySize = new Map<string, number>()
+    for (const c of cuts) {
+      const b = c.sizeBreakup && typeof c.sizeBreakup === 'object' ? (c.sizeBreakup as Record<string, number>) : {}
+      for (const [sizeId, q] of Object.entries(b)) cutBySize.set(sizeId, (cutBySize.get(sizeId) ?? 0) + Number(q))
+    }
+    const cut = cuts.reduce((t, c) => t + c.actualPieces, 0)
+    const lines = l.bom ? linesForColour(l.bom.lines, l.color) : []
+    const materials = new Map<string, { itemId: string; code: string; name: string; designNo: string | null; color: string | null; styleId: string | null; uom: string | null; places: number; own: boolean; perPiece: number; planned: number; cut: number }>()
+    for (const b of lines) {
+      const each = (sizeId: string) => Number(b.sizes.find((z) => z.sizeId === sizeId)?.effectiveQty ?? b.effectiveQty)
+      const planned = l.sizes.length ? l.sizes.reduce((t, z) => t + z.qty * each(z.sizeId), 0) : l.totalQty * Number(b.effectiveQty)
+      const cutUse = cutBySize.size ? [...cutBySize].reduce((t, [sizeId, q]) => t + q * each(sizeId), 0) : cut * Number(b.effectiveQty)
+      const it = b.componentItem
+      const m = materials.get(it.id) ?? {
+        itemId: it.id,
+        code: it.code,
+        name: it.name,
+        designNo: it.designNo,
+        color: it.color,
+        styleId: it.styleId,
+        uom: it.uom?.symbol ?? null,
+        places: qtyPlaces(it),
+        own: false,
+        perPiece: 0,
+        planned: 0,
+        cut: 0,
+      }
+      // A line for this colour only (not every colour's): the colour's own material.
+      m.own ||= b.colors.length > 0
+      m.perPiece = round3(m.perPiece + Number(b.effectiveQty))
+      m.planned = round3(m.planned + planned)
+      m.cut = round3(m.cut + cutUse)
+      materials.set(it.id, m)
+    }
+    return {
+      lineId: l.id,
+      colour: l.color,
+      style: l.style.code,
+      bomVersion: l.bom?.version ?? null,
+      planned: l.totalQty,
+      cut,
+      materials: [...materials.values()],
+    }
+  })
+}
