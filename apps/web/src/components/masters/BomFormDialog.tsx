@@ -702,6 +702,30 @@ export function BomFormDialog({
   // Whichever of the two was typed last is the one sent, so the price saved is
   // the one the person chose rather than one worked back and forth.
   const [priceSource, setPriceSource] = useState<'margin' | 'price'>('margin')
+  /*
+   * Price by colour (21 Dec 2026, the owner: one style price by default, a
+   * price per colour when wanted): on a colour-wise BOM, one price for every
+   * colour, or each colour its own margin or price, typed the same way.
+   */
+  const [priceMode, setPriceMode] = useState<'one' | 'colour'>('one')
+  const [colourPrice, setColourPrice] = useState<Record<string, { margin: string; price: string; source: 'margin' | 'price' }>>({})
+  /** A BOM's prices as saved: its one price, and each colour's — its own, else the style's margin on its own cost to start from. */
+  const takePrices = (b: Bom | null | undefined) => {
+    setMargin(plain(b?.marginPercent))
+    setPrice(plain(b?.sellingPrice))
+    setPriceSource('margin')
+    const rows = b?.colourCosts ?? []
+    setPriceMode(rows.some((c) => c.sellingPrice != null) ? 'colour' : 'one')
+    setColourPrice(
+      Object.fromEntries(
+        rows.map((c) => {
+          const m = c.marginPercent ?? b?.marginPercent ?? null
+          const own = c.sellingPrice != null ? Number(c.sellingPrice) : m != null && Number(c.costPerPiece) > 0 ? priceFromMargin(Number(c.costPerPiece), Number(m)) : null
+          return [colourKey(c.colour), { margin: plain(m), price: plain(own), source: 'margin' as const }]
+        }),
+      ),
+    )
+  }
 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -773,9 +797,7 @@ export function BomFormDialog({
     setRevisedFrom(null)
     setSavedDraft(null)
     setReviewing(null)
-    setMargin(plain(record?.marginPercent))
-    setPrice(plain(record?.sellingPrice))
-    setPriceSource('margin')
+    takePrices(record)
     setRoutings([])
     setRoutingPick('')
     setError(null)
@@ -1879,9 +1901,7 @@ export function BomFormDialog({
         const res = await api.patch<SaveResponse>(`/masters/bom/${draft.id}`, { costLines: payload })
         setCurrent(res.data)
         saved(res)
-        setMargin(plain(res.data.marginPercent))
-        setPrice(plain(res.data.sellingPrice))
-        setPriceSource('margin')
+        takePrices(res.data)
         setNotice(`Saved as v${res.data.version}, a new draft. v${from} stays in use until v${res.data.version} is approved.`)
         setStep(3)
       })
@@ -1893,15 +1913,38 @@ export function BomFormDialog({
       setCurrent(res.data)
       saved(res)
       // A draft's price follows its margin, so the server may have moved it.
-      setMargin(plain(res.data.marginPercent))
-      setPrice(plain(res.data.sellingPrice))
-      setPriceSource('margin')
+      takePrices(res.data)
       setNotice(null)
       setStep(3)
     })
   }
 
   const savePrice = () => {
+    if (pricesByColour && priceMode === 'colour') {
+      // Every colour its own margin or price, whichever was typed last.
+      for (const c of current!.colourCosts!) {
+        const p = colourPrice[colourKey(c.colour)]
+        const m = Number(p?.margin)
+        const pr = Number(p?.price)
+        if (!p || (p.source === 'margin' ? p.margin.trim() === '' || !(m >= 0 && m < 100) : p.price.trim() === '' || !(pr > 0))) {
+          setError(`${c.colour}: type a margin from 0 up to, but not including, 100%, or a selling price above zero.`)
+          return
+        }
+      }
+      void run(async () => {
+        const res = await api.patch<SaveResponse>(`/masters/bom/${current!.id}/price`, {
+          byColour: current!.colourCosts!.map((c) => {
+            const p = colourPrice[colourKey(c.colour)]
+            return p.source === 'margin' ? { colour: c.colour, marginPercent: Number(p.margin) } : { colour: c.colour, sellingPrice: Number(p.price) }
+          }),
+        })
+        setCurrent(res.data)
+        saved(res)
+        if (res.data.status === 'DRAFT') draftSaved(res.data)
+        else onClose()
+      })
+      return
+    }
     if (priceSource === 'margin') {
       const m = Number(margin)
       if (margin.trim() === '' || !(m >= 0 && m < 100)) {
@@ -3400,6 +3443,150 @@ export function BomFormDialog({
 
   // ── Step 3: pricing ────────────────────────────────────────
 
+  /** A colour-wise BOM's own cost per colour (21 Dec 2026): what each colour is priced against. */
+  const pricedColours = current?.colourCosts ?? []
+  const pricesByColour = pricedColours.length > 0
+  const setColourPriceOf = (colour: string, patch: Partial<{ margin: string; price: string; source: 'margin' | 'price' }>) =>
+    setColourPrice((all) => {
+      const was = all[colourKey(colour)] ?? { margin: '', price: '', source: 'margin' as const }
+      return { ...all, [colourKey(colour)]: { ...was, ...patch } }
+    })
+  /** A colour's margin typed: its price worked out from its own cost; a price typed: its margin worked back. */
+  const typeColourMargin = (colour: string, c: number, value: string) => {
+    const m = Number(value)
+    setColourPriceOf(colour, { margin: value, source: 'margin', ...(value.trim() !== '' && m >= 0 && m < 100 && c > 0 ? { price: String(priceFromMargin(c, m)) } : {}) })
+  }
+  const typeColourPrice = (colour: string, c: number, value: string) => {
+    const p = Number(value)
+    setColourPriceOf(colour, { price: value, source: 'price', ...(value.trim() !== '' && p > 0 && c > 0 ? { margin: String(marginFromPrice(c, p)) } : {}) })
+  }
+  const colourPrices = pricedColours.map((c) => Number(colourPrice[colourKey(c.colour)]?.price)).filter((p) => p > 0)
+
+  /** One price for every colour, or a price for each: offered only on a BOM whose materials differ by colour. */
+  const priceModeSwitch = pricesByColour ? (
+    <div role="group" aria-label="How this BOM is priced" className="inline-flex rounded-lg border border-border bg-secondary/60 p-0.5">
+      {(['one', 'colour'] as const).map((m) => (
+        <button
+          key={m}
+          type="button"
+          aria-pressed={priceMode === m}
+          onClick={() => {
+            setError(null)
+            setPriceMode(m)
+          }}
+          className={cn(
+            'rounded-md px-3 py-1.5 text-xs transition-colors',
+            priceMode === m ? 'bg-card font-semibold text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground',
+          )}
+        >
+          {m === 'one' ? 'One price for all colours' : 'Price by colour'}
+        </button>
+      ))}
+    </div>
+  ) : undefined
+
+  /** Price by colour: each colour's cost, its own margin and price, and its profit. */
+  const colourPriceTable = (
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="w-full min-w-[680px] text-sm tabular-nums">
+        <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
+          <tr>
+            <th className="px-3 py-2 text-left font-semibold">Colour</th>
+            <th className="px-3 py-2 text-right font-semibold">Cost per piece</th>
+            <th className="px-3 py-2 text-right font-semibold">Margin</th>
+            <th className="px-3 py-2 text-right font-semibold">Selling price</th>
+            <th className="px-3 py-2 text-right font-semibold">Profit per piece</th>
+          </tr>
+        </thead>
+        <tbody>
+          {pricedColours.map((c) => {
+            const each = Number(c.costPerPiece ?? 0)
+            const p = colourPrice[colourKey(c.colour)] ?? { margin: '', price: '', source: 'margin' as const }
+            const sells = Number(p.price)
+            const gain = sells > 0 ? round(sells - each, 2) : null
+            return (
+              <tr key={c.colour} className="border-t border-border" data-colour-price={c.colour}>
+                <td className="px-3 py-2">
+                  <span className="flex items-center gap-1.5 font-medium text-foreground">
+                    <Dot name={c.colour} /> {c.colour}
+                  </span>
+                </td>
+                <td className="px-3 py-2 text-right">{formatRupees(each)}</td>
+                <td className="px-3 py-2">
+                  <div className="relative ml-auto w-28">
+                    <StepInput
+                      decimals
+                      className={cn(field, 'pr-8 text-right tabular-nums')}
+                      value={p.margin}
+                      placeholder="e.g. 20"
+                      aria-label={`${c.colour} margin`}
+                      onValueChange={(v) => typeColourMargin(c.colour, each, v)}
+                    />
+                    <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-muted-foreground">%</span>
+                  </div>
+                </td>
+                <td className="px-3 py-2">
+                  <div className="relative ml-auto w-32">
+                    <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">₹</span>
+                    <StepInput
+                      decimals
+                      className={cn(field, 'pl-7 text-right font-semibold tabular-nums')}
+                      value={p.price}
+                      aria-label={`${c.colour} selling price`}
+                      onValueChange={(v) => typeColourPrice(c.colour, each, v)}
+                    />
+                  </div>
+                </td>
+                <td className={cn('px-3 py-2 text-right font-mono font-semibold', gain !== null && gain < 0 ? 'text-red-400' : 'text-primary')}>
+                  {gain !== null ? formatRupees(gain) : '—'}
+                  {sells > 0 && gstRate !== null && (
+                    <span className="block font-sans text-[11px] font-normal text-muted-foreground">
+                      {formatRupees(round(sells * (1 + gstRate / 100), 2))} with {gstRate}% GST
+                    </span>
+                  )}
+                </td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+
+  /** One price on a colour-wise BOM: what each colour makes at it, its cost being its own. */
+  const onePriceByColour = (
+    <div className="overflow-x-auto rounded-lg border border-border">
+      <table className="w-full min-w-[560px] text-sm tabular-nums">
+        <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
+          <tr>
+            <th className="px-3 py-2 text-left font-semibold">Colour</th>
+            <th className="px-3 py-2 text-right font-semibold">Cost per piece</th>
+            <th className="px-3 py-2 text-right font-semibold">Profit at {formatRupees(priceNum)}</th>
+            <th className="px-3 py-2 text-right font-semibold">Margin</th>
+          </tr>
+        </thead>
+        <tbody>
+          {pricedColours.map((c) => {
+            const each = Number(c.costPerPiece ?? 0)
+            const gain = round(priceNum - each, 2)
+            return (
+              <tr key={c.colour} className="border-t border-border">
+                <td className="px-3 py-2">
+                  <span className="flex items-center gap-1.5 font-medium text-foreground">
+                    <Dot name={c.colour} /> {c.colour}
+                  </span>
+                </td>
+                <td className="px-3 py-2 text-right">{formatRupees(each)}</td>
+                <td className={cn('px-3 py-2 text-right font-mono font-semibold', gain < 0 ? 'text-red-400' : 'text-primary')}>{formatRupees(gain)}</td>
+                <td className="px-3 py-2 text-right text-muted-foreground">{priceNum > 0 ? `${marginFromPrice(each, priceNum)}%` : '—'}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
+    </div>
+  )
+
   const pricingStep =
     cost <= 0 ? (
       <div className="flex items-start gap-3 rounded-lg border border-accent/40 bg-accent/5 p-3">
@@ -3412,7 +3599,11 @@ export function BomFormDialog({
     ) : (
       <>
         <Section icon={Layers} title="Cost of one piece">
-          {hint('As saved on the costing step.')}
+          {hint(
+            pricesByColour
+              ? `As saved on the costing step, for ${pricedColours[0]?.colour ?? colours[0]}, the BOM's first colour. Each colour's own cost is in the table below.`
+              : 'As saved on the costing step.',
+          )}
           {buildUp(
             Number(current?.totalCost ?? 0),
             Number(current?.labourCost ?? 0),
@@ -3422,11 +3613,15 @@ export function BomFormDialog({
           )}
         </Section>
 
-        <Section icon={IndianRupee} title="Selling price">
+        <Section icon={IndianRupee} title="Selling price" actions={priceModeSwitch}>
           {hint(
             'Type a margin and the price is worked out, or type the price and the margin is worked back. The margin is a share of the selling price — at 20%, the price is the cost ÷ 0.80. Prices are before GST, rounded up to the rupee.',
           )}
 
+          {pricesByColour && priceMode === 'colour' ? (
+            colourPriceTable
+          ) : (
+            <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
               <label className="form-label" htmlFor="bom-margin">
@@ -3495,6 +3690,10 @@ export function BomFormDialog({
               This price is below the cost: every piece sold loses {formatRupees(-profit)}.
             </p>
           )}
+          {/* One price on a colour-wise BOM: what each colour makes at it. */}
+          {pricesByColour && hasPrice && onePriceByColour}
+            </>
+          )}
 
           <div className="space-y-1 text-xs text-muted-foreground">
             {revising && (
@@ -3524,7 +3723,13 @@ export function BomFormDialog({
         : { label: 'Material per piece', amount: grandTotal }
       : step === 2
         ? { label: 'Cost per piece', amount: liveCost }
-        : { label: 'Selling price', amount: hasPrice ? priceNum : null }
+        : pricesByColour && priceMode === 'colour' && colourPrices.length
+          ? {
+              label: 'Selling price by colour',
+              amount: colourPrices[0],
+              text: Math.min(...colourPrices) === Math.max(...colourPrices) ? formatRupees(colourPrices[0]) : `${formatRupees(Math.min(...colourPrices))} – ${formatRupees(Math.max(...colourPrices))}`,
+            }
+          : { label: 'Selling price', amount: hasPrice ? priceNum : null }
 
   const primaryLabel =
     step === 1

@@ -546,6 +546,26 @@ export const bomPriceSchema = z
     message: 'Give either a margin or a selling price',
   })
 
+/**
+ * Price by colour (21 Dec 2026, the owner: one style price by default, a price
+ * per colour when wanted): a colour-wise BOM's every colour, each with a margin
+ * or a price, the same rule as one price.
+ */
+export const bomColourPriceSchema = z.object({
+  byColour: z
+    .array(
+      z
+        .object({
+          colour: z.string().trim().min(1).max(60),
+          marginPercent: z.number().min(0, 'A margin cannot be negative. To sell below cost, type the price instead.').lt(100, 'A margin must be under 100%').optional(),
+          sellingPrice: z.number().positive('Type a price above zero').optional(),
+        })
+        .refine((v) => (v.marginPercent === undefined) !== (v.sellingPrice === undefined), { message: 'Give each colour a margin or a selling price' }),
+    )
+    .min(1)
+    .max(60),
+})
+
 export const createBomSchema = z.object({
   copiedFromId: z.string().min(1).optional(),
   styleId: z.string().min(1, 'Style is required'),

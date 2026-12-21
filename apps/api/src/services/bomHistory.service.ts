@@ -147,6 +147,16 @@ function describe(action: string, beforeRaw: unknown, afterRaw: unknown): { what
 
   if (isBom(b) && isBom(a)) {
     const changes = [...bomFieldChanges(b, a), ...lineChanges(b, a), ...costLineChanges(b, a)]
+    // Price by colour (21 Dec 2026): each colour's own price, or back to one price for every colour.
+    const ownPrices = (s: Snap) =>
+      ((s.colourCosts ?? []) as Snap[]).filter((c) => c.sellingPrice != null).map((c) => `${c.colour}: ${rupees(c.sellingPrice)}${c.marginPercent != null ? `, ${pct(c.marginPercent)} margin` : ''}`)
+    const pb = ownPrices(b)
+    const pa = ownPrices(a)
+    if (changes.length === 0 && pb.join('|') !== pa.join('|')) {
+      return pa.length
+        ? { what: 'Priced by colour', changes: pa }
+        : { what: `Priced at ${rupees(a.sellingPrice)} for every colour${a.marginPercent != null ? `, ${pct(a.marginPercent)} margin` : ''}`, changes: ['Each colour’s own price taken off'] }
+    }
     // A save from the price route touches only the commercial fields — told apart from a content edit.
     if (changes.length === 0 && (Number(b.sellingPrice ?? -1) !== Number(a.sellingPrice ?? -1) || Number(b.marginPercent ?? -1) !== Number(a.marginPercent ?? -1))) {
       return { what: `Priced at ${rupees(a.sellingPrice)}${a.marginPercent != null ? `, ${pct(a.marginPercent)} margin` : ''}`, changes: [] }

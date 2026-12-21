@@ -71,6 +71,7 @@ import {
 } from '../services/bom.service'
 import {
   bomPriceSchema,
+  bomColourPriceSchema,
   copyBomSchema,
   createBomSchema,
   createBrandSchema,
@@ -4871,7 +4872,10 @@ router.patch(
   '/bom/:id/price',
   requirePermission(MODULE, 'approve'),
   async (req: AuthRequest, res) => {
-    const { marginPercent, sellingPrice } = bomPriceSchema.parse(req.body)
+    // One price for every colour (a margin or a price), or a price for each colour (21 Dec 2026).
+    const byColour =
+      req.body && typeof req.body === 'object' && 'byColour' in (req.body as object) ? bomColourPriceSchema.parse(req.body).byColour : null
+    const one = byColour ? null : bomPriceSchema.parse(req.body)
     // Pricing works from the cost, so it is for those who may see it.
     if (!maySeeCosts(req.user)) {
       throw new AppError('Pricing a BOM needs "See costs & margins" in Role access.', 403, 'BOM_COSTING_FORBIDDEN')
@@ -4900,28 +4904,69 @@ router.patch(
       )
     }
 
-    const price = sellingPrice !== undefined ? round(sellingPrice, 2) : priceFromMargin(cost, marginPercent!)
-    const margin = sellingPrice !== undefined ? marginFromPrice(cost, price) : round(marginPercent!, 2)
-
-    if (price < cost / 2) {
-      throw new AppError(
-        `₹${price.toLocaleString('en-IN')} is less than half the cost of ₹${cost.toLocaleString('en-IN')} a piece. Check the price.`,
-        400,
-        'BOM_PRICE_TOO_LOW',
-      )
+    /** A margin or a typed price against a cost: the price and its margin, refused below half the cost. */
+    const priceAt = (c: number, given: { marginPercent?: number; sellingPrice?: number }, who = '') => {
+      const price = given.sellingPrice !== undefined ? round(given.sellingPrice, 2) : priceFromMargin(c, given.marginPercent!)
+      const margin = given.sellingPrice !== undefined ? marginFromPrice(c, price) : round(given.marginPercent!, 2)
+      if (price < c / 2) {
+        throw new AppError(
+          `${who}₹${price.toLocaleString('en-IN')} is less than half the cost of ₹${c.toLocaleString('en-IN')} a piece. Check the price.`,
+          400,
+          'BOM_PRICE_TOO_LOW',
+        )
+      }
+      return { price, margin }
     }
+    const k = (c: string) => c.trim().toLowerCase()
+    const by = { pricedById: req.user!.id, pricedAt: new Date() }
 
-    const after = await prisma.bOM.update({
-      where: { id: before.id },
-      data: {
-        marginPercent: margin,
-        sellingPrice: price,
-        pricedById: req.user!.id,
-        pricedAt: new Date(),
-        updatedById: req.user!.id,
-      },
-      include: bomInclude,
-    })
+    let after
+    let message: string
+    if (byColour) {
+      // Price by colour: a colour-wise BOM's every colour, each its own price from its own cost.
+      const rows = before.colourCosts
+      if (!rows.length) {
+        throw new AppError('This BOM has the same materials for every colour, so it has one price. Price it for all colours.', 409, 'BOM_ONE_PRICE')
+      }
+      const given = new Map<string, (typeof byColour)[number]>()
+      for (const g of byColour) {
+        if (!rows.some((r) => k(r.colour) === k(g.colour))) {
+          throw new AppError(`${g.colour} is not one of this BOM's colours (${rows.map((r) => r.colour).join(', ')}).`, 400, 'BOM_PRICE_COLOUR')
+        }
+        if (given.has(k(g.colour))) throw new AppError(`${g.colour} is priced twice. Give each colour one price.`, 400, 'BOM_PRICE_COLOUR')
+        given.set(k(g.colour), g)
+      }
+      const missing = rows.filter((r) => !given.has(k(r.colour))).map((r) => r.colour)
+      if (missing.length) {
+        throw new AppError(`Price every colour: ${missing.join(', ')} ${missing.length === 1 ? 'has' : 'have'} no price yet.`, 400, 'BOM_PRICE_COLOUR_MISSING')
+      }
+      const priced = rows.map((r) => ({ id: r.id, colour: r.colour, ...priceAt(Number(r.costPerPiece ?? 0), given.get(k(r.colour))!, `${r.colour}: `) }))
+      // The header keeps its first colour's price, as it keeps its first colour's cost.
+      const first = priced.find((p) => k(p.colour) === k(bomColoursOf(before)[0] ?? '')) ?? priced[0]
+      after = await prisma.$transaction(async (tx) => {
+        for (const p of priced) await tx.bomColourCost.update({ where: { id: p.id }, data: { marginPercent: p.margin, sellingPrice: p.price, ...by } })
+        return tx.bOM.update({
+          where: { id: before.id },
+          data: { marginPercent: first.margin, sellingPrice: first.price, ...by, updatedById: req.user!.id },
+          include: bomInclude,
+        })
+      })
+      message = `${after.style.code} v${after.version} is priced by colour: ${priced.map((p) => `${p.colour} ₹${p.price.toLocaleString('en-IN')}`).join(', ')}.`
+    } else {
+      // One price for every colour: any colour's own price goes, so they all sell at this one.
+      const { price, margin } = priceAt(cost, one!)
+      after = await prisma.$transaction(async (tx) => {
+        if (before.colourCosts.some((c) => c.sellingPrice != null)) {
+          await tx.bomColourCost.updateMany({ where: { bomId: before.id }, data: { marginPercent: null, sellingPrice: null, pricedById: null, pricedAt: null } })
+        }
+        return tx.bOM.update({
+          where: { id: before.id },
+          data: { marginPercent: margin, sellingPrice: price, ...by, updatedById: req.user!.id },
+          include: bomInclude,
+        })
+      })
+      message = `${bomName(after.style.code, after.color)} is priced at ₹${price.toLocaleString('en-IN')} a piece, a ${margin}% margin${before.colourCosts.length ? ', for every colour' : ''}.`
+    }
 
     await writeAuditLog(req, {
       module: MODULE,
@@ -4932,11 +4977,7 @@ router.patch(
       after,
     })
 
-    res.json({
-      success: true,
-      message: `${bomName(after.style.code, after.color)} is priced at ₹${price.toLocaleString('en-IN')} a piece, a ${margin}% margin.`,
-      data: after,
-    })
+    res.json({ success: true, message, data: after })
   },
 )
 

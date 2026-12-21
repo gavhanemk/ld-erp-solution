@@ -682,6 +682,9 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
   }
   const materialShown = byColour ? (spread((c) => c.materialCost) ?? formatRupees(material)) : formatRupees(material)
   const costShown = byColour ? (spread((c) => c.costPerPiece) ?? formatRupees(cost)) : formatRupees(cost)
+  // Priced by colour: each colour's own price, cheapest to dearest.
+  const pricedByColour = byColour && (bom.colourCosts ?? []).some((c) => c.sellingPrice != null)
+  const priceShown = pricedByColour ? spread((c) => c.sellingPrice) : price !== null ? formatRupees(price) : null
 
   const actions: RowAction[] = [
     { key: 'edit', label: bom.status === 'APPROVED' ? 'Edit (a change makes a new version)' : 'Edit', icon: <Pencil size={14} />, onClick: onEdit },
@@ -752,10 +755,14 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
         )}
         {canCost && (
           <td className="whitespace-nowrap text-right">
-            {price !== null ? (
+            {priceShown !== null ? (
               <>
-                <div className="font-mono text-sm font-semibold text-primary">{formatRupees(price)}</div>
-                {bom.marginPercent != null && <div className="text-[11px] text-muted-foreground">{percent(bom.marginPercent)} margin</div>}
+                <div className="font-mono text-sm font-semibold text-primary">{priceShown}</div>
+                {pricedByColour ? (
+                  <div className="text-[11px] text-muted-foreground">by colour</div>
+                ) : (
+                  bom.marginPercent != null && <div className="text-[11px] text-muted-foreground">{percent(bom.marginPercent)} margin</div>
+                )}
               </>
             ) : (
               <span className="text-xs text-muted-foreground">Not priced</span>
