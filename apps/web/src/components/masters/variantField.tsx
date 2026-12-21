@@ -42,7 +42,7 @@ export const variantValuesField: FormField = {
   render: ({ values, value, onChange, record }) =>
     // An item with variants already (2 Dec 2026): the colours and sizes it has, fixed, and new ones to add.
     values.hasVariants && !values.isVariant && record?.id ? (
-      <ParentVariantPicker key={`${String(record.id)}-${filedIn(values)}`} itemId={String(record.id)} value={value} onChange={onChange} />
+      <ParentVariantPicker key={`${String(record.id)}-${filedIn(values)}`} itemId={String(record.id)} value={value} onChange={onChange} categoryId={filedIn(values)} />
     ) : (
       <VariantPicker
         key={filedIn(values)}

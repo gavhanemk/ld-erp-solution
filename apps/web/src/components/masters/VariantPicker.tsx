@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react'
 import Link from 'next/link'
-import { Palette } from 'lucide-react'
+import { Palette, Ruler } from 'lucide-react'
 import { api, apiErrorMessage, can, currentUser } from '@/lib/api'
 import { isAdminRole } from '@/lib/access'
 import { ItemVariantsDialog } from '@/components/masters/ItemVariantsDialog'
@@ -26,6 +26,79 @@ import { changesIn, extendedShape, hasChanges, NO_CHANGES, type HeldVariant, typ
  * An item with variants already shows ParentVariantPicker (below) instead
  * (2 Dec 2026): the cells it has, ticked and fixed, and new ones to add.
  */
+
+/** Fabric and thread are bought by colour, never by size: they are not offered sizes. */
+const byColourOnly = (name: string) => /fabric|thread/i.test(name)
+
+/**
+ * Switches Colour or Size on for a category from the item form (Colour 1 Dec
+ * 2026; Size 21 Dec 2026, the owner: "Use sizes for Labels & Tags"), as Item
+ * Categories does: what the category shows now, and the one added. Its values
+ * then come from the one list in Masters → Parameters.
+ */
+async function switchParameterOn(categoryId: string, code: 'COLOUR' | 'SIZE', now: { own: string[]; shown: string[] }) {
+  const all = await api.get<{ data: Array<{ id: string; code: string }> }>('/masters/parameters')
+  const p = all.data.find((x) => x.code === code)
+  if (!p) throw new Error(`There is no ${code === 'SIZE' ? 'Size' : 'Colour'} in Masters → Parameters.`)
+  const parameterIds = [...new Set([...now.own, ...now.shown, p.id])]
+  await api.patch(`/masters/item-categories/${categoryId}/parameters`, { parameterIds })
+}
+
+/**
+ * Under the colours and sizes: the one a category lacks, offered (21 Dec 2026)
+ * — sizes for Labels & Tags, colours for a category set up by size alone.
+ * Fabric and thread are offered no sizes. Nothing shown without Masters → edit.
+ */
+function ParameterOffer({
+  categoryId,
+  name,
+  own,
+  shown,
+  onSwitched,
+}: {
+  categoryId: string
+  name: string
+  own: string[]
+  shown: Parameter[]
+  onSwitched: () => void
+}) {
+  const [busy, setBusy] = useState<'COLOUR' | 'SIZE' | null>(null)
+  const [problem, setProblem] = useState<string | null>(null)
+  if (!categoryId || !can('masters', 'edit')) return null
+  const lacks = (['SIZE', 'COLOUR'] as const).filter((c) => !shown.some((p) => p.code === c) && !(c === 'SIZE' && byColourOnly(name)))
+  if (!lacks.length) return null
+  const go = async (code: 'COLOUR' | 'SIZE') => {
+    setBusy(code)
+    setProblem(null)
+    try {
+      await switchParameterOn(categoryId, code, { own, shown: shown.map((p) => p.id) })
+      onSwitched()
+    } catch (err) {
+      setProblem(apiErrorMessage(err, `Could not switch ${code === 'SIZE' ? 'sizes' : 'colours'} on. Is the API running?`))
+    } finally {
+      setBusy(null)
+    }
+  }
+  const words = lacks.map((c) => (c === 'SIZE' ? 'sizes' : 'colours')).join(' or ')
+  return (
+    <div className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 px-1 text-xs">
+      <span>
+        {name || 'This category'} has no {words} switched on.
+      </span>
+      {lacks.map((c) => (
+        <button key={c} type="button" className="text-primary inline-flex items-center gap-1 font-medium hover:underline" onClick={() => void go(c)} disabled={busy !== null}>
+          {c === 'SIZE' ? <Ruler size={12} /> : <Palette size={12} />}
+          {busy === c ? `Switching ${c === 'SIZE' ? 'sizes' : 'colours'} on…` : `Use ${c === 'SIZE' ? 'sizes' : 'colours'} for ${name || 'this category'}`}
+        </button>
+      ))}
+      {problem && (
+        <span className="text-red-400" role="alert">
+          {problem}
+        </span>
+      )}
+    </div>
+  )
+}
 
 export function VariantPicker({
   categoryId,
@@ -95,18 +168,16 @@ export function VariantPicker({
    * main one), as Item Categories does: its own parameters and Colour. Its
    * colours then come from the one list in Masters → Parameters.
    */
-  const switchColourOn = async () => {
+  const switchOn = async (code: 'COLOUR' | 'SIZE') => {
     setBusy(true)
     setProblem(null)
     try {
-      const all = await api.get<{ data: Array<{ id: string; code: string }> }>('/masters/parameters')
-      const colour = all.data.find((p) => p.code === 'COLOUR')
-      if (!colour) throw new Error('There is no Colour in Masters → Parameters.')
-      const parameterIds = [...new Set([...(category?.own ?? []), colour.id])]
-      await api.patch(`/masters/item-categories/${categoryId}/parameters`, { parameterIds })
+      await switchParameterOn(categoryId, code, { own: category?.own ?? [], shown: (params ?? []).map((p) => p.id) })
+      // A new shape for the grid: nothing ticked for the old one is kept.
+      onChange('')
       setReload((n) => n + 1)
     } catch (err) {
-      setProblem(err instanceof Error ? err.message : 'Could not switch colours on. Is the API running?')
+      setProblem(err instanceof Error ? err.message : `Could not switch ${code === 'SIZE' ? 'sizes' : 'colours'} on. Is the API running?`)
     } finally {
       setBusy(false)
     }
@@ -126,17 +197,24 @@ export function VariantPicker({
     return (
       <div className="border-border space-y-2 rounded-lg border p-3 text-sm">
         <p>
-          {name} doesn&apos;t use colours yet. Colours come from the one list in Masters → Parameters; switch Colour on for {name} to pick from it
-          here. Sizes are switched on in{' '}
+          {name} doesn&apos;t use {byColourOnly(name) ? 'colours' : 'colours or sizes'} yet. They come from the one list in Masters → Parameters;
+          switch them on for {name} to pick from it here, or in{' '}
           <Link href="/masters/item-categories?group=raw" className="text-primary hover:underline" target="_blank">
             Item Categories
           </Link>
           .
         </p>
         {can('masters', 'edit') && (
-          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => void switchColourOn()} disabled={busy}>
-            <Palette size={13} /> {busy ? 'Switching colours on…' : `Use colours for ${name}`}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => void switchOn('COLOUR')} disabled={busy}>
+              <Palette size={13} /> {busy ? 'Switching on…' : `Use colours for ${name}`}
+            </button>
+            {!byColourOnly(name) && (
+              <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => void switchOn('SIZE')} disabled={busy}>
+                <Ruler size={13} /> {busy ? 'Switching on…' : `Use sizes for ${name}`}
+              </button>
+            )}
+          </div>
         )}
         {problem && (
           <p className="text-sm text-red-400" role="alert">
@@ -179,6 +257,17 @@ export function VariantPicker({
         onChange={(next) => onChange(hasChanges(next) ? next : '')}
         mayAddValues={can('masters', 'create')}
       />
+      <ParameterOffer
+        categoryId={categoryId}
+        name={category?.name ?? ''}
+        own={category?.own ?? []}
+        shown={params}
+        onSwitched={() => {
+          // A new shape for the grid: nothing ticked for the old one is kept.
+          onChange('')
+          setReload((n) => n + 1)
+        }}
+      />
     </div>
   )
 }
@@ -197,7 +286,31 @@ interface ParentData {
   variants: HeldVariant[]
 }
 
-export function ParentVariantPicker({ itemId, value, onChange }: { itemId: string; value: unknown; onChange: (v: VariantChanges | '') => void }) {
+export function ParentVariantPicker({
+  itemId,
+  value,
+  onChange,
+  categoryId = '',
+}: {
+  itemId: string
+  value: unknown
+  onChange: (v: VariantChanges | '') => void
+  /** Its category, to offer the sizes (or colours) it lacks (21 Dec 2026). */
+  categoryId?: string
+}) {
+  // The category's name and own parameters, for the offer under the grid.
+  const [category, setCategory] = useState<{ name: string; own: string[] } | null>(null)
+  useEffect(() => {
+    if (!categoryId) return
+    let live = true
+    api
+      .get<{ data: { name?: string; own: string[] } }>(`/masters/item-categories/${categoryId}/parameters`, { fresh: true })
+      .then((r) => live && setCategory({ name: r.data.name ?? '', own: r.data.own ?? [] }))
+      .catch(() => undefined)
+    return () => {
+      live = false
+    }
+  }, [categoryId])
   const [data, setData] = useState<ParentData | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const [reload, setReload] = useState(0)
@@ -310,6 +423,18 @@ export function ParentVariantPicker({ itemId, value, onChange }: { itemId: strin
         />
       )}
       <div className="px-1">{windowLink}</div>
+      {category && (
+        <ParameterOffer
+          categoryId={categoryId}
+          name={category.name}
+          own={category.own}
+          shown={data.parameters}
+          onSwitched={() => {
+            onChange('')
+            setReload((n) => n + 1)
+          }}
+        />
+      )}
       {variantsWindow}
     </div>
   )

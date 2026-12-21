@@ -136,15 +136,24 @@ const toneVar = (tone: string) => ({ '--tone': TONE_RGB[tone] }) as React.CSSPro
  * colour added together, the same way the style row adds every one of its
  * MOs together. An MO that itself made more than one colour (its own
  * colourSplit) is shared out between them first.
+ *
+ * Most pieces made first, then the most ordered, then by name (21 Dec 2026,
+ * the owner: a style in 61 colours), so the colours that matter lead and the
+ * first few rows are worth reading on their own.
  */
 function colourRows(mos: RegisterRow[]) {
   const flat = mos.flatMap((r) => (r.colourSplit.length ? r.colourSplit.map((cf) => ({ ...r, ...cf })) : [{ ...r, itemCode: null }]))
-  return styleCostingRollup(flat, (r) => r.colours).map((g) => ({
-    ...g,
-    colours: g.mos[0]?.colours ?? '—',
-    itemCode: g.mos.find((m) => m.itemCode)?.itemCode ?? null,
-  }))
+  return styleCostingRollup(flat, (r) => r.colours)
+    .map((g) => ({
+      ...g,
+      colours: g.mos[0]?.colours ?? '—',
+      itemCode: g.mos.find((m) => m.itemCode)?.itemCode ?? null,
+    }))
+    .sort((a, b) => b.producedQty - a.producedQty || b.orderQty - a.orderQty || String(a.colours).localeCompare(String(b.colours)))
 }
+
+/** How many colours an open style shows before "Show all". */
+const TOP_COLOURS = 10
 
 /**
  * Export, with the owner's two options (16 Dec 2026, Style Costing: "when we
@@ -302,6 +311,15 @@ export default function StyleCostingPage() {
   // that style … sub rows will contain all MOs created under that style"). Collapsed
   // to start — a style's own total is the point of the row.
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  // Styles showing every colour, not only the first TOP_COLOURS (21 Dec 2026).
+  const [allColours, setAllColours] = useState<Set<string>>(new Set())
+  const toggleAllColours = (id: string) =>
+    setAllColours((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
   const toggleExpand = (id: string) =>
     setExpanded((prev) => {
       const next = new Set(prev)
@@ -722,6 +740,10 @@ export default function StyleCostingPage() {
                 <tbody>
                   {styleRows.map((s) => {
                     const isOpen = expanded.has(s.styleId)
+                    const colours = isOpen ? colourRows(s.mos) : []
+                    const many = colours.length > TOP_COLOURS
+                    const showAll = allColours.has(s.styleId)
+                    const shownColours = many && !showAll ? colours.slice(0, TOP_COLOURS) : colours
                     return (
                       <Fragment key={s.styleId}>
                         <tr className="bg-secondary/50 font-medium" style={{ '--row-tint': 'hsl(var(--secondary) / 0.5)' } as React.CSSProperties}>
@@ -779,7 +801,7 @@ export default function StyleCostingPage() {
                           })}
                         </tr>
                         {isOpen &&
-                          colourRows(s.mos).map((g) => (
+                          shownColours.map((g) => (
                             <tr key={g.colours} className="text-muted-foreground">
                               {shownCols.map((c) => {
                                 switch (c.key) {
@@ -821,6 +843,21 @@ export default function StyleCostingPage() {
                               })}
                             </tr>
                           ))}
+                        {/* A style in many colours: the first few, most pieces made first, and the rest a click away. */}
+                        {isOpen && many && (
+                          <tr className="text-muted-foreground">
+                            <td colSpan={shownCols.length} className="py-1.5">
+                              <div className="sticky left-0 inline-flex items-center gap-3 px-3 text-xs">
+                                <span>
+                                  {showAll ? `All ${colours.length} colours` : `${TOP_COLOURS} of ${colours.length} colours shown`}, most pieces made first
+                                </span>
+                                <button type="button" className="text-primary font-semibold hover:underline" onClick={() => toggleAllColours(s.styleId)}>
+                                  {showAll ? `Show top ${TOP_COLOURS} only` : `Show all ${colours.length} colours`}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
                       </Fragment>
                     )
                   })}

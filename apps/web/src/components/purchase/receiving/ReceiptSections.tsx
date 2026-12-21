@@ -10,7 +10,7 @@
  */
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { AlertCircle, ClipboardList, FileText, Layers, Loader2, MapPin, PackageCheck, Paperclip, Pencil, Receipt, Truck, User, X } from 'lucide-react'
+import { AlertCircle, CheckCircle2, ClipboardList, ClipboardPaste, FileText, Layers, Loader2, MapPin, PackageCheck, Paperclip, Pencil, Receipt, Truck, User, X } from 'lucide-react'
 import { api } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { Section } from '@/components/purchase/Section'
@@ -731,38 +731,158 @@ export function LotConfiguration({
                   disabled={c.rows.some((r) => r.locked)}
                   title={c.rows.some((r) => r.locked) ? 'A used roll is on this line: change the other rows one by one.' : undefined}
                 >
-                  {pasteFor === c.alloc.key ? 'Close' : 'Paste a packing list'}
+                  <span className="inline-flex items-center gap-1">
+                    <ClipboardPaste size={13} />
+                    {pasteFor === c.alloc.key ? 'Close the paste box' : 'Paste sizes from packing list'}
+                  </span>
                 </button>
               )
             }
           />
           {pasteFor === c.alloc.key && (
-            <div className="space-y-1.5">
-              <textarea
-                className="form-input min-h-[5rem] w-full text-sm"
-                placeholder={'One size a line, or rows copied from a sheet:\nsize · note'}
-                value={pasted}
-                onChange={(e) => setPasted(e.target.value)}
-                aria-label={`Packing list for line ${c.no}`}
-              />
-              <button
-                type="button"
-                className="btn-secondary h-8 text-xs"
-                disabled={!parsePackingList(pasted).length}
-                onClick={() => {
-                  const list = parsePackingList(pasted)
-                  const rows = list.map((x, i) => ({ ...(c.rows[i] ?? emptyRoll()), meters: String(x.qty), note: x.note || c.rows[i]?.note || '' }))
-                  setAlloc(c.lineId, c.alloc.key, { packs: String(rows.length), rows })
-                  setPasteFor(null)
-                  setPasted('')
-                }}
-              >
-                Use {parsePackingList(pasted).length || ''} sizes
-              </button>
-            </div>
+            <PastePackingList
+              card={c}
+              text={pasted}
+              onText={setPasted}
+              onCancel={() => {
+                setPasteFor(null)
+                setPasted('')
+              }}
+              onFill={(list) => {
+                const rows = list.map((x, i) => ({ ...(c.rows[i] ?? emptyRoll()), meters: String(x.qty), note: x.note || c.rows[i]?.note || '' }))
+                setAlloc(c.lineId, c.alloc.key, { packs: String(rows.length), rows })
+                setPasteFor(null)
+                setPasted('')
+              }}
+            />
           )}
         </div>
       ))}
+    </div>
+  )
+}
+
+/**
+ * The supplier's packing list pasted in (21 Dec 2026, the owner: "users getting
+ * confused … not able to understand how to use this option"): what to copy and
+ * where from, an example, and each roll as it will be filled — its size, its
+ * note, and whether the rolls add up to what was received — before anything
+ * changes. Nothing is filled until "Fill N rolls" is pressed.
+ */
+function PastePackingList({
+  card,
+  text,
+  onText,
+  onCancel,
+  onFill,
+}: {
+  card: LotCard
+  text: string
+  onText: (v: string) => void
+  onCancel: () => void
+  onFill: (list: Array<{ qty: number; note: string }>) => void
+}) {
+  const list = parsePackingList(text)
+  const unit = card.unit || 'qty'
+  const mark = (card.packName ?? 'R').trim().charAt(0).toUpperCase() || 'R'
+  const total = Math.round(list.reduce((sum, r) => sum + r.qty, 0) * 1000) / 1000
+  const received = num(card.alloc.received)
+  const fmt = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: card.places ?? 3 })
+  // Lines with something on them that were not read as a size, said rather than dropped quietly.
+  const written = text.split(/\r?\n/).filter((l) => l.trim() !== '').length
+  const skipped = text.includes('\t') ? Math.max(0, written - list.length) : 0
+  return (
+    <div className="border-primary/40 bg-primary/5 space-y-3 rounded-xl border p-4" role="group" aria-label={`Paste sizes for line ${card.no}`}>
+      <div className="flex items-start gap-3">
+        <span className="bg-primary/15 text-primary flex h-9 w-9 shrink-0 items-center justify-center rounded-full">
+          <ClipboardPaste size={17} />
+        </span>
+        <div className="min-w-0">
+          <p className="text-foreground text-sm font-semibold">Paste each roll&apos;s size from the supplier&apos;s packing list</p>
+          <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
+            Paste or type each roll&apos;s size —{' '}
+            <b className="text-foreground font-medium">one per line, or with a space between two sizes</b> (52.5 48 50.25). Then press Fill.
+          </p>
+        </div>
+      </div>
+      <div className="grid gap-4 md:grid-cols-2">
+        <label className="block">
+          <span className="form-label">1. Paste the sizes here</span>
+          <textarea
+            className="form-input min-h-[9rem] w-full font-mono text-sm"
+            placeholder={`For example:\n52.5\n48\n50.25\n\nor on one line:  52.5 48 50.25`}
+            value={text}
+            onChange={(e) => onText(e.target.value)}
+            aria-label={`Packing list for line ${card.no}`}
+            autoFocus
+          />
+        </label>
+        <div>
+          <span className="form-label">2. Check the rolls</span>
+          {list.length === 0 ? (
+            <div className="border-border text-muted-foreground flex min-h-[9rem] items-center justify-center rounded-lg border border-dashed bg-card px-4 text-center text-xs">
+              Nothing to fill yet. Paste the sizes on the left and each roll shows here with its size.
+            </div>
+          ) : (
+            <div className="border-border bg-card overflow-hidden rounded-lg border">
+              <div className="max-h-48 overflow-y-auto">
+                <table className="w-full text-sm">
+                  <thead className="bg-secondary sticky top-0">
+                    <tr className="text-muted-foreground text-left text-[11px] font-semibold uppercase tracking-wide">
+                      <th className="px-3 py-1.5">{card.packName || 'Roll'}</th>
+                      <th className="px-3 py-1.5 text-right">Size ({unit})</th>
+                      <th className="px-3 py-1.5">Note</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {list.map((r, i) => (
+                      <tr key={i} className="border-border/60 border-t">
+                        <td className="px-3 py-1.5 font-mono text-xs">
+                          {mark}-{String(card.firstNo + i).padStart(2, '0')}
+                        </td>
+                        <td className="px-3 py-1.5 text-right tabular-nums">{fmt(r.qty)}</td>
+                        <td className="text-muted-foreground px-3 py-1.5 text-xs">{r.note || '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-xs">
+                <span className="text-foreground font-medium">
+                  {list.length} {list.length === 1 ? 'roll' : 'rolls'} · {fmt(total)} {unit}
+                </span>
+                {received > 0 && Math.abs(total - received) < 0.0005 ? (
+                  <span className="text-primary inline-flex items-center gap-1 font-medium">
+                    <CheckCircle2 size={13} /> Matches the {fmt(received)} {unit} received
+                  </span>
+                ) : received > 0 ? (
+                  <span className="warn-text">
+                    Received is {fmt(received)} {unit} — the rolls come to {total > received ? `${fmt(total - received)} more` : `${fmt(received - total)} less`}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          )}
+          {skipped > 0 && (
+            <p className="warn-text mt-1 text-xs">
+              {skipped} {skipped === 1 ? 'line was' : 'lines were'} left out: no size could be read on {skipped === 1 ? 'it' : 'them'}.
+            </p>
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        <span className="text-muted-foreground mr-auto text-xs">
+          {card.rows.length !== list.length && list.length > 0
+            ? `Packed as changes from ${card.rows.length} to ${list.length} ${list.length === 1 ? 'roll' : 'rolls'}.`
+            : ''}
+        </span>
+        <button type="button" className="btn-secondary h-9 text-sm" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="btn-primary h-9 text-sm" disabled={!list.length} onClick={() => onFill(list)}>
+          {list.length ? `Fill ${list.length} ${list.length === 1 ? 'roll' : 'rolls'}` : 'Fill the rolls'}
+        </button>
+      </div>
     </div>
   )
 }

@@ -38,7 +38,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { usedParameters, type GroupInfo } from '@/components/purchase/VariantGroupPicker'
 import { Dot, VariantChips, madeValues } from '@/components/purchase/VariantChips'
 import { cartesian, type Value } from '@/components/masters/variantCombos'
-import { keepsRow, lineNumbers, newCombos, pickedFrom, regroup } from '@/lib/poGroups'
+import { freshLineKey, keepsRow, lineNumbers, newCombos, parentOfKey, pickedFrom, regroup, savedLineKeys } from '@/lib/poGroups'
 import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
 import { PREVIEW_NUMBER, PreviewConfirmDialog, usePreviewConfirm, type PrintHeader } from '@/components/print/preview'
 import {
@@ -255,6 +255,13 @@ const headingFrom = (parentId: string, first: Line, code: string, rates: string[
   }
 }
 
+/**
+ * A fabric line's key (21 Dec 2026, as on the order): the fabric's id for its
+ * first line, `id#2` for the next, so each line keeps its own colours. A row's
+ * `parentItemId` and `groupOf` hold the key; the fabric is pidOf(key).
+ */
+const pidOf = parentOfKey
+
 const blank = (): Line => ({
   key: nextKey(),
   id: null,
@@ -307,7 +314,8 @@ export function PurchaseEnquiryDialog({
 
   const [lines, setLines] = useState<Line[]>(() => {
     if (!record) return [blank()]
-    const rows: Line[] = record.lines.map((l) => ({
+    const savedKeys = savedLineKeys(record.lines.map((l) => ({ itemId: l.itemId, item: { parentItemId: l.item.parentItemId } })))
+    const rows: Line[] = record.lines.map((l, at) => ({
           key: nextKey(),
           id: l.id,
           itemId: l.itemId,
@@ -322,13 +330,14 @@ export function PurchaseEnquiryDialog({
           description: l.description ?? '',
           mrLineId: l.mrLineId,
           mrNumber: l.mrLine?.mr.mrNumber ?? null,
-          groupOf: l.item.parentItemId ?? undefined,
+          // One of the fabric's lines, where the enquiry has it twice.
+          groupOf: savedKeys[at],
         }))
     const codes = new Map(record.lines.map((l) => [l.item.parentItemId ?? '', l.item.parentItem?.code ?? '']))
     return regroup(
       rows,
       (r) => r.groupOf,
-      (p, first) => headingFrom(p, first, codes.get(p) ?? '', rows.filter((r) => r.groupOf === p).map((r) => r.expectedRate))
+      (p, first) => headingFrom(p, first, codes.get(pidOf(p)) ?? '', rows.filter((r) => r.groupOf === p).map((r) => r.expectedRate))
     )
   })
 
@@ -386,10 +395,10 @@ export function PurchaseEnquiryDialog({
     const pack = packOfLine(l)
     if (!item) return null
     return (
-      <div className="text-muted-foreground mt-0.5 text-right text-[10px]">
+      <div className="text-muted-foreground mt-0.5 text-right text-xs">
         {item.buyUnits?.length ? (
           <select
-            className="form-input h-6 w-full px-1 py-0 text-[10px]"
+            className="form-input h-7 w-full px-1 py-0 text-xs"
             value={l.uomId ?? ''}
             onChange={(e) => {
               const uomId = e.target.value || null
@@ -506,7 +515,12 @@ export function PurchaseEnquiryDialog({
       const src = prev[index]
       if (!src) return prev
       const copy: Line = { ...src, key: nextKey(), id: null, mrLineId: null, mrNumber: null, parentItemId: undefined, picked: undefined, groupOf: undefined }
-      return [...prev.slice(0, index + 1), copy, ...prev.slice(index + 1)]
+      // A fabric line's copy goes under its last colour, so the colours stay with their line.
+      let at = index
+      if (src.parentItemId && !src.itemId) prev.forEach((x, k) => {
+        if (k > at && x.groupOf === src.parentItemId) at = k
+      })
+      return [...prev.slice(0, at + 1), copy, ...prev.slice(at + 1)]
     })
   }, [])
 
@@ -603,15 +617,14 @@ export function PurchaseEnquiryDialog({
       // sizes to tick; each combination ticked is a line under it.
       const parent = parentItems.find((p) => p.id === itemId)
       if (parent) {
-        if (linesRef.current.some((l) => l.key !== key && l.parentItemId === itemId)) {
-          setError(`${parent.name} is already on another row. Tick its colours and sizes there.`)
-          return
-        }
+        // A fabric may go on more than one line (21 Dec 2026, as on the order): another
+        // line of it gets a key of its own (FAB-025#2), so its colours stay apart.
+        const lineKey = freshLineKey(itemId, linesRef.current.filter((l) => l.key !== key).map((l) => l.parentItemId))
         const pcat = categories.find((c) => c.id === parent.category?.id)
         if (row?.parentItemId) dropGroup(row.parentItemId)
         setLine(key, {
           itemId: '',
-          parentItemId: itemId,
+          parentItemId: lineKey,
           picked: {},
           // "Same rate for all colours" starts on (the owner, 8 Dec 2026), at the item master's rate (10 Dec 2026).
           sameRate: true,
@@ -622,7 +635,7 @@ export function PurchaseEnquiryDialog({
           categoryId: pcat?.parentId ?? pcat?.id ?? '',
           subcategoryId: pcat?.parentId ? pcat.id : '',
         })
-        void loadGroup(itemId)
+        void loadGroup(lineKey)
         return
       }
       // A heading row given a plain item instead: its lines go with the parent.
@@ -652,7 +665,8 @@ export function PurchaseEnquiryDialog({
   )
 
   /** A parent's colours, sizes and variants (GET /masters/items/:id/variants). */
-  const loadGroup = async (parentId: string) => {
+  const loadGroup = async (key: string) => {
+    const parentId = pidOf(key)
     groupAsked.current.add(parentId)
     try {
       const r = await api.get<{ data: GroupInfo }>(`/masters/items/${parentId}/variants`)
@@ -661,7 +675,7 @@ export function PurchaseEnquiryDialog({
     } catch (err) {
       // Asked again the next time the lines change.
       groupAsked.current.delete(parentId)
-      setGroupProblem((p) => ({ ...p, [parentId]: apiErrorMessage(err, 'Its colours and sizes could not be loaded.') }))
+      setGroupProblem((p) => ({ ...p, [key]: apiErrorMessage(err, 'Its colours and sizes could not be loaded.') }))
       return null
     }
   }
@@ -700,6 +714,8 @@ export function PurchaseEnquiryDialog({
   const withGroups = (rows: Line[]): Line[] => {
     const heads = new Map<string, Line>()
     const marks = new Set<Line>()
+    const firstLine = new Map<string, string>()
+    for (const r of rows) if (isHead(r) && !firstLine.has(pidOf(r.parentItemId))) firstLine.set(pidOf(r.parentItemId), r.parentItemId!)
     const marked = rows.map((r) => {
       if (isHead(r)) {
         heads.set(r.parentItemId!, r)
@@ -707,16 +723,17 @@ export function PurchaseEnquiryDialog({
         marks.add(m)
         return m
       }
-      const parent = r.groupOf ?? (r.itemId ? items.find((it) => it.id === r.itemId)?.parentItemId ?? undefined : undefined)
+      const fabric = r.itemId ? items.find((it) => it.id === r.itemId)?.parentItemId ?? undefined : undefined
+      const parent = r.groupOf ?? (fabric ? (firstLine.get(fabric) ?? fabric) : undefined)
       return parent ? { ...r, groupOf: parent } : r
     })
     const out = regroup(marked, (r) => r.groupOf, (p, first) => {
       const head = heads.get(p)
       if (!head) {
-        const code = parentItems.find((x) => x.id === p)?.code ?? ''
+        const code = parentItems.find((x) => x.id === pidOf(p))?.code ?? ''
         return headingFrom(p, first, code, marked.filter((r) => r.groupOf === p).map((r) => r.expectedRate))
       }
-      const info = groupInfo[p]
+      const info = groupInfo[pidOf(p)]
       const onOrder = new Set(marked.filter((r) => r.groupOf === p).map((r) => r.itemId))
       const now = info ? pickedFrom(info.variants.filter((v) => onOrder.has(v.id))) : {}
       const picked = info
@@ -736,7 +753,8 @@ export function PurchaseEnquiryDialog({
   const applyPicks = async (parentId: string, picked: Record<string, string[]>) => {
     setError(null)
     setGroupProblem((p) => ({ ...p, [parentId]: null }))
-    let info = groupInfo[parentId] ?? (await loadGroup(parentId))
+    // `parentId` is the line's key; the fabric itself, for its colours and the master, is pidOf(parentId).
+    let info = groupInfo[pidOf(parentId)] ?? (await loadGroup(parentId))
     if (!info) return
     const params = usedParameters(info)
     const head = lines.find((l) => l.parentItemId === parentId && !l.itemId)
@@ -772,12 +790,12 @@ export function PurchaseEnquiryDialog({
       } else {
         setGroupBusy(parentId)
         try {
-          const r = await api.post<{ data: GroupInfo }>(`/masters/items/${parentId}/variants`, {
+          const r = await api.post<{ data: GroupInfo }>(`/masters/items/${pidOf(parentId)}/variants`, {
             combinations: missing,
             switchOn: off.map((v) => v.id),
           })
           info = { parameters: r.data.parameters, variants: r.data.variants }
-          setGroupInfo((g) => ({ ...g, [parentId]: info! }))
+          setGroupInfo((g) => ({ ...g, [pidOf(parentId)]: info! }))
           // The new variants as items, to put on lines and to know their unit.
           const known = new Set(items.map((it) => it.id))
           for (const v of info.variants.filter((x) => x.isActive && !known.has(x.id))) {
@@ -801,7 +819,8 @@ export function PurchaseEnquiryDialog({
       const wanted = new Set(want)
       // Unticked: off the enquiry. A ticked variant already on its own row joins the line.
       let next = prev.filter((l) => !leaves(l)).map((l) => (wanted.has(l.itemId) && !l.groupOf ? { ...l, groupOf: parentId } : l))
-      const have = new Set(next.map((l) => l.itemId))
+      // Already on this line, so not made again; the same colour on another line of the fabric is that line's own.
+      const have = new Set(next.filter((l) => l.groupOf === parentId).map((l) => l.itemId))
       const fresh = want
         .filter((id) => !have.has(id))
         .map((id) => items.find((it) => it.id === id) ?? fetched.get(id))
@@ -819,9 +838,10 @@ export function PurchaseEnquiryDialog({
   /** A colour or size added from the row: into the master's list here, then ticked. */
   const valueAdded = (parentId: string, parameterId: string, v: Value) => {
     setGroupInfo((g) => {
-      const info = g[parentId]
+      const fabric = pidOf(parentId)
+      const info = g[fabric]
       if (!info) return g
-      return { ...g, [parentId]: { ...info, parameters: info.parameters.map((p) => (p.id === parameterId ? { ...p, values: [...p.values, v] } : p)) } }
+      return { ...g, [fabric]: { ...info, parameters: info.parameters.map((p) => (p.id === parameterId ? { ...p, values: [...p.values, v] } : p)) } }
     })
     const head = lines.find((l) => l.parentItemId === parentId && !l.itemId)
     const picked = head?.picked ?? {}
@@ -834,7 +854,7 @@ export function PurchaseEnquiryDialog({
 
   /** The last rate paid for a colour (any variant with that value); undefined while loading, null when never ordered. */
   const chipRate = (parentId: string, paramId: string, valueId: string): number | null | undefined => {
-    const info = groupInfo[parentId]
+    const info = groupInfo[pidOf(parentId)]
     if (!info) return undefined
     let best: { unitRate: string | number; ratePerPiece?: number; poDate: string | null } | null = null
     for (const v of info.variants) {
@@ -868,8 +888,8 @@ export function PurchaseEnquiryDialog({
   const colourTag = (l: Line) => (
     <div className="flex min-h-8 flex-wrap items-center gap-1.5">
       <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
-      <span className="text-muted-foreground font-mono text-[10px]">{items.find((x) => x.id === l.itemId)?.code}</span>
-      {l.mrNumber && <span className="text-primary font-mono text-[10px]">{l.mrNumber}</span>}
+      <span className="text-muted-foreground font-mono text-xs">{items.find((x) => x.id === l.itemId)?.code}</span>
+      {l.mrNumber && <span className="text-primary font-mono text-xs">{l.mrNumber}</span>}
     </div>
   )
   /** A fabric line's colours added up: quantity (one unit only), amount, colours. */
@@ -936,7 +956,7 @@ export function PurchaseEnquiryDialog({
     return (
       <>
         <VariantChips
-          info={groupInfo[p]}
+          info={groupInfo[pidOf(p)]}
           picked={l.picked ?? {}}
           onChange={(next) => void applyPicks(p, next)}
           onValueAdded={(pid, v) => valueAdded(p, pid, v)}
@@ -944,6 +964,7 @@ export function PurchaseEnquiryDialog({
           busy={groupBusy === p}
           problem={groupProblem[p] ?? null}
           layout={compact ? 'stack' : 'grid'}
+          summary={compact ? undefined : `${g.colours} of ${madeOf(p).count} ${madeOf(p).word}s picked`}
         />
         {compact && (
           <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-grid-free>
@@ -1018,7 +1039,7 @@ export function PurchaseEnquiryDialog({
     if ((num(l.qty) > 0 || l.mrLineId) && !window.confirm(`Remove ${colourWords(l)}${num(l.qty) > 0 ? ` (${l.qty} asked for)` : ''}${l.mrNumber ? `, from indent ${l.mrNumber}` : ''} from this enquiry?`)) return
     setLines((prev) => {
       const next = prev.filter((x) => x.key !== l.key)
-      const info = groupInfo[p]
+      const info = groupInfo[pidOf(p)]
       if (!info) return next
       const onOrder = new Set(next.filter((x) => x.groupOf === p).map((x) => x.itemId))
       const picked = pickedFrom(info.variants.filter((v) => onOrder.has(v.id)))
@@ -1028,7 +1049,7 @@ export function PurchaseEnquiryDialog({
 
   /** How many colours (the first parameter's values) a fabric is made in, and that parameter's name. */
   const madeOf = (parentId: string) => {
-    const info = groupInfo[parentId]
+    const info = groupInfo[pidOf(parentId)]
     const first = info ? usedParameters(info)[0] : undefined
     return { count: info && first ? madeValues(first, info).length : 0, word: (first?.name ?? 'Colour').toLowerCase() }
   }
@@ -1051,7 +1072,6 @@ export function PurchaseEnquiryDialog({
   const fabricRow = (l: Line, i: number, cls: string) => {
     const p = l.parentItemId!
     const g = groupFigures(p)
-    const made = madeOf(p)
     const unit = g.qty.replace(/^[\d.,]+\s*/, '')
     return (
       <tr key={l.key} data-grid-row data-grid-nocol="" className={`bg-secondary/40 ${ROW}`}>
@@ -1061,19 +1081,16 @@ export function PurchaseEnquiryDialog({
         <td className={COL.itemDesc}>
           {pickers(l, i, cls)}
           {(shadeOf(l) || l.mrNumber) && (
-            <p className="text-muted-foreground mt-1 text-[10px]">{[shadeOf(l), l.mrNumber ? `against indent ${l.mrNumber}` : ''].filter(Boolean).join(' · ')}</p>
+            <p className="text-muted-foreground mt-1 text-xs">{[shadeOf(l), l.mrNumber ? `against indent ${l.mrNumber}` : ''].filter(Boolean).join(' · ')}</p>
           )}
           {fabricLine(l, i)}
-          <p className="text-muted-foreground mt-1 text-[11px]">
-            {g.colours} of {made.count} {made.word}s
-          </p>
         </td>
         <td className={`${COL.qty} text-right`}>
           {g.rows.length > 0 && (
-            <>
-              <div className="text-foreground pt-1 text-base font-semibold tabular-nums">{g.qty ? Math.round(g.qtyAll * 1000) / 1000 : '—'}</div>
-              <div className="text-muted-foreground text-[11px]">{g.qty ? `${unit} total` : 'mixed units'}</div>
-            </>
+            <div className="flex flex-col items-end pt-0.5 leading-snug">
+              <span className="text-muted-foreground text-xs">Total</span>
+              <span className="text-foreground text-sm font-medium tabular-nums">{g.qty ? `${Math.round(g.qtyAll * 1000) / 1000} ${unit}` : 'Mixed units'}</span>
+            </div>
           )}
         </td>
         <td className={COL.rate} data-grid-free>
@@ -1086,25 +1103,37 @@ export function PurchaseEnquiryDialog({
             onValueChange={(v) => setSameRate(l, v)}
             aria-label={`Line ${nos[i]} same rate`}
           />
-          <div className="text-muted-foreground mt-1 flex items-center justify-end gap-1.5 text-[11px]">
+          <div className="text-muted-foreground mt-1 flex items-center justify-end gap-1.5 text-xs">
             {sameRateSwitch(l, true)}
             Same for all
           </div>
         </td>
         <td className={`${COL.amount} text-right`}>
           {g.rows.length > 0 && (
-            <>
-              <div className="text-foreground pt-1 text-base font-semibold tabular-nums">{inr(g.amount)}</div>
+            <div className="flex flex-col items-end pt-0.5 leading-snug">
+              <span className="text-muted-foreground text-xs">Total</span>
+              <span className="text-foreground text-sm font-medium tabular-nums">₹ {inr(g.amount)}</span>
               {g.qty && g.qtyAll > 0 && g.amount > 0 && (
-                <div className="text-muted-foreground text-[11px] tabular-nums">
+                <span className="text-muted-foreground text-xs tabular-nums">
                   avg ₹{inr(g.amount / g.qtyAll)} / {unit}
-                </div>
+                </span>
               )}
-            </>
+            </div>
           )}
         </td>
         <td className={COL.remove}>
-          <div className="flex h-9 items-center justify-end">
+          <div className="flex h-9 items-center justify-end gap-0.5">
+            <button
+              type="button"
+              className="btn-ghost text-muted-foreground hover:text-primary p-1"
+              onClick={() => copyLine(i)}
+              aria-label={`Copy row ${nos[i] ?? i + 1}`}
+              title="Copy this line (Alt+C): the copy goes under its colours, to pick the fabric again"
+              aria-keyshortcuts="Alt+C"
+              data-grid-copy
+            >
+              <Copy size={14} />
+            </button>
             <button
               type="button"
               onClick={() => removeLine(l.key)}
@@ -1122,7 +1151,10 @@ export function PurchaseEnquiryDialog({
   }
 
   /** One colour of a fabric line, in the same columns; a green bar ties it to its line. */
-  const colourRow = (l: Line, j: number, cls: string) => (
+  const colourRow = (l: Line, j: number, cls: string) => {
+    // One expected rate for every colour (its line's switch): shown here, set on the line.
+    const sameForAll = Boolean(lines.find((h) => h.parentItemId === l.groupOf && !h.itemId)?.sameRate)
+    return (
     <tr key={l.key} data-grid-row className={ROW}>
       <td className={COL.num} />
       <td className={`${COL.itemDesc} !py-0`}>
@@ -1130,7 +1162,7 @@ export function PurchaseEnquiryDialog({
           <div className="flex w-52 shrink-0 items-center gap-1.5 pt-1.5">
             <Dot name={items.find((x) => x.id === l.itemId)?.color ?? colourWords(l)} />
             <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
-            <span className="text-muted-foreground truncate font-mono text-[10px]">{items.find((x) => x.id === l.itemId)?.code}</span>
+            <span className="text-muted-foreground truncate font-mono text-xs">{items.find((x) => x.id === l.itemId)?.code}</span>
           </div>
           <div className="min-w-0 flex-1 space-y-1">
             <input
@@ -1140,24 +1172,40 @@ export function PurchaseEnquiryDialog({
               className={cls}
               aria-label={`${rowLabel(j)} description`}
             />
-            {l.mrNumber && <p className="text-primary font-mono text-[10px]">{l.mrNumber}</p>}
+            {l.mrNumber && <p className="text-primary font-mono text-xs">{l.mrNumber}</p>}
           </div>
         </div>
       </td>
       <td className={COL.qty}>{qtyBox(l, j, cls)}</td>
-      <td className={COL.rate}>{rateBox(l, j, cls)}</td>
+      <td className={COL.rate}>
+        {sameForAll ? (
+          <div className="flex h-9 flex-col items-end justify-center pr-2.5 leading-snug">
+            <span className="text-foreground text-sm tabular-nums">{String(l.expectedRate).trim() !== '' ? inr(num(l.expectedRate)) : '—'}</span>
+            <span className="text-muted-foreground text-xs">same for all</span>
+          </div>
+        ) : (
+          rateBox(l, j, cls)
+        )}
+      </td>
       <td className={COL.amount}>
         <div className="flex h-9 items-center justify-end font-medium tabular-nums">{inr(num(l.qty) * num(l.expectedRate))}</div>
       </td>
       <td className={COL.remove}>
         <div className="flex h-9 items-center justify-end">
-          <button type="button" onClick={() => removeColourRow(j)} className="btn-ghost text-muted-foreground p-1 hover:text-red-400" aria-label={`Remove ${rowLabel(j)}`}>
-            <X size={14} />
+          <button
+            type="button"
+            onClick={() => removeColourRow(j)}
+            className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+            aria-label={`Remove ${rowLabel(j)}`}
+            title={`Take ${colourWords(l)} off this line`}
+          >
+            <Trash2 size={14} />
           </button>
         </div>
       </td>
     </tr>
-  )
+    )
+  }
 
   /** An item without colours: one row, the same columns. */
   const plainRow = (l: Line, i: number, cls: string) => (
@@ -1168,7 +1216,7 @@ export function PurchaseEnquiryDialog({
       <td className={COL.itemDesc}>
         {pickers(l, i, cls)}
         {(shadeOf(l) || l.mrNumber) && (
-          <p className="text-muted-foreground mt-1 text-[10px]">{[shadeOf(l), l.mrNumber ? `against indent ${l.mrNumber}` : ''].filter(Boolean).join(' · ')}</p>
+          <p className="text-muted-foreground mt-1 text-xs">{[shadeOf(l), l.mrNumber ? `against indent ${l.mrNumber}` : ''].filter(Boolean).join(' · ')}</p>
         )}
         {l.itemId && <div className="mt-1.5">{descBox(l, i, cls)}</div>}
       </td>
@@ -1244,7 +1292,7 @@ export function PurchaseEnquiryDialog({
   const mayAddItem = (l: Line) => !l.itemId && !l.parentItemId && can('masters', 'create')
   const codeBox = (l: Line, i: number, cls: string) => (
     <SmartSelect
-      value={l.itemId || l.parentItemId || ''}
+      value={l.itemId || pidOf(l.parentItemId) || ''}
       onChange={(e) => pickItem(l.key, e.target.value)}
       disabled={loadingRefs}
       className={cls}
@@ -1262,7 +1310,7 @@ export function PurchaseEnquiryDialog({
   )
   const itemBox = (l: Line, i: number, cls: string) => (
     <SmartSelect
-      value={l.itemId || l.parentItemId || ''}
+      value={l.itemId || pidOf(l.parentItemId) || ''}
       onChange={(e) => pickItem(l.key, e.target.value)}
       disabled={loadingRefs}
       className={cls}
@@ -1271,7 +1319,7 @@ export function PurchaseEnquiryDialog({
       createNoun="item"
     >
       <option value="">{loadingRefs ? 'Loading…' : 'Choose an item…'}</option>
-      {(l.itemId ? items.filter((it) => it.id === l.itemId) : l.parentItemId ? parentItems.filter((it) => it.id === l.parentItemId) : itemsFor(l)).map((it) => (
+      {(l.itemId ? items.filter((it) => it.id === l.itemId) : l.parentItemId ? parentItems.filter((it) => it.id === pidOf(l.parentItemId)) : itemsFor(l)).map((it) => (
         <option key={it.id} value={it.id} data-sub={withShade(it.code, it)}>
           {it.name}
         </option>
@@ -1390,9 +1438,9 @@ export function PurchaseEnquiryDialog({
     for (const h of lines) {
       if (!isHead(h)) continue
       const p = h.parentItemId!
-      const info = groupInfo[p]
+      const info = groupInfo[pidOf(p)]
       if (!info) {
-        if (!groupAsked.current.has(p)) void loadGroup(p)
+        if (!groupAsked.current.has(pidOf(p))) void loadGroup(p)
         continue
       }
       if (h.picked === undefined) {

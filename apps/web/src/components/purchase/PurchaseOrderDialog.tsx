@@ -592,10 +592,10 @@ const COL = {
   // the two shared 112px and the figure was clipped to a single bracket.
   discount: 'w-36',
   tax: 'w-24',
-  amount: 'w-32',
+  amount: 'w-28',
   // The old form's "Item & Description" (8 Dec 2026): category, item and
   // description in one cell; a colour line's colour and its description.
-  itemDesc: 'w-[34rem]',
+  itemDesc: 'w-[39rem]',
   net: 'w-24',
 } as const
 
@@ -1500,10 +1500,10 @@ export function PurchaseOrderDialog({
     const pack = packOf(line)
     if (!item) return null
     return (
-      <div className={`mt-0.5 text-[10px] text-muted-foreground ${align === 'right' ? 'text-right' : ''}`}>
+      <div className={`mt-0.5 text-xs text-muted-foreground ${align === 'right' ? 'text-right' : ''}`}>
         {item.buyUnits?.length ? (
           <select
-            className="form-input h-6 w-full px-1 py-0 text-[10px]"
+            className="form-input h-7 w-full px-1 py-0 text-xs"
             value={line.uomId ?? ''}
             onChange={(e) => {
               const uomId = e.target.value || null
@@ -2671,7 +2671,7 @@ export function PurchaseOrderDialog({
         onChange={(e) => typeStyleFor(j, e.target.value)}
         aria-label={`${rowLabel(j)} style number`}
       />
-      {l.styleNo && !l.styleId && <p className="text-muted-foreground mt-0.5 text-[10px]">Not in master</p>}
+      {l.styleNo && !l.styleId && <p className="text-muted-foreground mt-0.5 text-xs">Not in master</p>}
     </>
   )
   const qtyBox = (l: PoLine, j: number, cell: string) => (
@@ -2701,7 +2701,7 @@ export function PurchaseOrderDialog({
           onValueChange={(v) => setLine(j, { unitRate: v })}
           aria-label={`${rowLabel(j)} rate`}
         />
-        <div className="mt-0.5 flex items-center justify-end gap-1 whitespace-nowrap text-[11px]">
+        <div className="mt-0.5 flex flex-wrap items-center justify-end gap-x-1 text-xs">
           {last ? (
             <>
               <LastRate rate={rateFor(last, packOf(l)?.factor ?? 1)} use={rateIsUntouched(l) ? () => setLine(j, { unitRate: String(rateFor(last, packOf(l)?.factor ?? 1)) }) : undefined} />
@@ -2854,10 +2854,10 @@ export function PurchaseOrderDialog({
           onValueChange={(v) => setGroupTax(p, v)}
           aria-label={`Line ${nos[i]} tax percent`}
         />
-        <label className="text-muted-foreground mt-0.5 flex cursor-pointer items-center gap-1 text-[10px]">
+        <label className="text-muted-foreground mt-1 flex cursor-pointer items-center gap-1.5 text-xs">
           <input
             type="checkbox"
-            className="scale-75"
+            className="h-3.5 w-3.5"
             disabled={taxMode === 'NONE'}
             checked={!mixed && num(groupTax(p)) === 0}
             onChange={(e) => setGroupTax(p, e.target.checked ? '0' : first?.taxRate ? String(first.taxRate.rate) : '')}
@@ -3110,6 +3110,7 @@ export function PurchaseOrderDialog({
             rateOf={(pid, vid) => chipRate(p, pid, vid)}
             busy={groupBusy === p}
             problem={groupProblem[p] ?? null}
+            summary={`${f.colours} of ${made.count} ${made.word}s picked`}
           />
         </td>
         <td className={COL.style}>
@@ -3124,20 +3125,17 @@ export function PurchaseOrderDialog({
                   onChange={(e) => setGroupStyle(i, e.target.value)}
                   aria-label={`Line ${nos[i]} style number`}
                 />
-                {st.value && !st.styleId && <p className="text-muted-foreground mt-0.5 text-[10px]">Not in master</p>}
+                {st.value && !st.styleId && <p className="text-muted-foreground mt-0.5 text-xs">Not in master</p>}
               </>
             )
           })()}
-          <p className="text-muted-foreground mt-1 text-[11px]">
-            {f.colours} of {made.count} {made.word}s
-          </p>
         </td>
         <td className={`${COL.qty} text-right`}>
           {f.rows.length > 0 && (
-            <>
-              <div className="text-foreground pt-1 text-base font-semibold tabular-nums">{f.oneUnit ? f.qty.toLocaleString('en-IN') : '—'}</div>
-              <div className="text-muted-foreground text-[11px]">{f.oneUnit ? `${f.unit} total` : 'mixed units'}</div>
-            </>
+            <div className="flex flex-col items-end pt-0.5 leading-snug">
+              <span className="text-muted-foreground text-xs">Total</span>
+              <span className="text-foreground text-sm font-medium tabular-nums">{f.oneUnit ? `${f.qty.toLocaleString('en-IN')} ${f.unit}` : 'Mixed units'}</span>
+            </div>
           )}
         </td>
         <td className={COL.rate} data-grid-free>
@@ -3150,7 +3148,7 @@ export function PurchaseOrderDialog({
             onValueChange={(v) => setSameRate(i, v)}
             aria-label={`Line ${nos[i]} same rate`}
           />
-          <div className="text-muted-foreground mt-1 flex items-center justify-end gap-1.5 text-[11px]">
+          <div className="text-muted-foreground mt-1 flex items-center justify-end gap-1.5 text-xs">
             {sameRateSwitch(line, i, true)}
             Same for all
           </div>
@@ -3163,19 +3161,31 @@ export function PurchaseOrderDialog({
         )}
         <td className={`${COL.amount} text-right`}>
           {f.rows.length > 0 && (
-            <>
-              <div className="text-foreground pt-1 text-base font-semibold tabular-nums">{inr(f.amount)}</div>
+            <div className="flex flex-col items-end pt-0.5 leading-snug">
+              <span className="text-muted-foreground text-xs">Total</span>
+              <span className="text-foreground text-sm font-medium tabular-nums">₹ {inr(f.amount)}</span>
               {f.oneUnit && f.qty > 0 && f.amount > 0 && (
-                <div className="text-muted-foreground text-[11px] tabular-nums">
+                <span className="text-muted-foreground text-xs tabular-nums">
                   avg ₹{inr(f.amount / f.qty)} / {f.unit}
-                </div>
+                </span>
               )}
-            </>
+            </div>
           )}
         </td>
         <td className={COL.tax}>{lineTax(line, i)}</td>
         <td className={COL.remove}>
-          <div className="flex h-9 items-center justify-end">
+          <div className="flex h-9 items-center justify-end gap-0.5">
+            <button
+              type="button"
+              className="btn-ghost text-muted-foreground hover:text-primary p-1"
+              onClick={() => copyLine(i)}
+              aria-label={`Copy row ${nos[i] ?? i + 1}`}
+              title="Copy this line (Alt+C): the copy goes under its colours, to pick the fabric again"
+              aria-keyshortcuts="Alt+C"
+              data-grid-copy
+            >
+              <Copy size={14} />
+            </button>
             <button
               type="button"
               onClick={() => removeRow(i)}
@@ -3195,6 +3205,9 @@ export function PurchaseOrderDialog({
   /** One colour of a fabric line, in the same columns; a green bar ties it to its line. */
   const colourRow = (l: PoLine, j: number, cell: string) => {
     const m = priceOf(l)
+    const head = lines[headOf(l)]
+    // One rate for every colour (its line's switch): shown here, set on the line.
+    const sameForAll = Boolean(head?.sameRate)
     return (
       <tr key={`c${j}`} data-grid-row className={ROW}>
         <td className={COL.num} />
@@ -3203,12 +3216,12 @@ export function PurchaseOrderDialog({
             <div className="flex w-48 shrink-0 items-center gap-1.5 pt-1.5">
               <Dot name={itemById.get(l.itemId)?.color ?? colourWords(l)} />
               <span className="border-primary/40 bg-primary/10 text-foreground rounded border px-2 py-0.5 text-xs font-semibold">{colourWords(l)}</span>
-              <span className="text-muted-foreground truncate font-mono text-[10px]">{itemById.get(l.itemId)?.code}</span>
+              <span className="text-muted-foreground truncate font-mono text-xs">{itemById.get(l.itemId)?.code}</span>
             </div>
             <div className="min-w-0 flex-1 space-y-1">
               {descriptionBox(l, j, cell, 'Colour note (optional)')}
               {(l.mrNumber || l.sampleRef) && (
-                <p className="text-primary font-mono text-[10px]">{[l.mrNumber, l.sampleRef].filter(Boolean).join(' · ')}</p>
+                <p className="text-primary font-mono text-xs">{[l.mrNumber, l.sampleRef].filter(Boolean).join(' · ')}</p>
               )}
               {sampleWhyBox(l, j, cell)}
             </div>
@@ -3217,7 +3230,16 @@ export function PurchaseOrderDialog({
         {/* The style is the line's, set on its own row. */}
         <td className={COL.style} />
         <td className={COL.qty}>{qtyBox(l, j, cell)}</td>
-        <td className={COL.rate}>{rateBox(l, j, cell)}</td>
+        <td className={COL.rate}>
+          {sameForAll ? (
+            <div className="flex h-9 flex-col items-end justify-center pr-2.5 leading-snug">
+              <span className="text-foreground text-sm tabular-nums">{String(l.unitRate).trim() !== '' ? inr(num(l.unitRate)) : '—'}</span>
+              <span className="text-muted-foreground text-xs">same for all</span>
+            </div>
+          ) : (
+            rateBox(l, j, cell)
+          )}
+        </td>
         {poType === 'ITEM_LEVEL' && (
           <>
             <td className={COL.discount}>{discountBox(l, j, cell)}</td>
@@ -3231,12 +3253,18 @@ export function PurchaseOrderDialog({
         </td>
         <td className={COL.tax}>
           {/* Set once on its line; read here. */}
-          <div className="text-muted-foreground flex h-9 items-center justify-end text-xs tabular-nums">{taxMode === 'NONE' ? '—' : num(l.gstRate)}</div>
+          <div className="text-foreground flex h-9 items-center justify-end pr-2.5 text-sm tabular-nums">{taxMode === 'NONE' ? '—' : num(l.gstRate)}</div>
         </td>
         <td className={COL.remove}>
           <div className="flex h-9 items-center justify-end">
-            <button type="button" onClick={() => removeColourRow(j)} className="btn-ghost text-muted-foreground p-1 hover:text-red-400" aria-label={`Remove ${rowLabel(j)}`}>
-              <X size={14} />
+            <button
+              type="button"
+              onClick={() => removeColourRow(j)}
+              className="btn-ghost text-muted-foreground p-1 hover:text-red-400"
+              aria-label={`Remove ${rowLabel(j)}`}
+              title={`Take ${colourWords(l)} off this line`}
+            >
+              <Trash2 size={14} />
             </button>
           </div>
         </td>
@@ -3281,7 +3309,7 @@ export function PurchaseOrderDialog({
         <td className={COL.itemDesc}>
           {pickers(line, i, cell)}
           {(item?.hsnCode || line.mrNumber || line.sampleRef) && (
-            <p className="mt-1 flex flex-wrap items-center gap-x-2 font-mono text-[10px] leading-tight">
+            <p className="mt-1 flex flex-wrap items-center gap-x-2 font-mono text-xs leading-tight">
               {item?.hsnCode && <span className="text-muted-foreground">{codeWordOf(item)} {item.hsnCode}</span>}
               {line.mrNumber && (
                 <span className="text-primary" title={`Raised against ${line.mrNumber}`}>
@@ -3312,7 +3340,7 @@ export function PurchaseOrderDialog({
         )}
         <td className={COL.amount}>
           <div className="flex h-9 items-center justify-end whitespace-nowrap font-medium tabular-nums">{inr(totals.lineAmounts[i] ?? 0)}</div>
-          {money.netPrice > 0 && poType !== 'ITEM_LEVEL' && <p className="text-muted-foreground text-right text-[11px] tabular-nums leading-tight">{inr(money.netPrice)} each</p>}
+          {money.netPrice > 0 && poType !== 'ITEM_LEVEL' && <p className="text-muted-foreground text-right text-xs tabular-nums leading-tight">{inr(money.netPrice)} each</p>}
         </td>
         <td className={COL.tax}>{taxBox(line, i, cell)}</td>
         <td className={COL.remove}>
@@ -3646,7 +3674,10 @@ export function PurchaseOrderDialog({
         shortClosedAt: undefined,
         shortClosedBy: undefined,
       }
-      return [...prev.slice(0, index + 1), copy, ...prev.slice(index + 1)]
+      // A fabric line's copy goes under its last colour, so the colours stay with their line.
+      let at = index
+      if (src.parentItemId && !src.itemId) prev.forEach((x, k) => k > at && x.groupOf === src.parentItemId && (at = k))
+      return [...prev.slice(0, at + 1), copy, ...prev.slice(at + 1)]
     })
 
   // poDate is sent only when set, so a new order without one takes today's
@@ -4920,7 +4951,7 @@ export function PurchaseOrderDialog({
               )}
 
               <div className="border-border bg-card hidden overflow-x-auto rounded-lg border sm:block">
-                <table className={`sheet-table w-full table-fixed border-collapse text-sm ${poType === 'ITEM_LEVEL' ? 'min-w-[1460px]' : 'min-w-[1220px]'}`}>
+                <table className={`sheet-table w-full table-fixed border-collapse text-sm ${poType === 'ITEM_LEVEL' ? 'min-w-[1524px]' : 'min-w-[1284px]'}`}>
                   <thead>
                     <tr className="bg-secondary">
                       {[
