@@ -183,3 +183,21 @@ Built on a **new branch from the latest main** (`feat/colour-wise-bom`) in its o
 4. **Release**: one release for all three phases, or one per phase?
 
 My own calls, open to change: ticking every colour saves as "All colours"; a colour-wise BOM's header figures hold its first colour's; labour, job work and overhead stay BOM-wide (the same for every colour).
+
+## 12. The Materials step as a style BOM (owner's design, approved 21 Dec 2026)
+
+The owner asked for the Materials step to become a dynamic style BOM screen, and approved the clickable mockup "exact like" it, with the three recommendations below. Materials → Costing → Pricing stay as they are.
+
+**What the screen does**
+- **Colours on this BOM** as chips. Ticking a colour gives every colour-wise material a line for it, its variant found by colour. Unticking one sets its lines aside (kept until the form closes, never saved); ticking it again brings them back.
+- **Materials**, one row each: name (the item's, or the parent fabric's for a colour-wise one), category · process, a **Common | Colour-wise** switch, which colours are covered (amber where one still needs something), quantity, and cost (a range when colour-wise). A row opens into its lines.
+- **Common**: one line for every colour. **Colour-wise**: a line for each colour or group of colours, each marked Auto-mapped (its colour's variant), Chosen (picked by hand, or one item for several colours) or No variant.
+- **Actions**: Split by colour; Make common; Copy to colours (each colour takes the item's variant in its own colour where there is one); Bulk assign (one item for the lines ticked, made one line for their colours); Apply to selected colours (quantity and/or rate); One line for each of its colours; Add the missing colours; Duplicate and Remove material.
+- **Material per piece** beside the list: each colour's material, the style's range and average. **To finish**: what is left, each a link to its material; the ones that stop the save are shaded (a waiting variant, a half-filled line, a colour no longer on the BOM). A colour with no line in a colour-wise material, a missing rate or process are listed but save (a contrast trim on some colours only is allowed).
+
+**Decisions (the owner's yes to the recommendations)**
+1. A small saved field per line, `bom_lines.materialGroup`, so one material's colour lines stay together on screen. Additive and nullable; nothing else reads it. Lines saved before it each open as a material of their own (a colour line from a test BOM joins its fabric's other colour lines).
+2. A draft's colours can change (`PATCH /bom/:id` takes `colors`): each must be on the style, at least one stays, none may clash with another BOM of the same version. An approved BOM's colours change on a new version, as everything else on it does. The change log names colours added and taken off.
+3. The style's material shows as a range and an average; Costing and Pricing keep each colour's own figures.
+
+Migration: `20261222100200_bom_line_material_group` (with 3.1 and 3.2, live before merge).
