@@ -661,8 +661,6 @@ export function BomFormDialog({
    * and each parent item's variants by colour, once looked up.
    */
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set())
-  /** The materials whose Category and Sub-category are shown, to narrow the item list (else a one-line summary). */
-  const [filtersOpen, setFiltersOpen] = useState<Set<string>>(new Set())
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [aside, setAside] = useState<Record<string, { colour: string; lines: EditLine[]; joined: number[] }>>({})
   const [menu, setMenu] = useState<{ kind: 'material' | 'line' | 'copy'; key: string } | null>(null)
@@ -2371,43 +2369,6 @@ export function BomFormDialog({
     )
   }
 
-  /** Where a material's items are picked from, in a line; its Category and Sub-category boxes only when asked. */
-  const itemFilter = (g: string, l: EditLine, name: string) => {
-    const open = filtersOpen.has(g)
-    const toggle = () =>
-      setFiltersOpen((s) => {
-        const next = new Set(s)
-        if (next.has(g)) next.delete(g)
-        else next.add(g)
-        return next
-      })
-    const main = categories.find((c) => c.id === l.categoryId)?.name ?? mainCategories.find((c) => c.id === l.categoryId)?.name
-    const sub = l.subCategoryId ? (categories.find((c) => c.id === l.subCategoryId)?.name ?? subCategoriesOf(l.categoryId).find((c) => c.id === l.subCategoryId)?.name) : null
-    if (!open)
-      return (
-        <p className="text-[11px] text-muted-foreground">
-          Items from <span className="text-foreground">{[main, sub].filter(Boolean).join(' › ') || 'every category'}</span>
-          {!frozen && (
-            <>
-              {' · '}
-              <button type="button" className="font-medium text-primary hover:underline" onClick={toggle} aria-label={`Change where ${name}'s items come from`}>
-                change
-              </button>
-            </>
-          )}
-        </p>
-      )
-    return (
-      <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:max-w-3xl">
-        {labelled('Category', categoryBox(g, l, name))}
-        {labelled('Sub-category', subCategoryBox(g, l, name))}
-        <button type="button" className="btn-secondary h-9 px-3 text-xs" onClick={toggle}>
-          Done
-        </button>
-      </div>
-    )
-  }
-
   /** A common material opened: its one line's boxes, Split by colour, and its cost. */
   const commonBody = (g: string, l: EditLine, name: string) => {
     const p = priceOfLine(l)
@@ -2415,7 +2376,9 @@ export function BomFormDialog({
     const differ = l.carried.sizes.filter((z) => z.sizeId !== baseSizeId).length
     return (
       <>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,2.4fr)_minmax(0,1fr)_128px_128px]">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_128px_128px]">
+          {labelled('Category', categoryBox(g, l, name))}
+          {labelled('Sub-category', subCategoryBox(g, l, name))}
           {labelled(
             'Item',
             <>
@@ -2427,7 +2390,6 @@ export function BomFormDialog({
           {labelled('Qty / pc', qtyBox(l, name, p))}
           {labelled('Rate (₹ / unit)', rateBox(l, name, p))}
         </div>
-        {itemFilter(g, l, name)}
         {(() => {
           // A fabric of one colour for every colour: say so where it is typed.
           const c = itemColour(it)
@@ -2675,9 +2637,10 @@ export function BomFormDialog({
     const uncovered = colours.filter((c) => !ls.some((l) => lineIsFor(l, c)))
     return (
       <>
-        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <div className="w-full sm:w-60">{labelled('Process', processBox(g, first, name))}</div>
-          <div className="min-w-0 flex-1 pb-1">{itemFilter(g, first, name)}</div>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:max-w-4xl">
+          {labelled('Category', categoryBox(g, first, name))}
+          {labelled('Sub-category', subCategoryBox(g, first, name))}
+          {labelled('Process', processBox(g, first, name))}
         </div>
         {ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast) && !frozen && (
           <p className="rounded-md bg-secondary/70 px-2.5 py-1.5 text-xs text-muted-foreground">
