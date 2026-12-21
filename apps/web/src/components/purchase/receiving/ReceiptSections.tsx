@@ -800,8 +800,8 @@ function PastePackingList({
         <div className="min-w-0">
           <p className="text-foreground text-sm font-semibold">Paste each roll&apos;s size from the supplier&apos;s packing list</p>
           <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
-            Copy the sizes from the packing list (Excel, WhatsApp or PDF) and paste them in the box — <b className="text-foreground font-medium">one roll on each line</b>.
-            Copied two columns from Excel? The second one becomes the roll&apos;s note. Check the rolls on the right, then press Fill.
+            Paste or type each roll&apos;s size —{' '}
+            <b className="text-foreground font-medium">one per line, or with a space between two sizes</b> (52.5 48 50.25). Then press Fill.
           </p>
         </div>
       </div>
@@ -810,7 +810,7 @@ function PastePackingList({
           <span className="form-label">1. Paste the sizes here</span>
           <textarea
             className="form-input min-h-[9rem] w-full font-mono text-sm"
-            placeholder={`For example:\n52.5\n48\n50.25`}
+            placeholder={`For example:\n52.5\n48\n50.25\n\nor on one line:  52.5 48 50.25`}
             value={text}
             onChange={(e) => onText(e.target.value)}
             aria-label={`Packing list for line ${card.no}`}
