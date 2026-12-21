@@ -487,6 +487,12 @@ export const bomLineSchema = z.object({
     .refine((rows) => !rows || new Set(rows.map((r) => r.sizeId)).size === rows.length, {
       message: 'A size can only be given once on a component',
     }),
+  /**
+   * The BOM colours this line is for (21 Dec 2026). Left out or empty: every
+   * colour — a common material, as every line was before. Checked against the
+   * BOM's own colours when it is saved.
+   */
+  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
 })
 
 /**

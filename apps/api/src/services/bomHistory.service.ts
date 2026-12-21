@@ -21,29 +21,51 @@ const rupees = (v: unknown) => `₹${Number(v ?? 0).toLocaleString('en-IN', { ma
 const qty = (v: unknown) => Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 4 })
 const pct = (v: unknown) => `${Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`
 const kindWord = (k: unknown) => (k === 'LABOUR' ? 'Labour' : k === 'JOB_WORK' ? 'Job work' : 'Overhead')
-const lineName = (l: Snap) => `${l?.componentItem?.code ?? l?.componentItem?.name ?? 'A component'}${l?.component ? ` (${l.component})` : ''}`
-const lineKey = (l: Snap) => `${l?.componentItemId ?? ''}|${l?.component ?? ''}`
+// A line's colours (21 Dec 2026): none = every colour. Snapshots from before had none, and read as common.
+const coloursOf = (l: Snap) => ((l?.colors ?? []) as unknown[]).map((c) => String(c ?? '').trim()).filter(Boolean)
+const colourWords = (l: Snap) => (coloursOf(l).length ? coloursOf(l).join(', ') : 'all colours')
+const lineName = (l: Snap) =>
+  `${l?.componentItem?.code ?? l?.componentItem?.name ?? 'A component'}${l?.component ? ` (${l.component})` : ''}${coloursOf(l).length ? ` for ${coloursOf(l).join(', ')}` : ''}`
+// Item and part, then its colours: one fabric for WHITE and another line of it for YELLOW are two lines.
+const partKey = (l: Snap) => `${l?.componentItemId ?? ''}|${l?.component ?? ''}`
+const lineKey = (l: Snap) => `${partKey(l)}|${coloursOf(l).map((c) => c.toLowerCase()).sort().join('+')}`
 const costKey = (c: Snap) => `${c?.kind ?? ''}|${c?.name ?? ''}`
+
+/** What changed on one line kept between two snapshots. */
+function fieldChanges(old: Snap, l: Snap): string[] {
+  const out: string[] = []
+  if (Number(old.qtyPerUnit) !== Number(l.qtyPerUnit)) out.push(`${lineName(l)} · qty: ${qty(old.qtyPerUnit)} → ${qty(l.qtyPerUnit)}`)
+  if (Number(old.wastagePercent ?? 0) !== Number(l.wastagePercent ?? 0)) out.push(`${lineName(l)} · wastage: ${pct(old.wastagePercent)} → ${pct(l.wastagePercent)}`)
+  if (Number(old.unitCost ?? 0) !== Number(l.unitCost ?? 0)) out.push(`${lineName(l)} · rate: ${rupees(old.unitCost)} → ${rupees(l.unitCost)}`)
+  const db = old.department?.name ?? null
+  const da = l.department?.name ?? null
+  if (db !== da) out.push(`${lineName(l)} · used by: ${db ?? 'not set'} → ${da ?? 'not set'}`)
+  return out
+}
 
 /** What changed between two snapshots of one BOM's components, in plain words. */
 function lineChanges(before: Snap, after: Snap): string[] {
   const out: string[] = []
   const was = new Map<string, Snap>(((before.lines ?? []) as Snap[]).map((l) => [lineKey(l), l]))
   const now = new Map<string, Snap>(((after.lines ?? []) as Snap[]).map((l) => [lineKey(l), l]))
+  const newOnes = [...now].filter(([k]) => !was.has(k)).map(([, l]) => l)
+  const goneOnes = [...was].filter(([k]) => !now.has(k)).map(([, l]) => l)
+  // A line whose colours alone changed (all colours → WHITE): its item and part once on each side,
+  // read as that change rather than a removal and an addition. Old snapshots have no colours, so none pair.
+  const pairOf = new Map<Snap, Snap>()
+  for (const l of newOnes) {
+    const gone = goneOnes.filter((r) => partKey(r) === partKey(l))
+    if (gone.length === 1 && newOnes.filter((a) => partKey(a) === partKey(l)).length === 1) pairOf.set(l, gone[0])
+  }
+  const paired = new Set(pairOf.values())
   for (const [k, l] of now) {
     const old = was.get(k)
-    if (!old) {
-      out.push(`${lineName(l)} added: ${qty(l.qtyPerUnit)} ${l.componentItem?.uom?.symbol ?? ''} at ${rupees(l.unitCost)}`.replace(/\s+at/, ' at'))
-      continue
-    }
-    if (Number(old.qtyPerUnit) !== Number(l.qtyPerUnit)) out.push(`${lineName(l)} · qty: ${qty(old.qtyPerUnit)} → ${qty(l.qtyPerUnit)}`)
-    if (Number(old.wastagePercent ?? 0) !== Number(l.wastagePercent ?? 0)) out.push(`${lineName(l)} · wastage: ${pct(old.wastagePercent)} → ${pct(l.wastagePercent)}`)
-    if (Number(old.unitCost ?? 0) !== Number(l.unitCost ?? 0)) out.push(`${lineName(l)} · rate: ${rupees(old.unitCost)} → ${rupees(l.unitCost)}`)
-    const db = old.department?.name ?? null
-    const da = l.department?.name ?? null
-    if (db !== da) out.push(`${lineName(l)} · used by: ${db ?? 'not set'} → ${da ?? 'not set'}`)
+    const recoloured = pairOf.get(l)
+    if (old) out.push(...fieldChanges(old, l))
+    else if (recoloured) out.push(`${lineName({ ...l, colors: [] })} · colours: ${colourWords(recoloured)} → ${colourWords(l)}`, ...fieldChanges(recoloured, l))
+    else out.push(`${lineName(l)} added: ${qty(l.qtyPerUnit)} ${l.componentItem?.uom?.symbol ?? ''} at ${rupees(l.unitCost)}`.replace(/\s+at/, ' at'))
   }
-  for (const [k, l] of was) if (!now.has(k)) out.push(`${lineName(l)} removed`)
+  for (const [k, l] of was) if (!now.has(k) && !paired.has(l)) out.push(`${lineName(l)} removed`)
   return out
 }
 

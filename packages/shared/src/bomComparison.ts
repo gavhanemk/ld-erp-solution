@@ -6,6 +6,8 @@ export interface BomComparableLine {
   wastagePercent?: number
   unitCost: number | null
   sizes?: { sizeId: string; qtyPerUnit: number }[]
+  /** The BOM colours the line is for; none = every colour (21 Dec 2026). */
+  colors?: string[] | null
 }
 export interface BomLineDifference {
   kind: 'added' | 'removed' | 'modified' | 'unchanged'
@@ -16,8 +18,11 @@ export interface BomLineDifference {
 const equal = (a: number, b: number) => Math.abs(a - b) < 0.00005
 const sizeKey = (l: BomComparableLine) =>
   JSON.stringify((l.sizes ?? []).map((s) => [s.sizeId, s.qtyPerUnit]).sort())
+const colourKey = (l: BomComparableLine) =>
+  (l.colors ?? []).map((c) => c.trim().toLowerCase()).filter(Boolean).sort().join('+')
 function changes(a: BomComparableLine, b: BomComparableLine) {
   const result: string[] = []
+  if (colourKey(a) !== colourKey(b)) result.push('Colours')
   if ((a.departmentId ?? '') !== (b.departmentId ?? '')) result.push('Process')
   if ((a.component ?? '') !== (b.component ?? '')) result.push('Garment part')
   if (!equal(a.qtyPerUnit, b.qtyPerUnit)) result.push('Quantity')

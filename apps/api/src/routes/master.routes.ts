@@ -27,7 +27,7 @@ import * as locationImport from '../services/locationImport.service'
 import * as workstationImport from '../services/workstationImport.service'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { writeAuditLog } from '../lib/audit'
-import { bomColourless, bomColoursOf, bomForAnyColour } from '../lib/bomColours'
+import { bomByColour, bomColourless, bomColoursOf, bomForAnyColour, coloursOverlap, lineColoursFor, linesForColour } from '../lib/bomColours'
 import { BOM_STATUSES, bomListWhere, type BomFacet } from '../lib/bomList'
 import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
@@ -35,7 +35,7 @@ import { AppError } from '../middleware/errorHandler'
 import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
 import { assertNoVariantParents, canBecomeParent, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
-import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { isFabricCategory, ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { bomNotYetApprovable } from '../lib/styleStage'
 import { colourCheck, colourMaster, useMasterSpelling } from '../lib/styleColours'
 import {
@@ -57,8 +57,11 @@ import { parameterValueClash } from '../lib/parameterValues'
 import {
   assertVersionFree,
   bomName,
+  colourCostRows,
   costBom,
+  materialByColour,
   priceBomLines,
+  priceFromMargin,
   rethrowVersionClash,
   round,
   toLineCreate,
@@ -3850,6 +3853,8 @@ const bomInclude = {
       },
     },
   },
+  // Each colour's cost and own price, on a BOM whose lines differ by colour (21 Dec 2026).
+  colourCosts: { include: { pricedBy: { select: { id: true, name: true } } } },
 }
 
 /** An item named in a message: "Cotton Twill (Design No: 1164 · Colour: Navy)", as same-name fabrics differ only by those. */
@@ -3861,13 +3866,7 @@ const itemNamed = (i: { name: string; designNo?: string | null; color?: string |
 // 'style': by style code, then colour, newest first — a style's BOMs together, as the list shows them.
 const BOM_SORT_FIELDS = ['createdAt', 'version', 'color', 'totalCost', 'status', 'style']
 
-/**
- * Margin is a share of the selling price: at 20%, a ₹473.53 shirt sells for
- * 473.53 ÷ 0.80. Rounded to the paisa first, so a price that divides exactly is
- * not pushed up a rupee by floating-point dust, then up to the next rupee.
- */
-const priceFromMargin = (cost: number, marginPercent: number) =>
-  Math.ceil(round(cost / (1 - marginPercent / 100), 2))
+// priceFromMargin: services/bom.service.ts (shared with each colour's price).
 
 /** The other way round, for a price typed straight in. */
 const marginFromPrice = (cost: number, price: number) => round(((price - cost) / price) * 100, 2)
@@ -3889,6 +3888,60 @@ const storedCostRows = (
     basis: r.basis,
     value: Number(r.value),
   }))
+
+/**
+ * A BOM's lines with their colours shaped (21 Dec 2026): each among the BOM's
+ * own colours, in the BOM's spelling, once; every colour ticked is saved as a
+ * common line. Refused: a colour the BOM is not for, and one material (item,
+ * part and process) on two lines for the same colour. Two common lines of one
+ * item stay allowed, as they always were.
+ */
+async function shapeLineColours<L extends { componentItemId: string; component?: string | null; departmentId?: string | null; colors?: string[] }>(
+  lines: L[],
+  colours: string[],
+): Promise<L[]> {
+  const shaped = lines.map((l) => {
+    const { colors, unknown } = lineColoursFor(l.colors, colours)
+    if (unknown.length) {
+      throw new AppError(
+        `${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not among this BOM's colours (${colours.join(', ') || 'none'}). Pick each line's colours from the BOM's.`,
+        400,
+        'BOM_LINE_COLOUR_UNKNOWN',
+      )
+    }
+    return { ...l, colors }
+  })
+  const part = (l: L) => `${l.componentItemId}|${(l.component ?? '').trim().toLowerCase()}|${l.departmentId || ''}`
+  for (let i = 0; i < shaped.length; i++) {
+    for (let j = i + 1; j < shaped.length; j++) {
+      const a = shaped[i]
+      const b = shaped[j]
+      if (!a.colors?.length && !b.colors?.length) continue
+      if (part(a) !== part(b) || !coloursOverlap(a, b)) continue
+      const item = await prisma.item.findUnique({ where: { id: a.componentItemId }, select: { code: true } })
+      const ac = a.colors ?? []
+      const bc = b.colors ?? []
+      const shared = !ac.length ? bc : !bc.length ? ac : ac.filter((c) => bc.includes(c))
+      throw new AppError(
+        `${item?.code ?? 'One material'} is on the BOM twice for ${shared.join(', ')}. Keep one line for each colour, or give the second line its own part (Body, Collar…).`,
+        400,
+        'BOM_LINE_COLOUR_TWICE',
+      )
+    }
+  }
+  return shaped
+}
+
+/** A colour-wise BOM's cost rows, ready to write with it; none for a BOM whose lines are all common. */
+function colourCostsFor(
+  priced: Array<{ totalCost: number; colors: string[] }>,
+  colours: string[],
+  costRows: IncomingCostLine[],
+  kept: Parameters<typeof colourCostRows>[2] = [],
+) {
+  const { header, byColour } = materialByColour(priced, colours)
+  return { header, rows: colourCostRows(byColour, costRows, kept) }
+}
 
 async function assertCostDepartmentsExist(rows: IncomingCostLine[] | undefined) {
   const ids = [
@@ -4239,6 +4292,7 @@ const similaritySchema = z.object({
     component: z.string().nullable().optional(), qtyPerUnit: z.number().finite().min(0),
     wastagePercent: z.number().finite().min(0).max(100).optional(), unitCost: z.number().finite().min(0).nullable(),
     sizes: z.array(z.object({ sizeId: z.string(), qtyPerUnit: z.number().finite().min(0) })).optional(),
+    colors: z.array(z.string()).max(60).optional(),
   })).max(200),
 })
 router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
@@ -4253,7 +4307,7 @@ router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthR
   const results = candidates.map(bom => {
     const lines: BomComparableLine[] = bom.lines.map(l => ({ componentItemId: l.componentItemId, departmentId: l.departmentId, component: l.component,
       qtyPerUnit: Number(l.qtyPerUnit), wastagePercent: Number(l.wastagePercent), unitCost: l.unitCost == null ? null : Number(l.unitCost),
-      sizes: l.sizes.map(s => ({ sizeId: s.sizeId, qtyPerUnit: Number(s.qtyPerUnit) })) }))
+      sizes: l.sizes.map(s => ({ sizeId: s.sizeId, qtyPerUnit: Number(s.qtyPerUnit) })), colors: l.colors }))
     const comparison = compareBomLines(input.lines, lines)
     const sameTarget = bom.styleId === input.styleId && (bom.color ?? '') === (input.color ?? '')
     return { bom: forViewer(req, bom), comparison, kind: comparison.exact ? sameTarget ? 'EXACT' : 'IDENTICAL_COMPONENTS' : comparison.similar ? 'SIMILAR' : 'SAME_TARGET', sameTarget }
@@ -4349,8 +4403,13 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
   let useVersion = version ?? '1.0'
   const typedVersion = version !== undefined
 
-  const { priced, totalCost, warnings } = await priceBomLines(prisma, lines)
-  const costing = costBom(totalCost, costLines ?? (source ? storedCostRows(source.costLines) : []))
+  // Each line's colours among the BOM's (21 Dec 2026); a colour-wise BOM is costed colour by colour.
+  const shapedLines = await shapeLineColours(lines, colours)
+  const { priced, warnings } = await priceBomLines(prisma, shapedLines)
+  const costRows = costLines ?? (source ? storedCostRows(source.costLines) : [])
+  const byColour = colourCostsFor(priced, colours, costRows)
+  const totalCost = byColour.header
+  const costing = costBom(totalCost, costRows)
 
   let created
   try {
@@ -4389,6 +4448,7 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
         costPerPiece: costing.costPerPiece,
         lines: { create: priced.map(toLineCreate) },
         ...(costing.rows.length > 0 ? { costLines: { create: costing.rows } } : {}),
+        ...(byColour.rows.length > 0 ? { colourCosts: { create: byColour.rows } } : {}),
       },
       include: bomInclude,
       })
@@ -4487,11 +4547,16 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       sellingPrice?: number
     } = {}
     let material = Number(before.totalCost ?? 0)
+    const bomColours = bomColoursOf(before)
+    // The lines the colour costs are worked out from: the new ones, else those it has.
+    let costedLines: Array<{ totalCost: number; colors: string[] }> = before.lines.map((l) => ({ totalCost: Number(l.totalCost ?? 0), colors: l.colors }))
 
     if (lines) {
-      const repriced = await priceBomLines(prisma, lines)
-      material = repriced.totalCost
-      costs.totalCost = repriced.totalCost
+      // Each line's colours among the BOM's (21 Dec 2026); a colour-wise BOM's header is its first colour's.
+      const repriced = await priceBomLines(prisma, await shapeLineColours(lines, bomColours))
+      costedLines = repriced.priced
+      material = materialByColour(repriced.priced, bomColours).header
+      costs.totalCost = material
       warnings = repriced.warnings
 
       await tx.bOMLine.deleteMany({ where: { bomId: before.id } })
@@ -4507,13 +4572,18 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     // percentage overhead is a share of the material. So the rows it already
     // has are worked out again, unless new ones were sent.
     if (lines || costLines) {
-      const costing = costBom(material, costLines ?? storedCostRows(before.costLines))
+      const costRows = costLines ?? storedCostRows(before.costLines)
+      const costing = costBom(material, costRows)
       await tx.bOMCostLine.deleteMany({ where: { bomId: before.id } })
       if (costing.rows.length > 0) {
         await tx.bOMCostLine.createMany({
           data: costing.rows.map((r) => ({ ...r, bomId: before.id })),
         })
       }
+      // Each colour's cost again, keeping a colour's own margin; none once its lines are all common.
+      const { rows: colourRows } = colourCostsFor(costedLines, bomColours, costRows, before.colourCosts)
+      await tx.bomColourCost.deleteMany({ where: { bomId: before.id } })
+      if (colourRows.length > 0) await tx.bomColourCost.createMany({ data: colourRows.map((r) => ({ ...r, bomId: before.id })) })
       costs.labourCost = costing.labourCost
       costs.jobWorkCost = costing.jobWorkCost
       costs.overheadCost = costing.overheadCost
@@ -4629,6 +4699,21 @@ router.patch(
         409,
         'BOM_NO_RATE',
       )
+    }
+
+    // A BOM whose lines differ by colour (21 Dec 2026, the owner): every colour needs its fabric — a
+    // common fabric line or one of its own — or that colour would be cut from nothing it names.
+    if (bomByColour(before.lines)) {
+      const withoutFabric = bomColoursOf(before).filter(
+        (c) => !linesForColour(before.lines, c).some((l) => isFabricCategory(l.componentItem.category)),
+      )
+      if (withoutFabric.length > 0) {
+        throw new AppError(
+          `${withoutFabric.join(', ')} ${withoutFabric.length === 1 ? 'has' : 'have'} no fabric line. Add the fabric for ${withoutFabric.length === 1 ? 'it' : 'them'} (Split by colour on the fabric line), or make a fabric line common, before approving.`,
+          409,
+          'BOM_COLOUR_NO_FABRIC',
+        )
+      }
     }
 
     // One approved BOM per style and colour (12 Dec 2026, the owner). This BOM
@@ -4845,6 +4930,12 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
   })
   await assertVersionFree(prisma, source.styleId, targetColour === source.color ? bomColoursOf(source) : targetColour, targetVersion, source.style.code)
 
+  // A new version keeps each line's colours, and each colour's cost and price (21 Dec 2026). A copy to
+  // another colour takes the first colour's lines — its common ones and its own — as that colour's, all
+  // common: the figures on the source's header are that first colour's, so they stay right for the copy.
+  const sameColours = targetColour === source.color
+  const copiedLines = sameColours ? source.lines : linesForColour(source.lines, source.color)
+
   let created
   try {
     created = await prisma.bOM.create({
@@ -4887,8 +4978,21 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
               },
             }
           : {}),
+        ...(sameColours && source.colourCosts.length > 0
+          ? {
+              colourCosts: {
+                create: source.colourCosts.map((c) => ({
+                  colour: c.colour,
+                  materialCost: c.materialCost,
+                  costPerPiece: c.costPerPiece,
+                  marginPercent: c.marginPercent,
+                  sellingPrice: c.sellingPrice,
+                })),
+              },
+            }
+          : {}),
         lines: {
-          create: source.lines.map((l) => ({
+          create: copiedLines.map((l) => ({
             componentItemId: l.componentItemId,
             component: l.component,
             departmentId: l.departmentId,
@@ -4899,6 +5003,7 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
             totalCost: l.totalCost,
             notes: l.notes,
             sortOrder: l.sortOrder,
+            colors: sameColours ? l.colors : [],
             ...(l.sizes.length > 0
               ? {
                   sizes: {

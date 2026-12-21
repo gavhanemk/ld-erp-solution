@@ -873,6 +873,7 @@ model User {
   uploadedNoteFiles    PurchaseNoteAttachment[]    @relation("NoteAttachmentUploadedBy")
   approvedBOMs         BOM[]                       @relation("BOMApprovedBy")
   pricedBOMs           BOM[]                       @relation("BOMPricedBy")
+  pricedBomColours     BomColourCost[]             @relation("BOMColourPricedBy")
   bomsCreated          BOM[]                       @relation("BOMCreatedBy")
   bomsUpdated          BOM[]                       @relation("BOMUpdatedBy")
   styleStepsStarted    StyleStepRun[]              @relation("StyleStepStartedBy")
@@ -1715,6 +1716,8 @@ model BOM {
   costLines BOMCostLine[]
   copies    BOM[]         @relation("BOMCopy")
   moLines   MOLine[]
+  /// Each colour's cost and price, when its lines differ by colour (21 Dec 2026).
+  colourCosts BomColourCost[]
 
   // White v1.0 and Dusty Blue v1.0 of the same style are two different BOMs.
   // Postgres counts two blank colours as different, so two colourless BOMs at
@@ -1756,12 +1759,44 @@ model BOMLine {
   customerSupplied Boolean     @default(false)
   notes            String?
   sortOrder        Int         @default(0)
+  /// The style colours this line is for (21 Dec 2026, the owner: one style BOM
+  /// with common and colour-wise materials). Empty = every colour of the BOM —
+  /// a common material, and what every line before this was. A colour's
+  /// materials are its BOM's common lines plus the lines for it (lib/bomColours).
+  colors           String[]    @default([])
 
   sizes BOMLineSize[]
 
   @@index([bomId])
   @@index([componentItemId])
   @@map("bom_lines")
+}
+
+/// One colour's cost, and its own price when it has one, on a BOM whose lines
+/// differ by colour (21 Dec 2026). Written with the BOM, for each of its
+/// colours, only when some line is for particular colours; a BOM with none has
+/// no rows, and its own totalCost / costPerPiece / sellingPrice are every
+/// colour's. Price empty = the style's one price (BOM.sellingPrice) applies.
+model BomColourCost {
+  id            String    @id @default(cuid())
+  bomId         String
+  bom           BOM       @relation(fields: [bomId], references: [id], onDelete: Cascade)
+  /// One of the BOM's colours, as the style spells it.
+  colour        String
+  /// Material for one piece of this colour: the common lines plus its own.
+  materialCost  Decimal?  @db.Decimal(10, 2)
+  /// Material + the BOM's labour, job work and overhead, for this colour.
+  costPerPiece  Decimal?  @db.Decimal(10, 2)
+  marginPercent Decimal?  @db.Decimal(5, 2)
+  sellingPrice  Decimal?  @db.Decimal(10, 2)
+  pricedById    String?
+  pricedBy      User?     @relation("BOMColourPricedBy", fields: [pricedById], references: [id], onDelete: SetNull)
+  pricedAt      DateTime?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([bomId, colour])
+  @@map("bom_colour_costs")
 }
 
 /// One labour or overhead row on a BOM's costing: "Stitching — ₹42 a piece",
