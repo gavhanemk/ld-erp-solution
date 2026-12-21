@@ -330,6 +330,16 @@ export interface FormField {
      */
     familyKey?: string
     /**
+     * Words a look-alike's name is also compared without (an item's colours, 21 Dec 2026): "Cotton Poplin
+     * 40s Lavender" is Cotton Poplin 40s in Lavender, the same thing once `sameDetails` agrees. Read once
+     * per opening.
+     */
+    ignoreWordsFrom?: () => Promise<string[]>
+    /** For a name the same but for those words: the other details that must match too. */
+    sameDetails?: (row: Record<string, unknown>, values: Record<string, unknown>) => boolean
+    /** The colour the form is for when its name does not say (its Colour box): offered on the look-alike. */
+    colourFrom?: (values: Record<string, unknown>) => string
+    /**
      * Ask on Save, with details, when a look-alike is found (1 Dec 2026):
      * open the existing one, save anyway, or go back. `compare` lines show the
      * existing record's value, and the form's where they differ (`typed` is
@@ -403,6 +413,11 @@ interface MasterFormDialogProps<T> {
   /** Opens an existing record in this form instead — "View / edit" on a look-alike found on Save. */
   onOpenExisting?: (row: Record<string, unknown>) => void
   /**
+   * Adds the colour to a look-alike found on Save, in place of this new record (21 Dec 2026): "Add Lavender to
+   * FAB-005" opens that item's Variants window. Absent where that cannot be done.
+   */
+  onAddColour?: (row: Record<string, unknown>, colour: string) => void
+  /**
    * Saves through another door: the same form on another screen (a sample's
    * style, 14 Dec 2026) whose save does more than the master's. In place of
    * the resource's own create and update.
@@ -428,6 +443,7 @@ export function MasterFormDialog<T extends { id: string }>({
   onCreated,
   stacked = false,
   onOpenExisting,
+  onAddColour,
   save,
   heading: headingText,
   subheading,
@@ -683,6 +699,25 @@ export function MasterFormDialog<T extends { id: string }>({
     // see the comment above it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, fields, dupScopeKey])
+
+  // The words a duplicateCheck also compares names without (an item's colours): read once per opening.
+  const [dupWords, setDupWords] = useState<Record<string, string[]>>({})
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void Promise.all(
+      fields
+        .filter((f) => f.duplicateCheck?.ignoreWordsFrom)
+        .map(async (f) => [f.name, await f.duplicateCheck!.ignoreWordsFrom!().catch(() => [] as string[])] as const),
+    ).then((entries) => {
+      if (!cancelled) setDupWords(Object.fromEntries(entries))
+    })
+    return () => {
+      cancelled = true
+    }
+    // Once per opening: the fields' functions are made again each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
 
   // Escape closes this form only — opened over another dialog, the one
   // underneath stays open.
@@ -992,6 +1027,39 @@ export function MasterFormDialog<T extends { id: string }>({
    * three: enough to show the person what it found without the warning
    * itself taking over the form.
    */
+  /*
+   * A name compared without the words its duplicateCheck ignores (an item's colours, 21 Dec 2026): "Cotton
+   * Poplin 40s Lavender" is Cotton Poplin 40s in Lavender. `colour`: the colour word typed, else the form's
+   * own Colour box, offered as a colour of the look-alike.
+   */
+  const colourLook = (f: FormField) => {
+    const words = dupWords[f.name] ?? []
+    const check = f.duplicateCheck
+    const strip = (name: string) => {
+      let rest = ` ${name.toLowerCase().replace(/[()[\]\-–—_/,:;]+/g, ' ').replace(/\s+/g, ' ')} `
+      const found: string[] = []
+      // The longest first: "Sky Blue" before "Blue".
+      for (const w of [...words].sort((a, b) => b.length - a.length)) {
+        const k = ` ${w.toLowerCase().trim().replace(/\s+/g, ' ')} `
+        if (k.trim() && rest.includes(k)) {
+          found.push(w)
+          rest = rest.split(k).join(' ')
+        }
+      }
+      return { rest: rest.replace(/\s+/g, ' ').trim(), found }
+    }
+    const mine = strip(String(values[f.name] ?? ''))
+    return {
+      colour: mine.found[0] ?? check?.colourFrom?.(values)?.trim() ?? '',
+      sameBut: (row: Record<string, unknown>) => {
+        if (!words.length || !check?.sameDetails || !mine.rest) return false
+        const theirs = strip(String(row.name ?? ''))
+        if (!mine.found.length && !theirs.found.length) return false
+        return mine.rest === theirs.rest && check.sameDetails(row, values)
+      },
+    }
+  }
+
   const duplicatesFor = (f: FormField): Record<string, unknown>[] => {
     if (!f.duplicateCheck) return []
     const typed = String(values[f.name] ?? '').trim()
@@ -1002,8 +1070,9 @@ export function MasterFormDialog<T extends { id: string }>({
       !!key &&
       !!own &&
       (row[key] === own.id || (!!own[key] && (row.id === own[key] || row[key] === own[key])))
+    const look = colourLook(f)
     return (dupCandidates[f.name] ?? [])
-      .filter((row) => row.id !== record?.id && !family(row) && looksLikeSameName(typed, String(row.name ?? '')))
+      .filter((row) => row.id !== record?.id && !family(row) && (looksLikeSameName(typed, String(row.name ?? '')) || look.sameBut(row)))
       .slice(0, 3)
   }
 
@@ -1022,7 +1091,10 @@ export function MasterFormDialog<T extends { id: string }>({
       .filter((f) => f.duplicateCheck?.confirm)
       .flatMap((f) => {
         const ask = f.duplicateCheck!.confirm!
+        const look = colourLook(f)
         return duplicatesFor(f).map((row) => ({
+          // A colour the look-alike is not already: offered as one of its colours in place of a new record.
+          colour: look.colour && String(row.color ?? '').trim().toLowerCase() !== look.colour.toLowerCase() ? look.colour : undefined,
           row,
           name: String(row.name ?? ''),
           code: ask.code ? ask.code(row) : ((row.code as string | undefined) ?? null),
@@ -1238,6 +1310,14 @@ export function MasterFormDialog<T extends { id: string }>({
         if (named) requestAnimationFrame(() => (document.getElementById(`${uid}-${named.name}`) as HTMLInputElement | null)?.select())
       }}
       onCancel={() => setDupAsk(null)}
+      onAddColour={
+        onAddColour
+          ? (row, colour) => {
+              setDupAsk(null)
+              onAddColour(row, colour)
+            }
+          : undefined
+      }
     />
   ) : null
 

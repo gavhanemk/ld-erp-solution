@@ -682,7 +682,8 @@ export function BomFormDialog({
     flashTimer.current = setTimeout(() => setFlashText(null), 4000)
   }
   // The item whose own Variants window is open over this form, to add a colour Split by colour did not find.
-  const [variantsFor, setVariantsFor] = useState<{ id: string; code: string } | null>(null)
+  // The item whose Variants window is open over the form; opened to add one colour, that colour and the line it is for.
+  const [variantsFor, setVariantsFor] = useState<{ id: string; code: string; colour?: string; rowKey?: number } | null>(null)
   // A ⋯ menu closes on a click outside it, and on Escape — which then does not close the whole form.
   useEffect(() => {
     if (!menu) return
@@ -1167,6 +1168,21 @@ export function BomFormDialog({
     const c = itemColour(itemsById.get(l.componentItemId))
     return c && !onBom(c) && coversOf(l).some((x) => colourKey(x) !== colourKey(c)) ? c : null
   }
+  /**
+   * The item a colour-wise material is the colours of — FAB-005 for FAB-005/WH and /SB (21 Dec 2026) — the
+   * parent most of its lines' items share (or a waiting line's), else null.
+   */
+  const familyOf = (g: string) => {
+    const count = new Map<string, { n: number; p: { id: string; code: string; name: string } }>()
+    for (const l of linesOf(g)) {
+      const p = itemsById.get(l.componentItemId)?.parentItem ?? (l.pending ? { id: l.pending.parentId, code: l.pending.parentCode, name: l.pending.parentCode } : null)
+      if (p) count.set(p.id, { n: (count.get(p.id)?.n ?? 0) + 1, p })
+    }
+    return [...count.values()].sort((a, b) => b.n - a.n)[0]?.p ?? null
+  }
+  /** That item's own variant in a colour, among the items read. */
+  const familyVariant = (parentId: string, colour: string) =>
+    items.find((i) => i.parentItemId === parentId && !!i.color && colourKey(i.color) === colourKey(colour)) ?? null
   /** A material's name: its item's — without the colour for one of several colours — else what it waits for. */
   const materialName = (ls: EditLine[]) => {
     const it = itemsById.get(ls.find((l) => l.componentItemId)?.componentItemId ?? '')
@@ -2263,6 +2279,25 @@ export function BomFormDialog({
     )
   }
 
+  /** An item put on a line: its category and process with it, and what the old item carried left behind. */
+  const putItem = (l: EditLine, id: string, item = itemsById.get(id)) => {
+    const at = placeOf(item)
+    setLine(
+      l.rowKey,
+      withProcess(l, {
+        componentItemId: id,
+        // The item's own category and sub-category, so the boxes say where it is.
+        ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+        // A different item is a different line: what the old one carried
+        // (its part, wastage, sizes) was about that item. Its colours stay (a contrast).
+        carried: nothingCarried,
+        pending: undefined,
+        // Another item: whether it is a contrast is asked again.
+        contrast: false,
+      }),
+    )
+  }
+
   const itemBox = (l: EditLine, label: string, placeholder = 'Select item...') => {
     const it = itemsById.get(l.componentItemId)
     return (
@@ -2275,23 +2310,7 @@ export function BomFormDialog({
         aria-label={`${label} item`}
         createNoun="item"
         onCreate={mayAddItem && !frozen ? (typed) => setAddingItem({ rowKey: l.rowKey, typed }) : undefined}
-        onChange={(e) => {
-          const at = placeOf(itemsById.get(e.target.value))
-          setLine(
-            l.rowKey,
-            withProcess(l, {
-              componentItemId: e.target.value,
-              // The item's own category and sub-category, so the boxes say where it is.
-              ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-              // A different item is a different line: what the old one carried
-              // (its part, wastage, sizes) was about that item. Its colours stay (a contrast).
-              carried: nothingCarried,
-              pending: undefined,
-              // Another item: whether it is a contrast is asked again.
-              contrast: false,
-            }),
-          )
-        }}
+        onChange={(e) => putItem(l, e.target.value)}
       >
         <option value="">{placeholder}</option>
         {/* A fabric's design and colour under its name, and searched: same-name fabrics differ by them. */}
@@ -2523,7 +2542,7 @@ export function BomFormDialog({
                   {l.pending.parentCode} has no {l.pending.colour} variant yet.
                 </span>
                 {mayAddItem && !frozen && (
-                  <button type="button" className="font-semibold underline" onClick={() => setVariantsFor({ id: l.pending!.parentId, code: l.pending!.parentCode })}>
+                  <button type="button" className="font-semibold underline" onClick={() => setVariantsFor({ id: l.pending!.parentId, code: l.pending!.parentCode, colour: l.pending!.colour, rowKey: l.rowKey })}>
                     Add the {l.pending.colour} variant
                   </button>
                 )}
@@ -2552,6 +2571,39 @@ export function BomFormDialog({
                     </span>
                   </label>
                 )}
+                {(() => {
+                  // The material's own fabric in this colour (21 Dec 2026): used if it is there, else added to that
+                  // fabric as a colour — never set up as another item.
+                  const fam = cs.length === 1 && !frozen ? familyOf(g) : null
+                  if (!fam) return null
+                  const own = familyVariant(fam.id, cs[0])
+                  if (own?.id === l.componentItemId) return null
+                  if (own)
+                    return (
+                      <p className="mt-1 text-[11px] text-muted-foreground">
+                        {own.code} is {fam.code} in {cs[0]}.{' '}
+                        <button type="button" className="font-semibold text-primary hover:underline" onClick={() => putItem(l, own.id, own)}>
+                          Use {own.code}
+                        </button>
+                      </p>
+                    )
+                  return (
+                    <p className="mt-1 text-[11px] text-muted-foreground">
+                      {fam.name} has no {cs[0]} yet.{' '}
+                      {mayAddItem ? (
+                        <button
+                          type="button"
+                          className="font-semibold text-primary hover:underline"
+                          onClick={() => setVariantsFor({ id: fam.id, code: fam.code, colour: cs[0], rowKey: l.rowKey })}
+                        >
+                          Add {cs[0]} to {fam.code}
+                        </button>
+                      ) : (
+                        `Someone who may add items adds it as a colour of ${fam.code}.`
+                      )}
+                    </p>
+                  )
+                })()}
               </>
             )}
           </td>
@@ -2960,6 +3012,26 @@ export function BomFormDialog({
     )
   }
 
+  /** Expand or collapse every material, and add one: above the list, and again under it once it is long. */
+  const materialButtons = (
+    <div className="flex flex-wrap items-center gap-2">
+      {groupOrder.length > 1 && (
+        <button
+          type="button"
+          className="btn-secondary h-8 px-3 text-xs"
+          onClick={() => setOpenGroups(groupOrder.every((g) => openGroups.has(g)) ? new Set() : new Set(groupOrder))}
+        >
+          {groupOrder.every((g) => openGroups.has(g)) ? 'Collapse all' : 'Expand all'}
+        </button>
+      )}
+      {!frozen && (
+        <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={addMaterial}>
+          <Plus size={14} /> Add material
+        </button>
+      )}
+    </div>
+  )
+
   /** Beside the materials: each colour's material for one piece, and the style's range and average. */
   const costPanel = (
     <section className="rounded-xl border border-border bg-card" aria-label="Material per piece">
@@ -3236,24 +3308,7 @@ export function BomFormDialog({
       <Section
         icon={Layers}
         title={filledLines > 0 ? `Materials (${filledLines})` : 'Materials'}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {groupOrder.length > 1 && (
-              <button
-                type="button"
-                className="btn-secondary h-8 px-3 text-xs"
-                onClick={() => setOpenGroups(groupOrder.every((g) => openGroups.has(g)) ? new Set() : new Set(groupOrder))}
-              >
-                {groupOrder.every((g) => openGroups.has(g)) ? 'Collapse all' : 'Expand all'}
-              </button>
-            )}
-            {!frozen && (
-              <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={addMaterial}>
-                <Plus size={14} /> Add material
-              </button>
-            )}
-          </div>
-        }
+        actions={materialButtons}
       >
         {hint(
           <>
@@ -3266,6 +3321,8 @@ export function BomFormDialog({
           </>,
         )}
         <div className="rounded-lg border border-border bg-card">{groupOrder.map(materialBlock)}</div>
+        {/* At the foot too (owner, 21 Dec 2026): nobody scrolls back up to add the next material. */}
+        {groupOrder.length > 1 && <div className="mt-2.5 flex justify-end">{materialButtons}</div>}
       </Section>
 
       <Section icon={FileText} title="Notes">
@@ -4123,11 +4180,22 @@ export function BomFormDialog({
         // The item's own Variants window, over this form (21 Dec 2026): a missing colour is added there, never here.
         <ItemVariantsDialog
           item={{ id: variantsFor.id }}
+          addColour={variantsFor.colour}
           onClose={() => setVariantsFor(null)}
           onSaved={(message) => {
-            const parentId = variantsFor.id
+            const { id: parentId, code, colour, rowKey } = variantsFor
             void fillPending(parentId)
-              .then((n) => setNotice(n ? `${message} ${n} colour line${n === 1 ? '' : 's'} of ${variantsFor.code} now ${n === 1 ? 'has its' : 'have their'} variant.` : message))
+              .then(async (n) => {
+                // Opened for one colour of one line: that line takes the colour's new variant.
+                const line = rowKey != null ? lines.find((l) => l.rowKey === rowKey) : undefined
+                const v = colour && line ? (await variantsByColour(parentId, true)).get(colourKey(colour)) : undefined
+                if (v && line) {
+                  putItem(line, v.id, v)
+                  return `${message} ${colour}'s line now has ${v.code}.`
+                }
+                return n ? `${message} ${n} colour line${n === 1 ? '' : 's'} of ${code} now ${n === 1 ? 'has its' : 'have their'} variant.` : message
+              })
+              .then(setNotice)
               .catch(() => setNotice(message))
           }}
         />
@@ -4176,6 +4244,11 @@ export function BomFormDialog({
           }}
           resource="items"
           fields={itemFormFields}
+          onAddColour={(row, colour) => {
+            const rowKey = addingItem.rowKey
+            setAddingItem(null)
+            setVariantsFor({ id: String(row.id), code: String(row.code ?? ''), colour, rowKey })
+          }}
           initialValues={(() => {
             const line = lines.find((l) => l.rowKey === addingItem.rowKey)
             return {

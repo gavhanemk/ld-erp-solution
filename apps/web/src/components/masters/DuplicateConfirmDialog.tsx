@@ -20,6 +20,8 @@ export interface DuplicateMatch {
    * person tells the two apart, or opens this one.
    */
   identical?: boolean
+  /** The colour the new one would be (its name, or its Colour box): offered as a colour of this one instead. */
+  colour?: string
 }
 
 /**
@@ -36,6 +38,7 @@ export function DuplicateConfirmDialog({
   onSaveAnyway,
   onChangeName,
   onCancel,
+  onAddColour,
 }: {
   matches: DuplicateMatch[]
   isEdit: boolean
@@ -45,6 +48,8 @@ export function DuplicateConfirmDialog({
   /** Back to the form with the cursor in the name, for an identical name. */
   onChangeName: () => void
   onCancel: () => void
+  /** Adds the colour to the existing one (its Variants window), in place of a new record. */
+  onAddColour?: (row: Record<string, unknown>, colour: string) => void
 }) {
   const sameName = matches.some((m) => m.identical)
   // Escape goes back to the form, not past it.
@@ -128,6 +133,17 @@ export function DuplicateConfirmDialog({
                   </div>
                 )}
               </dl>
+              {m.colour && onAddColour && (
+                // Another colour of the same thing goes on it as a colour, not as another item (21 Dec 2026).
+                <div className="border-primary/40 bg-primary/5 mt-3 rounded-md border p-2.5 text-xs">
+                  <p className="text-foreground">
+                    {m.colour} belongs on {m.code ?? m.name} as one of its colours: no new item needed.
+                  </p>
+                  <button type="button" className="btn-primary mt-2 h-8 px-3 text-xs" onClick={() => onAddColour(m.row, m.colour!)}>
+                    <Plus size={13} /> Add {m.colour} to {m.code ?? m.name}
+                  </button>
+                </div>
+              )}
               {onOpenExisting && (
                 <button type="button" className="btn-secondary mt-3 h-8 px-3 text-xs" onClick={() => onOpenExisting(m.row)}>
                   View / edit {m.code ?? 'it'}

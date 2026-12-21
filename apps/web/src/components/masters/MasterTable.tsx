@@ -161,6 +161,8 @@ interface MasterTableProps<T> {
    * variants under it, 1 Dec 2026). Unset, every list is as before.
    */
   subRows?: SubRows<T>
+  /** "Add Lavender to FAB-005" on a look-alike found on Save: the form closes and the colour is added there. */
+  onAddColour?: (row: Record<string, unknown>, colour: string) => void
 }
 
 export interface SubRows<T> {
@@ -204,6 +206,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   actionsWidth,
   listOnlyFilters,
   subRows,
+  onAddColour,
 }: MasterTableProps<T>) {
   const [rows, setRows] = useState<T[]>([])
   const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 })
@@ -988,6 +991,14 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
           wide={formWide}
           // "View / edit" on a look-alike found on Save opens it in this form instead.
           onOpenExisting={(row) => setEditing(row as T)}
+          onAddColour={
+            onAddColour
+              ? (row, colour) => {
+                  setDialogOpen(false)
+                  onAddColour(row, colour)
+                }
+              : undefined
+          }
         />
       )}
     </div>

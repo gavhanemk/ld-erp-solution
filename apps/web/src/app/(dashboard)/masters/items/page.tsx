@@ -476,7 +476,7 @@ function Items() {
   // The "Bought in" window, for one item's packs, and the spreadsheet import.
   const [packsOf, setPacksOf] = useState<Item | null>(null)
   // The item whose colours and sizes are open (30 Nov 2026).
-  const [variantsOf, setVariantsOf] = useState<{ id: string } | null>(null)
+  const [variantsOf, setVariantsOf] = useState<{ id: string; colour?: string } | null>(null)
   const [importing, setImporting] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   const reloadAll = () => {
@@ -642,6 +642,8 @@ function Items() {
           }
         }}
         onActiveOnlyChange={setActiveOnly}
+        // A new item that would be an existing one in another colour: that colour added to it instead.
+        onAddColour={(row, colour) => setVariantsOf({ id: String(row.id), colour })}
         subHeader={tabs}
         // The list as a sheet: a variant with its parent's code, colour and size.
         exportable
@@ -669,6 +671,7 @@ function Items() {
       {variantsOf && (
         <ItemVariantsDialog
           item={variantsOf}
+          addColour={variantsOf.colour}
           onClose={() => setVariantsOf(null)}
           onSaved={() => setRefreshKey((k) => k + 1)}
         />
