@@ -81,6 +81,8 @@ export interface BomLine {
   colors?: string[]
   /** The material on the form it belongs to: a colour-wise material's lines share it. None = on its own. */
   materialGroup?: string | null
+  /** A colour's line on another colour's item, on purpose: a contrast (white collar on a navy shirt). */
+  contrast?: boolean
   /** With its design and colour (ShadeFields): several fabric items share a name. */
   componentItem?: ShadeFields & {
     id: string
@@ -356,6 +358,8 @@ interface EditLine {
   carried: CarriedOver
   /** The BOM colours this line is for (21 Dec 2026); none = every colour, a common material. */
   colors: string[]
+  /** Another colour's item on this colour's line, on purpose: a contrast. Without it, another colour's fabric is refused. */
+  contrast: boolean
   /**
    * On screen only: a line Split by colour made for a colour whose variant of
    * the fabric does not exist yet. It waits, amber, for the variant to be made
@@ -389,6 +393,7 @@ const emptyLine = (): EditLine => ({
   unitCost: '',
   carried: nothingCarried,
   colors: [],
+  contrast: false,
 })
 
 /** Colours compared the way the server does: trimmed, any case. */
@@ -432,6 +437,7 @@ function payloadOf(ls: EditLine[]) {
           ...(l.carried.sizes.length > 0 ? { sizes: l.carried.sizes } : {}),
           // Its colours; none (a common line) is left out, as every line was before.
           ...(l.colors.length > 0 ? { colors: l.colors } : {}),
+          ...(l.contrast ? { contrast: true } : {}),
           materialGroup: String(gi + 1),
         })),
     )
@@ -487,6 +493,7 @@ function toEditLines(saved: BomLine[], colourOf?: (colors: string[]) => string[]
         sizes: (l.sizes ?? []).map((s) => ({ sizeId: s.sizeId, qtyPerUnit: Number(s.qtyPerUnit) })),
       },
       colors,
+      contrast: l.contrast ?? false,
     }
   })
 }
@@ -654,6 +661,8 @@ export function BomFormDialog({
    * and each parent item's variants by colour, once looked up.
    */
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set())
+  /** The materials whose Category and Sub-category are shown, to narrow the item list (else a one-line summary). */
+  const [filtersOpen, setFiltersOpen] = useState<Set<string>>(new Set())
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [aside, setAside] = useState<Record<string, { colour: string; lines: EditLine[]; joined: number[] }>>({})
   const [menu, setMenu] = useState<{ kind: 'material' | 'line' | 'copy'; key: string } | null>(null)
@@ -1116,11 +1125,36 @@ export function BomFormDialog({
   const isColourWise = (ls: EditLine[]) => ls.some((l) => l.colors.length > 0)
   /** The BOM colours a line is for, in the BOM's order: all of them for a common line. */
   const coversOf = (l: EditLine) => colours.filter((c) => lineIsFor(l, c))
-  /** A material's name: its item's (a colour-wise one's parent fabric or trim), else what it waits for. */
+  /**
+   * The colour an item is (21 Dec 2026): its own colour, else one of the
+   * style's colours its name ends with — "Cotton Twill 2/60s — Beige" is Beige,
+   * though it was made before items had a colour of their own.
+   */
+  const itemColour = (it: ItemOption | undefined) => {
+    if (!it) return null
+    if (it.color?.trim()) return it.color.trim()
+    const tail = it.name.split(/\s[—–-]\s/).pop() ?? ''
+    return [...colours, ...styleColours].find((c) => colourKey(c) === colourKey(tail)) ?? null
+  }
+  /** A fabric: filed under Fabric, as a category or sub-category. */
+  const isFabricItem = (it: ItemOption | undefined) => /fabric/i.test(`${it?.category?.name ?? ''} ${it?.category?.parent?.name ?? ''}`)
+  /** An item's name without its colour at the end: what a material of several colours is called. */
+  const plainName = (it: ItemOption) => {
+    const parts = it.name.split(/\s[—–-]\s/)
+    const c = itemColour(it)
+    return parts.length > 1 && c && colourKey(parts[parts.length - 1]) === colourKey(c) ? parts.slice(0, -1).join(' — ') : it.name
+  }
+  /** The colours a colour line is wrong for: its item is another colour's (Beige twill on Navy). */
+  const wrongFor = (l: EditLine) => {
+    if (!l.colors.length || !l.componentItemId) return []
+    const c = itemColour(itemsById.get(l.componentItemId))
+    return c ? coversOf(l).filter((x) => colourKey(x) !== colourKey(c)) : []
+  }
+  /** A material's name: its item's — without the colour for one of several colours — else what it waits for. */
   const materialName = (ls: EditLine[]) => {
     const it = itemsById.get(ls.find((l) => l.componentItemId)?.componentItemId ?? '')
     if (!it) return ls.find((l) => l.pending)?.pending?.parentCode ?? 'New material'
-    return isColourWise(ls) ? (it.parentItem?.name ?? it.name) : it.name
+    return isColourWise(ls) ? (it.parentItem?.name ?? plainName(it)) : it.name
   }
   /** Where a material sits: its category and sub-category, and the process that takes it. */
   const materialPlace = (l: EditLine) =>
@@ -1131,12 +1165,17 @@ export function BomFormDialog({
     ]
       .filter(Boolean)
       .join(' · ')
-  /** How a colour line got its item: its colour's variant (auto-mapped), picked by hand, or none yet. */
-  const mappingOf = (l: EditLine): 'auto' | 'hand' | 'miss' => {
-    if (l.pending && !l.componentItemId) return 'miss'
-    const it = itemsById.get(l.componentItemId)
+  /**
+   * How a colour line's item matches it: its own colour (Matched), picked with
+   * no colour to go by (Picked), another colour's (Wrong colour, or Contrast
+   * when marked so), or none yet (Missing).
+   */
+  const mappingOf = (l: EditLine): 'auto' | 'hand' | 'miss' | 'wrong' | 'contrast' => {
+    if (!l.componentItemId) return 'miss'
+    if (wrongFor(l).length) return l.contrast ? 'contrast' : 'wrong'
+    const c = itemColour(itemsById.get(l.componentItemId))
     const cs = coversOf(l)
-    return it?.color && cs.length > 0 && cs.every((c) => colourKey(c) === colourKey(it.color!)) ? 'auto' : 'hand'
+    return c && cs.length > 0 && cs.every((x) => colourKey(x) === colourKey(c)) ? 'auto' : 'hand'
   }
 
   /** A material's lines put back in its place (as new ones), the other materials as they were. */
@@ -1233,8 +1272,14 @@ export function BomFormDialog({
   const lineFor = async (base: EditLine, colour: string): Promise<EditLine> => {
     const item = itemsById.get(base.componentItemId)
     const parentId = item?.parentItemId ?? base.pending?.parentId ?? null
-    const fresh: EditLine = { ...base, rowKey: nextRowKey++, colors: [colour], pending: undefined }
-    if (!parentId) return fresh
+    const fresh: EditLine = { ...base, rowKey: nextRowKey++, colors: [colour], pending: undefined, contrast: false }
+    if (!parentId) {
+      // An item of one colour with no variants ("Cotton Twill — Beige") is not another colour's: that
+      // colour's line waits, empty, for its own item. An item with no colour (interlining) comes across.
+      const c = itemColour(item)
+      if (item && c && colourKey(c) !== colourKey(colour)) return { ...fresh, componentItemId: '', unitCost: '', carried: nothingCarried }
+      return fresh
+    }
     const v = (await variantsByColour(parentId)).get(colourKey(colour))
     const parentCode = item?.parentItem?.code ?? base.pending?.parentCode ?? item?.code.split('/')[0] ?? ''
     if (!v) return { ...fresh, componentItemId: '', unitCost: '', pending: { parentId, parentCode, colour } }
@@ -1280,7 +1325,9 @@ export function BomFormDialog({
         !item
           ? `${materialName(ls)}: a line for each colour. Pick each colour's item.`
           : !item.parentItemId
-            ? `${item.code} has no colour variants, so each colour's line has it as it is. Change a colour's item where it differs.`
+            ? made.some((m) => !m.componentItemId)
+              ? `${item.code} is ${itemColour(item)}'s, with no colour variants: ${made.filter((m) => !m.componentItemId).map((m) => m.colors[0]).join(', ')} wait${made.filter((m) => !m.componentItemId).length === 1 ? 's' : ''} for ${made.filter((m) => !m.componentItemId).length === 1 ? 'its' : 'their'} own (pick it, or + New item).`
+              : `${item.code} has no colour, so each colour's line has it. Change a colour's item where it differs.`
             : missing.length
               ? `Split by colour. ${missing[0].pending!.parentCode} has no ${missing.map((m) => m.pending!.colour).join(', ')} variant yet: add it on the amber line.`
               : `Split by colour: each colour's variant found by its colour.`,
@@ -1577,14 +1624,29 @@ export function BomFormDialog({
     for (const l of ls) {
       const label = wise ? `${name} · ${coversOf(l).join(', ') || l.colors.join(', ')}` : name
       const p = priceOfLine(l)
+      const it = itemsById.get(l.componentItemId)
+      const wrong = wrongFor(l)
       if (l.pending && !l.componentItemId) issues.push({ group: g, text: `${label}: ${l.pending.parentCode} has no ${l.pending.colour} variant yet. Add it in its Variants`, stops: true })
-      else if (!l.componentItemId) issues.push({ group: g, text: `${label}: ${l.qtyPerUnit.trim() ? 'a quantity but no item' : 'pick its item'}`, stops: true })
+      else if (!l.componentItemId) issues.push({ group: g, text: `${label}: ${l.qtyPerUnit.trim() || wise ? `pick ${wise ? `${coversOf(l).join(' and ')}'s own` : 'its'} item` : 'pick its item'}`, stops: wise || !!l.qtyPerUnit.trim() })
+      // Another colour's fabric on this colour's line: it would be planned and cut from it. A trim of another colour is only a check.
+      else if (wrong.length && !l.contrast)
+        issues.push({ group: g, text: `${label}: ${it?.code} is ${itemColour(it)} — pick ${wrong.join(' and ')}'s own ${isFabricItem(it) ? 'fabric' : 'item'}, or tick Contrast if it is on purpose`, stops: isFabricItem(it) })
       else if (!p.hasQty) issues.push({ group: g, text: `${label}: no quantity per piece`, stops: true })
       else if (p.needsRate) issues.push({ group: g, text: `${label}: no rate, and the item has no standard rate`, stops: false })
       const gone = l.colors.filter((c) => !colours.some((b) => colourKey(b) === colourKey(c)))
       if (gone.length) issues.push({ group: g, text: `${label}: for ${gone.join(', ')}, which this BOM is not for any more`, stops: true })
     }
     if (ls.some((l) => priceOfLine(l).needsProcess)) issues.push({ group: g, text: `${name}: no process`, stops: false })
+    // Every colour line on the one item: it is one material for all colours, not by colour.
+    if (wise && ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast))
+      issues.push({ group: g, text: `${name}: every colour has the same item — make it one line for all colours`, stops: false })
+    // A fabric of one colour for every colour: the others would be cut from it.
+    if (!wise && colours.length > 1) {
+      const it = itemsById.get(ls[0]?.componentItemId ?? '')
+      const c = itemColour(it)
+      const others = c ? colours.filter((x) => colourKey(x) !== colourKey(c)) : []
+      if (it && isFabricItem(it) && others.length) issues.push({ group: g, text: `${name}: ${it.code} is ${c}'s fabric, and it is for every colour — ${others.join(', ')} would be cut from it. Split by colour`, stops: false })
+    }
   }
   // The ones that stop a save first.
   issues.sort((a, b) => Number(b.stops) - Number(a.stops))
@@ -2095,7 +2157,6 @@ export function BomFormDialog({
       value={l.categoryId}
       disabled={frozen}
       aria-label={`${name} category`}
-      autoFocus={linesOf(g).some((x) => x.rowKey === addedKey)}
       onChange={(e) => {
         const categoryId = e.target.value
         setLines((cur) =>
@@ -2180,13 +2241,14 @@ export function BomFormDialog({
     )
   }
 
-  const itemBox = (l: EditLine, label: string) => {
+  const itemBox = (l: EditLine, label: string, placeholder = 'Select item...') => {
     const it = itemsById.get(l.componentItemId)
     return (
       <SmartSelect
-        className={cn(field, 'min-w-0')}
+        className={cn(field, 'min-w-0', !l.componentItemId && l.colors.length > 0 && 'border-accent')}
         value={l.componentItemId}
         disabled={frozen}
+        autoFocus={l.rowKey === addedKey}
         title={it ? [it.name, itemShade(it)].filter(Boolean).join(' · ') : undefined}
         aria-label={`${label} item`}
         createNoun="item"
@@ -2203,11 +2265,13 @@ export function BomFormDialog({
               // (its part, wastage, sizes) was about that item. Its colours stay (a contrast).
               carried: nothingCarried,
               pending: undefined,
+              // Another item: whether it is a contrast is asked again.
+              contrast: false,
             }),
           )
         }}
       >
-        <option value="">Select item...</option>
+        <option value="">{placeholder}</option>
         {/* A fabric's design and colour under its name, and searched: same-name fabrics differ by them. */}
         {itemsFor(l).map((i) => (
           <option key={i.id} value={i.id} data-sub={itemShade(i) || undefined}>
@@ -2307,6 +2371,43 @@ export function BomFormDialog({
     )
   }
 
+  /** Where a material's items are picked from, in a line; its Category and Sub-category boxes only when asked. */
+  const itemFilter = (g: string, l: EditLine, name: string) => {
+    const open = filtersOpen.has(g)
+    const toggle = () =>
+      setFiltersOpen((s) => {
+        const next = new Set(s)
+        if (next.has(g)) next.delete(g)
+        else next.add(g)
+        return next
+      })
+    const main = categories.find((c) => c.id === l.categoryId)?.name ?? mainCategories.find((c) => c.id === l.categoryId)?.name
+    const sub = l.subCategoryId ? (categories.find((c) => c.id === l.subCategoryId)?.name ?? subCategoriesOf(l.categoryId).find((c) => c.id === l.subCategoryId)?.name) : null
+    if (!open)
+      return (
+        <p className="text-[11px] text-muted-foreground">
+          Items from <span className="text-foreground">{[main, sub].filter(Boolean).join(' › ') || 'every category'}</span>
+          {!frozen && (
+            <>
+              {' · '}
+              <button type="button" className="font-medium text-primary hover:underline" onClick={toggle} aria-label={`Change where ${name}'s items come from`}>
+                change
+              </button>
+            </>
+          )}
+        </p>
+      )
+    return (
+      <div className="grid grid-cols-1 items-end gap-2.5 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] lg:max-w-3xl">
+        {labelled('Category', categoryBox(g, l, name))}
+        {labelled('Sub-category', subCategoryBox(g, l, name))}
+        <button type="button" className="btn-secondary h-9 px-3 text-xs" onClick={toggle}>
+          Done
+        </button>
+      </div>
+    )
+  }
+
   /** A common material opened: its one line's boxes, Split by colour, and its cost. */
   const commonBody = (g: string, l: EditLine, name: string) => {
     const p = priceOfLine(l)
@@ -2314,9 +2415,7 @@ export function BomFormDialog({
     const differ = l.carried.sizes.filter((z) => z.sizeId !== baseSizeId).length
     return (
       <>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2fr)_minmax(0,1fr)_128px_128px]">
-          {labelled('Category', categoryBox(g, l, name))}
-          {labelled('Sub-category', subCategoryBox(g, l, name))}
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,2.4fr)_minmax(0,1fr)_128px_128px]">
           {labelled(
             'Item',
             <>
@@ -2328,8 +2427,25 @@ export function BomFormDialog({
           {labelled('Qty / pc', qtyBox(l, name, p))}
           {labelled('Rate (₹ / unit)', rateBox(l, name, p))}
         </div>
+        {itemFilter(g, l, name)}
+        {(() => {
+          // A fabric of one colour for every colour: say so where it is typed.
+          const c = itemColour(it)
+          const others = c && colours.length > 1 ? colours.filter((x) => colourKey(x) !== colourKey(c)) : []
+          if (!it || !isFabricItem(it) || !others.length) return null
+          return (
+            <p className="warn-text rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs">
+              {it.code} is {c}&apos;s fabric, and this line is for every colour: {others.join(', ')} would be cut from it.{' '}
+              {!frozen && (
+                <button type="button" className="font-semibold underline" onClick={() => void splitGroup(g)}>
+                  Split by colour
+                </button>
+              )}
+            </p>
+          )
+        })()}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
-          <span className="text-muted-foreground">{colours.length > 1 ? `One item, quantity and rate for all ${colours.length} colours.` : 'One item, quantity and rate.'}</span>
+          <span className="text-muted-foreground">{colours.length > 1 ? `The same item, quantity and rate for all ${colours.length} colours.` : 'One item, quantity and rate.'}</span>
           {!frozen && colours.length > 1 && (
             <button
               type="button"
@@ -2423,8 +2539,26 @@ export function BomFormDialog({
               </p>
             ) : (
               <>
-                {itemBox(l, label)}
+                {itemBox(l, label, `Pick ${cs.join(' and ')}'s own item…`)}
                 {it && itemShade(it) && <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{itemShade(it)}</p>}
+                {wrongFor(l).length > 0 && (
+                  // Another colour's item on this colour's line: a slip, or a contrast on purpose.
+                  <label className={cn('mt-1 flex items-start gap-1.5 text-[11px]', l.contrast ? 'text-muted-foreground' : 'warn-text font-medium')}>
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-3.5 w-3.5"
+                      checked={l.contrast}
+                      disabled={frozen}
+                      aria-label={`${label}: a contrast, on purpose`}
+                      onChange={(e) => setLine(l.rowKey, { contrast: e.target.checked })}
+                    />
+                    <span>
+                      {l.contrast
+                        ? `Contrast: ${itemColour(it)} on ${wrongFor(l).join(', ')}, on purpose.`
+                        : `${itemColour(it)} ${isFabricItem(it) ? 'fabric' : 'item'} on ${wrongFor(l).join(', ')}. Pick ${wrongFor(l).join(' and ')}'s own, or tick if it is a contrast on purpose.`}
+                    </span>
+                  </label>
+                )}
               </>
             )}
           </td>
@@ -2432,17 +2566,25 @@ export function BomFormDialog({
             <span
               className={cn(
                 'whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
-                mapping === 'auto' ? 'bg-primary/10 text-primary' : mapping === 'miss' ? 'bg-accent/10 text-accent' : 'border border-border bg-secondary text-muted-foreground',
+                mapping === 'auto'
+                  ? 'bg-primary/10 text-primary'
+                  : mapping === 'miss' || mapping === 'wrong'
+                    ? 'bg-accent/10 text-accent'
+                    : 'border border-border bg-secondary text-muted-foreground',
               )}
               title={
                 mapping === 'auto'
-                  ? "This colour's own variant, found by its colour"
+                  ? "This colour's own item, found by its colour"
                   : mapping === 'miss'
-                    ? 'No variant in this colour yet'
-                    : 'Picked by hand, or one item for several colours'
+                    ? 'No item for this colour yet'
+                    : mapping === 'wrong'
+                      ? "Another colour's item"
+                      : mapping === 'contrast'
+                        ? "Another colour's item, on purpose"
+                        : 'Picked by hand: the item has no colour to go by'
               }
             >
-              {mapping === 'auto' ? 'Auto-mapped' : mapping === 'miss' ? 'No variant' : 'Chosen'}
+              {mapping === 'auto' ? 'Matched' : mapping === 'miss' ? 'Missing' : mapping === 'wrong' ? 'Wrong colour' : mapping === 'contrast' ? 'Contrast' : 'Picked'}
             </span>
           </td>
           <td className="px-2 py-2 align-middle">{qtyBox(l, label, p)}</td>
@@ -2533,11 +2675,18 @@ export function BomFormDialog({
     const uncovered = colours.filter((c) => !ls.some((l) => lineIsFor(l, c)))
     return (
       <>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:max-w-4xl">
-          {labelled('Category', categoryBox(g, first, name))}
-          {labelled('Sub-category', subCategoryBox(g, first, name))}
-          {labelled('Process', processBox(g, first, name))}
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+          <div className="w-full sm:w-60">{labelled('Process', processBox(g, first, name))}</div>
+          <div className="min-w-0 flex-1 pb-1">{itemFilter(g, first, name)}</div>
         </div>
+        {ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast) && !frozen && (
+          <p className="rounded-md bg-secondary/70 px-2.5 py-1.5 text-xs text-muted-foreground">
+            Every colour has the same item.{' '}
+            <button type="button" className="font-semibold text-primary hover:underline" onClick={() => makeCommon(g)}>
+              Make it one line for all colours
+            </button>
+          </p>
+        )}
         {chosen.length > 0 && !frozen && (
           <div className="flex flex-wrap items-center gap-2 rounded-lg border border-primary/40 bg-primary/5 px-3 py-2 text-xs">
             <b className="text-foreground">{chosen.length} selected</b>
@@ -2605,7 +2754,7 @@ export function BomFormDialog({
                 </th>
                 <th className={cn(th, 'text-left')}>Colours</th>
                 <th className={cn(th, 'text-left')}>Item</th>
-                <th className={cn(th, 'text-left')}>Mapping</th>
+                <th className={cn(th, 'text-left')}>Match</th>
                 <th className={cn(th, 'text-right')}>Qty / pc</th>
                 <th className={cn(th, 'text-right')}>Rate (₹)</th>
                 <th className={cn(th, 'text-right')}>Cost</th>
@@ -2655,7 +2804,8 @@ export function BomFormDialog({
     const covered = colours.filter((c) => ls.some((l) => lineIsFor(l, c))).length
     const colourDone = (c: string) => {
       const on = ls.filter((l) => lineIsFor(l, c))
-      return on.length > 0 && on.every((l) => l.componentItemId && l.qtyPerUnit.trim() !== '')
+      // Done: its item and quantity, and not another colour's item unless marked a contrast.
+      return on.length > 0 && on.every((l) => l.componentItemId && l.qtyPerUnit.trim() !== '' && (l.contrast || !wrongFor(l).includes(c)))
     }
     const busyHere = busyGroup === g
     const toggle = () => openMaterial(g, !isOpen)
@@ -2694,8 +2844,15 @@ export function BomFormDialog({
           {/* On a phone these wrap under the name; wider, each is a column. */}
           <div className="col-span-2 col-start-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 md:contents">
             <div role="group" aria-label={`${name}: for which colours`} className="inline-flex shrink-0 justify-self-start rounded-lg border border-border bg-secondary/60 p-0.5">
-              <button type="button" aria-pressed={!wise} disabled={frozen || busyHere} onClick={() => wise && makeCommon(g)} className={seg(!wise)}>
-                Common
+              <button
+                type="button"
+                aria-pressed={!wise}
+                disabled={frozen || busyHere}
+                title="The same item for every colour"
+                onClick={() => wise && makeCommon(g)}
+                className={seg(!wise)}
+              >
+                All colours
               </button>
               <button
                 type="button"
@@ -2706,7 +2863,7 @@ export function BomFormDialog({
                 className={seg(wise)}
               >
                 {busyHere && !wise && <Loader2 size={11} className="animate-spin" />}
-                Colour-wise
+                By colour
               </button>
             </div>
             <div className="min-w-0 text-xs text-muted-foreground">
@@ -2758,7 +2915,7 @@ export function BomFormDialog({
                   <div role="menu" className={menuList}>
                     {wise
                       ? [
-                          menuItem('Make common (one item for every colour)', () => makeCommon(g)),
+                          menuItem('Make it one item for all colours', () => makeCommon(g)),
                           menuItem('Bulk assign one item…', () => {
                             setPicked((s) => new Set([...s, ...ls.map((l) => l.rowKey)]))
                             openMaterial(g)
@@ -3091,11 +3248,11 @@ export function BomFormDialog({
           <>
             {filledLines > 0 && (
               <b className="text-foreground">
-                {colourWiseCount} colour-wise, {filledLines - colourWiseCount} common.{' '}
+                {colourWiseCount} by colour, {filledLines - colourWiseCount} for all colours.{' '}
               </b>
             )}
-            Each material is <b className="text-foreground">Common</b>, one item for every colour, or <b className="text-foreground">Colour-wise</b>, its own line
-            for each colour. A blank rate uses the item&apos;s standard rate, shown as &ldquo;std&rdquo; in the box.
+            Each material is for <b className="text-foreground">All colours</b> (the same item for every colour) or <b className="text-foreground">By colour</b> (each
+            colour its own item, such as its own fabric). A blank rate uses the item&apos;s standard rate, shown as &ldquo;std&rdquo; in the box.
           </>,
         )}
         <div className="rounded-lg border border-border bg-card">{groupOrder.map(materialBlock)}</div>

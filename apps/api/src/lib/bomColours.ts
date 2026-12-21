@@ -117,3 +117,34 @@ export function bomFiguresFor(
 
 /** What a reader selects of a BOM's colour rows for bomFiguresFor. */
 export const COLOUR_FIGURES = { select: { colour: true, materialCost: true, costPerPiece: true, marginPercent: true, sellingPrice: true } } as const
+
+/**
+ * The colour an item is (21 Dec 2026): its own colour, else one of these
+ * colours its name ends with — "Cotton Twill 2/60s — Beige" is Beige, though
+ * it was made before items had a colour of their own. Null when neither says.
+ */
+export function itemColourAmong(item: { name: string; color?: string | null }, colours: string[]): string | null {
+  if (key(item.color)) return item.color!.trim()
+  const tail = item.name.split(/\s[—–-]\s/).pop()
+  return colours.find((c) => key(c) === key(tail)) ?? null
+}
+
+/**
+ * A colour's line whose item is another colour's — Beige twill on Navy's
+ * line — and not marked a contrast: that colour would be planned and cut from
+ * the wrong fabric. Common lines are not looked at (they are every colour's).
+ */
+export function wrongColourLines<L extends { colors?: string[] | null; contrast?: boolean | null }>(
+  lines: L[],
+  itemOf: (l: L) => { name: string; color?: string | null } | null | undefined,
+  bomColours: string[],
+) {
+  return lines.flatMap((l) => {
+    const own = (l.colors ?? []).filter((c) => key(c))
+    const it = itemOf(l)
+    if (!own.length || l.contrast || !it) return []
+    const itemColour = itemColourAmong(it, bomColours)
+    const off = itemColour ? own.filter((c) => key(c) !== key(itemColour)) : []
+    return off.length ? [{ line: l, itemColour: itemColour!, colours: off }] : []
+  })
+}

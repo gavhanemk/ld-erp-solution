@@ -1769,6 +1769,10 @@ model BOMLine {
   /// Blue …) share it, so the form shows them as one material. Only grouping on
   /// screen; nothing else reads it. Null = a line on its own, as before.
   materialGroup    String?
+  /// A colour's line on another colour's item, on purpose (21 Dec 2026): a
+  /// contrast, such as a white collar on a navy shirt. Without it, a fabric
+  /// of another colour on a colour's line is refused as a slip.
+  contrast         Boolean     @default(false)
 
   sizes BOMLineSize[]
 

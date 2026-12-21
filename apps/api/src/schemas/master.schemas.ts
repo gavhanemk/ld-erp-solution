@@ -495,6 +495,8 @@ export const bomLineSchema = z.object({
   colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
   /** The material on the BOM form this line belongs to: one material's colour lines share it. */
   materialGroup: z.string().trim().max(40).optional().nullable(),
+  /** A colour's line on another colour's item, on purpose: a contrast (white collar on a navy shirt). */
+  contrast: z.boolean().optional(),
 })
 
 /**

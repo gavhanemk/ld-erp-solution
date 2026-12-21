@@ -27,7 +27,7 @@ import * as locationImport from '../services/locationImport.service'
 import * as workstationImport from '../services/workstationImport.service'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { writeAuditLog } from '../lib/audit'
-import { bomByColour, bomColourless, bomColoursOf, bomForAnyColour, coloursOverlap, lineColoursFor, linesForColour } from '../lib/bomColours'
+import { bomByColour, bomColourless, bomColoursOf, bomForAnyColour, coloursOverlap, lineColoursFor, linesForColour, wrongColourLines } from '../lib/bomColours'
 import { BOM_STATUSES, bomListWhere, type BomFacet } from '../lib/bomList'
 import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
@@ -3933,6 +3933,29 @@ async function shapeLineColours<L extends { componentItemId: string; component?:
   return shaped
 }
 
+/**
+ * A fabric of another colour on a colour's line (21 Dec 2026), not marked a
+ * contrast: refused, naming the line, so no colour is planned or cut from the
+ * wrong fabric. Trims of another colour (white buttons on navy) are allowed.
+ */
+async function refuseWrongColourFabric(lines: Array<{ componentItemId: string; colors?: string[]; contrast?: boolean }>, colours: string[]) {
+  const ids = [...new Set(lines.filter((l) => l.colors?.length).map((l) => l.componentItemId))]
+  if (!ids.length) return
+  const items = new Map(
+    (await prisma.item.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, name: true, color: true, category: { select: { name: true, parent: { select: { name: true } } } } } })).map((i) => [i.id, i]),
+  )
+  const fabric = lines.filter((l) => isFabricCategory(items.get(l.componentItemId)?.category))
+  const wrong = wrongColourLines(fabric, (l) => items.get(l.componentItemId), colours)[0]
+  if (wrong) {
+    const code = items.get(wrong.line.componentItemId)?.code ?? 'That fabric'
+    throw new AppError(
+      `${wrong.colours.join(', ')}'s line has ${code}, which is ${wrong.itemColour}. Pick ${wrong.colours.join(' and ')}'s own fabric, or mark the line a contrast if it is on purpose.`,
+      400,
+      'BOM_LINE_WRONG_COLOUR',
+    )
+  }
+}
+
 /** A colour-wise BOM's cost rows, ready to write with it; none for a BOM whose lines are all common. */
 function colourCostsFor(
   priced: Array<{ totalCost: number; colors: string[] }>,
@@ -4417,6 +4440,7 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
 
   // Each line's colours among the BOM's (21 Dec 2026); a colour-wise BOM is costed colour by colour.
   const shapedLines = await shapeLineColours(lines, colours)
+  await refuseWrongColourFabric(shapedLines, colours)
   const { priced, warnings } = await priceBomLines(prisma, shapedLines)
   const costRows = costLines ?? (source ? storedCostRows(source.costLines) : [])
   const byColour = colourCostsFor(priced, colours, costRows)
@@ -4517,6 +4541,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
           sizes: l.sizes.map((s) => ({ sizeId: s.sizeId, qtyPerUnit: Number(s.qtyPerUnit) })),
           colors: l.colors,
           materialGroup: l.materialGroup,
+          contrast: l.contrast,
         }))
       : undefined)
 
@@ -4606,7 +4631,9 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
     if (lines) {
       // Each line's colours among the BOM's (21 Dec 2026); a colour-wise BOM's header is its first colour's.
-      const repriced = await priceBomLines(prisma, await shapeLineColours(lines, bomColours))
+      const shaped = await shapeLineColours(lines, bomColours)
+      await refuseWrongColourFabric(shaped, bomColours)
+      const repriced = await priceBomLines(prisma, shaped)
       costedLines = repriced.priced
       material = materialByColour(repriced.priced, bomColours).header
       costs.totalCost = material
@@ -4767,6 +4794,15 @@ router.patch(
           `${withoutFabric.join(', ')} ${withoutFabric.length === 1 ? 'has' : 'have'} no fabric line. Add the fabric for ${withoutFabric.length === 1 ? 'it' : 'them'} (Split by colour on the fabric line), or make a fabric line common, before approving.`,
           409,
           'BOM_COLOUR_NO_FABRIC',
+        )
+      }
+      // A colour on another colour's fabric, not marked a contrast (a draft saved before this rule).
+      const wrong = wrongColourLines(before.lines.filter((l) => isFabricCategory(l.componentItem.category)), (l) => l.componentItem, bomColoursOf(before))[0]
+      if (wrong) {
+        throw new AppError(
+          `${wrong.colours.join(', ')}'s line has ${wrong.line.componentItem.code}, which is ${wrong.itemColour}. Give ${wrong.colours.join(' and ')} its own fabric, or mark the line a contrast, before approving.`,
+          409,
+          'BOM_LINE_WRONG_COLOUR',
         )
       }
     }
@@ -5100,6 +5136,7 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
             sortOrder: l.sortOrder,
             colors: sameColours ? l.colors : [],
             materialGroup: l.materialGroup,
+            contrast: sameColours ? l.contrast : false,
             ...(l.sizes.length > 0
               ? {
                   sizes: {
