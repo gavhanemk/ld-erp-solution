@@ -9,6 +9,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { ContractorPicker, type KnownContractor } from './floor/ContractorPicker'
+import { ColourFabricRule, colourFabricProblem, notOwnFabric, ownFirst, type CutLine } from './floor/ColourFabricRule'
 
 /**
  * A manufacturing order's details, after its plan is fixed and until cutting
@@ -56,6 +57,10 @@ interface IssueRow {
   sizes: Array<{ sizeId: string; code: string; toMake: number; cut: number; qty: number }>
   /** A colour without sizes: its totals, for a lay counted in pieces only. */
   line: { toMake: number; cut: number } | null
+  /** A colour-wise BOM (21 Dec 2026): the colour and its own fabrics; null fabrics when any may be cut. */
+  colour?: string | null
+  ownFabrics?: string[] | null
+  ownFabricCodes?: string[]
 }
 
 interface Details {
@@ -69,7 +74,7 @@ interface Details {
   jobCards: JobCardRow[]
   cuttingIssues: IssueRow[]
   /** The fabric issued to the order, with each one's design and colour: several can share a name. */
-  fabrics: Array<{ itemId: string; code: string; name: string; uom: string | null } & ShadeFields>
+  fabrics: Array<{ itemId: string; code: string; name: string; uom: string | null; free?: number } & ShadeFields>
 }
 
 type Form = Record<string, string>
@@ -150,6 +155,8 @@ export function MoDetailsDialog({
                 noOfLayers: str(i.noOfLayers),
                 fabricItemId: i.fabricItemId ?? '',
                 fabricGiven: str(i.fabricGiven),
+                // A production manager's reason for another colour's fabric (a colour-wise BOM).
+                overrideReason: '',
                 notes: i.notes ?? '',
               },
             ]),
@@ -206,6 +213,20 @@ export function MoDetailsDialog({
     (d?.cuttingIssues ?? []).filter((j) => j.id !== i.id && j.moLineId === i.moLineId).reduce((s, j) => s + n(layQty[j.id]?.[sizeId]), 0)
   /** What is left of a size for this lay: to make, less cut, less what the other lays hold. */
   const leftOf = (i: IssueRow, sizeId: string, x: { toMake: number; cut: number }) => Math.max(0, x.toMake - x.cut - othersOf(i, sizeId))
+  /** A lay's line as the colour rule reads it: its colour and its own fabrics (a colour-wise BOM). */
+  const cutLineOf = (i: IssueRow): CutLine | null => (i.ownFabrics && i.colour ? { id: i.moLineId ?? '', color: i.colour, ownFabrics: i.ownFabrics, ownFabricCodes: i.ownFabricCodes ?? [] } : null)
+  /** The fabric now picked on a lay, when it is not the one it went with: the colour rule is checked then. */
+  const changedFabric = (i: IssueRow) => {
+    const f = issues[i.id]
+    return f && f.fabricItemId && f.fabricItemId !== (i.fabricItemId ?? '') ? d?.fabrics.find((x) => x.itemId === f.fabricItemId) : undefined
+  }
+  /** What is left to give of a lay's fabric: its own given counts back in when the fabric stays the same. */
+  const leftToGive = (i: IssueRow) => {
+    const f = issues[i.id]
+    const fabric = d?.fabrics.find((x) => x.itemId === f?.fabricItemId)
+    if (!fabric || fabric.free == null) return null
+    return Math.round((fabric.free + (f.fabricItemId === (i.fabricItemId ?? '') ? Number(i.fabricGiven ?? 0) : 0)) * 1000) / 1000
+  }
   /** What is wrong with a lay's pieces as typed, or null: too many of a size, or none at all. */
   const piecesProblem = (i: IssueRow): string | null => {
     if (!piecesTouched[i.id]) return null
@@ -242,8 +263,14 @@ export function MoDetailsDialog({
         ...(!issueId && order.start && order.end && order.end < order.start ? [{ at: 'mo-details-dates', text: 'The planned finish cannot be before the planned start.' }] : []),
         ...lays.flatMap((i) => {
           const pieces = piecesProblem(i)
+          // A colour-wise BOM: another colour's fabric needs a manager's reason; no more given than is left.
+          const rule = colourFabricProblem(cutLineOf(i), changedFabric(i), issues[i.id]?.overrideReason ?? '', manager)
+          const left = cutLineOf(i) ? leftToGive(i) : null
+          const given = Number(issues[i.id]?.fabricGiven) || 0
           return [
             ...(!issues[i.id]?.cutterName.trim() ? [{ at: `lay-${i.id}-cutter`, text: 'Name the cutting contractor.' }] : []),
+            ...(rule ? [{ at: `lay-${i.id}-fabric`, text: rule }] : []),
+            ...(left != null && given > left + 1e-9 ? [{ at: `lay-${i.id}-given`, text: `Only ${left} left to give of this fabric.` }] : []),
             ...(pieces ? [{ at: `lay-${i.id}-pieces`, text: pieces }] : []),
           ]
         }),
@@ -274,6 +301,7 @@ export function MoDetailsDialog({
         noOfLayers: num(f.noOfLayers),
         fabricItemId: f.fabricItemId || null,
         fabricGiven: num(f.fabricGiven),
+        ...(notOwnFabric(cutLineOf(i), changedFabric(i)) && f.overrideReason?.trim() ? { fabricOverrideReason: f.overrideReason.trim() } : {}),
         notes: f.notes.trim() || null,
         // Its pieces, only when changed: by size, or one number for a colour without sizes.
         ...(piecesTouched[i.id]
@@ -370,21 +398,44 @@ export function MoDetailsDialog({
         {text(f.lotNo, set('lotNo'), 'Lot no.')}
         {text(f.ratio, set('ratio'), 'Ratio')}
         {number(f.noOfLayers, set('noOfLayers'), 'Layers')}
-        <label className="block">
+        <label className="block" id={`lay-${i.id}-fabric`}>
           <span className="form-label">Fabric</span>
           <SmartSelect className="form-input" value={f.fabricItemId} onChange={(e) => set('fabricItemId')(e.target.value)} aria-label={`Fabric for ${i.cutOrderNumber}`}>
             <option value="">—</option>
-            {d.fabrics.map((x) => (
+            {/* The colour's own fabric first (a colour-wise BOM), then the rest. */}
+            {ownFirst(d.fabrics, cutLineOf(i)).map((x) => (
               // The code and the design and colour under the name, searched too.
-              <option key={x.itemId} value={x.itemId} data-sub={[x.code, itemShade(x)].filter(Boolean).join(' · ')}>
+              <option
+                key={x.itemId}
+                value={x.itemId}
+                data-sub={[
+                  cutLineOf(i) ? (cutLineOf(i)!.ownFabrics!.includes(x.itemId) ? `${i.colour}’s fabric` : `not ${i.colour}’s`) : null,
+                  x.code,
+                  itemShade(x),
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              >
                 {x.name}
               </option>
             ))}
           </SmartSelect>
           {/* The box shows the name only: which design and colour was picked, under it. */}
           {fabric && itemShade(fabric) && <span className="text-muted-foreground mt-1 block text-xs">{itemShade(fabric)}</span>}
+          {problemAt(`lay-${i.id}-fabric`)}
         </label>
-        {number(f.fabricGiven, set('fabricGiven'), `Fabric given${fabric?.uom ? ` (${fabric.uom})` : ''}`)}
+        <div id={`lay-${i.id}-given`}>
+          {number(f.fabricGiven, set('fabricGiven'), `Fabric given${fabric?.uom ? ` (${fabric.uom})` : ''}`)}
+          {cutLineOf(i) && leftToGive(i) != null && (
+            <span className="text-muted-foreground mt-1 block text-xs">
+              {leftToGive(i)} {fabric?.uom ?? ''} left to give
+            </span>
+          )}
+          {problemAt(`lay-${i.id}-given`)}
+        </div>
+        <div className="sm:col-span-2 lg:col-span-4">
+          <ColourFabricRule line={cutLineOf(i)} fabric={changedFabric(i)} reason={f.overrideReason ?? ''} onReason={set('overrideReason')} manager={manager} />
+        </div>
         {text(f.notes, set('notes'), 'Note', { span: true })}
         <div className="sm:col-span-2 lg:col-span-4">{piecesTable(i)}</div>
       </div>

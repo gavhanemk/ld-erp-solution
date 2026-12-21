@@ -487,6 +487,16 @@ export const bomLineSchema = z.object({
     .refine((rows) => !rows || new Set(rows.map((r) => r.sizeId)).size === rows.length, {
       message: 'A size can only be given once on a component',
     }),
+  /**
+   * The BOM colours this line is for (21 Dec 2026). Left out or empty: every
+   * colour — a common material, as every line was before. Checked against the
+   * BOM's own colours when it is saved.
+   */
+  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
+  /** The material on the BOM form this line belongs to: one material's colour lines share it. */
+  materialGroup: z.string().trim().max(40).optional().nullable(),
+  /** A colour's line on another colour's item, on purpose: a contrast (white collar on a navy shirt). */
+  contrast: z.boolean().optional(),
 })
 
 /**
@@ -538,6 +548,26 @@ export const bomPriceSchema = z
     message: 'Give either a margin or a selling price',
   })
 
+/**
+ * Price by colour (21 Dec 2026, the owner: one style price by default, a price
+ * per colour when wanted): a colour-wise BOM's every colour, each with a margin
+ * or a price, the same rule as one price.
+ */
+export const bomColourPriceSchema = z.object({
+  byColour: z
+    .array(
+      z
+        .object({
+          colour: z.string().trim().min(1).max(60),
+          marginPercent: z.number().min(0, 'A margin cannot be negative. To sell below cost, type the price instead.').lt(100, 'A margin must be under 100%').optional(),
+          sellingPrice: z.number().positive('Type a price above zero').optional(),
+        })
+        .refine((v) => (v.marginPercent === undefined) !== (v.sellingPrice === undefined), { message: 'Give each colour a margin or a selling price' }),
+    )
+    .min(1)
+    .max(60),
+})
+
 export const createBomSchema = z.object({
   copiedFromId: z.string().min(1).optional(),
   styleId: z.string().min(1, 'Style is required'),
@@ -568,6 +598,12 @@ export const updateBomSchema = z.object({
   lines: z.array(bomLineSchema).min(1).optional(),
   /** Left out, the BOM keeps the rows it has; sent, they replace them. */
   costLines: z.array(bomCostLineSchema).max(50).optional(),
+  /**
+   * Every colour the BOM is for, the first first (21 Dec 2026, the owner: a
+   * draft's colours can change). A draft only: an approved BOM changes on a
+   * new version, as everything else on it does.
+   */
+  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
   isActive,
 })
 

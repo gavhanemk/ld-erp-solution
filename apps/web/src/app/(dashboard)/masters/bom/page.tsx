@@ -671,6 +671,20 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
   const price = bom.sellingPrice != null ? num(bom.sellingPrice) : null
   const n = bom.lines?.length ?? 0
   const mayApprove = bom.status === 'DRAFT' && can('masters', 'approve')
+  // A BOM whose lines differ by colour (21 Dec 2026): its material and cost run from its cheapest colour to its dearest.
+  const byColour = (bom.colourCosts ?? []).length > 0
+  const spread = (pick: (c: NonNullable<Bom['colourCosts']>[number]) => unknown) => {
+    const vs = (bom.colourCosts ?? []).map((c) => pick(c)).filter((v) => v != null).map((v) => num(v as string | number))
+    if (!vs.length) return null
+    const lo = Math.min(...vs)
+    const hi = Math.max(...vs)
+    return lo === hi ? formatRupees(lo) : `${formatRupees(lo)}–${formatRupees(hi)}`
+  }
+  const materialShown = byColour ? (spread((c) => c.materialCost) ?? formatRupees(material)) : formatRupees(material)
+  const costShown = byColour ? (spread((c) => c.costPerPiece) ?? formatRupees(cost)) : formatRupees(cost)
+  // Priced by colour: each colour's own price, cheapest to dearest.
+  const pricedByColour = byColour && (bom.colourCosts ?? []).some((c) => c.sellingPrice != null)
+  const priceShown = pricedByColour ? spread((c) => c.sellingPrice) : price !== null ? formatRupees(price) : null
 
   const actions: RowAction[] = [
     { key: 'edit', label: bom.status === 'APPROVED' ? 'Edit (a change makes a new version)' : 'Edit', icon: <Pencil size={14} />, onClick: onEdit },
@@ -729,14 +743,26 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
           <div className="mt-0.5 text-[11px] text-muted-foreground">{MEANS[bom.status] ?? ''}</div>
         </td>
         <td className="whitespace-nowrap text-right tabular-nums">{n}</td>
-        <td className="whitespace-nowrap text-right font-mono text-sm">{formatRupees(material)}</td>
-        {canCost && <td className="whitespace-nowrap text-right font-mono text-sm font-semibold text-foreground">{formatRupees(cost)}</td>}
+        <td className="whitespace-nowrap text-right font-mono text-sm">
+          {materialShown}
+          {byColour && <div className="font-sans text-[11px] text-muted-foreground">by colour</div>}
+        </td>
+        {canCost && (
+          <td className="whitespace-nowrap text-right font-mono text-sm font-semibold text-foreground">
+            {costShown}
+            {byColour && <div className="font-sans text-[11px] font-normal text-muted-foreground">by colour</div>}
+          </td>
+        )}
         {canCost && (
           <td className="whitespace-nowrap text-right">
-            {price !== null ? (
+            {priceShown !== null ? (
               <>
-                <div className="font-mono text-sm font-semibold text-primary">{formatRupees(price)}</div>
-                {bom.marginPercent != null && <div className="text-[11px] text-muted-foreground">{percent(bom.marginPercent)} margin</div>}
+                <div className="font-mono text-sm font-semibold text-primary">{priceShown}</div>
+                {pricedByColour ? (
+                  <div className="text-[11px] text-muted-foreground">by colour</div>
+                ) : (
+                  bom.marginPercent != null && <div className="text-[11px] text-muted-foreground">{percent(bom.marginPercent)} margin</div>
+                )}
               </>
             ) : (
               <span className="text-xs text-muted-foreground">Not priced</span>

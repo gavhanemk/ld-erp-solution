@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient, ProcessKind, WipBucket, WipEventType } from 
 import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
+import { linesForColour } from '../lib/bomColours'
 import { fabricRecord } from './fabricRecord'
 import { figuresFrom, type FigureStep, type Flows } from './floor.service'
 import { flowSummary } from './floorView.service'
@@ -50,6 +51,7 @@ export async function ensureJobCards(tx: Tx, moId: string) {
         select: {
           id: true,
           totalQty: true,
+          color: true,
           style: { select: { name: true, category: true } },
           soLine: { select: { description: true, fabric: true, printName: true } },
           bom: {
@@ -57,6 +59,7 @@ export async function ensureJobCards(tx: Tx, moId: string) {
               lines: {
                 select: {
                   effectiveQty: true,
+                  colors: true,
                   componentItem: { select: { name: true, ...ITEM_SHADE, category: { select: { name: true, parent: { select: { name: true } } } } } },
                 },
               },
@@ -71,8 +74,8 @@ export async function ensureJobCards(tx: Tx, moId: string) {
   let n = mo._count.jobCards
   for (const l of mo.lines) {
     if (l.jobCard) continue
-    // The main fabric on the line's BOM: its quality, and what one garment takes.
-    const fabric = l.bom?.lines.find((b) => /fabric/i.test(b.componentItem.category?.name ?? '') || /fabric/i.test(b.componentItem.category?.parent?.name ?? ''))
+    // The main fabric on the line's BOM: its quality, and what one garment takes — its colour's own (21 Dec 2026).
+    const fabric = linesForColour(l.bom?.lines ?? [], l.color).find((b) => /fabric/i.test(b.componentItem.category?.name ?? '') || /fabric/i.test(b.componentItem.category?.parent?.name ?? ''))
     const average = fabric ? Number(fabric.effectiveQty) : null
     // Its quality with its design and colour (27 Nov 2026): one fabric item per
     // design and colour, so "Cotton Twill" alone could be any of three.

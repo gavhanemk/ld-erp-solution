@@ -19,7 +19,7 @@ import { createRequisitionSchema } from '../schemas/inventory.schemas'
 import { createRequisition } from './inventory.routes'
 import { ensureJobCards, jobCardSchema, updateJobCard } from '../services/jobCard.service'
 import { outsideBrand } from '../lib/outsideBrand'
-import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, workStarted, type MoStage } from '../services/manufacturing.service'
+import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, standardUseByColour, workStarted, type MoStage } from '../services/manufacturing.service'
 import { garmentTemplate } from '../services/openingStock.service'
 import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
@@ -32,6 +32,7 @@ import { moChanges, moHistory, orderJourney } from '../services/moHistory.servic
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
+import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
 /**
  * Manufacturing orders: what the factory is to make — for a sales order, or,
@@ -1205,11 +1206,16 @@ router.get('/orders/:id/details', requirePermission(MODULE, 'view'), async (req,
             sizes: (line?.sizes ?? []).map((z) => ({ sizeId: z.sizeId, code: z.code, toMake: z.planned, cut: z.cut, qty: Number(mine[z.sizeId] ?? 0) })),
             // A colour without sizes: its pieces as one number, against the same totals.
             line: line ? { toMake: line.totalQty, cut: line.cut } : null,
+            // A colour-wise BOM (21 Dec 2026): the colour and its own fabrics, cut from them only (or another with a reason).
+            colour: line?.color ?? null,
+            ownFabrics: line?.ownFabrics ?? null,
+            ownFabricCodes: line?.ownFabricCodes ?? [],
           }
         }),
       fabrics: prep.fabrics
         .filter((f) => f.issued > 0)
-        .map((f) => ({ itemId: f.itemId, code: f.code, name: f.name, designNo: f.designNo, color: f.color, styleId: f.styleId, uom: f.uom })),
+        // What is left to give of it: issued, less used and wasted, less what cutters hold on lays still out.
+        .map((f) => ({ itemId: f.itemId, code: f.code, name: f.name, designNo: f.designNo, color: f.color, styleId: f.styleId, uom: f.uom, free: f.free })),
     },
   })
 })
@@ -1390,10 +1396,12 @@ router.get('/direct/item-template', requirePermission(MODULE, 'view'), async (re
   }
   // The rate: the approved BOM's cost per piece, this colour's or the style's colourless one.
   const picked = await findBom(prisma, style.id, color || null)
-  const bom = picked ? await prisma.bOM.findUnique({ where: { id: picked.id }, select: { id: true, version: true, color: true, costPerPiece: true, approvedAt: true } }) : null
+  const bom = picked ? await prisma.bOM.findUnique({ where: { id: picked.id }, select: { id: true, version: true, color: true, costPerPiece: true, approvedAt: true, colourCosts: COLOUR_FIGURES } }) : null
+  // This colour's own cost on a colour-wise BOM (21 Dec 2026), else the BOM's.
+  const costOfColour = bom ? bomFiguresFor(bom, color || null).cost : null
   const rateFrom =
-    bom?.costPerPiece != null
-      ? { bomId: bom.id, style: style.code, version: bom.version, color: bom.color, costPerPiece: Number(bom.costPerPiece), approvedAt: bom.approvedAt }
+    bom && costOfColour != null
+      ? { bomId: bom.id, style: style.code, version: bom.version, color: color || bom.color, costPerPiece: costOfColour, approvedAt: bom.approvedAt }
       : null
   if (rateFrom) values.standardRate = rateFrom.costPerPiece
   res.json({ success: true, data: { values, copiedFrom, rateFrom, bom: picked ? { version: picked.version, color: picked.color } : null } })
@@ -1829,6 +1837,11 @@ router.post('/orders/:id/close', requirePermission(MODULE, 'edit'), async (req: 
     message: `${after.moNumber} cancelled. It stays in the list, struck through: Undo cancel or Delete it from Actions.${closed.length ? ` ${closed.join(', ')} ${closed.length === 1 ? 'is' : 'are'} closed with it, and any stock held for ${closed.length === 1 ? 'it' : 'them'} is free again.` : ''}`,
     data: after,
   })
+})
+
+/** GET /api/production/orders/:id/standard-use — each colour's materials at its BOM quantities, planned and cut (21 Dec 2026). */
+router.get('/orders/:id/standard-use', requirePermission(MODULE, 'view'), async (req, res) => {
+  res.json({ success: true, data: await standardUseByColour(prisma, req.params.id) })
 })
 
 /** GET /api/production/orders/:id/materials — the material plan from the BOM. */

@@ -1,6 +1,7 @@
 import { Prisma, type PrismaClient } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { isFabricCategory } from '../lib/fabric'
+import { bomByColour, linesForColour } from '../lib/bomColours'
 
 /**
  * An MO's cost sheet (docs/15 §8.1 decision 1; Job Work Out Phase 5): the BOM
@@ -68,10 +69,11 @@ export async function moCostSheet(db: Db, moId: string) {
     version: true,
     style: { select: { code: true } },
     color: true,
-    lines: { select: { totalCost: true, customerSupplied: true, componentItem: { select: { category: { select: { name: true, parent: { select: { name: true } } } } } } } },
-    costLines: { select: { kind: true, name: true, amount: true, departmentId: true, department: { select: { name: true } } } },
+    // Each line's colours: a colour's materials are the BOM's common lines and its own (21 Dec 2026).
+    lines: { select: { totalCost: true, customerSupplied: true, colors: true, componentItem: { select: { category: { select: { name: true, parent: { select: { name: true } } } } } } } },
+    costLines: { select: { kind: true, name: true, amount: true, basis: true, value: true, departmentId: true, department: { select: { name: true } } } },
   } as const
-  const boms: Array<{ qty: number; label: string; bom: Prisma.BOMGetPayload<{ select: typeof bomPick }> | null }> = []
+  const boms: Array<{ qty: number; label: string; colour: string; bom: Prisma.BOMGetPayload<{ select: typeof bomPick }> | null }> = []
   for (const l of mo.lines) {
     const bom =
       l.bom && l.bom.status !== 'DRAFT'
@@ -81,7 +83,7 @@ export async function moCostSheet(db: Db, moId: string) {
             orderBy: [{ color: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }],
             select: bomPick,
           })
-    boms.push({ qty: l.totalQty, label: `${l.style.code} ${l.color}`.trim(), bom })
+    boms.push({ qty: l.totalQty, label: `${l.style.code} ${l.color}`.trim(), colour: l.color, bom })
   }
   const noBom = boms.filter((b) => !b.bom).map((b) => b.label)
 
@@ -114,13 +116,23 @@ export async function moCostSheet(db: Db, moId: string) {
 
   for (const b of boms) {
     if (!b.bom) continue
-    for (const l of b.bom.lines) {
+    // This line's colour's materials only: a Sky Blue line is costed on the sky blue fabric.
+    const mine = linesForColour(b.bom.lines, b.colour)
+    for (const l of mine) {
       if (l.customerSupplied) continue
       const h = isFabricCategory(l.componentItem.category) ? heads.get('FABRIC')! : heads.get('TRIMS')!
       h.bom += Number(l.totalCost ?? 0) * b.qty
     }
+    // A colour-wise BOM's percentage overhead is of this colour's own material, labour and job work, as
+    // its cost per colour is worked out (bom.service costBom); its stored amount is its first colour's.
+    const colourWise = bomByColour(b.bom.lines)
+    const base = round2(
+      mine.reduce((t, l) => t + Number(l.totalCost ?? 0), 0) +
+        b.bom.costLines.filter((c) => c.kind !== 'OVERHEAD').reduce((t, c) => t + Number(c.amount), 0),
+    )
     for (const c of b.bom.costLines) {
-      const amount = Number(c.amount) * b.qty
+      const each = colourWise && c.kind === 'OVERHEAD' && c.basis === 'PERCENT' ? round2((base * Number(c.value)) / 100) : Number(c.amount)
+      const amount = each * b.qty
       // A job work line, or a labour line of an outside process's department or
       // named as it is (BOMs before job work had its own lines): that process's heading.
       const jw =

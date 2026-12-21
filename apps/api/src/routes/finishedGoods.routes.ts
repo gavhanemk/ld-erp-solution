@@ -16,7 +16,7 @@ import { packForReceipt, unpackForReceipt } from '../services/floor.service'
 import { captureFields, captureOf } from '../services/sticker/floorCapture'
 import { voidForCancelledReceipt } from '../services/garment.service'
 import { ownShare } from '../services/brandStock.service'
-import { bomColourless, bomCovers } from '../lib/bomColours'
+import { bomColourless, bomCovers, bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
 /**
  * Finished goods in: packed garments going into the finished-goods store.
@@ -93,7 +93,7 @@ export async function fgRates(
   const moLines = moId
     ? await db.mOLine.findMany({
         where: { moId, bomId: { not: null } },
-        select: { styleId: true, color: true, bom: { select: { costPerPiece: true, version: true } } },
+        select: { styleId: true, color: true, bom: { select: { costPerPiece: true, version: true, colourCosts: COLOUR_FIGURES } } },
       })
     : []
   const colourKey = (c: string | null | undefined) => (c ?? '').trim().toLowerCase()
@@ -101,7 +101,7 @@ export async function fgRates(
   const boms = styleIds.length
     ? await db.bOM.findMany({
         where: { styleId: { in: styleIds }, status: 'APPROVED', costPerPiece: { not: null } },
-        select: { styleId: true, color: true, colors: true, costPerPiece: true, version: true },
+        select: { styleId: true, color: true, colors: true, costPerPiece: true, version: true, colourCosts: COLOUR_FIGURES },
         orderBy: [{ approvedAt: 'desc' }, { createdAt: 'desc' }],
       })
     : []
@@ -112,8 +112,10 @@ export async function fgRates(
     const fromMo = item.styleId
       ? moLines.find((l) => l.styleId === item.styleId && colourKey(l.color) === colourKey(item.color) && l.bom?.costPerPiece != null)
       : undefined
-    if (fromMo?.bom?.costPerPiece != null) {
-      out.set(item.id, { rate: Number(fromMo.bom.costPerPiece), source: 'BOM', bomVersion: fromMo.bom.version })
+    // The item's colour's own cost on a colour-wise BOM (21 Dec 2026), else the BOM's.
+    const fromMoCost = fromMo?.bom ? bomFiguresFor(fromMo.bom, item.color).cost : null
+    if (fromMo?.bom && fromMoCost != null) {
+      out.set(item.id, { rate: fromMoCost, source: 'BOM', bomVersion: fromMo.bom.version })
       continue
     }
     const forStyle = boms.filter((b) => b.styleId === item.styleId)
@@ -121,8 +123,9 @@ export async function fgRates(
     const bom =
       (item.color?.trim() && forStyle.find((b) => bomCovers(b, item.color))) ||
       forStyle.find((b) => bomColourless(b))
-    if (bom?.costPerPiece != null) {
-      out.set(item.id, { rate: Number(bom.costPerPiece), source: 'BOM', bomVersion: bom.version })
+    const bomCost = bom ? bomFiguresFor(bom, item.color).cost : null
+    if (bom && bomCost != null) {
+      out.set(item.id, { rate: bomCost, source: 'BOM', bomVersion: bom.version })
     } else if (item.standardRate != null && Number(item.standardRate) > 0) {
       out.set(item.id, { rate: Number(item.standardRate), source: 'STANDARD', bomVersion: null })
     } else {

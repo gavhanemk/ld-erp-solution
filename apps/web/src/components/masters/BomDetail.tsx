@@ -64,6 +64,9 @@ export function BomDetail({ bom }: { bom: Bom }) {
   // Labour, overhead, cost and price reach only those who may approve masters;
   // the API leaves them out for everyone else, who see material alone.
   const canCost = can('masters', 'approve')
+  // A BOM whose lines differ by colour (21 Dec 2026): each colour's cost, in the BOM's colour order.
+  const order = [bom.color ?? '', ...(bom.colors ?? [])].map((c) => c.trim().toLowerCase()).filter(Boolean)
+  const colourCosts = [...(bom.colourCosts ?? [])].sort((a, b) => order.indexOf(a.colour.trim().toLowerCase()) - order.indexOf(b.colour.trim().toLowerCase()))
   // Who changed it, and when, and its other versions — fetched once, quietly: a
   // history that failed to load should never be why the rest of this BOM does not show.
   const [history, setHistory] = useState<HistoryEntry[] | null>(null)
@@ -265,6 +268,34 @@ export function BomDetail({ bom }: { bom: Bom }) {
               </div>
             )}
 
+            {colourCosts.length > 0 && (
+              // Lines that differ by colour (21 Dec 2026): each colour's own material and cost, as saved.
+              <div className="overflow-x-auto rounded-lg border border-border">
+                <table className="w-full text-sm">
+                  <thead className="bg-secondary/60">
+                    <tr className="border-b border-border">
+                      <th className={cn(th, 'text-left')}>{canCost ? 'Cost per colour' : 'Material per colour'}</th>
+                      <th className={cn(th, 'text-right')}>Material</th>
+                      {canCost && <th className={cn(th, 'text-right')}>Cost per piece</th>}
+                      {colourCosts.some((c) => c.sellingPrice != null) && <th className={cn(th, 'text-right')}>Selling price</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {colourCosts.map((c) => (
+                      <tr key={c.colour} className="border-b border-border/50 last:border-b-0">
+                        <td className={cn(td, 'text-foreground')}>{c.colour}</td>
+                        <td className={cn(td, 'text-right font-mono')}>{formatRupees(c.materialCost)}</td>
+                        {canCost && <td className={cn(td, 'text-right font-mono font-semibold text-foreground')}>{formatRupees(c.costPerPiece)}</td>}
+                        {colourCosts.some((x) => x.sellingPrice != null) && (
+                          <td className={cn(td, 'text-right font-mono')}>{c.sellingPrice != null ? formatRupees(c.sellingPrice) : 'Style price'}</td>
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
             {sizeTotals.length > 0 && (
               <div className="overflow-x-auto rounded-lg border border-border">
                 <table className="w-full text-sm">
@@ -299,7 +330,9 @@ export function BomDetail({ bom }: { bom: Bom }) {
           <Section icon={Package} title={`Material — Components (${lines.length})`}>
             <div className="space-y-2">
             <p className="text-xs text-muted-foreground">
-              What goes into one piece. The material cost is the total of the Cost column.
+              {colourCosts.length > 0
+                ? "What goes into one piece. Each colour's material is the lines for all colours plus its own — see Cost per colour."
+                : 'What goes into one piece. The material cost is the total of the Cost column.'}
             </p>
 
             <div className="overflow-x-auto rounded-lg border border-border">
@@ -358,6 +391,13 @@ export function BomDetail({ bom }: { bom: Bom }) {
                             {itemShade(line.componentItem) && (
                               <div className="truncate text-xs text-muted-foreground" title={itemShade(line.componentItem)}>
                                 {itemShade(line.componentItem)}
+                              </div>
+                            )}
+                            {/* Which colours it is for, on a BOM whose lines differ by colour. */}
+                            {colourCosts.length > 0 && (
+                              <div className="truncate text-xs">
+                                <span className="text-muted-foreground">For </span>
+                                <span className="font-medium text-primary">{line.colors?.length ? line.colors.join(', ') : 'All colours'}</span>
                               </div>
                             )}
                           </td>

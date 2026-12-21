@@ -1,5 +1,6 @@
 import type { Panel, ReportDefinition } from '../types'
 import { dateRangeFilters, istDayEnd, istDayStart, periodLabel } from './shared'
+import { lineForColour } from '../../lib/bomColours'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 const r4 = (n: number) => Math.round(n * 10000) / 10000
@@ -61,7 +62,7 @@ export const fabricConsumption: ReportDefinition = {
         fabricItemId: true,
         fabricItem: { select: { name: true, uom: { select: { symbol: true } } } },
         mo: { select: { moNumber: true } },
-        moLine: { select: { color: true, style: { select: { code: true } }, bom: { select: { lines: { select: { componentItemId: true, effectiveQty: true, sizes: { select: { sizeId: true, effectiveQty: true } } } } } } } },
+        moLine: { select: { color: true, style: { select: { code: true } }, bom: { select: { lines: { select: { componentItemId: true, effectiveQty: true, colors: true, sizes: { select: { sizeId: true, effectiveQty: true } } } } } } } },
         layRolls: { select: { usedQty: true, damageQty: true } },
         // The bundles the lay made, as cut: not those made later by a split, a size change or a wash lot.
         bundles: { where: { parentId: null, washLotId: null }, select: { sizeId: true, qty: true } },
@@ -75,7 +76,8 @@ export const fabricConsumption: ReportDefinition = {
       const actual = l.rollsRecorded
         ? r3(l.layRolls.reduce((s, r) => s + Number(r.usedQty) + Number(r.damageQty), 0))
         : r3(Number(l.fabricUsed ?? 0) + Number(l.wastage ?? 0))
-      const lines = (l.moLine?.bom?.lines ?? []).filter((x) => x.componentItemId === l.fabricItemId)
+      // The fabric's lines for this lay's colour (a colour-wise BOM, 21 Dec 2026): the common ones and the colour's own.
+      const lines = (l.moLine?.bom?.lines ?? []).filter((x) => x.componentItemId === l.fabricItemId && lineForColour(x, l.moLine?.color))
       // Size by size, its own quantity where the BOM gives one, else the line's.
       const eff = (sizeId: string) => lines.reduce((s, x) => s + Number(x.sizes.find((z) => z.sizeId === sizeId)?.effectiveQty ?? x.effectiveQty), 0)
       const bom = lines.length ? r3([...cut.entries()].reduce((s, [sizeId, n]) => s + eff(sizeId) * n, 0) || lines.reduce((s, x) => s + Number(x.effectiveQty), 0) * pieces) : null

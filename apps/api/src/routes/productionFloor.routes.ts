@@ -56,6 +56,7 @@ import { reasonsRequired } from '../services/sticker/floorReasons'
 import { bundleWhere } from '../services/sticker/bundleScan'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
 import type { NextFunction, Response } from 'express'
+import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
 /**
  * The floor: an order's stages, its job cards and their department sheets
@@ -462,7 +463,8 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
       color: true,
       styleId: true,
       style: { select: { code: true } },
-      bom: { select: { costPerPiece: true, totalCost: true } },
+      // The colour's own material on a colour-wise BOM (21 Dec 2026), else the BOM's.
+      bom: { select: { costPerPiece: true, totalCost: true, colourCosts: COLOUR_FIGURES } },
       soLine: { select: { item: { select: { name: true, hsnCode: true, standardRate: true } } } },
     },
   })
@@ -482,7 +484,7 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
       color: l.color,
       item: item?.name ?? null,
       hsnCode: item?.hsnCode ?? null,
-      rate: frozen ?? Number(l.bom?.totalCost ?? item?.standardRate ?? 0),
+      rate: frozen ?? Number((l.bom ? bomFiguresFor(l.bom, l.color).material : null) ?? item?.standardRate ?? 0),
     }
   })
   const value = { perPiece: frozen, source: t.valueSource, awaitingApproval: !!t.valueTypedById && !t.valueApprovedById }

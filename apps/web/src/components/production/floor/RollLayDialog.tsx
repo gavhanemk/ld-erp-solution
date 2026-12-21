@@ -9,6 +9,7 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
+import { ColourFabricNote } from './ColourFabricRule'
 
 /*
  * A lay with its rolls recorded (docs/16 Phase 2, R8–R14). The cutter scans
@@ -20,7 +21,20 @@ import { newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './ty
  */
 
 type Reason = { id: string; name: string; paidBy: string; appliesTo: string }
-type Row = { packageId: string; code: string; plies: string; endBit: string; damage: string; damageReasonId: string; short: string }
+type Row = {
+  packageId: string
+  code: string
+  /** What its sticker says, the moment it is scanned: metres on it, the item, who holds it. */
+  held: number | null
+  unit: string
+  item: string
+  holder: string | null
+  plies: string
+  endBit: string
+  damage: string
+  damageReasonId: string
+  short: string
+}
 type SizeRow = { perPly: string; cut: string; rejected: string }
 
 interface Preview {
@@ -32,6 +46,8 @@ interface Preview {
   problems: string[]
   oneRoll: boolean
   bundleSize: number | null
+  /** The rolls are not the colour's own fabric (a colour-wise BOM): a production manager's reason is asked for. */
+  colourFabric?: { colour: string; own: string[]; fabric: string } | null
 }
 
 const n = (v: string) => Number(v) || 0
@@ -79,11 +95,15 @@ export function RollLayDialog({
   const [reasons, setReasons] = useState<Reason[]>([])
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
+  // Rolls not of the colour's own fabric (a colour-wise BOM): a production manager's reason, kept on the lay.
+  const [overrideReason, setOverrideReason] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
   const [checking, setChecking] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
+  // Save pressed with something missing: the list turns from a hint to a stop.
+  const [tried, setTried] = useState(false)
   const scanBox = useRef<HTMLInputElement>(null)
   const manager = can('production', 'approve')
 
@@ -113,10 +133,11 @@ export function RollLayDialog({
       }),
       rolls: rows.map((r) => ({ packageId: r.packageId, plies: n(r.plies), endBit: n(r.endBit), damage: n(r.damage), damageReasonId: r.damageReasonId || null, short: n(r.short) })),
       allowExcess: allowExcess && manager,
+      fabricOverrideReason: overrideReason.trim() || null,
       notes: notes.trim() || null,
       clientKey,
     }),
-    [issue, date, contractorId, marker, bundleSize, sizes, perSize, rows, allowExcess, manager, notes, clientKey],
+    [issue, date, contractorId, marker, bundleSize, sizes, perSize, rows, allowExcess, manager, overrideReason, notes, clientKey],
   )
   const ready = rows.length > 0 && n(marker) > 0 && rows.every((r) => n(r.plies) > 0) && body.sizes.some((z) => z.perPly > 0)
 
@@ -146,7 +167,9 @@ export function RollLayDialog({
     if (!code) return
     setScanError(null)
     try {
-      const res = await api.get<{ data: { kind: string; id: string; code: string } }>(`/scan/${encodeURIComponent(code)}`)
+      const res = await api.get<{ data: { kind: string; id: string; code: string; title?: string; left?: { qty: number; unit: string } | null; holder?: { name: string } | null } }>(
+        `/scan/${encodeURIComponent(code)}`,
+      )
       if (res.data.kind !== 'PACKAGE') {
         setScanError(`${res.data.code} is not a roll.`)
         return
@@ -154,7 +177,11 @@ export function RollLayDialog({
       if (rows.some((r) => r.packageId === res.data.id)) {
         setScanError(`${res.data.code} is already on this lay.`)
       } else {
-        setRows((rs) => [...rs, { packageId: res.data.id, code: res.data.code, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' }])
+        const r = res.data
+        setRows((rs) => [
+          ...rs,
+          { packageId: r.id, code: r.code, held: r.left?.qty ?? null, unit: r.left?.unit ?? '', item: r.title ?? '', holder: r.holder?.name ?? null, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' },
+        ])
       }
       setScan('')
     } catch (err) {
@@ -173,7 +200,20 @@ export function RollLayDialog({
       return next
     })
 
+  /** What the lay still needs before it can be worked out, in the order it is filled in. */
+  const noPlies = rows.filter((r) => !(n(r.plies) > 0)).map((r) => r.code)
+  const missing = [
+    !(n(marker) > 0) && 'the marker length',
+    !rows.length && 'a roll scanned',
+    noPlies.length > 0 && `the plies on ${noPlies.join(', ')}`,
+    !body.sizes.some((z) => z.perPly > 0) && 'how many of each size the marker holds',
+  ].filter((x): x is string => !!x)
+
   const save = async () => {
+    if (missing.length) {
+      setTried(true)
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -188,7 +228,6 @@ export function RollLayDialog({
 
   const figure = (code: string) => preview?.rolls.find((r) => r.code === code)
   const unit = preview?.rolls[0]?.unit ?? 'm'
-  const blocked = !ready || !preview || preview.problems.length > 0
 
   return (
     <FormFrame
@@ -197,7 +236,7 @@ export function RollLayDialog({
       subtitle={`${issue.cutterName ?? 'Cutting'} · ${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
       width="max-w-5xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || blocked}>
+        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving}>
           {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save the lay{preview?.totals.pieces ? ` · ${pcs(preview.totals.pieces)} pcs` : ''}
         </button>
       }
@@ -207,8 +246,8 @@ export function RollLayDialog({
         </button>
       }
       footerNote={
-        !ready ? (
-          <span className="text-muted-foreground">Scan the rolls, give the plies on each, the marker length and the ratio.</span>
+        missing.length ? (
+          <span className={tried ? 'warn-text font-medium' : 'text-muted-foreground'}>Still needed: {missing.join(' · ')}.</span>
         ) : checking ? (
           <span className="text-muted-foreground">Working it out…</span>
         ) : preview?.problems.length ? (
@@ -240,7 +279,7 @@ export function RollLayDialog({
           </label>
           <label className="block">
             <span className="form-label">Marker length ({unit} a ply)</span>
-            <StepInput decimals className="form-input text-right tabular-nums" value={marker} placeholder="9.20" onValueChange={setMarker} aria-label="Marker length" />
+            <StepInput decimals className="form-input text-right tabular-nums" value={marker} onValueChange={setMarker} aria-label="Marker length" />
           </label>
           <label className="block">
             <span className="form-label">Pieces to a bundle</span>
@@ -301,14 +340,16 @@ export function RollLayDialog({
                       <td className="text-xs tabular-nums">{i + 1}</td>
                       <td className="text-xs">
                         <span className="font-mono font-semibold">{r.code}</span>
-                        {f && (
+                        {f ? (
                           <span className="text-muted-foreground block">
                             plies {f.plyFrom}–{f.plyTo} · {f.held}
                             {f.lotNo ? ` · lot ${f.lotNo}` : ''}
                           </span>
+                        ) : (
+                          <span className="text-muted-foreground block max-w-56 truncate">{[r.item, r.holder].filter(Boolean).join(' · ')}</span>
                         )}
                       </td>
-                      <td className="text-right text-xs tabular-nums">{f ? m(f.received) : '—'}</td>
+                      <td className="text-right text-xs tabular-nums">{f ? m(f.received) : r.held != null ? `${m(r.held)} ${r.unit}` : '—'}</td>
                       <td className="w-20">
                         <StepInput className="form-input h-8 text-right text-xs tabular-nums" value={r.plies} placeholder="0" onValueChange={(v) => setRow(i, { plies: v })} aria-label={`${r.code} plies`} />
                       </td>
@@ -415,6 +456,17 @@ export function RollLayDialog({
           <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} aria-label="Note" />
         </label>
       </Section>
+
+      {preview?.colourFabric && (
+        <ColourFabricNote
+          colour={preview.colourFabric.colour}
+          own={preview.colourFabric.own}
+          fabric={preview.colourFabric.fabric}
+          reason={overrideReason}
+          onReason={setOverrideReason}
+          manager={manager}
+        />
+      )}
 
       {preview && (preview.problems.length > 0 || preview.warnings.length > 0) && (
         <div className="space-y-1.5">

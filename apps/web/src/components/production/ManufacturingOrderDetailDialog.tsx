@@ -22,6 +22,7 @@ import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters
 import { MoProductionPanel } from './floor/MoProductionPanel'
 import { MoExtraMaterial } from './MoExtraMaterial'
 import { MoRequisitionStatus } from './MoRequisitionStatus'
+import { MoStandardUse } from './MoStandardUse'
 import { MoJourney } from './MoJourney'
 import type { SizeOption } from '@/components/sales/SizeQtyGrid'
 import { Dot } from '@/components/purchase/VariantChips'
@@ -243,7 +244,7 @@ export function ManufacturingOrderDetailDialog({
   const [sizes, setSizes] = useState<OrderSizes | null>(null)
   const [settingRoute, setSettingRoute] = useState(false)
   /** The Materials tab's own two views: what's needed, or how each requisition for it stands. */
-  const [materialsView, setMaterialsView] = useState<'required' | 'requisitions'>('required')
+  const [materialsView, setMaterialsView] = useState<'required' | 'requisitions' | 'colour'>('required')
   /** Which of "Materials from the BOM"'s per-style groups are folded away; open by default. */
   const [closedMaterialGroups, setClosedMaterialGroups] = useState<Set<string>>(new Set())
   /** The Order tab's own two views: the plan, or its whole history from quotation onward. */
@@ -969,6 +970,8 @@ export function ManufacturingOrderDetailDialog({
                       [
                         ['required', 'Materials required'],
                         ['requisitions', 'Requisition status'],
+                        // Each colour's materials at its BOM's quantities (21 Dec 2026).
+                        ['colour', 'Standard use by colour'],
                       ] as const
                     ).map(([key, label]) => (
                       <button
@@ -1251,6 +1254,7 @@ export function ManufacturingOrderDetailDialog({
                   </>
                   )}
                   {materialsView === 'requisitions' && <MoRequisitionStatus moNumber={mo.moNumber} requisitions={mo.materialRequisitions} />}
+                  {materialsView === 'colour' && <MoStandardUse moId={mo.id} />}
                 </div>
               )}
               {tab === 'stages' && (

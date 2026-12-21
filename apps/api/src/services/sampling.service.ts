@@ -281,6 +281,8 @@ export async function sampleDetail(
           qtyPerUnit: n(l.qtyPerUnit),
           wastagePercent: n(l.wastagePercent),
           sizes: l.sizes.map((z) => ({ sizeId: z.sizeId, qtyPerUnit: n(z.qtyPerUnit) })),
+          // The colours it is for: none = every colour (a colour-wise BOM, 21 Dec 2026).
+          colors: l.colors,
         })),
       },
     ])
@@ -526,6 +528,7 @@ async function roundBoms(tx: Tx, styleId: string, refs: SampleRoundBom[]) {
         unitCost: l.unitCost === null ? null : n(l.unitCost),
         categoryName: l.componentItem?.category?.name ?? null,
         sizes: l.sizes.map((z) => ({ sizeId: z.sizeId, qtyPerUnit: n(z.qtyPerUnit) })),
+        colors: l.colors,
       })),
     })
   }

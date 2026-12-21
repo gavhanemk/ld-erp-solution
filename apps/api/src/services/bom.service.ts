@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { ITEM_SHADE } from '../lib/fabric'
-import { bomForAnyColour } from '../lib/bomColours'
+import { bomByColour, bomForAnyColour, linesForColour } from '../lib/bomColours'
 
 /**
  * A BOM's arithmetic and its version guard, shared by Masters → BOMs and by a
@@ -43,6 +43,12 @@ export type IncomingBomLine = {
   notes?: string | null
   sortOrder?: number
   sizes?: IncomingBomLineSize[]
+  /** The BOM colours it is for; empty = every colour (shaped by lineColoursFor before pricing). */
+  colors?: string[]
+  /** The material on the form it belongs to (the colour lines of one material share it); none = on its own. */
+  materialGroup?: string | null
+  /** A colour's line on another colour's item, on purpose (a contrast). */
+  contrast?: boolean
 }
 
 /**
@@ -127,6 +133,9 @@ export async function priceBomLines(db: Db, lines: IncomingBomLine[]) {
       totalCost: round(effectiveQty * unitCost, 2),
       notes: line.notes ?? null,
       sortOrder: line.sortOrder ?? index,
+      colors: line.colors ?? [],
+      materialGroup: line.materialGroup?.trim() || null,
+      contrast: line.contrast ?? false,
       sizes,
     }
   })
@@ -198,6 +207,55 @@ export function costBom(material: number, rows: IncomingCostLine[]) {
 
 
 export type PricedLine = Awaited<ReturnType<typeof priceBomLines>>['priced'][number]
+
+/**
+ * A BOM's material for one piece, colour by colour (21 Dec 2026): each
+ * colour's common lines plus its own. A BOM whose lines are all common has
+ * one figure — every line added up, as it always had — and no colour rows.
+ * A colour-wise BOM keeps its first colour's figure on its header, so a
+ * screen that reads one figure still shows a real one.
+ */
+export function materialByColour(lines: Array<{ totalCost: number; colors?: string[] | null }>, colours: string[]) {
+  const every = round(lines.reduce((sum, l) => sum + l.totalCost, 0), 2)
+  if (!bomByColour(lines) || !colours.length) return { header: every, byColour: [] as Array<{ colour: string; material: number }> }
+  const byColour = colours.map((colour) => ({ colour, material: round(linesForColour(lines, colour).reduce((sum, l) => sum + l.totalCost, 0), 2) }))
+  return { header: byColour[0].material, byColour }
+}
+
+/**
+ * Each colour's cost rows for a colour-wise BOM: its material and its cost per
+ * piece with the BOM's labour, job work and overhead (a percentage overhead is
+ * of that colour's own material). A colour priced on its own keeps its margin,
+ * and its price follows the new cost the way the BOM's own price does.
+ */
+export function colourCostRows(
+  byColour: Array<{ colour: string; material: number }>,
+  costRows: IncomingCostLine[],
+  kept: Array<{ colour: string; marginPercent: unknown; sellingPrice: unknown; pricedById?: string | null; pricedAt?: Date | null }> = [],
+) {
+  return byColour.map(({ colour, material }) => {
+    const costPerPiece = costBom(material, costRows).costPerPiece
+    const was = kept.find((k) => k.colour.trim().toLowerCase() === colour.trim().toLowerCase())
+    const margin = was?.marginPercent != null ? Number(was.marginPercent) : null
+    return {
+      colour,
+      materialCost: material,
+      costPerPiece,
+      marginPercent: margin,
+      sellingPrice: margin != null && costPerPiece > 0 ? priceFromMargin(costPerPiece, margin) : was?.sellingPrice != null ? Number(was.sellingPrice) : null,
+      pricedById: was?.pricedById ?? null,
+      pricedAt: was?.pricedAt ?? null,
+    }
+  })
+}
+
+/**
+ * Margin is a share of the selling price: at 20%, a ₹473.53 shirt sells for
+ * 473.53 ÷ 0.80. Rounded to the paisa first, so a price that divides exactly is
+ * not pushed up a rupee by floating-point dust, then up to the next rupee.
+ * (Moved here from master.routes, 21 Dec 2026, so a colour's price follows the same rule.)
+ */
+export const priceFromMargin = (cost: number, marginPercent: number) => Math.ceil(round(cost / (1 - marginPercent / 100), 2))
 
 
 /** Nests the size rows under their line so both are written in one statement. */

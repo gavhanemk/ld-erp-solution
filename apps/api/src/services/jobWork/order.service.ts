@@ -5,6 +5,7 @@ import { nextDocumentNumber } from '../../lib/docNumber'
 import { lockRow } from '../../lib/lockRow'
 import { lockChallans } from './locks'
 import { getNumericPreference } from '../../lib/preferences'
+import { lineForColour } from '../../lib/bomColours'
 import { assertQtyFitsUnits } from '../unitQuantity.service'
 import { assertOwnersFitOrder } from '../ownership.service'
 import { rateWords, resolveRate, type RateCardLine } from './rates'
@@ -314,7 +315,7 @@ export async function rateFor(tx: Tx, q: { jobWorkerId: string; operationId: str
  * Only when they all agree; otherwise the clerk types it.
  */
 async function yieldFromMo(tx: Tx, moId: string, inputItemId: string) {
-  const usesOf = { lines: { where: { componentItemId: inputItemId }, select: { effectiveQty: true } } } as const
+  const usesOf = { lines: { where: { componentItemId: inputItemId }, select: { effectiveQty: true, colors: true } } } as const
   const lines = await tx.mOLine.findMany({ where: { moId }, select: { styleId: true, color: true, bom: { select: usesOf } } })
   const perPiece = new Set<number>()
   for (const l of lines) {
@@ -325,7 +326,8 @@ async function yieldFromMo(tx: Tx, moId: string, inputItemId: string) {
         orderBy: [{ color: { sort: 'asc', nulls: 'last' } }, { createdAt: 'desc' }],
         select: usesOf,
       }))
-    for (const b of bom?.lines ?? []) if (Number(b.effectiveQty) > 0) perPiece.add(Number(b.effectiveQty))
+    // Only a line of this MO line's colour (21 Dec 2026): another colour's fabric is not this colour's input.
+    for (const b of bom?.lines ?? []) if (lineForColour(b, l.color) && Number(b.effectiveQty) > 0) perPiece.add(Number(b.effectiveQty))
   }
   return perPiece.size === 1 ? round6(1 / [...perPiece][0]) : null
 }

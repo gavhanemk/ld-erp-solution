@@ -4,6 +4,7 @@ import { workFigures } from './floor.service'
 import { qtyPlaces } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { materialPlan } from './manufacturing.service'
+import { bomFiguresFor, COLOUR_FIGURES, linesForColour } from '../lib/bomColours'
 
 /**
  * Production → Style Costing: the register (14 Dec 2026, laid out as the
@@ -25,6 +26,14 @@ function materialKind(i: { type: string; category: { name: string; parent: { nam
   return 'TRIMS'
 }
 const round2 = (n: number) => Math.round(n * 100) / 100
+/**
+ * A colour of an MO row: its Order and Produced Qty, its BOM versions, and its
+ * standard material use (21 Dec 2026): pieces × its own BOM materials, kind by
+ * kind — what the material issued is shared by (colour-wise BOM decision 3).
+ * Null when a line of it has no BOM: then everything is shared by Order Qty.
+ */
+type ColourRow = { colour: string; itemCode: string | null; planned: number; made: number; madeB: number; versions: string[]; std: { FABRIC: number; TRIMS: number; PACKING: number } | null }
+const noStd = () => ({ FABRIC: 0, TRIMS: 0, PACKING: 0 })
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 
 /** The styles that can be costed: in production, with at least one BOM; matched by code or name. */
@@ -76,8 +85,10 @@ async function styleOrders(
           overheadCost: true,
           // The BOM's labour, process by process: the rate for an in-house step with none of its own.
           costLines: { where: { kind: 'LABOUR' }, select: { departmentId: true, amount: true } },
-          // Its materials' cost a piece, to estimate fabric, trims and packing apart.
-          lines: { select: { componentItemId: true, unitCost: true, totalCost: true, componentItem: { select: { type: true, category: { select: { name: true, parent: { select: { name: true } } } } } } } },
+          // Its materials' cost a piece, to estimate fabric, trims and packing apart; each line's colours (21 Dec 2026).
+          lines: { select: { componentItemId: true, unitCost: true, totalCost: true, colors: true, componentItem: { select: { type: true, category: { select: { name: true, parent: { select: { name: true } } } } } } } },
+          // A colour-wise BOM's own figures for each colour.
+          colourCosts: COLOUR_FIGURES,
         },
       },
       mo: {
@@ -189,10 +200,11 @@ async function styleOrders(
      * the owner: colour-wise sub rows). Order Qty and Produced Qty are real,
      * counted against each colour's own lines and finished-goods receipts;
      * everything money or material is not tracked by colour on the floor, so
-     * the register shares it out by each colour's share of this row's Order
-     * Qty when it builds the colour rows below.
+     * the register shares it out when it builds the colour rows below:
+     * material by each colour's standard use (21 Dec 2026), the rest by each
+     * colour's share of this row's Order Qty.
      */
-    byColour: Map<string, { colour: string; itemCode: string | null; planned: number; made: number; madeB: number; versions: string[] }>
+    byColour: Map<string, ColourRow>
     actualMaterial: number
     /** The material issued, by kind: they add up to actualMaterial. */
     fabric: number
@@ -263,7 +275,7 @@ async function styleOrders(
         estOverhead: 0,
         costed: true,
         share: 1,
-        byColour: new Map<string, { colour: string; itemCode: string | null; planned: number; made: number; madeB: number; versions: string[] }>(),
+        byColour: new Map<string, ColourRow>(),
         actualMaterial: 0,
         fabric: 0,
         trims: 0,
@@ -292,18 +304,26 @@ async function styleOrders(
     row.planned += qty
     if (l.color) {
       const ck2 = ck(l.color)
-      const c = row.byColour.get(ck2) ?? { colour: l.color, itemCode: null, planned: 0, made: 0, madeB: 0, versions: [] }
+      const c: ColourRow = row.byColour.get(ck2) ?? { colour: l.color, itemCode: null, planned: 0, made: 0, madeB: 0, versions: [], std: noStd() }
       c.itemCode ??= itemOfColour.get(ck2) ?? l.soLine?.item?.code ?? null
       c.planned += qty
       if (l.bom && !c.versions.includes(l.bom.version)) c.versions.push(l.bom.version)
+      // Its standard use: this line's pieces × its colour's own BOM materials (common and its own).
+      if (!l.bom) c.std = null
+      else if (c.std) for (const bl of linesForColour(l.bom.lines, l.color)) c.std[materialKind(bl.componentItem)] += qty * Number(bl.totalCost ?? 0)
       row.byColour.set(ck2, c)
     }
-    if (l.bom?.costPerPiece != null) row.estimate += qty * Number(l.bom.costPerPiece)
+    // The line's colour's own cost and material on a colour-wise BOM (21 Dec 2026), else the BOM's.
+    const fig = l.bom ? bomFiguresFor(l.bom, l.color) : null
+    if (fig?.cost != null) row.estimate += qty * fig.cost
     else row.costed = false
     const labourPc = Number(l.bom?.labourCost ?? 0)
-    const overheadPc = Number(l.bom?.overheadCost ?? 0)
-    row.estMaterial += qty * Number(l.bom?.totalCost ?? 0)
-    for (const bl of l.bom?.lines ?? []) {
+    const jobWorkPc = Number(l.bom?.jobWorkCost ?? 0)
+    const materialPc = fig?.material ?? 0
+    // A colour's overhead: its cost less its material, labour and job work (a percentage overhead follows its material).
+    const overheadPc = fig?.byColour && fig.cost != null ? round2(fig.cost - materialPc - labourPc - jobWorkPc) : Number(l.bom?.overheadCost ?? 0)
+    row.estMaterial += qty * materialPc
+    for (const bl of linesForColour(l.bom?.lines ?? [], l.color)) {
       const k = materialKind(bl.componentItem)
       const v = qty * Number(bl.totalCost ?? 0)
       if (k === 'FABRIC') row.estFabric += v
@@ -311,7 +331,7 @@ async function styleOrders(
       else row.estTrims += v
     }
     row.estLabour += qty * labourPc
-    row.estJobWork += qty * Number(l.bom?.jobWorkCost ?? 0)
+    row.estJobWork += qty * jobWorkPc
     row.estOverhead += qty * overheadPc
     const pp = perPiece.get(mo.id) ?? { labour: 0, overhead: 0, qty: 0 }
     pp.labour += qty * labourPc
@@ -324,7 +344,7 @@ async function styleOrders(
     const figs = floor?.figures ?? []
     row.openingPieces += floor?.opened ?? 0
     const bomRate = new Map((l.bom?.costLines ?? []).filter((c) => c.departmentId).map((c) => [c.departmentId as string, Number(c.amount)]))
-    const costPc = Number(l.bom?.costPerPiece ?? 0)
+    const costPc = fig?.cost ?? 0
     for (const f of figs) {
       const step = mo.steps.find((x) => x.id === f.stepId)
       if (!step) continue
@@ -353,7 +373,7 @@ async function styleOrders(
     else row.made += Number(r.qty)
     if (r.item.color) {
       const ck2 = ck(r.item.color)
-      const c = row.byColour.get(ck2) ?? { colour: r.item.color, itemCode: itemOfColour.get(ck2) ?? null, planned: 0, made: 0, madeB: 0, versions: [] }
+      const c: ColourRow = row.byColour.get(ck2) ?? { colour: r.item.color, itemCode: itemOfColour.get(ck2) ?? null, planned: 0, made: 0, madeB: 0, versions: [], std: noStd() }
       if (r.grade === 'B') c.madeB += Number(r.qty)
       else c.made += Number(r.qty)
       row.byColour.set(ck2, c)
@@ -394,7 +414,7 @@ async function styleOrders(
   const materials = opts.materials === false ? [] : await styleMaterials(styleCode, orders)
   if (materials.length) {
     const rateOf = new Map<string, number>()
-    for (const l of kept) for (const bl of l.bom?.lines ?? []) {
+    for (const l of kept) for (const bl of linesForColour(l.bom?.lines ?? [], l.color)) {
       const key = `${l.mo.id}|${bl.componentItemId}`
       if (!rateOf.has(key)) rateOf.set(key, Number(bl.unitCost ?? 0))
     }
@@ -625,8 +645,25 @@ export async function costingRegister(f: MasterFilter) {
     // this MO is shared by colour in the same proportion as Order Qty, since
     // the store and the floor do not keep fabric, labour or losses apart by
     // colour (the owner, 19 Dec 2026: share it by Order Qty).
-    const colourRows = [...o.byColour.values()].map((c) => {
+    /*
+     * Material issued is shared by each colour's standard use, kind by kind
+     * (21 Dec 2026, colour-wise BOM decision 3): a colour on a dearer fabric
+     * carries more of the fabric, each colour its own trims. On a BOM whose
+     * lines are all common this is the same as sharing by Order Qty. When a
+     * colour has no BOM (or nothing is costed) it falls back to Order Qty.
+     */
+    const colours = [...o.byColour.values()]
+    const stdOk = colours.every((c) => c.std !== null || c.planned === 0)
+    const stdTotal = (k: 'FABRIC' | 'TRIMS' | 'PACKING') => colours.reduce((t, c) => t + (c.std?.[k] ?? 0), 0)
+    const totals = { FABRIC: stdTotal('FABRIC'), TRIMS: stdTotal('TRIMS'), PACKING: stdTotal('PACKING') }
+    const allStd = totals.FABRIC + totals.TRIMS + totals.PACKING
+    const colourRows = colours.map((c) => {
       const share = o.planned > 0 ? c.planned / o.planned : 1 / Math.max(o.byColour.size, 1)
+      const kindShare = (k: 'FABRIC' | 'TRIMS' | 'PACKING') => (stdOk && totals[k] > 0 ? (c.std?.[k] ?? 0) / totals[k] : share)
+      const matShare = stdOk && allStd > 0 ? ((c.std?.FABRIC ?? 0) + (c.std?.TRIMS ?? 0) + (c.std?.PACKING ?? 0)) / allStd : share
+      const fab = kindShare('FABRIC')
+      const colMaterial = o.fabric * fab + o.trims * kindShare('TRIMS') + o.packing * kindShare('PACKING')
+      const colActual = colMaterial + (o.labour + o.jobWorkBilled + o.overhead) * share
       const colProduced = c.made + c.madeB
       return {
         colours: c.colour,
@@ -635,26 +672,26 @@ export async function costingRegister(f: MasterFilter) {
         orderQty: c.planned,
         producedQty: colProduced,
         pendingQty: Math.max(c.planned - colProduced, 0),
-        fabricIssuedMtr: round2((flow?.fabricIssuedMtr ?? 0) * sh * share),
-        fabricConsumedMtr: round2((cut?.used ?? 0) * sh * share),
-        materialIssued: round2((flow?.issuedValue ?? 0) * sh * share),
-        materialConsumed: round2((material - wastageCost - shortageCost) * share),
-        fabric: round2(o.fabric * share),
-        trims: round2(o.trims * share),
-        accessories: round2(o.packing * share),
+        fabricIssuedMtr: round2((flow?.fabricIssuedMtr ?? 0) * sh * fab),
+        fabricConsumedMtr: round2((cut?.used ?? 0) * sh * fab),
+        materialIssued: round2((flow?.issuedValue ?? 0) * sh * matShare),
+        materialConsumed: round2(colMaterial - (wastageCost + shortageCost) * fab),
+        fabric: round2(o.fabric * fab),
+        trims: round2(o.trims * kindShare('TRIMS')),
+        accessories: round2(o.packing * kindShare('PACKING')),
         labour: round2(o.labour * share),
         jobWork: round2(o.jobWorkBilled * share),
         overhead: round2(o.overhead * share),
-        wastageMtr: round2(wastageMtr * share),
-        wastageCost: round2(wastageCost * share),
+        wastageMtr: round2(wastageMtr * fab),
+        wastageCost: round2(wastageCost * fab),
         damagedQty: Math.round(o.damaged * share),
         damagedCost: round2(o.damaged * perCut * share),
         rejectedQty: Math.round(o.rejected * share),
         rejectedCost: round2(o.rejected * perCut * share),
-        shortageMtr: round2(shortageMtr * share),
-        shortageCost: round2(shortageCost * share),
-        actual: round2(actual * share),
-        costPerPc: closed && colProduced > 0 ? round2((actual * share) / colProduced) : null,
+        shortageMtr: round2(shortageMtr * fab),
+        shortageCost: round2(shortageCost * fab),
+        actual: round2(colActual),
+        costPerPc: closed && colProduced > 0 ? round2(colActual / colProduced) : null,
         status: o.status === 'RELEASED' && (cutPcs > 0 || madeTotal > 0 || o.openingPieces > 0) ? 'In Production' : (REGISTER_STATUS[o.status] ?? o.status),
       }
     })
