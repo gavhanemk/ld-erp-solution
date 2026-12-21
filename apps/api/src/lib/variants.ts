@@ -840,11 +840,20 @@ export async function followValueName(db: Db, valueId: string) {
  * letters (Black → BLA, 24L → 24L), several give the first letter of each,
  * a number kept whole (Sky Blue → SB, 58 inch → 58I). Capitals and digits
  * only, at most 12, as a typed code must be.
+ *
+ * One word with a digit in it is a shade or size number, kept whole (21 Dec
+ * 2026, the owner: shade 1630B was coded 1632, the next free code after
+ * 1630A's 163, so FAB-025/1632 read as another shade): 1630B → 1630B,
+ * 40013 → 40013, 24L → 24L.
  */
 export function valueCodeFrom(name: string): string {
   const words = name.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean)
   const stem =
-    words.length === 1 ? words[0].slice(0, 3) : words.map((w) => (/^\d/.test(w) ? w.match(/^\d+/)![0] : w[0])).join('')
+    words.length === 1
+      ? /\d/.test(words[0])
+        ? words[0]
+        : words[0].slice(0, 3)
+      : words.map((w) => (/^\d/.test(w) ? w.match(/^\d+/)![0] : w[0])).join('')
   return (stem || 'V').slice(0, 9)
 }
 
