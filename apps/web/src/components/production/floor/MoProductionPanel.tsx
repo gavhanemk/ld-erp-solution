@@ -10,6 +10,7 @@ import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { oldCutNote } from '../MoFlowStrip'
 import { StagesDialog } from '../StagesDialog'
 import { SheetView } from './SheetView'
+import { ColourSizeView } from './ColourSizeView'
 import { isCheck, PROGRESS, type Flow, type FlowStep, type StepFigures } from './types'
 
 /**
@@ -86,6 +87,10 @@ export function MoProductionPanel({
   const [picking, setPicking] = useState<FlowStep | null>(null)
   const [sheet, setSheet] = useState<{ jobCardId: string; stepId: string } | null>(null)
   const [saved, setSaved] = useState<string | null>(null)
+  // Production Progress two ways: the whole order stage by stage, or colour × size at one stage.
+  const [view, setView] = useState<'whole' | 'matrix'>('whole')
+  // Bumped when a sheet closes, so the colour × size grid reads its figures again.
+  const [version, setVersion] = useState(0)
   const loadCards = useCallback(async () => {
     try {
       const res = await api.get<{ data: Card[] }>(`/production/job-cards?moId=${mo.id}&show=all&limit=200`)
@@ -108,6 +113,7 @@ export function MoProductionPanel({
   const closeSheet = () => {
     setSheet(null)
     void loadCards()
+    setVersion((v) => v + 1)
     if (saved) onChanged(saved)
     setSaved(null)
   }
@@ -315,7 +321,44 @@ export function MoProductionPanel({
                 <AlertTriangle size={13} className="mt-px shrink-0" /> {cardsError}
               </p>
             )}
-            <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} recordLabel={mayRecord ? 'Record' : 'Open'} />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="border-border bg-secondary inline-flex rounded-lg border p-0.5" role="group" aria-label="View">
+                {(
+                  [
+                    ['whole', 'Whole order'],
+                    ['matrix', 'Colour × size'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={view === key}
+                    onClick={() => setView(key)}
+                    className={cn('whitespace-nowrap rounded-md px-3 py-1.5 text-sm', view === key ? 'bg-card text-foreground font-semibold shadow-sm' : 'text-muted-foreground hover:text-foreground')}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {view === 'matrix' && (
+                <div className="text-muted-foreground flex flex-wrap items-center gap-3 text-[11px]" aria-hidden>
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block h-2.5 w-2.5 rounded-sm border border-emerald-600 bg-emerald-500/15" /> Size complete
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block h-2.5 w-2.5 rounded-sm border border-amber-500 bg-amber-500/15" /> Balance to do
+                  </span>
+                  <span className="inline-flex items-center gap-1.5">
+                    <i className="inline-block h-2.5 w-2.5 rounded-sm border border-red-500 bg-red-500/15" /> Damaged
+                  </span>
+                </div>
+              )}
+            </div>
+            {view === 'matrix' ? (
+              <ColourSizeView moId={mo.id} steps={steps} version={version} onOpen={(jobCardId, stepId) => setSheet({ jobCardId, stepId })} />
+            ) : (
+              <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} recordLabel={mayRecord ? 'Record' : 'Open'} />
+            )}
             <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
               <p className="text-muted-foreground text-xs">
                 {mayRecord ? 'Record' : 'Open'} on a stage opens its sheet for this order — the same sheet as on Production Floor, so an entry made here shows there too.

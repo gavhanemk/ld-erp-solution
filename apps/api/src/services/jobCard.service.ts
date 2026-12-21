@@ -243,14 +243,15 @@ type Flow = { stepId: string; bucket: WipBucket; eventType: WipEventType; qty: n
  * a key of each entry (the line, or the line and size), so a list of job
  * cards does not read the ledger once per card.
  */
-async function ledgerBy(db: Db, where: Prisma.WipEntryWhereInput, key: 'moLineId' | 'sizeId') {
+async function ledgerBy(db: Db, where: Prisma.WipEntryWhereInput, key: 'moLineId' | 'sizeId' | 'lineSize') {
   const live: Prisma.WipEntryWhereInput = { ...where, eventType: { not: 'REVERSAL' }, event: { reversedAt: null } }
   const [held, ins, outs] = await Promise.all([
     db.wipEntry.groupBy({ by: ['moLineId', 'sizeId', 'stepId', 'vendorId', 'bucket'], where, _sum: { qty: true } }),
     db.wipEntry.groupBy({ by: ['moLineId', 'sizeId', 'stepId', 'bucket', 'eventType'], where: { ...live, qty: { gt: 0 } }, _sum: { qty: true } }),
     db.wipEntry.groupBy({ by: ['moLineId', 'sizeId', 'stepId', 'bucket', 'eventType'], where: { ...live, qty: { lt: 0 } }, _sum: { qty: true } }),
   ])
-  const keyOf = (r: { moLineId: string; sizeId: string | null }) => (key === 'moLineId' ? r.moLineId : r.sizeId ?? '')
+  const keyOf = (r: { moLineId: string; sizeId: string | null }) =>
+    key === 'moLineId' ? r.moLineId : key === 'lineSize' ? `${r.moLineId}|${r.sizeId ?? ''}` : (r.sizeId ?? '')
   const heldOf = new Map<string, Held[]>()
   for (const r of held) {
     const qty = r._sum.qty ?? 0
@@ -270,6 +271,87 @@ async function ledgerBy(db: Db, where: Prisma.WipEntryWhereInput, key: 'moLineId
   add(ins, 'ins')
   add(outs, 'outs')
   return (k: string) => ({ held: heldOf.get(k) ?? [], flows: flowsOf.get(k) ?? { ins: [], outs: [] } })
+}
+
+/**
+ * One order line's figures, size by size, at every step — what its job card's
+ * sheets show. A size change at stitching moves pieces from one size to
+ * another: each size shows them where it happened (sizeIn, sizeOut), and from
+ * the next step on it expects its revised count (planned), not its first one.
+ */
+function sizeFiguresOf(steps: FigureStep[], sizes: Array<{ id: string; qty: number }>, of: (sizeId: string) => { held: Held[]; flows: Flows }) {
+  const sorted = [...steps].sort((a, b) => a.sequence - b.sequence)
+  return Object.fromEntries(
+    sizes.map((z) => {
+      const { held, flows } = of(z.id)
+      if (!steps.length) return [z.id, []]
+      const changedAt = (side: Flows['ins'], stepId: string) => side.filter((r) => r.stepId === stepId && r.eventType === 'SIZE_CHANGE').reduce((t, r) => t + r.qty, 0)
+      const plannedAt = new Map<string, number>()
+      const moved = new Map<string, { sizeIn: number; sizeOut: number }>()
+      let carried = 0
+      for (const s of sorted) {
+        plannedAt.set(s.id, z.qty + carried)
+        const sizeIn = changedAt(flows.ins, s.id)
+        const sizeOut = changedAt(flows.outs, s.id)
+        moved.set(s.id, { sizeIn, sizeOut })
+        carried += sizeIn - sizeOut
+      }
+      const byPlan = new Map<number, ReturnType<typeof figuresFrom>>()
+      const figsFor = (planned: number) => {
+        if (!byPlan.has(planned)) byPlan.set(planned, figuresFrom(steps, planned, held, flows))
+        return byPlan.get(planned)!
+      }
+      return [
+        z.id,
+        figsFor(z.qty).map((f) => {
+          const planned = plannedAt.get(f.stepId) ?? z.qty
+          const g = planned === z.qty ? f : figsFor(planned).find((x) => x.stepId === f.stepId)!
+          return { ...g, planned, ...(moved.get(f.stepId) ?? { sizeIn: 0, sizeOut: 0 }) }
+        }),
+      ]
+    }),
+  )
+}
+
+/**
+ * An order's colours by size at every step, read once for all its colours —
+ * the figures each colour's work card sheets show, so the order window can
+ * count colour and size wise without opening each card (19 Dec 2026, the
+ * owner). Reads only.
+ */
+export async function orderColourSizes(db: Db, moId: string) {
+  const mo = await db.manufacturingOrder.findUnique({
+    where: { id: moId },
+    select: {
+      id: true,
+      steps: { orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, kind: true, isQcStep: true, skippedAt: true, name: true, execution: true } },
+      lines: {
+        orderBy: { id: 'asc' },
+        select: { id: true, color: true, totalQty: true, style: { select: { code: true } }, sizes: { select: { sizeId: true, qty: true, size: { select: { code: true, sequence: true } } } } },
+      },
+    },
+  })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  const [cards, ledger] = await Promise.all([
+    db.jobCard.findMany({ where: { moId }, select: { id: true, jobCardNumber: true, moLineId: true } }),
+    ledgerBy(db, { moId }, 'lineSize'),
+  ])
+  const lines = mo.lines.map((l) => {
+    const sizes = [...l.sizes].sort((a, b) => a.size.sequence - b.size.sequence).map((z) => ({ id: z.sizeId, code: z.size.code, sequence: z.size.sequence, qty: z.qty }))
+    const card = cards.find((c) => c.moLineId === l.id)
+    return {
+      moLineId: l.id,
+      color: l.color,
+      style: l.style.code,
+      totalQty: l.totalQty,
+      jobCard: card ? { id: card.id, jobCardNumber: card.jobCardNumber } : null,
+      sizes,
+      figures: sizeFiguresOf(mo.steps as FigureStep[], sizes, (sizeId) => ledger(`${l.id}|${sizeId}`)),
+    }
+  })
+  // In work card order (JC1 first), as the floor numbers them; a colour without a card last.
+  lines.sort((a, b) => (a.jobCard?.jobCardNumber ?? '~').localeCompare(b.jobCard?.jobCardNumber ?? '~', undefined, { numeric: true }))
+  return { moId: mo.id, lines }
 }
 
 const stepSelect = {
@@ -771,41 +853,7 @@ export async function jobCardDetail(db: Db, id: string) {
   ])
 
   const line = flow.lines[0]
-  // Size by size. A size change at stitching moves pieces from one size to
-  // another: each size shows them where it happened (sizeIn, sizeOut), and
-  // from the next step on it expects its revised count, not its planned one.
-  const steps = flow.steps as FigureStep[]
-  const sorted = [...steps].sort((a, b) => a.sequence - b.sequence)
-  const sizeFigures = Object.fromEntries(
-    (line?.sizes ?? []).map((z) => {
-      const { held, flows } = bySize(z.id)
-      if (!steps.length) return [z.id, []]
-      const changedAt = (side: Flows['ins'], stepId: string) => side.filter((r) => r.stepId === stepId && r.eventType === 'SIZE_CHANGE').reduce((t, r) => t + r.qty, 0)
-      const plannedAt = new Map<string, number>()
-      const moved = new Map<string, { sizeIn: number; sizeOut: number }>()
-      let carried = 0
-      for (const s of sorted) {
-        plannedAt.set(s.id, z.qty + carried)
-        const sizeIn = changedAt(flows.ins, s.id)
-        const sizeOut = changedAt(flows.outs, s.id)
-        moved.set(s.id, { sizeIn, sizeOut })
-        carried += sizeIn - sizeOut
-      }
-      const byPlan = new Map<number, ReturnType<typeof figuresFrom>>()
-      const figsFor = (planned: number) => {
-        if (!byPlan.has(planned)) byPlan.set(planned, figuresFrom(steps, planned, held, flows))
-        return byPlan.get(planned)!
-      }
-      return [
-        z.id,
-        figsFor(z.qty).map((f) => {
-          const planned = plannedAt.get(f.stepId) ?? z.qty
-          const g = planned === z.qty ? f : figsFor(planned).find((x) => x.stepId === f.stepId)!
-          return { ...g, ...(moved.get(f.stepId) ?? { sizeIn: 0, sizeOut: 0 }) }
-        }),
-      ]
-    }),
-  )
+  const sizeFigures = sizeFiguresOf(flow.steps as FigureStep[], line?.sizes ?? [], bySize)
   const issued = requisitions.some((r) => r.lines.some((l) => Number(l.issuedQty) > 0))
   // Cut the old way, from the order's own Cutting, before it had stages: the order carries on without them.
   const cutWithoutStages = flow.steps.length
