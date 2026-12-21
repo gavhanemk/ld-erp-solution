@@ -45,6 +45,8 @@ export type IncomingBomLine = {
   sizes?: IncomingBomLineSize[]
   /** The BOM colours it is for; empty = every colour (shaped by lineColoursFor before pricing). */
   colors?: string[]
+  /** The material on the form it belongs to (the colour lines of one material share it); none = on its own. */
+  materialGroup?: string | null
 }
 
 /**
@@ -130,6 +132,7 @@ export async function priceBomLines(db: Db, lines: IncomingBomLine[]) {
       notes: line.notes ?? null,
       sortOrder: line.sortOrder ?? index,
       colors: line.colors ?? [],
+      materialGroup: line.materialGroup?.trim() || null,
       sizes,
     }
   })

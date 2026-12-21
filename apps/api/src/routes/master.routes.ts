@@ -4479,12 +4479,40 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
 })
 
 router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
-  const { lines, costLines, version, notes, isActive, routingId, baseSizeId } =
+  const { lines: linesSent, costLines, version, notes, isActive, routingId, baseSizeId, colors } =
     updateBomSchema.parse(req.body)
   assertMayCost(req, costLines)
 
   const before = await prisma.bOM.findUnique({ where: { id: req.params.id }, include: bomInclude })
   if (!before) throw new AppError('BOM not found', 404, 'NOT_FOUND')
+
+  /*
+   * A draft's colours can change (21 Dec 2026, the owner): every colour it is
+   * for, the first first, as on a new BOM. Only a real change counts — the
+   * same colours in any case or order is none.
+   */
+  const beforeColours = bomColoursOf(before)
+  const nextColours = colors !== undefined ? bomColoursOf({ colors }) : beforeColours
+  const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((c, i) => c.toLowerCase() === b[i].toLowerCase())
+  const changesColours = colors !== undefined && !sameList(nextColours, beforeColours)
+  // Colours changed with no lines sent: the lines it has are shaped against the new colours and saved again.
+  const lines =
+    linesSent ??
+    (changesColours
+      ? before.lines.map((l) => ({
+          componentItemId: l.componentItemId,
+          component: l.component,
+          departmentId: l.departmentId,
+          qtyPerUnit: Number(l.qtyPerUnit),
+          wastagePercent: Number(l.wastagePercent),
+          unitCost: l.unitCost == null ? null : Number(l.unitCost),
+          notes: l.notes,
+          sortOrder: l.sortOrder,
+          sizes: l.sizes.map((s) => ({ sizeId: s.sizeId, qtyPerUnit: Number(s.qtyPerUnit) })),
+          colors: l.colors,
+          materialGroup: l.materialGroup,
+        }))
+      : undefined)
 
   // An approved BOM is what running orders are costed against, so it is
   // frozen whole (12 Dec 2026, the owner): components, labour and overhead,
@@ -4497,7 +4525,8 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
     costLines !== undefined ||
     routingId !== undefined ||
     baseSizeId !== undefined ||
-    version !== undefined
+    version !== undefined ||
+    changesColours
   const changesContent = changesCosting || changesNotes
   if (before.status === 'DRAFT' && changesCosting) {
     const kept = await sampleRecordOf(before.id)
@@ -4530,11 +4559,23 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       false,
     )
   }
-  // A draft renamed to a version its colour already has. Colour itself cannot be
-  // changed here — that is what copying to another colour is for — so the check
-  // is against the colour the BOM was made for.
-  if (version !== undefined && version !== before.version) {
-    await assertVersionFree(prisma, before.styleId, bomColoursOf(before), version, before.style.code, before.id)
+  // A draft's new colours: each on the style (one it already had may stay, even if since taken off the
+  // style), at least one when the style has colours, and none another BOM of this version already covers.
+  if (changesColours) {
+    const offered = before.style.colors ?? []
+    if (offered.length && nextColours.length === 0) {
+      throw new AppError(`${before.style.code} comes in ${offered.join(', ')}. Keep at least one colour on this BOM.`, 400, 'BOM_COLOUR_REQUIRED')
+    }
+    for (const c of nextColours) {
+      const had = beforeColours.some((b) => b.toLowerCase() === c.toLowerCase())
+      if (!had && !offered.includes(c)) {
+        throw new AppError(`${before.style.code} does not come in ${c}. Pick from ${offered.join(', ')}, or add the colour on the style first.`, 400, 'BOM_COLOUR_NOT_ON_STYLE')
+      }
+    }
+  }
+  // A draft renamed to a version its colours already have, or given colours another BOM of its version covers.
+  if ((version !== undefined && version !== before.version) || changesColours) {
+    await assertVersionFree(prisma, before.styleId, nextColours, version ?? before.version, before.style.code, before.id)
   }
 
   // Lines are replaced wholesale rather than diffed: the header total must stay
@@ -4553,7 +4594,7 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
       sellingPrice?: number
     } = {}
     let material = Number(before.totalCost ?? 0)
-    const bomColours = bomColoursOf(before)
+    const bomColours = nextColours
     // The lines the colour costs are worked out from: the new ones, else those it has.
     let costedLines: Array<{ totalCost: number; colors: string[] }> = before.lines.map((l) => ({ totalCost: Number(l.totalCost ?? 0), colors: l.colors }))
 
@@ -4609,12 +4650,14 @@ router.patch('/bom/:id', requirePermission(MODULE, 'edit'), async (req: AuthRequ
         ...(isActive !== undefined ? { isActive } : {}),
         ...(routingId !== undefined ? { routingId: routingId ?? null } : {}),
         ...(baseSizeId !== undefined ? { baseSizeId: baseSizeId ?? null } : {}),
+        // The first colour is its colour, as on a new BOM.
+        ...(changesColours ? { color: nextColours[0] ?? null, colors: nextColours } : {}),
         ...costs,
         updatedById: req.user!.id,
       },
       include: bomInclude,
     })
-  })
+  }).catch((err) => rethrowVersionClash(err, before.style.code, nextColours[0] ?? null, version ?? before.version, true))
 
   await writeAuditLog(req, {
     module: MODULE,
@@ -5010,6 +5053,7 @@ router.post('/bom/:id/copy', requirePermission(MODULE, 'create'), async (req: Au
             notes: l.notes,
             sortOrder: l.sortOrder,
             colors: sameColours ? l.colors : [],
+            materialGroup: l.materialGroup,
             ...(l.sizes.length > 0
               ? {
                   sizes: {

@@ -1764,6 +1764,11 @@ model BOMLine {
   /// a common material, and what every line before this was. A colour's
   /// materials are its BOM's common lines plus the lines for it (lib/bomColours).
   colors           String[]    @default([])
+  /// The material on the BOM form this line belongs to (21 Dec 2026, the
+  /// owner's style BOM): a colour-wise material's lines (one for White, one for
+  /// Blue …) share it, so the form shows them as one material. Only grouping on
+  /// screen; nothing else reads it. Null = a line on its own, as before.
+  materialGroup    String?
 
   sizes BOMLineSize[]
 

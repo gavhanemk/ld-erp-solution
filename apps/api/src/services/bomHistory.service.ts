@@ -90,6 +90,14 @@ function costLineChanges(before: Snap, after: Snap): string[] {
 function bomFieldChanges(before: Snap, after: Snap): string[] {
   const out: string[] = []
   if (before.version !== after.version) out.push(`Version: ${before.version} → ${after.version}`)
+  // A draft's colours changed (21 Dec 2026): the colours added and those taken off, by name.
+  const bomColours = (s: Snap) => [s.color, ...(s.colors ?? [])].map((c: unknown) => String(c ?? '').trim()).filter((c: string, i: number, arr: string[]) => c && arr.findIndex((x) => x.toLowerCase() === c.toLowerCase()) === i)
+  const cb = bomColours(before)
+  const ca = bomColours(after)
+  const added = ca.filter((c: string) => !cb.some((x: string) => x.toLowerCase() === c.toLowerCase()))
+  const dropped = cb.filter((c: string) => !ca.some((x: string) => x.toLowerCase() === c.toLowerCase()))
+  if (added.length) out.push(`Colour${added.length === 1 ? '' : 's'} added: ${added.join(', ')}`)
+  if (dropped.length) out.push(`Colour${dropped.length === 1 ? '' : 's'} taken off: ${dropped.join(', ')}`)
   const rb = before.routing?.code ?? null
   const ra = after.routing?.code ?? null
   if (rb !== ra) out.push(!ra ? `Routing ${rb} taken off` : !rb ? `Routing set: ${ra}` : `Routing: ${rb} → ${ra}`)

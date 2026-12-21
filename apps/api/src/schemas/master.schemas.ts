@@ -493,6 +493,8 @@ export const bomLineSchema = z.object({
    * BOM's own colours when it is saved.
    */
   colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
+  /** The material on the BOM form this line belongs to: one material's colour lines share it. */
+  materialGroup: z.string().trim().max(40).optional().nullable(),
 })
 
 /**
@@ -574,6 +576,12 @@ export const updateBomSchema = z.object({
   lines: z.array(bomLineSchema).min(1).optional(),
   /** Left out, the BOM keeps the rows it has; sent, they replace them. */
   costLines: z.array(bomCostLineSchema).max(50).optional(),
+  /**
+   * Every colour the BOM is for, the first first (21 Dec 2026, the owner: a
+   * draft's colours can change). A draft only: an approved BOM changes on a
+   * new version, as everything else on it does.
+   */
+  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
   isActive,
 })
 
