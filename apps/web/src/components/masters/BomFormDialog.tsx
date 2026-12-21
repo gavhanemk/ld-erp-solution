@@ -2419,8 +2419,10 @@ export function BomFormDialog({
     const differ = l.carried.sizes.filter((z) => z.sizeId !== baseSizeId).length
     return (
       <>
-        {/* Where the item comes from, then the item, on one row; how it is used on the next: the item's name shows whole. */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2.2fr)]">
+        {/* Where the item comes from, then the item, on one row; how it is used on the next: the item's name shows whole.
+            ← → ↑ ↓ move between the boxes; Enter goes on to the next one (owner, 21 Dec 2026). */}
+        <div className="space-y-2.5" data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2.2fr)]" data-grid-row>
           {labelled('Category', categoryBox(g, l, name))}
           {labelled('Sub-category', subCategoryBox(g, l, name))}
           <div className="sm:col-span-2 lg:col-span-1">
@@ -2433,10 +2435,11 @@ export function BomFormDialog({
             )}
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_128px_128px] lg:max-w-2xl">
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_128px_128px] lg:max-w-2xl" data-grid-row>
           {labelled('Process', processBox(g, l, name))}
           {labelled('Qty / pc', qtyBox(l, name, p))}
           {labelled('Rate (₹ / unit)', rateBox(l, name, p))}
+        </div>
         </div>
         {(() => {
           // A fabric of one colour for every colour: say so where it is typed.
@@ -2507,8 +2510,8 @@ export function BomFormDialog({
     const differ = l.carried.sizes.filter((z) => z.sizeId !== baseSizeId).length
     return (
       <Fragment key={l.rowKey}>
-        <tr className={cn('border-b border-border/50', picked.has(l.rowKey) && 'bg-primary/5')}>
-          <td className="py-2 pl-3 pr-1 align-middle">
+        <tr className={cn('border-b border-border/50', picked.has(l.rowKey) && 'bg-primary/5')} data-grid-row>
+          <td className="py-2 pl-3 pr-1 align-middle" data-grid-skip>
             <input
               type="checkbox"
               className="h-4 w-4"
@@ -2553,7 +2556,7 @@ export function BomFormDialog({
                 {it && itemShade(it) && <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{itemShade(it)}</p>}
                 {(wrongFor(l).length > 0 || otherColourOf(l)) && (
                   // Another colour's item on this colour's line: a slip, or a contrast on purpose.
-                  <label className={cn('mt-1 flex items-start gap-1.5 text-[11px]', l.contrast ? 'text-muted-foreground' : 'warn-text font-medium')}>
+                  <label className={cn('mt-1 flex items-start gap-1.5 text-[11px]', l.contrast ? 'text-muted-foreground' : 'warn-text font-medium')} data-grid-skip>
                     <input
                       type="checkbox"
                       className="mt-0.5 h-3.5 w-3.5"
@@ -2580,7 +2583,7 @@ export function BomFormDialog({
                   if (own?.id === l.componentItemId) return null
                   if (own)
                     return (
-                      <p className="mt-1 text-[11px] text-muted-foreground">
+                      <p className="mt-1 text-[11px] text-muted-foreground" data-grid-skip>
                         {own.code} is {fam.code} in {cs[0]}.{' '}
                         <button type="button" className="font-semibold text-primary hover:underline" onClick={() => putItem(l, own.id, own)}>
                           Use {own.code}
@@ -2588,7 +2591,7 @@ export function BomFormDialog({
                       </p>
                     )
                   return (
-                    <p className="mt-1 text-[11px] text-muted-foreground">
+                    <p className="mt-1 text-[11px] text-muted-foreground" data-grid-skip>
                       {fam.name} has no {cs[0]} yet.{' '}
                       {mayAddItem ? (
                         <button
@@ -2656,7 +2659,7 @@ export function BomFormDialog({
             )}
             {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
           </td>
-          <td className="relative py-2 pl-1 pr-3 text-right align-middle" data-bom-menu>
+          <td className="relative py-2 pl-1 pr-3 text-right align-middle" data-bom-menu data-grid-skip>
             {!frozen && (
               <>
                 {moreButton(`More for ${label}`, rowMenu || copyOpen, () => setMenu(rowMenu || copyOpen ? null : { kind: 'line', key: String(l.rowKey) }))}
@@ -2717,7 +2720,7 @@ export function BomFormDialog({
           </td>
         </tr>
         {sized && sizesOpen.has(l.rowKey) && (
-          <tr className="border-b border-border/50">
+          <tr className="border-b border-border/50" data-grid-row="sizes">
             <td colSpan={8} className="px-3 pb-3 pt-1">
               {sizesPanel(l, label, p)}
             </td>
@@ -2734,10 +2737,12 @@ export function BomFormDialog({
     const uncovered = colours.filter((c) => !ls.some((l) => lineIsFor(l, c)))
     return (
       <>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:max-w-4xl">
-          {labelled('Category', categoryBox(g, first, name))}
-          {labelled('Sub-category', subCategoryBox(g, first, name))}
-          {labelled('Process', processBox(g, first, name))}
+        <div data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:max-w-4xl" data-grid-row>
+            {labelled('Category', categoryBox(g, first, name))}
+            {labelled('Sub-category', subCategoryBox(g, first, name))}
+            {labelled('Process', processBox(g, first, name))}
+          </div>
         </div>
         {ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast) && !frozen && (
           <p className="rounded-md bg-secondary/70 px-2.5 py-1.5 text-xs text-muted-foreground">
@@ -2823,7 +2828,7 @@ export function BomFormDialog({
                 </th>
               </tr>
             </thead>
-            <tbody>{ls.map((l) => colourRow(g, l, name))}</tbody>
+            <tbody data-grid data-grid-arrows data-grid-end="next">{ls.map((l) => colourRow(g, l, name))}</tbody>
           </table>
         </div>
         {uncovered.length > 0 && (
@@ -3400,7 +3405,7 @@ export function BomFormDialog({
               <th className={cn(th, 'pr-3 text-center')}>Actions</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody data-grid data-grid-arrows>
             {rows.length === 0 && (
               <tr>
                 <td colSpan={columns} className="px-3 py-4">
@@ -3429,7 +3434,7 @@ export function BomFormDialog({
               </tr>
             )}
             {rows.map((row) => (
-              <tr key={row.rowKey} className="border-b border-border/50">
+              <tr key={row.rowKey} className="border-b border-border/50" data-grid-row>
                 <td className="py-2 pl-3 pr-2 align-middle">
                   {perPiece ? (
                     (() => {
@@ -3722,14 +3727,14 @@ export function BomFormDialog({
             <th className="px-3 py-2 text-right font-semibold">Profit per piece</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody data-grid data-grid-arrows data-grid-end="next">
           {pricedColours.map((c) => {
             const each = Number(c.costPerPiece ?? 0)
             const p = colourPrice[colourKey(c.colour)] ?? { margin: '', price: '', source: 'margin' as const }
             const sells = Number(p.price)
             const gain = sells > 0 ? round(sells - each, 2) : null
             return (
-              <tr key={c.colour} className="border-t border-border" data-colour-price={c.colour}>
+              <tr key={c.colour} className="border-t border-border" data-colour-price={c.colour} data-grid-row>
                 <td className="px-3 py-2">
                   <span className="flex items-center gap-1.5 font-medium text-foreground">
                     <Dot name={c.colour} /> {c.colour}

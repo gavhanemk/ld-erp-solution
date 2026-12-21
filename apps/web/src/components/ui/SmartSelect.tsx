@@ -316,6 +316,11 @@ export const SmartSelect = forwardRef<HTMLButtonElement, SmartSelectProps>(funct
   const onTriggerKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     // Alt, Ctrl or ⌘ with a key is a shortcut (Alt+↓ to the next line, Ctrl+S): not for the list.
     if (open || e.altKey || e.ctrlKey || e.metaKey) return
+    // In a grid that moves like a spreadsheet (data-grid-arrows): ↑ ↓ go to the line above or below, and
+    // Enter on a filled box down the column — the grid's own keys. Space, a letter, or Enter on an empty
+    // box open the list.
+    const sheet = e.currentTarget.closest('[data-grid-arrows]')
+    if (sheet && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (e.key === 'Enter' && !e.shiftKey && current !== '' && sheet.getAttribute('data-grid-enter') !== 'next'))) return
     if (e.key === 'Enter' && !e.shiftKey && current !== '') {
       e.preventDefault()
       focusNextBox(e.currentTarget)

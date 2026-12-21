@@ -63,7 +63,8 @@ export function StepInput({
   }, [])
 
   const keys = (e: KeyboardEvent<HTMLInputElement>) => {
-    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey) {
+    // In a grid that moves like a spreadsheet (data-grid-arrows), ↑ ↓ go up and down the column instead.
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.altKey && !e.currentTarget.closest('[data-grid-arrows]')) {
       e.preventDefault()
       bump(e.key === 'ArrowUp' ? 1 : -1)
     }
