@@ -52,6 +52,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { itemFormFields, ITEM_TYPE_LABEL } from '@/components/masters/itemFormFields'
+import { withVariantPicker } from '@/components/masters/variantField'
 import { processFormFields } from '@/components/masters/processFormFields'
 import { BomReviewDialog } from '@/components/masters/BomReviewDialog'
 
@@ -210,6 +211,13 @@ interface CategoryOption {
 // FINISHED_GOOD, so a new item type lands here on its own — and less a fixed
 // asset: a machine makes the garment, it is not part of it.
 const COMPONENT_TYPES = Object.keys(ITEM_TYPE_LABEL).filter((t) => t !== 'FINISHED_GOOD' && t !== 'FIXED_ASSET').join(',')
+
+/*
+ * + New item from a material (22 Dec 2026, the owner: a thread in its colours, like a fabric): the Items
+ * master's form with its Colours & sizes, so one item is made with a variant for each colour ticked.
+ * Nothing is ticked for the person (never pre-ticked); each colour's line then takes its own variant.
+ */
+const NEW_ITEM_FIELDS = withVariantPicker(itemFormFields)
 
 /** An item's main category and sub-category: a category with a parent is a sub-category. */
 const placeOf = (it: ItemOption | undefined) => {
@@ -1480,6 +1488,80 @@ export function BomFormDialog({
       })
     })
 
+  /** A new item of one colour (or none) on the line it was made for, with its category and process. */
+  const putNewItem = (rowKey: number, row: ItemOption) => {
+    setItems((list) => [...list.filter((i) => i.id !== row.id), row])
+    const at = placeOf(row)
+    // Its process: the new item's own, else its sub-category's — unless one was picked by hand.
+    const process = row.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
+    setLines((ls) =>
+      ls.map((l) =>
+        l.rowKey === rowKey
+          ? {
+              ...l,
+              componentItemId: row.id,
+              ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+              ...(process && (!l.departmentId || l.departmentId === processFor(l)) ? { departmentId: process } : {}),
+              carried: nothingCarried,
+            }
+          : l,
+      ),
+    )
+  }
+
+  /**
+   * A new item made from a material's + New item with its colours ticked (22 Dec 2026, the owner: thread
+   * colour-wise, like fabric). The item made is only its colours' parent, never on a line itself: each
+   * colour's line takes its own colour, found by colour — a material for every colour is split by colour
+   * first. A colour of the BOM the item was not made in waits, amber, to be added on its line.
+   */
+  const placeFamily = (rowKey: number, parent: { id: string; code: string }, found: Map<string, ItemOption>) => {
+    const line = lines.find((l) => l.rowKey === rowKey)
+    if (!line) return
+    const g = line.group
+    // A line for the new item's colours: nothing carried from an item it had before.
+    const base = (l: EditLine): EditLine => ({ ...l, componentItemId: '', carried: nothingCarried, contrast: false, pending: { parentId: parent.id, parentCode: parent.code, colour: '' } })
+    const ls = linesOf(g)
+    const made = `${parent.code} made in ${found.size} ${found.size === 1 ? 'colour' : 'colours'}`
+    // One colour on the BOM, or none: the material stays one line, with the colour it is for.
+    if (colours.length < 2) {
+      const v = colours.length ? found.get(colourKey(colours[0])) : found.size === 1 ? [...found.values()][0] : undefined
+      if (v) putItem(line, v.id, v)
+      flash(
+        v
+          ? `${made}: ${v.code} is on the line.`
+          : colours.length
+            ? `${made}, not in ${colours[0]}: add ${colours[0]} to it, or pick another item.`
+            : `${made}: pick the one this BOM uses.`,
+      )
+      return
+    }
+    void busy(g, async () => {
+      const next: EditLine[] = []
+      if (!isColourWise(ls)) {
+        // For every colour: a line for each, its colour's variant.
+        for (const c of colours) next.push(await lineFor(base(line), c))
+      } else {
+        // By colour already: the line it was made for, and every line still without an item, take the new colours.
+        for (const l of ls) {
+          if (l.rowKey !== rowKey && l.componentItemId) {
+            next.push(l)
+            continue
+          }
+          for (const c of coversOf(l).length ? coversOf(l) : l.colors) next.push(await lineFor(base(l), c))
+        }
+      }
+      setMenu(null)
+      setLines((cur) => inColourOrder(withGroup(cur, g, next), g))
+      openMaterial(g)
+      const waiting = next.filter((m) => m.pending?.parentId === parent.id).map((m) => m.pending!.colour)
+      flash(
+        `${made}: each colour's line has its own.` +
+          (waiting.length ? ` ${waiting.join(', ')} ${waiting.length === 1 ? 'waits' : 'wait'}: add ${waiting.length === 1 ? 'it' : 'them'} on the amber ${waiting.length === 1 ? 'line' : 'lines'}.` : ''),
+      )
+    })
+  }
+
   /** Apply to selected colours: a quantity, a rate, or both, on every line ticked in this material. */
   const applyToPicked = (g: string) => {
     const qty = applyQty.trim()
@@ -2211,7 +2293,7 @@ export function BomFormDialog({
   /** A box with its small label over it, on a material's own lines. */
   const labelled = (text: string, box: React.ReactNode) => (
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-[11px] font-medium text-muted-foreground">{text}</span>
+      <span className="text-sm font-medium text-foreground">{text}</span>
       {box}
     </div>
   )
@@ -2502,11 +2584,11 @@ export function BomFormDialog({
       <>
         {/* Where the item comes from, then the item, on one row; how it is used on the next: the item's name shows whole.
             ← → ↑ ↓ move between the boxes; Enter goes on to the next one (owner, 21 Dec 2026). */}
-        <div className="space-y-2.5" data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2.2fr)]" data-grid-row>
-          {labelled('Category', categoryBox(g, l, name))}
-          {labelled('Sub-category', subCategoryBox(g, l, name))}
-          <div className="sm:col-span-2 lg:col-span-1">
+        <div className="space-y-3" data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12" data-grid-row>
+          <div className="min-w-0 lg:col-span-3">{labelled('Category', categoryBox(g, l, name))}</div>
+          <div className="min-w-0 lg:col-span-3">{labelled('Sub-category', subCategoryBox(g, l, name))}</div>
+          <div className="min-w-0 sm:col-span-2 lg:col-span-6">
             {labelled(
               'Item',
               <>
@@ -2518,11 +2600,23 @@ export function BomFormDialog({
             )}
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_120px_96px_140px] lg:max-w-3xl" data-grid-row>
-          {labelled('Process', processBox(g, l, name))}
-          {labelled('Qty / pc', qtyBox(l, name, p))}
-          {labelled('Waste %', wasteBox(l, name))}
-          {labelled('Rate (₹)', rateBox(l, name, p))}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-12" data-grid-row>
+          <div className="col-span-2 min-w-0 lg:col-span-3">{labelled('Process', processBox(g, l, name))}</div>
+          <div className="min-w-0 lg:col-span-3">{labelled('Qty / pc', qtyBox(l, name, p))}</div>
+          <div className="min-w-0 lg:col-span-2">{labelled('Waste %', wasteBox(l, name))}</div>
+          <div className="min-w-0 lg:col-span-2">{labelled('Rate (₹)', rateBox(l, name, p))}</div>
+          <div className="min-w-0 lg:col-span-2">
+            {labelled(
+              'Cost / pc',
+              <div
+                className="flex h-9 items-center justify-end rounded-lg border border-border bg-secondary/50 px-3 font-mono text-sm font-bold tabular-nums text-foreground"
+                title={p.wastage > 0 ? `Quantity × rate, with ${p.wastage}% waste` : 'Quantity × rate'}
+                data-material-cost
+              >
+                {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
+              </div>,
+            )}
+          </div>
         </div>
         </div>
         {(() => {
@@ -2565,16 +2659,6 @@ export function BomFormDialog({
               <Ruler size={12} /> {differ > 0 ? `${differ} by size` : 'By size'}
             </button>
           )}
-          <span className="ml-auto flex items-center gap-2">
-            {p.wastage > 0 && (
-              // A line saved when wastage was still typed here keeps it, so its cost is more than quantity times rate.
-              <span className="text-accent" title={`Includes ${p.wastage}% wastage saved on this line earlier`}>
-                +{p.wastage}%
-              </span>
-            )}
-            <span className="text-muted-foreground">Cost</span>
-            <span className="font-mono text-sm font-semibold text-foreground">{p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}</span>
-          </span>
         </div>
         {sized && sizesOpen.has(l.rowKey) && sizesPanel(l, name, p)}
       </>
@@ -2811,10 +2895,11 @@ export function BomFormDialog({
     return (
       <>
         <div data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:max-w-4xl" data-grid-row>
-            {labelled('Category', categoryBox(g, first, name))}
-            {labelled('Sub-category', subCategoryBox(g, first, name))}
-            {labelled('Process', processBox(g, first, name))}
+          {/* The same columns as a material for all colours, so the two read alike. */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-12" data-grid-row>
+            <div className="min-w-0 lg:col-span-3">{labelled('Category', categoryBox(g, first, name))}</div>
+            <div className="min-w-0 lg:col-span-3">{labelled('Sub-category', subCategoryBox(g, first, name))}</div>
+            <div className="min-w-0 lg:col-span-3">{labelled('Process', processBox(g, first, name))}</div>
           </div>
         </div>
         {ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast) && !frozen && (
@@ -4335,26 +4420,14 @@ export function BomFormDialog({
           onClose={() => setAddingItem(null)}
           onSaved={() => {}}
           onCreated={(row) => {
-            setItems((list) => [...list.filter((i) => i.id !== row.id), row])
-            const at = placeOf(row)
-            // Its process: the new item's own, else its sub-category's — unless one was picked by hand.
-            const process = row.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
-            setLines((ls) =>
-              ls.map((l) =>
-                l.rowKey === addingItem.rowKey
-                  ? {
-                      ...l,
-                      componentItemId: row.id,
-                      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-                      ...(process && (!l.departmentId || l.departmentId === processFor(l)) ? { departmentId: process } : {}),
-                      carried: nothingCarried,
-                    }
-                  : l,
-              ),
-            )
+            const rowKey = addingItem.rowKey
+            // Made with colours ticked, the item is their parent: its colours go on the colours' lines.
+            void variantsByColour(row.id, true)
+              .catch(() => new Map<string, ItemOption>())
+              .then((found) => (found.size ? placeFamily(rowKey, row, found) : putNewItem(rowKey, row)))
           }}
           resource="items"
-          fields={itemFormFields}
+          fields={NEW_ITEM_FIELDS}
           onAddColour={(row, colour) => {
             const rowKey = addingItem.rowKey
             setAddingItem(null)
@@ -4372,7 +4445,7 @@ export function BomFormDialog({
             const line = lines.find((l) => l.rowKey === addingItem.rowKey)
             return {
               ...(addingItem.typed ? { name: addingItem.typed } : {}),
-              ...(line?.categoryId ? { mainCategoryId: line.categoryId } : {}),
+              ...(line?.categoryId ? { mainCategoryId: line.categoryId, group: categories.find((c) => c.id === line.categoryId)?.itemGroup } : {}),
               ...(line?.subCategoryId ? { subCategoryId: line.subCategoryId } : {}),
               isActive: true,
             }
