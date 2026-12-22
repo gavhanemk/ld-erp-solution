@@ -4254,6 +4254,14 @@ export function BomFormDialog({
             setAddingItem(null)
             setVariantsFor({ id: String(row.id), code: String(row.code ?? ''), colour, rowKey })
           }}
+          onUseExisting={(row) => {
+            // The item already here goes on the line the new one was for (22 Dec 2026): nothing new is made.
+            const item = row as unknown as ItemOption
+            const line = lines.find((l) => l.rowKey === addingItem.rowKey)
+            setAddingItem(null)
+            setItems((list) => (list.some((i) => i.id === item.id) ? list : [...list, item]))
+            if (line) putItem(line, item.id, item)
+          }}
           initialValues={(() => {
             const line = lines.find((l) => l.rowKey === addingItem.rowKey)
             return {

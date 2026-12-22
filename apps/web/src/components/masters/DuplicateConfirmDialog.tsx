@@ -39,6 +39,7 @@ export function DuplicateConfirmDialog({
   onChangeName,
   onCancel,
   onAddColour,
+  onUseExisting,
 }: {
   matches: DuplicateMatch[]
   isEdit: boolean
@@ -50,6 +51,8 @@ export function DuplicateConfirmDialog({
   onCancel: () => void
   /** Adds the colour to the existing one (its Variants window), in place of a new record. */
   onAddColour?: (row: Record<string, unknown>, colour: string) => void
+  /** Uses the existing one where the form was opened for it (a BOM line), in place of a new record. */
+  onUseExisting?: (row: Record<string, unknown>) => void
 }) {
   const sameName = matches.some((m) => m.identical)
   // Escape goes back to the form, not past it.
@@ -143,6 +146,11 @@ export function DuplicateConfirmDialog({
                     <Plus size={13} /> Add {m.colour} to {m.code ?? m.name}
                   </button>
                 </div>
+              )}
+              {onUseExisting && (
+                <button type="button" className="btn-primary mt-3 mr-2 h-8 px-3 text-xs" onClick={() => onUseExisting(m.row)}>
+                  Use {m.code ?? 'it'}
+                </button>
               )}
               {onOpenExisting && (
                 <button type="button" className="btn-secondary mt-3 h-8 px-3 text-xs" onClick={() => onOpenExisting(m.row)}>

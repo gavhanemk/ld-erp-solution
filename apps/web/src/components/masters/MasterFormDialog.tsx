@@ -413,6 +413,11 @@ interface MasterFormDialogProps<T> {
   /** Opens an existing record in this form instead — "View / edit" on a look-alike found on Save. */
   onOpenExisting?: (row: Record<string, unknown>) => void
   /**
+   * Puts a look-alike to use in place of this new record (22 Dec 2026: the BOM line it was opened for takes the
+   * existing item): "Use FAB-COT-002" beside it, under the name and on Save. Absent, "Open" opens it here.
+   */
+  onUseExisting?: (row: Record<string, unknown>) => void
+  /**
    * Adds the colour to a look-alike found on Save, in place of this new record (21 Dec 2026): "Add Lavender to
    * FAB-005" opens that item's Variants window. Absent where that cannot be done.
    */
@@ -443,6 +448,7 @@ export function MasterFormDialog<T extends { id: string }>({
   onCreated,
   stacked = false,
   onOpenExisting,
+  onUseExisting,
   onAddColour,
   save,
   heading: headingText,
@@ -462,6 +468,10 @@ export function MasterFormDialog<T extends { id: string }>({
   // Look-alikes found on Save, waiting for the person's answer; and "save anyway", once given.
   const [dupAsk, setDupAsk] = useState<DuplicateMatch[] | null>(null)
   const dupAccepted = useRef(false)
+  // "Create new anyway" pressed under a name box (22 Dec 2026): the name it was pressed for, box by box. Not
+  // warned again, nor asked on Save, while that name stays as it is.
+  const [dupKept, setDupKept] = useState<Record<string, string>>({})
+  const keptFor = (f: FormField) => dupKept[f.name] !== undefined && dupKept[f.name] === String(values[f.name] ?? '').trim()
   const bodyRef = useRef<HTMLDivElement>(null)
   // What `fills` last put in each field, to tell it from a person's choice.
   const filledBy = useRef<Record<string, unknown>>({})
@@ -1088,7 +1098,7 @@ export function MasterFormDialog<T extends { id: string }>({
   /** The look-alikes to ask about on Save, each with its details beside the form's. */
   const duplicateMatches = (): DuplicateMatch[] =>
     fields
-      .filter((f) => f.duplicateCheck?.confirm)
+      .filter((f) => f.duplicateCheck?.confirm && !keptFor(f))
       .flatMap((f) => {
         const ask = f.duplicateCheck!.confirm!
         const look = colourLook(f)
@@ -1250,7 +1260,13 @@ export function MasterFormDialog<T extends { id: string }>({
                         ? (typed) => setAdding({ field: f, typed })
                         : undefined
                     }
-                    duplicates={duplicatesFor(f)}
+                    duplicates={keptFor(f) ? [] : duplicatesFor(f)}
+                    duplicateActions={{
+                      use: onUseExisting ? { label: 'Use', act: onUseExisting } : onOpenExisting ? { label: 'Open', act: onOpenExisting } : undefined,
+                      // A name exactly another's is refused on save (names are kept unique): changed, not kept.
+                      sameName: duplicatesFor(f).some((row) => !!f.duplicateCheck?.confirm?.identical?.(row, values)),
+                      keep: () => setDupKept((k) => ({ ...k, [f.name]: String(values[f.name] ?? '').trim() })),
+                    }}
                   />
                 ))}
               </div>
@@ -1310,6 +1326,14 @@ export function MasterFormDialog<T extends { id: string }>({
         if (named) requestAnimationFrame(() => (document.getElementById(`${uid}-${named.name}`) as HTMLInputElement | null)?.select())
       }}
       onCancel={() => setDupAsk(null)}
+      onUseExisting={
+        onUseExisting
+          ? (row) => {
+              setDupAsk(null)
+              onUseExisting(row)
+            }
+          : undefined
+      }
       onAddColour={
         onAddColour
           ? (row, colour) => {
@@ -1365,6 +1389,7 @@ function Field({
   onCreate,
   readout,
   duplicates,
+  duplicateActions,
 }: {
   /** The box's id, unique on the page even with a second form open over this one. */
   id: string
@@ -1382,6 +1407,8 @@ function Field({
   readout?: React.ReactNode
   /** Existing records (see duplicateCheck) that what is typed here looks like. */
   duplicates?: Record<string, unknown>[]
+  /** What can be done about them: use (or open) one, or keep what is typed as a new one. */
+  duplicateActions?: { use?: { label: string; act: (row: Record<string, unknown>) => void }; sameName: boolean; keep: () => void }
 }) {
   const type = field.type ?? 'text'
   // A description or an address is read as a paragraph, so it takes the whole
@@ -1588,16 +1615,35 @@ function Field({
             <AlertTriangle size={13} className="mt-0.5 shrink-0" />
             {duplicates.length === 1 ? 'This looks like one already here:' : 'These look like ones already here:'}
           </p>
-          <ul className="text-muted-foreground mt-1 space-y-0.5 pl-[19px] text-xs">
+          <ul className="text-muted-foreground mt-1 space-y-1 pl-[19px] text-xs">
             {duplicates.map((row) => (
-              <li key={String(row.id)}>
-                <span className="text-foreground font-mono">{String(row.code ?? '')}</span> — {String(row.name ?? '')}
+              <li key={String(row.id)} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  <span className="text-foreground font-mono">{String(row.code ?? '')}</span> — {String(row.name ?? '')}
+                </span>
+                {duplicateActions?.use && (
+                  <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => duplicateActions.use!.act(row)}>
+                    {duplicateActions.use.label} {String(row.code ?? 'it')}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
-          <p className="text-muted-foreground mt-1 pl-[19px] text-xs">
-            Check before saving another — a name typed differently is still a new record.
-          </p>
+          {/* The two ways on (owner, 22 Dec 2026): the one already here, or a new one after all. */}
+          <div className="text-muted-foreground mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 pl-[19px] text-xs">
+            {duplicateActions?.sameName ? (
+              <span>One has exactly this name: change the name to add a different one.</span>
+            ) : (
+              <>
+                <span>Not the same thing?</span>
+                {duplicateActions && (
+                  <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={duplicateActions.keep}>
+                    Create new anyway
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>
