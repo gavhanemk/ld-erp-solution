@@ -3,56 +3,104 @@
 import { FileText } from 'lucide-react'
 import { cn, formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
-import { isCheck, lotOf, pcs, refNo, type FlowStep, type JobCardDetail } from './types'
+import { holderOf, isCheck, lotOf, pcs, refNo, type FlowStep, type JobCardDetail } from './types'
 import { moWithRef } from '@/components/production/moRef'
 
 /**
- * The top of a department's sheet, as the paper ones had it: the order and
- * its references, the fabric, colour and design, metres, average and ratio,
- * and the quantities ordered and cut. Read from the job card.
+ * The top of a department's sheet: the order, the style and its fabric, and
+ * what this stage works to. Read from the job card.
  *
- * In three groups side by side (19 Dec 2026, the owner: "structured… like
- * standard ERP"): the order, the style and its fabric, and the stage and its
- * quantities — every field the paper had, none left out. Folds away.
+ * Only what tells something (22 Dec 2026, the owner: the same order number
+ * showed as Ref no., Order no., Project ID and Order). An order made for stock
+ * fills its order no., project ID and ref no. with its own number, so a field
+ * that only repeats a number already shown is left out, and an empty optional
+ * one (print / design, lot no.) is not shown as a dash; anything typed that
+ * differs still shows. Figures the tiles above already give (order qty, cut,
+ * the stage's name) are not repeated here. Folds away.
  */
 export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) {
   const c = d.card
   const cutting = d.steps.find((s) => s.kind === 'CUTTING')
   const cut = cutting?.figures?.completed ?? 0
   const lot = lotOf(d)
-  const groups: Array<{ title: string; facts: Array<[string, React.ReactNode]> }> = [
+  const atCutting = step?.kind === 'CUTTING'
+  const colour = d.line?.color ?? ''
+  const so = d.mo.so
+  // The numbers already given by name; another field with one of them is left out.
+  const key = (v: string) => v.trim().toLowerCase()
+  const shown = new Set([c.jobCardNumber, d.mo.moNumber, so?.soNumber, c.so?.customerPORef].filter((v): v is string => !!v?.trim()).map(key))
+  const extra = (v: string | null | undefined) => {
+    if (!v?.trim() || shown.has(key(v))) return null
+    shown.add(key(v))
+    return v.trim()
+  }
+  const orderNo = extra(c.orderNo)
+  const projectId = extra(c.projectId)
+  // The paper's ref no. joins the order no., project ID and design no.: shown only when it says more than they do.
+  const ref = refNo(c)
+  const refShown = ref.split('/').every((part) => shown.has(key(part)) || key(part) === key(c.designNo ?? '')) ? null : ref
+  const due = (() => {
+    if (!c.due) return <span className="text-muted-foreground">No due date</span>
+    const day = (x: Date) => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate())
+    const left = Math.round((day(new Date(c.due)) - day(new Date())) / 86_400_000)
+    return (
+      <>
+        {formatDate(c.due)}{' '}
+        <span className={left < 0 ? 'text-red-500' : 'text-muted-foreground'}>
+          · {left < 0 ? `${-left} ${left === -1 ? 'day' : 'days'} late` : left === 0 ? 'today' : `${left} ${left === 1 ? 'day' : 'days'} left`}
+        </span>
+      </>
+    )
+  })()
+  // The fabric's name less the colour the line already says ("Test fabric · Colour: WHITE" → "Test fabric").
+  const fabric = c.fabricQuality
+    ? c.fabricQuality
+        .split(' · ')
+        .filter((p) => !colour || key(p) !== key(`Colour: ${colour}`))
+        .join(' · ')
+    : null
+  const style = d.line ? `${d.line.style.code} · ${d.line.style.name}` : null
+  const description = c.description?.trim() && ![d.line?.style.name, d.line?.style.code].some((v) => v && key(v) === key(c.description!)) ? c.description.trim() : null
+  const num = (v: number, places: number) => v.toLocaleString('en-IN', { maximumFractionDigits: places })
+  const holder = step ? holderOf(step) : null
+  type Fact = [string, React.ReactNode]
+  const facts = (list: Array<Fact | null | false>) => list.filter((f): f is Fact => !!f && f[1] != null && f[1] !== '')
+  const groups: Array<{ title: string; facts: Fact[] }> = [
     {
       title: 'Order',
-      facts: [
-        ['Work card', <span key="jc" className="font-mono">{c.jobCardNumber}</span>],
-        ['Ref no.', <span key="ref" className="font-mono">{refNo(c)}</span>],
-        ['Order no.', c.orderNo ?? c.so?.customerPORef ?? '—'],
-        ['Project ID', c.projectId ?? '—'],
-        ['Order', `${moWithRef(d.mo)}${d.mo.so ? ` · ${d.mo.so.soNumber} · ${d.mo.so.customer.name}` : ''}`],
-        ['Order due', c.due ? formatDate(c.due) : '—'],
-      ],
+      facts: facts([
+        ['Work card', c.jobCardNumber],
+        ['Manufacturing order', moWithRef(d.mo)],
+        ['Sales order', so ? `${so.soNumber} · ${so.customer.name}${so.isJobWork ? ' · job work' : ''}` : <span className="text-muted-foreground">None, made for stock</span>],
+        !!c.so?.customerPORef?.trim() && ['Buyer PO', c.so.customerPORef.trim()],
+        !!orderNo && ['Order no.', orderNo],
+        !!projectId && ['Project ID', projectId],
+        !!refShown && ['Ref no.', refShown],
+        ['Due', due],
+      ]),
     },
     {
       title: 'Style & fabric',
-      facts: [
-        ['Style', d.line ? `${d.line.style.code} · ${d.line.style.name}` : '—'],
-        ['Description', c.description ?? '—'],
-        ['Fabric quality', c.fabricQuality ?? '—'],
-        ['Colour', d.line?.color || '—'],
-        ['Print / design', c.designNo ?? '—'],
-        ['Lot no.', lot ? <span key="lot" title={lot.fromLays ? 'As written on the lays issued for cutting' : undefined}>{lot.lot}</span> : '—'],
-      ],
+      facts: facts([
+        ['Style', style ?? '—'],
+        !!description && ['Description', description],
+        ['Colour', colour || '—'],
+        ['Fabric', fabric || <span className="text-muted-foreground">Not on the BOM</span>],
+        !!c.designNo?.trim() && ['Print / design', c.designNo.trim()],
+        !!lot && ['Lot no.', <span key="lot" title={lot.fromLays ? 'As written on the lays issued for cutting' : undefined}>{lot.lot}</span>],
+      ]),
     },
     {
-      title: step ? 'Stage & quantities' : 'Quantities',
-      facts: [
-        ...(step ? ([['Department', `${step.department.name}${step.execution === 'OUTSOURCED' ? ' · outside unit' : ''}`]] as Array<[string, React.ReactNode]>) : []),
-        ['Order qty', `${pcs(d.line?.totalQty ?? 0)} pcs`],
-        ['Cutting qty', `${pcs(cut)} pcs`],
-        ['Metres', c.meters != null ? c.meters.toLocaleString('en-IN', { maximumFractionDigits: 3 }) : '—'],
-        ['Average', c.average != null ? `${c.average.toLocaleString('en-IN', { maximumFractionDigits: 4 })} m/pc` : '—'],
-        ['Ratio', c.ratio ?? '—'],
-      ],
+      title: atCutting ? 'Cutting plan' : step ? 'This stage' : 'Quantities',
+      facts: facts([
+        // Who does it, only when that is not just the stage's own name.
+        !!step && !!holder && key(holder) !== key(step.name) && ['Done by', `${holder}${step.execution === 'OUTSOURCED' ? ' · outside unit' : ''}`],
+        // The tiles above give the order qty and the cut at cutting; elsewhere they give the stage's own figures.
+        !atCutting && ['Order qty', `${pcs(d.line?.totalQty ?? 0)} pcs`],
+        !atCutting && ['Cut', `${pcs(cut)} pcs`],
+        ['Fabric needed', c.meters != null ? `${num(c.meters, 3)} m${c.average != null ? ` · ${num(c.average, 4)} m a piece` : ''}` : '—'],
+        ['Ratio', c.ratio ? c.ratio.replace(/\s+/g, ' · ') : '—'],
+      ]),
     },
   ]
   return (
@@ -64,15 +112,16 @@ export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) 
       openByDefault={typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches}
       summary={[c.jobCardNumber, d.line ? `${d.line.style.code} ${d.line.color}` : null, c.fabricQuality].filter(Boolean).join(' · ')}
     >
-      <div className="grid gap-x-8 gap-y-4 md:grid-cols-3">
-        {groups.map((g) => (
-          <div key={g.title} className="min-w-0">
-            <p className="text-muted-foreground border-border mb-2 border-b pb-1 text-[11px] font-semibold uppercase tracking-wide">{g.title}</p>
-            <dl className="space-y-1.5 text-xs">
+      {/* Three columns with a line between them; each a label and its value, both readable (22 Dec 2026). */}
+      <div className="grid gap-y-5 md:grid-cols-3 md:divide-x md:divide-border/70">
+        {groups.map((g, i) => (
+          <div key={g.title} className={cn('min-w-0', i > 0 && 'md:pl-6', i < groups.length - 1 && 'md:pr-6')}>
+            <p className="text-muted-foreground mb-2.5 text-xs font-semibold uppercase tracking-wide">{g.title}</p>
+            <dl className="space-y-2 text-sm">
               {g.facts.map(([label, value]) => (
-                <div key={label} className="grid grid-cols-[6.5rem_minmax(0,1fr)] items-baseline gap-2">
+                <div key={label} className="grid grid-cols-[9.5rem_minmax(0,1fr)] items-baseline gap-3">
                   <dt className="text-muted-foreground">{label}</dt>
-                  {/* Cut short to fit, in full on hover: a fabric quality now carries its design and colour. */}
+                  {/* Cut short to fit, in full on hover. */}
                   <dd className="text-foreground truncate font-medium" title={typeof value === 'string' ? value : undefined}>
                     {value}
                   </dd>
