@@ -18,7 +18,22 @@ import { moWithRef } from '@/components/production/moRef'
  * differs still shows. Figures the tiles above already give (order qty, cut,
  * the stage's name) are not repeated here. Folds away.
  */
-export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) {
+export function SheetHeader({
+  d,
+  step,
+  fabricCodes,
+  fabricUnit,
+  onSetDue,
+}: {
+  d: JobCardDetail
+  step?: FlowStep
+  /** The fabric's item code(s), as the store knows it (FAB-023/WT), where the sheet has read them. */
+  fabricCodes?: string
+  /** Its unit (mtr, kg), the same word the next action uses; m when not read. */
+  fabricUnit?: string
+  /** Opens the order's details, where its due date is set: "No due date" then offers it. */
+  onSetDue?: () => void
+}) {
   const c = d.card
   const cutting = d.steps.find((s) => s.kind === 'CUTTING')
   const cut = cutting?.figures?.completed ?? 0
@@ -40,7 +55,20 @@ export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) 
   const ref = refNo(c)
   const refShown = ref.split('/').every((part) => shown.has(key(part)) || key(part) === key(c.designNo ?? '')) ? null : ref
   const due = (() => {
-    if (!c.due) return <span className="text-muted-foreground">No due date</span>
+    if (!c.due)
+      return (
+        <span className="text-muted-foreground">
+          No due date
+          {onSetDue && (
+            <>
+              {' · '}
+              <button type="button" className="text-primary font-semibold hover:underline" onClick={onSetDue}>
+                Set it
+              </button>
+            </>
+          )}
+        </span>
+      )
     const day = (x: Date) => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate())
     const left = Math.round((day(new Date(c.due)) - day(new Date())) / 86_400_000)
     return (
@@ -52,13 +80,27 @@ export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) 
       </>
     )
   })()
-  // The fabric's name less the colour the line already says ("Test fabric · Colour: WHITE" → "Test fabric").
+  // The fabric's name without its colour: the line's own is said under Colour, another's under the name.
   const fabric = c.fabricQuality
     ? c.fabricQuality
         .split(' · ')
-        .filter((p) => !colour || key(p) !== key(`Colour: ${colour}`))
+        .filter((p) => !/^colour:/i.test(p.trim()))
         .join(' · ')
     : null
+  // A fabric of another colour on this colour's line (a BOM still "all colours"): said, not hidden (22 Dec 2026).
+  const fabricColour = c.fabricQuality?.split(' · ').find((p) => /^colour:/i.test(p.trim()))?.replace(/^colour:\s*/i, '').trim() ?? ''
+  const otherColour = !!colour && !!fabricColour && key(fabricColour) !== key(colour)
+  const fabricShown = fabric ? (
+    <span className="block whitespace-normal">
+      {fabricCodes ? `${fabricCodes} · ` : ''}
+      {fabric}
+      {otherColour && (
+        <span className="warn-text block text-xs font-semibold" title="Set the BOM's fabric by colour if this is not meant">
+          {fabricColour}&apos;s fabric, not {colour}&apos;s
+        </span>
+      )}
+    </span>
+  ) : null
   const style = d.line ? `${d.line.style.code} · ${d.line.style.name}` : null
   const description = c.description?.trim() && ![d.line?.style.name, d.line?.style.code].some((v) => v && key(v) === key(c.description!)) ? c.description.trim() : null
   const num = (v: number, places: number) => v.toLocaleString('en-IN', { maximumFractionDigits: places })
@@ -85,7 +127,7 @@ export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) 
         ['Style', style ?? '—'],
         !!description && ['Description', description],
         ['Colour', colour || '—'],
-        ['Fabric', fabric || <span className="text-muted-foreground">Not on the BOM</span>],
+        ['Fabric', fabricShown ?? <span className="text-muted-foreground">Not on the BOM</span>],
         !!c.designNo?.trim() && ['Print / design', c.designNo.trim()],
         !!lot && ['Lot no.', <span key="lot" title={lot.fromLays ? 'As written on the lays issued for cutting' : undefined}>{lot.lot}</span>],
       ]),
@@ -98,7 +140,7 @@ export function SheetHeader({ d, step }: { d: JobCardDetail; step?: FlowStep }) 
         // The tiles above give the order qty and the cut at cutting; elsewhere they give the stage's own figures.
         !atCutting && ['Order qty', `${pcs(d.line?.totalQty ?? 0)} pcs`],
         !atCutting && ['Cut', `${pcs(cut)} pcs`],
-        ['Fabric needed', c.meters != null ? `${num(c.meters, 3)} m${c.average != null ? ` · ${num(c.average, 4)} m a piece` : ''}` : '—'],
+        ['Fabric needed', c.meters != null ? `${num(c.meters, 3)} ${fabricUnit || 'm'}${c.average != null ? ` · ${num(c.average, 4)} ${fabricUnit || 'm'} a piece` : ''}` : '—'],
         ['Ratio', c.ratio ? c.ratio.replace(/\s+/g, ' · ') : '—'],
       ]),
     },
@@ -172,7 +214,7 @@ export function SheetFigures({ d, step }: { d: JobCardDetail; step: FlowStep }) 
           <div className={cn('text-lg font-semibold tabular-nums sm:text-xl', t.value > 0 && t.tone === 'primary' ? 'text-primary' : t.value > 0 && t.tone === 'warn' ? 'warn-text' : 'text-foreground')}>
             {pcs(t.value)}
           </div>
-          <div className="text-muted-foreground text-[11px] leading-tight">{t.label}</div>
+          <div className="text-muted-foreground text-xs leading-tight sm:text-[13px]">{t.label}</div>
         </div>
       ))}
     </div>
@@ -192,7 +234,11 @@ export function SizeTable({
   if (!sizes.length) return null
   return (
     <div className="border-border overflow-x-auto rounded-lg border">
-      <table className="data-table w-full">
+      {/* The names in a column of their own width, the sizes sharing the rest (22 Dec 2026: the name column took most of it). */}
+      <table className="data-table w-full table-fixed" style={{ minWidth: `${14 + (sizes.length + 1) * 5.5}rem` }}>
+        <colgroup>
+          <col style={{ width: '14rem' }} />
+        </colgroup>
         <thead>
           <tr className="bg-secondary">
             <th>Size</th>
@@ -208,17 +254,20 @@ export function SizeTable({
           {rows.map((r) => {
             const values = sizes.map((z) => r.of(z.id))
             const total = r.total ?? values.reduce((s, n) => s + n, 0)
-            const cls = r.tone === 'muted' ? 'text-muted-foreground' : r.tone === 'primary' ? 'text-primary' : r.tone === 'warn' ? 'warn-text' : ''
-            const shown = (v: number) => (r.signed ? (v > 0 ? `+${pcs(v)}` : v < 0 ? `−${pcs(-v)}` : '—') : v ? pcs(v) : '—')
+            // Amber (or teal) only when the row has something in it: a row of noughts reads as plain.
+            const some = values.some((v) => v !== 0)
+            const cls = r.tone === 'muted' ? 'text-muted-foreground' : !some ? '' : r.tone === 'primary' ? 'text-primary' : r.tone === 'warn' ? 'warn-text' : ''
+            // 0, never a dash (the owner, 22 Dec 2026, as on Production Progress).
+            const shown = (v: number) => (r.signed ? (v > 0 ? `+${pcs(v)}` : v < 0 ? `−${pcs(-v)}` : '0') : pcs(v))
             return (
               <tr key={r.label}>
-                <td className={`whitespace-nowrap text-xs font-medium ${cls}`}>{r.label}</td>
+                <td className={`truncate text-sm font-medium ${cls}`}>{r.label}</td>
                 {values.map((v, i) => (
-                  <td key={sizes[i].id} className={`text-right text-xs tabular-nums ${cls}`}>
+                  <td key={sizes[i].id} className={`text-right text-sm tabular-nums ${cls}`}>
                     {shown(v)}
                   </td>
                 ))}
-                <td className={`text-right text-xs font-semibold tabular-nums ${cls}`}>{r.signed ? shown(total) : pcs(total)}</td>
+                <td className={`text-right text-sm font-semibold tabular-nums ${cls}`}>{r.signed ? shown(total) : pcs(total)}</td>
               </tr>
             )
           })}
