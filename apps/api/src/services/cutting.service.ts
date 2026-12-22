@@ -351,7 +351,7 @@ export const cutterIssueSchema = z.object({
   /** A colour given a fabric not its own on a colour-wise BOM: a production manager's reason, kept on the lay. */
   fabricOverrideReason: z.string().trim().max(300).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
-  /** The rolls handed to the contractor with the lay, scanned (22 Dec 2026): whole rolls, their metres the fabric given. */
+  /** The rolls handed to the contractor with the lay, ticked (22 Dec 2026): whole rolls, their metres the fabric given. */
   packageIds: z.array(z.string().min(1)).max(200).optional(),
 })
 
@@ -522,7 +522,8 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
   const fabric = prep.fabrics.find((f) => f.itemId === d.fabricItemId)
   const override = colourFabricNote(line, fabric, d.fabricOverrideReason, !!opts.mayApprove)
   /*
-   * The rolls handed over with the lay (22 Dec 2026, the owner): scanned whenever the order has stickered rolls
+   * The rolls handed over with the lay (22 Dec 2026, the owner): ticked — scanned once already, at the store's
+   * issue, not again — whenever the order has stickered rolls
    * of the fabric with the cutting department or this contractor, so each roll's holder is always known. Whole
    * rolls: the metres given are theirs. Typed metres stay for fabric with no stickers on the floor.
    */
@@ -531,9 +532,9 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
   if (!rollIds.length && canGive.length) {
     const codes = [...new Set(canGive.map((r) => r.itemCode))].join(', ')
     throw new AppError(
-      `Scan the rolls given to ${d.cutterName.trim()}: ${canGive.length} ${canGive.length === 1 ? 'roll' : 'rolls'} of ${codes} ${canGive.length === 1 ? 'is' : 'are'} on the floor for ${mo.moNumber}.`,
+      `Tick the rolls given to ${d.cutterName.trim()}: ${canGive.length} ${canGive.length === 1 ? 'roll' : 'rolls'} of ${codes} ${canGive.length === 1 ? 'is' : 'are'} on the floor for ${mo.moNumber}.`,
       400,
-      'SCAN_ROLLS',
+      'PICK_ROLLS',
     )
   }
   if (rollIds.length && !d.fabricItemId) throw new AppError('Pick the fabric the rolls are of.', 400, 'NO_FABRIC')

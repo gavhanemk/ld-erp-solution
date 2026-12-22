@@ -9,7 +9,8 @@ import { countIn, holderName } from './custody.service'
  * roll is with which contractor").
  *
  * Issuing sizes to a cutting contractor on the cutting sheet also hands them
- * the rolls, scanned: each goes from the cutting department to the contractor
+ * the rolls, ticked (each was scanned once, at the store's issue — not scanned again here, the owner): each goes
+ * from the cutting department to the contractor
  * and is counted in at once — they take it in person — so it is theirs from
  * then on, and "Receive with rolls" finds it with them. Whole rolls only:
  * what is not used comes back as an end bit when the lay is received. A roll
@@ -147,7 +148,8 @@ export async function giveRolls(
         referenceId: cut.id,
         referenceNumber: cut.cutOrderNumber,
         sentById: userId,
-        scanned: true,
+        // Ticked on the issue window, not scanned: the roll was scanned at the store's issue.
+        scanned: false,
       },
     })
     await tx.stockPackage.update({ where: { id: pkg.id }, data: { openHandoverId: h.id } })
@@ -166,7 +168,7 @@ export async function giveRolls(
       holderId: pkg.holderId,
     })
     // They take it in person with the lay: counted in as given.
-    await countIn(tx, h.id, { scanned: true, notes: `Taken with ${cut.cutOrderNumber}` }, userId)
+    await countIn(tx, h.id, { notes: `Taken with ${cut.cutOrderNumber}` }, userId)
   }
   return { total: round3(total), unit, lots: [...lots], count: ids.length }
 }
