@@ -4,7 +4,7 @@ import { FinishedGoodColours } from '@/components/masters/FinishedGoodColours'
 import { createUomFrom, packUnitOptions, QTY_PLACES_OPTIONS } from '@/components/masters/uomFormFields'
 import { createHsnFrom } from '@/components/masters/hsnFormFields'
 import { groupOfType } from '@ld-erp/shared'
-import { masterResource } from '@/lib/api'
+import { api, masterResource } from '@/lib/api'
 
 /** An item's main category and sub-category, from the category it is filed under. */
 type CategoryRow = { name?: string; parent?: { name?: string } | null } | null | undefined
@@ -136,6 +136,19 @@ export const itemFormFields: FormField[] = [
       },
       // Editing an item never warns about its own variants, its parent or its siblings.
       familyKey: 'parentItemId',
+      // "Cotton Poplin 40s Lavender" is Cotton Poplin 40s in Lavender (21 Dec 2026): another colour of it goes
+      // on it as a colour, so the name is also compared without the Colours master's names.
+      ignoreWordsFrom: () =>
+        api.get<{ data: { values: Array<{ name: string }> } }>('/masters/styles/colours').then((r) => r.data.values.map((v) => v.name)),
+      // ...and only when what else is filled in agrees: the unit, and the HSN code and design no. where both have one.
+      sameDetails: (row, v) => {
+        const filled = (x: unknown) => String(x ?? '').trim() !== ''
+        const same = (a: unknown, b: unknown) => String(a ?? '').trim().toLowerCase() === String(b ?? '').trim().toLowerCase()
+        const agree = (key: string) => !filled(v[key]) || !filled(row[key]) || same(row[key], v[key])
+        return (!filled(v.uomId) || same(row.uomId, v.uomId)) && agree('hsnCode') && agree('designNo')
+      },
+      // A colour typed in the Colour box, when the name does not say one.
+      colourFrom: (v) => String(v.fabricColour || v.color || ''),
       // On Save: the look-alike's details beside the form's, and its colours and sizes (1 Dec 2026).
       confirm: {
         compare: [

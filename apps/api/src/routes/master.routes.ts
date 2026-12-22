@@ -33,6 +33,7 @@ import { findHsn, loadHsnIndex, withHsnRates } from '../lib/hsn'
 import { hsnUses } from '../lib/hsnUses'
 import { AppError } from '../middleware/errorHandler'
 import { isAdmin, maySeeCosts, requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { OFFERING_STORE_IDS } from '../services/availability.service'
 import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave, itemBeforeSave, itemInclude, itemUniqueScope, ITEM_UNIQUE_FIELDS, saveNewItem } from '../lib/itemMaster'
 import { assertNoVariantParents, canBecomeParent, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { isFabricCategory, ITEM_SHADE, itemShadeText } from '../lib/fabric'
@@ -4349,6 +4350,34 @@ router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthR
   }).filter(r => r.comparison.similar || r.sameTarget)
     .sort((a,b) => Number(b.comparison.exact) - Number(a.comparison.exact) || b.comparison.score - a.comparison.score || Number(b.sameTarget) - Number(a.sameTarget))
   res.json({ success: true, data: results.slice(0, 6), candidateLimit: 80 })
+})
+
+/**
+ * GET /masters/bom/item-guide?itemIds=a,b — under each item on a BOM's line (22 Dec 2026, the owner's review):
+ * how much is in stock, by the reorder rule (good stock in the stores that issue), and the rate it was last
+ * bought at, from the latest purchase order sent — the rate only for someone who may see costs. Read only.
+ */
+router.get('/bom/item-guide', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const ids = [...new Set(String(req.query.itemIds ?? '').split(',').map((x) => x.trim()).filter(Boolean))].slice(0, 300)
+  if (!ids.length) return res.json({ success: true, data: {} })
+  const stock = await prisma.$queryRaw<Array<{ itemId: string; onHand: number }>>`
+    SELECT s."itemId", COALESCE(SUM(s."inQty" - s."outQty"), 0)::float8 AS "onHand"
+    FROM ld_erp.stock_ledger s
+    WHERE s."itemId" = ANY(${ids}) AND s.ownership = 'OWNED' AND s.grade = 'A' AND s."warehouseId" IN (${OFFERING_STORE_IDS})
+    GROUP BY s."itemId"`
+  const rates = maySeeCosts(req.user!)
+    ? await prisma.$queryRaw<Array<{ itemId: string; rate: number; at: Date; po: string }>>`
+        SELECT DISTINCT ON (l."itemId") l."itemId", l."unitRate"::float8 AS rate, p."poDate" AS at, p."poNumber" AS po
+        FROM ld_erp.purchase_order_lines l
+        JOIN ld_erp.purchase_orders p ON p.id = l."poId"
+        WHERE l."itemId" = ANY(${ids}) AND p.status IN ('SENT', 'PARTIALLY_RECEIVED', 'COMPLETED') AND l."unitRate" > 0
+        ORDER BY l."itemId", p."poDate" DESC, p."createdAt" DESC`
+    : []
+  const data: Record<string, { onHand: number; lastRate: number | null; lastAt: Date | null; lastPo: string | null }> = {}
+  for (const id of ids) data[id] = { onHand: 0, lastRate: null, lastAt: null, lastPo: null }
+  for (const r of stock) data[r.itemId].onHand = Math.round(r.onHand * 1000) / 1000
+  for (const r of rates) Object.assign(data[r.itemId], { lastRate: r.rate, lastAt: r.at, lastPo: r.po })
+  res.json({ success: true, data })
 })
 
 router.get('/bom/:id', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {

@@ -38,6 +38,15 @@ import { DocWindow } from './DocWindow'
  *                         fabric line): Enter / Alt+↑↓ down a column pass it by
  *   data-grid-free        a box in a line that is not a column (its note):
  *                         Enter goes on to the next box
+ *   data-grid-arrows      on a grid: it moves like a spreadsheet (the BOM, 21 Dec
+ *                         2026) — ↑ ↓ alone go to the same box on the line above
+ *                         or below (a number is not stepped there), ← → to the
+ *                         box beside once the cursor is at the end of what is
+ *                         typed, and Enter on a filled dropdown goes down too
+ *   data-grid-enter="next" on such a grid laid out as a form (a material's
+ *                         boxes): Enter goes on to the next box, not down
+ *   data-grid-skip        a box in a line the arrows pass over (its tick, its
+ *                         menu); Tab still reaches it
  */
 
 /** On screen and not hidden behind a closed tab or a phone-only copy. */
@@ -602,6 +611,16 @@ export function KeyboardLayer() {
           const found = sameTd ? cells(other).find((c) => sameTd.contains(c)) : undefined
           if (found) return found
         }
+        // Boxes laid out in rows of a form (a material's boxes): the box straight above or below, by where
+        // it sits, as a box greyed out on one row would throw the count off.
+        if (grid.hasAttribute('data-grid-arrows')) {
+          const mid = (c: HTMLElement) => {
+            const r = c.getBoundingClientRect()
+            return r.left + r.width / 2
+          }
+          const x = mid(el)
+          return [...cells(other)].sort((a, b) => Math.abs(mid(a) - x) - Math.abs(mid(b) - x))[0]
+        }
         return cells(other)[Math.max(0, cells(row).indexOf(el))]
       }
       // Down past the last line: a new line, the same column ready to type
@@ -651,6 +670,50 @@ export function KeyboardLayer() {
       // Alt+↑ / Alt+↓: the same box on the line above or below (↑ ↓ alone still step a number).
       if (e.altKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         toRow(e.key === 'ArrowDown' ? 1 : -1)
+        return
+      }
+      // A grid that moves like a spreadsheet (data-grid-arrows): ↑ ↓ alone up and down a column, ← → along
+      // the line once the cursor is at the end of what is typed, Enter on a filled dropdown down the column.
+      // An open list, a notes box and a key with Shift, Ctrl or ⌘ keep their own meaning.
+      if (row && grid.hasAttribute('data-grid-arrows') && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && !(el instanceof HTMLTextAreaElement) && el.getAttribute('aria-expanded') !== 'true') {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          toRow(e.key === 'ArrowDown' ? 1 : -1)
+          return
+        }
+        if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+          const back = e.key === 'ArrowLeft'
+          if (el instanceof HTMLInputElement && isTyping(el)) {
+            // Inside what is typed, the arrow moves the cursor; at its end, or all of it selected, the box.
+            let from = 0
+            let to = el.value.length
+            try {
+              from = el.selectionStart ?? 0
+              to = el.selectionEnd ?? el.value.length
+            } catch {
+              // A box with no cursor position to read: moved from, as at its end.
+            }
+            const all = from === 0 && to === el.value.length
+            const atEnd = from === to && (back ? from === 0 : from === el.value.length)
+            if (!all && !atEnd) return
+          }
+          const line = cells(row)
+          const next = line[line.indexOf(el) + (back ? -1 : 1)]
+          if (next) {
+            e.preventDefault()
+            next.focus()
+            if (next instanceof HTMLInputElement && isTyping(next)) next.select()
+          }
+          return
+        }
+        if (e.key === 'Enter' && el.getAttribute('role') === 'combobox' && grid.getAttribute('data-grid-enter') !== 'next') {
+          e.preventDefault()
+          toRow(1)
+          return
+        }
+      }
+      // A grid laid out as a form (data-grid-enter="next"): Enter goes on to the next box, not down.
+      if (e.key === 'Enter' && grid.getAttribute('data-grid-enter') === 'next') {
+        enterToNext(e, el)
         return
       }
       // Enter in a box of the grid: the same box one line down, typing a

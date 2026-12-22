@@ -560,3 +560,7 @@ export function fabricRecordLines(list: FabricRecord[]): Array<{ key: string; fa
     return items.length > 1 ? [...each, { key: `${r.unit}|all`, fabric: '', total: true, text: fabricLine(r), warn: warn(r) }] : each
   })
 }
+
+/** Who does a stage's work: its outside unit, its contractor, else its department (owner's review, 22 Dec 2026). */
+export const holderOf = (s: FlowStep) =>
+  s.execution === 'OUTSOURCED' ? (s.workstation?.supplier?.name ?? 'Outside unit') : (s.contractor?.name ?? s.department.name)

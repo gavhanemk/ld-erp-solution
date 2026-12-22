@@ -330,6 +330,16 @@ export interface FormField {
      */
     familyKey?: string
     /**
+     * Words a look-alike's name is also compared without (an item's colours, 21 Dec 2026): "Cotton Poplin
+     * 40s Lavender" is Cotton Poplin 40s in Lavender, the same thing once `sameDetails` agrees. Read once
+     * per opening.
+     */
+    ignoreWordsFrom?: () => Promise<string[]>
+    /** For a name the same but for those words: the other details that must match too. */
+    sameDetails?: (row: Record<string, unknown>, values: Record<string, unknown>) => boolean
+    /** The colour the form is for when its name does not say (its Colour box): offered on the look-alike. */
+    colourFrom?: (values: Record<string, unknown>) => string
+    /**
      * Ask on Save, with details, when a look-alike is found (1 Dec 2026):
      * open the existing one, save anyway, or go back. `compare` lines show the
      * existing record's value, and the form's where they differ (`typed` is
@@ -403,6 +413,16 @@ interface MasterFormDialogProps<T> {
   /** Opens an existing record in this form instead — "View / edit" on a look-alike found on Save. */
   onOpenExisting?: (row: Record<string, unknown>) => void
   /**
+   * Puts a look-alike to use in place of this new record (22 Dec 2026: the BOM line it was opened for takes the
+   * existing item): "Use FAB-COT-002" beside it, under the name and on Save. Absent, "Open" opens it here.
+   */
+  onUseExisting?: (row: Record<string, unknown>) => void
+  /**
+   * Adds the colour to a look-alike found on Save, in place of this new record (21 Dec 2026): "Add Lavender to
+   * FAB-005" opens that item's Variants window. Absent where that cannot be done.
+   */
+  onAddColour?: (row: Record<string, unknown>, colour: string) => void
+  /**
    * Saves through another door: the same form on another screen (a sample's
    * style, 14 Dec 2026) whose save does more than the master's. In place of
    * the resource's own create and update.
@@ -428,6 +448,8 @@ export function MasterFormDialog<T extends { id: string }>({
   onCreated,
   stacked = false,
   onOpenExisting,
+  onUseExisting,
+  onAddColour,
   save,
   heading: headingText,
   subheading,
@@ -446,6 +468,10 @@ export function MasterFormDialog<T extends { id: string }>({
   // Look-alikes found on Save, waiting for the person's answer; and "save anyway", once given.
   const [dupAsk, setDupAsk] = useState<DuplicateMatch[] | null>(null)
   const dupAccepted = useRef(false)
+  // "Create new anyway" pressed under a name box (22 Dec 2026): the name it was pressed for, box by box. Not
+  // warned again, nor asked on Save, while that name stays as it is.
+  const [dupKept, setDupKept] = useState<Record<string, string>>({})
+  const keptFor = (f: FormField) => dupKept[f.name] !== undefined && dupKept[f.name] === String(values[f.name] ?? '').trim()
   const bodyRef = useRef<HTMLDivElement>(null)
   // What `fills` last put in each field, to tell it from a person's choice.
   const filledBy = useRef<Record<string, unknown>>({})
@@ -683,6 +709,25 @@ export function MasterFormDialog<T extends { id: string }>({
     // see the comment above it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, fields, dupScopeKey])
+
+  // The words a duplicateCheck also compares names without (an item's colours): read once per opening.
+  const [dupWords, setDupWords] = useState<Record<string, string[]>>({})
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    void Promise.all(
+      fields
+        .filter((f) => f.duplicateCheck?.ignoreWordsFrom)
+        .map(async (f) => [f.name, await f.duplicateCheck!.ignoreWordsFrom!().catch(() => [] as string[])] as const),
+    ).then((entries) => {
+      if (!cancelled) setDupWords(Object.fromEntries(entries))
+    })
+    return () => {
+      cancelled = true
+    }
+    // Once per opening: the fields' functions are made again each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open])
 
   // Escape closes this form only — opened over another dialog, the one
   // underneath stays open.
@@ -992,6 +1037,39 @@ export function MasterFormDialog<T extends { id: string }>({
    * three: enough to show the person what it found without the warning
    * itself taking over the form.
    */
+  /*
+   * A name compared without the words its duplicateCheck ignores (an item's colours, 21 Dec 2026): "Cotton
+   * Poplin 40s Lavender" is Cotton Poplin 40s in Lavender. `colour`: the colour word typed, else the form's
+   * own Colour box, offered as a colour of the look-alike.
+   */
+  const colourLook = (f: FormField) => {
+    const words = dupWords[f.name] ?? []
+    const check = f.duplicateCheck
+    const strip = (name: string) => {
+      let rest = ` ${name.toLowerCase().replace(/[()[\]\-–—_/,:;]+/g, ' ').replace(/\s+/g, ' ')} `
+      const found: string[] = []
+      // The longest first: "Sky Blue" before "Blue".
+      for (const w of [...words].sort((a, b) => b.length - a.length)) {
+        const k = ` ${w.toLowerCase().trim().replace(/\s+/g, ' ')} `
+        if (k.trim() && rest.includes(k)) {
+          found.push(w)
+          rest = rest.split(k).join(' ')
+        }
+      }
+      return { rest: rest.replace(/\s+/g, ' ').trim(), found }
+    }
+    const mine = strip(String(values[f.name] ?? ''))
+    return {
+      colour: mine.found[0] ?? check?.colourFrom?.(values)?.trim() ?? '',
+      sameBut: (row: Record<string, unknown>) => {
+        if (!words.length || !check?.sameDetails || !mine.rest) return false
+        const theirs = strip(String(row.name ?? ''))
+        if (!mine.found.length && !theirs.found.length) return false
+        return mine.rest === theirs.rest && check.sameDetails(row, values)
+      },
+    }
+  }
+
   const duplicatesFor = (f: FormField): Record<string, unknown>[] => {
     if (!f.duplicateCheck) return []
     const typed = String(values[f.name] ?? '').trim()
@@ -1002,8 +1080,9 @@ export function MasterFormDialog<T extends { id: string }>({
       !!key &&
       !!own &&
       (row[key] === own.id || (!!own[key] && (row.id === own[key] || row[key] === own[key])))
+    const look = colourLook(f)
     return (dupCandidates[f.name] ?? [])
-      .filter((row) => row.id !== record?.id && !family(row) && looksLikeSameName(typed, String(row.name ?? '')))
+      .filter((row) => row.id !== record?.id && !family(row) && (looksLikeSameName(typed, String(row.name ?? '')) || look.sameBut(row)))
       .slice(0, 3)
   }
 
@@ -1019,10 +1098,13 @@ export function MasterFormDialog<T extends { id: string }>({
   /** The look-alikes to ask about on Save, each with its details beside the form's. */
   const duplicateMatches = (): DuplicateMatch[] =>
     fields
-      .filter((f) => f.duplicateCheck?.confirm)
+      .filter((f) => f.duplicateCheck?.confirm && !keptFor(f))
       .flatMap((f) => {
         const ask = f.duplicateCheck!.confirm!
+        const look = colourLook(f)
         return duplicatesFor(f).map((row) => ({
+          // A colour the look-alike is not already: offered as one of its colours in place of a new record.
+          colour: look.colour && String(row.color ?? '').trim().toLowerCase() !== look.colour.toLowerCase() ? look.colour : undefined,
           row,
           name: String(row.name ?? ''),
           code: ask.code ? ask.code(row) : ((row.code as string | undefined) ?? null),
@@ -1178,7 +1260,13 @@ export function MasterFormDialog<T extends { id: string }>({
                         ? (typed) => setAdding({ field: f, typed })
                         : undefined
                     }
-                    duplicates={duplicatesFor(f)}
+                    duplicates={keptFor(f) ? [] : duplicatesFor(f)}
+                    duplicateActions={{
+                      use: onUseExisting ? { label: 'Use', act: onUseExisting } : onOpenExisting ? { label: 'Open', act: onOpenExisting } : undefined,
+                      // A name exactly another's is refused on save (names are kept unique): changed, not kept.
+                      sameName: duplicatesFor(f).some((row) => !!f.duplicateCheck?.confirm?.identical?.(row, values)),
+                      keep: () => setDupKept((k) => ({ ...k, [f.name]: String(values[f.name] ?? '').trim() })),
+                    }}
                   />
                 ))}
               </div>
@@ -1238,6 +1326,22 @@ export function MasterFormDialog<T extends { id: string }>({
         if (named) requestAnimationFrame(() => (document.getElementById(`${uid}-${named.name}`) as HTMLInputElement | null)?.select())
       }}
       onCancel={() => setDupAsk(null)}
+      onUseExisting={
+        onUseExisting
+          ? (row) => {
+              setDupAsk(null)
+              onUseExisting(row)
+            }
+          : undefined
+      }
+      onAddColour={
+        onAddColour
+          ? (row, colour) => {
+              setDupAsk(null)
+              onAddColour(row, colour)
+            }
+          : undefined
+      }
     />
   ) : null
 
@@ -1285,6 +1389,7 @@ function Field({
   onCreate,
   readout,
   duplicates,
+  duplicateActions,
 }: {
   /** The box's id, unique on the page even with a second form open over this one. */
   id: string
@@ -1302,6 +1407,8 @@ function Field({
   readout?: React.ReactNode
   /** Existing records (see duplicateCheck) that what is typed here looks like. */
   duplicates?: Record<string, unknown>[]
+  /** What can be done about them: use (or open) one, or keep what is typed as a new one. */
+  duplicateActions?: { use?: { label: string; act: (row: Record<string, unknown>) => void }; sameName: boolean; keep: () => void }
 }) {
   const type = field.type ?? 'text'
   // A description or an address is read as a paragraph, so it takes the whole
@@ -1508,16 +1615,35 @@ function Field({
             <AlertTriangle size={13} className="mt-0.5 shrink-0" />
             {duplicates.length === 1 ? 'This looks like one already here:' : 'These look like ones already here:'}
           </p>
-          <ul className="text-muted-foreground mt-1 space-y-0.5 pl-[19px] text-xs">
+          <ul className="text-muted-foreground mt-1 space-y-1 pl-[19px] text-xs">
             {duplicates.map((row) => (
-              <li key={String(row.id)}>
-                <span className="text-foreground font-mono">{String(row.code ?? '')}</span> — {String(row.name ?? '')}
+              <li key={String(row.id)} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span>
+                  <span className="text-foreground font-mono">{String(row.code ?? '')}</span> — {String(row.name ?? '')}
+                </span>
+                {duplicateActions?.use && (
+                  <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={() => duplicateActions.use!.act(row)}>
+                    {duplicateActions.use.label} {String(row.code ?? 'it')}
+                  </button>
+                )}
               </li>
             ))}
           </ul>
-          <p className="text-muted-foreground mt-1 pl-[19px] text-xs">
-            Check before saving another — a name typed differently is still a new record.
-          </p>
+          {/* The two ways on (owner, 22 Dec 2026): the one already here, or a new one after all. */}
+          <div className="text-muted-foreground mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 pl-[19px] text-xs">
+            {duplicateActions?.sameName ? (
+              <span>One has exactly this name: change the name to add a different one.</span>
+            ) : (
+              <>
+                <span>Not the same thing?</span>
+                {duplicateActions && (
+                  <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onClick={duplicateActions.keep}>
+                    Create new anyway
+                  </button>
+                )}
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>
