@@ -1442,6 +1442,452 @@ async function main() {
       assert.ok(kept.length > 2 && !kept.includes(READ_KEY))
     })
 
+    // ---- Fill: the ticked values go to the request, the specification and the tech pack form, all or nothing ----
+    // The model is not asked here: a read is stored directly, as Read leaves it, and Fill works from the stored row.
+    const { emptyTechPackContent } = require('../packages/shared/src/techPack.ts')
+    const { normaliseSpec, startingConstruction } = require('../packages/shared/src/sampling.ts')
+    const { Prisma } = require('@prisma/client')
+    const pv = (value, page = 1) => ({ value, page })
+    // The Vhagar tech pack, as the design's sketch has it: 11 values start ticked on a fresh sample.
+    const VHAGAR_DESCRIPTION = 'Oversized drop-shoulder crew neck T-shirt in plain knit, with a front slogan and a back clock graphic.'
+    const VHAGAR_RAW = {
+      styleRef: pv('VH-FT26A'),
+      season: null,
+      garmentCategory: pv('Oversized T-shirt'),
+      description: pv(VHAGAR_DESCRIPTION),
+      construction: [
+        { area: 'Collar', seam: '1x1 rib', finish: '', notes: 'round neck', spi: null, page: 2 },
+        { area: 'Sleeve', seam: '', finish: 'flat-lock end finish', notes: '', spi: null, page: 2 },
+        { area: 'Hem', seam: '', finish: 'flat-lock', notes: 'straight', spi: null, page: 2 },
+        { area: 'Other', seam: '', finish: '', notes: 'drop shoulder, oversized', spi: null, page: 2 },
+      ],
+      washAndFinish: pv('Silicon / softener wash', 5),
+      artwork: [
+        { placement: 'Front', technique: 'PRINT', colours: 'Black 4C', widthCm: 20, heightCm: 12, notes: 'slogan', page: 3 },
+        { placement: 'Back', technique: 'PRINT', colours: 'Blue 072C', widthCm: null, heightCm: null, notes: 'clock graphic, glow effect', page: 3 },
+      ],
+      labels: {},
+      qualityNotes: pv('Take paper print approval.', 5),
+      specialInstructions: pv('Refer to the PSD file.', 5),
+      masters: {
+        colours: [pv('Black 4C'), pv('Blue 072C', 3)],
+        sizes: [],
+        measurements: [],
+        materials: [pv('plain knit', 5), pv('DTM black and blue thread', 5)],
+        buyerName: null,
+        brandName: pv('Vhagar'),
+      },
+      flags: [{ text: 'No measurement sheet', pages: [] }],
+    }
+    const VHAGAR = checkReading(VHAGAR_RAW)
+    assert.equal(VHAGAR.construction.length, 4, 'the Vhagar answer is one the check accepts')
+    const BUYER_FILE = 'Buyer tech pack.pdf'
+    const FROZEN_TEXT = 'This request has a production handover. Its details are now frozen.'
+    const FILLED_TWICE = 'This read was already filled. Read again to fill once more.'
+    const FILE_GONE = 'That file is no longer on this request.'
+    const STALE_TEXT = 'This sample changed in another window. Refresh it before saving.'
+
+    /** A fresh sample with the buyer's file and a kept read of it. */
+    const readSample = async (label, reading = VHAGAR) => {
+      const s = await newSample('fill ' + label)
+      const file = await fileOn(s, BUYER_FILE, PDF_BYTES, 'application/pdf')
+      const kept = await db.sampleTechPackRead.create({
+        data: { requestId: s.id, attachmentId: file.id, model: 'acme/reader', result: reading, seconds: 12, readById: CHECK_USER, readByName: 'Reader check' },
+      })
+      return { s, file, kept }
+    }
+    const readPath = (s, kept, what) => `/${s.id}/tech-pack-reads/${kept.id}/${what}`
+    const planOf = (s, kept, start = null, perms) => callSampling('POST', readPath(s, kept, 'plan'), { techPackStart: start }, perms)
+    const fillOf = (s, kept, body, perms) => callSampling('POST', readPath(s, kept, 'fill'), body, perms)
+    const tickOf = (plan) => plan.body.data.rows.filter((r) => r.ticked).map((r) => r.key)
+    const versionOf = async (s) => (await db.sampleRequest.findUniqueOrThrow({ where: { id: s.id }, select: { version: true } })).version
+    const doAct = async (s, action, data, roundId = s.rounds[0].id) =>
+      callSampling('POST', `/${s.id}/actions`, { version: await versionOf(s), roundId, action, data })
+    /** Everything Fill can touch, as the database holds it: the request, its rounds, the tech pack draft, the read and the activity. */
+    const held = async (s, kept) => {
+      const [request, rounds, draft, read, events] = await Promise.all([
+        db.sampleRequest.findUniqueOrThrow({ where: { id: s.id } }),
+        db.sampleRound.findMany({ where: { requestId: s.id }, orderBy: { revision: 'asc' } }),
+        db.sampleTechPack.findUnique({ where: { requestId_version: { requestId: s.id, version: 0 } } }),
+        db.sampleTechPackRead.findUnique({ where: { id: kept.id } }),
+        db.sampleEvent.findMany({ where: { requestId: s.id }, orderBy: { version: 'asc' } }),
+      ])
+      return JSON.parse(JSON.stringify({ request, rounds, draft, read, events }))
+    }
+    /** A Fill that is turned away: its status, code and sentence, and nothing written anywhere. */
+    const refusedFill = async (s, kept, body, status, code, sentence, perms) => {
+      const before = await held(s, kept)
+      const r = await fillOf(s, kept, body, perms)
+      assert.equal(r.status, status, r.text)
+      if (code) assert.equal(r.body.code, code, r.text)
+      if (sentence) assert.ok(String(r.body.message).includes(sentence), r.text)
+      assert.deepEqual(await held(s, kept), before, 'nothing is written')
+      return r.body
+    }
+    const fresh = (s) => ({ version: s.version, techPackBase: null, techPackStart: emptyTechPackContent() })
+
+    let filled // the sample, file and read of the first Fill, which later checks go back to
+    await check('fill: writes request, specification and tech pack in one go', async () => {
+      filled = await readSample('main')
+      const { s, file, kept } = filled
+      const plan = await planOf(s, kept)
+      assert.equal(plan.status, 200, plan.text)
+      assert.equal(plan.body.success, true)
+      assert.equal(plan.body.data.frozen, null)
+      const ticked = tickOf(plan)
+      assert.equal(ticked.length, 11, 'the Vhagar sketch starts with 11 ticks')
+      // The garment is not an exact Garment Type, so it is on the checklist and never written.
+      assert.ok(plan.body.data.checklist.some((c) => c.key === 'masters.garmentType'))
+
+      const version = await versionOf(s)
+      const done = await fillOf(s, kept, { version, ticked, techPackBase: null, techPackStart: emptyTechPackContent() })
+      assert.equal(done.status, 200, done.text)
+      assert.equal(done.body.success, true)
+      const { request, read } = done.body.data
+      // The request, then the specification: two actions on the sample, two events.
+      assert.equal(request.version, version + 2)
+      assert.equal(request.buyerStyleRef, 'VH-FT26A')
+      assert.ok(request.brief.startsWith('Reading check.'), 'the brief is added to, never replaced')
+      assert.ok(request.brief.endsWith(VHAGAR_DESCRIPTION), 'the brief ends with the description')
+      assert.equal(read.id, kept.id)
+      assert.ok(read.appliedAt, 'the read says it was filled')
+      assert.equal(read.appliedByName, 'Reader check')
+      assert.equal(read.applied.length, ticked.length)
+      assert.deepEqual(read.applied.map((a) => a.key).sort(), [...ticked].sort())
+
+      // As the database holds it.
+      const row = await db.sampleRequest.findUniqueOrThrow({ where: { id: s.id } })
+      assert.equal(row.buyerStyleRef, 'VH-FT26A')
+      assert.ok(row.brief.endsWith(VHAGAR_DESCRIPTION))
+      assert.equal(row.version, version + 2)
+      const round = await db.sampleRound.findFirstOrThrow({ where: { requestId: s.id } })
+      const spec = normaliseSpec(round.specification)
+      const rows = spec.constructionRows
+      assert.equal(rows.length, 7, 'Hem and Other were added; no row was removed')
+      assert.deepEqual(rows.slice(0, 5).map((r) => r.area), startingConstruction().map((r) => r.area), 'the starting rows keep their places')
+      assert.deepEqual(rows[0], { area: 'Collar', seam: '1x1 rib', spi: null, finish: '', notes: 'round neck' }, 'Collar is filled in place')
+      assert.equal(rows[1].finish, 'flat-lock end finish', 'Sleeve is filled in place')
+      assert.deepEqual(rows.slice(2, 5), startingConstruction().slice(2), 'Cuff, Placket and Pocket are left alone')
+      assert.deepEqual(rows.slice(5).map((r) => [r.area, r.finish, r.notes]), [['Hem', 'flat-lock', 'straight'], ['Other', '', 'drop shoulder, oversized']])
+      assert.equal(spec.construction, 'Silicon / softener wash')
+      const draft = await db.sampleTechPack.findUniqueOrThrow({ where: { requestId_version: { requestId: s.id, version: 0 } } })
+      assert.equal(draft.roundId, round.id)
+      assert.equal(draft.content.cover.description, VHAGAR_DESCRIPTION)
+      assert.equal(draft.content.artwork.length, 2)
+      assert.deepEqual(draft.content.artwork.map((a) => [a.placement, a.technique]), [['Front', 'PRINT'], ['Back', 'PRINT']])
+      assert.equal(draft.content.quality.notes, 'Take paper print approval.\n\nRefer to the PSD file.')
+      const kept2 = await db.sampleTechPackRead.findUniqueOrThrow({ where: { id: kept.id } })
+      assert.ok(kept2.appliedAt instanceof Date)
+      assert.equal(kept2.applied.length, ticked.length)
+
+      // The request's activity says it, naming the file; the specification's save is there too.
+      const events = await db.sampleEvent.findMany({ where: { requestId: s.id }, orderBy: { version: 'asc' } })
+      assert.deepEqual(events.slice(-2).map((e) => e.action), ['UPDATE_REQUEST', 'SAVE_DRAFT'])
+      const edit = events.find((e) => e.action === 'UPDATE_REQUEST')
+      assert.equal(edit.detail.data.reason, `Filled from the buyer’s tech pack ${file.fileName}`)
+      assert.equal(edit.detail.data.after.buyerStyleRef, 'VH-FT26A')
+      assert.equal(edit.detail.data.before.buyerStyleRef, null)
+
+      // Audited like /actions, and once more for the read.
+      const lines = await db.auditLog.findMany({ where: { entityId: s.id, module: 'sampling' } })
+      assert.deepEqual(lines.filter((l) => ['UPDATE_REQUEST', 'SAVE_DRAFT'].includes(l.after?.action)).sort((a, b) => a.after.version - b.after.version).map((l) => [l.entityType, l.action, l.after.action, l.after.version]), [
+        ['SampleRequest', 'UPDATE', 'UPDATE_REQUEST', version + 1],
+        ['SampleRequest', 'UPDATE', 'SAVE_DRAFT', version + 2],
+      ])
+      const readLines = await db.auditLog.findMany({ where: { entityType: 'SampleTechPackRead', entityId: kept.id } })
+      assert.equal(readLines.length, 1)
+      assert.deepEqual(readLines[0].after, { appliedCount: ticked.length, attachmentId: file.id })
+    })
+
+    await check('fill: once per read', async () => {
+      const { s, kept } = filled
+      const r = await refusedFill(s, kept, { ...fresh({ version: await versionOf(s) }), ticked: ['request.buyerStyleRef'] }, 409, null, FILLED_TWICE)
+      assert.ok(r.message.startsWith(FILLED_TWICE))
+      // Said even when the sample has moved on since, so the person is told the true reason.
+      await refusedFill(s, kept, { ...fresh({ version: 0 }), ticked: ['request.buyerStyleRef'] }, 409, null, FILLED_TWICE)
+    })
+
+    await check('fill: all or nothing', async () => {
+      const { s, kept } = await readSample('all or nothing')
+      // Another window saved the tech pack form after this one opened it.
+      const saved = await callSampling('PUT', `/${s.id}/tech-packs/draft`, { roundId: s.rounds[0].id, content: emptyTechPackContent(), base: null })
+      assert.equal(saved.status, 200, saved.text)
+      const plan = await planOf(s, kept)
+      assert.equal(plan.status, 200, plan.text)
+      const ticked = tickOf(plan)
+      assert.equal(ticked.length, 11)
+      const version = await versionOf(s)
+      const before = await held(s, kept)
+      assert.equal(before.request.buyerStyleRef, null)
+      assert.equal(before.read.appliedAt, null)
+
+      // The request and the specification are written first; the tech pack refuses; none of it stays.
+      await refusedFill(s, kept, { version, ticked, techPackBase: null, techPackStart: null }, 409, 'STALE_TECH_PACK', 'changed in another window')
+      const after = await held(s, kept)
+      assert.equal(after.request.buyerStyleRef, null)
+      assert.equal(after.request.version, version, 'the request version has not moved')
+      assert.deepEqual(after.rounds, before.rounds, 'the round is as it was')
+      assert.equal(after.read.appliedAt, null)
+      assert.equal(after.read.applied, null)
+      assert.equal(after.events.length, before.events.length)
+
+      // The same press with the right time goes through, so the refusal was the stale time and nothing else;
+      // the draft that exists is used, so the start content sent is ignored.
+      const good = await fillOf(s, kept, { version, ticked, techPackBase: saved.body.data.draft.updatedAt, techPackStart: null }, 'sampling:view,sampling:edit')
+      assert.equal(good.status, 200, good.text)
+      assert.equal(good.body.data.request.buyerStyleRef, 'VH-FT26A')
+      const draft = await db.sampleTechPack.findUniqueOrThrow({ where: { requestId_version: { requestId: s.id, version: 0 } } })
+      assert.equal(draft.content.artwork.length, 2)
+      assert.notEqual(draft.updatedAt.toISOString(), saved.body.data.draft.updatedAt)
+      await tidy(s)
+    })
+
+    await check('fill: stale sample refused', async () => {
+      const { s, kept } = await readSample('stale')
+      const plan = await planOf(s, kept)
+      const ticked = tickOf(plan)
+      const seen = await versionOf(s)
+      // Another window saves the request while the review window is open.
+      const other = await doAct(s, 'UPDATE_REQUEST', {
+        title: s.title, customerId: s.customerId, brandId: s.brandId, buyerRef: 'ZZ-TPR', owner: s.owner,
+        brief: 'Changed in another window.', requiredAt: null, reason: 'Another window',
+      })
+      assert.equal(other.status, 200, other.text)
+      const body = await refusedFill(s, kept, { version: seen, ticked, techPackBase: null, techPackStart: emptyTechPackContent() }, 409, 'STALE_SAMPLE', STALE_TEXT)
+      assert.equal(body.message, STALE_TEXT)
+      // Even a Fill that would write only the tech pack form has no right to act on a sample that moved.
+      const packOnly = ticked.filter((k) => k.startsWith('pack.'))
+      assert.ok(packOnly.length > 0)
+      await refusedFill(s, kept, { version: seen, ticked: packOnly, techPackBase: null, techPackStart: emptyTechPackContent() }, 409, 'STALE_SAMPLE', STALE_TEXT)
+      assert.equal(await db.sampleTechPack.count({ where: { requestId: s.id } }), 0, 'no draft was started')
+      // With the version it has now it goes through.
+      const now = await fillOf(s, kept, { version: await versionOf(s), ticked, techPackBase: null, techPackStart: emptyTechPackContent() })
+      assert.equal(now.status, 200, now.text)
+      await tidy(s)
+    })
+
+    await check('fill: file removed meanwhile', async () => {
+      const { s, file, kept } = await readSample('file removed')
+      const plan = await planOf(s, kept)
+      const ticked = tickOf(plan)
+      const seen = await versionOf(s)
+      // The file is removed while the review window is open; its reads go with it.
+      const gone = await doAct(s, 'DETACH', { attachmentId: file.id, reason: 'Wrong file' })
+      assert.equal(gone.status, 200, gone.text)
+      assert.equal(await db.sampleTechPackRead.count({ where: { requestId: s.id } }), 0)
+      const before = JSON.stringify(await db.sampleRequest.findUniqueOrThrow({ where: { id: s.id } }))
+      const r = await fillOf(s, kept, { version: seen, ticked, techPackBase: null, techPackStart: emptyTechPackContent() })
+      assert.equal(r.status, 404, r.text)
+      assert.equal(r.body.message, FILE_GONE)
+      // Nothing was written, and the sample is as the removal left it.
+      assert.equal(JSON.stringify(await db.sampleRequest.findUniqueOrThrow({ where: { id: s.id } })), before)
+      assert.equal((await db.sampleRequest.findUniqueOrThrow({ where: { id: s.id } })).buyerStyleRef, null)
+      assert.equal(await db.sampleTechPack.count({ where: { requestId: s.id } }), 0)
+      // The plan and the ticks say the same.
+      const again = await planOf(s, kept)
+      assert.equal(again.status, 404, again.text)
+      assert.equal(again.body.message, FILE_GONE)
+      const tick = await callSampling('PUT', readPath(s, kept, 'checklist'), { done: [] })
+      assert.equal(tick.status, 404, tick.text)
+      assert.equal(tick.body.message, FILE_GONE)
+      await tidy(s)
+    })
+
+    await check('fill: a read of another request is not found', async () => {
+      const { kept } = filled
+      const other = await readSample('other request')
+      const r = await callSampling('POST', `/${other.s.id}/tech-pack-reads/${kept.id}/plan`, { techPackStart: null })
+      assert.equal(r.status, 404, r.text)
+      const before = await held(other.s, other.kept)
+      const f = await fillOf(other.s, { id: kept.id }, { version: other.s.version, ticked: ['request.buyerStyleRef'], techPackBase: null, techPackStart: emptyTechPackContent() })
+      assert.equal(f.status, 404, f.text)
+      assert.deepEqual(await held(other.s, other.kept), before)
+      await tidy(other.s)
+    })
+
+    await check('fill: style-owned fields', async () => {
+      const reading = checkReading({ ...VHAGAR_RAW, season: pv('SS27'), garmentCategory: pv('Shirt') })
+      const { s, kept } = await readSample('style', reading)
+      // The request has its style: the style holds the season and garment type.
+      await db.sampleRequest.update({ where: { id: s.id }, data: { styleId: 'sample-style' } })
+      const plan = await planOf(s, kept)
+      assert.equal(plan.status, 200, plan.text)
+      const row = (k) => plan.body.data.rows.find((r) => r.key === k)
+      for (const key of ['request.season', 'request.garmentCategory']) {
+        assert.equal(row(key).ticked, false)
+        assert.equal(row(key).blocked, 'From style EX-SH-2601. Change them with Edit style.')
+      }
+      assert.equal(row('request.buyerStyleRef').blocked, null)
+      const version = await versionOf(s)
+      for (const key of ['request.season', 'request.garmentCategory']) {
+        const body = await refusedFill(s, kept, { version, ticked: ['request.buyerStyleRef', key], techPackBase: null, techPackStart: emptyTechPackContent() }, 409, 'FILL_REFUSED', key)
+        assert.ok(body.message.includes('From style EX-SH-2601. Change them with Edit style.'), body.message)
+      }
+      // The rest of the same Fill is not stopped: the request is not changed on those two fields.
+      const ok = await fillOf(s, kept, { version, ticked: tickOf(plan), techPackBase: null, techPackStart: emptyTechPackContent() })
+      assert.equal(ok.status, 200, ok.text)
+      const now = await db.sampleRequest.findUniqueOrThrow({ where: { id: s.id } })
+      assert.equal(now.buyerStyleRef, 'VH-FT26A')
+      assert.equal(now.season, null)
+      assert.equal(now.garmentCategory, null)
+      await db.sampleRequest.update({ where: { id: s.id }, data: { styleId: null } })
+      await tidy(s)
+    })
+
+    await check('fill: released round', async () => {
+      const { s, kept } = await readSample('released')
+      const plan = await planOf(s, kept)
+      const version = await versionOf(s)
+      // A released round is frozen: its state is set directly, as a release would leave it.
+      const round = await db.sampleRound.findFirstOrThrow({ where: { requestId: s.id } })
+      await db.sampleRound.update({ where: { id: round.id }, data: { state: 'RELEASED' } })
+      try {
+        const blocked = await planOf(s, kept)
+        const row0 = blocked.body.data.rows.find((r) => r.key === 'spec.row.0')
+        assert.equal(row0.blocked, 'Round R1 is released. Make a new round to change it.')
+        assert.equal(row0.ticked, false)
+        const body = await refusedFill(s, kept, { version, ticked: ['request.buyerStyleRef', 'spec.row.0'], techPackBase: null, techPackStart: emptyTechPackContent() }, 409, 'FILL_REFUSED', 'spec.row.0')
+        assert.ok(body.message.includes('Round R1 is released. Make a new round to change it.'), body.message)
+        assert.ok(tickOf(plan).includes('spec.row.0'), 'the plan before the release had it ticked')
+      } finally {
+        await db.sampleRound.update({ where: { id: round.id }, data: { state: 'DRAFT' } })
+      }
+      await tidy(s)
+    })
+
+    await check('fill: handover, cancelled, binned', async () => {
+      const ticked = ['request.buyerStyleRef', 'request.brief']
+      // A production handover: set directly, as the tech pack checks do.
+      const handed = await readSample('handover')
+      const round = await db.sampleRound.findFirstOrThrow({ where: { requestId: handed.s.id } })
+      await db.sampleRound.update({ where: { id: round.id }, data: { handover: { at: new Date().toISOString() } } })
+      try {
+        const plan = await planOf(handed.s, handed.kept)
+        assert.equal(plan.status, 200, plan.text)
+        assert.equal(plan.body.data.frozen, FROZEN_TEXT)
+        assert.ok(plan.body.data.rows.every((r) => !r.ticked && r.blocked === FROZEN_TEXT))
+        const v = await versionOf(handed.s)
+        await refusedFill(handed.s, handed.kept, { version: v, ticked, techPackBase: null, techPackStart: emptyTechPackContent() }, 409, 'FILL_REFUSED', FROZEN_TEXT)
+        const none = await refusedFill(handed.s, handed.kept, { version: v, ticked: [], techPackBase: null, techPackStart: emptyTechPackContent() }, 409, 'FILL_REFUSED', FROZEN_TEXT)
+        assert.equal(none.message, FROZEN_TEXT)
+      } finally {
+        await db.sampleRound.update({ where: { id: round.id }, data: { handover: Prisma.JsonNull } })
+      }
+      await tidy(handed.s)
+
+      const cancelled = await readSample('cancelled')
+      const cv = await versionOf(cancelled.s)
+      const done = await doAct(cancelled.s, 'CANCEL', 'Buyer withdrew the order')
+      assert.equal(done.status, 200, done.text)
+      const cplan = await planOf(cancelled.s, cancelled.kept)
+      assert.equal(cplan.body.data.frozen, 'This request is cancelled.')
+      const cfill = await refusedFill(cancelled.s, cancelled.kept, { version: cv + 1, ticked, techPackBase: null, techPackStart: emptyTechPackContent() }, 409, 'FILL_REFUSED', 'This request is cancelled.')
+      assert.ok(cfill.message.includes('request.buyerStyleRef'))
+      const ctick = await callSampling('PUT', readPath(cancelled.s, cancelled.kept, 'checklist'), { done: ['masters.colours.0'] })
+      assert.equal(ctick.status, 409, ctick.text)
+      assert.equal(ctick.body.message, 'This request is cancelled.')
+      assert.deepEqual((await db.sampleTechPackRead.findUniqueOrThrow({ where: { id: cancelled.kept.id } })).checklistDone, [])
+      await tidy(cancelled.s)
+
+      const binned = await readSample('binned')
+      assert.equal((await callSampling('DELETE', `/${binned.s.id}`)).status, 200)
+      const sentence = `${binned.s.number} is in the recycle bin.`
+      const bplan = await planOf(binned.s, binned.kept)
+      assert.equal(bplan.status, 404, bplan.text)
+      assert.equal(bplan.body.code, 'SAMPLE_BINNED')
+      assert.equal(bplan.body.message, sentence)
+      const bfill = await refusedFill(binned.s, binned.kept, { version: binned.s.version, ticked, techPackBase: null, techPackStart: emptyTechPackContent() }, 404, 'SAMPLE_BINNED', sentence)
+      assert.equal(bfill.message, sentence)
+      const btick = await callSampling('PUT', readPath(binned.s, binned.kept, 'checklist'), { done: [] })
+      assert.equal(btick.status, 404, btick.text)
+      assert.equal(btick.body.code, 'SAMPLE_BINNED')
+      assert.equal((await callSampling('DELETE', `/${binned.s.id}?permanent=1`)).status, 200)
+    })
+
+    await check('fill: the tech pack start, a nothing-ticked press and a key with no row', async () => {
+      const { s, kept } = await readSample('start')
+      const plan = await planOf(s, kept)
+      const ticked = tickOf(plan)
+      const version = await versionOf(s)
+      // No draft and no start content: the browser must say where the form starts from.
+      const body = await refusedFill(s, kept, { version, ticked, techPackBase: null, techPackStart: null }, 400, 'TECH_PACK_START_NEEDED')
+      assert.equal(body.message, 'Open the tech pack once, then Fill again.')
+      // Nothing ticked is no Fill: the read is not used up.
+      const none = await refusedFill(s, kept, { version, ticked: [], techPackBase: null, techPackStart: emptyTechPackContent() }, 400, 'NOTHING_TO_FILL')
+      assert.ok(none.message)
+      const unknown = await refusedFill(s, kept, { version, ticked: ['request.buyerStyleRef', 'request.nothing'], techPackBase: null, techPackStart: emptyTechPackContent() }, 409, 'FILL_REFUSED', 'request.nothing')
+      assert.ok(unknown.message)
+      // Needed even when only the request is ticked: the screen's list was built from it.
+      const only = await fillOf(s, kept, { version, ticked: ['request.buyerStyleRef'], techPackBase: null, techPackStart: null })
+      assert.equal(only.status, 400, only.text)
+      const withStart = await fillOf(s, kept, { version, ticked: ['request.buyerStyleRef'], techPackBase: null, techPackStart: emptyTechPackContent() })
+      assert.equal(withStart.status, 200, withStart.text)
+      assert.equal(await db.sampleTechPack.count({ where: { requestId: s.id } }), 0, 'no tech pack draft was started for a request-only Fill')
+      assert.equal(withStart.body.data.request.version, version + 1)
+      assert.equal(withStart.body.data.read.applied.length, 1)
+      // The body is the three fields and no more.
+      const extra = await fillOf(s, kept, { ...fresh({ version }), ticked: [], surprise: true })
+      assert.equal(extra.status, 400, extra.text)
+      await tidy(s)
+    })
+
+    await check('checklist: ticks kept', async () => {
+      const { s, file, kept } = filled
+      const put = (done, perms) => callSampling('PUT', readPath(s, kept, 'checklist'), { done }, perms)
+      // The read was already filled, and its list can still be ticked.
+      const one = await put(['masters.colours.0'])
+      assert.equal(one.status, 200, one.text)
+      assert.deepEqual(one.body.data.checklistDone, ['masters.colours.0'])
+      const latest = await latestOf(s, file)
+      assert.deepEqual(latest.body.data.checklistDone, ['masters.colours.0'])
+      assert.equal(latest.body.data.id, kept.id)
+      assert.ok(latest.body.data.appliedAt, 'its filled state is untouched')
+      assert.equal((await db.sampleTechPackRead.findUniqueOrThrow({ where: { id: kept.id } })).applied.length, 11)
+
+      // More, repeated and in any order: each kept once.
+      const more = await put(['masters.materials.1', 'masters.colours.0', 'masters.materials.1', 'masters.garmentType'])
+      assert.equal(more.status, 200, more.text)
+      assert.deepEqual(more.body.data.checklistDone, ['masters.materials.1', 'masters.colours.0', 'masters.garmentType'])
+
+      // A key the read has no checklist line for.
+      for (const done of [['masters.colours.9'], ['request.buyerStyleRef'], ['masters.colours.0', 'nonsense']]) {
+        const bad = await put(done)
+        assert.equal(bad.status, 400, bad.text)
+        assert.equal(bad.body.code, 'UNKNOWN_CHECKLIST_KEY')
+      }
+      assert.deepEqual((await latestOf(s, file)).body.data.checklistDone, ['masters.materials.1', 'masters.colours.0', 'masters.garmentType'], 'a refused list changes nothing')
+
+      // Cleared, and the body is only the list.
+      const cleared = await put([])
+      assert.equal(cleared.status, 200, cleared.text)
+      assert.deepEqual(cleared.body.data.checklistDone, [])
+      const extra = await callSampling('PUT', readPath(s, kept, 'checklist'), { done: [], extra: 1 })
+      assert.equal(extra.status, 400, extra.text)
+      const tooMany = await put(Array.from({ length: 201 }, (_, i) => 'masters.colours.' + i))
+      assert.equal(tooMany.status, 400, tooMany.text)
+
+      // Ticking is for whoever may edit; no tick is written for a view-only person.
+      const viewer = await put(['masters.colours.0'], 'sampling:view')
+      assert.equal(viewer.status, 403, viewer.text)
+      assert.deepEqual((await latestOf(s, file)).body.data.checklistDone, [])
+      const editor = await put(['masters.colours.0'], 'sampling:view,sampling:edit')
+      assert.equal(editor.status, 200, editor.text)
+    })
+
+    await check('fill: needs sampling edit', async () => {
+      const { s, kept } = await readSample('rights')
+      const plan = await planOf(s, kept, null, 'sampling:view')
+      assert.equal(plan.status, 200, plan.text)
+      const ticked = tickOf(plan)
+      const version = await versionOf(s)
+      await refusedFill(s, kept, { version, ticked, techPackBase: null, techPackStart: emptyTechPackContent() }, 403, null, null, 'sampling:view')
+      assert.equal((await planOf(s, kept, null, 'purchase:view')).status, 403, 'no view right is no plan')
+      const ok = await fillOf(s, kept, { version, ticked, techPackBase: null, techPackStart: emptyTechPackContent() }, 'sampling:view,sampling:edit')
+      assert.equal(ok.status, 200, ok.text)
+      await tidy(s)
+    })
+
+    await tidy(filled.s)
     await tidy(sample)
   } finally {
     await clean()

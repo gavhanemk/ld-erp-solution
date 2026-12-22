@@ -217,7 +217,7 @@ function costOf(completion: OpenAI.Chat.ChatCompletion): number | null {
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
 
 /** A kept read as the screen gets it. The answer is checked again on the way out, so an old row is safe. */
-function viewOf(row: SampleTechPackRead): ReadView {
+export function viewOf(row: SampleTechPackRead): ReadView {
   return {
     id: row.id,
     attachmentId: row.attachmentId,
