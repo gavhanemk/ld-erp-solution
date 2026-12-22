@@ -6,6 +6,7 @@ import { logger } from '../utils/logger'
 import { lockedBalanceOf } from './stock.service'
 import { replaceRollsAfterRestick, rollNote } from './purchaseRolls.service'
 import { customerRollStickerNote } from './customerRolls.service'
+import { PUT_BACK_REF } from './sticker/putBack.service'
 import {
   createPackages,
   packageRule,
@@ -453,6 +454,15 @@ export async function planStickers(data: InwardQuery) {
   const spotKey = (x: { itemId: string; warehouseId: string; ownership: string; ownerCustomerId: string | null; grade?: string; brandId?: string | null }) =>
     [x.itemId, x.warehouseId, x.ownership, x.ownerCustomerId ?? '', x.grade ?? 'A', x.brandId ?? ''].join('|')
   const doneBySpot = new Map(bySpot.map((r) => [spotKey(r), Number(r._sum.initialQty ?? 0)]))
+  // What this document put back on the stickers it went out on (22 Dec 2026) is labelled already: not stickered again.
+  const putBackRef = (PUT_BACK_REF as Record<string, string>)[data.sourceType]
+  if (putBackRef) {
+    const back = await prisma.stockPackageMove.findMany({
+      where: { type: 'RETURNED', referenceType: putBackRef, referenceId: data.sourceId },
+      select: { qty: true, package: { select: { itemId: true, warehouseId: true, ownership: true, ownerCustomerId: true, grade: true, brandId: true } } },
+    })
+    for (const m of back) doneBySpot.set(spotKey(m.package), round3((doneBySpot.get(spotKey(m.package)) ?? 0) + Number(m.qty)))
+  }
 
   // Lots Job Work In receiving gave: shown, not edited (5 Dec 2026).
   const wanted = [...new Set(came.map((c) => c.lotNo).filter((x): x is string => !!x))]

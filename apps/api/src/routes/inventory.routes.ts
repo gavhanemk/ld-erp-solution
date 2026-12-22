@@ -15,7 +15,7 @@ import { MOVEMENT_DOC_JOIN, movementDocs } from '../services/movementDocs.servic
 import { decidePending } from '../services/requisition.service'
 import { approveAdjustment, rejectAdjustment, brandLosses } from '../services/stockAdjustment.service'
 import { qcByGrnLine } from '../services/grnQc.service'
-import { checkFifo, cutOffForMove, lockPackage, packageRule, packageRules, positionOf, recordPackageMove, stickerDefaultsFrom } from '../services/package.service'
+import { checkFifo, cutOffForMove, lockPackage, packageRule, packageRules, positionOf, recordPackageMove, stickerDefaultsFrom, takeFromPackage } from '../services/package.service'
 import { getNumericPreference } from '../lib/preferences'
 import { createPurchaseNoteIn } from './purchase-notes.routes'
 import { assertNotCancelling, soOfMo } from '../services/orderCancel.service'
@@ -87,6 +87,7 @@ import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares
 import { assertWithinPermitted } from '../services/materialExtra.service'
 import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
+import { lotTakenBy, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
 import { dryRun } from '../lib/dryRun'
 import { receiveOf, unnumbered } from '../services/jobWork/receive.service'
@@ -6925,6 +6926,24 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     // The share it went out on (multi-brand phase 5), both ways.
     const share = theirs ? null : await jobWorkShare(tx, challan.id, challan.toWarehouseId, o.line)
 
+    /*
+     * A line sent with its rolls picked and coming back by quantity (22 Dec 2026): what was used comes off those
+     * rolls at the job worker's — not the oldest stickers there, which may be another challan's — so the rolls that
+     * come back below are the ones that went. Left to the stock service as before when the rolls cannot cover it.
+     */
+    const sentRolls =
+      !byRolls && !o.line.sizeId
+        ? (await tx.jobWorkChallanRoll.findMany({ where: { lineId: o.line.id, packageId: { not: null } }, select: { packageId: true } })).map((r) => r.packageId!)
+        : []
+    const rollsThere = sentRolls.length
+      ? await tx.stockPackage.findMany({
+          where: { id: { in: sentRolls }, warehouseId: challan.toWarehouseId, status: 'IN_STOCK', itemId: o.line.itemId },
+          orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+          select: { id: true },
+        })
+      : []
+    const ownRolls = rollsThere.length > 0 && (await tx.stockPackage.aggregate({ where: { id: { in: rollsThere.map((r) => r.id) } }, _sum: { qty: true } }))._sum.qty?.toNumber()! + 0.0005 >= consumed
+
     // What was used up leaves the unit's floor. The stock service prices
     // this at the running average, which is what it left our store at.
     const out = await recordMovement(tx, {
@@ -6940,8 +6959,19 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
       referenceId: created.id,
       transactionDate: when,
       notes: `${returnNumber} against ${challan.challanNumber}`,
-      ...(byRolls ? { stickers: 'caller' as const } : {}),
+      ...(byRolls || ownRolls ? { stickers: 'caller' as const } : {}),
     })
+    if (ownRolls) {
+      let left = consumed
+      for (const r of rollsThere) {
+        if (left <= 0.0005) break
+        const pkg = await lockPackage(tx, r.id)
+        const take = round3(Math.min(Number(pkg.qty), left))
+        if (take <= 0.0005) continue
+        await takeFromPackage(tx, pkg, take, { referenceType: 'JOB_WORK_RETURN', referenceId: created.id, referenceNumber: returnNumber, notes: `${returnNumber}: used at ${challan.jobWorker.name} on ${challan.challanNumber}`, userId })
+        left = round3(left - take)
+      }
+    }
     // What the input used was worth as it left the unit's floor, to the paisa: its parts, when the
     // movement out split (the last piece carrying the remainder), not just the first part's rate.
     const usedValue = out.parts.reduce((t, p) => t + p.qty * p.unitRate, 0)
@@ -6958,10 +6988,37 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
     }
 
     const rejected = Number(line.rejectedQty)
+    /*
+     * The same material back by quantity goes back on the stickers it went out on (22 Dec 2026, the owner: same sticker
+     * for life): the challan took them down, and each one's history names it. The last taken from first; what none can
+     * take gets new stickers, on the lot it went out on. Not what came back by sticker (moved as itself), held to
+     * inspect, or a garment by size (its tags and bundles trace it).
+     */
+    const sameBack = !byRolls && !o.line.sizeId
+    // Taken down when it went (the challan's labels window), or at the job worker's by this return itself (rolls sent with it).
+    const takenBy = [
+      { referenceType: 'JOB_WORK_CHALLAN', referenceIds: [challan.id] },
+      { referenceType: 'JOB_WORK_RETURN', referenceIds: [created.id] },
+    ]
+    const putBack = async (qty: number) =>
+      sameBack
+        ? putBackOnStickers(tx, {
+            takenBy,
+            itemId: o.line.itemId,
+            ...owner,
+            brandId: share,
+            warehouseId: line.warehouseId,
+            qty,
+            by: { referenceType: PUT_BACK_REF.JOB_WORK_RETURN, referenceId: created.id, referenceNumber: returnNumber, notes: `${returnNumber}: back from ${challan.jobWorker.name} on ${challan.challanNumber}, on its own sticker` },
+            userId,
+          })
+        : null
+    const lotSent = sameBack ? await lotTakenBy(tx, takenBy, o.line.itemId) : null
     // Input back as itself, unworked: into our store as it went, at what it left at (R22).
     const unworked = Number(line.unworkedQty)
     if (unworked > 0) {
       await recordMovement(tx, {
+        batchNumber: lotSent,
         brandId: share,
         itemId: o.line.itemId,
         warehouseId: line.warehouseId,
@@ -6976,6 +7033,7 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
         transactionDate: when,
         notes: `${returnNumber}: back unworked from ${challan.jobWorker.name}`,
       })
+      await putBack(unworked)
     }
     if (received > 0 || rejected > 0 || damaged > 0) {
     // Whatever arrived comes into our store, carrying the value of the
@@ -7024,8 +7082,11 @@ export async function createJobWorkReturn(tx: Prisma.TransactionClient, data: Jo
         qty: received,
         parts: add > 0 ? partsForValue(received, round2((carriedValue * received) / pieces) + add) : partsOf(received),
         ...(hold ? { grade: 'Q' } : {}),
+        // The same material back, processed (washed, checked): on the lot it went out on, held to inspect or not.
+        ...(line.itemId === o.line.itemId ? { batchNumber: lotSent } : {}),
         notes: `${returnNumber}: ${challan.process} at ${challan.jobWorker.name}${hold ? ' — to inspect' : ''}${add > 0 ? ` + ₹${add.toFixed(2)} job work charge` : ''}`,
       })
+      if (line.itemId === o.line.itemId && !hold) await putBack(received)
       if (charge && terms) await recordCharge(tx, { terms, source: 'RECEIPT', pieces: received, returnLineId: line.id, warehouseId: line.warehouseId, grade: 'A', chargeDate: when, valueAdded: add })
     }
     // Came back but not passed: into the same store, held apart (grade R)
@@ -7178,7 +7239,14 @@ router.post(
  * Goes back into stock as whoever's it was, at the rate it left at, and is
  * kept on the line as returned so the order's issued figure is what it used.
  */
-export async function returnFromFloor(tx: Prisma.TransactionClient, mrId: string, data: z.infer<typeof floorReturnSchema>, userId: string | null) {
+export async function returnFromFloor(
+  tx: Prisma.TransactionClient,
+  mrId: string,
+  data: z.infer<typeof floorReturnSchema>,
+  userId: string | null,
+  /** putBack: false for an end-bit scanned back, which goes back on its own sticker by itself. */
+  opts: { putBack?: boolean } = {},
+) {
   await tx.$queryRaw`SELECT id FROM ld_erp.material_requisitions WHERE id = ${mrId} FOR UPDATE`
   const mr = await tx.materialRequisition.findUnique({
     where: { id: mrId },
@@ -7244,6 +7312,8 @@ export async function returnFromFloor(tx: Prisma.TransactionClient, mrId: string
       lines: { create: parts.map((p) => ({ mrLineId: p.lineId, itemId: p.itemId, warehouseId: p.warehouseId, qty: p.qty, brandId: p.brandId })) },
     },
   })
+  // What went back on the stickers it was issued from, and the lot each line's new stickers take for the rest.
+  const putBack: Array<{ itemId: string; warehouseId: string; ownership: Part['ownership']; ownerCustomerId: string | null; put: number; codes: string[]; lotNo: string | null }> = []
   for (const p of parts) {
     await recordMovement(tx, {
       itemId: p.itemId,
@@ -7259,6 +7329,21 @@ export async function returnFromFloor(tx: Prisma.TransactionClient, mrId: string
       referenceId: mr.id,
       notes: `${returnNumber}: back from ${mr.department.name} on ${mr.mrNumber}${data.reason ? `: ${data.reason}` : ''}`,
     })
+    // Back on the stickers it was issued from, the last one taken from first (22 Dec 2026, the owner: same sticker for life).
+    if (opts.putBack !== false) {
+      const pb = await putBackOnStickers(tx, {
+        takenBy: { referenceType: 'MATERIAL_REQUISITION', referenceIds: [mr.id] },
+        itemId: p.itemId,
+        ownership: p.ownership,
+        ownerCustomerId: p.ownerCustomerId,
+        brandId: p.brandId,
+        warehouseId: p.warehouseId,
+        qty: p.qty,
+        by: { referenceType: PUT_BACK_REF.MR_RETURN, referenceId: doc.id, referenceNumber: returnNumber, notes: `${returnNumber}: back from ${mr.department.name} on ${mr.mrNumber}, on its own sticker` },
+        userId,
+      })
+      putBack.push({ itemId: p.itemId, warehouseId: p.warehouseId, ownership: p.ownership, ownerCustomerId: p.ownerCustomerId, put: pb.put, codes: pb.codes, lotNo: pb.lotNo })
+    }
   }
   for (const r of data.lines) {
     await tx.materialRequisitionLine.update({ where: { id: r.lineId }, data: { returnedQty: { increment: r.qty } } })
@@ -7269,6 +7354,7 @@ export async function returnFromFloor(tx: Prisma.TransactionClient, mrId: string
     returnNumber,
     returnId: doc.id,
     shares: parts.map((p) => ({ itemId: p.itemId, warehouseId: p.warehouseId, brandId: p.brandId, qty: p.qty })),
+    putBack,
   }
 }
 
@@ -7292,6 +7378,8 @@ export async function cancelFloorReturn(tx: Prisma.TransactionClient, id: string
   await lockRow(tx, 'requisition', fr.mrId)
   // End-bits that came back on their own sticker (docs/16 R15) go back on the floor with whoever returned them.
   await undoEndBitReturns(tx, { id: fr.id, returnNumber: fr.returnNumber }, reason, userId)
+  // What it put back on the stickers it was issued from comes off them again (22 Dec 2026).
+  await takeBackPutBacks(tx, { referenceType: PUT_BACK_REF.MR_RETURN, referenceId: fr.id, referenceNumber: fr.returnNumber }, { referenceType: 'MR_RETURN_CANCELLED', notes: `${fr.returnNumber} cancelled: ${reason}` }, userId)
 
   for (const l of fr.lines) {
     const qty = Number(l.qty)
@@ -7492,6 +7580,8 @@ export async function cancelJobWorkReturn(tx: Prisma.TransactionClient, id: stri
   // pieces it cut put back (docs/15 §24 B6) — before the stock comes out, so nothing is taken oldest first.
   const balanceBefore = await stickerLines(tx, before.lines.map((l) => l.challanLineId))
   await undoStickersBack(tx, { returnId: before.id, returnNumber: before.returnNumber, userId: user.id })
+  // What it put back on the stickers it went out on comes off them again (22 Dec 2026).
+  await takeBackPutBacks(tx, { referenceType: PUT_BACK_REF.JOB_WORK_RETURN, referenceId: before.id, referenceNumber: before.returnNumber }, { referenceType: 'JOB_WORK_RETURN_CANCELLED', notes: why }, user.id)
   const rows = await tx.stockLedger.findMany({ where: { referenceType: 'JOB_WORK_RETURN', referenceId: before.id }, orderBy: { createdAt: 'asc' } })
   // What came into our store goes out first; then what it settled is back on the unit's floor.
   for (const r of rows.filter((x) => Number(x.inQty) > 0)) {
@@ -7617,7 +7707,7 @@ router.post('/requisitions/:id/return', requirePermission(MODULE, 'create'), asy
   // Stickers are counted per requisition, so an earlier return's stickers
   // would use up this one's: each key is given what earlier returns already
   // have stickers for, plus what came back now.
-  const back = new Map<string, { itemId: string; warehouseId: string; ownership: (typeof mrLines)[number]['ownership']; ownerCustomerId: string | null; qty: number }>()
+  const back = new Map<string, { itemId: string; warehouseId: string; ownership: (typeof mrLines)[number]['ownership']; ownerCustomerId: string | null; qty: number; lotNo?: string | null }>()
   for (const l of data.lines) {
     const m = lineOf.get(l.lineId)
     if (!m) continue
@@ -7626,6 +7716,14 @@ router.post('/requisitions/:id/return', requirePermission(MODULE, 'create'), asy
     if (had) had.qty = round3(had.qty + l.qty)
     else back.set(k, { itemId: m.itemId, warehouseId: l.warehouseId, ownership: m.ownership, ownerCustomerId: m.ownerCustomerId, qty: l.qty })
   }
+  // What went back on its own sticker needs none; the rest takes the lot of the sticker it would have gone on.
+  for (const pb of result.putBack) {
+    const b = back.get([pb.itemId, pb.warehouseId, pb.ownership, pb.ownerCustomerId ?? ''].join('|'))
+    if (!b) continue
+    b.qty = round3(b.qty - pb.put)
+    b.lotNo ??= pb.lotNo
+  }
+  for (const [k, b] of back) if (b.qty <= 0.0005) back.delete(k)
   for (const b of back.values()) {
     const before = await prisma.stockPackage.aggregate({
       where: { sourceType: 'MR_RETURN', sourceId: req.params.id, itemId: b.itemId, warehouseId: b.warehouseId, ownership: b.ownership, ownerCustomerId: b.ownerCustomerId, status: { not: 'VOID' } },
