@@ -223,8 +223,9 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
       busy={saving}
     >
       <Section icon={Scissors} title="Issue details">
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="block sm:col-span-2">
+        {/* Two rows on one set of columns (22 Dec 2026): who, when and a note; the fabric, its lot and how much. */}
+        <div className="grid grid-cols-1 items-start gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-12">
+          <label className="block sm:col-span-2 lg:col-span-6">
             <span className="form-label">Cutting contractor</span>
             <ContractorPicker
               value={cutterName}
@@ -235,16 +236,16 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
             />
             {missingCutter && <span className="warn-text mt-1 block text-xs font-medium">Pick the cutting contractor, or add a new one.</span>}
           </label>
-          <label className="block">
+          <label className="block lg:col-span-3">
             <span className="form-label">Issued on</span>
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
-          <label className="block">
-            <span className="form-label">Lot no.</span>
-            <input className="form-input" value={lotNo} maxLength={60} onChange={(e) => setLotNo(e.target.value)} />
+          <label className="block lg:col-span-3">
+            <span className="form-label">Note</span>
+            <input className="form-input" value={notes} maxLength={1000} placeholder="Optional" onChange={(e) => setNotes(e.target.value)} />
           </label>
-          {/* The fabric two columns wide, so its code and name read whole (22 Dec 2026). */}
-          <label className="block sm:col-span-2">
+          {/* The fabric as wide as the contractor above it, so its code and name read whole. */}
+          <label className="block sm:col-span-2 lg:col-span-6">
             <span className="form-label">Fabric</span>
             <SmartSelect className="form-input" value={fabricItemId} onChange={(e) => setFabricItemId(e.target.value)} aria-label="Fabric">
               <option value="">—</option>
@@ -273,7 +274,11 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
               </span>
             )}
           </label>
-          <label className="block">
+          <label className="block lg:col-span-3">
+            <span className="form-label">Lot no.</span>
+            <input className="form-input" value={lotNo} maxLength={60} placeholder="As on the rolls" onChange={(e) => setLotNo(e.target.value)} />
+          </label>
+          <label className="block lg:col-span-3">
             <span className="form-label">Fabric given{fabric?.uom ? ` (${fabric.uom})` : ''}</span>
             <StepInput decimals className="form-input text-right tabular-nums" value={fabricGiven} placeholder="0" onValueChange={setFabricGiven} aria-label="Fabric given" />
             {/* What these pieces take (the work card's fabric a piece × the pieces issued now), one click to use it. */}
@@ -293,13 +298,9 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
               <span className="warn-text mt-1 block text-xs">{fabric?.free} {unit} left to give</span>
             ) : null}
           </label>
-          <div className="sm:col-span-2 lg:col-span-4">
+          <div className="sm:col-span-2 lg:col-span-12">
             <ColourFabricRule line={cutLine} fabric={fabric} reason={overrideReason} onReason={setOverrideReason} manager={manager} />
           </div>
-          <label className="block sm:col-span-2 lg:col-span-4">
-            <span className="form-label">Note</span>
-            <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
-          </label>
         </div>
         {!d.materials.issued && (
           <p className="warn-text mt-2 text-xs">Cutting starts once the store has issued the order’s materials. Raise the requisition on the manufacturing order and have it issued first.</p>
@@ -308,17 +309,17 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
 
       <Section icon={Scissors} title="Pieces to cut, by size">
         {/* The lay's plan first: ratio × layers fills the sizes below (a size typed by hand stays). */}
-        <div className="mb-3 grid grid-cols-1 items-start gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="block">
+        <div className="mb-3 grid grid-cols-1 items-start gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-12">
+          <label className="block lg:col-span-3">
             <span className="form-label">Ratio</span>
             <input className="form-input" value={ratio} maxLength={120} placeholder="M1 L2 XL2" onChange={(e) => setRatio(e.target.value)} />
           </label>
-          <label className="block">
+          <label className="block lg:col-span-3">
             <span className="form-label">Layers</span>
             {/* Part layers are allowed — 0.1, 0.25, 2.5 — to two decimals. */}
             <StepInput decimals className="form-input text-right tabular-nums" value={layers} placeholder="0" onValueChange={setLayers} aria-label="Layers" />
           </label>
-          <p className="text-muted-foreground self-end pb-2 text-xs sm:col-span-2">
+          <p className="text-muted-foreground self-end pb-2 text-xs sm:col-span-2 lg:col-span-6">
             {fromRatio && !byHand
               ? `Sizes filled from the ratio × ${layers} layers. Change any size to set it by hand.`
               : ratio.trim() && !ratioMap
@@ -420,6 +421,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
           initialValues={{ ...(addingContractor.trim() ? { name: addingContractor.trim() } : {}), operationIds: cutting?.operationId ? [cutting.operationId] : [], isActive: true }}
           title="Contractor"
           columns={3}
+          sheet
         />
       )}
     </FormFrame>

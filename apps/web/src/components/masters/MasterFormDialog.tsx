@@ -410,6 +410,11 @@ interface MasterFormDialogProps<T> {
   onCreated?: (row: T) => void
   /** Opened from inside another dialog, so it has to sit above that one. */
   stacked?: boolean
+  /**
+   * The purchase windows' look (22 Dec 2026, the owner, of the contractor form over Issue to cutting
+   * contractor): white boxes with a clear edge, round panel icons, the save once, at the foot. Off by default.
+   */
+  sheet?: boolean
   /** Opens an existing record in this form instead — "View / edit" on a look-alike found on Save. */
   onOpenExisting?: (row: Record<string, unknown>) => void
   /**
@@ -447,6 +452,7 @@ export function MasterFormDialog<T extends { id: string }>({
   initialValues,
   onCreated,
   stacked = false,
+  sheet = false,
   onOpenExisting,
   onUseExisting,
   onAddColour,
@@ -1179,13 +1185,13 @@ export function MasterFormDialog<T extends { id: string }>({
         // As tall as what it holds, up to the screen. A short master fills a
         // short card rather than a full-height one with a blank lower half.
         // One of a few fields, opened over another form, is narrower still.
-        className={`glass-card po-form flex max-h-full w-full ${wide ? 'max-w-6xl' : stacked && fields.length <= 4 ? 'max-w-2xl' : 'max-w-5xl'} flex-col self-center overflow-hidden`}
+        className={`glass-card po-form ${sheet ? 'purchase-sheet' : ''} flex max-h-full w-full ${wide ? 'max-w-6xl' : stacked && fields.length <= 4 ? 'max-w-2xl' : 'max-w-5xl'} flex-col self-center overflow-hidden`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
       >
         {/* Header: stays put while the body scrolls, so it is always clear what is being filled in. */}
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <HeaderIcon size={19} className="text-primary" />
@@ -1210,7 +1216,7 @@ export function MasterFormDialog<T extends { id: string }>({
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <div className="hidden md:block">{saveButton}</div>
+            {!sheet && <div className="hidden md:block">{saveButton}</div>}
             <button type="button" onClick={onClose} className="btn-ghost p-2" aria-label="Close">
               <X size={18} />
             </button>
@@ -1218,7 +1224,7 @@ export function MasterFormDialog<T extends { id: string }>({
         </div>
 
         {/* Body: the only thing that scrolls. */}
-        <div ref={bodyRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+        <div ref={bodyRef} className={`sheet-body flex-1 overflow-y-auto ${sheet ? 'space-y-4 px-5 py-4' : 'space-y-3 px-4 py-3'}`}>
           {formError && (
             <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
@@ -1275,7 +1281,7 @@ export function MasterFormDialog<T extends { id: string }>({
         </div>
 
         {/* Footer: always in reach, however long the form. */}
-        <div className="border-border flex shrink-0 items-center justify-end gap-2 border-t px-5 py-3">
+        <div className={`sheet-foot border-border flex shrink-0 items-center justify-end gap-2 border-t px-5 ${sheet ? 'py-3.5' : 'py-3'}`}>
           {activeField && (
             <label className="text-foreground mr-auto flex cursor-pointer select-none items-center gap-2 text-sm">
               <input
