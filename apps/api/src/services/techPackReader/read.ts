@@ -1,4 +1,4 @@
-import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError } from 'openai'
+import OpenAI, { APIConnectionError, APIConnectionTimeoutError, APIError, APIUserAbortError, OpenAIError } from 'openai'
 import type { Prisma, SampleTechPackRead } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import {
@@ -10,6 +10,7 @@ import {
   type TechPackReading,
 } from '@ld-erp/shared'
 import { AppError } from '../../middleware/errorHandler'
+import { logger } from '../../utils/logger'
 import type { AuthRequest } from '../../middleware/auth'
 import { getReaderConfig } from '../../lib/aiConfig'
 import { readObjectBytes } from '../../lib/storage'
@@ -87,22 +88,38 @@ const tooBig = () => new AppError('Files over 20 MB cannot be read.', 400, 'FILE
 const aboutModel = (sentence: string, modelId: string, code: string, status = 502) =>
   new AppError(`${sentence} (model: ${modelId})`, status, code)
 
-/** What went wrong at OpenRouter, in a sentence of ours. */
-function providerError(e: unknown, modelId: string): AppError {
+/** OpenRouter refused because no provider that keeps no data is left. Only its own words about the data policy say so. */
+const DATA_POLICY = /data policy|data collection|privacy/i
+/** OpenRouter had no provider for the request: for example none that takes strict JSON or a PDF as it is sent. */
+const NO_PROVIDER = /no endpoints|no available provider|no provider/i
+
+/**
+ * What went wrong at OpenRouter, in a sentence of ours. Only the SDK's own
+ * errors come here; anything else is a bug in this server and is not turned
+ * into advice to try again.
+ */
+function providerError(e: OpenAIError, modelId: string): AppError {
   if (e instanceof APIConnectionTimeoutError || e instanceof APIUserAbortError)
     return aboutModel(SAYS.timeout, modelId, 'READ_TIMEOUT', 504)
   if (e instanceof APIError && typeof e.status === 'number') {
     const status = e.status
-    if (status === 402) return aboutModel(SAYS.credit, modelId, 'READ_NO_CREDIT')
-    if (status === 403 || status === 429) return aboutModel(SAYS.limited, modelId, 'READ_RATE_LIMITED')
-    if (status === 401)
-      return aboutModel('OpenRouter did not accept the key. An admin can replace it in Settings → Assistant.', modelId, 'READ_KEY_REFUSED')
-    // No provider is left once ones that keep data are ruled out. Never tried again without that rule.
-    if ((status === 404 || status === 400) && /endpoints|data policy/i.test(e.message))
+    // Never tried again with data collection allowed. Said only when OpenRouter says it was the data policy:
+    // a claim that the file was not sent because of privacy must not be made about any other refusal.
+    if (DATA_POLICY.test(e.message))
       return new AppError(
         `No provider of ${modelId} promises not to keep the file, so it was not sent. Pin another model in Settings → Assistant.`,
         502,
         'READ_NO_PROVIDER',
+      )
+    if (status === 402) return aboutModel(SAYS.credit, modelId, 'READ_NO_CREDIT')
+    if (status === 403 || status === 429) return aboutModel(SAYS.limited, modelId, 'READ_RATE_LIMITED')
+    if (status === 401)
+      return aboutModel('OpenRouter did not accept the key. An admin can replace it in Settings → Assistant.', modelId, 'READ_KEY_REFUSED')
+    if ((status === 404 || status === 400 || status === 503) && NO_PROVIDER.test(e.message))
+      return new AppError(
+        `No provider of ${modelId} can read this file with the settings the reader needs. Pin another model in Settings → Assistant.`,
+        502,
+        'READ_NO_CAPABLE_PROVIDER',
       )
     if (status === 404)
       return new AppError(`OpenRouter does not know ${modelId}. Pin another model in Settings → Assistant.`, 502, 'READ_NO_MODEL')
@@ -113,6 +130,23 @@ function providerError(e: unknown, modelId: string): AppError {
   if (e instanceof APIConnectionError)
     return aboutModel('Could not reach OpenRouter. Try Read again in a minute.', modelId, 'READ_UNREACHABLE')
   return aboutModel('The read failed. Try Read again in a minute.', modelId, 'READ_FAILED')
+}
+
+/**
+ * One line in the server's log for a read OpenRouter did not answer: the
+ * sentence on the screen says what to do, this says what happened. The key is
+ * taken out of anything OpenRouter said (it can echo it), and neither the
+ * request nor the file is ever written.
+ */
+function logFailedRead(e: OpenAIError, modelId: string, key: string): void {
+  const plain = (text: string) =>
+    (key ? text.split(key).join('[key]') : text).replace(/\s+/g, ' ').trim().slice(0, 500)
+  const status = e instanceof APIError && e.status !== undefined ? e.status : 'none'
+  const code = e instanceof APIError && e.code != null ? ` code=${plain(String(e.code))}` : ''
+  const cause = e.cause instanceof Error ? ` cause=${plain(e.cause.message)}` : ''
+  logger.error(
+    `Tech pack read failed: model=${modelId} status=${status} error=${e.constructor.name}${code} message=${plain(e.message)}${cause}`,
+  )
 }
 
 // ── The request to OpenRouter ───────────────────────────────────────────────
@@ -239,6 +273,9 @@ export async function readTechPack(requestId: string, attachmentId: string, acto
   try {
     completion = await client.chat.completions.create(chatBody(model.id, { name: file.fileName, type, bytes }) as unknown as ChatParams) as OpenAI.Chat.ChatCompletion
   } catch (e) {
+    // Only OpenRouter's side is turned into a sentence. A TypeError or the like is a bug here: it goes up as it is.
+    if (!(e instanceof OpenAIError)) throw e
+    logFailedRead(e, model.id, config.apiKey)
     throw providerError(e, model.id)
   }
   const seconds = Math.round((Date.now() - started) / 1000)

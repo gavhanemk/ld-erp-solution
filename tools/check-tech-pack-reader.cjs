@@ -728,6 +728,9 @@ async function main() {
 
     // ---- reading a file ----
     const { checkReading, TECH_PACK_READING_JSON_SCHEMA, TECH_PACK_READING_PROMPT } = require('../packages/shared/src/techPackReading.ts')
+    // The reader logs each failed read; nothing here is for the console or a log file, and the checks that care capture it.
+    const { logger } = require('../apps/api/src/utils/logger.ts')
+    logger.silent = true
     const READ_KEY = 'sk-or-v1-readkey9z'
     const MODEL = 'read/model-one'
     const MB = 1024 * 1024
@@ -1081,10 +1084,13 @@ async function main() {
       assert.equal((await turnedAway(sample, pdf, 502)).message, noProvider)
       assert.equal(chatCalls().length, 1, 'no second try with data collection allowed')
       assert.equal(chatCalls()[0].json.provider.data_collection, 'deny')
-      await readerWith(chatFails(400, 'Provider routing: no endpoints available for this request'))
-      assert.equal((await turnedAway(sample, pdf, 502)).message, noProvider)
-      assert.equal(chatCalls().length, 1)
       await readerWith(chatFails(400, 'Bad request. Your data policy says no.'))
+      assert.equal((await turnedAway(sample, pdf, 502)).message, noProvider)
+      // Whatever the status: it is the words about the data policy that say so.
+      await readerWith(chatFails(503, 'No endpoints found matching your data policy'))
+      assert.equal((await turnedAway(sample, pdf, 502)).message, noProvider)
+      assert.equal(chatCalls().length, 1, 'a 503 is not tried again either')
+      await readerWith(chatFails(404, 'No allowed providers: your privacy settings exclude all of them'))
       assert.equal((await turnedAway(sample, pdf, 502)).message, noProvider)
       // A 404 that says nothing about endpoints or a data policy is a model OpenRouter does not know.
       await readerWith(chatFails(404, 'Model not found'))
@@ -1100,6 +1106,115 @@ async function main() {
       const slow = await turnedAway(sample, pdf, 504, 'READ_TIMEOUT')
       assert.equal(slow.message, `The model took longer than 2 minutes and was stopped. (model: ${MODEL})`)
       assert.equal(chatCalls().length, 1, 'a timeout is not tried again either')
+    })
+
+    await check('read: a parameter refusal is not called a privacy refusal', async () => {
+      // With require_parameters on, OpenRouter also refuses when no provider takes strict JSON or a PDF as sent.
+      // That says nothing about privacy, and must not be reported as if it did.
+      const noCapable = `No provider of ${MODEL} can read this file with the settings the reader needs. Pin another model in Settings → Assistant.`
+      const privacy = `No provider of ${MODEL} promises not to keep the file, so it was not sent. Pin another model in Settings → Assistant.`
+      for (const [status, message] of [
+        [404, 'No endpoints found that support the requested parameters'],
+        [400, 'Provider routing: no endpoints available for this request'],
+        [503, 'No available provider supports response_format json_schema'],
+        [404, 'No provider found for this model with these parameters'],
+      ]) {
+        await readerWith(chatFails(status, message))
+        const body = await turnedAway(sample, pdf, 502, 'READ_NO_CAPABLE_PROVIDER')
+        assert.equal(body.message, noCapable, `${status} ${message}`)
+        assert.notEqual(body.message, privacy)
+        assert.equal(chatCalls().length, 1, 'never tried again, with data collection allowed or otherwise')
+        assert.equal(chatCalls()[0].json.provider.data_collection, 'deny')
+      }
+      // The same refusal worded about the data policy is the privacy one, at any status.
+      for (const status of [404, 400, 503]) {
+        await readerWith(chatFails(status, 'No endpoints found matching your data policy'))
+        const body = await turnedAway(sample, pdf, 502, 'READ_NO_PROVIDER')
+        assert.equal(body.message, privacy, String(status))
+        assert.equal(chatCalls().length, 1)
+      }
+      // A 503 that is only an outage stays an outage.
+      await readerWith(chatFails(503, 'Service unavailable'))
+      assert.match((await turnedAway(sample, pdf, 502, 'READ_PROVIDER_ERROR')).message, /^OpenRouter answered with an error \(503\)/)
+    })
+
+    await check('read: an unexpected failure is not "try again"', async () => {
+      // Not OpenRouter's doing: the SDK call itself blows up with a plain TypeError, as a bug here would.
+      const { Completions } = require('openai/resources/chat/completions/completions')
+      const was = Completions.prototype.create
+      const lines = []
+      const wasLog = logger.error
+      logger.error = (line) => lines.push(String(line))
+      Completions.prototype.create = function () {
+        throw new TypeError('x is not a function')
+      }
+      try {
+        await readerWith(chatOk(JSON.stringify(ANSWER)))
+        const body = await turnedAway(sample, pdf, 500)
+        assert.equal(body.message, 'x is not a function', 'it goes up as it is, for the error handler to answer with a 500')
+        assert.notEqual(body.code, 'READ_FAILED')
+        assert.ok(!/Try Read again/.test(body.message))
+        assert.equal(chatCalls().length, 0)
+        assert.deepEqual(lines, [], 'a bug is the error handler\'s to log, with its stack; this is not an OpenRouter failure')
+      } finally {
+        Completions.prototype.create = was
+        logger.error = wasLog
+      }
+      // A plain failure while fetching the file is no different.
+      const storage = require('../apps/api/src/lib/storage.ts')
+      const wasRead = storage.readObjectBytes
+      storage.readObjectBytes = async () => {
+        throw new Error('disk exploded')
+      }
+      try {
+        await readerWith(chatOk(JSON.stringify(ANSWER)))
+        const body = await turnedAway(sample, pdf, 500)
+        assert.equal(body.message, 'disk exploded')
+        assert.equal(chatCalls().length, 0)
+      } finally {
+        storage.readObjectBytes = wasRead
+      }
+    })
+
+    await check('read: a failed read is logged without the key', async () => {
+      const lines = []
+      const wasLog = logger.error
+      logger.error = (line) => lines.push(String(line))
+      try {
+        // OpenRouter's message echoes the key; its body also carries more than the message.
+        await readerWith((seen, res) =>
+          sendJson(res, 402, { error: { message: `Insufficient credits for key ${READ_KEY}`, code: 402, metadata: { raw: 'BODY-ONLY-MARKER' } } }),
+        )
+        const body = await turnedAway(sample, pdf, 502, 'READ_NO_CREDIT')
+        assert.equal(lines.length, 1, 'one line for one failed read')
+        const line = lines[0]
+        assert.ok(line.includes(`model=${MODEL}`), line)
+        assert.ok(line.includes('status=402'), line)
+        assert.ok(line.includes('error=APIError'), line)
+        assert.ok(line.includes('code=402'), line)
+        assert.ok(line.includes('Insufficient credits for key [key]'), 'what OpenRouter said, with the key taken out: ' + line)
+        assert.ok(!line.includes(READ_KEY), 'the key is not in the log')
+        assert.ok(!line.includes('BODY-ONLY-MARKER'), 'nor is the rest of OpenRouter\'s body')
+        assert.ok(!line.includes('base64') && !line.includes(PDF_BYTES.toString('base64')), 'nor the file or the request')
+        assert.ok(!body.message.includes('Insufficient'), 'and the screen still gets only our sentence')
+
+        // A dropped line names its class and says nothing more than the SDK knows.
+        lines.length = 0
+        await readerWith((seen, res) => res.destroy())
+        await turnedAway(sample, pdf, 502, 'READ_UNREACHABLE')
+        assert.equal(lines.length, 1)
+        assert.ok(lines[0].includes('status=none') && lines[0].includes('error=APIConnectionError'), lines[0])
+        assert.ok(!lines[0].includes(READ_KEY))
+
+        // A refusal that never reached OpenRouter has nothing of OpenRouter's to log.
+        lines.length = 0
+        await readerWith(chatOk(JSON.stringify(ANSWER)))
+        await saveReaderConfig(companyId, { enabled: false })
+        await turnedAway(sample, pdf, 409, 'READER_OFF')
+        assert.deepEqual(lines, [])
+      } finally {
+        logger.error = wasLog
+      }
     })
 
     await check('read: cut-off and unusable answers', async () => {
