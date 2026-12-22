@@ -1138,16 +1138,12 @@
   .purchase-sheet .sheet-foot :is(.btn-primary, .btn-secondary) {
     @apply h-11 rounded-xl px-5 text-[15px];
   }
-  /* A table whose boxes sit quiet (the BOM's colours, 22 Dec 2026, the owner: "box inside box looking
-     cluttered"): no lines between its columns, only between its rows, and each box a soft fill with no
-     edge until it is pointed at or typed in. A box asking for something (amber edge) keeps its edge. */
+  /* A table of boxes (the BOM's colours, 22 Dec 2026, the owner: "box inside box looking cluttered"):
+     no lines between its columns, only between its rows. The boxes keep their edge, as on every
+     form (the owner, the same day: "give borders to these boxes"). */
   .purchase-sheet .sheet-table.quiet-cells th + th,
   .purchase-sheet .sheet-table.quiet-cells td + td {
     border-left: 0;
-  }
-  .purchase-sheet .quiet-cells .form-input:not(:hover):not(:focus):not(:focus-within):not(.border-accent):not(:disabled) {
-    border-color: transparent;
-    background: hsl(var(--secondary) / 0.7);
   }
 
   /* Divider */
