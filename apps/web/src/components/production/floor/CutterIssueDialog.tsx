@@ -392,18 +392,9 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
           </p>
         ) : (
           <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <p className="text-muted-foreground text-sm">
-                The rolls the store issued to this order. Tick each one handed to {cutterName.trim() || 'the contractor'}: they are theirs once you issue.
-              </p>
-              <button
-                type="button"
-                className="btn-secondary h-8 px-3 text-xs"
-                onClick={() => setRollIds(rollIds.length === givable.length ? [] : givable.map((r) => r.id))}
-              >
-                {rollIds.length === givable.length ? 'Untick all' : `Tick all ${givable.length}`}
-              </button>
-            </div>
+            <p className="text-muted-foreground text-sm">
+              The rolls the store issued to this order. Tick each one handed to {cutterName.trim() || 'the contractor'}: they are theirs once you issue.
+            </p>
             <div className="border-border overflow-x-auto rounded-lg border">
               <table className="data-table w-full table-fixed text-sm">
                 <colgroup>
@@ -416,7 +407,19 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
                 </colgroup>
                 <thead>
                   <tr className="bg-secondary">
-                    <th aria-label="Given" />
+                    {/* Select all: every roll, or none; a dash while only some are ticked. */}
+                    <th>
+                      <input
+                        type="checkbox"
+                        className="accent-primary h-4 w-4 align-middle"
+                        aria-label={rollIds.length === givable.length ? 'Untick every roll' : 'Tick every roll'}
+                        checked={rollIds.length > 0 && rollIds.length === givable.length}
+                        ref={(el) => {
+                          if (el) el.indeterminate = rollIds.length > 0 && rollIds.length < givable.length
+                        }}
+                        onChange={() => setRollIds(rollIds.length === givable.length ? [] : givable.map((r) => r.id))}
+                      />
+                    </th>
                     <th>Roll</th>
                     <th>Lot no.</th>
                     <th style={{ textAlign: 'right' }}>On the roll</th>
