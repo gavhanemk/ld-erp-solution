@@ -1,5 +1,6 @@
 'use client'
 import { BomReusePanel, type BomReuseHandle } from './BomReusePanel'
+import type { BomCopyPlan, CopyNote } from './BomCopyDialog'
 // Loaded when first opened: a new routing for this style, made over this form.
 const RoutingFormDialog = dynamic(() => import('./RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
 // Loaded when first opened: an item's own Variants window, to add a colour Split by colour did not find.
@@ -92,6 +93,8 @@ export interface BomLine {
     name: string
     standardRate: string | number | null
     uom?: { symbol: string } | null
+    /** A colour variant's parent (FAB-002 for FAB-002/WT): a copy matches the new style's colours by it. */
+    parentItemId?: string | null
   }
 }
 
@@ -163,6 +166,8 @@ export interface Bom {
     brandType: string
     sizeGroupId: string | null
     colors: string[]
+    /** Its garment type: BOMs to copy from are offered first among the same garment's. */
+    category?: string | null
     /** DEVELOPMENT: a sample's BOM, approved after its handover (16 Dec 2026). */
     stage?: string
     /** The BOM's brand: its style's. A BOM has none of its own. */
@@ -236,6 +241,8 @@ interface StyleOption {
   sizeGroupId?: string | null
   /** The style's brand, which is the BOM's too: a BOM has no brand of its own. */
   brand?: { id: string; name: string } | null
+  /** Its garment type: BOMs to copy from are offered first among the same garment's. */
+  category?: string | null
 }
 
 /** A size of the style's run, in its order. */
@@ -679,6 +686,8 @@ export function BomFormDialog({
   const [menu, setMenu] = useState<{ kind: 'material' | 'line' | 'copy'; key: string } | null>(null)
   const [busyGroup, setBusyGroup] = useState<string | null>(null)
   const variantCache = useRef(new Map<string, Map<string, ItemOption>>())
+  /** Each parent's variants, all of them: an item in colours and sizes has several in one colour. */
+  const variantList = useRef(new Map<string, ItemOption[]>())
   /** What the selection bar of a colour-wise material applies, and the colours a line is copied to. */
   const [applyQty, setApplyQty] = useState('')
   const [applyRate, setApplyRate] = useState('')
@@ -1384,6 +1393,8 @@ export function BomFormDialog({
     })
     const found = new Map(res.data.filter((v) => v.color).map((v) => [colourKey(v.color!), v]))
     variantCache.current.set(parentId, found)
+    // Every variant too: an item in colours and sizes (buttons, 14L and 18L) has several in one colour.
+    variantList.current.set(parentId, res.data)
     return found
   }
 
@@ -1396,8 +1407,8 @@ export function BomFormDialog({
    * item with no variants comes across as it is; a colour with no variant
    * waits, amber, for one to be made in the item's own Variants window.
    */
-  const lineFor = async (base: EditLine, colour: string): Promise<EditLine> => {
-    const item = itemsById.get(base.componentItemId)
+  const lineFor = async (base: EditLine, colour: string, given?: ItemOption): Promise<EditLine> => {
+    const item = given ?? itemsById.get(base.componentItemId)
     const parentId = item?.parentItemId ?? base.pending?.parentId ?? null
     const fresh: EditLine = { ...base, rowKey: nextRowKey++, colors: [colour], pending: undefined, contrast: false }
     if (!parentId) {
@@ -1407,7 +1418,12 @@ export function BomFormDialog({
       if (item && c && colourKey(c) !== colourKey(colour)) return { ...fresh, componentItemId: '', carried: nothingCarried }
       return fresh
     }
-    const v = (await variantsByColour(parentId)).get(colourKey(colour))
+    const byColour = (await variantsByColour(parentId)).get(colourKey(colour))
+    // Its own size in the other colour (18L stays 18L, 22 Dec 2026), where the item comes in sizes; else any in that colour.
+    const sized = item?.size
+      ? (variantList.current.get(parentId) ?? []).find((x) => x.color && colourKey(x.color) === colourKey(colour) && (x.size ?? '').trim().toLowerCase() === item.size!.trim().toLowerCase())
+      : undefined
+    const v = sized ?? byColour
     const parentCode = item?.parentItem?.code ?? base.pending?.parentCode ?? item?.code.split('/')[0] ?? ''
     if (!v) return { ...fresh, componentItemId: '', pending: { parentId, parentCode, colour } }
     const at = placeOf(v)
@@ -1996,6 +2012,101 @@ export function BomFormDialog({
     setCurrent(res.data)
     setRevisedFrom(b.version)
     return { draft: res.data, from: b.version }
+  }
+
+  /*
+   * A BOM to copy from, matched to this one (22 Dec 2026, the owner: "BOMs should be copied intelligently rather
+   * than blindly"). Worked out before anything is copied, for the window to show, and copied only on its word:
+   *  - a material for all colours comes across as it is;
+   *  - a colour-wise material: each of this BOM's colours takes the line for the same colour where the source has
+   *    one, else the same item's variant in that colour (FAB-002/YL for YELLOW), else a line waiting, amber, for
+   *    that variant to be made; the source's colours this BOM does not have are left out, not made common;
+   *  - each line at its item's standard rate today (the source's rate only where an item has none);
+   *  - labour, job work and overheads as they are; the selling price worked out again from the margin.
+   */
+  const planCopy = async (source: Bom): Promise<BomCopyPlan> => {
+    const notes: CopyNote[] = []
+    const target = colours
+    if (!styleId || !target.length) {
+      return { notes, blocked: 'Pick the style and its colours on the BOM first, so the copy can match them.', apply: () => {} }
+    }
+    const theirs = new Map<string, ItemOption>()
+    for (const l of source.lines ?? []) if (l.componentItem) theirs.set(l.componentItem.id, l.componentItem as unknown as ItemOption)
+    const variantOf = (id: string) => {
+      for (const m of variantCache.current.values()) for (const v of m.values()) if (v.id === id) return v
+      return undefined
+    }
+    const itemOf = (id: string) => itemsById.get(id) ?? theirs.get(id) ?? variantOf(id)
+    const base = toEditLines(source.lines ?? [])
+    const order: string[] = []
+    for (const l of base) if (!order.includes(l.group)) order.push(l.group)
+    const out: EditLine[] = []
+    let common = 0
+    for (const g of order) {
+      const ls = base.filter((l) => l.group === g)
+      const name = itemOf(ls[0].componentItemId)?.name ?? 'A material'
+      if (!ls.some((l) => l.colors.length)) {
+        out.push(...ls)
+        common += 1
+        continue
+      }
+      const same: string[] = []
+      const matched: string[] = []
+      const waiting: string[] = []
+      const toPick: string[] = []
+      for (const t of target) {
+        const own = ls.find((l) => l.colors.some((c) => colourKey(c) === colourKey(t)))
+        if (own) {
+          out.push({ ...own, rowKey: nextRowKey++, colors: [t] })
+          same.push(t)
+          continue
+        }
+        const from = ls.find((l) => l.componentItemId) ?? ls[0]
+        const line = await lineFor(from, t, itemOf(from.componentItemId))
+        out.push(line)
+        if (line.pending) waiting.push(`${t} (no ${t} variant of ${line.pending.parentCode} yet: add it on its line)`)
+        else if (!line.componentItemId) toPick.push(t)
+        else matched.push(`${t} → ${itemOf(line.componentItemId)?.code ?? 'its variant'}`)
+      }
+      const left = [...new Set(ls.flatMap((l) => l.colors))].filter((c) => !target.some((t) => colourKey(t) === colourKey(c)))
+      if (same.length) notes.push({ tone: 'ok', text: `${name}: ${same.join(', ')} as on it` })
+      if (matched.length) notes.push({ tone: 'ok', text: `${name}: matched by colour — ${matched.join(', ')}` })
+      if (waiting.length) notes.push({ tone: 'warn', text: `${name}: ${waiting.join('; ')}` })
+      if (toPick.length) notes.push({ tone: 'warn', text: `${name}: ${toPick.join(', ')} needs its own item: pick it on its line` })
+      if (left.length) notes.push({ tone: 'drop', text: `${name}: ${left.join(', ')} left out — ${style?.code ?? 'this style'} has no ${left.join(' or ')}` })
+    }
+    if (common) notes.unshift({ tone: 'ok', text: `${common} ${common === 1 ? 'material' : 'materials'} for all colours, as on it` })
+    // Today's rates: an item's standard rate; the copied rate only where the item has none.
+    const priced = out.map((l) => (itemOf(l.componentItemId)?.standardRate != null ? { ...l, unitCost: '' } : l))
+    notes.push({ tone: 'info', text: "Rates: each item's standard rate today (the copied rate only where an item has none)" })
+    const costs = source.costLines ?? []
+    if (costs.length) notes.push({ tone: 'info', text: `Labour, job work and overheads: ${costs.length} ${costs.length === 1 ? 'row' : 'rows'} as on it` })
+    notes.push({
+      tone: 'info',
+      text: source.marginPercent != null ? `Selling price: worked out again from its ${Number(source.marginPercent)}% margin` : 'Selling price: set it on the Pricing step',
+    })
+    const waitingAny = priced.some((l) => l.pending)
+    return {
+      notes,
+      apply: () => {
+        setCopySource(source)
+        setItems((previous) => {
+          const known = new Set(previous.map((i) => i.id))
+          return [...previous, ...[...theirs.values()].filter((i) => !known.has(i.id))]
+        })
+        setNotes(source.notes ?? '')
+        setLines(priced.length ? priced : [blankLine()])
+        setOpenGroups(new Set())
+        setPicked(new Set())
+        setCostRows(costs.map((c) => ({ rowKey: nextRowKey++, kind: c.kind, name: c.name, departmentId: c.departmentId ?? '', basis: c.basis, value: plain(c.value) })))
+        setMargin(plain(source.marginPercent))
+        setPrice('')
+        setPriceSource('margin')
+        setError(null)
+        setNotice(`Copied from ${source.style?.code ?? 'a BOM'} v${source.version}, matched to ${target.join(', ')}.${waitingAny ? ' Amber lines wait for a colour variant: add it on the line.' : ''}`)
+        setStep(1)
+      },
+    }
   }
 
   const loadSource = (source: Bom) => {
@@ -4266,8 +4377,8 @@ export function BomFormDialog({
           </span>
         </>
       }
-      // The whole width beside the sidebar, as the order forms: the component lines need it.
-      width="max-w-none"
+      // Beside the sidebar, about 2 cm in from each side (22 Dec 2026, the owner: "so it will look elegant"); a phone keeps the full width.
+      width="sm:max-w-[calc(100%-9.5rem)]"
       // The purchase windows' look, the save at the foot only (owner, 22 Dec 2026).
       sheet
       primaryInHeader={false}
@@ -4376,6 +4487,7 @@ export function BomFormDialog({
       )}
 
       {step === 1 && !current && <BomReusePanel key={copyVersion} ref={reuseRef} styleId={styleId} color={color} colours={colours} source={copySource} disabled={saving} onCopy={loadSource}
+        planCopy={planCopy} target={{ styleCode: style?.code ?? null, garment: style?.category ?? null, colours }}
         itemLabels={Object.fromEntries(items.map(i => [i.id, { name: i.name, shade: itemShade(i), unit: i.uom?.symbol, category: [i.category?.parent?.name, i.category?.name].filter(Boolean).join(' / ') }]))}
         processLabels={Object.fromEntries(departments.map(d => [d.id, d.name]))}
         lines={lines.filter(l => l.componentItemId).map(l => ({ componentItemId: l.componentItemId, departmentId: l.departmentId || null,

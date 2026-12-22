@@ -3807,6 +3807,8 @@ const bomInclude = {
       brandType: true,
       sizeGroupId: true,
       colors: true,
+      // Its garment type: a BOM to copy from is offered first among the same garment's (22 Dec 2026).
+      category: true,
       // In sampling or production: a sample's BOM is marked (16 Dec 2026, part 2).
       stage: true,
       brand: { select: { id: true, name: true } },
@@ -3847,7 +3849,8 @@ const bomInclude = {
     include: {
       componentItem: {
         // With its design and colour: several fabric items share a name.
-        select: { id: true, code: true, name: true, standardRate: true, uom: true, category: { include: { parent: true } }, ...ITEM_SHADE },
+        // Its parent (a colour variant's): copying a BOM matches a fabric to the new style's colours by it (22 Dec 2026).
+        select: { id: true, code: true, name: true, standardRate: true, uom: true, parentItemId: true, category: { include: { parent: true } }, ...ITEM_SHADE },
       },
       department: { select: { id: true, code: true, name: true } },
       sizes: {

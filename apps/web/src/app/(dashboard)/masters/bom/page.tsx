@@ -712,9 +712,8 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
     ...(mayApprove ? [{ key: 'approve', label: 'Approve', icon: <CheckCircle2 size={14} />, onClick: onApprove }] : []),
     { key: 'copy', label: 'Copy to a new version or colour', icon: <Copy size={14} />, onClick: onCopy },
     ...(bom.status === 'OBSOLETE' && onRestore ? [{ key: 'restore', label: 'Restore as new version', icon: <RotateCcw size={14} />, onClick: onRestore }] : []),
-    ...(bom.status !== 'OBSOLETE' || bom.isActive
-      ? [{ key: 'retire', label: 'Make obsolete', icon: <Ban size={14} />, onClick: onRetire, danger: true }]
-      : []),
+    // Only a BOM still in use can be made obsolete; an obsolete one is offered Restore instead (22 Dec 2026).
+    ...(bom.status !== 'OBSOLETE' ? [{ key: 'retire', label: 'Make obsolete', icon: <Ban size={14} />, onClick: onRetire, danger: true }] : []),
     ...(onDelete ? [{ key: 'delete', label: 'Delete for good', icon: <Trash2 size={14} />, onClick: onDelete, danger: true }] : []),
   ]
 
