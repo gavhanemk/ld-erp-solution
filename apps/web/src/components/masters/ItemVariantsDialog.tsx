@@ -53,14 +53,8 @@ export function ItemVariantsDialog({
   onClose,
   onSaved,
   onRefused,
-  addColour,
 }: {
   item: { id: string }
-  /**
-   * Opened to add this colour (21 Dec 2026: from a BOM's colour line, or a new item that would be this one in
-   * another colour): it comes ticked, in whatever else the variants go by. Make still has to be pressed.
-   */
-  addColour?: string
   onClose: () => void
   onSaved: (message: string) => void
   /** Told why variants can't be made (it has stock, orders or open documents), for a screen to show it after the window (Opening Stock). */
@@ -122,31 +116,6 @@ export function ItemVariantsDialog({
   // The parameters its variants go by now, for its list of variants.
   const usedNow = data && data.variants.length ? data.parameters.filter((p) => data.variants.some((v) => v.values[p.id])) : used
   const extending = Object.keys(extend).length
-
-  // The colour it was opened to add, ticked each time the item is read (a read clears the ticks, and it is
-  // read again on opening and after each change) while it has no variant of that colour: with each of the
-  // other values its variants have (a fabric goes by colour only, so just that colour).
-  useEffect(() => {
-    if (!addColour || !data) return
-    const colour = used.find((p) => p.code === 'COLOUR')
-    const value = colour?.values.find((v) => v.name.trim().toLowerCase() === addColour.trim().toLowerCase())
-    if (!colour || !value || shape.shown.some((v) => v.values[colour.id]?.id === value.id)) return
-    const others = used.filter((p) => p.id !== colour.id)
-    const rest = others.length
-      ? [
-          ...new Map(
-            shape.shown
-              .map((v) => Object.fromEntries(others.map((p) => [p.id, v.values[p.id]?.id ?? ''])))
-              .filter((c) => Object.values(c).every(Boolean))
-              .map((c) => [JSON.stringify(c), c] as const),
-          ).values(),
-        ]
-      : [{}]
-    const add = rest.map((c) => ({ ...c, [colour.id]: value.id }))
-    if (add.length) setCells((s) => ({ ...s, add: [...s.add.filter((c) => c[colour.id] !== value.id), ...add] }))
-    // Once per read: `loads` moves with each one, and the ticks it set are not set again on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loads, addColour])
 
   // The cells ticked that are new, coded as the server will code them.
   const fresh = useMemo(() => {

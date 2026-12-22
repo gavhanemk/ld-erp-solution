@@ -682,7 +682,8 @@ export function BomFormDialog({
     flashTimer.current = setTimeout(() => setFlashText(null), 4000)
   }
   // The item whose own Variants window is open over this form, to add a colour Split by colour did not find.
-  // The item whose Variants window is open over the form; opened to add one colour, that colour and the line it is for.
+  // The item whose Variants window is open over the form; opened for one colour's line, that colour and the line, so
+  // the line takes the variant once the person has ticked it and pressed Make (nothing comes ticked: 22 Dec 2026).
   const [variantsFor, setVariantsFor] = useState<{ id: string; code: string; colour?: string; rowKey?: number } | null>(null)
   // A ⋯ menu closes on a click outside it, and on Escape — which then does not close the whole form.
   useEffect(() => {
@@ -4185,7 +4186,6 @@ export function BomFormDialog({
         // The item's own Variants window, over this form (21 Dec 2026): a missing colour is added there, never here.
         <ItemVariantsDialog
           item={{ id: variantsFor.id }}
-          addColour={variantsFor.colour}
           onClose={() => setVariantsFor(null)}
           onSaved={(message) => {
             const { id: parentId, code, colour, rowKey } = variantsFor
