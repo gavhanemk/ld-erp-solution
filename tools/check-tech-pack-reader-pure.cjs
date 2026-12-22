@@ -12,6 +12,7 @@ const {
   parseModelText,
 } = require('../packages/shared/src/techPackReading.ts')
 const { CONSTRUCTION_AREAS, ARTWORK_TECHNIQUES, TECH_PACK_MAX_ARTWORK } = require('../packages/shared/src/techPack.ts')
+const { READER_MAX_PROMPT_USD_PER_M, READER_RECHECK_MS, readingModels } = require('../apps/api/src/services/techPackReader/models.ts')
 
 let passed = 0
 const check = (label, fn) => {
@@ -317,6 +318,62 @@ check('prompt: says what the reader must and must not do', () => {
     assert.ok(p.includes(phrase), `the prompt never says "${phrase}"`)
   for (const area of CONSTRUCTION_AREAS) assert.ok(TECH_PACK_READING_PROMPT.includes(area), area)
   for (const technique of ARTWORK_TECHNIQUES) assert.ok(TECH_PACK_READING_PROMPT.includes(technique), technique)
+})
+
+// The reader's model list: which OpenRouter models can read a tech pack at all.
+// A model as OpenRouter's /models lists it; each check changes only what it tests.
+const openRouterModel = (id, over = {}) => ({
+  id,
+  name: id.split('/')[1],
+  pricing: { prompt: '0.000002', completion: '0.00001' },
+  architecture: { input_modalities: ['text', 'image', 'file'] },
+  supported_parameters: ['max_tokens', 'structured_outputs'],
+  expiration_date: null,
+  ...over,
+})
+
+check('models: kept only with file and image input and structured outputs', () => {
+  const list = [
+    openRouterModel('a/structured'),
+    openRouterModel('b/response-format', { supported_parameters: ['response_format'] }),
+    openRouterModel('c/no-file', { architecture: { input_modalities: ['text', 'image'] } }),
+    openRouterModel('d/no-image', { architecture: { input_modalities: ['text', 'file'] } }),
+    openRouterModel('e/no-structure', { supported_parameters: ['max_tokens', 'tools'] }),
+    openRouterModel('f/everything', {
+      architecture: { input_modalities: ['audio', 'file', 'image', 'text'] },
+      supported_parameters: ['tools', 'response_format', 'structured_outputs'],
+    }),
+  ]
+  assert.deepEqual(readingModels(list).map((m) => m.id), ['a/structured', 'b/response-format', 'f/everything'])
+  assert.deepEqual(readingModels(list)[0], { id: 'a/structured', name: 'structured', promptPrice: 0.000002, completionPrice: 0.00001 })
+})
+
+check('models: routers, :free, expiring and over-ceiling models are dropped', () => {
+  assert.equal(READER_MAX_PROMPT_USD_PER_M, 5)
+  assert.equal(READER_RECHECK_MS, 24 * 60 * 60 * 1000)
+  const list = [
+    openRouterModel('x/router', { pricing: { prompt: '-1', completion: '-1' } }),
+    openRouterModel('x/model:free', { pricing: { prompt: '0', completion: '0' } }),
+    openRouterModel('x/expiring', { expiration_date: '2027-01-31' }),
+    openRouterModel('x/six-dollars', { pricing: { prompt: '0.000006', completion: '0.00001' } }),
+    openRouterModel('x/five-dollars', { pricing: { prompt: '0.000005', completion: '0.00001' } }),
+    openRouterModel('x/plain'),
+  ]
+  assert.deepEqual(readingModels(list).map((m) => m.id), ['x/five-dollars', 'x/plain'])
+})
+
+check("models: keeps the list's order, whatever the scores say", () => {
+  const withIndex = (id, intelligence_index) => openRouterModel(id, { benchmarks: { artificial_analysis: { intelligence_index } } })
+  const a = openRouterModel('o/a')
+  const b = withIndex('o/b', 80)
+  const c = withIndex('o/c', 60)
+  assert.deepEqual(readingModels([a, b, c]).map((m) => m.id), ['o/a', 'o/b', 'o/c'])
+  assert.deepEqual(readingModels([c, a, b]).map((m) => m.id), ['o/c', 'o/a', 'o/b'])
+})
+
+check('models: an entry with fields missing is dropped, not thrown on', () => {
+  const list = [{ id: 'm/bare' }, { id: 'm/no-price', architecture: { input_modalities: ['file', 'image'] }, supported_parameters: ['structured_outputs'] }, null, openRouterModel('m/fine')]
+  assert.deepEqual(readingModels(list).map((m) => m.id), ['m/fine'])
 })
 
 console.log(`\n${passed} tech pack reader checks passed.`)
