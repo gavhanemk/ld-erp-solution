@@ -2512,7 +2512,7 @@ export function BomFormDialog({
     return (
       <Fragment key={l.rowKey}>
         <tr className={cn('border-b border-border/50', picked.has(l.rowKey) && 'bg-primary/5')} data-grid-row>
-          <td className="py-2 pl-3 pr-1 align-middle" data-grid-skip>
+          <td className="py-2.5 pl-3 pr-1 align-middle" data-grid-skip>
             <input
               type="checkbox"
               className="h-4 w-4"
@@ -2529,17 +2529,17 @@ export function BomFormDialog({
               }
             />
           </td>
-          <td className="px-2 py-2 align-middle">
+          <td className="px-2.5 py-2.5 align-middle">
             <span className="flex flex-wrap gap-1">
               {(cs.length ? cs : l.colors).map((c) => (
-                <span key={c} className="inline-flex items-center gap-1 rounded-full border border-border px-1.5 py-0.5 text-[11px] text-foreground">
+                <span key={c} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2 py-0.5 text-xs font-medium text-foreground">
                   <Dot name={c} />
                   {c}
                 </span>
               ))}
             </span>
           </td>
-          <td className="px-2 py-2 align-middle">
+          <td className="px-2.5 py-2.5 align-middle">
             {l.pending && !l.componentItemId ? (
               <p className="warn-text flex flex-wrap items-center gap-x-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs">
                 <span>
@@ -2554,7 +2554,14 @@ export function BomFormDialog({
             ) : (
               <>
                 {itemBox(l, label, `Pick ${cs.join(' and ')}'s own item…`)}
-                {it && itemShade(it) && <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{itemShade(it)}</p>}
+                {(() => {
+                  // "Colour: WHITE" again under WHITE's item says nothing new; a size or design no. still shows.
+                  const shade = itemShade(it)
+                    .split(' · ')
+                    .filter((x) => x && !(cs.length === 1 && x.toLowerCase() === `colour: ${cs[0].toLowerCase()}`))
+                    .join(' · ')
+                  return it && shade ? <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{shade}</p> : null
+                })()}
                 {(wrongFor(l).length > 0 || otherColourOf(l)) && (
                   // Another colour's item on this colour's line: a slip, or a contrast on purpose.
                   <label className={cn('mt-1 flex items-start gap-1.5 text-[11px]', l.contrast ? 'text-muted-foreground' : 'warn-text font-medium')} data-grid-skip>
@@ -2611,10 +2618,10 @@ export function BomFormDialog({
               </>
             )}
           </td>
-          <td className="px-2 py-2 align-middle">
+          <td className="px-2.5 py-2.5 align-middle">
             <span
               className={cn(
-                'whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
+                'inline-flex whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold',
                 mapping === 'auto'
                   ? 'bg-primary/10 text-primary'
                   : mapping === 'miss' || mapping === 'wrong'
@@ -2650,9 +2657,9 @@ export function BomFormDialog({
                         : 'Chosen by hand'}
             </span>
           </td>
-          <td className="px-2 py-2 align-middle">{qtyBox(l, label, p)}</td>
-          <td className="px-2 py-2 align-middle">{rateBox(l, label, p)}</td>
-          <td className="whitespace-nowrap px-2 py-2 text-right align-middle font-mono text-sm font-semibold text-foreground">
+          <td className="px-2.5 py-2.5 align-middle">{qtyBox(l, label, p)}</td>
+          <td className="px-2.5 py-2.5 align-middle">{rateBox(l, label, p)}</td>
+          <td className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-mono text-sm font-bold text-foreground">
             {p.wastage > 0 && (
               <span className="mr-1 font-sans text-xs font-normal text-accent" title={`Includes ${p.wastage}% wastage saved on this line earlier`}>
                 +{p.wastage}%
@@ -2660,7 +2667,7 @@ export function BomFormDialog({
             )}
             {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
           </td>
-          <td className="relative py-2 pl-1 pr-3 text-right align-middle" data-bom-menu data-grid-skip>
+          <td className="relative py-2.5 pl-1 pr-3 text-right align-middle" data-bom-menu data-grid-skip>
             {!frozen && (
               <>
                 {moreButton(`More for ${label}`, rowMenu || copyOpen, () => setMenu(rowMenu || copyOpen ? null : { kind: 'line', key: String(l.rowKey) }))}
@@ -2795,16 +2802,17 @@ export function BomFormDialog({
           </div>
         )}
         <div className="overflow-x-auto rounded-lg border border-border">
-          <table className="w-full min-w-[880px] table-fixed text-sm">
+          {/* Narrow columns kept narrow, so the item's name has the room (22 Dec 2026). */}
+          <table className="sheet-table w-full min-w-[760px] table-fixed text-sm">
             <colgroup>
               <col className="w-9" />
-              <col className="w-36" />
+              <col className="w-28" />
               <col />
-              <col className="w-[104px]" />
-              <col className="w-28" />
-              <col className="w-28" />
+              <col className="w-[120px]" />
               <col className="w-24" />
-              <col className="w-12" />
+              <col className="w-[104px]" />
+              <col className="w-[88px]" />
+              <col className="w-10" />
             </colgroup>
             <thead className="bg-secondary/60">
               <tr className="border-b border-border">
@@ -2896,12 +2904,12 @@ export function BomFormDialog({
           <button type="button" tabIndex={-1} onClick={toggle} className="flex min-w-0 items-center gap-2.5 text-left">
             <span
               aria-hidden="true"
-              className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border', item ? 'border-primary/20 bg-primary/10 text-primary' : 'border-border bg-secondary text-muted-foreground')}
+              className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border', item ? 'border-primary/20 bg-primary/10 text-primary' : 'border-border bg-secondary text-muted-foreground')}
             >
-              <Icon size={15} />
+              <Icon size={16} />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-foreground" title={name}>
+              <span className="block truncate text-[15px] font-semibold text-foreground" title={name}>
                 {name}
               </span>
               <span className="block truncate text-[11px] text-muted-foreground">{place || 'Pick its category and item'}</span>
@@ -2933,7 +2941,12 @@ export function BomFormDialog({
               </button>
             </div>
             <div className="min-w-0 text-xs text-muted-foreground">
-              {wise ? (
+              {wise && isOpen ? (
+                // Open, the table below lists the colours: the header says only how many are done (22 Dec 2026).
+                <span className={colours.every((c) => colourDone(c)) ? 'text-foreground' : 'text-accent'}>
+                  {colours.filter((c) => colourDone(c)).length} of {colours.length} colours ready
+                </span>
+              ) : wise ? (
                 <span className="flex flex-wrap gap-1">
                   {colours.map((c) => (
                     <span
@@ -2955,7 +2968,7 @@ export function BomFormDialog({
                 <span className="text-accent">Pick the item</span>
               )}
             </div>
-            <div className="whitespace-nowrap text-xs tabular-nums text-foreground md:text-right">
+            <div className="whitespace-nowrap text-sm font-medium tabular-nums text-foreground md:text-right">
               {!wise && first.componentItemId && first.qtyPerUnit.trim() === '' ? (
                 <span className="text-accent">no qty</span>
               ) : qtys.length === 1 ? (
@@ -2967,7 +2980,7 @@ export function BomFormDialog({
               )}
             </div>
             <div className="ml-auto text-right md:ml-0">
-              <span className="block whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-foreground">
+              <span className="block whitespace-nowrap font-mono text-base font-bold tabular-nums text-foreground">
                 {hasCost ? (lo === hi ? formatRupees(lo) : `${formatRupees(lo)}–${formatRupees(hi)}`) : '—'}
               </span>
               <span className="block text-[10px] text-muted-foreground">{wise ? 'by colour' : colours.length > 1 ? 'every colour' : 'a piece'}</span>
@@ -3031,8 +3044,8 @@ export function BomFormDialog({
         </button>
       )}
       {!frozen && (
-        <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={addMaterial}>
-          <Plus size={14} /> Add material
+        <button type="button" className="btn-secondary h-9 border-primary/50 px-3.5 text-sm font-semibold text-primary hover:bg-primary/5" onClick={addMaterial}>
+          <Plus size={15} /> Add material
         </button>
       )}
     </div>
@@ -3040,10 +3053,10 @@ export function BomFormDialog({
 
   /** Beside the materials: each colour's material for one piece, and the style's range and average. */
   const costPanel = (
-    <section className="rounded-xl border border-border bg-card" aria-label="Material per piece">
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
-        <h3 className="text-[15px] font-semibold text-foreground">Material per piece</h3>
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Live</span>
+    <section className="form-section rounded-2xl border border-border bg-card" aria-label="Material per piece">
+      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+        <h3 className="text-[15px] font-bold text-foreground">Material per piece</h3>
+        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">Live</span>
       </div>
       <div className="px-4 py-3">
         {perColour.length > 1 ? (
@@ -3089,9 +3102,9 @@ export function BomFormDialog({
 
   /** What is left to do, each a link to its material; the ones that stop the save shaded. */
   const finishPanel = (
-    <section className="rounded-xl border border-border bg-card" aria-label="To finish">
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
-        <h3 className="text-[15px] font-semibold text-foreground">To finish</h3>
+    <section className="form-section rounded-2xl border border-border bg-card" aria-label="To finish">
+      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+        <h3 className="text-[15px] font-bold text-foreground">To finish</h3>
         {issues.length > 0 && <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent">{issues.length}</span>}
       </div>
       <div className="space-y-1.5 px-4 py-3">
@@ -3216,8 +3229,8 @@ export function BomFormDialog({
             {styleId && colourOptions.length > 0 && (
               <p className="form-help">
                 {revising
-                  ? 'One BOM for every colour ticked. A change of colours, like any change here, is saved as a new version.'
-                  : 'One BOM for every colour ticked. Tick one to add it: each colour-wise material gets a line for it, its variant found by colour. Untick one and its lines are set aside, not lost.'}
+                  ? 'One BOM for every colour ticked.'
+                  : 'One BOM for every colour ticked. Untick one and its lines are set aside, not lost.'}
               </p>
             )}
             {Object.values(aside)
@@ -3269,7 +3282,7 @@ export function BomFormDialog({
               ))}
             </SmartSelect>
             <p className="form-help">
-              The size the quantities below are for. Pick one to give a line its own quantity for other sizes (By size, under the line's buttons).
+              The size the quantities below are for.
             </p>
           </div>
           <div>
@@ -3295,13 +3308,13 @@ export function BomFormDialog({
                 </option>
               ))}
             </SmartSelect>
-            <p className="form-help">The order of work this style goes through. If it has none, make one here with New routing.</p>
+            <p className="form-help">The order of work for this style.</p>
           </div>
         </div>
 
         {isEdit && (
           <p className="mt-3 text-xs text-muted-foreground">
-            The style is fixed once a BOM is made. To make this BOM for another style, copy it.
+            The style is fixed once a BOM is made; copy it to use it for another style.
           </p>
         )}
         {!isEdit && fabricHint && (
@@ -3332,10 +3345,11 @@ export function BomFormDialog({
       </Section>
 
       <Section icon={FileText} title="Notes">
+        <p className="mb-2 text-xs text-muted-foreground">For the cutting floor and the store: anything they should know about this BOM.</p>
         <textarea
           id="bom-notes"
           aria-label="Notes"
-          rows={2}
+          rows={3}
           className={field}
           placeholder="Anything the cutting floor or the store should know about this BOM"
           value={notes}
@@ -3385,7 +3399,7 @@ export function BomFormDialog({
 
     return (
       <div className="overflow-x-auto rounded-lg border border-border bg-card">
-        <table className="w-full min-w-[720px] table-fixed text-sm">
+        <table className="sheet-table w-full min-w-[720px] table-fixed text-sm">
           <colgroup>
             <col />
             {perPiece ? <col className="w-56" /> : <col className="w-72" />}
@@ -3630,7 +3644,7 @@ export function BomFormDialog({
         // a percentage overhead of that colour's own total — worked out as the server saves it.
         <Section icon={Layers} title="Cost per colour">
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-sm tabular-nums">
+            <table className="sheet-table w-full text-sm tabular-nums">
               <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2 text-left font-semibold">Colour</th>
@@ -3718,7 +3732,7 @@ export function BomFormDialog({
   /** Price by colour: each colour's cost, its own margin and price, and its profit. */
   const colourPriceTable = (
     <div className="overflow-x-auto rounded-lg border border-border">
-      <table className="w-full min-w-[680px] text-sm tabular-nums">
+      <table className="sheet-table w-full min-w-[680px] text-sm tabular-nums">
         <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
           <tr>
             <th className="px-3 py-2 text-left font-semibold">Colour</th>
@@ -3786,7 +3800,7 @@ export function BomFormDialog({
   /** One price on a colour-wise BOM: what each colour makes at it, its cost being its own. */
   const onePriceByColour = (
     <div className="overflow-x-auto rounded-lg border border-border">
-      <table className="w-full min-w-[560px] text-sm tabular-nums">
+      <table className="sheet-table w-full min-w-[560px] text-sm tabular-nums">
         <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
           <tr>
             <th className="px-3 py-2 text-left font-semibold">Colour</th>
@@ -3982,7 +3996,7 @@ export function BomFormDialog({
   const primaryButton = (
     <button
       type="button"
-      className="btn-primary"
+      className="btn-primary !h-12 !px-7 !text-base shadow-lg shadow-primary/25"
       onClick={submit}
       disabled={saving || (step === 3 && cost <= 0)}
       data-hotkey="save"
@@ -4005,12 +4019,32 @@ export function BomFormDialog({
       title={title}
       subtitle={
         <>
-          {statusBadge && <span className={cn(statusBadge.cls, 'mr-2 align-middle')}>{statusBadge.label}</span>}
-          {summary || 'Pick a style and colour, then list what goes into one piece.'}
+          {/* What it is, at a glance (owner, 22 Dec 2026): status, the style, its colours, the version. */}
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {statusBadge && <span className={statusBadge.cls}>{statusBadge.label}</span>}
+            {style ? (
+              <>
+                <span className="font-semibold text-foreground">{style.code}</span>
+                {style.name && <span className="text-muted-foreground">{style.name}</span>}
+                <span aria-hidden="true" className="text-border">|</span>
+                <span>
+                  {colours.length} {colours.length === 1 ? 'colour' : 'colours'}
+                </span>
+                {current && (
+                  <span className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">v{current.version}</span>
+                )}
+              </>
+            ) : (
+              summary || 'Pick a style and colour, then list what goes into one piece.'
+            )}
+          </span>
         </>
       }
       // The whole width beside the sidebar, as the order forms: the component lines need it.
       width="max-w-none"
+      // The purchase windows' look, the save at the foot only (owner, 22 Dec 2026).
+      sheet
+      primaryInHeader={false}
       primary={primaryButton}
       error={error}
       busy={saving}
@@ -4094,9 +4128,8 @@ export function BomFormDialog({
         <div className="flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
           <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
           <p className="text-sm text-foreground">
-            <b>This BOM is approved and in use.</b> Change its materials, costing or notes and the change is saved as a new version, a draft:
-            v{current?.version} stays in use until the new version is approved, and orders and MOs already made keep v{current?.version}.
-            {canCost ? ' Notes are part of it too. Only the price changes on this version.' : ' Notes are part of it too.'}
+            <b>Approved and in use.</b> A change here is saved as a new draft version; v{current?.version} stays in use, and orders already
+            made keep it, until the new one is approved.{canCost ? ' Only the price is changed on this version.' : ''}
           </p>
         </div>
       )}
