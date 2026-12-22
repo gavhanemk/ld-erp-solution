@@ -1158,6 +1158,28 @@ export function BomFormDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, guideIds])
 
+  /*
+   * The steps clickable (22 Dec 2026, the owner): one behind is gone back to, as Back does; one ahead is reached
+   * the way Save and continue reaches it, each step on the way saved in turn. Something refused on the way
+   * (an error said) stops it there.
+   */
+  const jumpTo = useRef<Step | null>(null)
+  useEffect(() => {
+    const target = jumpTo.current
+    if (!target) return
+    if (error) {
+      jumpTo.current = null
+      return
+    }
+    if (saving) return
+    if (step >= target) {
+      jumpTo.current = null
+      return
+    }
+    submitRef.current?.()
+  }, [step, saving, error])
+  const submitRef = useRef<(() => void) | null>(null)
+
   if (!open) return null
 
   // ── Materials ──────────────────────────────────────────────
@@ -2217,6 +2239,18 @@ export function BomFormDialog({
     })
   }
 
+  const goToStep = (target: Step) => {
+    if (saving || target === step) return
+    setError(null)
+    if (target < step) {
+      jumpTo.current = null
+      setStep(target)
+      return
+    }
+    jumpTo.current = target
+    submit()
+  }
+
   const submit = () => {
     if (step === 1) {
       // An approver looking at an approved BOM just moves on: nothing on this
@@ -2228,6 +2262,8 @@ export function BomFormDialog({
       else saveCosting()
     } else savePrice()
   }
+
+  submitRef.current = submit
 
   const title = isEdit ? 'Edit Bill of Materials' : 'New Bill of Materials'
   // The version is not edited here, but an open BOM still says which one it is.
@@ -4275,18 +4311,25 @@ export function BomFormDialog({
       }
     >
       <div ref={topRef} className="-mt-3 h-0" aria-hidden="true" />
-      {/* Where the person is, as the MO window's steps. Not clickable: each step saves on the way out. */}
+      {/* Where the person is, and a way to any step: one behind as Back, one ahead saving each step on the way (22 Dec 2026). */}
       {canCost && (
         <ol className="grid grid-cols-3 gap-1.5" aria-label="Steps">
           {STEPS.map((s) => {
             const done = step > s.id
             const active = step === s.id
             return (
-              <li
-                key={s.id}
-                aria-current={active ? 'step' : undefined}
-                className={cn('flex items-center gap-2.5 rounded-lg border bg-card px-3 py-2', active ? 'border-primary ring-1 ring-primary' : 'border-border')}
-              >
+              <li key={s.id} className="flex">
+                <button
+                  type="button"
+                  aria-current={active ? 'step' : undefined}
+                  disabled={saving}
+                  onClick={() => goToStep(s.id)}
+                  title={active ? undefined : s.id < step ? `Back to ${s.label}` : `Save and go to ${s.label}`}
+                  className={cn(
+                    'flex w-full items-center gap-2.5 rounded-lg border bg-card px-3 py-2 text-left transition-colors disabled:cursor-wait',
+                    active ? 'border-primary ring-1 ring-primary' : 'border-border hover:border-primary/60 hover:bg-primary/5',
+                  )}
+                >
                 <span
                   className={cn(
                     'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold',
@@ -4299,6 +4342,7 @@ export function BomFormDialog({
                   <span className={cn('block truncate text-sm font-semibold', active ? 'text-primary' : 'text-foreground')}>{s.label}</span>
                   <span className="block truncate text-[11px] text-muted-foreground">{s.hint}</span>
                 </span>
+                </button>
               </li>
             )
           })}
