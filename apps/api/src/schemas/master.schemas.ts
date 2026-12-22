@@ -869,7 +869,8 @@ export const updateHsnCodeSchema = hsnFields.partial().superRefine(slabBothOrNei
  * City and State (19 Dec 2026) pick a party's city and state from here
  * instead of each being typed afresh on every supplier, customer and agent.
  */
-export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT', 'WASH_CARE', 'CITY', 'STATE'] as const
+// OVERHEAD (22 Dec 2026): the names a BOM's overheads are picked from.
+export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT', 'WASH_CARE', 'CITY', 'STATE', 'OVERHEAD'] as const
 
 const dropdownFields = z.object({
   // Defaults to the only list there is, so a form that does not ask still

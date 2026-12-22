@@ -54,6 +54,7 @@ import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { itemFormFields, ITEM_TYPE_LABEL } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
 import { processFormFields } from '@/components/masters/processFormFields'
+import { OVERHEAD_LIST, overheadListFields } from '@/components/masters/overheadFields'
 import { BomReviewDialog } from '@/components/masters/BomReviewDialog'
 
 export interface BomLineSize {
@@ -716,6 +717,20 @@ export function BomFormDialog({
   }, [menu])
 
   const [costRows, setCostRows] = useState<EditCostRow[]>([])
+  // The names overheads are picked from (Masters → Dropdown Lists → Overheads, 22 Dec 2026), and one being added from a row.
+  const [overheadNames, setOverheadNames] = useState<string[]>([])
+  const [addingOverhead, setAddingOverhead] = useState<{ rowKey: number; typed: string } | null>(null)
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    api
+      .get<{ data: Array<{ label: string }> }>(`/masters/dropdown-values?list=${OVERHEAD_LIST}&active=true&sort=label&order=asc&limit=500`)
+      .then((r) => alive && setOverheadNames(r.data.map((v) => v.label)))
+      .catch(() => alive && setOverheadNames([]))
+    return () => {
+      alive = false
+    }
+  }, [open])
   const [routingPick, setRoutingPick] = useState('')
 
   const [margin, setMargin] = useState('')
@@ -1562,47 +1577,46 @@ export function BomFormDialog({
     })
   }
 
-  /** Apply to selected colours: a quantity, a rate, or both, on every line ticked in this material. */
+  /**
+   * Apply to selected colours (22 Dec 2026, the owner: one Apply for everything filled in, and the rows stay
+   * ticked): a quantity, a rate and one item for them, whichever are filled. One item makes the lines one line
+   * for all their colours, which stays ticked.
+   */
   const applyToPicked = (g: string) => {
     const qty = applyQty.trim()
     const rate = applyRate.trim()
-    if (!qty && !rate) {
-      flash('Type a quantity or a rate to apply.')
+    if (!qty && !rate && !assignItem) {
+      flash('Type a quantity or a rate, or pick one item for them, then Apply.')
       return
     }
     const chosen = linesOf(g).filter((l) => picked.has(l.rowKey))
-    setLines((cur) => cur.map((l) => (chosen.includes(l) ? { ...l, ...(qty ? { qtyPerUnit: qty } : {}), ...(rate ? { unitCost: rate } : {}) } : l)))
+    if (!chosen.length) return
+    const cs = colours.filter((c) => chosen.some((l) => lineIsFor(l, c)))
+    const typed = (l: EditLine): EditLine => ({ ...l, ...(qty ? { qtyPerUnit: qty } : {}), ...(rate ? { unitCost: rate } : {}) })
+    if (assignItem) {
+      const base = chosen[0]
+      const at = placeOf(itemsById.get(assignItem))
+      const merged = typed({
+        ...base,
+        rowKey: nextRowKey++,
+        componentItemId: assignItem,
+        ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+        unitCost: assignItem === base.componentItemId ? base.unitCost : '',
+        carried: assignItem === base.componentItemId ? base.carried : nothingCarried,
+        colors: cs,
+        pending: undefined,
+      })
+      setLines((cur) => inColourOrder(cur.flatMap((l) => (l.rowKey === base.rowKey ? [merged] : chosen.includes(l) ? [] : [l])), g))
+      // The one line they became stays ticked, in place of the lines that went into it.
+      setPicked((s) => new Set([...[...s].filter((k) => !chosen.some((l) => l.rowKey === k)), merged.rowKey]))
+    } else {
+      setLines((cur) => cur.map((l) => (chosen.includes(l) ? typed(l) : l)))
+    }
+    const what = [qty ? `${qty} a piece` : null, rate ? `₹${rate}` : null, assignItem ? (itemsById.get(assignItem)?.code ?? 'the item') : null].filter(Boolean).join(', ')
     setApplyQty('')
     setApplyRate('')
-    unpick(g)
-    flash(`Applied to ${chosen.length} selected line${chosen.length === 1 ? '' : 's'}: ${colours.filter((c) => chosen.some((l) => lineIsFor(l, c))).join(', ')}.`)
-  }
-
-  /** Bulk assign: one item for every line ticked, made one line for all their colours. */
-  const assignToPicked = (g: string) => {
-    if (!assignItem) {
-      flash('Pick the item to assign first.')
-      return
-    }
-    const chosen = linesOf(g).filter((l) => picked.has(l.rowKey))
-    if (chosen.length === 0) return
-    const base = chosen[0]
-    const cs = colours.filter((c) => chosen.some((l) => lineIsFor(l, c)))
-    const at = placeOf(itemsById.get(assignItem))
-    const merged: EditLine = {
-      ...base,
-      rowKey: nextRowKey++,
-      componentItemId: assignItem,
-      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-      unitCost: assignItem === base.componentItemId ? base.unitCost : '',
-      carried: assignItem === base.componentItemId ? base.carried : nothingCarried,
-      colors: cs,
-      pending: undefined,
-    }
-    setLines((cur) => inColourOrder(cur.flatMap((l) => (l.rowKey === base.rowKey ? [merged] : chosen.includes(l) ? [] : [l])), g))
     setAssignItem('')
-    unpick(g)
-    flash(`${itemsById.get(assignItem)?.code ?? 'The item'} assigned to ${cs.join(', ')}: one line for those colours.`)
+    flash(`${what} applied to ${cs.join(', ')}. They stay ticked: apply more, or Clear.`)
   }
 
   /**
@@ -2891,6 +2905,7 @@ export function BomFormDialog({
   const colourBody = (g: string, ls: EditLine[], name: string) => {
     const first = ls[0]
     const chosen = ls.filter((l) => picked.has(l.rowKey))
+    const chosenColours = colours.filter((c) => chosen.some((l) => lineIsFor(l, c)))
     const uncovered = colours.filter((c) => !ls.some((l) => lineIsFor(l, c)))
     return (
       <>
@@ -2931,20 +2946,22 @@ export function BomFormDialog({
               value={applyRate}
               onValueChange={setApplyRate}
             />
-            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => applyToPicked(g)}>
-              Apply
-            </button>
-            <span className="text-muted-foreground">or</span>
+            {/* Only items in the ticked rows' colours, or with no colour (22 Dec 2026, the owner). */}
             <SmartSelect className={cn(field, 'h-8 w-64 py-1 text-xs')} value={assignItem} aria-label="Item to assign to the selected lines" onChange={(e) => setAssignItem(e.target.value)}>
-              <option value="">One item for them…</option>
-              {itemsFor({ ...first, componentItemId: '' }).map((i) => (
-                <option key={i.id} value={i.id} data-sub={itemShade(i) || undefined}>
-                  {i.code} — {i.name}
-                </option>
-              ))}
+              <option value="">One item for them (optional)…</option>
+              {itemsFor({ ...first, componentItemId: '' })
+                .filter((i) => {
+                  const c = itemColour(i)
+                  return !c || chosenColours.some((x) => colourKey(x) === colourKey(c))
+                })
+                .map((i) => (
+                  <option key={i.id} value={i.id} data-sub={itemShade(i) || undefined}>
+                    {i.code} — {i.name}
+                  </option>
+                ))}
             </SmartSelect>
-            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => assignToPicked(g)}>
-              Assign to them
+            <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => applyToPicked(g)}>
+              Apply
             </button>
             <button type="button" className="font-semibold text-primary hover:underline" onClick={() => unpick(g)}>
               Clear
@@ -3154,7 +3171,7 @@ export function BomFormDialog({
                             setPicked((s) => new Set([...s, ...ls.map((l) => l.rowKey)]))
                             openMaterial(g)
                             setMenu(null)
-                            flash('Every line ticked. Pick the item in the bar, then Assign to them.')
+                            flash('Every line ticked. Pick the item in the bar, then Apply.')
                           }),
                           covered < colours.length &&
                             menuItem('Add the missing colours', () => {
@@ -3638,15 +3655,30 @@ export function BomFormDialog({
                       )
                     })()
                   ) : (
-                    <input
-                      className={field}
-                      value={row.name}
-                      disabled={frozen}
-                      autoFocus={row.rowKey === addedKey}
-                      placeholder="e.g. Factory overhead"
-                      aria-label="Overhead name"
-                      onChange={(e) => setCostRow(row.rowKey, { name: e.target.value })}
-                    />
+                    (() => {
+                      // A name saved before the list (or switched off since) still shows, marked, so the row reads as it was saved.
+                      const listed = overheadNames.find((n) => n.toLowerCase() === row.name.trim().toLowerCase())
+                      return (
+                        <SmartSelect
+                          className={field}
+                          value={listed ?? row.name}
+                          disabled={frozen}
+                          autoFocus={row.rowKey === addedKey}
+                          aria-label="Overhead name"
+                          createNoun="overhead"
+                          onCreate={!frozen && can('masters', 'create') ? (typed) => setAddingOverhead({ rowKey: row.rowKey, typed }) : undefined}
+                          onChange={(e) => setCostRow(row.rowKey, { name: e.target.value })}
+                        >
+                          <option value="">Pick the overhead…</option>
+                          {row.name.trim() && !listed && <option value={row.name}>{row.name} (not in Dropdown Lists)</option>}
+                          {overheadNames.map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                        </SmartSelect>
+                      )
+                    })()
                   )}
                 </td>
                 <td className="px-2 py-2 align-middle">
@@ -4377,6 +4409,8 @@ export function BomFormDialog({
         // The item's own Variants window, over this form (21 Dec 2026): a missing colour is added there, never here.
         <ItemVariantsDialog
           item={{ id: variantsFor.id }}
+          // Made, it closes: the BOM is where the person was (22 Dec 2026, the owner).
+          closeOnMade
           onClose={() => setVariantsFor(null)}
           onSaved={(message) => {
             const { id: parentId, code, colour, rowKey } = variantsFor
@@ -4394,6 +4428,25 @@ export function BomFormDialog({
               .then(setNotice)
               .catch(() => setNotice(message))
           }}
+        />
+      )}
+      {addingOverhead && (
+        <MasterFormDialog<{ id: string; label: string } & Record<string, unknown>>
+          open
+          stacked
+          sheet
+          onClose={() => setAddingOverhead(null)}
+          onSaved={() => {}}
+          onCreated={(row) => {
+            setOverheadNames((list) => [...list.filter((n) => n.toLowerCase() !== row.label.toLowerCase()), row.label].sort((a, b) => a.localeCompare(b)))
+            setCostRow(addingOverhead.rowKey, { name: row.label })
+            setAddingOverhead(null)
+          }}
+          resource="dropdown-values"
+          fields={overheadListFields}
+          initialValues={{ ...(addingOverhead.typed.trim() ? { label: addingOverhead.typed.trim() } : {}), list: OVERHEAD_LIST, isActive: true }}
+          title="Overhead"
+          columns={3}
         />
       )}
       {addingProcess && (
