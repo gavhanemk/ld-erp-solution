@@ -731,6 +731,7 @@ export async function restickStickers(
       packType: true,
       packUnit: true,
       lotNo: true,
+      supplierLot: true,
       rack: true,
       notes: true,
       sourceType: true,
@@ -798,6 +799,7 @@ export async function restickStickers(
     qtys: wanted,
     notesEach: notes,
     lotNo: first.lotNo,
+    supplierLot: list.every((p) => p.supplierLot === first.supplierLot) ? first.supplierLot : null,
     // Still on the rack the old stickers were on, when they were all on one.
     rack: list.every((p) => p.rack === first.rack) ? first.rack : null,
     notes: first.notes,

@@ -1901,6 +1901,7 @@ router.post('/:id/split', requirePermission(MODULE, 'edit'), async (req: AuthReq
         packUnit: pkg.packUnit,
         qtys: left > 0.0005 ? [...data.qtys, left] : data.qtys,
         lotNo: pkg.lotNo,
+        supplierLot: pkg.supplierLot,
         rack: pkg.rack,
         notes: `Split from ${pkg.code}`,
         sourceType: 'SPLIT',

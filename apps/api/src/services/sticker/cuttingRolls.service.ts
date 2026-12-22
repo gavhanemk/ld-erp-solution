@@ -54,7 +54,7 @@ export async function rollsToGive(db: Db, moId: string, opts: { fabricItemId?: s
   const rows = await db.stockPackage.findMany({
     where: { status: 'ON_FLOOR', heldForMoId: moId, openHandoverId: null, ...(opts.fabricItemId ? { itemId: opts.fabricItemId } : {}), OR: holders },
     orderBy: { code: 'asc' },
-    select: { id: true, code: true, qty: true, lotNo: true, itemId: true, holderKind: true, item: { select: { code: true, uom: { select: { symbol: true } } } } },
+    select: { id: true, code: true, qty: true, lotNo: true, supplierLot: true, itemId: true, holderKind: true, item: { select: { code: true, uom: { select: { symbol: true } } } } },
   })
   return rows.map((r) => ({
     id: r.id,
@@ -62,6 +62,8 @@ export async function rollsToGive(db: Db, moId: string, opts: { fabricItemId?: s
     qty: round3(Number(r.qty)),
     unit: r.item.uom?.symbol ?? '',
     lotNo: r.lotNo,
+    /** The supplier's (or an old ERP's) lot: rolls of two are not laid together, or the shades may differ. */
+    supplierLot: r.supplierLot,
     itemId: r.itemId,
     itemCode: r.item.code,
     /** With the cutting department, or with this contractor already. */

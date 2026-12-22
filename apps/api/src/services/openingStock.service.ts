@@ -2259,6 +2259,36 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
       }
       const moById = new Map((onFloor?.mos ?? []).map((m) => [m.id, m]))
 
+      /*
+       * Its lots (22 Dec 2026, the owner: every lot number unique, past and future). The entry's own from the
+       * OPLOT series (OPLOT-2627-00001), as a Job Work In receipt's from JWLOT; each material — and each customer's
+       * material apart — a lot under it (OPLOT-2627-00001-01) in the lots register, whose numbers are unique. The
+       * lot typed on a line (an old ERP's, the supplier's) is its supplier lot, kept beside it. Not for pieces
+       * placed on the floor (bundles: no stock) or a fixed asset (a tag, not a lot).
+       */
+      const lotKey = (d: Ready) => `${d.itemId}|${d.ownerCustomerId ?? ''}`
+      const lotOf = new Map<string, string>()
+      const stocked = [...rows].sort((a, b) => a.plan.row - b.plan.row).filter((r) => !r.ready!.onFloor && itemById.get(r.ready!.itemId)?.type !== 'FIXED_ASSET')
+      if (stocked.length) {
+        const entryLot = await nextDocumentNumber(tx, 'OPLOT', latest)
+        const qtyOf = new Map<string, { itemId: string; customerId: string | null; qty: number }>()
+        for (const r of stocked) {
+          const d = r.ready!
+          const had = qtyOf.get(lotKey(d))
+          qtyOf.set(lotKey(d), { itemId: d.itemId, customerId: d.ownerCustomerId, qty: (had?.qty ?? 0) + d.qty })
+        }
+        let seq = 0
+        for (const [key, m] of qtyOf) {
+          seq += 1
+          const lotNumber = `${entryLot}-${String(seq).padStart(2, '0')}`
+          await tx.lot.create({
+            data: { lotNumber, itemId: m.itemId, qty: Math.round(m.qty * 1000) / 1000, rollCount: 0, nextRollNo: 1, sourceType: 'OPENING', sourceId: doc.id, customerId: m.customerId, createdById: opts.userId },
+          })
+          lotOf.set(key, lotNumber)
+        }
+        await tx.openingStock.update({ where: { id: doc.id }, data: { lotNo: entryLot, lotSeq: seq } })
+      }
+
       // Earliest first, so each place's stock is dated in order.
       const ordered = [...rows].sort((a, b) => a.ready!.date.getTime() - b.ready!.date.getTime() || a.plan.row - b.plan.row)
       let stickers = 0
@@ -2266,6 +2296,9 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
       let kept = 0
       for (const r of ordered) {
         const d = r.ready!
+        // The system's lot for it; the lot typed on the line is its supplier lot.
+        const lotNo = lotOf.get(lotKey(d)) ?? null
+        const supplierLot = d.lotNo
         // The line's remarks, and what was entered when it came in another of the item's units.
         const remarks = [(d.raw.remarks ?? '').trim(), d.enteredAs ? `Entered as ${d.enteredAs}.` : ''].filter(Boolean).join(' ') || null
         const note = [`${number} ${byHand ? 'line' : 'row'} ${r.plan.row}`, d.bundleNo ? `bundle ${d.bundleNo}` : null, remarks].filter(Boolean).join(' · ')
@@ -2283,7 +2316,7 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
           unitRate: d.rate,
           referenceType: REFERENCE,
           referenceId: doc.id,
-          batchNumber: d.lotNo,
+          batchNumber: lotNo,
           orderNo: d.orderNo,
           sizeId: d.sizeId,
           grade: d.grade,
@@ -2313,7 +2346,8 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
             colour: (raw.colour ?? '').trim() || null,
             sizeId: d.sizeId,
             sizeText: (raw.size ?? '').trim() || null,
-            lotNo: d.lotNo,
+            lotNo,
+            supplierLot,
             bundleNo: d.bundleNo,
             // Converted from another unit: the quantity is in the item's own, so is its unit.
             uomText: d.enteredAs ? (item.uom?.symbol ?? null) : (raw.uom ?? '').trim() || null,
@@ -2346,7 +2380,8 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
             qtys: d.pack.qtys,
             notesEach: d.pack.refs.map((ref) => (ref ? `${item.type === 'FIXED_ASSET' ? 'S/N' : 'Ref'} ${ref}`.slice(0, 120) : null)),
             barcodesEach: [d.pack.barcode],
-            lotNo: d.lotNo,
+            lotNo,
+            supplierLot,
             notes: d.bundleNo ? `Barcode ${d.bundleNo}`.slice(0, 120) : null,
             sourceType: 'OPENING',
             sourceId: doc.id,
@@ -2591,6 +2626,7 @@ export async function packLine(lineId: string, input: PackInput, userId: string 
       qtys: plan.qtys,
       notesEach: plan.refs.map((ref) => (ref ? `${line.item.type === 'FIXED_ASSET' ? 'S/N' : 'Ref'} ${ref}`.slice(0, 120) : null)),
       lotNo: line.lotNo,
+      supplierLot: line.supplierLot,
       notes: line.bundleNo ? `Barcode ${line.bundleNo}`.slice(0, 120) : null,
       sourceType: 'OPENING',
       sourceId: line.openingStock.id,

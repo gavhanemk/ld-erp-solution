@@ -837,6 +837,8 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   JV: 'Journal voucher',
   // A Job Work In receipt's lot; its materials -01, -02 and their rolls under it (5 Dec 2026).
   JWLOT: 'Lot number (Job Work In)',
+  // An opening-stock entry's lot; its materials -01, -02 under it (22 Dec 2026).
+  OPLOT: 'Lot number (Opening stock)',
   // Bundles of one order washed together (docs/16 R25).
   WL: 'Wash lot',
 }

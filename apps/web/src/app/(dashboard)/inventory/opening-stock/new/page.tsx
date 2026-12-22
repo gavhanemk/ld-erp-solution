@@ -820,7 +820,7 @@ function ReviewPanel({
               ) : (
                 <>
                   <th className="px-3 py-2">Item</th>
-                  <th className="px-3 py-2">Lot / Roll</th>
+                  <th className="px-3 py-2">Supplier lot</th>
                   <th className="px-3 py-2">Bundle</th>
                 </>
               )}

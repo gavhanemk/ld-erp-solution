@@ -7,6 +7,31 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 22 Dec 2026 — Opening stock lots; one register for every lot; supplier lot
+
+**Migration:** `20261222110000_opening_stock_lots`
+**Branch:** `fix/production-progress-readable`
+
+**What it changes:**
+- `opening_stocks` gets `lotNo` (nullable, indexed) and `lotSeq` (default 0): an entry's own lot from the new
+  OPLOT series (OPLOT-2627-00001), its materials' lots under it (OPLOT-2627-00001-01) in `lots`.
+- `opening_stock_lines` and `stock_packages` get `supplierLot` (nullable): the lot typed on opening stock (an old
+  ERP's, the supplier's), kept beside the system lot. Existing typed opening lots are copied into it; nothing is
+  renumbered and no stock, ledger row or sticker lot changes.
+- A number series `OPLOT` for every company (like JWLOT).
+- Purchase lots from before the lots register (10 Dec 2026) are added to `lots` (sourceType GRN), and their
+  receipt lines linked (`grn_lines.lotId`). A lot number shared by two materials would be left out (none exists).
+
+**Behaviour that follows:** every lot the system gives (purchase, Job Work In, opening stock) is in `lots`, whose
+`lotNumber` is unique; a lot in the register is fixed on its stickers, and a lot in a system form
+(P…-G…-L…, JWLOT-…, OPLOT-…) cannot be typed onto a sticker. Purchase stickers' lots, editable before when their
+receipt predated the register, are now fixed too.
+
+**On live:** NOT applied yet. Before the merge: backup, `migrate status` (target + this one pending),
+`migrate deploy`. Local copies `lderp_restore_live` and `lderp_restore_thread_test` have it since 22 Dec 2026.
+
+---
+
 ## 16 Dec 2026 — Cancelled MO: undo cancel, recycle bin
 
 **Migration:** `20261216130000_mo_cancel_bin`

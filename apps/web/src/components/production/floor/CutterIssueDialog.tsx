@@ -41,6 +41,8 @@ interface GivableRoll {
   qty: number
   unit: string
   lotNo: string | null
+  /** The supplier's (or an old ERP's) lot, beside the system's. */
+  supplierLot: string | null
   itemCode: string
   /** With the cutting department, or with this contractor already. */
   with: 'cutting' | 'cutter'
@@ -161,6 +163,8 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   const pickedRolls = (givable ?? []).filter((r) => rollIds.includes(r.id))
   const rollsTotal = Math.round(pickedRolls.reduce((t, r) => t + r.qty, 0) * 1000) / 1000
   const rollLots = [...new Set(pickedRolls.map((r) => r.lotNo?.trim()).filter((x): x is string => !!x))]
+  // Rolls of two supplier lots on one lay come out in two shades (22 Dec 2026): said before it goes.
+  const supplierLots = [...new Set(pickedRolls.map((r) => r.supplierLot?.trim()).filter((x): x is string => !!x))]
   // Ticking them is required where the order has stickered rolls of the fabric to give.
   const mustScan = (givable?.length ?? 0) > 0
   // The rolls' metres are the fabric given; their lots its lot, unless one was typed.
@@ -401,6 +405,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
                   <col style={{ width: '3rem' }} />
                   <col />
                   <col />
+                  <col />
                   <col style={{ width: '9rem' }} />
                   <col />
                   <col style={{ width: '3rem' }} />
@@ -422,6 +427,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
                     </th>
                     <th>Roll</th>
                     <th>Lot no.</th>
+                    <th>Supplier lot</th>
                     <th style={{ textAlign: 'right' }}>On the roll</th>
                     <th>With</th>
                     <th aria-label="Remove" />
@@ -443,6 +449,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
                         </td>
                         <td className="font-mono font-semibold">{r.code}</td>
                         <td>{r.lotNo || <span className="text-muted-foreground">—</span>}</td>
+                        <td>{r.supplierLot || <span className="text-muted-foreground">—</span>}</td>
                         <td className="text-right tabular-nums">
                           {r.qty} {r.unit}
                         </td>
@@ -461,7 +468,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
                 <tfoot>
                   <tr className="bg-secondary">
                     <td />
-                    <td className="font-semibold" colSpan={2}>
+                    <td className="font-semibold" colSpan={3}>
                       {pickedRolls.length} of {givable.length} {givable.length === 1 ? 'roll' : 'rolls'} given
                     </td>
                     <td className="text-right font-semibold tabular-nums">
@@ -472,6 +479,12 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
                 </tfoot>
               </table>
             </div>
+            {supplierLots.length > 1 && (
+              <p className="warn-text rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs font-medium">
+                The ticked rolls are from {supplierLots.length} supplier lots ({supplierLots.join(', ')}). Rolls of different lots on one lay can come out in different shades:
+                keep one lot to a lay unless the shades match.
+              </p>
+            )}
             {tried && mustScan && !rollIds.length && <p className="warn-text text-xs font-medium">Tick the rolls handed to the contractor.</p>}
           </div>
         )}

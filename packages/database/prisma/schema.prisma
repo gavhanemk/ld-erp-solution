@@ -4086,6 +4086,11 @@ model OpeningStock {
   createdAt   DateTime @default(now())
   /// Taken back as a whole by an approved reversal: its stock went out again, its stickers were voided.
   reversedAt   DateTime?
+  /// Its own lot (22 Dec 2026), OPLOT-2627-00001 from the OPLOT series; each material on it a lot under that
+  /// (OPLOT-2627-00001-01), in the lots register. Null on entries made before.
+  lotNo        String?
+  /// The last material number given under its lot: only goes up.
+  lotSeq       Int       @default(0)
   reversedById String?
   reversedBy   User?    @relation("OpeningStockReversedBy", fields: [reversedById], references: [id])
 
@@ -4095,6 +4100,7 @@ model OpeningStock {
   /// 2026-12-15-opening-wip-on-floor-design.md §6): one per old reference, brand and customer.
   mos     ManufacturingOrder[] @relation("OpeningEntryMO")
 
+  @@index([lotNo])
   @@map("opening_stocks")
 }
 
@@ -4158,6 +4164,9 @@ model OpeningStockLine {
   size           Size?        @relation("OpeningStockSize", fields: [sizeId], references: [id])
   sizeText       String?
   lotNo          String?
+  /// The lot as typed on the sheet or the entry (an old ERP's, the supplier's), since 22 Dec 2026 kept beside
+  /// the system lot in lotNo (OPLOT-2627-00001-01).
+  supplierLot    String?
   bundleNo       String?
   uomText        String?
   qty            Decimal      @db.Decimal(12, 3)
@@ -8868,6 +8877,9 @@ model StockPackage {
   qty             Decimal        @db.Decimal(10, 3)
   /// The supplier's lot or batch, from the GRN, or as typed.
   lotNo           String?
+  /// The supplier's own lot (or an old ERP's), kept beside the system lot (22 Dec 2026): typed on opening
+  /// stock, where the lot itself is now the system's (OPLOT-…). Copied to every sticker made from this one.
+  supplierLot     String?
   /// Where in its store it sits: B-3. Set by scanning it onto a rack, or in a
   /// stock count; cleared when it moves to another store.
   rack            String?
