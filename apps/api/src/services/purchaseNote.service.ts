@@ -12,6 +12,7 @@ import { recordMovement } from './stock.service'
 import { billLineShare } from './brandStock.service'
 import { assertSampleStoreLines } from './sampleSourcing.service'
 import { withdrawStickers } from './stickers.service'
+import { putBackOnStickers } from './sticker/putBack.service'
 import { inwardLotKey, lotsForInward } from '../lib/inwardLots'
 
 /**
@@ -1016,11 +1017,12 @@ export async function moveNoteStock(
   for (const line of note.lines) {
     const qty = round3(Number(line.qty))
     if (qty <= 0) continue
+    // Multi-brand phase 5: the share the goods came in on, both ways.
+    const share = await billLineShare(tx, { grnLineId: line.grnLineId, billLineId: line.billLineId })
     await recordMovement(tx, {
       // The replacement's lot, so its stickers carry it.
       batchNumber: direction === 'IN' && mode === 'POST' ? (lotOf.get(inwardLotKey({ itemId: line.itemId })) ?? null) : null,
-      // Multi-brand phase 5: the share the goods came in on, both ways.
-      brandId: await billLineShare(tx, { grnLineId: line.grnLineId, billLineId: line.billLineId }),
+      brandId: share,
       itemId: line.itemId,
       warehouseId: note.warehouseId,
       direction,
@@ -1041,6 +1043,20 @@ export async function moveNoteStock(
             : `Received against ${note.noteNumber}`
           : `${note.noteNumber} cancelled — stock put back`,
     })
+    // Goods it took out (returned, written off), cancelled: back on the stickers it took down (22 Dec 2026).
+    if (mode === 'REVERSE' && natural === 'OUT') {
+      await putBackOnStickers(tx, {
+        takenBy: { referenceType: 'PurchaseNote', referenceIds: [note.id] },
+        itemId: line.itemId,
+        ownership: 'OWNED',
+        ownerCustomerId: null,
+        brandId: share,
+        warehouseId: note.warehouseId,
+        qty,
+        by: { referenceType: 'PURCHASE_NOTE_CANCELLED', referenceId: note.id, referenceNumber: note.noteNumber, notes: `${note.noteNumber} cancelled: back on its own sticker` },
+        userId,
+      })
+    }
     moved += 1
   }
   return moved

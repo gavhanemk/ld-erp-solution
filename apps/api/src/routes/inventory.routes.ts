@@ -5455,6 +5455,19 @@ router.patch(
           notes: `${before.returnNumber} cancelled: ${reason}`,
           earlierDate: 'move-up',
         })
+        // Back on the customer's own rolls it took down, with their code, barcode and lot (22 Dec 2026).
+        await putBackOnStickers(tx, {
+          takenBy: { referenceType: 'CUSTOMER_RETURN', referenceIds: [before.id] },
+          itemId: w.itemId,
+          ownership: 'CUSTOMER_OWNED',
+          ownerCustomerId: before.customerId,
+          brandId: null,
+          grade: w.grade,
+          warehouseId: before.warehouseId,
+          qty,
+          by: { referenceType: 'CUSTOMER_RETURN_CANCELLED', referenceId: before.id, referenceNumber: before.returnNumber, notes: `${before.returnNumber} cancelled: back on its own sticker` },
+          userId: req.user?.id ?? null,
+        })
       }
 
       return tx.customerMaterialReturn.update({

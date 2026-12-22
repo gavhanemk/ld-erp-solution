@@ -42,6 +42,8 @@ export async function putBackOnStickers(
     ownerCustomerId: string | null
     /** The share it came back into: only that share's stickers take it. */
     brandId: string | null
+    /** The grade it came back as: rejected stock goes back on its held stickers. Usable (A) left out. */
+    grade?: string
     /** The store it came back into: a sticker put back is in that store now. */
     warehouseId: string
     qty: number
@@ -59,7 +61,7 @@ export async function putBackOnStickers(
       type: 'ISSUED',
       OR: by,
       qty: { lt: 0 },
-      package: { itemId: opts.itemId, ownership: opts.ownership, ownerCustomerId: opts.ownerCustomerId, brandId: opts.brandId, grade: 'A' },
+      package: { itemId: opts.itemId, ownership: opts.ownership, ownerCustomerId: opts.ownerCustomerId, brandId: opts.brandId, grade: opts.grade ?? 'A' },
     },
     select: { packageId: true, qty: true, createdAt: true },
     orderBy: { createdAt: 'desc' },
