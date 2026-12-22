@@ -479,10 +479,12 @@ export default function BomPage() {
       {error && (
         <div className="glass-card flex items-start gap-3 border-red-500/40 p-4">
           <AlertCircle size={18} className="mt-0.5 shrink-0 text-red-400" />
-          <div>
-            <p className="text-sm font-semibold text-red-400">Could not load bills of materials</p>
-            <p className="mt-1 text-xs text-muted-foreground">{error}</p>
-          </div>
+          {/* One error box serves every action on this page (load, save, copy, retire,
+              delete...), not just loading the list — a fixed "Could not load" title said
+              that even when the list loaded fine and an action was refused for a real
+              reason, like a BOM still used by live MOs (the owner, 22 Dec 2026). Each
+              message below is already specific enough to stand on its own. */}
+          <p className="text-sm font-semibold text-red-400">{error}</p>
         </div>
       )}
 
