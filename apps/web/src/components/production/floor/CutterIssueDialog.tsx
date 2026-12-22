@@ -9,6 +9,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { ContractorPicker } from './ContractorPicker'
+import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { contractorFormFields } from '@/components/masters/contractorFormFields'
 import { pcs, type JobCardDetail } from './types'
 import { ColourFabricRule, colourFabricProblem, notOwnFabric, ownFirst, type CutLine } from './ColourFabricRule'
 
@@ -76,6 +78,9 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   // Every contractor named before, on any order, and the cutting contractors in the
   // Contractors master, to pick from — the routing's and this order's first.
   const [everyone, setEveryone] = useState<Array<{ name: string; cuts: number; inMaster?: boolean }>>([])
+  // A new contractor, added to the Contractors master from here, its name what was typed in the search.
+  const [addingContractor, setAddingContractor] = useState<string | null>(null)
+  const mayAddContractor = can('masters', 'create')
   useEffect(() => {
     let alive = true
     api
@@ -180,11 +185,17 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
       onClose={onClose}
       busy={saving}
     >
-      <Section icon={Scissors} title="The lay">
+      <Section icon={Scissors} title="Issue details">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block sm:col-span-2">
             <span className="form-label">Cutting contractor</span>
-            <ContractorPicker value={cutterName} onChange={setCutterName} known={known} resetTo={routed ?? ''} />
+            <ContractorPicker
+              value={cutterName}
+              onChange={setCutterName}
+              known={known}
+              resetTo={routed ?? ''}
+              onAddNew={mayAddContractor ? (typed) => setAddingContractor(typed) : undefined}
+            />
           </label>
           <label className="block">
             <span className="form-label">Issued on</span>
@@ -309,6 +320,26 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
           )}
         </div>
       </Section>
+
+      {/* The Contractors master's form, over this window: saved there, then picked here. Cutting comes ticked. */}
+      {addingContractor !== null && (
+        <MasterFormDialog<{ id: string; name: string } & Record<string, unknown>>
+          open
+          stacked
+          onClose={() => setAddingContractor(null)}
+          onSaved={() => {}}
+          onCreated={(row) => {
+            setEveryone((list) => [{ name: row.name, cuts: 0, inMaster: true }, ...list.filter((c) => c.name.trim().toLowerCase() !== row.name.trim().toLowerCase())])
+            setCutterName(row.name)
+            setAddingContractor(null)
+          }}
+          resource="contractors"
+          fields={contractorFormFields}
+          initialValues={{ ...(addingContractor.trim() ? { name: addingContractor.trim() } : {}), operationIds: cutting?.operationId ? [cutting.operationId] : [], isActive: true }}
+          title="Contractor"
+          columns={3}
+        />
+      )}
     </FormFrame>
   )
 }
