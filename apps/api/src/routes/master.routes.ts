@@ -3553,6 +3553,12 @@ router.get('/routings', requirePermission(MODULE, 'view'), async (req, res) => {
   if (req.query.applies === 'STYLE') and.push({ styleId: { not: null } })
   else if (req.query.applies === 'CATEGORY') and.push({ styleId: null, category: { not: null } })
   else if (req.query.applies === 'ANY') and.push({ styleId: null, category: null })
+  // A garment type's routings (22 Dec 2026): its own, its styles', and those for any style — the ones to copy from first.
+  const garment = typeof req.query.garment === 'string' ? req.query.garment.trim() : ''
+  if (garment)
+    and.push({
+      OR: [{ category: { equals: garment, mode: 'insensitive' } }, { style: { category: { equals: garment, mode: 'insensitive' } } }, { styleId: null, category: null }],
+    })
   if (q) {
     and.push({
       OR: [

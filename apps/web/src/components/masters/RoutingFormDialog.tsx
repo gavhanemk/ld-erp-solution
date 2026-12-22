@@ -15,6 +15,8 @@ import { processFormFields } from '@/components/masters/processFormFields'
 import { lineFormFields } from '@/components/masters/lineFormFields'
 import { contractorFormFields } from '@/components/masters/contractorFormFields'
 import { RoutingReusePanel, type RoutingReuseHandle } from './RoutingReusePanel'
+import type { RoutingCopyPlan } from './RoutingCopyDialog'
+import type { CopyNote } from './BomCopyDialog'
 import { fetchEveryPage } from '@/lib/export'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { garmentKey } from '@ld-erp/shared'
@@ -87,7 +89,7 @@ export interface Routing {
   updatedAt?: string
   createdBy?: Person
   updatedBy?: Person
-  style?: { id: string; code: string; name: string } | null
+  style?: { id: string; code: string; name: string; category?: string | null } | null
   steps?: RoutingStep[]
   _count?: { mos: number; boms?: number }
 }
@@ -145,6 +147,20 @@ interface BomLite {
   isActive?: boolean
   lines?: Array<{ departmentId?: string | null }>
   costLines?: Array<{ kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; departmentId?: string | null }>
+}
+type BomSteps = { styleId: string; boms: number; departments: string[]; outside: string[] }
+/** A style's BOMs (drafts and approved): which processes they name, and which are job work. */
+async function bomStepsOf(styleId: string): Promise<BomSteps> {
+  const r = await api.get<Paginated<BomLite>>(`/masters/bom?styleId=${encodeURIComponent(styleId)}&limit=50`)
+  const boms = r.data.filter((b) => b.status !== 'OBSOLETE' && b.isActive !== false)
+  const departments = new Set<string>()
+  const outside = new Set<string>()
+  for (const b of boms) {
+    for (const l of b.lines ?? []) if (l.departmentId) departments.add(l.departmentId)
+    // Labour is a step on our floor; job work one done outside. Overheads name no step.
+    for (const c of b.costLines ?? []) if (c.departmentId && c.kind !== 'OVERHEAD') (c.kind === 'JOB_WORK' ? outside : departments).add(c.departmentId)
+  }
+  return { styleId, boms: boms.length, departments: [...departments], outside: [...outside] }
 }
 /** Which fabrics each style's BOMs use (draft and approved), and those fabrics' names. */
 interface BomFabrics {
@@ -283,7 +299,7 @@ export function RoutingFormDialog({
   /** The other routings' names, so a suggested name is never one already in use. */
   const [takenNames, setTakenNames] = useState<Set<string>>(() => new Set())
   /** What the picked style's BOMs name: the departments of its materials and labour, and of its job work (done outside). */
-  const [bomSteps, setBomSteps] = useState<{ styleId: string; boms: number; departments: string[]; outside: string[] } | null>(null)
+  const [bomSteps, setBomSteps] = useState<BomSteps | null>(null)
   /** The steps as the form last filled them in: while they are left as they are, a newly picked style's BOM fills them again. */
   const autoRows = useRef<Row[] | null>(null)
   const [fabricItemId, setFabricItemId] = useState('')
@@ -394,20 +410,8 @@ export function RoutingFormDialog({
   useEffect(() => {
     if (!open || draft || applies !== 'STYLE' || !styleId) return
     let alive = true
-    api
-      .get<Paginated<BomLite>>(`/masters/bom?styleId=${encodeURIComponent(styleId)}&limit=50`)
-      .then((r) => {
-        if (!alive) return
-        const boms = r.data.filter((b) => b.status !== 'OBSOLETE' && b.isActive !== false)
-        const departments = new Set<string>()
-        const outside = new Set<string>()
-        for (const b of boms) {
-          for (const l of b.lines ?? []) if (l.departmentId) departments.add(l.departmentId)
-          // Labour is a step on our floor; job work one done outside. Overheads name no step.
-          for (const c of b.costLines ?? []) if (c.departmentId && c.kind !== 'OVERHEAD') (c.kind === 'JOB_WORK' ? outside : departments).add(c.departmentId)
-        }
-        setBomSteps({ styleId, boms: boms.length, departments: [...departments], outside: [...outside] })
-      })
+    bomStepsOf(styleId)
+      .then((b) => alive && setBomSteps(b))
       .catch(() => alive && setBomSteps({ styleId, boms: 0, departments: [], outside: [] }))
     return () => {
       alive = false
@@ -816,26 +820,124 @@ export function RoutingFormDialog({
     }
   }
 
-  const copyRouting = (from: Routing) => {
+  /** A copy takes the routing's own style or garment type only where this one has none yet (a style being made has one). */
+  const takesTarget = !draft?.forSample && !(draft && applies === 'STYLE') && !(applies === 'STYLE' && styleId) && !(applies === 'CATEGORY' && category)
+  const copyRouting = (from: Routing, planned?: Row[]) => {
     setCreatingCopy(true)
     setSource(from)
-    // A copy is a new routing: it takes the suggested name, for the style it is now for.
-    setName('')
+    // A copy is a new routing: it takes the suggested name, for the style it is now for. Not emptied first: a
+    // suggestion the copy leaves the same would never fill an empty box again.
     setAutoName(true)
-    if (!draft?.forSample && !(applies === 'STYLE' && styleId) && !(applies === 'CATEGORY' && category)) {
+    if (takesTarget) {
       setApplies(from.styleId ? 'STYLE' : from.category ? 'CATEGORY' : 'ANY')
       setStyleId(from.styleId ?? '')
       setCategory(from.category ?? '')
+      setFabricItemId(from.fabricItemId ?? '')
     }
-    setFabricItemId(from.fabricItemId ?? '')
+    // For this routing's own style, its fabric stays the one that style's BOM names, not the other style's.
     setNotes(from.notes ?? '')
     setIsActive(from.isActive)
     // Its steps are the copy's: never filled in again over them.
     autoRows.current = null
-    setRows(rowsOf(from.steps, true))
+    setRows(planned?.length ? planned : rowsOf(from.steps, true))
     setOpenKey(null)
     setError(null)
     setTried(false)
+  }
+
+  /*
+   * A routing to copy from, matched to this one (22 Dec 2026, the owner: "routing should be copied intelligently
+   * rather than blindly"). Worked out before anything is copied, for the window to show, and copied only on its word:
+   *  - its steps in its order, with their minutes, rates, checks and skipping rules;
+   *  - a line or contractor no longer in use, or a line not for that step, left for the step to be given again;
+   *  - checked against the style's BOM: a process its job work names is put outside, or added where the copy lacks
+   *    it; a step the BOM does not name is pointed out and kept;
+   *  - for this routing's own style or garment type, with the name suggested again.
+   */
+  const planCopy = async (from: Routing): Promise<RoutingCopyPlan> => {
+    const notes: CopyNote[] = []
+    const active = new Map(ops.map((o) => [o.id, o]))
+    const steps = [...(from.steps ?? [])].sort((a, b) => a.sequence - b.sequence)
+    const nameOf = (id: string) => active.get(id)?.name ?? steps.find((x) => x.operationId === id)?.operation?.name ?? 'A step'
+    // Who it will be for: this routing's own target, or the copied one's where this has none yet.
+    const targetStyleId = draft ? '' : takesTarget ? (from.styleId ?? '') : applies === 'STYLE' ? styleId : ''
+    const targetStyle = styles.find((x) => x.id === targetStyleId)
+    const label = draft
+      ? draft.styleName.trim() || 'the new style'
+      : targetStyleId
+        ? (targetStyle?.code ?? from.style?.code ?? 'the style')
+        : takesTarget
+          ? from.category ? `every ${from.category} style` : 'any style'
+          : applies === 'CATEGORY' ? `every ${category} style` : 'any style'
+    const fromFor = from.style ? from.style.code : from.category ? `every ${from.category} style` : 'any style'
+    if (takesTarget) notes.push({ tone: 'info', text: `For ${fromFor}, as on it: pick this routing's own style first to have the copy matched to it` })
+    else if (fromFor !== label) notes.push({ tone: 'ok', text: `For ${label} — this routing's own, not ${fromFor}` })
+    const bom = targetStyleId ? (bomSteps?.styleId === targetStyleId ? bomSteps : await bomStepsOf(targetStyleId).catch(() => null)) : null
+    const bomOn = !!bom && bom.boms > 0
+
+    const off: string[] = []
+    const lines: string[] = []
+    const hands: string[] = []
+    const putOut: string[] = []
+    const notOnBom: string[] = []
+    const planned: Row[] = (steps.length ? rowsOf(steps, true) : []).map((r) => {
+      const o = active.get(r.operationId)
+      const dept = r.departmentId || o?.departmentId || ''
+      if (!o) off.push(nameOf(r.operationId))
+      let next = r
+      if (bomOn && bom!.outside.includes(dept) && r.execution !== 'OUTSOURCED' && o?.kind !== 'CUTTING') {
+        next = { ...next, execution: 'OUTSOURCED', ratePerPiece: next.ratePerPiece || num(o?.jobWorkRate) }
+        putOut.push(nameOf(r.operationId))
+      }
+      if (bomOn && o && !['CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING'].includes(o.kind) && !bom!.departments.includes(dept) && !bom!.outside.includes(dept))
+        notOnBom.push(nameOf(r.operationId))
+      if (next.workstationId) {
+        const u = units.find((x) => x.id === next.workstationId)
+        const fits = !!u && (u.operationId ? u.operationId === next.operationId : u.departmentId === dept) && (next.execution === 'OUTSOURCED' ? u.type === 'JOB_WORK' : u.type === 'IN_HOUSE')
+        if (!fits) {
+          lines.push(`${nameOf(r.operationId)} (${steps.find((x) => x.workstationId === next.workstationId)?.workstation?.name ?? 'its line'})`)
+          next = { ...next, workstationId: '' }
+        }
+      }
+      if (next.contractorId && !contractors.some((c) => c.id === next.contractorId)) {
+        hands.push(`${nameOf(r.operationId)} (${steps.find((x) => x.contractorId === next.contractorId)?.contractor?.name ?? 'its contractor'})`)
+        next = { ...next, contractorId: '' }
+      }
+      return next
+    })
+    notes.unshift({ tone: 'ok', text: `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} in its order, with their minutes, rates, checks and skipping rules` })
+
+    // The processes the style's BOM names that the copy has not: added where they come in the Process Master.
+    const added: string[] = []
+    if (bomOn) {
+      const order = (id: string) => (active.get(id)?.kind === 'CUTTING' ? -1 : (rank.get(id) ?? Infinity))
+      const deptOf = (r: Row) => r.departmentId || active.get(r.operationId)?.departmentId || ''
+      for (const dept of [...new Set([...bom!.departments, ...bom!.outside])]) {
+        if (planned.some((r) => deptOf(r) === dept)) continue
+        const inDept = ops.filter((o) => o.departmentId === dept)
+        const o = inDept.find((x) => x.kind !== 'QC') ?? inDept[0]
+        if (!o) continue
+        const execution: Execution = bom!.outside.includes(dept) && o.kind !== 'CUTTING' ? 'OUTSOURCED' : o.defaultExecution
+        const row: Row = { key: `n${++seq}`, ...defaultsOf(o.id, o), execution, ratePerPiece: execution === 'OUTSOURCED' ? num(o.jobWorkRate) : '' }
+        const at = planned.findIndex((r) => order(r.operationId) > order(o.id))
+        planned.splice(at < 0 ? planned.length : at, 0, row)
+        added.push(execution === 'OUTSOURCED' ? `${o.name} (outside)` : o.name)
+      }
+    }
+    if (bomOn) {
+      if (!putOut.length && !added.length && !notOnBom.length) notes.push({ tone: 'ok', text: `Checked against ${label}'s BOM: every process it names is on the route` })
+      if (putOut.length) notes.push({ tone: 'warn', text: `Put outside: ${andList(putOut)} — ${label}'s BOM has job work for ${putOut.length === 1 ? 'it' : 'them'}` })
+      if (added.length) notes.push({ tone: 'warn', text: `Added: ${andList(added)} — named on ${label}'s BOM, not on the copy` })
+      if (notOnBom.length) notes.push({ tone: 'info', text: `Not on ${label}'s BOM: ${andList(notOnBom)} — kept; take ${notOnBom.length === 1 ? 'it' : 'them'} off if this style does not need ${notOnBom.length === 1 ? 'it' : 'them'}` })
+    } else if (targetStyleId) notes.push({ tone: 'info', text: `${label} has no BOM yet: the steps are not checked against one` })
+    else if (draft) notes.push({ tone: 'info', text: 'The style is new and has no BOM yet: the steps are not checked against one' })
+    else if (takesTarget) notes.push({ tone: 'info', text: 'Not checked against a BOM: no style picked yet' })
+    else notes.push({ tone: 'info', text: `A routing for ${label}: no one style's BOM to check the steps against` })
+    if (off.length) notes.push({ tone: 'warn', text: `Switched off in the Process Master: ${andList(off)} — copied and marked; change the step or take it off` })
+    if (lines.length) notes.push({ tone: 'drop', text: `Line or unit to pick again: ${lines.join(', ')} — no longer in use, or not one for that step` })
+    if (hands.length) notes.push({ tone: 'drop', text: `Contractor to pick again: ${hands.join(', ')} — no longer in use` })
+    notes.push({ tone: 'info', text: `Name: a new one is suggested for ${label}; type over it if you like` })
+    return { notes, apply: () => copyRouting(from, planned) }
   }
 
   const unitsFor = (r: Row) => {
@@ -948,8 +1050,11 @@ export function RoutingFormDialog({
         revision={JSON.stringify({ name, notes, isActive })}
         excludeId={isEdit ? record?.id : source?.id}
         source={source} editing={isEdit} disabled={saving} allowCopy={mayAdd}
-        onCopy={copyRouting}
-        bar={false}
+        planCopy={planCopy}
+        target={{
+          label: draft ? draft.styleName.trim() || null : applies === 'STYLE' ? (picked?.code ?? null) : applies === 'CATEGORY' ? category.trim() || null : null,
+          garment: applies === 'STYLE' ? (picked?.category?.trim() || null) : applies === 'CATEGORY' ? category.trim() || null : null,
+        }}
       />
       {isEdit && record?.copiedFrom && <p className="text-muted-foreground text-xs">Created from {record.copiedFrom.code} · v{record.copiedFrom.version} · {record.copiedFrom.name}</p>}
       {isEdit && record?.isLocked && (
