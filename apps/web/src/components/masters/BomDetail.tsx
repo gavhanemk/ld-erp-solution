@@ -60,7 +60,7 @@ const th = 'px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-mute
 const td = 'px-3 py-2.5 align-middle'
 
 /** Everything about one BOM: what its status means, the cost sum, its components and costing, its notes. */
-export function BomDetail({ bom }: { bom: Bom }) {
+export function BomDetail({ bom, inSheet = false }: { bom: Bom; /** In a window: its panels straight on it, no padding of its own. */ inSheet?: boolean }) {
   // Labour, overhead, cost and price reach only those who may approve masters;
   // the API leaves them out for everyone else, who see material alone.
   const canCost = can('masters', 'approve')
@@ -94,10 +94,14 @@ export function BomDetail({ bom }: { bom: Bom }) {
   const price = bom.sellingPrice != null ? num(bom.sellingPrice) : null
   const lines = bom.lines ?? []
   const costLines = bom.costLines ?? []
+  // The Part column only when a component names one: a column of dashes is wasted width (22 Dec 2026).
+  const hasPart = lines.some((l) => !!l.component?.trim())
 
   // What the status means for this BOM, in words. A badge saying "Approved"
   // does not tell anyone what approving did, or what to do next.
-  const who = `${bom.style?.code ?? 'this style'}${bom.color ? ` in ${bom.color}` : ''}`
+  // Every colour it is for, not only the first (22 Dec 2026).
+  const coloursOfBom = [...new Set([bom.color ?? '', ...(bom.colors ?? [])].map((c) => c.trim()).filter(Boolean))]
+  const who = `${bom.style?.code ?? 'this style'}${coloursOfBom.length ? ` in ${coloursOfBom.join(', ')}` : ''}`
   const note =
     bom.status === 'APPROVED'
       ? {
@@ -148,7 +152,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
   }, [bom.lines])
 
   return (
-    <div className="space-y-6 px-4 py-4">
+    <div className={inSheet ? 'space-y-4' : 'space-y-6 px-4 py-4'}>
 
           {/* What this BOM's status means, said once, in words, before any numbers. */}
           <div className="flex items-start gap-3 rounded-lg border border-border bg-secondary/40 px-4 py-3">
@@ -162,7 +166,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
                   Brand: <span className="text-foreground">{bom.style.brand.name}</span>, from the style
                 </p>
               )}
-              <p className="text-xs text-muted-foreground">{note.body}</p>
+              {!(inSheet && bom.status === 'DRAFT') && <p className="text-xs text-muted-foreground">{note.body}</p>}
               {bom.createdBy && (
                 <p className="text-xs text-muted-foreground">
                   Made by <span className="text-foreground">{bom.createdBy.name}</span>
@@ -340,7 +344,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
                 <colgroup>
                   <col className="w-10" />
                   <col />
-                  <col className="w-24" />
+                  {hasPart && <col className="w-24" />}
                   <col className="w-32" />
                   <col className="w-24" />
                   <col className="w-24" />
@@ -353,7 +357,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
                   <tr className="border-b border-border">
                     <th className={cn(th, 'text-center')}>#</th>
                     <th className={cn(th, 'text-left')}>Component</th>
-                    <th className={cn(th, 'text-left')}>Part</th>
+                    {hasPart && <th className={cn(th, 'text-left')}>Part</th>}
                     <th className={cn(th, 'text-left')} title="The department that draws it from the store">
                       Used by
                     </th>
@@ -401,9 +405,11 @@ export function BomDetail({ bom }: { bom: Bom }) {
                               </div>
                             )}
                           </td>
-                          <td className={cn(td, 'truncate text-xs text-muted-foreground')}>
-                            {line.component || '—'}
-                          </td>
+                          {hasPart && (
+                            <td className={cn(td, 'truncate text-xs text-muted-foreground')}>
+                              {line.component || '—'}
+                            </td>
+                          )}
                           <td className={cn(td, 'truncate text-xs')}>
                             {line.department ? (
                               <span className="text-foreground">{line.department.name}</span>
@@ -430,7 +436,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
                         {bySize.length > 0 && (
                           <tr className="border-b border-border/50">
                             <td />
-                            <td colSpan={9} className="px-3 pb-2.5">
+                            <td colSpan={hasPart ? 9 : 8} className="px-3 pb-2.5">
                               <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted-foreground">
                                 <span>Effective by size:</span>
                                 {bySize.map((s) => (
@@ -450,7 +456,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
 
                 <tfoot>
                   <tr className="bg-secondary/40">
-                    <td colSpan={9} className={cn(td, 'text-right font-semibold text-foreground')}>
+                    <td colSpan={hasPart ? 9 : 8} className={cn(td, 'text-right font-semibold text-foreground')}>
                       Material for one piece
                     </td>
                     <td className={cn(td, 'text-right font-mono font-bold text-foreground')}>

@@ -6,6 +6,7 @@ import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { BomDetail } from './BomDetail'
+import { Section } from '@/components/purchase/Section'
 import type { Bom } from './BomFormDialog'
 
 /**
@@ -120,9 +121,16 @@ export function BomReviewDialog({
   return (
     <FormFrame
       icon={ClipboardCheck}
-      title={bom ? `Review ${who} v${bom.version}` : 'Review the BOM'}
-      subtitle="Check it over before it becomes the BOM new orders and MOs use."
+      // The purchase windows' look, the Approve once at the foot (22 Dec 2026, the owner).
+      title={bom ? `Review ${bom.style?.code ?? 'the BOM'} · v${bom.version}` : 'Review the BOM'}
+      subtitle={
+        bom
+          ? [bom.style?.name, bomColours.length ? bomColours.join(', ') : null, 'check it over before new orders and MOs use it'].filter(Boolean).join(' · ')
+          : 'Check it over before it becomes the BOM new orders and MOs use.'
+      }
       width="max-w-6xl"
+      sheet
+      primaryInHeader={false}
       busy={busy}
       error={error}
       onClose={onClose}
@@ -159,10 +167,21 @@ export function BomReviewDialog({
       {!bom && !error && <div className="skeleton h-64 w-full rounded-xl" />}
       {bom && (
         <>
-          {/* What stops it, what is worth a look, or that it is ready. */}
-          <div className="rounded-xl border border-border bg-card p-4">
-            <p className="mb-2 text-sm font-semibold text-foreground">Before approving</p>
-            <ul className="space-y-1.5 text-sm">
+          {/* What stops it, what is worth a look, or that it is ready: a panel of its own, its state at a glance. */}
+          <Section
+            icon={ClipboardCheck}
+            title="Before approving"
+            actions={
+              blockers.length ? (
+                <span className="badge-danger">{blockers.length} to put right</span>
+              ) : warnings.length ? (
+                <span className="badge-warning">{warnings.length} to check</span>
+              ) : (
+                <span className="badge-success">Ready to approve</span>
+              )
+            }
+          >
+            <ul className="space-y-2 text-sm">
               {blockers.map((b) => (
                 <li key={b} className="flex items-start gap-2 text-foreground">
                   <AlertCircle size={15} className="mt-0.5 shrink-0 text-red-500" /> {b}
@@ -191,11 +210,10 @@ export function BomReviewDialog({
                       .join('; ')}. Orders and MOs already made keep the version they were made with; new ones use v${bom.version}.`}
               </li>
             </ul>
-          </div>
+          </Section>
 
-          <div className="rounded-xl border border-border bg-card">
-            <BomDetail bom={bom} />
-          </div>
+          {/* Its panels straight on the window, not a box inside a box. */}
+          <BomDetail bom={bom} inSheet />
         </>
       )}
     </FormFrame>

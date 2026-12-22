@@ -133,6 +133,12 @@ export default function BomPage() {
     const t = setTimeout(() => setDebounced(search), 350)
     return () => clearTimeout(t)
   }, [search])
+  // A message about what was just done goes by itself after a while.
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), 12_000)
+    return () => clearTimeout(t)
+  }, [notice])
 
   useEffect(() => {
     setPage(1)
@@ -332,7 +338,7 @@ export default function BomPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       <div className="page-header">
         <div>
           <h1 className="page-title">Bill of Materials</h1>
@@ -378,6 +384,7 @@ export default function BomPage() {
           sub={view === 'APPROVED' ? 'showing only these · click to show all' : 'in use: orders and MOs take these'}
           onClick={() => pick('APPROVED')}
           active={view === 'APPROVED'}
+          compact
         />
         <KpiTile
           icon={PencilLine}
@@ -388,6 +395,7 @@ export default function BomPage() {
           sub={view === 'DRAFT' ? 'showing only these · click to show all' : 'to check and approve'}
           onClick={() => pick('DRAFT')}
           active={view === 'DRAFT'}
+          compact
         />
         <KpiTile
           icon={Archive}
@@ -397,10 +405,11 @@ export default function BomPage() {
           sub={view === 'OBSOLETE' ? 'showing only these · click to show all' : 'no longer in use · kept for the record'}
           onClick={() => pick('OBSOLETE')}
           active={view === 'OBSOLETE'}
+          compact
         />
       </div>
 
-      <div className="glass-card relative z-20 flex flex-wrap items-center gap-3 p-4">
+      <div className="glass-card relative z-20 flex flex-wrap items-center gap-2.5 p-3">
         <div className="flex min-w-60 flex-1 items-center gap-2 rounded-lg border border-border bg-secondary px-3 py-2">
           <Search size={15} className="text-muted-foreground" />
           <input
@@ -428,7 +437,13 @@ export default function BomPage() {
             onChange={(next) => setPicked((p) => ({ ...p, [f.key]: next }))}
           />
         ))}
-        <div className="flex w-full flex-wrap items-center gap-1.5">
+        {/* The count beside the filters; a second row only for the filters picked (22 Dec 2026: the table starts high). */}
+        {!chips.length && !narrowed && (
+          <span className="ml-auto whitespace-nowrap text-xs text-muted-foreground">
+            {loading && !boms ? 'Loading…' : `${pagination.total} ${pagination.total === 1 ? 'BOM' : 'BOMs'}`}
+          </span>
+        )}
+        <div className={cn('w-full flex-wrap items-center gap-1.5', chips.length || narrowed ? 'flex' : 'hidden')}>
           {chips.map((c) => (
             <button
               key={`${c.key}-${c.value}`}
@@ -450,10 +465,14 @@ export default function BomPage() {
         </div>
       </div>
 
+      {/* What just happened, slim, with a close; it goes by itself after a while. */}
       {notice && (
-        <div className="glass-card flex items-start gap-3 border-amber-500/40 p-4">
-          <AlertCircle size={18} className="mt-0.5 shrink-0 text-amber-400" />
-          <p className="text-sm text-foreground">{notice}</p>
+        <div className="flex items-center gap-2.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2">
+          <AlertCircle size={15} className="shrink-0 text-primary" />
+          <p className="min-w-0 flex-1 text-sm text-foreground">{notice}</p>
+          <button type="button" className="btn-ghost h-7 w-7 shrink-0 p-0" aria-label="Close the message" onClick={() => setNotice(null)}>
+            <X size={14} />
+          </button>
         </div>
       )}
 

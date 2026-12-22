@@ -58,6 +58,7 @@ import { parameterValueClash } from '../lib/parameterValues'
 import {
   assertVersionFree,
   bomName,
+  bomColoursName,
   colourCostRows,
   costBom,
   materialByColour,
@@ -4918,7 +4919,7 @@ router.patch(
       message: [
         mine.length
           ? `${after.style.code} v${after.version} is now the approved BOM for ${mine.join(', ')}.`
-          : `${bomName(after.style.code, after.color)} v${after.version} is now the approved BOM.`,
+          : `${bomColoursName(after.style.code, after)} v${after.version} is now the approved BOM.`,
         ...madeObsolete.map((o) => `v${o.version}${o.colours.length ? ` (${o.colours.join(', ')})` : ''} is obsolete now.`),
         ...split.map((o) => `v${o.version} stays approved for ${o.left.join(', ')}.`),
       ].join(' '),
@@ -5035,7 +5036,7 @@ router.patch(
           include: bomInclude,
         })
       })
-      message = `${bomName(after.style.code, after.color)} is priced at ₹${price.toLocaleString('en-IN')} a piece, a ${margin}% margin${before.colourCosts.length ? ', for every colour' : ''}.`
+      message = `${bomColoursName(after.style.code, after)} is priced at ₹${price.toLocaleString('en-IN')} a piece, a ${margin}% margin${before.colourCosts.length ? ', for every colour' : ''}.`
     }
 
     await writeAuditLog(req, {
@@ -5255,7 +5256,7 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
 
   res.json({
     success: true,
-    message: `${bomName(before.style.code, before.color)} v${before.version} is obsolete now: it is not offered on new orders.`,
+    message: `${bomColoursName(before.style.code, before)} v${before.version} is obsolete now: it is not offered on new orders.`,
   })
 })
 

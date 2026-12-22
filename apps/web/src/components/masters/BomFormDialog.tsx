@@ -4345,8 +4345,9 @@ export function BomFormDialog({
         <FormFrame
           icon={CheckCircle2}
           title="Saved as a draft"
-          subtitle={`${savedDraft.style?.code ?? style?.code ?? ''}${savedDraft.color ? ` · ${savedDraft.color}` : ''} · v${savedDraft.version}`}
-          width="max-w-lg"
+          subtitle={`${savedDraft.style?.code ?? style?.code ?? ''} · v${savedDraft.version}`}
+          width="max-w-xl"
+          sheet
           primaryInHeader={false}
           onClose={onClose}
           primary={
@@ -4368,19 +4369,41 @@ export function BomFormDialog({
             ) : undefined
           }
         >
-          <div className="space-y-3">
-            <div className="flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
-              <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
-              <p className="text-sm text-foreground">
-                Orders and MOs use only an approved BOM, so this one is <b>not in use yet</b>.
-                {revisedFrom ? ` Until it is approved, v${revisedFrom} stays in use.` : ''}
+          {/* What was saved, then what it means and what comes next (22 Dec 2026, the owner: structured). */}
+          <section className="form-section rounded-2xl border border-border bg-card">
+            <dl className="divide-y divide-border/70 text-sm">
+              {(
+                [
+                  ['Style', [savedDraft.style?.code ?? style?.code, savedDraft.style?.name ?? style?.name].filter(Boolean).join(' · ')],
+                  ['Colours', [...new Set([savedDraft.color ?? '', ...(savedDraft.colors ?? [])].map((c) => c.trim()).filter(Boolean))].join(', ') || '—'],
+                  ['Version', `v${savedDraft.version}`],
+                ] as Array<[string, string]>
+              ).map(([k, v]) => (
+                <div key={k} className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3 px-4 py-2.5">
+                  <dt className="text-muted-foreground">{k}</dt>
+                  <dd className="font-medium text-foreground">{v}</dd>
+                </div>
+              ))}
+              <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-3 px-4 py-2.5">
+                <dt className="text-muted-foreground">Status</dt>
+                <dd>
+                  <span className="badge-warning">Draft · not in use yet</span>
+                </dd>
+              </div>
+            </dl>
+          </section>
+          <div className="flex items-start gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+            <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
+            <div className="space-y-1 text-sm">
+              <p className="text-foreground">
+                Orders and MOs use only an approved BOM.{revisedFrom ? ` Until this one is approved, v${revisedFrom} stays in use.` : ''}
+              </p>
+              <p className="text-muted-foreground">
+                {mayApprove
+                  ? 'Review and approve it now, or later from Bill of Materials → Drafts.'
+                  : 'Someone who may approve masters approves it, from Bill of Materials → Drafts.'}
               </p>
             </div>
-            <p className="text-sm text-muted-foreground">
-              {mayApprove
-                ? 'Review it now and approve it, or approve it later from Bill of Materials → Drafts.'
-                : 'Someone who may approve masters approves it, from Bill of Materials → Drafts.'}
-            </p>
           </div>
         </FormFrame>
       )}
