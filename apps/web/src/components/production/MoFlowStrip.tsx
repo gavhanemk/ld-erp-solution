@@ -28,6 +28,8 @@ export interface MoFlowFacts {
   packed: number
   /** Its sales order is over and nothing was made on it: all that is left is closing it. */
   orderClosed?: boolean
+  /** Its number: Production Floor opens on it. */
+  moNumber?: string
 }
 
 export type MoTab = 'order' | 'materials' | 'stages' | 'packed'
@@ -147,10 +149,10 @@ export function MoFlowStrip({
   } else if (!isFinished(f)) {
     next = {
       text: f.cutStarted
-        ? 'Record the work as it moves from stage to stage: Record on each stage below, or on Production Floor. Pieces count as packed at the last stage.'
-        : 'Start with cutting: Record on its stage below (or on Production Floor), then each next stage in turn.',
+        ? 'Record the work as it moves from stage to stage: Record in Production Progress below, or on Production Floor. Pieces count as packed at the last stage.'
+        : 'Start with cutting: Record on Cutting in Production Progress below (or on Production Floor), then each next stage in turn.',
       action: (
-        <Link href="/production/floor" className="btn-primary h-8 px-3 text-xs">
+        <Link href={`/production/floor${f.moNumber ? `?tab=cards&q=${encodeURIComponent(f.moNumber)}` : ''}`} className="btn-primary h-8 px-3 text-xs">
           Production Floor <ArrowRight size={13} />
         </Link>
       ),

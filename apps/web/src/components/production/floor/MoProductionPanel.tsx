@@ -1,7 +1,7 @@
 'use client'
 
 import { Fragment, useCallback, useEffect, useState } from 'react'
-import { AlertTriangle, ArrowRight, ArrowUp, BarChart3, CheckCircle2, ChevronRight, Circle, ExternalLink, Eye, Factory, Lock, Palette, Pause, PencilLine, Play, Route } from 'lucide-react'
+import { AlertTriangle, ArrowUp, BarChart3, CheckCircle2, ChevronRight, Circle, ExternalLink, Eye, Factory, Lock, Palette, Pause, PencilLine, Play, Route } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { cn, formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
@@ -11,7 +11,7 @@ import { oldCutNote } from '../MoFlowStrip'
 import { StagesDialog } from '../StagesDialog'
 import { SheetView } from './SheetView'
 import { ColourSizeView } from './ColourSizeView'
-import { isCheck, PROGRESS, type Flow, type FlowStep, type StepFigures } from './types'
+import { holderOf, isCheck, type Flow, type FlowStep, type StepFigures } from './types'
 
 /**
  * An order's production, in two screens (19 Dec 2026, the owner):
@@ -55,6 +55,7 @@ export function MoProductionPanel({
   requisitionsRaised = false,
   cutWithoutStages = [],
   packed = 0,
+  due = null,
   onLoadStages,
   onChanged,
 }: {
@@ -68,6 +69,8 @@ export function MoProductionPanel({
   cutWithoutStages?: string[]
   /** Pieces packed on the order: once some are, it stays without stages. */
   packed?: number
+  /** Its planned end date: how long is left, or how late it is. */
+  due?: string | null
   onLoadStages: () => void
   onChanged: (message: string) => void
 }) {
@@ -134,10 +137,19 @@ export function MoProductionPanel({
     }
   }
 
-  const progress = PROGRESS[mo.progress ?? 'NOT_STARTED'] ?? PROGRESS.NOT_STARTED
+  // Due: days left, today, or days late — counted in whole days from today.
+  const dueNote = (() => {
+    if (mo.status === 'COMPLETED') return null
+    if (!due) return { text: 'No due date', cls: 'badge-neutral' }
+    const day = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+    const left = Math.round((day(new Date(due)) - day(new Date())) / 86_400_000)
+    const when = formatDate(due)
+    if (left < 0) return { text: `Due ${when} · ${-left} ${left === -1 ? 'day' : 'days'} late`, cls: 'badge-danger' }
+    if (left === 0) return { text: `Due today, ${when}`, cls: 'badge-warning' }
+    return { text: `Due ${when} · ${left} ${left === 1 ? 'day' : 'days'} left`, cls: left <= 3 ? 'badge-warning' : 'badge-neutral' }
+  })()
   const routing = flow?.mo.routing ?? null
   const steps = flow?.steps ?? []
-  const floorHref = `/production/floor?tab=cards&q=${encodeURIComponent(mo.moNumber)}`
   const mayChangeStages = live && !!flow && can('production', mo.status === 'DRAFT' ? 'edit' : 'approve')
   // The sheets themselves decide what may be entered; the button says Open where nothing can be.
   const mayRecord = live && !mo.heldAt && (can('production', 'create') || can('production', 'edit'))
@@ -168,14 +180,15 @@ export function MoProductionPanel({
         actions={
           staged && live ? (
             <div className="flex flex-wrap items-center gap-2">
-              <span className={progress.cls}>{progress.label}</span>
+              {/* When it is due, and how that stands (owner's review, 22 Dec 2026); the order's status is the window's. */}
+              {dueNote && <span className={dueNote.cls}>{dueNote.text}</span>}
               {can('production', 'edit') &&
                 (mo.heldAt ? (
-                  <button type="button" className="btn-secondary h-7 px-2.5 text-xs" disabled={busy} onClick={() => void post(`/production/orders/${mo.id}/resume`, {}, 'Resumed.')}>
+                  <button type="button" className="btn-secondary h-8 px-3 text-xs" disabled={busy} onClick={() => void post(`/production/orders/${mo.id}/resume`, {}, 'Resumed.')}>
                     <Play size={13} /> Resume
                   </button>
                 ) : (
-                  <button type="button" className="btn-ghost h-7 px-2.5 text-xs" onClick={() => setOpen({ kind: 'hold' })}>
+                  <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => setOpen({ kind: 'hold' })}>
                     <Pause size={13} /> Hold
                   </button>
                 ))}
@@ -341,33 +354,12 @@ export function MoProductionPanel({
                   </button>
                 ))}
               </div>
-              {view === 'matrix' && (
-                <div className="text-muted-foreground flex flex-wrap items-center gap-3 text-[11px]" aria-hidden>
-                  <span className="inline-flex items-center gap-1.5">
-                    <i className="inline-block h-2.5 w-2.5 rounded-sm border border-emerald-600 bg-emerald-500/15" /> Size complete
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <i className="inline-block h-2.5 w-2.5 rounded-sm border border-amber-500 bg-amber-500/15" /> Balance to do
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <i className="inline-block h-2.5 w-2.5 rounded-sm border border-red-500 bg-red-500/15" /> Damaged
-                  </span>
-                </div>
-              )}
             </div>
             {view === 'matrix' ? (
-              <ColourSizeView moId={mo.id} steps={steps} version={version} onOpen={(jobCardId, stepId) => setSheet({ jobCardId, stepId })} />
+              <ColourSizeView moId={mo.id} steps={steps} version={version} mayRecord={mayRecord} onOpen={(jobCardId, stepId) => setSheet({ jobCardId, stepId })} />
             ) : (
               <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} mayRecord={mayRecord} />
             )}
-            <div className="border-border flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-              <p className="text-muted-foreground text-xs">
-                Record opens a stage's sheet where pieces are waiting; View opens one nothing has reached yet. It is the same sheet as on Production Floor, so an entry made here shows there too.
-              </p>
-              <a href={floorHref} className="btn-secondary h-9">
-                Open on Production Floor <ArrowRight size={15} />
-              </a>
-            </div>
           </div>
         )}
 
@@ -651,7 +643,7 @@ function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRe
             <tr>
               <th className="w-10 px-3 py-2.5 text-left font-semibold">#</th>
               <th className="px-3 py-2.5 text-left font-semibold">Stage</th>
-              <th className="px-3 py-2.5 text-left font-semibold">Department</th>
+              <th className="px-3 py-2.5 text-left font-semibold">Done by</th>
               <th className="px-3 py-2.5 text-right font-semibold">Received</th>
               <th className="px-3 py-2.5 text-right font-semibold">In hand</th>
               <th className="px-3 py-2.5 text-right font-semibold">Passed on</th>
@@ -669,7 +661,7 @@ function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRe
                   {r.coming > 0 && <div className="text-muted-foreground text-[11px]">{n(r.coming)} on the way to it</div>}
                   {r.waitingOn && <div className="text-muted-foreground text-[11px]">Waiting for {r.waitingOn}</div>}
                 </td>
-                <td className="text-muted-foreground px-3 py-2.5">{r.s.department.name}</td>
+                <td className="text-muted-foreground px-3 py-2.5">{holderOf(r.s)}</td>
                 <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.received)}</td>
                 <td className="text-foreground px-3 py-2.5 text-right tabular-nums">{n(r.inHand)}</td>
                 <td className="text-foreground px-3 py-2.5 text-right tabular-nums">
@@ -694,7 +686,7 @@ function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRe
               <div className="min-w-0">
                 <span className="text-muted-foreground mr-1.5 text-xs tabular-nums">{r.i + 1}.</span>
                 <span className="text-foreground font-semibold">{r.s.name}</span>
-                <div className="text-muted-foreground text-xs">{r.s.department.name}</div>
+                <div className="text-muted-foreground text-xs">{holderOf(r.s)}</div>
                 {r.waitingOn && <div className="text-muted-foreground text-[11px]">Waiting for {r.waitingOn}</div>}
               </div>
               <span className={cn(r.state.cls, 'shrink-0')}>{r.state.label}</span>

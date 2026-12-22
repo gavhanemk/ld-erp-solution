@@ -1,10 +1,10 @@
 'use client'
 
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, ChevronRight, Search } from 'lucide-react'
+import { AlertTriangle, Eye, PencilLine, Search } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { isCheck, type FlowStep, type StepFigures } from './types'
+import { holderOf, isCheck, type FlowStep, type StepFigures } from './types'
 
 /**
  * Production Progress, colour and size wise (19 Dec 2026, the owner: "we need
@@ -29,7 +29,23 @@ interface Line {
 }
 
 const n = (v: number) => v.toLocaleString('en-IN')
-const dash = (v: number) => (v ? n(v) : '—')
+// Nothing is 0 here, as in the order's figures above (owner's review, 22 Dec 2026), shown faint.
+const dash = (v: number) => n(v)
+const m3 = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 2 })
+
+/** What the cutting sheet knows of the fabric: each colour's own, and each fabric's issued and used. */
+interface CutFabric {
+  itemId: string
+  code: string
+  uom: string | null
+  fabric: boolean
+  issued: number
+  accounted: number
+}
+interface CutPrep {
+  fabrics: CutFabric[]
+  lines: Array<{ id: string; ownFabrics: string[] | null; ownFabricCodes: string[] }>
+}
 const pct = (a: number, b: number) => (b ? Math.min(100, Math.round((a / b) * 100)) : 0)
 const sum = (a: number[]) => a.reduce((s, v) => s + v, 0)
 
@@ -66,8 +82,23 @@ function valueOf(f: SizeFig | undefined, step: FlowStep, m: Measure) {
   }
 }
 
-export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string; steps: FlowStep[]; version: number; onOpen: (jobCardId: string, stepId: string) => void }) {
+export function ColourSizeView({
+  moId,
+  steps,
+  version,
+  mayRecord,
+  onOpen,
+}: {
+  moId: string
+  steps: FlowStep[]
+  version: number
+  /** May record on the sheets: a colour with work says Record, else View. */
+  mayRecord: boolean
+  onOpen: (jobCardId: string, stepId: string) => void
+}) {
   const [lines, setLines] = useState<Line[] | null>(null)
+  // Each colour's fabric, issued and used (owner's review, 22 Dec 2026): what the cutting sheet knows.
+  const [prep, setPrep] = useState<CutPrep | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [stageId, setStageId] = useState<string>(() => steps.find((s) => !s.skippedAt)?.id ?? steps[0]?.id ?? '')
   const [measure, setMeasure] = useState<Measure>('done')
@@ -87,7 +118,11 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
   // Read again whenever a sheet opened from here closes.
   useEffect(() => {
     void load()
-  }, [load, version])
+    api
+      .get<{ data: CutPrep }>(`/production/orders/${moId}/cutting`)
+      .then((r) => setPrep(r.data))
+      .catch(() => setPrep(null))
+  }, [load, version, moId])
 
   const step = steps.find((s) => s.id === stageId) ?? steps[0]
   const fig = (l: Line, sizeId: string, stepId: string) => l.figures[sizeId]?.find((f) => f.stepId === stepId)
@@ -168,30 +203,62 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
   const totalBy = sizes.map((z) => sum(shown.map((l) => valueOf(fig(l, z.id, step.id), step, measure))))
   const planBy = sizes.map((z) => sum(shown.map((l) => (l.sizes.some((x) => x.id === z.id) ? fig(l, z.id, step.id)?.planned ?? 0 : 0))))
   const open = (l: Line) => l.jobCard && onOpen(l.jobCard.id, step.id)
+  /** A colour's fabric: its own (a colour-wise BOM), issued and used; else the order's, shared by every colour. */
+  const fabricLine = (l: Line) => {
+    if (!prep) return ''
+    const pl = prep.lines.find((x) => x.id === l.moLineId)
+    const own = pl?.ownFabrics ? prep.fabrics.filter((f) => pl.ownFabrics!.includes(f.itemId)) : null
+    if (own && own.length) {
+      const unit = own[0].uom ?? ''
+      const issued = own.reduce((t, f) => t + f.issued, 0)
+      const used = own.reduce((t, f) => t + f.accounted, 0)
+      return `${own.map((f) => f.code).join(', ')} · ${issued ? `${m3(issued)} ${unit} issued · ${m3(used)} used · ${m3(issued - used)} left` : 'not issued yet'}`
+    }
+    if (pl?.ownFabricCodes.length) return `${pl.ownFabricCodes.join(', ')} · not issued yet`
+    const shared = prep.fabrics.filter((f) => f.fabric)
+    if (!shared.length) return ''
+    const issued = shared.reduce((t, f) => t + f.issued, 0)
+    const used = shared.reduce((t, f) => t + f.accounted, 0)
+    const unit = shared[0].uom ?? ''
+    return `${shared.map((f) => f.code).join(', ')} · every colour · ${issued ? `${m3(issued)} ${unit} issued for the order · ${m3(used)} used` : 'not issued yet'}`
+  }
+  /** Whether a colour has work at this stage: at cutting until it is all cut; elsewhere, pieces there or coming. */
+  const hasWork = (l: Line) => {
+    if (!mayRecord || step.skippedAt) return false
+    const fs = l.sizes.map((z) => fig(l, z.id, step.id)).filter(Boolean) as SizeFig[]
+    if (step.kind === 'CUTTING') return stateOf(l, step) !== 'done'
+    return fs.some((f) => f.inTransit + f.inHand + f.waiting + f.atVendor + f.inRework + f.damagedNow + f.rejectedNow + f.short > 0)
+  }
   const shortCard = (l: Line) => l.jobCard?.jobCardNumber.split('-').pop() ?? '—'
 
   return (
     <div className="space-y-4">
-      {/* The order at a glance. */}
-      <div className="grid grid-cols-3 gap-2 lg:grid-cols-5" aria-label="Order figures">
+      {/* The order at a glance: one slim line, not cards (owner's review, 22 Dec 2026): the stage cards are the ones to press. */}
+      <dl className="border-border bg-secondary/30 flex flex-wrap items-stretch divide-x divide-border/70 rounded-lg border" aria-label="Order figures">
         {tiles.map((t) => (
-          <div key={t.label} className="border-border bg-card rounded-lg border px-2.5 py-1.5 sm:px-3 sm:py-2">
-            <div className={cn('text-lg font-semibold tabular-nums sm:text-xl', t.tone === 'warn' ? 'text-red-500' : 'text-foreground')}>{n(t.value)}</div>
-            <div className="text-foreground text-xs font-medium leading-tight">{t.label}</div>
-            <div className="text-muted-foreground hidden text-[11px] sm:block">{t.note}</div>
+          <div key={t.label} className="min-w-[7rem] flex-1 px-3 py-2">
+            <dt className="text-muted-foreground text-[11px] font-medium">{t.label}</dt>
+            <dd className="flex items-baseline gap-1.5">
+              <span className={cn('text-base font-bold tabular-nums', t.tone === 'warn' ? 'text-red-500' : 'text-foreground')}>{n(t.value)}</span>
+              <span className="text-muted-foreground truncate text-[11px]">{t.note}</span>
+            </dd>
           </div>
         ))}
-      </div>
+      </dl>
 
       {/* The stage to count at, each with how far it has got. */}
       <div>
-        <p className="text-muted-foreground mb-1.5 text-[11px] font-semibold uppercase tracking-wide">Stage</p>
+        <p className="text-muted-foreground mb-1.5 text-[11px] font-semibold uppercase tracking-wide">Stage · pick one to count</p>
         <div className="flex gap-2 overflow-x-auto pb-1 lg:grid lg:grid-cols-6 lg:overflow-visible" role="group" aria-label="Stage">
           {steps.map((s, i) => {
             const planned = stagePlanned(s)
             const done = stageDone(s)
             const p = pct(done, planned)
             const on = s.id === step.id
+            // Pieces there now, or on their way; none and nothing done: it is still waiting for the stage before.
+            const there = allFigs((f) => f.inHand + f.waiting + f.atVendor + f.inRework + f.inTransit, (x) => x.id === s.id)
+            const before = [...steps.slice(0, i)].reverse().find((x) => !x.skippedAt)
+            const waiting = !s.skippedAt && s.kind !== 'CUTTING' && done === 0 && there === 0 && before ? before.name : null
             return (
               <button
                 key={s.id}
@@ -202,8 +269,8 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
                   setFilter('all')
                 }}
                 className={cn(
-                  'border-border bg-card flex min-w-[9.5rem] flex-col gap-1.5 rounded-lg border px-2.5 py-2 text-left transition-colors lg:min-w-0',
-                  on ? 'border-primary ring-primary ring-1 bg-primary/5' : 'hover:border-primary/50',
+                  'border-border bg-card flex min-w-[9.5rem] cursor-pointer flex-col gap-1 rounded-lg border px-2.5 py-2 text-left shadow-sm transition-colors lg:min-w-0',
+                  on ? 'border-primary ring-primary ring-1 bg-primary/5' : 'hover:border-primary/60 hover:bg-primary/5',
                   s.skippedAt && 'opacity-60',
                 )}
               >
@@ -218,13 +285,29 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
                   </span>
                   <span className={cn('text-foreground truncate text-sm font-semibold', s.skippedAt && 'line-through')}>{s.name}</span>
                 </span>
-                <span className="text-muted-foreground flex justify-between gap-2 text-[11px] tabular-nums">
-                  <span>{s.skippedAt ? 'Left out' : `${n(done)} of ${n(planned)}`}</span>
-                  {!s.skippedAt && <span className="text-foreground font-semibold">{p}%</span>}
-                </span>
-                <span className="bg-secondary block h-1.5 overflow-hidden rounded-full">
-                  <span className={cn('block h-full rounded-full', p === 100 ? 'bg-emerald-600' : 'bg-primary')} style={{ width: `${p}%` }} />
-                </span>
+                {holderOf(s).trim().toLowerCase() !== s.name.trim().toLowerCase() && (
+                  <span className="text-muted-foreground truncate text-[11px]" title="Who does this stage's work">
+                    {holderOf(s)}
+                  </span>
+                )}
+                {s.skippedAt ? (
+                  <span className="text-muted-foreground text-[11px]">Left out</span>
+                ) : waiting ? (
+                  <span className="text-muted-foreground text-[11px] italic">Waiting for {waiting}</span>
+                ) : (
+                  <>
+                    <span className="text-muted-foreground flex justify-between gap-2 text-[11px] tabular-nums">
+                      <span>
+                        {n(done)} of {n(planned)}
+                        {there > 0 ? ` · ${n(there)} here` : ''}
+                      </span>
+                      <span className="text-foreground font-semibold">{p}%</span>
+                    </span>
+                    <span className="bg-secondary block h-1.5 overflow-hidden rounded-full">
+                      <span className={cn('block h-full rounded-full', p === 100 ? 'bg-emerald-600' : 'bg-primary')} style={{ width: `${p}%` }} />
+                    </span>
+                  </>
+                )}
               </button>
             )
           })}
@@ -281,15 +364,28 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
         </div>
       </div>
 
+      {/* What the grid's colours mean, next to it (owner's review, 22 Dec 2026). */}
+      <div className="text-muted-foreground hidden flex-wrap items-center justify-end gap-3 text-[11px] md:flex" aria-hidden>
+        <span className="inline-flex items-center gap-1.5">
+          <i className="inline-block h-2.5 w-2.5 rounded-sm border border-emerald-600 bg-emerald-500/15" /> Size complete
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <i className="inline-block h-2.5 w-2.5 rounded-sm border border-amber-500 bg-amber-500/15" /> Balance to do
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <i className="inline-block h-2.5 w-2.5 rounded-sm border border-red-500 bg-red-500/15" /> Damaged
+        </span>
+      </div>
+
       {/* A desk: the colour × size grid. */}
-      <div className="border-border hidden overflow-x-auto rounded-lg border md:block">
+      <div className="border-border -mt-2 hidden overflow-x-auto rounded-lg border md:block">
         <table className="w-full border-separate border-spacing-0 text-sm tabular-nums">
           <thead className="bg-secondary text-muted-foreground text-[11px] uppercase tracking-wide">
             <tr>
               <th rowSpan={2} className="bg-secondary border-border sticky left-0 z-10 border-b px-3 py-2 text-left font-semibold">
                 Colour
               </th>
-              <th rowSpan={2} className="border-border border-b px-3 py-2 text-left font-semibold">
+              <th rowSpan={2} className="border-border w-28 whitespace-nowrap border-b px-3 py-2 text-left font-semibold">
                 Work card
               </th>
               <th colSpan={sizes.length} className="border-border/60 border-b border-l px-3 py-1.5 text-center font-semibold normal-case tracking-normal">
@@ -298,13 +394,13 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
               <th rowSpan={2} className="border-border border-b border-l px-3 py-2 text-right font-semibold">
                 Total
               </th>
-              <th rowSpan={2} className="border-border border-b px-3 py-2 text-left font-semibold">
+              <th rowSpan={2} className="border-border w-40 border-b px-3 py-2 text-left font-semibold">
                 Progress
               </th>
-              <th rowSpan={2} className="border-border border-b px-3 py-2 text-left font-semibold">
+              <th rowSpan={2} className="border-border w-28 border-b px-3 py-2 text-left font-semibold">
                 Status
               </th>
-              <th rowSpan={2} className="border-border border-b" aria-label="Open" />
+              <th rowSpan={2} className="border-border w-24 border-b" aria-label="Record" />
             </tr>
             <tr>
               {sizes.map((z) => (
@@ -329,7 +425,7 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
                 >
                   <td className="bg-card group-hover:bg-secondary border-border/60 sticky left-0 z-10 border-b px-3 py-2">
                     <span className="text-foreground whitespace-nowrap font-semibold">{l.color}</span>
-                    <div className="text-muted-foreground text-[11px]">{l.style}</div>
+                    <div className="text-muted-foreground whitespace-nowrap text-[11px]">{fabricLine(l) || l.style}</div>
                   </td>
                   <td className="group-hover:bg-secondary border-border/60 text-muted-foreground border-b px-3 py-2 font-mono text-xs">{shortCard(l)}</td>
                   {sizes.map((z) => {
@@ -362,7 +458,18 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
                   <td className="group-hover:bg-secondary border-border/60 border-b px-3 py-2">
                     <span className={cn(STATE[st].cls, 'whitespace-nowrap')}>{STATE[st].label}</span>
                   </td>
-                  <td className="group-hover:bg-secondary border-border/60 text-muted-foreground border-b pr-2">{l.jobCard && <ChevronRight size={15} />}</td>
+                  <td className="group-hover:bg-secondary border-border/60 border-b px-2 py-1.5 text-right" onClick={(e) => e.stopPropagation()}>
+                    {l.jobCard && (
+                      <button
+                        type="button"
+                        className={cn(hasWork(l) ? 'btn-secondary' : 'btn-ghost text-muted-foreground', 'h-8 whitespace-nowrap px-3 text-xs')}
+                        onClick={() => open(l)}
+                        title={hasWork(l) ? `Record ${l.color}'s work at ${step.name}` : `View ${l.color}'s ${step.name.toLowerCase()} sheet: nothing to record there yet`}
+                      >
+                        {hasWork(l) ? <PencilLine size={13} /> : <Eye size={13} />} {hasWork(l) ? 'Record' : 'View'}
+                      </button>
+                    )}
+                  </td>
                 </tr>
               )
             })}
@@ -459,9 +566,6 @@ export function ColourSizeView({ moId, steps, version, onOpen }: { moId: string;
         </li>
       </ul>
 
-      <p className="text-muted-foreground text-xs">
-        Click a colour to open its {step.name.toLowerCase()} sheet, where its work is recorded. The bottom row adds each size across the colours; Total adds a colour across its sizes.
-      </p>
     </div>
   )
 }
