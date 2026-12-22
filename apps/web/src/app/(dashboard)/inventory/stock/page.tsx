@@ -11,10 +11,7 @@ import {
 import { api, ApiError, masterResource } from '@/lib/api'
 import { StockMoveDialog, type MoveMode } from '@/components/inventory/StockMoveDialog'
 import { StockInNext, type SavedStockIn } from '@/components/inventory/StockInNext'
-import type { InwardRef } from '@/components/packages/InwardStickers'
-import { StickersReady } from '@/components/packages/StickersReady'
 import { FilterMenu, type FilterChoice } from '@/components/masters/FilterMenu'
-import { ImportItemsDialog } from '@/components/masters/ImportItemsDialog'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { OutwardStickers } from '@/components/packages/OutwardStickers'
 import type { OutwardRef } from '@/components/packages/packageTypes'
@@ -174,8 +171,6 @@ function StockScreen() {
   const [message, setMessage] = useState<string | null>(null)
   /** A stock-in just saved: it waits for approval, so the message offers the next step. */
   const [stockIn, setStockIn] = useState<SavedStockIn | null>(null)
-  /** Opening stock just entered: its stickers, ready to print. */
-  const [inward, setInward] = useState<InwardRef | null>(null)
   /** Stock that just went out: its labels, and the packages it came from. */
   const [outward, setOutward] = useState<OutwardRef | null>(null)
   const [exporting, setExporting] = useState(false)
@@ -188,7 +183,6 @@ function StockScreen() {
     if (params.get('low') === 'true') setPicked((p) => ({ ...p, status: ['low'] }))
   }, [params])
   const [dialog, setDialog] = useState<MoveMode | null>(null)
-  const [importing, setImporting] = useState(false)
 
   useEffect(() => {
     void masterResource<{ id: string; name: string }>('warehouses')
@@ -413,9 +407,10 @@ function StockScreen() {
           <button className="btn-ghost" onClick={() => setDialog('count')}>
             <ClipboardCheck size={15} /> Count
           </button>
-          <button className="btn-secondary" onClick={() => setImporting(true)} title="Items and their opening stock from a spreadsheet">
+          {/* Stock from a sheet goes in as opening stock (22 Dec 2026): numbered, each material with its own lot. Items alone: Masters → Items. */}
+          <Link href="/inventory/opening-stock/import" className="btn-secondary" title="Opening stock from a spreadsheet, under Inventory → Opening Stock">
             <FileSpreadsheet size={15} /> Import
-          </button>
+          </Link>
           <button
             className="btn-secondary"
             onClick={() => void exportRows()}
@@ -424,9 +419,10 @@ function StockScreen() {
           >
             {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />} Export
           </button>
-          <button className="btn-secondary" onClick={() => setDialog('opening')} title="What was on hand the day the system started; once per item and store">
+          {/* Opening stock has one way in (22 Dec 2026): its own screen, where each entry is numbered and each material given its own lot. */}
+          <Link href="/inventory/opening-stock" className="btn-secondary" title="What was on hand the day the system started: entered under Inventory → Opening Stock">
             <PackagePlus size={15} /> Opening stock
-          </button>
+          </Link>
           {/* Stock that came in later without a purchase order, approved by a store manager. */}
           <button className="btn-primary" onClick={() => setDialog('stockin')} data-hotkey="new" aria-keyshortcuts="Alt+N">
             <PackagePlus size={15} /> Stock in
@@ -682,8 +678,6 @@ function StockScreen() {
           onClose={() => setDialog(null)}
           onSaved={(msg, data) => {
             setStockIn(dialog === 'stockin' ? (data as SavedStockIn) : null)
-            const reference = (data as { reference?: string } | undefined)?.reference
-            if (dialog === 'opening' && reference) setInward({ type: 'OPENING', id: reference })
             // A transfer: labels for what is going across, and the rolls it came from.
             const moved = (data as { id?: string; transferNumber?: string } | undefined)
             if (dialog === 'transfer' && moved?.id && moved.transferNumber) setOutward({ type: 'TRANSFER', id: moved.id })
@@ -700,27 +694,6 @@ function StockScreen() {
           onDone={(m) => {
             setOutward(null)
             setMessage(m)
-          }}
-        />
-      )}
-      {inward && (
-        <StickersReady
-          source={inward}
-          onClose={() => setInward(null)}
-          onDone={(m) => {
-            setInward(null)
-            setStockIn(null)
-            setMessage(m)
-          }}
-        />
-      )}
-      {importing && (
-        <ImportItemsDialog
-          onClose={() => setImporting(false)}
-          onImported={() => {
-            setStockIn(null)
-            setMessage('Imported. The list shows the new stock.')
-            void load()
           }}
         />
       )}

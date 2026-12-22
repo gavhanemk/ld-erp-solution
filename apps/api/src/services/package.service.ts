@@ -242,7 +242,7 @@ export async function lockPackage(tx: Prisma.TransactionClient, id: string) {
 }
 
 /** What a package was labelled from: a GRN, stock already on the rack, a split, or another inward. */
-export type PackageSource = 'GRN' | 'STOCK' | 'SPLIT' | 'STOCK_IN' | 'OPENING' | 'CUSTOMER_GRN' | 'JOB_WORK_RETURN' | 'MR_RETURN' | 'MERGE'
+export type PackageSource = 'GRN' | 'STOCK' | 'SPLIT' | 'STOCK_IN' | 'OPENING' | 'CUSTOMER_GRN' | 'JOB_WORK_RETURN' | 'MR_RETURN' | 'MERGE' | 'SUPPLIER_REPLACEMENT'
 
 export interface StockSpot {
   itemId: string
@@ -1150,13 +1150,14 @@ export async function mergePackages(
 
 /**
  * Whether a lot is one the system gave when the material came in — on a
- * purchase receipt (P015-G042-L001-01-26-27), Job Work In (JWLOT-2627-00001-02)
- * or opening stock (OPLOT-2627-00001-01) — all in the lots register since
- * 22 Dec 2026. Such a lot is fixed for good: it is not edited on a package, and
- * not typed onto another one.
+ * purchase receipt (P015-G042-L001-01-26-27), Job Work In (JWLOT-2627-00001-02),
+ * opening stock (OPLOT-2627-00001-01), a stock-in (SILOT-2627-00001-01) or a
+ * supplier's replacement goods (RPLOT-2627-00001-01) — all in the lots register
+ * since 22 Dec 2026. Such a lot is fixed for good: it is not edited on a
+ * package, and not typed onto another one.
  */
-/** A lot number in a form only the system gives: P015-G042-L001…, JWLOT-…, OPLOT-…. */
-export const looksLikeSystemLot = (lotNo: string | null | undefined) => /^\s*(P\d+-G\d+-L\d+|JWLOT-|OPLOT-)/i.test(lotNo ?? '')
+/** A lot number in a form only the system gives: P015-G042-L001…, JWLOT-…, OPLOT-…, SILOT-…, RPLOT-…. */
+export const looksLikeSystemLot = (lotNo: string | null | undefined) => /^\s*(P\d+-G\d+-L\d+|JWLOT-|OPLOT-|SILOT-|RPLOT-)/i.test(lotNo ?? '')
 
 export async function isReceivedLot(db: Pick<Prisma.TransactionClient, 'lot'>, lotNo: string | null | undefined) {
   const v = (lotNo ?? '').trim()
@@ -1189,7 +1190,7 @@ export async function editPackage(
     }
     // No lot number is ever two lots (22 Dec 2026): one in the system's own form is only ever given by it.
     if (looksLikeSystemLot(input.lotNo)) {
-      throw new AppError(`${clean(input.lotNo)} is in the form of a lot the system gives (purchase, Job Work In, opening stock), so it cannot be typed. Leave the lot to the system.`, 400, 'LOT_LOCKED')
+      throw new AppError(`${clean(input.lotNo)} is in the form of a lot the system gives (purchase, Job Work In, opening stock, stock in, replacement goods), so it cannot be typed. Leave the lot to the system.`, 400, 'LOT_LOCKED')
     }
     change.lotNo = clean(input.lotNo)
     said.push(`lot ${pkg.lotNo ?? '—'} → ${clean(input.lotNo) ?? '—'}`)

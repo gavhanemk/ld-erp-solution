@@ -27,7 +27,9 @@ import { StepInput } from '@/components/ui/StepInput'
 import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
 
 /**
- * The three ways stock moves without a purchase or a sale behind it.
+ * The ways stock moves without a purchase or a sale behind it. Opening stock is
+ * not one of them any more (22 Dec 2026): it goes in under Inventory → Opening
+ * Stock, where each entry is numbered and each material given its own lot.
  *
  * They share one dialog because they are the same act to the person doing it —
  * pick a store, list some items, say how much — and splitting them into three
@@ -35,7 +37,6 @@ import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
  *
  * What differs is the second column, and that difference is the whole point:
  *
- *   opening    quantity + rate   what was on hand the day we started
  *   count      counted quantity  what is on the rack right now
  *   transfer   quantity          what is being carried across the yard
  *   stockin    quantity + rate   what came in without a purchase order
@@ -51,7 +52,7 @@ import { everyItem, itemShade, type ShadeFields } from '@/lib/items'
  * store manager; stock changes once it is approved.
  */
 
-export type MoveMode = 'opening' | 'count' | 'transfer' | 'stockin'
+export type MoveMode = 'count' | 'transfer' | 'stockin'
 
 /** Where stock that came in without a purchase order came from. */
 const SOURCES = [
@@ -148,13 +149,6 @@ const COPY: Record<
   MoveMode,
   { title: string; blurb: string; qtyLabel: string; action: string }
 > = {
-  opening: {
-    title: 'Opening stock',
-    blurb:
-      'What was already on hand the day this system started. It can only be entered once per item and store — after that, correct it with a stock count.',
-    qtyLabel: 'Quantity',
-    action: 'Record opening stock',
-  },
   count: {
     title: 'Stock count',
     blurb:
@@ -218,7 +212,7 @@ export function StockMoveDialog({
   const tagKey = (l: Line) => `${warehouseId}|${l.itemId}|${l.whose}`
 
   useEffect(() => {
-    if (mode === 'opening' || mode === 'stockin' || !warehouseId) {
+    if (mode === 'stockin' || !warehouseId) {
       setHeld([])
       return
     }
@@ -374,7 +368,7 @@ export function StockMoveDialog({
 
     // Opening stock comes in at a rate or it is worth nothing. An empty box
     // used to go through as ₹0 without a word. So does a stock-in.
-    if (mode === 'opening' || mode === 'stockin') {
+    if (mode === 'stockin') {
       const unpriced = filled.find((l) => !(Number(l.rate) > 0))
       if (unpriced) {
         const it = itemsById.get(unpriced.itemId)
@@ -448,17 +442,7 @@ export function StockMoveDialog({
     try {
       let res: { message?: string; data?: unknown }
 
-      if (mode === 'opening') {
-        res = await api.post('/inventory/opening', {
-          warehouseId,
-          notes: notes || null,
-          lines: filled.map((l) => ({
-            itemId: l.itemId,
-            qty: Number(l.qty),
-            unitRate: Number(l.rate),
-          })),
-        })
-      } else if (mode === 'stockin') {
+      if (mode === 'stockin') {
         res = await api.post('/inventory/stock-in', {
           requestId: requestId.current,
           warehouseId,
@@ -495,7 +479,7 @@ export function StockMoveDialog({
     }
   }
 
-  const Icon = mode === 'opening' || mode === 'stockin' ? PackagePlus : mode === 'count' ? ClipboardCheck : ArrowRightLeft
+  const Icon = mode === 'stockin' ? PackagePlus : mode === 'count' ? ClipboardCheck : ArrowRightLeft
 
   const primary = (
     <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing}>
@@ -688,8 +672,8 @@ export function StockMoveDialog({
             <thead>
               <tr>
                 <th style={{ width: 36 }}>#</th>
-                <th style={{ width: mode === 'opening' || mode === 'stockin' ? '50%' : '36%' }}>Item</th>
-                {mode !== 'opening' && mode !== 'stockin' && <th style={{ width: '26%' }}>Stock</th>}
+                <th style={{ width: mode === 'stockin' ? '50%' : '36%' }}>Item</th>
+                {mode !== 'stockin' && <th style={{ width: '26%' }}>Stock</th>}
                 <th style={{ textAlign: 'right' }}>{copy.qtyLabel}</th>
                 {mode !== 'transfer' && <th style={{ textAlign: 'right' }}>Rate ₹</th>}
                 <th style={{ width: 80 }} />
@@ -724,7 +708,7 @@ export function StockMoveDialog({
                             // priced at the list rate would quietly revalue
                             // stock that is already carried at something else.
                             rate:
-                              (mode === 'opening' || mode === 'stockin') && picked?.standardRate != null
+                              mode === 'stockin' && picked?.standardRate != null
                                 ? String(picked.standardRate)
                                 : line.rate,
                           })
@@ -743,7 +727,7 @@ export function StockMoveDialog({
                         <span className="mt-0.5 block truncate text-[11px] text-muted-foreground">{itemShade(itemsById.get(line.itemId))}</span>
                       )}
                     </td>
-                    {mode !== 'opening' && mode !== 'stockin' && (
+                    {mode !== 'stockin' && (
                       <td className="px-3 py-2">
                         <SmartSelect
                           className="form-input h-9"

@@ -10,7 +10,6 @@ import { itemPrefix } from '../lib/masterCode'
 import { cleanColour, cleanDesignNo, isFabricCategory, isThreadCategory, ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { makeVariants, openDocumentsOn, parametersOfCategory, styleColourParameters, variantKeyOf, type ParameterWithValues } from '../lib/variants'
 import { withHsnRates } from '../lib/hsn'
-import { balanceOf, lockedBalanceOf, recordMovement } from './stock.service'
 
 /**
  * Bringing items, and the stock of them, in from a spreadsheet.
@@ -63,9 +62,11 @@ const COLUMNS = [
   { key: 'packType', head: 'Sticker Package', width: 16, list: 'packTypes', note: 'What one sticker goes on: Packet, Box, Roll and so on. Empty: as the category says.' },
   { key: 'packQty', head: 'Qty per Sticker', width: 14, note: 'How much one package holds: 50 for a packet of 50 buttons. Empty: one sticker for the lot.' },
   { key: 'description', head: 'Description', width: 30 },
-  { key: 'store', head: 'Store', width: 22, list: 'stores', note: 'For stock on hand today. Leave the three stock columns empty for an item with none.' },
-  { key: 'qty', head: 'Stock Qty', width: 12 },
-  { key: 'rate', head: 'Stock Rate', width: 12, note: 'What one unit of the stock cost. Empty takes the Standard Rate.' },
+  // No longer filled in (22 Dec 2026): opening stock goes in under Inventory → Opening Stock, numbered and with its
+  // own lot. Still read, so a sheet that fills them is told so rather than having its stock dropped; not in the template.
+  { key: 'store', head: 'Store', width: 22, list: 'stores', retired: true },
+  { key: 'qty', head: 'Stock Qty', width: 12, retired: true },
+  { key: 'rate', head: 'Stock Rate', width: 12, retired: true },
   // Added on 27 Nov 2026, at the end so a sheet filled in before still reads.
   { key: 'designNo', head: 'Design No.', width: 14, note: 'Fabric only: its design number, exactly as it is known (120, 1164). Another design is another item, even with the same name.' },
   { key: 'color', head: 'Colour', width: 16, note: 'A category set to come in colours (Masters → Item Categories): one of its colours from the Parameter Master, by name or code (Black or BK); each colour is a variant of one item. Otherwise, fabric and thread only: the colour of this item. Empty for anything else.' },
@@ -184,7 +185,9 @@ export async function buildTemplate(withItems: boolean): Promise<Buffer> {
   const wb = new ExcelJS.Workbook()
   wb.creator = 'LD ERP'
 
-  const sheet = addTemplateSheet(wb, 'Items', COLUMNS as unknown as SheetColumn[])
+  // The stock columns are read but not offered (22 Dec 2026).
+  const offered = COLUMNS.filter((c) => !('retired' in c && c.retired)) as unknown as SheetColumn[]
+  const sheet = addTemplateSheet(wb, 'Items', offered)
   // Text, so a design number typed as 0120 stays 0120 rather than becoming 120.
   sheet.getColumn('designNo').numFmt = '@'
 
@@ -221,7 +224,7 @@ export async function buildTemplate(withItems: boolean): Promise<Buffer> {
   addDropdowns(
     wb,
     sheet,
-    COLUMNS as unknown as SheetColumn[],
+    offered,
     {
       types: TYPE_LABELS,
       categories: mains.map((c) => c.name).sort(),
@@ -241,16 +244,13 @@ export async function buildTemplate(withItems: boolean): Promise<Buffer> {
     'Pick Type, Category, Sub Category, Process, Unit and Store from the dropdowns, so they match what is in the system.',
     'Process is optional: left empty, the item has no process (as on the New Item form).',
     'A new item gets its code when it is saved. Put a code in Item Code only to point at an item already in the system.',
-    'An item already in the system (same code; or same name, Design No., Colour and Size) is not changed. Only its stock is added, and its Sticker Package and Qty per Sticker when the row fills them in.',
+    'An item already in the system (same code; or same name, Design No., Colour and Size) is not changed, except its Sticker Package and Qty per Sticker when the row fills them in.',
     'Colours and sizes: where a category is set to come in them (Masters → Item Categories), give each row one colour and one size from the Parameter Master, by name or code (Black or BK, 24L). Rows with the same Item Name (and Design No.) become one item with a variant for each colour and size: three rows Black 18L, Navy 18L and Navy 24L make one item and three variants.',
-    'Stock of an item that comes in colours and sizes goes on the row of each colour and size. A row with no colour or size for it is the item itself, which holds no stock.',
     'Fabric or thread in a category with no colours set up: one row, and one item, for each design and colour, with its Design No. and Colour exactly as they are known (thread: its Colour only). Size only where the category comes in sizes. Leave them empty for anything else.',
     'Several items with one name (Cotton Twill in 1164 Navy and in 1165 Black): fill Design No., Colour and Size, or the Item Code, to say which one a row is for.',
-    "Finished goods (Item Type Finished Good, Category Finished Goods and its Sub Category): give the Style and one of its colours on each row, Size empty. Rows of one style make the style's one item with each colour a variant, as New Item does; a style that already has its item gets the new colours added to it. Stock goes on each colour's row.",
+    "Finished goods (Item Type Finished Good, Category Finished Goods and its Sub Category): give the Style and one of its colours on each row, Size empty. Rows of one style make the style's one item with each colour a variant, as New Item does; a style that already has its item gets the new colours added to it.",
     'Sticker Package and Qty per Sticker say how an item comes packed: a packet of 50 buttons is Packet and 50. When it comes in, it then gets one sticker a packet.',
-    'Stock on hand today: fill Store, Stock Qty and Stock Rate. Empty Stock Rate takes the Standard Rate. Leave all three empty for no stock.',
-    'The same item in two stores: two rows with the same name, Design No., Colour and Size, one per store.',
-    'Opening stock can only be entered once for an item in a store. After that, correct it with a stock count.',
+    'Stock on hand is not entered here: it goes in under Inventory → Opening Stock (its Import makes new items too), where each entry gets its own number and each material its own lot.',
     'Nothing is saved until you have seen what each row will do and pressed Import. If any row has a problem, nothing is imported.',
   ])
 
@@ -717,7 +717,6 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
   // How finely a new item's or variant's stock is counted, and its rate, for later rows of it.
   const placesOf = new Map<string, number>()
   const rateOf = new Map<string, number | undefined>()
-  const stockKeys = new Set<string>()
   const out: Resolved[] = []
 
   /** A row's new variant of a parent: what makeVariants is asked for, and how later rows find it. */
@@ -1090,40 +1089,15 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
       }
     }
 
-    // Stock on hand today, if the row gives any. Never on a parent: its stock is its variants'.
-    if ((raw.store || raw.qty || raw.rate) && plan.parent) problems.push(parentStock(plan))
-    else if (raw.store || raw.qty || raw.rate) {
-      const s = store.get(low(raw.store))
-      const qty = num(raw.qty)
-      if (existing) standard = Number(existing.standardRate ?? 0)
-      const rate = num(raw.rate) ?? (standard && standard > 0 ? standard : undefined)
-      if (!raw.store) problems.push('Stock Qty is given but Store is empty.')
-      else if (!s) problems.push(`No store "${raw.store}".`)
-      if (qty === undefined || Number.isNaN(qty) || !(qty > 0)) problems.push('Stock Qty has to be a number more than nought.')
-      // 2.5 cartons is not stock: the item's own places, else its unit's (the row's for a new item, its parent's for a variant).
-      else {
-        const allowed = existing ? qtyPlaces(existing) : (places ?? qtyPlaces({ uom: unit.get(low(raw.unit)) ?? null }))
-        if (!fitsPlaces(qty, allowed)) problems.push(`Stock Qty ${qty}: ${placesMessage(allowed)}`)
-      }
-      if (rate === undefined || Number.isNaN(rate) || !(rate > 0)) {
-        problems.push('Stock Rate is needed (or a Standard Rate on the item): stock at ₹0 would be worth nothing.')
-      }
-      if (s && qty && qty > 0 && rate && rate > 0) {
-        const key = `${res.itemKey}|${s.id}`
-        if (stockKeys.has(key)) {
-          const shade = itemShadeText(plan)
-          problems.push(`${plan.name || name}${shade ? ` (${shade})` : ''} is in ${s.name} twice on this sheet. Enter it once, with the total.`)
-        }
-        stockKeys.add(key)
-        if (res.existingId) {
-          const bal = await balanceOf(prisma, { itemId: res.existingId, warehouseId: s.id })
-          if (bal.qty !== 0) {
-            problems.push(`${plan.code} already has ${bal.qty} in ${s.name}. Opening stock is entered once; correct it with a stock count.`)
-          }
-        }
-        res.stock = { warehouseId: s.id, qty, rate }
-        plan.stock = { store: s.name, qty, rate }
-      }
+    /*
+     * Stock on hand is no longer brought in with items (22 Dec 2026, the owner: every inward numbered, its material
+     * its own lot). It goes in under Inventory → Opening Stock, which numbers the entry (OPS) and gives each material
+     * a lot (OPLOT), and whose import makes new items too. A sheet that still fills the stock columns is told so.
+     */
+    if (raw.store || raw.qty || raw.rate) {
+      problems.push(
+        'Stock is not brought in on the item sheet any more: enter it under Inventory → Opening Stock (its Import makes new items too), where it gets its own number and lot. Clear Store, Stock Qty and Stock Rate on this row.',
+      )
     }
 
     if (plan.item === 'existing' && !plan.stock && !raw.store && !raw.qty && !raw.rate && !res.packUpdate && !packBad && !shadeBad) {
@@ -1142,14 +1116,9 @@ export async function planImport(rows: Array<{ row: number; raw: Raw }>): Promis
   for (const r of out) {
     if (r.plan.variantOf || r.plan.parent || !parentKeys.has(r.itemKey)) continue
     r.plan.parent = true
-    if (r.stock) r.plan.problems.push(parentStock(r.plan))
   }
   return out
 }
-
-/** Stock on a row that names a parent rather than one of its colours and sizes. */
-const parentStock = (plan: RowPlan) =>
-  `${plan.code ?? plan.name} is kept by its colours and sizes, so it holds no stock of its own. Put its stock on a row for each colour and size, with Colour and Size filled in.`
 
 // ─────────────────────────────────────────────────────────────
 // Doing it
@@ -1214,32 +1183,8 @@ async function bookStock(tx: Prisma.TransactionClient, plans: Resolved[], idByKe
     packsSet += 1
   }
 
-  let stockLines = 0
-  for (const p of plans) {
-    if (!p.stock) continue
-    const itemId = idByKey.get(p.itemKey)!
-    const bal = await lockedBalanceOf(tx, { itemId, warehouseId: p.stock.warehouseId })
-    if (bal.qty !== 0) {
-      throw new AppError(
-        `Row ${p.plan.row}: that item already has stock in this store. Opening stock is entered once.`,
-        409,
-        'OPENING_ALREADY_SET',
-      )
-    }
-    await recordMovement(tx, {
-      itemId,
-      warehouseId: p.stock.warehouseId,
-      transactionType: 'OPENING',
-      direction: 'IN',
-      qty: p.stock.qty,
-      unitRate: p.stock.rate,
-      referenceType: 'OPENING_STOCK',
-      referenceId: reference,
-      notes: 'Opening stock, imported from a sheet',
-    })
-    stockLines += 1
-  }
-  return { stockLines, packsSet }
+  // Stock is no longer booked from the item sheet (22 Dec 2026): it goes in under Inventory → Opening Stock.
+  return { stockLines: 0, packsSet }
 }
 
 /**

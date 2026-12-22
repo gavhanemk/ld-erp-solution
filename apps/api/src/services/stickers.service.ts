@@ -17,6 +17,7 @@ import {
   suggestQtys,
   packTypeOfUnit,
   unitOfPackType,
+  looksLikeSystemLot,
   type PackageSource,
 } from './package.service'
 
@@ -31,7 +32,8 @@ import {
  */
 
 /** The inward documents stickers are made for. */
-export const INWARD_SOURCES = ['GRN', 'STOCK_IN', 'OPENING', 'CUSTOMER_GRN', 'JOB_WORK_RETURN', 'MR_RETURN'] as const
+// A supplier's replacement goods, on their debit note, since 22 Dec 2026.
+export const INWARD_SOURCES = ['GRN', 'STOCK_IN', 'OPENING', 'CUSTOMER_GRN', 'JOB_WORK_RETURN', 'MR_RETURN', 'SUPPLIER_REPLACEMENT'] as const
 export type InwardSource = (typeof INWARD_SOURCES)[number]
 /** What each one writes on the stock ledger. */
 const LEDGER_REF: Record<InwardSource, string> = {
@@ -41,6 +43,7 @@ const LEDGER_REF: Record<InwardSource, string> = {
   CUSTOMER_GRN: 'CUSTOMER_GRN',
   JOB_WORK_RETURN: 'JOB_WORK_RETURN',
   MR_RETURN: 'MR_RETURN',
+  SUPPLIER_REPLACEMENT: 'PurchaseNote',
 }
 
 /** One item's stickers in one store. */
@@ -146,13 +149,35 @@ export async function labelGroup(
   let sourceId = source.id
   let sourceRef = source.ref
   let packUnit: string | null = null
+  /*
+   * The lot a sticker made by hand carries (22 Dec 2026, the owner: no two inwards share a lot). A lot the system
+   * gave goes only onto its own material; one in the system's form that it never gave cannot be typed at all.
+   */
+  let lotNo = (g.lotNo ?? '').trim() || null
+  if (lotNo && !g.grnLineId) {
+    const given = await tx.lot.findFirst({ where: { lotNumber: { equals: lotNo, mode: 'insensitive' } }, select: { lotNumber: true, itemId: true } })
+    if (given && given.itemId !== g.itemId) {
+      throw new AppError(`${given.lotNumber} is a lot the system gave to other material when it came in, so it cannot go on ${item.name}.`, 400, 'LOT_LOCKED')
+    }
+    if (!given && looksLikeSystemLot(lotNo)) {
+      throw new AppError(`${lotNo} is in the form of a lot the system gives, but it never gave it, so it cannot be typed. Leave the lot to the system.`, 400, 'LOT_LOCKED')
+    }
+    if (given) lotNo = given.lotNumber
+  }
   if (g.grnLineId) {
     const line = await tx.gRNLine.findUnique({
       where: { id: g.grnLineId },
-      select: { grnId: true, itemId: true, warehouseId: true, acceptedQty: true, packType: true, packUnit: true, grn: { select: { grnNumber: true } } },
+      select: { grnId: true, itemId: true, warehouseId: true, acceptedQty: true, batchNumber: true, packType: true, packUnit: true, grn: { select: { grnNumber: true } } },
     })
     if (!line || line.itemId !== g.itemId || line.warehouseId !== g.warehouseId) {
       throw new AppError('That GRN line is not for this item in this store.', 400, 'WRONG_LINE')
+    }
+    // A receipt line's stickers carry its own lot, whatever was typed (22 Dec 2026).
+    if (line.batchNumber) {
+      if (lotNo && lotNo.toLowerCase() !== line.batchNumber.toLowerCase()) {
+        throw new AppError(`${line.grn.grnNumber}'s ${item.name} is lot ${line.batchNumber}, given when it came in, so its stickers carry that lot, not ${lotNo}.`, 400, 'LOT_LOCKED')
+      }
+      lotNo = line.batchNumber
     }
     // Each roll once: not the parts split off it, nor one made by putting rolls together.
     const done = await tx.stockPackage.aggregate({ where: { grnLineId: g.grnLineId, parentId: null, status: { not: 'VOID' }, mergedFrom: { none: {} } }, _sum: { initialQty: true } })
@@ -180,7 +205,7 @@ export async function labelGroup(
     notesEach: g.notesEach,
     barcodesEach: g.barcodesEach,
     rollIdsEach: g.rollIdsEach,
-    lotNo: g.lotNo,
+    lotNo,
     notes: g.notes,
     sourceType,
     sourceId,
@@ -233,6 +258,8 @@ export async function sourceRefOf(type: InwardSource, id: string): Promise<strin
       return (await prisma.jobWorkReturn.findUnique({ where: { id }, select: { returnNumber: true } }))?.returnNumber ?? null
     case 'MR_RETURN':
       return (await prisma.materialRequisition.findUnique({ where: { id }, select: { mrNumber: true } }))?.mrNumber ?? null
+    case 'SUPPLIER_REPLACEMENT':
+      return (await prisma.purchaseNote.findUnique({ where: { id }, select: { noteNumber: true } }))?.noteNumber ?? null
   }
 }
 

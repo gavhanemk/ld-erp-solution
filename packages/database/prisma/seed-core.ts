@@ -409,6 +409,9 @@ export async function seedCore(prisma: PrismaClient) {
     { docType: 'JWLOT', prefix: 'JWLOT', padding: 5 },
     // An opening-stock entry's own lot (22 Dec 2026): OPLOT-2627-00001, its materials -01, -02 under it.
     { docType: 'OPLOT', prefix: 'OPLOT', padding: 5 },
+    // A stock-in's and a supplier's replacement goods' own lots (22 Dec 2026): SILOT-2627-00001-01, RPLOT-2627-00001-01.
+    { docType: 'SILOT', prefix: 'SILOT', padding: 5 },
+    { docType: 'RPLOT', prefix: 'RPLOT', padding: 5 },
     // A wash lot (docs/16 R25): bundles of one order washed together, WL-2627-0001.
     { docType: 'WL', prefix: 'WL', padding: 4 },
     // A job work order made from a store (docs/15): the agreement the challans

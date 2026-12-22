@@ -41,6 +41,7 @@ import {
   TRANSITIONS,
   type NoteLineInput,
 } from '../services/purchaseNote.service'
+import { autoStickers, stickersNote } from '../services/stickers.service'
 import { reopenedInWords, reopenLinesClosedBy, shortfallStillNeeded } from '../services/purchaseShortfall.service'
 
 /** A bill's own shortage note can't be cancelled or deleted while the bill still bills more than arrived. */
@@ -1016,7 +1017,7 @@ router.post('/:id/post', requirePermission(MODULE, 'post'), async (req: AuthRequ
       )
     }
 
-    const moved = await moveNoteStock(tx, before, 'POST')
+    const moved = await moveNoteStock(tx, before, 'POST', req.user!.id)
 
     await tx.purchaseNote.update({
       where: { id: before.id },
@@ -1037,8 +1038,12 @@ router.post('/:id/post', requirePermission(MODULE, 'post'), async (req: AuthRequ
       include: noteInclude,
     })
 
-    return { note, moved }
+    // A note that adds to the bill brings the goods in: the supplier's replacements (22 Dec 2026).
+    return { note, moved, cameIn: moved > 0 && before.effect !== 'REDUCES_PAYABLE' }
   })
+
+  // Replacement goods are new stock: their stickers are made now, ready to print, carrying their lots.
+  const stickers = result.cameIn ? await autoStickers({ sourceType: 'SUPPLIER_REPLACEMENT', sourceId: result.note.id }, req.user!.id) : null
 
   await writeAuditLog(req, {
     module: MODULE,
@@ -1058,8 +1063,9 @@ router.post('/:id/post', requirePermission(MODULE, 'post'), async (req: AuthRequ
         ? ` ${bill.billNumber} now stands at ₹${Number(bill.balanceAmount).toLocaleString('en-IN')}.`
         : '') +
       (result.moved
-        ? ` ${result.moved} line${result.moved === 1 ? '' : 's'} moved in stock.`
-        : ''),
+        ? ` ${result.moved} line${result.moved === 1 ? '' : 's'} moved in stock${result.note.lotNo ? `, lot ${result.note.lotNo}` : ''}.`
+        : '') +
+      stickersNote(stickers?.count ?? 0),
   })
 })
 
@@ -1187,7 +1193,7 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
     if (before.raisedForShortfall) await refuseWhileShortfallStands(tx, before.id, before.noteNumber)
 
     const wasPosted = before.status === 'POSTED'
-    const moved = wasPosted ? await moveNoteStock(tx, before, 'REVERSE') : 0
+    const moved = wasPosted ? await moveNoteStock(tx, before, 'REVERSE', req.user!.id) : 0
 
     const note = await tx.purchaseNote.update({
       where: { id: before.id },

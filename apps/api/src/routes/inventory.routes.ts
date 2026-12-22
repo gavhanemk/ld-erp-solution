@@ -52,7 +52,6 @@ import {
   requisitionPlanSchema,
   issueRequisitionSchema,
   linkRequisitionMoSchema,
-  openingStockSchema,
   rejectRequisitionSchema,
   rejectAdjustmentSchema,
   floorReturnSchema,
@@ -686,87 +685,17 @@ async function refuseRepeatedItems(
 }
 
 /**
- * Opening stock.
- *
- * Allowed once per item and warehouse. Running it twice is almost always
- * somebody re-importing the same spreadsheet, and the second run would double
- * the mill's stock silently — so it is refused with the name of the item that
- * already has a balance.
+ * The old way in for opening stock, from the Stock page (22 Dec 2026: retired). It gave no OPS number and no lot,
+ * so its stock could not be told apart; opening stock now goes in only under Inventory → Opening Stock, where each
+ * entry is numbered (OPS) and each material given its own lot (OPLOT). Refused, saying where to go, rather than
+ * removed: an old screen or script still calling it hears why.
  */
-router.post('/opening', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const data = openingStockSchema.parse(req.body)
-  const asOn = data.asOnDate ?? new Date()
-
-  const result = await prisma.$transaction(async (tx) => {
-    const warehouse = await tx.warehouse.findUnique({ where: { id: data.warehouseId } })
-    if (!warehouse) throw new AppError('That warehouse does not exist', 404, 'NOT_FOUND')
-
-    await refuseRepeatedItems(tx, data.lines.map((l) => l.itemId))
-    await assertQtyFitsUnits(tx, data.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, what: 'Opening stock' })))
-
-    const reference = `OPEN-${Date.now()}`
-    const written = []
-
-    for (const line of data.lines) {
-      // Locked, so two people entering the same opening at once cannot both
-      // find it empty.
-      const existing = await lockedBalanceOf(tx, {
-        itemId: line.itemId,
-        warehouseId: data.warehouseId,
-      })
-      // Once, ever: an item that has run out still has its history here, and a
-      // second opening would put stock back in that nothing brought.
-      const history = existing.qty !== 0 ? 1 : await tx.stockLedger.count({ where: { itemId: line.itemId, warehouseId: data.warehouseId } })
-      if (history > 0) {
-        const item = await tx.item.findUnique({
-          where: { id: line.itemId },
-          select: { name: true, ...ITEM_SHADE },
-        })
-        const what = item ? nameWithShade(item) : 'That item'
-        throw new AppError(
-          existing.qty !== 0
-            ? `${what} already has ${existing.qty} in ${warehouse.name}. Opening stock can only be entered once. To add stock that came in without a purchase order, use Stock in.`
-            : `${what} already has stock history in ${warehouse.name}, so its opening stock was entered before. To add stock that came in without a purchase order, use Stock in.`,
-          409,
-          'OPENING_ALREADY_SET',
-        )
-      }
-
-      const { balance } = await recordMovement(tx, {
-        itemId: line.itemId,
-        warehouseId: data.warehouseId,
-        transactionType: 'OPENING',
-        direction: 'IN',
-        qty: line.qty,
-        unitRate: line.unitRate,
-        batchNumber: line.batchNumber,
-        referenceType: 'OPENING_STOCK',
-        referenceId: reference,
-        transactionDate: asOn,
-        notes: data.notes ?? 'Opening stock',
-      })
-
-      written.push({ itemId: line.itemId, qty: line.qty, balance: balance.qty })
-    }
-
-    return { reference, lines: written }
-  })
-
-  await writeAuditLog(req, {
-    module: MODULE,
-    action: 'CREATE',
-    entityType: 'OpeningStock',
-    entityId: result.reference,
-    after: result,
-  })
-
-  const made = await autoStickers({ sourceType: 'OPENING', sourceId: result.reference }, req.user?.id ?? null)
-  res.status(201).json({
-    success: true,
-    message: `Opening stock recorded for ${result.lines.length} ${result.lines.length === 1 ? 'item' : 'items'}.${stickersNote(made.count)}`,
-    data: result,
-    made,
-  })
+router.post('/opening', requirePermission(MODULE, 'create'), async () => {
+  throw new AppError(
+    'Opening stock is entered under Inventory → Opening Stock, where each entry gets its own number and each material its own lot. Nothing was saved here.',
+    410,
+    'USE_OPENING_STOCK',
+  )
 })
 
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */

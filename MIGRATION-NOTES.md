@@ -7,6 +7,30 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 22 Dec 2026 — Stock In and supplier replacement goods get their own lots
+
+**Migration:** `20261222140000_stock_in_and_replacement_lots` (after `20261222110000_opening_stock_lots`, below)
+**Branch:** `fix/production-progress-readable`
+
+**What it changes:** additive only; no existing row changes.
+- `stock_adjustments` gets `lotNo` (nullable, unique) and `lotSeq` (default 0): a stock-in's own lot, given when it
+  is approved, from the new SILOT series (SILOT-2627-00001); its materials' lots under it (SILOT-2627-00001-01) in `lots`.
+- `purchase_notes` gets `lotNo` (nullable, unique) and `lotSeq` (default 0): a supplier's debit note that brings
+  replacement goods in takes its own lot from the new RPLOT series (RPLOT-2627-00001); its materials' lots under it.
+- Number series `SILOT` and `RPLOT` for every company (like JWLOT and OPLOT).
+
+**Behaviour that follows:** every way new stock comes in (purchase, Job Work In, opening stock, stock in, a
+supplier's replacement goods) gives each material its own unique lot, on its stock and its stickers. Replacement goods
+get stickers when the note is posted; cancelling the note withdraws them. SILOT-… and RPLOT-… join the lot forms that
+cannot be typed; a lot typed when labelling by hand is checked too (a system lot only on its own material, a GRN
+line's stickers only on its own lot). Code only, no migration: the old "Opening stock" button on Inventory → Stock
+and the item sheet's stock columns are retired; opening stock goes in only under Inventory → Opening Stock.
+
+**On live:** NOT applied yet. Before the merge: backup, `migrate status` (target + both 22 Dec migrations pending),
+`migrate deploy`. Local copies `lderp_restore_live` and `lderp_restore_thread_test` have it since 22 Dec 2026.
+
+---
+
 ## 22 Dec 2026 — Opening stock lots; one register for every lot; supplier lot
 
 **Migration:** `20261222110000_opening_stock_lots`

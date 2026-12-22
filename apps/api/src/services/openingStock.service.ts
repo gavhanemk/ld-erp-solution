@@ -5,6 +5,7 @@ import { fitsPlaces, groupOfType, ITEM_GROUP_LABEL, looksLikeSameName, placesMes
 import { AppError } from '../middleware/errorHandler'
 import { addDropdowns, addHowToSheet, addTemplateSheet, readSheetRows, type SheetColumn } from '../lib/sheet'
 import { nextDocumentNumber } from '../lib/docNumber'
+import { inwardLotKey, lotsForInward } from '../lib/inwardLots'
 import { recordMovement } from './stock.service'
 import { createPackages, packageRules, positionsOf, stickerDefaultsFrom, suggestQtys } from './package.service'
 import { floorFor } from './processFloor.service'
@@ -2266,28 +2267,18 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
        * lot typed on a line (an old ERP's, the supplier's) is its supplier lot, kept beside it. Not for pieces
        * placed on the floor (bundles: no stock) or a fixed asset (a tag, not a lot).
        */
-      const lotKey = (d: Ready) => `${d.itemId}|${d.ownerCustomerId ?? ''}`
-      const lotOf = new Map<string, string>()
+      const lotKey = (d: Ready) => inwardLotKey({ itemId: d.itemId, customerId: d.ownerCustomerId })
       const stocked = [...rows].sort((a, b) => a.plan.row - b.plan.row).filter((r) => !r.ready!.onFloor && itemById.get(r.ready!.itemId)?.type !== 'FIXED_ASSET')
-      if (stocked.length) {
-        const entryLot = await nextDocumentNumber(tx, 'OPLOT', latest)
-        const qtyOf = new Map<string, { itemId: string; customerId: string | null; qty: number }>()
-        for (const r of stocked) {
-          const d = r.ready!
-          const had = qtyOf.get(lotKey(d))
-          qtyOf.set(lotKey(d), { itemId: d.itemId, customerId: d.ownerCustomerId, qty: (had?.qty ?? 0) + d.qty })
-        }
-        let seq = 0
-        for (const [key, m] of qtyOf) {
-          seq += 1
-          const lotNumber = `${entryLot}-${String(seq).padStart(2, '0')}`
-          await tx.lot.create({
-            data: { lotNumber, itemId: m.itemId, qty: Math.round(m.qty * 1000) / 1000, rollCount: 0, nextRollNo: 1, sourceType: 'OPENING', sourceId: doc.id, customerId: m.customerId, createdById: opts.userId },
-          })
-          lotOf.set(key, lotNumber)
-        }
-        await tx.openingStock.update({ where: { id: doc.id }, data: { lotNo: entryLot, lotSeq: seq } })
-      }
+      const lots = await lotsForInward(tx, {
+        series: 'OPLOT',
+        date: latest,
+        sourceType: 'OPENING',
+        sourceId: doc.id,
+        userId: opts.userId,
+        materials: stocked.map((r) => ({ itemId: r.ready!.itemId, customerId: r.ready!.ownerCustomerId, qty: r.ready!.qty })),
+      })
+      if (lots.entryLot) await tx.openingStock.update({ where: { id: doc.id }, data: { lotNo: lots.entryLot, lotSeq: lots.count } })
+      const lotOf = lots.lotOf
 
       // Earliest first, so each place's stock is dated in order.
       const ordered = [...rows].sort((a, b) => a.ready!.date.getTime() - b.ready!.date.getTime() || a.plan.row - b.plan.row)

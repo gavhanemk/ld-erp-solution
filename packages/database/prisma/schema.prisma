@@ -4389,6 +4389,10 @@ model StockAdjustment {
   source       String?
   /// The scanned stock count this adjustment settles, when it came from one.
   stockCount   StockCount?
+  /// A stock-in's own lot, given on approval from the SILOT series (SILOT-2627-00001, 22 Dec 2026); each
+  /// material on it is a lot under it in the lots register (SILOT-2627-00001-01), `lotSeq` the last one given.
+  lotNo        String?   @unique
+  lotSeq       Int       @default(0)
   @@index([adjustmentDate])
   @@map("stock_adjustments")
 }
@@ -8257,6 +8261,11 @@ model PurchaseNote {
   @@index([billId])
   @@index([docType, status])
   @@index([issuedBy, status])
+  /// A supplier's replacement goods' own lot, given when the note brings them in, from the RPLOT series
+  /// (RPLOT-2627-00001, 22 Dec 2026); each material is a lot under it in the lots register (RPLOT-2627-00001-01).
+  lotNo      String?            @unique
+  lotSeq     Int                @default(0)
+
   @@index([returnId])
   @@map("purchase_notes")
 }

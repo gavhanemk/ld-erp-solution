@@ -68,6 +68,9 @@ const SERIES_TABLES: Record<string, Array<[delegate: string, field: string, wher
   JWLOT: [['customerGRN', 'lotNo']],
   // An opening-stock entry's own lot (22 Dec 2026); its materials' lots are numbered under it.
   OPLOT: [['openingStock', 'lotNo']],
+  // A stock-in's and a supplier's replacement goods' own lots (22 Dec 2026); their materials' lots are numbered under them.
+  SILOT: [['stockAdjustment', 'lotNo']],
+  RPLOT: [['purchaseNote', 'lotNo']],
   // Bundles of one order washed together (docs/16 R25).
   WL: [['washLot', 'code']],
   CMR: [['customerMaterialReturn', 'returnNumber']],
