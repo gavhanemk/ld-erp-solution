@@ -2890,8 +2890,8 @@ export function BomFormDialog({
         on ? 'bg-card font-semibold text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground disabled:opacity-50',
       )
     return (
-      <div key={g} data-material={g} className="border-t border-border first:border-t-0">
-        <div className="grid grid-cols-[28px_minmax(0,1fr)_32px] items-center gap-x-3 gap-y-2 px-3 py-2.5 md:grid-cols-[28px_minmax(200px,1.7fr)_auto_minmax(140px,1fr)_96px_136px_32px]">
+      <div key={g} data-material={g} className="border-b border-border/70">
+        <div className="grid grid-cols-[28px_minmax(0,1fr)_32px] items-center gap-x-3 gap-y-2 py-3 md:grid-cols-[28px_minmax(200px,1.7fr)_auto_minmax(140px,1fr)_96px_136px_32px]">
           <button
             type="button"
             onClick={toggle}
@@ -3017,7 +3017,7 @@ export function BomFormDialog({
           </div>
         </div>
         {isOpen && (
-          <div className="space-y-2.5 px-3 pb-3 md:pl-[52px]">
+          <div className="space-y-3 pb-4 md:pl-10">
             {/* What is left is said on the boxes themselves and in the To finish list: here only that it is done. */}
             {!own.length && (
               <span className="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
@@ -3339,7 +3339,8 @@ export function BomFormDialog({
 <b className="text-foreground">All colours</b>: one item for every colour. <b className="text-foreground">By colour</b>: each colour its own item, like its own fabric.
           </>,
         )}
-        <div className="rounded-lg border border-border bg-card">{groupOrder.map(materialBlock)}</div>
+        {/* Each material straight in the panel, a line between them: no box round them (owner, 22 Dec 2026). */}
+        <div className="border-t border-border/70">{groupOrder.map(materialBlock)}</div>
         {/* At the foot too (owner, 21 Dec 2026): nobody scrolls back up to add the next material. */}
         {groupOrder.length > 1 && <div className="mt-2.5 flex justify-end">{materialButtons}</div>}
       </Section>
