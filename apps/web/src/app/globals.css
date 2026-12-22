@@ -1264,3 +1264,46 @@
   font-size: 11px;
   line-height: 1.3;
 }
+
+/* The routing window's steps (22 Dec 2026): one row of columns under a band of their names once the
+   box has room for them, labelled boxes two or four to a line below that. Asked of the box, not the
+   screen: the sidebar takes 260px of a laptop's width, and a breakpoint on the screen pushed a step's
+   last buttons out of the window. The lists open in a portal, so the box being a container moves none. */
+.route-steps {
+  container-type: inline-size;
+}
+.route-head {
+  display: none;
+}
+@container (min-width: 900px) {
+  .route-steps .route-cols {
+    grid-template-columns: 2.5rem minmax(7rem, 1fr) 8rem minmax(7rem, 1.2fr) minmax(7rem, 1.1fr) 4.75rem 9rem 6rem;
+  }
+  .route-steps .route-head {
+    display: grid;
+  }
+  .route-steps .route-cell {
+    grid-column: auto / span 1;
+  }
+  /* The column's name is in the band: each box keeps its label for a screen reader only. */
+  .route-steps .route-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+  /* A step's notes start under its process, past the step number. */
+  .route-steps .route-indent {
+    padding-left: 3.75rem;
+  }
+  /* The band is the box's top: the first step keeps square corners under it. */
+  .route-steps .route-rows > li:first-child {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+}
