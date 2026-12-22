@@ -296,8 +296,9 @@ export function RoutingFormDialog({
   const [name, setName] = useState('')
   /** The name is the one the form suggests, kept in step with the style and the steps, until it is typed over. */
   const [autoName, setAutoName] = useState(true)
-  /** The other routings' names, so a suggested name is never one already in use. */
-  const [takenNames, setTakenNames] = useState<Set<string>>(() => new Set())
+  /** The other routings: their names, so a suggested name is never one in use, and who each is for, to number a target's routes. */
+  const [others, setOthers] = useState<Array<{ name: string; styleId: string | null; category: string | null }>>([])
+  const takenNames = useMemo(() => new Set(others.map((x) => x.name.trim().toLowerCase())), [others])
   /** What the picked style's BOMs name: the departments of its materials and labour, and of its job work (done outside). */
   const [bomSteps, setBomSteps] = useState<BomSteps | null>(null)
   /** The steps as the form last filled them in: while they are left as they are, a newly picked style's BOM fills them again. */
@@ -398,8 +399,8 @@ export function RoutingFormDialog({
   useEffect(() => {
     if (!open) return
     let alive = true
-    fetchEveryPage<{ id: string; name: string }>((page) => `/masters/routings?limit=200&page=${page}`)
-      .then((r) => alive && setTakenNames(new Set(r.rows.filter((x) => x.id !== record?.id).map((x) => x.name.trim().toLowerCase()))))
+    fetchEveryPage<{ id: string; name: string; styleId: string | null; category: string | null }>((page) => `/masters/routings?limit=200&page=${page}`)
+      .then((r) => alive && setOthers(r.rows.filter((x) => x.id !== record?.id).map((x) => ({ name: x.name, styleId: x.styleId, category: x.category }))))
       .catch(() => {})
     return () => {
       alive = false
@@ -555,25 +556,37 @@ export function RoutingFormDialog({
 
   /*
    * The name, filled in (22 Dec 2026, the owner: "routing name will contain unique style plus some
-   * combination"): the style's code and its garment type, a garment type's own, or "Standard route",
-   * with the steps done outside — "LDCM-SHT-2601 · SHIRTS · Embroidery, Washing". One already in use
-   * gets " · 2". Kept in step until it is typed over.
+   * combination", "meaningful"): who it is for, its number among that style's (or garment type's) routes,
+   * and what is done outside — "LDCM-SHT-2601 Route 1 — Embroidery & Washing outside", "SHIRTS Route 2 —
+   * all in-house", "Standard Route 1 — …" for any style. A routing being changed keeps its own number.
+   * Kept in step until it is typed over.
    */
   const suggestedName = useMemo(() => {
-    const outside = rows.filter((r) => r.operationId && r.execution === 'OUTSOURCED').map((r) => opById.get(r.operationId)?.name)
-    const tail = outside.length ? ` · ${outside.join(', ')}` : ''
-    let base = ''
+    const outside = [...new Set(rows.filter((r) => r.operationId && r.execution === 'OUTSOURCED').map((r) => opById.get(r.operationId)?.name ?? ''))].filter(Boolean)
+    const how = outside.length ? `${outside.length > 1 ? `${outside.slice(0, -1).join(', ')} & ${outside[outside.length - 1]}` : outside[0]} outside` : 'all in-house'
+    let head = ''
+    let mine: typeof others = []
     if (applies === 'STYLE') {
-      const st = styles.find((s) => s.id === styleId)
-      const head = draft ? draft.styleName.trim() : st?.code
-      if (head) base = `${head}${!draft && st?.category?.trim() ? ` · ${st.category.trim()}` : ''}${tail}`
+      head = draft ? draft.styleName.trim() : (styles.find((s) => s.id === styleId)?.code ?? '')
+      mine = draft ? [] : others.filter((x) => x.styleId === styleId)
     } else if (applies === 'CATEGORY') {
-      if (category.trim()) base = `${category.trim()} · standard${tail}`
-    } else base = `Standard route${tail}`
-    base = base.slice(0, 190)
-    if (!base || !takenNames.has(base.toLowerCase())) return base
-    for (let n = 2; ; n++) if (!takenNames.has(`${base} · ${n}`.toLowerCase())) return `${base} · ${n}`
-  }, [rows, opById, applies, styles, styleId, draft, category, takenNames])
+      head = category.trim()
+      mine = others.filter((x) => !x.styleId && garmentKey(x.category ?? '') === garmentKey(head))
+    } else {
+      head = 'Standard'
+      mine = others.filter((x) => !x.styleId && !x.category)
+    }
+    if (!head) return ''
+    const lead = (n: number) => `${head} Route ${n} — `
+    const nameFor = (n: number) => `${lead(n)}${how}`.slice(0, 190)
+    // Its own number, for a routing being changed that has one already.
+    const own = isEdit && record?.name.toLowerCase().startsWith(`${head} Route `.toLowerCase()) ? Number(/ Route (\d+) — /.exec(record.name)?.[1] ?? 0) : 0
+    if (own) return nameFor(own)
+    const taken = [...takenNames]
+    let n = mine.length + 1
+    while (taken.some((t) => t === nameFor(n).toLowerCase() || t.startsWith(lead(n).toLowerCase()))) n++
+    return nameFor(n)
+  }, [rows, opById, applies, styles, styleId, draft, category, others, takenNames, isEdit, record])
   useEffect(() => {
     if (open && autoName && suggestedName) setName(suggestedName)
   }, [open, autoName, suggestedName])
@@ -1197,7 +1210,7 @@ export function RoutingFormDialog({
               id="routing-name"
               className={cn('form-input', bad(missing.name))}
               value={name}
-              placeholder={applies === 'STYLE' ? 'Filled in once the style is picked' : 'e.g. Shirts · standard'}
+              placeholder={applies === 'STYLE' ? 'Filled in once the style is picked' : 'e.g. SHIRTS Route 1 — all in-house'}
               onChange={(e) => {
                 setName(e.target.value)
                 setAutoName(false)
@@ -1210,7 +1223,7 @@ export function RoutingFormDialog({
             ) : autoName && name ? (
               <p className="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
                 <Sparkles size={12} className="text-primary shrink-0" />
-                Filled in from {applies === 'STYLE' ? 'the style, its garment type' : applies === 'CATEGORY' ? 'the garment type' : 'what it is for'} and the steps done outside. Type over it to change it.
+                Filled in from {applies === 'STYLE' ? 'the style' : applies === 'CATEGORY' ? 'the garment type' : 'what it is for'}, its route number and the steps done outside. Type over it to change it.
               </p>
             ) : !autoName && suggestedName && suggestedName !== name.trim() ? (
               <p className="text-muted-foreground mt-1 text-xs">
