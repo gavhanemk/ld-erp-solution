@@ -273,7 +273,8 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
       icon={Scissors}
       title="Issue to cutting contractor"
       subtitle={`${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
-      width="max-w-4xl"
+      // As wide as the cutting sheet it opens over (22 Dec 2026, the owner).
+      width="max-w-7xl"
       sheet
       primaryInHeader={false}
       primary={
