@@ -2532,7 +2532,7 @@ export function BomFormDialog({
           <td className="px-2.5 py-2.5 align-middle">
             <span className="flex flex-wrap gap-1">
               {(cs.length ? cs : l.colors).map((c) => (
-                <span key={c} className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2 py-0.5 text-xs font-medium text-foreground">
+                <span key={c} className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
                   <Dot name={c} />
                   {c}
                 </span>
@@ -2803,7 +2803,7 @@ export function BomFormDialog({
         )}
         <div className="overflow-x-auto rounded-lg border border-border">
           {/* Narrow columns kept narrow, so the item's name has the room (22 Dec 2026). */}
-          <table className="sheet-table w-full min-w-[760px] table-fixed text-sm">
+          <table className="sheet-table quiet-cells w-full min-w-[760px] table-fixed text-sm">
             <colgroup>
               <col className="w-9" />
               <col className="w-28" />
