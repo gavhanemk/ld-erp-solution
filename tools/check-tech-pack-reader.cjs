@@ -1,8 +1,9 @@
 // Reading a buyer's tech pack with an AI model (LD-550): the reader's own
 // settings (lib/aiConfig.ts), its choice of model (services/techPackReader/
 // models.ts) and the Settings routes that edit them (/settings/ai/reader),
-// against a stub OpenRouter. Local lderp_sampling only; nothing here ever
-// reaches the real OpenRouter, and no real key is used.
+// against a stub OpenRouter; and the reads it keeps (sample_tech_pack_reads),
+// against samples made through the real sampling routes. Local lderp_sampling
+// only; nothing here ever reaches the real OpenRouter, and no real key is used.
 //
 // The stub is started first and its address is put in OPENROUTER_BASE_URL
 // before any API module is loaded, because the reader reads it once, at load.
@@ -18,6 +19,20 @@ process.env.DIRECT_URL = process.env.DATABASE_URL
 process.env.NODE_ENV = 'test'
 // A key from the shell must not change what these checks see.
 delete process.env.OPENROUTER_API_KEY
+// The kept reads belong to a sample's files, so samples are made through the real
+// routes, with their files in a fresh local folder that is removed at the end.
+process.env.SAMPLING_ENABLED = 'true'
+const fs = require('node:fs')
+const path = require('node:path')
+const nodeCrypto = require('node:crypto')
+delete process.env.SUPABASE_URL
+delete process.env.SUPABASE_SERVICE_ROLE_KEY
+process.env.STORAGE_DRIVER = 'local'
+process.env.LOCAL_STORAGE_SECRET = 'check-tech-pack-reader-only-' + nodeCrypto.randomBytes(24).toString('hex')
+const checkFiles = path.join(__dirname, '..', '.local-sampling', 'check-files-tech-pack-reader')
+fs.mkdirSync(checkFiles, { recursive: true })
+const fileRoot = fs.mkdtempSync(path.join(checkFiles, 'run-'))
+process.env.LOCAL_STORAGE_DIR = fileRoot
 
 let passed = 0
 let db // the local database, once loaded
@@ -104,6 +119,8 @@ async function main() {
   const { getAiConfig, getReaderConfig, saveReaderConfig } = require('../apps/api/src/lib/aiConfig.ts')
   const { OPENROUTER_BASE, fetchReadingModels, resolveReaderModel } = require('../apps/api/src/services/techPackReader/models.ts')
   const settings = require('../apps/api/src/routes/settings.routes.ts').default
+  const sampling = require('../apps/api/src/routes/sampling.routes.ts').default
+  const localFiles = require('../apps/api/src/routes/localFiles.routes.ts').default
 
   const [{ db: dbName }] = await db.$queryRaw`SELECT current_database() AS db`
   assert.equal(dbName, 'lderp_sampling')
@@ -142,6 +159,7 @@ async function main() {
     create: { id: CHECK_USER, name: 'Tech pack reader check', email: 'tech-pack-reader-check@example.com', passwordHash: 'x', roleId: superRole.id },
   })
   const api = express()
+  api.use('/api/local-files', localFiles)
   api.use(express.json())
   api.use((req, res, next) => {
     req.user = { id: CHECK_USER, name: 'Reader check', email: 'tech-pack-reader-check@example.com', role: 'Super Admin', superAdmin: true, roleId: superRole.id }
@@ -150,10 +168,13 @@ async function main() {
     next()
   })
   api.use('/settings', settings)
+  api.use('/sampling', sampling)
   api.use((err, req, res, next) => res.status(err.statusCode ?? (err instanceof ZodError ? 400 : 500)).json({ message: err.message, code: err.code }))
   const server = api.listen(0, '127.0.0.1')
   await new Promise((resolve) => server.once('listening', resolve))
-  const base = `http://127.0.0.1:${server.address().port}/settings`
+  const origin = `http://127.0.0.1:${server.address().port}`
+  process.env.LOCAL_STORAGE_BASE_URL = `${origin}/api/local-files`
+  const base = `${origin}/settings`
   /** One call to the Settings routes; `perms` is a comma list for a person who is not Super Admin. */
   const call = async (method, path, body, perms) => {
     const r = await fetch(base + path, {
@@ -623,6 +644,78 @@ async function main() {
       assert.equal(lost.status, 502)
       assert.equal(lost.body.message, 'Could not reach OpenRouter to choose a model')
     })
+
+    // ---- the kept reads (sample_tech_pack_reads) ----
+    /** One call to the sampling routes, as the browser makes it. */
+    const callSampling = async (method, p, body) => {
+      const r = await fetch(origin + '/sampling' + p, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      })
+      return { status: r.status, body: await r.json() }
+    }
+
+    await check('reads: every read kept, all go when the file is detached', async () => {
+      // A sample, as the New sample request window sends one.
+      const made = await callSampling('POST', '', {
+        clientKey: nodeCrypto.randomUUID(),
+        title: 'ZZ tech pack reader check ' + Date.now(),
+        customerId: 'sample-buyer',
+        brandId: 'sample-brand',
+        owner: 'Test manager',
+        brief: 'Kept reads check.',
+        buyerRef: 'ZZ-TPR',
+        requiredAt: null,
+      })
+      assert.equal(made.status, 201, JSON.stringify(made.body))
+      const sample = made.body.data
+      const roundId = sample.rounds[0].id
+      /** An action on the sample, at the version it has now. */
+      const act = async (action, data) => {
+        const now = (await callSampling('GET', `/${sample.id}`)).body.data
+        return callSampling('POST', `/${sample.id}/actions`, { version: now.version, roundId, action, data })
+      }
+
+      // The buyer's tech pack, as the Files box files it: the bytes go to storage, then ATTACH.
+      const fileName = 'Buyer tech pack.pdf'
+      const bytes = '%PDF-1.4 buyer tech pack'
+      const link = await callSampling('POST', `/${sample.id}/attachments/upload-url`, { fileName, sizeBytes: Buffer.byteLength(bytes) })
+      assert.equal(link.status, 200, JSON.stringify(link.body))
+      const sent = await fetch(link.body.data.uploadUrl, { method: 'PUT', headers: { 'content-type': 'application/pdf' }, body: bytes })
+      assert.equal(sent.status, 200, await sent.text())
+      const attached = await act('ATTACH', { fileName, storagePath: link.body.data.storagePath, kind: 'TECH_PACK' })
+      assert.equal(attached.status, 200, JSON.stringify(attached.body))
+      const file = attached.body.data.attachments.find((f) => f.fileName === fileName)
+      assert.ok(file, 'the file is on the sample')
+
+      // Two reads of the one file: both are kept.
+      const keep = (over = {}) =>
+        db.sampleTechPackRead.create({
+          data: { requestId: sample.id, attachmentId: file.id, model: 'acme/second-reader', result: { fields: {} }, seconds: 31, readById: CHECK_USER, readByName: 'Reader check', ...over },
+        })
+      const first = await keep()
+      await keep({ model: 'zeta/best-reader', seconds: 44, costUsd: 0.043 })
+      assert.equal(await db.sampleTechPackRead.count({ where: { attachmentId: file.id } }), 2)
+      // What a read starts with: nothing ticked, nothing filled, and a time of its own.
+      assert.deepEqual(first.checklistDone, [])
+      assert.equal(first.applied, null)
+      assert.equal(first.costUsd, null)
+      assert.equal(first.appliedAt, null)
+      assert.equal(first.appliedByName, null)
+      assert.ok(first.createdAt instanceof Date)
+      const priced = await db.sampleTechPackRead.findFirstOrThrow({ where: { attachmentId: file.id, model: 'zeta/best-reader' } })
+      assert.equal(Number(priced.costUsd), 0.043)
+
+      // Detaching the file takes all of its reads with it.
+      const detached = await act('DETACH', { attachmentId: file.id, reason: 'Wrong file' })
+      assert.equal(detached.status, 200, JSON.stringify(detached.body))
+      assert.equal(await db.sampleTechPackRead.count({ where: { requestId: sample.id } }), 0)
+
+      // Tidy: this sample was only for the check (a request never released is deleted for good).
+      assert.equal((await callSampling('DELETE', `/${sample.id}`)).status, 200)
+      assert.equal((await callSampling('DELETE', `/${sample.id}?permanent=1`)).status, 200)
+    })
   } finally {
     await clean()
     server.close()
@@ -640,4 +733,5 @@ main()
     stub.close()
     stub.closeAllConnections?.()
     await db?.$disconnect()
+    fs.rmSync(fileRoot, { recursive: true, force: true })
   })
