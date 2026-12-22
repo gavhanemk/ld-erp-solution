@@ -33,6 +33,10 @@ const checkFiles = path.join(__dirname, '..', '.local-sampling', 'check-files-te
 fs.mkdirSync(checkFiles, { recursive: true })
 const fileRoot = fs.mkdtempSync(path.join(checkFiles, 'run-'))
 process.env.LOCAL_STORAGE_DIR = fileRoot
+// The reader's time limit is read once, when its module loads: 300 ms here, so the
+// timeout check needs only a stub that waits a second. Every other stub answers at once.
+process.env.TECH_PACK_READ_TIMEOUT_MS = '300'
+process.env.FRONTEND_URL = 'https://erp.example.test'
 
 let passed = 0
 let db // the local database, once loaded
@@ -646,14 +650,19 @@ async function main() {
     })
 
     // ---- the kept reads (sample_tech_pack_reads) ----
-    /** One call to the sampling routes, as the browser makes it. */
-    const callSampling = async (method, p, body) => {
+    /** One call to the sampling routes, as the browser makes it; `perms` is a comma list for a person who is not Super Admin. */
+    const callSampling = async (method, p, body, perms) => {
       const r = await fetch(origin + '/sampling' + p, {
         method,
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', ...(perms !== undefined ? { 'x-permissions': perms } : {}) },
         ...(body ? { body: JSON.stringify(body) } : {}),
       })
-      return { status: r.status, body: await r.json() }
+      const text = await r.text()
+      let json = null
+      try {
+        json = JSON.parse(text)
+      } catch {} // a missing route answers in HTML; the check then fails on the status
+      return { status: r.status, body: json, text }
     }
 
     await check('reads: every read kept, all go when the file is detached', async () => {
@@ -716,6 +725,499 @@ async function main() {
       assert.equal((await callSampling('DELETE', `/${sample.id}`)).status, 200)
       assert.equal((await callSampling('DELETE', `/${sample.id}?permanent=1`)).status, 200)
     })
+
+    // ---- reading a file ----
+    const { checkReading, TECH_PACK_READING_JSON_SCHEMA, TECH_PACK_READING_PROMPT } = require('../packages/shared/src/techPackReading.ts')
+    const READ_KEY = 'sk-or-v1-readkey9z'
+    const MODEL = 'read/model-one'
+    const MB = 1024 * 1024
+    const PDF_BYTES = Buffer.from('%PDF-1.4 buyer tech pack')
+    // What a model answers with: values with their pages, as the schema asks.
+    const ANSWER = {
+      styleRef: { value: 'VH-FT26A', page: 1 },
+      season: null,
+      garmentCategory: null,
+      description: { value: 'Oversized drop-shoulder tee', page: 1 },
+      construction: [{ area: 'Collar', seam: '1x1 rib, round neck', finish: '', notes: '', spi: null, page: 2 }],
+      washAndFinish: null,
+      artwork: [],
+      labels: {},
+      qualityNotes: null,
+      specialInstructions: null,
+      masters: { colours: [{ value: 'Black 4C', page: 1 }], sizes: [], measurements: [], materials: [], buyerName: null, brandName: null },
+      flags: [{ text: 'No measurement sheet', pages: [] }],
+    }
+    const READING = checkReading(ANSWER)
+    assert.equal(READING.construction.length, 1, 'the canned answer is one the check accepts')
+
+    /** What OpenRouter answers a chat request with. */
+    const chatOk = (content, over = {}) => (seen, res) =>
+      sendJson(res, 200, {
+        id: 'gen-check',
+        model: seen.json?.model,
+        choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }],
+        usage: { prompt_tokens: 20000, completion_tokens: 4000, total_tokens: 24000, cost: 0.0412 },
+        ...over,
+      })
+    const chatFails = (status, message) => (seen, res) => sendJson(res, status, { error: { message, code: status } })
+    /** The reader as an admin leaves it: a key saved, Auto on, and a stub that offers one model and answers chat as given. */
+    const readerWith = async (chat, saved = {}) => {
+      await reset()
+      await saveReaderConfig(companyId, { apiKey: READ_KEY, ...saved })
+      stubPaths({ '/models': modelsReply([listed(MODEL), listed('read/model-two')]), '/chat/completions': chat })
+    }
+    const chatCalls = () => asked('/chat/completions')
+
+    // A sample made through the real routes, with a file filed on it as the Files box files one.
+    const newSample = async (label) => {
+      const made = await callSampling('POST', '', {
+        clientKey: nodeCrypto.randomUUID(),
+        title: `ZZ tech pack read check ${label} ${Date.now()}`,
+        customerId: 'sample-buyer',
+        brandId: 'sample-brand',
+        owner: 'Test manager',
+        brief: 'Reading check.',
+        buyerRef: 'ZZ-TPR',
+        requiredAt: null,
+      })
+      assert.equal(made.status, 201, made.text)
+      return made.body.data
+    }
+    const fileOn = async (sample, fileName, bytes, contentType) => {
+      const link = await callSampling('POST', `/${sample.id}/attachments/upload-url`, { fileName, sizeBytes: bytes.length })
+      assert.equal(link.status, 200, link.text)
+      const sent = await fetch(link.body.data.uploadUrl, { method: 'PUT', headers: { 'content-type': contentType }, body: bytes })
+      assert.equal(sent.status, 200, await sent.text())
+      const now = (await callSampling('GET', `/${sample.id}`)).body.data
+      const attached = await callSampling('POST', `/${sample.id}/actions`, {
+        version: now.version,
+        roundId: sample.rounds[0].id,
+        action: 'ATTACH',
+        data: { fileName, storagePath: link.body.data.storagePath, kind: 'TECH_PACK' },
+      })
+      assert.equal(attached.status, 200, attached.text)
+      return attached.body.data.attachments.find((f) => f.fileName === fileName)
+    }
+    const readUrl = (sample, file) => `/${sample.id}/attachments/${file.id}/reads`
+    const readOf = (sample, file, perms) => callSampling('POST', readUrl(sample, file), undefined, perms)
+    const latestOf = (sample, file, perms) => callSampling('GET', readUrl(sample, file) + '/latest', undefined, perms)
+    const rowsOf = (sample) => db.sampleTechPackRead.count({ where: { requestId: sample.id } })
+    const tidy = async (sample) => {
+      assert.equal((await callSampling('DELETE', `/${sample.id}`)).status, 200)
+      assert.equal((await callSampling('DELETE', `/${sample.id}?permanent=1`)).status, 200)
+    }
+    /** A read that is turned away or fails: its status and code, no key in the answer, and no row kept. */
+    const turnedAway = async (sample, file, status, code, perms) => {
+      const before = await rowsOf(sample)
+      const r = await readOf(sample, file, perms)
+      assert.equal(r.status, status, r.text)
+      if (code) assert.equal(r.body.code, code, r.text)
+      assert.ok(!r.text.includes(READ_KEY), 'the key is in no answer')
+      assert.equal(await rowsOf(sample), before, 'no row is kept')
+      return r.body
+    }
+
+    const sample = await newSample('main')
+    const pdf = await fileOn(sample, 'Buyer tech pack.pdf', PDF_BYTES, 'application/pdf')
+    const jpg = await fileOn(sample, 'Front view.jpg', Buffer.from('jpeg bytes'), 'image/jpeg')
+
+    await check('read: request sent as the spec says', async () => {
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      const r = await readOf(sample, pdf)
+      assert.equal(r.status, 201, r.text)
+      assert.equal(r.body.success, true)
+      assert.equal(chatCalls().length, 1)
+      const sent = chatCalls()[0]
+      assert.equal(sent.method, 'POST')
+      assert.equal(sent.headers.authorization, 'Bearer ' + READ_KEY)
+      assert.equal(sent.headers['x-openrouter-title'], 'LD ERP')
+      assert.equal(sent.headers['http-referer'], 'https://erp.example.test')
+      const b = sent.json
+      assert.equal(b.model, MODEL)
+      assert.equal(b.max_tokens, 8000)
+      assert.equal(b.response_format.type, 'json_schema')
+      assert.equal(b.response_format.json_schema.name, 'tech_pack')
+      assert.equal(b.response_format.json_schema.strict, true)
+      assert.deepEqual(b.response_format.json_schema.schema, JSON.parse(JSON.stringify(TECH_PACK_READING_JSON_SCHEMA)))
+      assert.equal(b.provider.data_collection, 'deny')
+      assert.equal(b.provider.require_parameters, true)
+      assert.deepEqual(b.provider, { require_parameters: true, data_collection: 'deny' })
+      assert.equal(b.plugins[0].pdf.engine, 'native')
+      assert.deepEqual(b.plugins, [{ id: 'file-parser', pdf: { engine: 'native' } }])
+      assert.deepEqual(b.usage, { include: true })
+      assert.equal(b.messages.length, 1)
+      assert.equal(b.messages[0].role, 'user')
+      const parts = b.messages[0].content
+      const files = parts.filter((p) => p.type === 'file')
+      assert.equal(files.length, 1)
+      assert.ok(files[0].file.file_data.startsWith('data:application/pdf;base64,'))
+      assert.equal(files[0].file.filename, 'Buyer tech pack.pdf')
+      assert.deepEqual(Buffer.from(files[0].file.file_data.split(',')[1], 'base64'), PDF_BYTES, 'the stored bytes are what was sent')
+      assert.deepEqual(parts.filter((p) => p.type === 'text'), [{ type: 'text', text: TECH_PACK_READING_PROMPT }])
+      assert.equal(parts.length, 2)
+      assert.ok(!r.text.includes(READ_KEY), 'the key is in no answer')
+    })
+
+    await check('read: a JPG goes as an image', async () => {
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      const r = await readOf(sample, jpg)
+      assert.equal(r.status, 201, r.text)
+      const b = chatCalls()[0].json
+      const images = b.messages[0].content.filter((p) => p.type === 'image_url')
+      assert.equal(images.length, 1)
+      assert.ok(images[0].image_url.url.startsWith('data:image/jpeg;base64,'))
+      assert.equal(b.messages[0].content.filter((p) => p.type === 'file').length, 0)
+      assert.equal(b.plugins, undefined, 'a picture needs no file parser')
+      assert.equal(b.provider.data_collection, 'deny', 'a picture is held to the same privacy rule')
+      assert.equal(b.max_tokens, 8000)
+    })
+
+    await check('read: file type comes from the stored type, else from the name', async () => {
+      const typed = await newSample('types')
+      const png = await fileOn(typed, 'art.png', Buffer.from('png bytes'), 'image/png')
+      const loose = await fileOn(typed, 'SCAN.PDF', PDF_BYTES, 'application/octet-stream')
+      const looseJpeg = await fileOn(typed, 'photo.JPEG', Buffer.from('jpeg bytes'), 'application/octet-stream')
+      const looseDoc = await fileOn(typed, 'notes.DOCX', Buffer.from('docx bytes'), 'application/octet-stream')
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      assert.equal((await readOf(typed, png)).status, 201)
+      assert.ok(chatCalls()[0].json.messages[0].content.some((p) => p.type === 'image_url' && p.image_url.url.startsWith('data:image/png;base64,')))
+      assert.equal((await readOf(typed, loose)).status, 201)
+      assert.ok(chatCalls()[1].json.messages[0].content.some((p) => p.type === 'file' && p.file.file_data.startsWith('data:application/pdf;base64,')))
+      assert.equal((await readOf(typed, looseJpeg)).status, 201)
+      assert.ok(chatCalls()[2].json.messages[0].content.some((p) => p.type === 'image_url' && p.image_url.url.startsWith('data:image/jpeg;base64,')))
+      await turnedAway(typed, looseDoc, 400, 'NOT_READABLE')
+      assert.equal(chatCalls().length, 3, 'a Word file is not sent anywhere')
+      await tidy(typed)
+    })
+
+    await check('read: stored with model, cost and time', async () => {
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      const r = await readOf(sample, pdf)
+      assert.equal(r.status, 201, r.text)
+      const v = r.body.data
+      assert.equal(v.model, MODEL)
+      assert.equal(v.attachmentId, pdf.id)
+      assert.equal(v.costUsd, 0.0412)
+      assert.ok(Number.isInteger(v.seconds) && v.seconds >= 0 && v.seconds < 30, 'whole seconds')
+      assert.equal(v.readByName, 'Reader check', 'by the person who pressed Read')
+      assert.deepEqual(v.reading, READING)
+      assert.deepEqual(v.checklistDone, [])
+      assert.equal(v.applied, null)
+      assert.equal(v.appliedAt, null)
+      assert.equal(v.appliedByName, null)
+      assert.ok(Number.isFinite(Date.parse(v.createdAt)))
+      const row = await db.sampleTechPackRead.findUniqueOrThrow({ where: { id: v.id } })
+      assert.equal(row.model, MODEL)
+      assert.equal(Number(row.costUsd), 0.0412)
+      assert.equal(row.seconds, v.seconds)
+      assert.equal(row.readById, CHECK_USER)
+      assert.equal(row.readByName, 'Reader check')
+      assert.equal(row.requestId, sample.id)
+      assert.equal(row.attachmentId, pdf.id)
+      assert.deepEqual(row.result, JSON.parse(JSON.stringify(READING)), 'the checked answer is what is kept')
+
+      // No cost in the answer: kept as unknown, not as nothing spent.
+      await readerWith(chatOk(JSON.stringify(ANSWER), { usage: { prompt_tokens: 1, completion_tokens: 1 } }))
+      const free = await readOf(sample, pdf)
+      assert.equal(free.status, 201, free.text)
+      assert.equal(free.body.data.costUsd, null)
+      assert.equal((await db.sampleTechPackRead.findUniqueOrThrow({ where: { id: free.body.data.id } })).costUsd, null)
+
+      // The model that reads is the one the reader chose: a pin is used when it is on the list.
+      await readerWith(chatOk(JSON.stringify(ANSWER)), { pinned: 'read/model-two' })
+      const pinned = await readOf(sample, pdf)
+      assert.equal(pinned.status, 201, pinned.text)
+      assert.equal(pinned.body.data.model, 'read/model-two')
+      assert.equal(chatCalls()[0].json.model, 'read/model-two')
+    })
+
+    await check('read: Read again keeps the earlier read', async () => {
+      const again = await newSample('again')
+      const file = await fileOn(again, 'Buyer tech pack.pdf', PDF_BYTES, 'application/pdf')
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      const none = await latestOf(again, file)
+      assert.equal(none.status, 200, none.text)
+      assert.deepEqual(none.body, { success: true, data: null }, 'nothing read yet')
+
+      const first = await readOf(again, file)
+      assert.equal(first.status, 201, first.text)
+      const second = await readOf(again, file)
+      assert.equal(second.status, 201, second.text)
+      assert.notEqual(first.body.data.id, second.body.data.id)
+      assert.equal(await db.sampleTechPackRead.count({ where: { attachmentId: file.id } }), 2, 'Read again adds a row')
+      const latest = await latestOf(again, file)
+      assert.equal(latest.status, 200, latest.text)
+      assert.equal(latest.body.data.id, second.body.data.id, 'the newer read opens')
+      assert.deepEqual(latest.body.data, second.body.data)
+
+      // A different file of the same request has its own reads.
+      const other = await fileOn(again, 'Back view.png', Buffer.from('png bytes'), 'image/png')
+      assert.equal((await latestOf(again, other)).body.data, null)
+      await tidy(again)
+    })
+
+    await check('read: an old or odd stored read opens safely', async () => {
+      const odd = await newSample('odd')
+      const file = await fileOn(odd, 'Buyer tech pack.pdf', PDF_BYTES, 'application/pdf')
+      const keep = (over) =>
+        db.sampleTechPackRead.create({
+          data: { requestId: odd.id, attachmentId: file.id, model: 'old/model', result: {}, seconds: 3, readById: CHECK_USER, readByName: 'Reader check', ...over },
+        })
+      // A stored answer is checked again on its way out; a tick list that is not a list is none.
+      await keep({
+        result: { styleRef: { value: 'X'.repeat(500), page: 1 }, season: { value: 'no page' }, construction: [{ area: 'Moon', seam: 'a', page: 1 }] },
+        checklistDone: { not: 'a list' },
+        costUsd: 0.5,
+      })
+      const view = (await latestOf(odd, file)).body.data
+      assert.equal(view.reading.styleRef.value.length, 100, 'cut to the field again')
+      assert.equal(view.reading.season, null, 'a value with no page is still dropped')
+      assert.deepEqual(view.reading.construction, [], 'an area that is not ours is still dropped')
+      assert.deepEqual(view.checklistDone, [])
+      assert.equal(view.costUsd, 0.5)
+      await keep({ checklistDone: ['colours', 7, 'sizes'], applied: { request: { buyerStyleRef: 'X' } }, appliedAt: new Date(), appliedByName: 'Reader check' })
+      const filled = (await latestOf(odd, file)).body.data
+      assert.deepEqual(filled.checklistDone, ['colours', 'sizes'])
+      assert.deepEqual(filled.applied, { request: { buyerStyleRef: 'X' } })
+      assert.equal(filled.appliedByName, 'Reader check')
+      assert.ok(Number.isFinite(Date.parse(filled.appliedAt)))
+      await tidy(odd)
+    })
+
+    await check('read: refusals', async () => {
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      const base = await rowsOf(sample)
+
+      // Over 20 MB: refused before the file is fetched or anything is sent.
+      const big = await fileOn(sample, '21 MB scan.pdf', Buffer.alloc(21 * MB, 0x25), 'application/pdf')
+      const tooBig = await turnedAway(sample, big, 400, 'FILE_TOO_BIG')
+      assert.equal(tooBig.message, 'Files over 20 MB cannot be read.')
+
+      // Not a PDF, JPG or PNG.
+      const docx = await fileOn(
+        sample,
+        'Tech pack.docx',
+        Buffer.from('docx bytes'),
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      )
+      await turnedAway(sample, docx, 400, 'NOT_READABLE')
+      const sheet = await fileOn(sample, 'Measurements.xlsx', Buffer.from('xlsx bytes'), 'application/octet-stream')
+      await turnedAway(sample, sheet, 400, 'NOT_READABLE')
+
+      // A file that is not on this request.
+      const elsewhere = await turnedAway(sample, { id: 'no-such-file' }, 404)
+      assert.equal(elsewhere.message, 'That file is no longer on this request.')
+      const stranger = await newSample('stranger')
+      const strangers = await fileOn(stranger, 'Other buyer.pdf', PDF_BYTES, 'application/pdf')
+      const wrongRequest = await turnedAway(sample, strangers, 404)
+      assert.equal(wrongRequest.message, 'That file is no longer on this request.')
+      await tidy(stranger)
+
+      // The reader switched off, or with no key.
+      const off = await (async () => {
+        await saveReaderConfig(companyId, { enabled: false })
+        return turnedAway(sample, pdf, 409, 'READER_OFF')
+      })()
+      assert.equal(off.message, 'The tech pack reader is not set up. An admin adds an OpenRouter key in Settings → Assistant.')
+      await saveReaderConfig(companyId, { enabled: true, apiKey: null })
+      const keyless = await turnedAway(sample, pdf, 409, 'READER_OFF')
+      assert.equal(keyless.message, off.message)
+
+      assert.equal(requests.length, 0, 'none of these reached OpenRouter, not even for its list of models')
+      assert.equal(await rowsOf(sample), base, 'and none kept a row')
+      await db.sampleAttachment.deleteMany({ where: { id: { in: [big.id, docx.id, sheet.id] } } })
+    })
+
+    await check('read: a cancelled or binned request is refused', async () => {
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      const cancelled = await newSample('cancelled')
+      const cancelledFile = await fileOn(cancelled, 'Buyer tech pack.pdf', PDF_BYTES, 'application/pdf')
+      const now = (await callSampling('GET', `/${cancelled.id}`)).body.data
+      const done = await callSampling('POST', `/${cancelled.id}/actions`, {
+        version: now.version,
+        roundId: cancelled.rounds[0].id,
+        action: 'CANCEL',
+        data: 'Buyer withdrew the order',
+      })
+      assert.equal(done.status, 200, done.text)
+      const refusal = await turnedAway(cancelled, cancelledFile, 409, 'SAMPLE_RULE')
+      assert.equal(refusal.message, 'This request is cancelled.')
+
+      const binned = await newSample('binned')
+      const binnedFile = await fileOn(binned, 'Buyer tech pack.pdf', PDF_BYTES, 'application/pdf')
+      assert.equal((await callSampling('DELETE', `/${binned.id}`)).status, 200)
+      const gone = await turnedAway(binned, binnedFile, 404, 'SAMPLE_BINNED')
+      assert.equal(gone.message, `${binned.number} is in the recycle bin.`)
+
+      assert.equal(requests.length, 0, 'nothing reached OpenRouter')
+      assert.equal((await callSampling('DELETE', `/${binned.id}?permanent=1`)).status, 200)
+      assert.equal((await callSampling('DELETE', `/${cancelled.id}`)).status, 200)
+      assert.equal((await callSampling('DELETE', `/${cancelled.id}?permanent=1`)).status, 200)
+
+      // A request that is not there.
+      const missing = await callSampling('POST', `/no-such-request/attachments/${pdf.id}/reads`)
+      assert.equal(missing.status, 404, missing.text)
+    })
+
+    await check('read: provider errors become sentences', async () => {
+      const upstream = `Insufficient credits for key ${READ_KEY}: raw upstream text`
+      const sentence = async (status, expected) => {
+        await readerWith(chatFails(status, upstream))
+        const body = await turnedAway(sample, pdf, 502)
+        assert.equal(body.message, `${expected} (model: ${MODEL})`, String(status))
+        assert.equal(chatCalls().length, 1, `one press is one call, never retried (${status})`)
+        assert.ok(!body.message.includes('raw upstream text'), `nothing OpenRouter said is passed on (${status})`)
+      }
+      await sentence(402, 'The OpenRouter key is out of credit.')
+      await sentence(403, 'OpenRouter is limiting requests. Try again in a minute.')
+      await sentence(429, 'OpenRouter is limiting requests. Try again in a minute.')
+      await sentence(401, 'OpenRouter did not accept the key. An admin can replace it in Settings → Assistant.')
+      await sentence(500, 'OpenRouter answered with an error (500). Try Read again in a minute.')
+      await sentence(422, 'OpenRouter refused the request (error 422). Try Read again, or pin another model.')
+
+      // The model's own provider says no endpoint is left once data collection is refused.
+      const noProvider = `No provider of ${MODEL} promises not to keep the file, so it was not sent. Pin another model in Settings → Assistant.`
+      await readerWith(chatFails(404, 'No endpoints found matching your data policy'))
+      assert.equal((await turnedAway(sample, pdf, 502)).message, noProvider)
+      assert.equal(chatCalls().length, 1, 'no second try with data collection allowed')
+      assert.equal(chatCalls()[0].json.provider.data_collection, 'deny')
+      await readerWith(chatFails(400, 'Provider routing: no endpoints available for this request'))
+      assert.equal((await turnedAway(sample, pdf, 502)).message, noProvider)
+      assert.equal(chatCalls().length, 1)
+      await readerWith(chatFails(400, 'Bad request. Your data policy says no.'))
+      assert.equal((await turnedAway(sample, pdf, 502)).message, noProvider)
+      // A 404 that says nothing about endpoints or a data policy is a model OpenRouter does not know.
+      await readerWith(chatFails(404, 'Model not found'))
+      assert.equal((await turnedAway(sample, pdf, 502)).message, `OpenRouter does not know ${MODEL}. Pin another model in Settings → Assistant.`)
+
+      // The line is dropped before an answer.
+      await readerWith((seen, res) => res.destroy())
+      assert.equal((await turnedAway(sample, pdf, 502)).message, `Could not reach OpenRouter. Try Read again in a minute. (model: ${MODEL})`)
+      assert.equal(chatCalls().length, 1)
+
+      // Nothing back in time: 300 ms here, 150 s on a real server.
+      await readerWith((seen, res) => setTimeout(() => !res.destroyed && sendJson(res, 200, {}), 1000))
+      const slow = await turnedAway(sample, pdf, 504, 'READ_TIMEOUT')
+      assert.equal(slow.message, `The model took longer than 2 minutes and was stopped. (model: ${MODEL})`)
+      assert.equal(chatCalls().length, 1, 'a timeout is not tried again either')
+    })
+
+    await check('read: cut-off and unusable answers', async () => {
+      const cutOff = `The model's answer was cut off. Try Read again, or pin another model. (model: ${MODEL})`
+      const unusable = `The model's answer could not be used. Try Read again, or pin another model. (model: ${MODEL})`
+
+      // Review Focus 1: a long scan whose answer ran out of room. Nothing is kept or filled.
+      await readerWith(chatOk(JSON.stringify(ANSWER).slice(0, 200), { choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: JSON.stringify(ANSWER).slice(0, 200) } }] }))
+      assert.equal((await turnedAway(sample, pdf, 502, 'READ_CUT_OFF')).message, cutOff)
+      // Even a whole answer is not trusted when the model says it was stopped short.
+      await readerWith(chatOk(JSON.stringify(ANSWER), { choices: [{ index: 0, finish_reason: 'length', message: { role: 'assistant', content: JSON.stringify(ANSWER) } }] }))
+      assert.equal((await turnedAway(sample, pdf, 502, 'READ_CUT_OFF')).message, cutOff)
+
+      // Review Focus 2: prose with no JSON in it, or nothing at all.
+      for (const content of ['Sorry, I cannot.', '', null, '[1, 2, 3]', '{"styleRef": ']) {
+        await readerWith(chatOk(content))
+        assert.equal((await turnedAway(sample, pdf, 502, 'READ_UNUSABLE')).message, unusable, JSON.stringify(content))
+      }
+      await readerWith((seen, res) => sendJson(res, 200, { id: 'gen-check', choices: [] }))
+      assert.equal((await turnedAway(sample, pdf, 502, 'READ_UNUSABLE')).message, unusable, 'no choice at all')
+      await readerWith((seen, res) => sendJson(res, 200, { error: { message: 'Provider returned error', code: 502 } }))
+      assert.equal((await turnedAway(sample, pdf, 502, 'READ_UNUSABLE')).message, unusable, 'an error inside a 200')
+
+      // A provider that ignores strict mode: fences, or a sentence around the JSON, are stripped.
+      const fenced = '```json\n' + JSON.stringify(ANSWER, null, 2) + '\n```'
+      const wrapped = 'Here is the tech pack you asked for:\n' + JSON.stringify(ANSWER) + '\nLet me know if you need more.'
+      for (const content of [fenced, wrapped]) {
+        await readerWith(chatOk(content))
+        const before = await rowsOf(sample)
+        const r = await readOf(sample, pdf)
+        assert.equal(r.status, 201, r.text)
+        assert.deepEqual(r.body.data.reading, READING)
+        assert.equal(await rowsOf(sample), before + 1, 'the fenced answer is kept')
+      }
+
+      // An answer that is JSON but is not as asked is kept as far as it can be used, never as it came.
+      await readerWith(chatOk(JSON.stringify({ styleRef: { value: '<script>alert(1)</script>', page: 1 }, season: { value: 'SS27' }, construction: 'nope' })))
+      const partial = await readOf(sample, pdf)
+      assert.equal(partial.status, 201, partial.text)
+      assert.equal(partial.body.data.reading.styleRef.value, '<script>alert(1)</script>', 'markup is kept as text, for the screen to show as text')
+      assert.equal(partial.body.data.reading.season, null, 'a value with no page is dropped')
+      assert.deepEqual(partial.body.data.reading.construction, [])
+    })
+
+    await check('read: needs sampling edit', async () => {
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      const before = await rowsOf(sample)
+      const refused = await readOf(sample, pdf, 'sampling:view')
+      assert.equal(refused.status, 403, refused.text)
+      assert.equal(requests.length, 0, 'a refused person starts nothing at OpenRouter')
+      assert.equal(await rowsOf(sample), before)
+      // Looking at the kept read is for anyone who may view the sample.
+      const seen = await latestOf(sample, pdf, 'sampling:view')
+      assert.equal(seen.status, 200, seen.text)
+      assert.equal(seen.body.success, true)
+      assert.ok(seen.body.data && seen.body.data.attachmentId === pdf.id, 'the newest read of the file')
+      assert.equal(requests.length, 0, 'looking costs nothing')
+      // And no view right at all is no look.
+      assert.equal((await latestOf(sample, pdf, 'purchase:view')).status, 403)
+      // The edit right opens Read.
+      const ok = await readOf(sample, pdf, 'sampling:view,sampling:edit')
+      assert.equal(ok.status, 201, ok.text)
+    })
+
+    await check('read: a file gone from storage is said so, and nothing is sent', async () => {
+      const lost = await newSample('lost')
+      const file = await fileOn(lost, 'Buyer tech pack.pdf', PDF_BYTES, 'application/pdf')
+      const { removeObject } = require('../apps/api/src/lib/storage.ts')
+      await removeObject(file.storagePath)
+      await readerWith(chatOk(JSON.stringify(ANSWER)))
+      const body = await turnedAway(lost, file, 404, 'FILE_NOT_FOUND')
+      assert.equal(body.message, 'That file is no longer in storage.')
+      assert.equal(chatCalls().length, 0)
+      await tidy(lost)
+    })
+
+    await check('storage: the bucket file is fetched with the service key', async () => {
+      const { readObjectBytes } = require('../apps/api/src/lib/storage.ts')
+      const was = { driver: process.env.STORAGE_DRIVER, url: process.env.SUPABASE_URL, key: process.env.SUPABASE_SERVICE_ROLE_KEY }
+      process.env.STORAGE_DRIVER = ''
+      process.env.SUPABASE_URL = `http://127.0.0.1:${stub.address().port}/`
+      process.env.SUPABASE_SERVICE_ROLE_KEY = 'service-key-check'
+      resetStub()
+      try {
+        stubReplies((seen, res) => {
+          res.writeHead(200, { 'content-type': 'application/pdf' })
+          res.end(PDF_BYTES)
+        })
+        const got = await readObjectBytes('sample-files/req1/ab12cd34-a#b?c.pdf')
+        assert.deepEqual(got.bytes, PDF_BYTES)
+        assert.equal(got.mimeType, 'application/pdf')
+        assert.equal(requests.length, 1)
+        assert.equal(requests[0].method, 'GET')
+        assert.equal(requests[0].path, '/storage/v1/object/ld-erp-documents/sample-files/req1/ab12cd34-a%23b%3Fc.pdf', 'each part of the path is encoded')
+        assert.equal(requests[0].headers.authorization, 'Bearer service-key-check')
+        assert.equal(requests[0].headers.apikey, 'service-key-check')
+
+        // A file the bucket does not have is a storage error, not a crash and not an empty file.
+        stubReplies((seen, res) => sendJson(res, 404, { message: 'Object not found' }))
+        await assert.rejects(readObjectBytes('sample-files/req1/missing.pdf'), (e) => {
+          assert.equal(e.name, 'AppError')
+          assert.equal(e.code, 'STORAGE_FAILED')
+          return true
+        })
+      } finally {
+        for (const [name, value] of [['STORAGE_DRIVER', was.driver], ['SUPABASE_URL', was.url], ['SUPABASE_SERVICE_ROLE_KEY', was.key]]) {
+          if (value === undefined) delete process.env[name]
+          else process.env[name] = value
+        }
+      }
+    })
+
+    await check('read: the key is in nothing that was kept', async () => {
+      const kept = JSON.stringify(await db.sampleTechPackRead.findMany({ where: { requestId: sample.id } }))
+      assert.ok(kept.length > 2 && !kept.includes(READ_KEY))
+    })
+
+    await tidy(sample)
   } finally {
     await clean()
     server.close()

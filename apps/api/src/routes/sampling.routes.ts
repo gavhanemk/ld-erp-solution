@@ -20,6 +20,7 @@ import {
 } from '@ld-erp/shared'
 import { getPrintHeader } from '../lib/printData'
 import { saveTechPackDraft, techPackView } from '../services/sampleTechPack.service'
+import { latestRead, readTechPack } from '../services/techPackReader/read'
 import {
   createSampleSchema,
   sampleActionSchema,
@@ -710,6 +711,23 @@ router.put(
     res.json({ success: true, data: { draft } })
   }
 )
+/**
+ * Reading a buyer's tech pack file with an AI model (LD-550). Read, and Read
+ * again, is a POST: each press is one paid call and keeps one new row. The
+ * newest read of the file is a GET, which costs nothing, so opening it again
+ * is free.
+ */
+router.post(
+  '/:id/attachments/:attachmentId/reads',
+  requirePermission('sampling', 'edit'),
+  async (req: AuthRequest, res) => {
+    const data = await readTechPack(req.params.id, req.params.attachmentId, req.user!)
+    res.status(201).json({ success: true, data })
+  }
+)
+router.get('/:id/attachments/:attachmentId/reads/latest', async (req, res) => {
+  res.json({ success: true, data: await latestRead(req.params.id, req.params.attachmentId) })
+})
 router.get('/:id/attachments', async (req, res) => {
   const q = sampleAttachmentListSchema.parse(req.query)
   const request = await prisma.sampleRequest.findUnique({
