@@ -1,6 +1,6 @@
 'use client'
 
-import { FileText } from 'lucide-react'
+import { FileText, Pencil } from 'lucide-react'
 import { cn, formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { holderOf, isCheck, lotOf, pcs, refNo, type FlowStep, type JobCardDetail } from './types'
@@ -25,6 +25,7 @@ export function SheetHeader({
   fabricUnit,
   fabricColours,
   onSetDue,
+  onEdit,
 }: {
   d: JobCardDetail
   step?: FlowStep
@@ -36,6 +37,8 @@ export function SheetHeader({
   fabricColours?: string
   /** Opens the order's details, where its due date is set: "No due date" then offers it. */
   onSetDue?: () => void
+  /** Opens the order's details, where these fields are put right (lot no., print / design, metres, ratio, note…). */
+  onEdit?: () => void
 }) {
   const c = d.card
   const cutting = d.steps.find((s) => s.kind === 'CUTTING')
@@ -83,13 +86,14 @@ export function SheetHeader({
       </>
     )
   })()
-  // The fabric's name without its colour: the line's own is said under Colour, another's under the name.
+  // The fabric's name without its colour and design no.: each has a row of its own.
   const fabric = c.fabricQuality
     ? c.fabricQuality
         .split(' · ')
-        .filter((p) => !/^colour:/i.test(p.trim()))
+        .filter((p) => !/^(colour|design no):/i.test(p.trim()))
         .join(' · ')
     : null
+  const fabricDesign = c.fabricQuality?.split(' · ').find((p) => /^design no:/i.test(p.trim()))?.replace(/^design no:\s*/i, '').trim() ?? ''
   /*
    * Two colours, each named (22 Dec 2026, the owner: "WHITE belongs to fabric colour or style colour?"): the
    * garment's (the style's colour this work card makes) and the fabric's (the fabric item's own). A fabric of
@@ -116,44 +120,65 @@ export function SheetHeader({
   const description = c.description?.trim() && ![d.line?.style.name, d.line?.style.code].some((v) => v && key(v) === key(c.description!)) ? c.description.trim() : null
   const num = (v: number, places: number) => v.toLocaleString('en-IN', { maximumFractionDigits: places })
   const holder = step ? holderOf(step) : null
-  type Fact = [string, React.ReactNode]
+  /** A row: its name, its value, and where the value comes from (shown on pointing at the row). */
+  type Fact = [string, React.ReactNode, string?]
   const facts = (list: Array<Fact | null | false>) => list.filter((f): f is Fact => !!f && f[1] != null && f[1] !== '')
+  const none = (text: string) => <span className="text-muted-foreground font-normal">{text}</span>
   const groups: Array<{ title: string; facts: Fact[] }> = [
     {
       title: 'Order',
       facts: facts([
-        ['Work card', c.jobCardNumber],
-        ['Manufacturing order', moWithRef(d.mo)],
-        ['Sales order', so ? `${so.soNumber} · ${so.customer.name}${so.isJobWork ? ' · job work' : ''}` : <span className="text-muted-foreground">None, made for stock</span>],
-        !!c.so?.customerPORef?.trim() && ['Buyer PO', c.so.customerPORef.trim()],
-        !!orderNo && ['Order no.', orderNo],
-        !!projectId && ['Project ID', projectId],
-        !!refShown && ['Ref no.', refShown],
-        ['Due', due],
+        ['Work card', c.jobCardNumber, "Made when the order's stages were loaded: the order's number, then JC and this colour's number"],
+        ['Manufacturing order', moWithRef(d.mo), 'The manufacturing order this work card is for'],
+        ['Sales order', so ? `${so.soNumber} · ${so.customer.name}${so.isJobWork ? ' · job work' : ''}` : none('None, made for stock'), 'The sales order the manufacturing order is linked to'],
+        !!c.so?.customerPORef?.trim() && ['Buyer PO', c.so.customerPORef.trim(), "The customer's PO no. on the sales order"],
+        !!orderNo && ['Order no.', orderNo, "Typed in the order's details (shown only when it is not the order's own number)"],
+        !!projectId && ['Project ID', projectId, "Typed in the order's details (shown only when it is not the order's own number)"],
+        !!refShown && ['Ref no.', refShown, 'Order no. / project ID / print, as printed on the paper sheet'],
+        ['Due', due, "The order's planned end date, set in the order's details"],
       ]),
     },
     {
       title: 'Style & fabric',
       facts: facts([
-        ['Style', style ?? '—'],
-        !!description && ['Description', description],
-        ['Garment colour', colour || '—'],
-        ['Fabric', fabricShown ?? <span className="text-muted-foreground">Not on the BOM</span>],
-        !!fabric && ['Fabric colour', fabricColourShown],
-        !!c.designNo?.trim() && ['Print / design', c.designNo.trim()],
-        !!lot && ['Lot no.', <span key="lot" title={lot.fromLays ? 'As written on the lays issued for cutting' : undefined}>{lot.lot}</span>],
+        ['Style', style ?? '—', "The style on the order's line: its code and name"],
+        !!description && ['Description', description, "The sales order line's description; for an order without one, the style's category"],
+        ['Garment colour', colour || '—', 'The colour of the order line this work card makes'],
+        ['Fabric', fabricShown ?? none('Not on the BOM'), "The fabric on the style's BOM for this colour (code: the fabric issued to the order)"],
+        !!fabric && ['Fabric colour', fabricColourShown, "The fabric item's own colour, in Masters → Items"],
+        [
+          'Print / design',
+          c.designNo?.trim() ? (
+            c.designNo.trim()
+          ) : fabricDesign ? (
+            <>
+              {fabricDesign} {none("· the fabric's design no.")}
+            </>
+          ) : (
+            none('Not given')
+          ),
+          "The print name on the sales order line, or typed in the order's details; else the fabric's own design no.",
+        ],
+        [
+          'Lot no.',
+          lot ? lot.lot : none('Not given yet'),
+          lot?.fromLays
+            ? 'As written on the lays issued for cutting'
+            : 'The lot on the fabric rolls issued to the order, or typed on a lay when it is issued to the cutting contractor',
+        ],
+        !!c.notes?.trim() && ['Note', c.notes.trim(), "The order's note, or typed in the order's details"],
       ]),
     },
     {
       title: atCutting ? 'Cutting plan' : step ? 'This stage' : 'Quantities',
       facts: facts([
         // Who does it, only when that is not just the stage's own name.
-        !!step && !!holder && key(holder) !== key(step.name) && ['Done by', `${holder}${step.execution === 'OUTSOURCED' ? ' · outside unit' : ''}`],
+        !!step && !!holder && key(holder) !== key(step.name) && ['Done by', `${holder}${step.execution === 'OUTSOURCED' ? ' · outside unit' : ''}`, "The stage's outside unit, contractor or department, from the routing"],
         // The tiles above give the order qty and the cut at cutting; elsewhere they give the stage's own figures.
-        !atCutting && ['Order qty', `${pcs(d.line?.totalQty ?? 0)} pcs`],
-        !atCutting && ['Cut', `${pcs(cut)} pcs`],
-        ['Fabric needed', c.meters != null ? `${num(c.meters, 3)} ${fabricUnit || 'm'}${c.average != null ? ` · ${num(c.average, 4)} ${fabricUnit || 'm'} a piece` : ''}` : '—'],
-        ['Ratio', c.ratio ? c.ratio.replace(/\s+/g, ' · ') : '—'],
+        !atCutting && ['Order qty', `${pcs(d.line?.totalQty ?? 0)} pcs`, "This colour's pieces on the order"],
+        !atCutting && ['Cut', `${pcs(cut)} pcs`, 'Pieces cut so far, from the cutting sheet'],
+        ['Fabric needed', c.meters != null ? `${num(c.meters, 3)} ${fabricUnit || 'm'}${c.average != null ? ` · ${num(c.average, 4)} ${fabricUnit || 'm'} a piece` : ''}` : '—', "The BOM's fabric for one piece (with its wastage) × this colour's pieces"],
+        ['Ratio', c.ratio ? c.ratio.replace(/\s+/g, ' · ') : '—', "This colour's sizes in their smallest whole ratio, from the order"],
       ]),
     },
   ]
@@ -161,6 +186,13 @@ export function SheetHeader({
     <Section
       icon={FileText}
       title="Work card details"
+      actions={
+        onEdit ? (
+          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={onEdit} title="Lot no., print / design, metres, ratio, due date, note…">
+            <Pencil size={13} /> Edit details
+          </button>
+        ) : undefined
+      }
       foldable
       // Folded on a phone, so the figures, the next action and the tabs come first; open on a desk.
       openByDefault={typeof window === 'undefined' || window.matchMedia('(min-width: 768px)').matches}
@@ -172,8 +204,8 @@ export function SheetHeader({
           <div key={g.title} className={cn('min-w-0', i > 0 && 'md:pl-6', i < groups.length - 1 && 'md:pr-6')}>
             <p className="text-muted-foreground mb-2.5 text-xs font-semibold uppercase tracking-wide">{g.title}</p>
             <dl className="space-y-2 text-sm">
-              {g.facts.map(([label, value]) => (
-                <div key={label} className="grid grid-cols-[9.5rem_minmax(0,1fr)] items-baseline gap-3">
+              {g.facts.map(([label, value, source]) => (
+                <div key={label} className="grid grid-cols-[9.5rem_minmax(0,1fr)] items-baseline gap-3" title={source ? `${label}: ${source}` : undefined}>
                   <dt className="text-muted-foreground">{label}</dt>
                   {/* Cut short to fit, in full on hover. */}
                   <dd className="text-foreground truncate font-medium" title={typeof value === 'string' ? value : undefined}>
