@@ -47,6 +47,7 @@ import { processCode } from '../services/challanNo'
 import { stageReport } from '../services/stageReport.service'
 import { balancesOf } from '../services/wip.service'
 import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema } from '../services/cutting.service'
+import { rollsToGive } from '../services/sticker/cuttingRolls.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, orderColourSizes, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
 import { FLOOR_LIVE, FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
@@ -1058,12 +1059,23 @@ router.get('/contractors', requirePermission(MODULE, 'view'), async (req, res) =
   res.json({ success: true, data: await contractorsFor(prisma, operationId), planned: step?.contractor ?? null })
 })
 
-/** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet. */
+/**
+ * GET /orders/:id/cutting-rolls?fabricItemId=&cutter= — the order's rolls that may be handed to a cutting
+ * contractor with a lay: on the floor for it, counted in, of that fabric, with the cutting department or
+ * that contractor (22 Dec 2026). Read only.
+ */
+router.get('/orders/:id/cutting-rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await prisma.$transaction((tx) => rollsToGive(tx, req.params.id, { fabricItemId: text(req.query.fabricItemId), cutterName: text(req.query.cutter) }))
+  res.json({ success: true, data })
+})
+
+/** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet, with the rolls handed over. */
 router.post('/orders/:id/cutting-issues', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = cutterIssueSchema.parse(req.body)
   const issue = await prisma.$transaction((tx) => issueToCutter(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'CuttingOrder', entityId: issue.id, after: issue })
-  res.status(201).json({ success: true, message: `${issue.cutOrderNumber}: ${pcs(issue.plannedPieces)} pieces issued to ${issue.cutterName} for cutting.`, data: issue })
+  const rolls = issue.rollsGiven ? ` ${issue.rollsGiven} ${issue.rollsGiven === 1 ? 'roll' : 'rolls'} handed over.` : ''
+  res.status(201).json({ success: true, message: `${issue.cutOrderNumber}: ${pcs(issue.plannedPieces)} pieces issued to ${issue.cutterName} for cutting.${rolls}`, data: issue })
 })
 
 /** POST /cutting/:id/receive — what came back cut from the contractor: tied into bundles, stickers to print. */

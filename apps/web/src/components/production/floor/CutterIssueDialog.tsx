@@ -1,7 +1,9 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { Loader2, Scissors } from 'lucide-react'
+import { Layers, Loader2, Scissors, X } from 'lucide-react'
+import { Scanner } from '@/components/packages/Scanner'
+import { codeFromScan } from '@/lib/stickerLink'
 import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -32,6 +34,18 @@ interface Fabric extends ShadeFields {
   left: number
   /** Not yet used, wasted or with cutters on other lays: what may be given now. */
   free?: number
+}
+
+/** A roll the lay may take (GET /production/orders/:id/cutting-rolls): on the floor for the order, of its fabric. */
+interface GivableRoll {
+  id: string
+  code: string
+  qty: number
+  unit: string
+  lotNo: string | null
+  itemCode: string
+  /** With the cutting department, or with this contractor already. */
+  with: 'cutting' | 'cutter'
 }
 
 /** The ratio typed, size by size: "XS:1 S:2", "M1 L2 XL2" or "42:3 44:5" → { XS: 1, S: 2 }. Null when a part is not a size. */
@@ -68,6 +82,12 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
   const [byHand, setByHand] = useState(false)
   // Issue pressed with something missing: said at the box it belongs to (the save is never silently greyed out).
   const [tried, setTried] = useState(false)
+  // The rolls handed over with the lay, scanned (22 Dec 2026, the owner): the order's rolls of the fabric with the
+  // cutting department or this contractor, and those picked. Their metres are the fabric given; their lots its lot.
+  const [givable, setGivable] = useState<GivableRoll[] | null>(null)
+  const [rollIds, setRollIds] = useState<string[]>([])
+  const [scanSaid, setScanSaid] = useState<{ text: string; warn: boolean } | null>(null)
+  const [lotByHand, setLotByHand] = useState(!!d.card.lotNo)
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
@@ -121,6 +141,52 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
       ...rest.map((c) => ({ value: c.name, label: before(c) })),
     ]
   }, [d.cuttings, everyone, routed])
+  useEffect(() => {
+    if (!fabricItemId) {
+      setGivable([])
+      return
+    }
+    let alive = true
+    const q = new URLSearchParams({ fabricItemId, ...(cutterName.trim() ? { cutter: cutterName.trim() } : {}) })
+    api
+      .get<{ data: GivableRoll[] }>(`/production/orders/${d.mo.id}/cutting-rolls?${q}`)
+      .then((res) => {
+        if (!alive) return
+        setGivable(res.data)
+        setRollIds((p) => p.filter((id) => res.data.some((r) => r.id === id)))
+      })
+      .catch(() => alive && setGivable([]))
+    return () => {
+      alive = false
+    }
+  }, [d.mo.id, fabricItemId, cutterName])
+  const pickedRolls = (givable ?? []).filter((r) => rollIds.includes(r.id))
+  const rollsTotal = Math.round(pickedRolls.reduce((t, r) => t + r.qty, 0) * 1000) / 1000
+  const rollLots = [...new Set(pickedRolls.map((r) => r.lotNo?.trim()).filter((x): x is string => !!x))]
+  // Scanning is required where the order has stickered rolls of the fabric to give.
+  const mustScan = (givable?.length ?? 0) > 0
+  // The rolls' metres are the fabric given; their lots its lot, unless one was typed.
+  useEffect(() => {
+    if (!mustScan) return
+    setFabricGiven(pickedRolls.length ? String(rollsTotal) : '')
+    if (!lotByHand) setLotNo(rollLots.join(', ').slice(0, 60))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rollIds, mustScan])
+  const scanRoll = (text: string) => {
+    const code = codeFromScan(text).trim().toUpperCase()
+    if (!code) return
+    const roll = (givable ?? []).find((r) => r.code.toUpperCase() === code)
+    if (!roll) {
+      setScanSaid({ text: `${code} is not one of this order's ${fabrics.find((x) => x.itemId === fabricItemId)?.code ?? 'fabric'} rolls with the cutting department${cutterName.trim() ? ` or ${cutterName.trim()}` : ''}.`, warn: true })
+      return
+    }
+    if (rollIds.includes(roll.id)) {
+      setScanSaid({ text: `${roll.code} is already on the list.`, warn: false })
+      return
+    }
+    setRollIds((p) => [...p, roll.id])
+    setScanSaid({ text: `${roll.code} added: ${roll.qty} ${roll.unit}${roll.lotNo ? `, lot ${roll.lotNo}` : ''}.`, warn: false })
+  }
   const sizes = useMemo(
     () =>
       (d.line?.sizes ?? []).map((z) => {
@@ -148,7 +214,9 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
           ? `Only ${picked!.free} ${picked!.uom ?? ''} of ${picked!.code} is left to give.`
           : !cutterName.trim()
       ? 'Name the cutting contractor.'
-      : !total
+      : mustScan && !rollIds.length
+        ? `Scan the rolls given: ${givable!.length} ${givable!.length === 1 ? 'roll' : 'rolls'} of this fabric ${givable!.length === 1 ? 'is' : 'are'} on the floor for the order.`
+        : !total
         ? 'Enter the pieces of each size issued for cutting.'
         : over && !(allowExcess && manager)
           ? `Size ${over.code}: only ${over.left} left to cut.`
@@ -171,6 +239,7 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
         noOfLayers: layers ? Number(layers) : null,
         fabricItemId: fabricItemId || null,
         fabricGiven: fabricGiven ? Number(fabricGiven) : null,
+        ...(rollIds.length ? { packageIds: rollIds } : {}),
         ...(notOwnFabric(cutLine, picked) && overrideReason.trim() ? { fabricOverrideReason: overrideReason.trim() } : {}),
         planned: sizes.map((z) => ({ sizeId: z.id, qty: n(qty[z.id]) })).filter((z) => z.qty > 0),
         allowExcess: allowExcess && manager,
@@ -276,13 +345,32 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
           </label>
           <label className="block lg:col-span-3">
             <span className="form-label">Lot no.</span>
-            <input className="form-input" value={lotNo} maxLength={60} placeholder="As on the rolls" onChange={(e) => setLotNo(e.target.value)} />
+            <input
+              className="form-input"
+              value={lotNo}
+              maxLength={60}
+              placeholder="As on the rolls"
+              onChange={(e) => {
+                setLotByHand(true)
+                setLotNo(e.target.value)
+              }}
+            />
           </label>
           <label className="block lg:col-span-3">
             <span className="form-label">Fabric given{fabric?.uom ? ` (${fabric.uom})` : ''}</span>
-            <StepInput decimals className="form-input text-right tabular-nums" value={fabricGiven} placeholder="0" onValueChange={setFabricGiven} aria-label="Fabric given" />
+            {mustScan ? (
+              // The rolls' own metres: whole rolls, so it is not typed.
+              <input className="form-input text-right tabular-nums" value={fabricGiven || '0'} readOnly aria-label="Fabric given" title="The metres on the rolls scanned below" />
+            ) : (
+              <StepInput decimals className="form-input text-right tabular-nums" value={fabricGiven} placeholder="0" onValueChange={setFabricGiven} aria-label="Fabric given" />
+            )}
             {/* What these pieces take (the work card's fabric a piece × the pieces issued now), one click to use it. */}
-            {needed != null ? (
+            {mustScan ? (
+              <span className={`mt-1 block text-xs ${needed != null && rollsTotal < needed ? 'warn-text' : 'text-muted-foreground'}`}>
+                From {pickedRolls.length} {pickedRolls.length === 1 ? 'roll' : 'rolls'} below
+                {needed != null ? ` · these pieces take ${needed} ${unit}` : ''}
+              </span>
+            ) : needed != null ? (
               <span className={`mt-1 block text-xs ${overGiven ? 'warn-text' : 'text-muted-foreground'}`}>
                 {pcs(total)} pcs × {perPiece} {unit} = {needed} {unit}
                 {Number(fabricGiven) !== needed && (
@@ -304,6 +392,97 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
         </div>
         {!d.materials.issued && (
           <p className="warn-text mt-2 text-xs">Cutting starts once the store has issued the order’s materials. Raise the requisition on the manufacturing order and have it issued first.</p>
+        )}
+      </Section>
+
+      {/* The rolls handed over with the lay (22 Dec 2026): scanned, or ticked from the order's rolls of the fabric. */}
+      <Section icon={Layers} title="Rolls given">
+        {!fabricItemId ? (
+          <p className="text-muted-foreground text-sm">Pick the fabric above: its rolls for this order show here.</p>
+        ) : givable === null ? (
+          <p className="text-muted-foreground text-sm">Looking for the order&apos;s rolls…</p>
+        ) : !givable.length ? (
+          <p className="text-muted-foreground text-sm">
+            No stickered rolls of this fabric are on the floor for this order, so type the fabric given above. Rolls issued from the store show here once they are counted in by
+            the cutting department.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 items-start gap-x-4 gap-y-2 lg:grid-cols-12">
+              <div className="lg:col-span-6">
+                <Scanner onCode={scanRoll} compact autoFocus={false} ariaLabel="Roll sticker" placeholder="Scan a roll's sticker, or type its number" submitLabel="Add" />
+              </div>
+              <p className={`text-xs lg:col-span-6 lg:pt-2.5 ${scanSaid?.warn ? 'warn-text font-medium' : 'text-muted-foreground'}`}>
+                {scanSaid?.text ?? `Scan each roll handed to ${cutterName.trim() || 'the contractor'}, or tick it below. They are theirs once you issue.`}
+              </p>
+            </div>
+            <div className="border-border overflow-x-auto rounded-lg border">
+              <table className="data-table w-full table-fixed text-sm">
+                <colgroup>
+                  <col style={{ width: '3rem' }} />
+                  <col />
+                  <col />
+                  <col style={{ width: '9rem' }} />
+                  <col />
+                  <col style={{ width: '3rem' }} />
+                </colgroup>
+                <thead>
+                  <tr className="bg-secondary">
+                    <th aria-label="Given" />
+                    <th>Roll</th>
+                    <th>Lot no.</th>
+                    <th style={{ textAlign: 'right' }}>On the roll</th>
+                    <th>With</th>
+                    <th aria-label="Remove" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {givable.map((r) => {
+                    const on = rollIds.includes(r.id)
+                    return (
+                      <tr key={r.id} className={on ? 'bg-primary/5' : undefined}>
+                        <td>
+                          <input
+                            type="checkbox"
+                            className="accent-primary h-4 w-4"
+                            checked={on}
+                            aria-label={`Give ${r.code}`}
+                            onChange={() => setRollIds((p) => (on ? p.filter((x) => x !== r.id) : [...p, r.id]))}
+                          />
+                        </td>
+                        <td className="font-mono font-semibold">{r.code}</td>
+                        <td>{r.lotNo || <span className="text-muted-foreground">—</span>}</td>
+                        <td className="text-right tabular-nums">
+                          {r.qty} {r.unit}
+                        </td>
+                        <td className="text-muted-foreground">{r.with === 'cutter' ? `${cutterName.trim() || 'The contractor'} already` : 'Cutting department'}</td>
+                        <td>
+                          {on && (
+                            <button type="button" className="btn-ghost h-7 w-7 p-0" aria-label={`Take ${r.code} off`} onClick={() => setRollIds((p) => p.filter((x) => x !== r.id))}>
+                              <X size={14} />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+                <tfoot>
+                  <tr className="bg-secondary">
+                    <td />
+                    <td className="font-semibold" colSpan={2}>
+                      {pickedRolls.length} of {givable.length} {givable.length === 1 ? 'roll' : 'rolls'} given
+                    </td>
+                    <td className="text-right font-semibold tabular-nums">
+                      {rollsTotal} {pickedRolls[0]?.unit ?? givable[0]?.unit ?? ''}
+                    </td>
+                    <td colSpan={2} />
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            {tried && mustScan && !rollIds.length && <p className="warn-text text-xs font-medium">Scan or tick the rolls handed to the contractor.</p>}
+          </div>
         )}
       </Section>
 
