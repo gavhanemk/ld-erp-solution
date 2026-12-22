@@ -338,7 +338,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
 
       <NextSteps items={steps} idle={idle} />
 
-      <SheetHeader d={d} step={step} fabricCodes={fabricCodes} fabricUnit={fabricsHere[0]?.uom ?? undefined} onSetDue={can('production', 'edit') && live ? () => setOpen({ kind: 'details' }) : undefined} />
+      <SheetHeader d={d} step={step} fabricCodes={fabricCodes} fabricUnit={fabricsHere[0]?.uom ?? undefined} fabricColours={[...new Set(fabricsHere.map((x) => x.color).filter(Boolean))].join(', ') || undefined} onSetDue={can('production', 'edit') && live ? () => setOpen({ kind: 'details' }) : undefined} />
 
       <section className="border-border bg-card rounded-xl border">
         <div className="border-border/70 flex flex-wrap items-center justify-between gap-x-3 border-b px-2">

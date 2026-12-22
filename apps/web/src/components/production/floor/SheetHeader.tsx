@@ -23,6 +23,7 @@ export function SheetHeader({
   step,
   fabricCodes,
   fabricUnit,
+  fabricColours,
   onSetDue,
 }: {
   d: JobCardDetail
@@ -31,6 +32,8 @@ export function SheetHeader({
   fabricCodes?: string
   /** Its unit (mtr, kg), the same word the next action uses; m when not read. */
   fabricUnit?: string
+  /** The fabric item's own colour(s), as the store knows them; else read from the fabric's description. */
+  fabricColours?: string
   /** Opens the order's details, where its due date is set: "No due date" then offers it. */
   onSetDue?: () => void
 }) {
@@ -87,20 +90,28 @@ export function SheetHeader({
         .filter((p) => !/^colour:/i.test(p.trim()))
         .join(' · ')
     : null
-  // A fabric of another colour on this colour's line (a BOM still "all colours"): said, not hidden (22 Dec 2026).
-  const fabricColour = c.fabricQuality?.split(' · ').find((p) => /^colour:/i.test(p.trim()))?.replace(/^colour:\s*/i, '').trim() ?? ''
-  const otherColour = !!colour && !!fabricColour && key(fabricColour) !== key(colour)
+  /*
+   * Two colours, each named (22 Dec 2026, the owner: "WHITE belongs to fabric colour or style colour?"): the
+   * garment's (the style's colour this work card makes) and the fabric's (the fabric item's own). A fabric of
+   * another colour on this colour's line (a BOM still "all colours") is said on the fabric's colour.
+   */
+  const fabricColour = fabricColours?.trim() || (c.fabricQuality?.split(' · ').find((p) => /^colour:/i.test(p.trim()))?.replace(/^colour:\s*/i, '').trim() ?? '')
+  const otherColour = !!colour && !!fabricColour && !fabricColour.split(',').some((x) => key(x) === key(colour))
   const fabricShown = fabric ? (
     <span className="block whitespace-normal">
       {fabricCodes ? `${fabricCodes} · ` : ''}
       {fabric}
-      {otherColour && (
-        <span className="warn-text block text-xs font-semibold" title="Set the BOM's fabric by colour if this is not meant">
-          {fabricColour}&apos;s fabric, not {colour}&apos;s
-        </span>
-      )}
     </span>
   ) : null
+  const fabricColourShown = !fabricColour ? (
+    <span className="text-muted-foreground">Not given on the fabric</span>
+  ) : otherColour ? (
+    <span className="warn-text font-semibold" title="Set the BOM's fabric by colour if this is not meant">
+      {fabricColour}, not the garment&apos;s {colour}
+    </span>
+  ) : (
+    fabricColour
+  )
   const style = d.line ? `${d.line.style.code} · ${d.line.style.name}` : null
   const description = c.description?.trim() && ![d.line?.style.name, d.line?.style.code].some((v) => v && key(v) === key(c.description!)) ? c.description.trim() : null
   const num = (v: number, places: number) => v.toLocaleString('en-IN', { maximumFractionDigits: places })
@@ -126,8 +137,9 @@ export function SheetHeader({
       facts: facts([
         ['Style', style ?? '—'],
         !!description && ['Description', description],
-        ['Colour', colour || '—'],
+        ['Garment colour', colour || '—'],
         ['Fabric', fabricShown ?? <span className="text-muted-foreground">Not on the BOM</span>],
+        !!fabric && ['Fabric colour', fabricColourShown],
         !!c.designNo?.trim() && ['Print / design', c.designNo.trim()],
         !!lot && ['Lot no.', <span key="lot" title={lot.fromLays ? 'As written on the lays issued for cutting' : undefined}>{lot.lot}</span>],
       ]),
