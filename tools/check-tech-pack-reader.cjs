@@ -212,6 +212,28 @@ async function main() {
       assert.deepEqual(await getReaderConfig(true), { apiKey: null, source: 'none', pinned: null, auto: null, enabled: true })
     })
 
+    await check('reader config: a malformed env key counts as none', async () => {
+      process.env.OPENROUTER_API_KEY = 'sk or env'
+      try {
+        assert.deepEqual(await getReaderConfig(true), { apiKey: null, source: 'none', pinned: null, auto: null, enabled: true })
+        process.env.OPENROUTER_API_KEY = 'sk-or-env\nsecond'
+        assert.equal((await getReaderConfig(true)).apiKey, null)
+        process.env.OPENROUTER_API_KEY = 'sk-or-clé'
+        assert.equal((await getReaderConfig(true)).source, 'none')
+
+        // A saved one that was stored badly (before the rule, or by hand) is no key either, and the env key then serves.
+        process.env.OPENROUTER_API_KEY = 'sk-or-env'
+        await saveReaderConfig(companyId, { apiKey: 'sk-or saved' })
+        const stored = await getReaderConfig(true)
+        assert.equal(stored.apiKey, 'sk-or-env')
+        assert.equal(stored.source, 'environment')
+      } finally {
+        delete process.env.OPENROUTER_API_KEY
+        await saveReaderConfig(companyId, { apiKey: null })
+      }
+      assert.deepEqual(await getReaderConfig(true), { apiKey: null, source: 'none', pinned: null, auto: null, enabled: true })
+    })
+
     await check('reader config: a saved key is trimmed, wins over the env key, and an empty one clears it', async () => {
       process.env.OPENROUTER_API_KEY = 'sk-or-env'
       try {
@@ -418,6 +440,28 @@ async function main() {
       const again = await call('GET', '/ai/reader', undefined, 'settings:view')
       assert.equal(again.body.data.keyHint, '••••••••1234')
       assert.ok(!again.text.includes('abcd1234'), 'nor does the card when it is opened again')
+    })
+
+    await check('reader settings: a key with a space or line break is refused', async () => {
+      const bad = ['sk-or v1', 'sk-or-\nv1', ' sk-or-\tv1-x ', 'sk-or-v1-clé', 'sk-or-v1-\u0436', 'sk-or-v1\u00a0x']
+      const before = await rows()
+      const trailBefore = (await newestAudit())?.id
+      for (const apiKey of bad) {
+        // enabled: false travels with it, to show that a refused save changes nothing at all.
+        const r = await call('PATCH', '/ai/reader', { apiKey, enabled: false })
+        assert.equal(r.status, 400, JSON.stringify(apiKey))
+        assert.equal(r.body.code, 'INVALID_KEY', JSON.stringify(apiKey))
+        assert.equal(r.body.message, 'An OpenRouter key has only letters, numbers and symbols, with no spaces.')
+        assert.ok(!r.text.includes('sk-or'), 'the answer does not repeat the key')
+        assert.ok(!r.text.includes('v1'), 'nor any part of it')
+      }
+      assert.deepEqual(await rows(), before, 'nothing was saved')
+      assert.equal((await savedRow('ai.openrouterApiKey')).value, KEY, 'the key that was there is still there')
+      assert.equal((await newestAudit())?.id, trailBefore, 'and nothing was audited')
+      // A key that only needs trimming is fine, and an empty one still clears.
+      const padded = await call('PATCH', '/ai/reader', { apiKey: '\n  sk-or-v1-abcd1234  \r\n' })
+      assert.equal(padded.status, 200, padded.text)
+      assert.equal((await savedRow('ai.openrouterApiKey')).value, KEY)
     })
 
     await check('reader settings: audit never holds the key', async () => {
@@ -1138,24 +1182,31 @@ async function main() {
       assert.match((await turnedAway(sample, pdf, 502, 'READ_PROVIDER_ERROR')).message, /^OpenRouter answered with an error \(503\)/)
     })
 
+    const SERVER_SENTENCE = `The read failed on the server. It has been logged; tell the admin if it happens again. (model: ${MODEL})`
     await check('read: an unexpected failure is not "try again"', async () => {
-      // Not OpenRouter's doing: the SDK call itself blows up with a plain TypeError, as a bug here would.
+      // Not OpenRouter's doing: the SDK call itself blows up with a plain TypeError, as an invalid-header error
+      // does, and that kind quotes the Authorization value, key and all.
       const { Completions } = require('openai/resources/chat/completions/completions')
       const was = Completions.prototype.create
       const lines = []
       const wasLog = logger.error
       logger.error = (line) => lines.push(String(line))
       Completions.prototype.create = function () {
-        throw new TypeError('x is not a function')
+        throw new TypeError(`Bearer ${READ_KEY} is an invalid header value`)
       }
       try {
         await readerWith(chatOk(JSON.stringify(ANSWER)))
-        const body = await turnedAway(sample, pdf, 500)
-        assert.equal(body.message, 'x is not a function', 'it goes up as it is, for the error handler to answer with a 500')
+        const body = await turnedAway(sample, pdf, 500, 'READ_SERVER_ERROR')
+        assert.equal(body.message, SERVER_SENTENCE, 'our own sentence, never the error\'s own words')
         assert.notEqual(body.code, 'READ_FAILED')
-        assert.ok(!/Try Read again/.test(body.message))
+        assert.ok(!/Try Read again|invalid header/.test(body.message))
         assert.equal(chatCalls().length, 0)
-        assert.deepEqual(lines, [], 'a bug is the error handler\'s to log, with its stack; this is not an OpenRouter failure')
+        assert.equal(lines.length, 1, 'one line, for whoever has to fix it')
+        assert.ok(lines[0].includes('[key]'), lines[0])
+        assert.ok(!lines[0].includes(READ_KEY), 'the key is not in the log')
+        assert.ok(lines[0].includes(`model=${MODEL}`) && lines[0].includes('error=TypeError'), lines[0])
+        assert.ok(lines[0].includes('stack=') && lines[0].includes('read.ts'), 'where it broke, from the stack: ' + lines[0].slice(0, 300))
+        assert.ok(!lines[0].includes('Bearer sk-'), 'not even as the start of the header')
       } finally {
         Completions.prototype.create = was
         logger.error = wasLog
@@ -1173,6 +1224,65 @@ async function main() {
         assert.equal(chatCalls().length, 0)
       } finally {
         storage.readObjectBytes = wasRead
+      }
+    })
+
+    await check('read: a garbled answer body is a server error, not a leak', async () => {
+      const lines = []
+      const wasLog = logger.error
+      logger.error = (line) => lines.push(String(line))
+      try {
+        // A 200 that says it is JSON and is not: here it is the key itself, as a proxy that echoes headers would send it.
+        // The parser's SyntaxError quotes the start of the body, and the SDK does not wrap it as one of its own errors.
+        await readerWith((seen, res) => {
+          res.writeHead(200, { 'content-type': 'application/json' })
+          res.end(READ_KEY)
+        })
+        const body = await turnedAway(sample, pdf, 500, 'READ_SERVER_ERROR')
+        assert.equal(body.message, SERVER_SENTENCE)
+        assert.equal(chatCalls().length, 1, 'not tried again')
+        assert.equal(lines.length, 1, lines.join('\n'))
+        assert.ok(lines[0].includes('error=SyntaxError'), lines[0])
+        assert.ok(!lines[0].includes(READ_KEY), 'the key is not in the log')
+
+        // A body that is not JSON at all comes back as text, and is only an answer that cannot be used.
+        lines.length = 0
+        await readerWith((seen, res) => {
+          res.writeHead(200, { 'content-type': 'text/plain' })
+          res.end('Gateway says hello ' + READ_KEY)
+        })
+        const text = await turnedAway(sample, pdf, 502, 'READ_UNUSABLE')
+        assert.equal(text.message, `The model's answer could not be used. Try Read again, or pin another model. (model: ${MODEL})`)
+        assert.ok(!lines.join('').includes(READ_KEY))
+      } finally {
+        logger.error = wasLog
+      }
+    })
+
+    await check('read: the log line takes the key out before it cuts anything short', async () => {
+      const { logFailedRead } = require('../apps/api/src/services/techPackReader/read.ts')
+      const lines = []
+      const wasLog = logger.error
+      logger.error = (line) => lines.push(String(line))
+      try {
+        // The key sits across the 500th character of the message, where a cut made first would leave part of it.
+        logFailedRead(new TypeError('x'.repeat(490) + READ_KEY + ' trailing'), MODEL, READ_KEY)
+        assert.equal(lines.length, 1)
+        assert.ok(lines[0].includes('[key]'))
+        assert.ok(!lines[0].includes(READ_KEY.slice(0, 8)), 'no part of the key is left: ' + lines[0].slice(0, 120))
+
+        // A key with a space in it is also taken out in the pieces it can be quoted in (6 characters or more).
+        lines.length = 0
+        logFailedRead(new Error('refused abc def-ghijkl mnopqrs and again mnopqrs'), MODEL, 'abc def-ghijkl mnopqrs')
+        assert.ok(!lines[0].includes('def-ghijkl') && !lines[0].includes('mnopqrs'), lines[0])
+        assert.ok(lines[0].includes('[key]'))
+        // Not an Error at all, and no key given: still one line.
+        lines.length = 0
+        logFailedRead('plain text thrown', MODEL, '')
+        assert.equal(lines.length, 1)
+        assert.ok(lines[0].includes('message=plain text thrown'))
+      } finally {
+        logger.error = wasLog
       }
     })
 

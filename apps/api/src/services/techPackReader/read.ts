@@ -80,6 +80,7 @@ const SAYS = {
   timeout: 'The model took longer than 2 minutes and was stopped.',
   unusable: "The model's answer could not be used. Try Read again, or pin another model.",
   cutOff: "The model's answer was cut off. Try Read again, or pin another model.",
+  server: 'The read failed on the server. It has been logged; tell the admin if it happens again.',
 }
 
 const fileGone = () => new AppError('That file is no longer on this request.', 404, 'NOT_FOUND')
@@ -133,19 +134,27 @@ function providerError(e: OpenAIError, modelId: string): AppError {
 }
 
 /**
- * One line in the server's log for a read OpenRouter did not answer: the
- * sentence on the screen says what to do, this says what happened. The key is
- * taken out of anything OpenRouter said (it can echo it), and neither the
- * request nor the file is ever written.
+ * One line in the server's log for a read that failed at the call: the sentence
+ * on the screen says what to do, this says what happened. Anything that went
+ * wrong while talking to OpenRouter can quote the key (an invalid-header error
+ * repeats the Authorization value, a body that would not parse repeats the
+ * start of it), so the key is taken out of every part, and of its pieces, before
+ * any part is cut short. The request and the file are never written.
  */
-function logFailedRead(e: OpenAIError, modelId: string, key: string): void {
-  const plain = (text: string) =>
-    (key ? text.split(key).join('[key]') : text).replace(/\s+/g, ' ').trim().slice(0, 500)
+export function logFailedRead(e: unknown, modelId: string, key: string): void {
+  // Longest first, so a piece is never replaced inside the whole key and leaves the rest of it behind.
+  const secrets = [key, ...key.split(/\s+/).filter((piece) => piece.length >= 6)].filter(Boolean).sort((a, b) => b.length - a.length)
+  const plain = (text: unknown, max: number) =>
+    secrets.reduce((t, secret) => t.split(secret).join('[key]'), String(text ?? '')).replace(/\s+/g, ' ').trim().slice(0, max)
   const status = e instanceof APIError && e.status !== undefined ? e.status : 'none'
-  const code = e instanceof APIError && e.code != null ? ` code=${plain(String(e.code))}` : ''
-  const cause = e.cause instanceof Error ? ` cause=${plain(e.cause.message)}` : ''
+  const code = e instanceof APIError && e.code != null ? ` code=${plain(e.code, 100)}` : ''
+  const message = e instanceof Error ? e.message : e
+  const cause = e instanceof Error && e.cause instanceof Error ? ` cause=${plain(e.cause.message, 500)}` : ''
+  // What OpenRouter answered needs no stack; something that broke on this server does, to be found and fixed.
+  const stack = !(e instanceof OpenAIError) && e instanceof Error && e.stack ? ` stack=${plain(e.stack, 2000)}` : ''
+  const name = e instanceof Error ? e.constructor.name : typeof e
   logger.error(
-    `Tech pack read failed: model=${modelId} status=${status} error=${e.constructor.name}${code} message=${plain(e.message)}${cause}`,
+    `Tech pack read failed: model=${modelId} status=${status} error=${name}${code} message=${plain(message, 500)}${cause}${stack}`,
   )
 }
 
@@ -273,10 +282,11 @@ export async function readTechPack(requestId: string, attachmentId: string, acto
   try {
     completion = await client.chat.completions.create(chatBody(model.id, { name: file.fileName, type, bytes }) as unknown as ChatParams) as OpenAI.Chat.ChatCompletion
   } catch (e) {
-    // Only OpenRouter's side is turned into a sentence. A TypeError or the like is a bug here: it goes up as it is.
-    if (!(e instanceof OpenAIError)) throw e
     logFailedRead(e, model.id, config.apiKey)
-    throw providerError(e, model.id)
+    // What OpenRouter did is told in a sentence of ours. Anything else came from this server or the library,
+    // and can quote the key, so it is only logged (without it) and never reaches the answer.
+    if (e instanceof OpenAIError) throw providerError(e, model.id)
+    throw aboutModel(SAYS.server, model.id, 'READ_SERVER_ERROR', 500)
   }
   const seconds = Math.round((Date.now() - started) / 1000)
 

@@ -39,6 +39,7 @@ import {
   PROVIDER_LABEL,
   getAiConfig,
   getReaderConfig,
+  isReaderKeyFormat,
   maskKey,
   saveAiConfig,
   saveReaderConfig,
@@ -1836,6 +1837,10 @@ router.get('/ai/reader', requirePermission(SETTINGS, 'view'), async (_req, res) 
 
 router.patch('/ai/reader', requirePermission(SETTINGS, 'edit'), async (req: AuthRequest, res) => {
   const data = readerSettingsSchema.parse(req.body)
+  // Refused before anything is saved, and without repeating what was typed.
+  const typedKey = data.apiKey?.trim()
+  if (typedKey && !isReaderKeyFormat(typedKey))
+    throw new AppError('An OpenRouter key has only letters, numbers and symbols, with no spaces.', 400, 'INVALID_KEY')
   const company = await companyId()
 
   // undefined leaves the choice alone; null, blank or "auto" is Auto.

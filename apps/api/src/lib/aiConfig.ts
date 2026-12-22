@@ -202,6 +202,20 @@ export function maskKey(key: string | null): string | null {
  * OpenRouter, and turning one off never turns the other off. Its keys are kept
  * in a separate list so the chat's query above never loads the OpenRouter key.
  */
+/**
+ * What an OpenRouter key looks like: printable ASCII, no space. The key goes
+ * into a request header; one with a space, a line break or a letter outside
+ * Latin-1 makes the HTTP library refuse the header with an error that quotes
+ * it, so such a "key" is never used, and never saved.
+ */
+const READER_KEY_FORMAT = /^[\x21-\x7e]+$/
+export const isReaderKeyFormat = (key: string): boolean => READER_KEY_FORMAT.test(key)
+/** realKey, and fit to be sent; anything else counts as no key. The chat's keys keep realKey alone. */
+function readerKey(value: string | null | undefined): string | null {
+  const key = realKey(value)
+  return key && isReaderKeyFormat(key) ? key : null
+}
+
 const READER_KEYS = {
   openrouterApiKey: 'ai.openrouterApiKey',
   /** A model id from the reading list, or 'auto' (the default). */
@@ -252,8 +266,8 @@ export async function getReaderConfig(force = false): Promise<ReaderConfig> {
   })
   const saved = new Map(rows.map((r) => [r.key, r.value]))
 
-  const stored = realKey(saved.get(READER_KEYS.openrouterApiKey) as string | undefined)
-  const env = realKey(process.env.OPENROUTER_API_KEY)
+  const stored = readerKey(saved.get(READER_KEYS.openrouterApiKey) as string | undefined)
+  const env = readerKey(process.env.OPENROUTER_API_KEY)
   const pin = saved.get(READER_KEYS.techPackModel)
 
   const value: ReaderConfig = {
