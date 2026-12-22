@@ -130,6 +130,8 @@ export const AttachmentsBox = forwardRef<
     onOpen?: (file: Attachment) => void
     /** What stands before a file's name in place of the clip: a picture's thumbnail, say. Null keeps the clip. */
     leading?: (file: Attachment) => React.ReactNode
+    /** Extra buttons on a file's row, just before its lock or remove button (a sample's Read, 22 Dec 2026). */
+    actions?: (file: Attachment) => React.ReactNode
     /**
      * A block beside the drop zone, the two side by side above the list (a
      * sample's "Create tech pack", 15 Dec 2026), with `zoneTitle` over the
@@ -160,6 +162,7 @@ export const AttachmentsBox = forwardRef<
     emptyText = 'Nothing attached yet.',
     onOpen,
     leading,
+    actions,
     besideZone,
     zoneTitle,
   },
@@ -437,6 +440,7 @@ export const AttachmentsBox = forwardRef<
                 <span className="text-muted-foreground whitespace-nowrap text-[10px]">
                   {(f.sizeBytes / 1024).toFixed(0)} KB
                 </span>
+                {actions?.(f)}
                 {kept ? (
                   <span className="text-muted-foreground p-1" title={f.lockedReason ?? undefined}>
                     <LockKeyhole size={13} aria-label="Kept with the record" />

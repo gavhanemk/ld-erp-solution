@@ -19,6 +19,7 @@ import {
   sendCells,
 } from '@ld-erp/shared'
 import { getPrintHeader } from '../lib/printData'
+import { getReaderConfig } from '../lib/aiConfig'
 import { saveTechPackDraft, techPackView } from '../services/sampleTechPack.service'
 import { latestRead, readTechPack } from '../services/techPackReader/read'
 import { fillFromRead, planOfRead, saveChecklist, techPackPlanSchema } from '../services/techPackReader/fill'
@@ -152,9 +153,11 @@ function withoutAmounts<E extends { action: string; detail: unknown }>(e: E, lab
   if (e.action === 'STEP_LABOUR') delete data.note
   return { ...e, detail: { ...detail, data } }
 }
-router.get('/lookups', async (_req, res) =>
-  res.json({ success: true, data: await prisma.$transaction(sampleLookups, T) })
-)
+router.get('/lookups', async (_req, res) => {
+  const [lookups, reader] = await Promise.all([prisma.$transaction(sampleLookups, T), getReaderConfig()])
+  // Whether Files offers Read: the reader is switched on and has a key to read with. Only that, never the key.
+  res.json({ success: true, data: { ...lookups, readerOn: reader.enabled && !!reader.apiKey } })
+})
 /** The company's letterhead for the tech pack's pages, with Sampling rights (the purchase one needs Purchase). */
 router.get('/print-header', async (_req, res) =>
   res.json({ success: true, data: await getPrintHeader('STP') })

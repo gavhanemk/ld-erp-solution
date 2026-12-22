@@ -868,6 +868,36 @@ async function main() {
     const pdf = await fileOn(sample, 'Buyer tech pack.pdf', PDF_BYTES, 'application/pdf')
     const jpg = await fileOn(sample, 'Front view.jpg', Buffer.from('jpeg bytes'), 'image/jpeg')
 
+    await check('lookups: readerOn true once a key is saved', async () => {
+      // The Read button shows from this, so it follows the reader exactly: on, and a key to read with.
+      const readerOn = async () => {
+        const r = await callSampling('GET', '/lookups')
+        assert.equal(r.status, 200, r.text)
+        assert.equal(typeof r.body.data.readerOn, 'boolean', 'lookups say whether the reader is on')
+        assert.ok(!r.text.includes(READ_KEY), 'the key is in no answer')
+        return r.body.data.readerOn
+      }
+      await reset()
+      assert.equal(await readerOn(), false, 'no key, no Read')
+      await saveReaderConfig(companyId, { apiKey: READ_KEY })
+      assert.equal(await readerOn(), true, 'a key is saved')
+      await saveReaderConfig(companyId, { enabled: false })
+      assert.equal(await readerOn(), false, 'switched off, key kept')
+      await saveReaderConfig(companyId, { enabled: true, apiKey: null })
+      assert.equal(await readerOn(), false, 'the key cleared')
+      // The server's own key (.env) serves as well as a saved one.
+      process.env.OPENROUTER_API_KEY = READ_KEY
+      try {
+        await saveReaderConfig(companyId, { apiKey: null })
+        assert.equal(await readerOn(), true, 'the .env key')
+      } finally {
+        delete process.env.OPENROUTER_API_KEY
+        await saveReaderConfig(companyId, { apiKey: null })
+      }
+      assert.equal(await readerOn(), false)
+      await reset()
+    })
+
     await check('read: request sent as the spec says', async () => {
       await readerWith(chatOk(JSON.stringify(ANSWER)))
       const r = await readOf(sample, pdf)
