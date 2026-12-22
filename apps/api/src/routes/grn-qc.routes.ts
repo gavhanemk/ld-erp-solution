@@ -6,6 +6,7 @@ import { AppError } from '../middleware/errorHandler'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { assertStockUnused, balanceOf, recordMovement } from '../services/stock.service'
+import { putBackOnStickers } from '../services/sticker/putBack.service'
 import { assertPoolsHold, lockRequests, requestsOfGrnLines } from '../services/samplePool.service'
 import { lockRow } from '../lib/lockRow'
 import { REJECTED_GRADE, heldOf, liveQcOf, readQc, type QcData, type QcLine } from '../services/grnQc.service'
@@ -616,6 +617,18 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
         referenceId: row.id,
         when: now,
         notes: `QC of ${row.grn.grnNumber} cancelled: ${reason}`,
+      })
+      // Back on the stickers the rejection took down, with their code and lot (22 Dec 2026).
+      await putBackOnStickers(tx, {
+        takenBy: { referenceType: 'GRN_QC', referenceIds: [row.id] },
+        itemId: l.itemId,
+        ownership: 'OWNED',
+        ownerCustomerId: null,
+        brandId: shareOf(l.grnLineId),
+        warehouseId: l.warehouseId,
+        qty: l.rejectedQty,
+        by: { referenceType: 'GRN_QC_CANCELLED', referenceId: row.id, referenceNumber: row.grn.grnNumber, notes: `QC of ${row.grn.grnNumber} cancelled: back on its own sticker` },
+        userId: req.user?.id ?? null,
       })
     }
 

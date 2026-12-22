@@ -643,10 +643,13 @@ export async function withdrawStickers(
   if (family.size) await tx.$queryRaw`SELECT id FROM ld_erp.stock_packages WHERE id = ANY(${[...family]}::text[]) FOR UPDATE`
   const live = await tx.stockPackage.findMany({
     where: { id: { in: [...family] }, status: 'IN_STOCK', warehouseId: { in: stores } },
-    select: { id: true, qty: true, warehouseId: true },
+    select: { id: true, qty: true, warehouseId: true, barcode: true },
   })
+  // A customer's receipt cancelled (22 Dec 2026): the barcodes on their rolls are freed with it, so the receipt that
+  // puts it right labels the same rolls under the same barcodes, and a scan finds the live sticker, not this one.
+  const freeBarcodes = source.type === 'CUSTOMER_GRN'
   for (const p of live) {
-    await tx.stockPackage.update({ where: { id: p.id }, data: { status: 'VOID', qty: 0 } })
+    await tx.stockPackage.update({ where: { id: p.id }, data: { status: 'VOID', qty: 0, ...(freeBarcodes && p.barcode ? { barcode: null } : {}) } })
     await tx.stockPackageMove.create({
       data: {
         packageId: p.id,
@@ -657,7 +660,7 @@ export async function withdrawStickers(
         referenceType: source.type,
         referenceId: source.id,
         referenceNumber: source.ref,
-        notes: reason,
+        notes: freeBarcodes && p.barcode ? `${reason} (its barcode ${p.barcode} freed for the receipt that puts it right)` : reason,
         createdById: userId,
       },
     })

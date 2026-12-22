@@ -105,6 +105,83 @@ export async function putBackOnStickers(
   return { put: round3(opts.qty - left), left, codes, lotNo }
 }
 
+/**
+ * A move between stores undone (22 Dec 2026, Part 2 step 3): the stickers it moved go back where they came from as
+ * themselves — only those still where it put them, in stock, holding what they held when they arrived. One issued
+ * from, cut or moved on since stays where it is, and the stock service's own rule deals with the rest as before.
+ * Called before the stock moves back, so the stickers left behind still answer for what is there.
+ */
+export async function moveBackMoved(
+  tx: Prisma.TransactionClient,
+  opts: {
+    /** The document that moved them: its id on each sticker's history. */
+    movedBy: string
+    /** Where it put them, and where they came from. */
+    from: string
+    to: string
+    by: { referenceType: string; referenceId: string; referenceNumber: string; notes: string }
+    userId: string | null
+  },
+): Promise<string[]> {
+  const moves = await tx.stockPackageMove.findMany({
+    where: { type: 'TRANSFERRED', referenceId: opts.movedBy, toWarehouseId: opts.from },
+    select: { packageId: true, balanceAfter: true },
+    orderBy: { createdAt: 'asc' },
+  })
+  const codes: string[] = []
+  const seen = new Set<string>()
+  for (const m of moves) {
+    if (seen.has(m.packageId)) continue
+    seen.add(m.packageId)
+    const pkg = await lockPackage(tx, m.packageId)
+    if (pkg.status !== 'IN_STOCK' || pkg.warehouseId !== opts.from || Math.abs(Number(pkg.qty) - Number(m.balanceAfter)) > 0.0005) continue
+    await tx.stockPackage.update({ where: { id: pkg.id }, data: { warehouseId: opts.to, rack: null } })
+    await recordPackageMove(tx, {
+      packageId: pkg.id,
+      type: 'TRANSFERRED',
+      qty: Number(pkg.qty),
+      balanceAfter: Number(pkg.qty),
+      warehouseId: opts.from,
+      toWarehouseId: opts.to,
+      referenceType: opts.by.referenceType,
+      referenceId: opts.by.referenceId,
+      referenceNumber: opts.by.referenceNumber,
+      notes: opts.by.notes,
+      userId: opts.userId,
+    })
+    codes.push(pkg.code)
+  }
+  return codes
+}
+
+/** Stickers going with their stock to another store, whole, as themselves: moved, not taken down. */
+export async function moveStickersTo(
+  tx: Prisma.TransactionClient,
+  ids: string[],
+  to: string,
+  by: { referenceType: string; referenceId: string; referenceNumber?: string | null; notes: string },
+  userId: string | null,
+): Promise<number> {
+  for (const id of ids) {
+    const pkg = await lockPackage(tx, id)
+    await tx.stockPackage.update({ where: { id }, data: { warehouseId: to, rack: null } })
+    await recordPackageMove(tx, {
+      packageId: id,
+      type: 'TRANSFERRED',
+      qty: Number(pkg.qty),
+      balanceAfter: Number(pkg.qty),
+      warehouseId: pkg.warehouseId,
+      toWarehouseId: to,
+      referenceType: by.referenceType,
+      referenceId: by.referenceId,
+      referenceNumber: by.referenceNumber ?? null,
+      notes: by.notes,
+      userId,
+    })
+  }
+  return ids.length
+}
+
 /** The lot of the sticker a document last took an item from: what comes back of it is that lot. */
 export async function lotTakenBy(tx: Prisma.TransactionClient, takenBy: TakenBy | TakenBy[], itemId: string): Promise<string | null> {
   const by = takenWhere(takenBy)

@@ -87,7 +87,7 @@ import { assertAutoAllowed, assertOwnBrand, autoForIssue, ownShare, returnShares
 import { assertWithinPermitted } from '../services/materialExtra.service'
 import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
-import { lotTakenBy, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
+import { lotTakenBy, moveBackMoved, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
 import { dryRun } from '../lib/dryRun'
 import { receiveOf, unnumbered } from '../services/jobWork/receive.service'
@@ -1363,6 +1363,14 @@ export async function cancelTransfer(tx: Prisma.TransactionClient, id: string, r
     )
   }
 
+  // Its own stickers walk back with it, as themselves, while still where it put them (22 Dec 2026).
+  await moveBackMoved(tx, {
+    movedBy: before.id,
+    from: before.toWarehouseId,
+    to: before.fromWarehouseId,
+    by: { referenceType: 'STOCK_TRANSFER_CANCELLED', referenceId: before.id, referenceNumber: before.transferNumber, notes: `${before.transferNumber} cancelled: back to ${before.fromWarehouse.name}` },
+    userId,
+  })
   for (const line of before.lines) {
     await transferStock(tx, {
       itemId: line.itemId,

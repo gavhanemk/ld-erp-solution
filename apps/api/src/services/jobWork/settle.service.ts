@@ -8,6 +8,8 @@ import { createPurchaseNoteIn } from '../../routes/purchase-notes.routes'
 import { createNoteSchema } from '../../schemas/purchase-note.schemas'
 import { addLateValue, chargeFor, chargeTerms, orderChargeTerms, recordCharge } from './charges.service'
 import { lockChallans } from './locks'
+import { stickersOfReturnLine } from './rollsBack.service'
+import { moveStickersTo } from '../sticker/putBack.service'
 import { ensureScrapStore } from './stores'
 import { stillOut } from '../../routes/inventory.routes'
 
@@ -286,6 +288,28 @@ export async function scrapRejected(tx: Tx, id: string, userId?: string | null) 
   }
   const ref = { referenceType: 'JOB_WORK_SETTLE', referenceId: p.id }
   const words = `${p.order.orderNumber}: rejected at ${p.jobWorker.name}, scrapped to ${scrap.name}`
+  // Their own stickers go to the scrap store with them, whole ones as far as they cover it (22 Dec 2026), rather than
+  // the oldest held stickers in the store being taken down in their place.
+  if (!key.sizeId) {
+    let cover = q
+    const going: string[] = []
+    // The line's own (by sticker, by count), and the held ones its receipt made for what came back rejected.
+    const rl = await tx.jobWorkReturnLine.findUnique({ where: { id: p.returnLine.id }, select: { returnId: true } })
+    const own = await stickersOfReturnLine(tx, p.returnLine.id, { warehouseId: p.warehouseId, grade: 'R' })
+    const made = rl
+      ? await tx.stockPackage.findMany({
+          where: { sourceType: 'JOB_WORK_RETURN', sourceId: rl.returnId, itemId: key.itemId, warehouseId: p.warehouseId, grade: 'R', status: 'IN_STOCK', id: { notIn: own.map((x) => x.id) } },
+          orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+          select: { id: true, code: true, qty: true },
+        })
+      : []
+    for (const s of [...own, ...made]) {
+      if (Number(s.qty) > cover + 0.0005) continue
+      going.push(s.id)
+      cover = round3(cover - Number(s.qty))
+    }
+    await moveStickersTo(tx, going, scrap.id, { ...ref, notes: words }, userId ?? null)
+  }
   const shares = (await sharesOf(tx, { ...key, warehouseId: p.warehouseId })).filter((s) => s.qty > 0)
   let left = q
   for (const sh of shares) {
