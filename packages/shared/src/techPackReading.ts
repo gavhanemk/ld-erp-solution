@@ -188,6 +188,7 @@ export const TECH_PACK_READING_PROMPT = [
   "2. Quote the buyer's own words. Do not reword, translate, tidy up or shorten them.",
   '3. Give the page number for every value. Count the pages of the file from 1, in the order they come. A value with no page is thrown away.',
   '4. If the pages contradict each other, or a sheet a tech pack should have is missing (for example no measurement sheet), or a field is left blank, report it under flags, with the pages it concerns. Do not choose a side, and do not fill the gap.',
+  '5. When the text of a row is not printed, give an empty string. Never write "N/A", "Not specified", "-" or anything like them.',
   '',
   'What to read:',
   "- styleRef: the buyer's style or design number on the cover. season: only if it is printed. garmentCategory: the garment type, as the buyer words it. description: the buyer's description of the garment.",
@@ -209,21 +210,33 @@ const rowsOf = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? v.
 /** A page is a whole number from 1; a string, 0 or 1.5 is not a page. */
 const pageOf = (v: unknown): number | null => (typeof v === 'number' && Number.isInteger(v) && v >= 1 ? v : null)
 
+/** Cut to `max` characters, never ending in half a character or a space. */
+export function cutText(s: string, max: number): string {
+  if (s.length <= max) return s
+  let out = s.slice(0, max)
+  if (/[\ud800-\udbff]$/.test(out)) out = out.slice(0, -1)
+  return out.trimEnd()
+}
+
+/** What a model writes for a gap instead of leaving it empty. Compared as words: case, dots, slashes and spaces do not matter. */
+const PLACEHOLDERS = new Set(['n a', 'na', 'not specified', 'not mentioned', 'none', 'nil', 'tbd', 'tba', 'unknown', 'not given', 'not applicable'])
+const isPlaceholder = (s: string): boolean => PLACEHOLDERS.has(s.toLowerCase().replace(/[^a-z]+/g, ' ').trim())
+
+/** A lone half of a surrogate pair cannot be stored as JSON text; it becomes U+FFFD. A whole pair is left alone. */
+const wellFormed = (s: string): string => (s as unknown as { toWellFormed(): string }).toWellFormed()
+
 /**
  * A text as the field would keep it: trimmed, cut to `max`, never ending in
  * half a character. Markup is kept as written (the screen shows it as text).
- * A NUL is removed because the stored read could not hold it. A text that is
- * only dashes says nothing and is empty.
+ * A NUL is removed because the stored read could not hold it, and a lone
+ * surrogate anywhere is replaced. A text that is only dashes, or only a
+ * placeholder such as "N/A" or "Not specified", says nothing and is empty;
+ * text that merely contains such a word is kept.
  */
 function clip(v: unknown, max: number): string {
   if (typeof v !== 'string') return ''
-  let s = v.replace(/\u0000/g, '').trim()
-  if (s.length > max) {
-    s = s.slice(0, max)
-    if (/[\ud800-\udbff]$/.test(s)) s = s.slice(0, -1)
-    s = s.trimEnd()
-  }
-  return /^[\s\-\u2013\u2014]*$/.test(s) ? '' : s
+  const s = cutText(wellFormed(v.replace(/\u0000/g, '')).trim(), max)
+  return /^[\s\-\u2013\u2014]*$/.test(s) || isPlaceholder(s) ? '' : s
 }
 
 /** Stitches per inch: a whole number from 1 to the form's maximum, else not read. */
