@@ -31,7 +31,7 @@ import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sal
 import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
-import { dispatch, dispatchSchema, receive, receiveSchema, recordWork, workSchema } from '../apps/api/src/services/floor.service'
+import { dispatch, dispatchSchema, receive, receiveSchema, recordWork, sendBack, sendBackSchema, vendorReturn, vendorReturnSchema, workSchema } from '../apps/api/src/services/floor.service'
 import { writeLinks } from '../apps/api/src/services/sticker/traceLinks.service'
 import { findSticker } from '../apps/api/src/services/sticker/lookup'
 import { previewLay, laySchema } from '../apps/api/src/services/sticker/lay.service'
@@ -397,6 +397,20 @@ async function main() {
         check('P16 a card to an outside unit is refused: it goes on a job-work challan', off.code === 'OFF_PREMISES' && off.message.includes('job-work challan'), off)
         const offShop = await refused(() => enter({ card: T2.transferNumber, workDate: new Date(), offPremises: true, rows: [{ bundleId: A3.id, done: 1 }] }))
         check('P16 bundles taken to a contractor’s own shop are refused on a floor card, pointing to the challan', offShop.code === 'OFF_PREMISES' && offShop.message.includes('job-work challan'), offShop)
+
+        // ── A panel recut at an outside stage (owner, 23 Dec 2026): it waits with the failed pieces there, and
+        // "Back to the unit" sends it on a challan — never "in hand" at a stage our floor does not work ──
+        const awayOrder = (await tx.processTransfer.findUniqueOrThrow({ where: { id: T4.id }, select: { jobWorkOrderId: true } })).jobWorkOrderId!
+        await vendorReturn(tx, awayOrder, vendorReturnSchema.parse({ lines: [{ bundleId: A1.id, accepted: 2, damaged: 1, damagedReasonId: rStitch.id }], theirChallanNo: `ZZ-RC-${stamp}` }), user.id)
+        const heldAway = async (bucket: 'WIP' | 'REJECTED' | 'DAMAGED') => (await tx.wipEntry.aggregate({ where: { bundleId: A1.id, stepId: away.id, bucket, vendorId: null }, _sum: { qty: true } }))._sum.qty ?? 0
+        const rcAway = await recut(tx, recutSchema.parse({ bundleId: A1.id, stepId: away.id, pieces: 1, endBit: ownRoll.code, metres: 0.4 }), user.id)
+        check(
+          'a panel recut at an outside stage waits with the failed pieces there, not in hand',
+          !rcAway.duplicate && rcAway.outside && (await heldAway('REJECTED')) === 1 && (await heldAway('WIP')) === 0 && (await heldAway('DAMAGED')) === 0,
+          [await heldAway('REJECTED'), await heldAway('WIP'), await heldAway('DAMAGED')],
+        )
+        const backOut = await sendBack(tx, awayOrder, sendBackSchema.parse({ from: 'REJECTED', lines: [{ bundleId: A1.id, qty: 1 }], reason: 'Recut panel, for the unit to work' }), user.id)
+        check('… and "Back to the unit" sends it to the unit on a challan', !backOut.duplicate && !!backOut.transfer && (await heldAway('REJECTED')) === 0, [backOut.duplicate, await heldAway('REJECTED')])
 
         // ── P19: an entry taken back ──
         const u5 = await undoEntry(tx, e5.entry.id, 'Typed against the wrong bundle', user.id)

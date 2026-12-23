@@ -1667,11 +1667,11 @@ The owner asked for Job Work Out to be checked against how garment job work is u
 - Returns of bundles re-made at the unit (a mixed wash lot re-bundled, a split) settle the challans their source bundles went out on, at their value.
 - What a unit holds is counted by job work order; charges shown are the recorded amounts.
 - Noting their bill on a return takes the order's lock and never charges more than came back.
+- **A panel recut at an outside stage** (owner's choice, 23 Dec 2026): it waits with the failed pieces at that stage, not in hand, and "Back to the unit" sends it on a challan. It goes as rework, so the unit is not paid again for it — the common case is a panel the unit itself damaged. On our own floor a recut panel is in hand, as before.
 
-### 25.5 Left for the owner
+### 25.5 Kept as they are
 
-- **A recut panel at an outside stage** (put back in hand there) has no way back out to the unit. Two ways: leave it among the failed so "Back to the unit" sends it (one small change, but the sheet calls it failed), or add "In hand here" to Send back (a new choice on the sheet, and whether recut panels are paid for).
 - A receipt still cannot be dated before a later movement of the same item at that job worker (E25) — kept as designed.
 - A converting process (fabric in, cut sets out) still keeps no size on what comes back; Send out does not take converting processes, so it does not arise.
 
-**Checks.** `tools/check-job-work-out.ts` gains a phase "Audit" (rework by size, rejected on Receive back, no allowance for pieces, washing by the kg, embroidery per 1,000 stitches, their challan once per order, transport after saving, a job worker's store on a transfer, a waiting challan holding stock, inspection before its receipt); its washing receipts send a weight (1 kg a piece, so every earlier figure reads the same), and its fixed job-worker challan numbers are unique per run. `tools/check-production-floor.ts` gains five floor cases.
+**Checks.** `tools/check-job-work-out.ts` gains a phase "Audit" (rework by size, rejected on Receive back, no allowance for pieces, washing by the kg, embroidery per 1,000 stitches, their challan once per order, transport after saving, a job worker's store on a transfer, a waiting challan holding stock, inspection before its receipt); its washing receipts send a weight (1 kg a piece, so every earlier figure reads the same), and its fixed job-worker challan numbers are unique per run. `tools/check-production-floor.ts` gains five floor cases; `tools/check-paper-cards.ts` two for the recut at an outside stage.
