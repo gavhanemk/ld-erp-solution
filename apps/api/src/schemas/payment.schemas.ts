@@ -192,3 +192,65 @@ export const bulkPaymentSchema = paymentBase
 
 export type CreatePaymentInput = z.infer<typeof paymentBase>
 export type BulkPaymentInput = z.infer<typeof bulkPaymentSchema>
+
+/**
+ * Pay advance (Supplier Advances Part A, 23 Dec 2026): a payment with no
+ * bill — `billId` is dropped, `supplierId` takes its place since nothing else
+ * says who it is for. The purchase order and TDS section are both optional
+ * references only: an advance settles nothing by itself until it is set off.
+ */
+export const advancePaymentSchema = paymentBase
+  .omit({ billId: true })
+  .extend({
+    supplierId: id('the supplier'),
+    purchaseOrderId: z.string().optional().nullable(),
+    tdsSectionId: z.string().optional().nullable(),
+  })
+  .superRefine(checkPaymentDetails)
+
+/**
+ * Set off advance (Supplier Advances Part A, 23 Dec 2026): how much of an
+ * advance clears which of the supplier's bills. The amount against each bill
+ * still goes to the paisa; which bills can actually take that much is for the
+ * route to say, since only it can see what each bill still owes.
+ */
+export const setOffSchema = z
+  .object({
+    setOffDate: z.coerce.date().optional(),
+    bills: z
+      .array(z.object({ billId: id('a bill'), amount: money }))
+      .min(1, 'Tick at least one bill')
+      .max(100, 'Set off against at most 100 bills at a time'),
+    note: z.string().max(500).optional().nullable(),
+  })
+  .superRefine((data, ctx) => {
+    if (data.setOffDate && afterTodayInIndia(data.setOffDate)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['setOffDate'],
+        message: 'A set-off cannot be dated in the future',
+      })
+    }
+
+    const ids = data.bills.map((b) => b.billId)
+    if (new Set(ids).size !== ids.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['bills'],
+        message: 'A bill is in the list twice',
+      })
+    }
+  })
+
+/** Undo a set-off: the bill and the advance's voucher both go back. */
+export const removeSetOffSchema = z.object({
+  reason: z
+    .string({ required_error: 'Say why', invalid_type_error: 'Say why' })
+    .trim()
+    .min(3, 'Say why, in a few words')
+    .max(500),
+})
+
+export type AdvancePaymentInput = z.infer<typeof advancePaymentSchema>
+export type SetOffInput = z.infer<typeof setOffSchema>
+export type RemoveSetOffInput = z.infer<typeof removeSetOffSchema>
