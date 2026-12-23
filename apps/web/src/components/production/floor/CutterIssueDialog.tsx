@@ -248,6 +248,23 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
     if (fromRatio && !byHand) setQty(fromRatio)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ratio, layers, byHand])
+  /*
+   * Sizes set by hand (or with Fill all remaining) and the layers, side by side (23 Dec 2026, the owner: 3 layers
+   * showed beside 120 pieces of a 24-piece ratio). `fits` is the layers the sizes come to when every size is the
+   * ratio × that number; null when they are no number of layers of it. Only said when the two disagree.
+   */
+  const layerCheck = (() => {
+    if (!ratioMap) return null
+    const perLayer = sizes.reduce((s, z) => s + (ratioMap[z.code] ?? 0), 0)
+    const typed = sizes.map((z) => Number(qty[z.id] || 0))
+    const total = typed.reduce((s, n) => s + n, 0)
+    if (!perLayer || !total) return null
+    const l = Math.round((total / perLayer) * 100) / 100
+    const fits = sizes.every((z, i) => Math.abs((ratioMap[z.code] ?? 0) * l - typed[i]) < 0.5) ? l : null
+    if (fits == null && !(Number(layers) > 0)) return null
+    return { perLayer, fits, matches: fits != null && Number(layers) === fits }
+  })()
+  const layerWords = (n: number) => `${n} ${n === 1 ? 'layer' : 'layers'}`
   // The fabric these pieces take: the work card's fabric for one piece × the pieces issued now.
   const perPiece = d.card.average
   const needed = perPiece != null && total > 0 ? Math.round(perPiece * total * 1000) / 1000 : null
@@ -503,11 +520,28 @@ export function CutterIssueDialog({ d, onClose, onSaved }: { d: JobCardDetail; o
             <StepInput decimals className="form-input text-right tabular-nums" value={layers} placeholder="0" onValueChange={setLayers} aria-label="Layers" />
           </label>
           <p className="text-muted-foreground self-end pb-2 text-xs sm:col-span-2 lg:col-span-6">
-            {fromRatio && !byHand
-              ? `Sizes filled from the ratio × ${layers} layers. Change any size to set it by hand.`
-              : ratio.trim() && !ratioMap
-                ? 'Write the ratio as size and number, e.g. XS:1 S:2, to fill the sizes from the layers.'
-                : 'Type the layers to fill the sizes from the ratio, or type each size below.'}
+            {byHand && layerCheck ? (
+              layerCheck.matches ? (
+                `These sizes are ${layerWords(layerCheck.fits!)} of the ratio (${pcs(layerCheck.perLayer)} pieces a layer).`
+              ) : layerCheck.fits != null ? (
+                <>
+                  These sizes are <b className="text-foreground font-semibold">{layerWords(layerCheck.fits)}</b> of the ratio ({pcs(layerCheck.perLayer)} pieces a layer).{' '}
+                  <button type="button" className="text-primary font-semibold hover:underline" onClick={() => setLayers(String(layerCheck.fits))}>
+                    Use {layerWords(layerCheck.fits)}
+                  </button>
+                </>
+              ) : (
+                <span className="warn-text font-medium">
+                  These sizes are not {layerWords(Number(layers))} of the ratio: that would be {pcs(Math.round(Number(layers) * layerCheck.perLayer))} pieces.
+                </span>
+              )
+            ) : fromRatio && !byHand ? (
+              `Sizes filled from the ratio × ${layers} layers. Change any size to set it by hand.`
+            ) : ratio.trim() && !ratioMap ? (
+              'Write the ratio as size and number, e.g. XS:1 S:2, to fill the sizes from the layers.'
+            ) : (
+              'Type the layers to fill the sizes from the ratio, or type each size below.'
+            )}
           </p>
         </div>
         <div className="border-border overflow-x-auto rounded-lg border">

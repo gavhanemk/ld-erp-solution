@@ -7,6 +7,7 @@ import { formatDate } from '@/lib/utils'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { SheetFigures, SheetHeader, SizeTable } from './SheetHeader'
+import { cardFabrics } from './workCardFacts'
 import { NextSteps, type NextStep } from './NextSteps'
 import { CutterIssueDialog } from './CutterIssueDialog'
 import { CutterReceiveDialog } from './CutterReceiveDialog'
@@ -92,16 +93,11 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
     }
   }, [d])
   const prepLine = prep?.lines.find((l) => l.id === d.card.moLineId)
-  const ownFabric = prepLine?.ownFabrics ?? null
   const colour = d.line?.color ?? ''
-  /**
-   * This colour's fabric: its own on a colour-wise BOM; else the order's fabrics, narrowed to those in this colour
-   * when the store issued some (a BOM still "all colours" with each colour's fabric issued).
-   */
-  const fabricsAll = prep ? prep.fabrics.filter((x) => (ownFabric ? ownFabric.includes(x.itemId) : x.fabric)) : []
-  const inColour = fabricsAll.filter((x) => x.color && colour && colourKey(x.color) === colourKey(colour))
-  const fabricsHere = !ownFabric && inColour.length ? inColour : fabricsAll
-  const fabricCodes = fabricsHere.length ? fabricsHere.map((x) => x.code).join(', ') : prepLine?.ownFabricCodes.join(', ') || undefined
+  // This colour's fabric, read the same way the printed sheet reads it (workCardFacts).
+  const cardFabric = cardFabrics(prep, d)
+  const fabricsHere = cardFabric.here
+  const fabricCodes = cardFabric.codes
   const givenHere = d.cuttings.filter((c) => c.status !== 'CANCELLED').reduce((s, c) => s + Number(c.fabricIssued ?? 0), 0)
   const stillNeeded = d.card.meters != null ? Math.max(0, d.card.meters - givenHere) : null
 
@@ -338,7 +334,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
 
       <NextSteps items={steps} idle={idle} />
 
-      <SheetHeader d={d} step={step} fabricCodes={fabricCodes} fabricUnit={fabricsHere[0]?.uom ?? undefined} fabricColours={[...new Set(fabricsHere.map((x) => x.color).filter(Boolean))].join(', ') || undefined} onSetDue={can('production', 'edit') && live ? () => setOpen({ kind: 'details' }) : undefined}
+      <SheetHeader d={d} step={step} fabricCodes={fabricCodes} fabricUnit={cardFabric.unit} fabricColours={cardFabric.colours} onSetDue={can('production', 'edit') && live ? () => setOpen({ kind: 'details' }) : undefined}
         onEdit={can('production', 'edit') && live ? () => setOpen({ kind: 'details' }) : undefined}
       />
 
