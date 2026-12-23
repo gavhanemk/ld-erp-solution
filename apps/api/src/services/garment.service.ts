@@ -26,10 +26,10 @@ import { linkTail } from './package.service'
  * The style code already says LDCM, the garment and the style (LDCM-SH-2701); a style coded before without LDCM gets
  * it in front (LDCM-TE-TS-2601-…). Everything before the serial is the product, so the code is read without looking
  * anything up. The serial (23 Dec 2026, the owner: "globally sequential across all styles and garment types", "each
- * unit must have its own unique serial number") is the database's own counter, the one the G-00001234 tags came from:
- * taken one at a time even when two people tag at once, never handed out again (a withdrawn tag keeps its), carrying
- * on from the old tags so no serial is reused. A save that fails can leave a gap; a number is never given twice. Six
- * digits, growing to seven past 999,999. Pieces tagged before keep their G- codes, and both kinds scan.
+ * unit must have its own unique serial number") is the database's own counter (garment_code_seq): taken one at a
+ * time even when two people tag at once, never handed out again (a withdrawn tag keeps its). A save that fails can
+ * leave a gap; a number is never given twice. Six digits, growing to seven past 999,999. The only piece code there
+ * is (the G-00001234 codes before it were never used for real: no piece had been tagged when it came in).
  */
 export const GARMENT_CODE_PREFIX = 'LDCM'
 /** A readable piece code: LDCM-…-YYMM-000457. */
@@ -86,20 +86,14 @@ export async function readableGarmentCodes(
   return stems.map((stem, i) => `${stem}-${String(serials[i]).padStart(6, '0')}`)
 }
 
-/** A scanned or typed garment code, tidied: "g 1234", a link, or the code itself. */
+/** A scanned or typed piece code, tidied: small letters, spaces, or the QR's link, read as the code itself. */
 export function normaliseGarmentCode(raw: string): string {
   // Only a link is cut down to its code: a challan number keeps its slashes (package.service linkTail).
-  let s = linkTail(raw)
-  s = s.toUpperCase().replace(/\s+/g, '')
-  const digits = s.match(/^G-?(\d{1,10})$/)
-  return digits ? `G-${digits[1].padStart(8, '0')}` : s
+  return linkTail(raw).toUpperCase().replace(/\s+/g, '')
 }
 
-/** A piece's code: a readable one (LDCM-SH-2701-BL-M-2612-0001), or one from before (G-00001234). */
-export const isGarmentCode = (raw: string) => {
-  const code = normaliseGarmentCode(raw)
-  return /^G-\d{8}$/.test(code) || READABLE_GARMENT.test(code)
-}
+/** A piece's code: LDCM-SH-2701-BL-M-2612-000457. */
+export const isGarmentCode = (raw: string) => READABLE_GARMENT.test(normaliseGarmentCode(raw))
 
 /** Held for the rest of the transaction, so two people cannot tag the same pieces twice. */
 export async function lockOrder(tx: Prisma.TransactionClient, moId: string) {

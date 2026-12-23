@@ -9041,7 +9041,7 @@ enum TraceKind {
   BUNDLE
   /// Bundles washed together (Phase 5).
   WASH_LOT
-  /// A tagged garment, G-00001234.
+  /// A tagged garment, LDCM-SH-2701-BL-M-2612-000457.
   GARMENT
   /// A carton of finished garments, CT-0001.
   CARTON
@@ -9056,7 +9056,7 @@ enum TraceKind {
 model TraceLink {
   id         String    @id @default(cuid())
   parentKind TraceKind
-  /// GRN-2627-0031, PK-0812, CUT/2627-0001/01, LDC-2627-0192-B004, G-00004501, CT-0042
+  /// GRN-2627-0031, PK-0812, CUT/2627-0001/01, LDC-2627-0192-B004, LDCM-SH-2701-BL-M-2612-004501, CT-0042
   parentCode String
   childKind  TraceKind
   childCode  String
@@ -9257,7 +9257,7 @@ enum GarmentEventType {
 /// never re-numbered.
 model Garment {
   id              String             @id @default(cuid())
-  /// What the QR carries and what is printed under it: G-00001234.
+  /// What the QR carries and what is printed under it: LDCM-SH-2701-BL-M-2612-000457 (style, colour, size, month made, serial).
   code            String             @unique
   moId            String
   mo              ManufacturingOrder @relation("GarmentMO", fields: [moId], references: [id])

@@ -1,5 +1,5 @@
 import { normaliseCode } from '../package.service'
-import { normaliseGarmentCode, READABLE_GARMENT } from '../garment.service'
+import { READABLE_GARMENT } from '../garment.service'
 
 /*
  * What a scanned or typed sticker is (docs/16 §1.2, R27): the first half of
@@ -7,8 +7,8 @@ import { normaliseGarmentCode, READABLE_GARMENT } from '../garment.service'
  * without a database; the lookup that follows is services/sticker/lookup.ts.
  *
  * Only the code counters that never change form are told apart by their
- * shape: PK- (stock_package_code_seq), G- (garment_code_seq) and CT-
- * (fg_carton_code_seq). Everything else — a bundle, a lay, a document — is
+ * shape: PK- (stock_package_code_seq), a piece's LDCM-…-YYMM-000457
+ * (garment_code_seq) and CT- (fg_carton_code_seq). Everything else — a bundle, a lay, a document — is
  * numbered by a series whose prefix is set in Settings and carries the brand
  * (LDC-2627-0192-B001, CUT/2627-0001/01), so it is looked up as written in
  * each table instead of guessed from a prefix.
@@ -21,7 +21,7 @@ export const STICKER_PATH = '/s/'
 export type CodeShape = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'RETAIL' | 'ANY'
 
 export interface Resolved {
-  /** The code as the lookup will use it: PK-0057, G-00001234, CT-0012, or the text tidied. */
+  /** The code as the lookup will use it: PK-0057, LDCM-SH-2701-BL-M-2612-000457, CT-0012, or the text tidied. */
   code: string
   shape: CodeShape
   /** What was scanned or typed, trimmed: kept for messages and for barcodes stored as typed. */
@@ -68,9 +68,7 @@ export function resolveCode(input: string): Resolved {
   if (/^\d{13}$/.test(tidy)) return { code: tidy, shape: 'RETAIL', raw }
   // PK-0057, pk57, 57, or an old six-digit PK-000057.
   if (/^(?:PK-?)?\d{1,9}$/.test(tidy)) return { code: normaliseCode(tidy), shape: 'PACKAGE', raw }
-  // G-00001234, g1234.
-  if (/^G-?\d{1,10}$/.test(tidy)) return { code: normaliseGarmentCode(tidy), shape: 'GARMENT', raw }
-  // A piece's readable code (23 Dec 2026): LDCM-SH-2701-BL-M-2612-0001.
+  // A piece's code (23 Dec 2026): LDCM-SH-2701-BL-M-2612-000457, in any case.
   if (READABLE_GARMENT.test(tidy)) return { code: tidy, shape: 'GARMENT', raw }
   // CT-0012, ct12.
   const carton = tidy.match(/^CT-?(\d+)$/)

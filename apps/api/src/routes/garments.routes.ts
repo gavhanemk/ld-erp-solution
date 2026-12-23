@@ -322,7 +322,7 @@ function labelWhere(query: Record<string, unknown>): Prisma.GarmentWhereInput {
     ...(query.sizeId !== undefined && str('sizeId') !== 'all' ? { sizeId: str('sizeId') || null } : {}),
     ...(str('grade') ? { grade: str('grade') } : {}),
     ...(str('only') === 'new' ? { printCount: 0 } : {}),
-    ...(str('q') ? { code: { contains: normaliseGarmentCode(str('q')).replace(/^G-0*/, ''), mode: 'insensitive' as const } } : {}),
+    ...(str('q') ? { code: { contains: normaliseGarmentCode(str('q')), mode: 'insensitive' as const } } : {}),
   }
 }
 

@@ -7,6 +7,24 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 23 Dec 2026 — Piece serials start at 000001
+
+**Migration:** `20261223100000_garment_serial_from_one` (after `20261222140000_stock_in_and_replacement_lots`, below)
+**Branch:** `fix/production-progress-readable`
+
+**What it changes:** only the counter `garment_code_seq`, and only where no piece has been tagged at all (the
+`garments` table is empty): it starts again at 1. Where any piece is tagged, nothing changes. No table, column or row
+changes.
+
+**Behaviour that follows:** each finished piece's code is LDCM-<style>-<colour>-<size>-<YYMM>-<serial>, the serial
+one counter for every piece of every style (LDCM-SH-2701-BL-M-2612-000001 for the first). The old G-00001234 form
+is gone from the code: no piece had been tagged in it (the copy of live as at 21 Dec has none).
+
+**To do:** `prisma migrate status`, then `prisma migrate deploy`. Applied on `lderp_restore_live` and
+`lderp_restore_thread_test` (both local); NOT on live.
+
+---
+
 ## 22 Dec 2026 — Stock In and supplier replacement goods get their own lots
 
 **Migration:** `20261222140000_stock_in_and_replacement_lots` (after `20261222110000_opening_stock_lots`, below)
