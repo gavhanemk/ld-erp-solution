@@ -1,6 +1,6 @@
 # Barcodes, unit labels, cartons and the packing list — design
 
-Status: approved in principle by the owner on 23 Dec 2026 ("yes" to the recommendation below). This document is the written design for the owner's final check before the build.
+Status: approved in principle by the owner on 23 Dec 2026 ("yes" to the recommendation below), with two answers after the builder check (§15). This document is the written design for the owner's final check before the build.
 
 ## 1. Intent and why
 
@@ -20,10 +20,10 @@ The owner asked for the approach to follow standard industry practice, using onl
 ## 2. Goals
 
 1. **Product code:** one per style, colour and size, readable at a glance, and unique.
-2. **Piece code:** one per physical piece, only for own-brand stock. The brand comes from the style's In House Brand, and the serial runs once across every piece the mill makes.
-3. **Customer goods:**
-   - keep the customer's sticker;
-   - the customer's barcode scans in our ERP, because each one is saved against our product code;
+2. **Piece code:** one per physical piece of an own-brand product, whether it is kept in stock or sold to a shop. The brand comes from the style's In House Brand, and the serial runs once across every piece the mill makes.
+3. **Customer goods** (made under a customer's brand, or job work on the customer's material):
+   - they carry the customer's sticker, whether we print it in their format or they send it ready-printed;
+   - the customer's barcode scans in our ERP, because each one is saved against our product;
    - none of our piece tags go on their goods.
 4. **Carton code and label:** for own and customer goods. Scanning a carton shows:
    - total pieces;
@@ -84,19 +84,26 @@ A was chosen (owner, 23 Dec 2026). Approach B's store packing stays available fo
 - **Older style codes:**
   - LDCM-SHT-2601 gives SHT-2601-… once its leading LDCM is taken off.
   - TE-TS-2601 has an outside brand's code (TE) in front, which is taken off the same way, giving TS-2601-….
-  - Rule: take off the first part when it is a brand's code. Otherwise keep the code whole.
-- **Where it lives:** it is worked out, not stored. Item (style + colour) × size already is the product in the ERP.
+  - Rule: take off the first part when it is the company's style prefix (LDCM) or a brand's code, at the time the style part is made. Otherwise keep the code whole.
+- **Where it lives:** the style part (garment + style number, SH-2701) is worked out once, when the style is made, and kept on the style as `Style.productCode`, unique. Existing styles get it in the migration. It never changes afterwards, so codes printed for life stay true. Item (style + colour) × size stays the product in the ERP; colour and size codes are added when a code is shown or a piece is tagged.
+- **No two styles share a style part.** Style codes made before 12 Dec 2026 were numbered separately per brand (LD-SH-2601 and VH-SH-2601 can both exist), and today's LDCM numbering starts its own count (LDCM-SH-2601). Where taking off the front part would give a style part that another style already has, that style keeps its front part: VH-SH-2601. (The live copy of 21 Dec 2026 has two styles, so this is rare in practice.)
 - **Where it shows:** printed on every tag, carton line and packing list, and shown on scan.
 - **Colour code:** the colour's code in Masters → Parameters → Colour. Fall back to the item code's suffix (SHI-001/BL), then to the first letters of the colour's name.
 - **Size code:** the size run's code (M, 2XL).
 
-### 7.2 Piece code (own-brand stock only)
+### 7.2 Piece code (own-brand products)
 - **Format:** `<brand>-<product code>-<serial>`, for example `VHA-SH-2701-BL-M-000123`.
 - **Brand:** the code of the style's In House Brand (§7.4), for example LDCM or VHA. It never follows stock moves between brands: a VHAGAR style's piece stays VHA, even when its stock is held as central or reallocated.
 - **Serial:**
   - one running number for every piece of every style, from the existing counter `garment_code_seq`;
   - six digits, growing past 999,999;
   - never reused (a withdrawn tag keeps its number), and gaps after a failed save are allowed.
+- **Which pieces get it** (owner, 23 Dec 2026): every piece of an own-brand product, kept in stock or sold to a shop. The order decides:
+  - an order with no outside brand and not job work: our tags;
+  - an order made under a customer's brand (the order's outside brand, such as RAYMOND): the customer's stickers, never our tags;
+  - job work on the customer's material: never our tags;
+  - an own-brand order for a customer that also wants its own sticker (the customer has a label profile, or the order line has label details): both.
+- **The "Tag garments" switch** follows this rule: on by default for an own-brand order, and it can't be turned on for a customer-brand or job-work order, so our tags never go on customer goods.
 - **No month in the code.** The month made prints on the tag as MFD.
 - **Fixed for life:** once printed, the code never changes. A reprint prints the same code.
 - **Shape check** (for scanning and search): a brand code (2–6 letters or digits), then the product code, then six or more digits at the end.
@@ -114,15 +121,18 @@ A was chosen (owner, 23 Dec 2026). Approach B's store packing stays available fo
 - **Migration** (additive): a nullable `Style.inHouseBrandId`, with a foreign key to brands.
   - Existing styles are backfilled: the style's own brand where that is in-house, else the default in-house brand.
   - The backfill writes the new column on live style rows, so the go-ahead question must say so.
+- **Brand codes on live** (the live copy as at 21 Dec 2026): LD Cotton Mills is already LDCM, so its pieces read `LDCM-SH-2701-…`; VHAGAR is VH.
 - **Owner's own steps, on live, after release:**
   - change VHAGAR's brand code from VH to VHA;
   - add the third in-house brand with its code.
 
 ### 7.5 Customer (buyer) barcodes
 - Buyer stickers stay as built: the customer's label profile, the order line's article, colour, product and MRP, and a barcode pattern.
-- **New:** every buyer barcode printed is saved, against the customer, order line, item and size.
-  - New table: `buyer_barcodes`, with customerId, soLineId, itemId, sizeId and barcode, unique per customer and barcode.
-  - The same barcode printed again for the same order line and size is the same row, not a new one.
+- **A buyer barcode stands for a product, not an order.** A customer's barcode names their article, colour and size, so repeat orders print the same barcode for the same product.
+  - New table: `buyer_barcodes`, with customerId, barcode, itemId, sizeId, how it came (PRINTED or SENT), the first order line it came with, and who and when. It is unique per customer and barcode.
+  - A print or a registration that would give one barcode to two different products of ours is refused, naming both. For a printed one, that means the customer's pattern needs {size} or {colour}.
+- **Printed by us:** every buyer barcode we print is saved this way.
+- **Sent by the customer, ready-printed** (owner, 23 Dec 2026: both ways happen): at packing, the packer scans one sticker of each colour and size once, and links it to our item and size ("Link customer stickers" in Pack cartons, §8.2). From then on those stickers scan everywhere.
 - **Scanning:** the scanner looks up a buyer barcode it does not otherwise recognise and shows our product, item, size and order. Counting pieces into a carton or onto a challan can then be done by scanning the customer's own stickers.
 - Customer-owned (job-work) goods are treated the same way.
 
@@ -140,12 +150,13 @@ A was chosen (owner, 23 Dec 2026). Approach B's store packing stays available fo
   - Optional fields: gross and net weight (kg), and a carton type label, worked out from the contents and shown, not chosen. One product is solid; one colour in several sizes is ratio; several colours or styles is mixed.
 - **Preview, then "Close carton".** Closing does three things:
   1. **Books into finished goods:** the carton's pieces go into the store, through today's receipt and floor-pack logic. Its lines are linked to the carton.
-  2. **Makes labels:**
-     - own-brand order (Tag garments on): one tag per piece, with codes per §7.2;
-     - customer order: buyer stickers per the customer's profile, with their barcodes saved per §7.5.
+  2. **Makes labels**, per the rule in §7.2:
+     - own-brand order: one tag per piece, with codes per §7.2;
+     - customer-brand or job-work order: the customer's stickers. Printed ones are made per the customer's profile and saved per §7.5. Ready-printed ones are used as they are, and a colour and size not linked yet asks for one sticker to be scanned first;
+     - an own-brand order for a customer that also wants its own sticker: both.
   3. **Seals the carton** with its contents. Tags made for it are linked to it (`garment.cartonId`).
 - **Printing:** the window then prints the carton's tags or stickers and its carton label together. "Next carton" starts the next one.
-- **Grade B** is packed in its own carton, flagged B on the label. A carton never mixes grades.
+- **Grade B** is packed in its own carton, flagged B on the label. A carton never mixes grades. Own-brand grade B pieces get our tags, marked B. Customer goods of grade B get no customer stickers, as today, because grade B is billed separately.
 - **Correcting a mistake:** "Undo carton" is available while nothing in the carton has moved on. It removes the receipt lines, withdraws its tags (VOID; their serials are not reused) and clears its buyer-barcode rows if nothing else uses them.
 - **Leaving it to the store:** packing nothing at the Packing step is still possible, and the pieces wait as packed-but-not-cartoned. That keeps today's path working.
 
@@ -220,8 +231,8 @@ The shop tag keeps today's layout and drops the 13-digit EAN area completely.
 
 ## 13. Migrations (all additive)
 
-1. **`Style.inHouseBrandId`:** a nullable foreign key, plus its backfill (§7.4).
-2. **`buyer_barcodes` table** (§7.5).
+1. **`Style.inHouseBrandId`:** a nullable foreign key, plus its backfill (§7.4). **`Style.productCode`:** unique, plus its backfill (§7.1). Both backfills write the new columns on live style rows, so the go-ahead question says so.
+2. **`buyer_barcodes` table**, unique per customer and barcode (§7.5).
 3. **Cartons:**
    - carton status Open and Empty;
    - `FgCartonLine` taken-out quantities, or a `fg_carton_moves` table (left to the builder);
@@ -243,3 +254,17 @@ Each goes on live only with the owner's go-ahead, before the merge.
   - a new pack-cartons check;
   - the piece-code check updated to the new format;
   - browser checks on the test copy only (5153/3353), never on the owner's localhost or live.
+
+## 15. Decisions after the builder check (23 Dec 2026)
+
+**The owner's answers:**
+1. Our piece tags go on own-brand products, kept in stock or sold to a shop. Customer-brand goods get the customer's stickers, and job work never gets our tags. An own-brand order for a customer that also wants its own sticker gets both (§7.2).
+2. Customers' stickers come both ways: some we print in their format, and some they send ready-printed, linked by scanning one sticker of each colour and size once (§7.5).
+
+**Settled in the design** (the owner can correct any of these):
+- A customer's barcode stands for a product, not an order. A barcode that would point to two products is refused (§7.5).
+- The style part of the product code is made once and kept on the style, so it never changes. Where two older styles would end up with the same part, the later one keeps its front part (§7.1).
+- LD Cotton Mills' brand code is already LDCM on live. Only VHAGAR (VH to VHA) and the third brand are the owner's to set (§7.4).
+- Grade B: own-brand pieces are tagged and marked B. Customer goods of grade B get no customer stickers. B cartons are labelled B and never mixed (§8.2).
+- The "Tag garments" switch follows the rule and can't put our tags on customer goods (§7.2).
+
