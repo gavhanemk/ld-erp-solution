@@ -46,6 +46,8 @@ import { api, apiErrorMessage, ApiError, can, masterResource, type Paginated } f
 import { useEscape } from '@/lib/useEscape'
 import { useDialogFocus } from '@/lib/keys'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { MasterQuickDialog } from '@/components/masters/MasterQuickDialog'
+import { outsideBrandFormFields } from '@/components/masters/brandFormFields'
 import { supplierFormFields } from '@/components/masters/supplierFormFields'
 import { warehouseFormFields } from '@/components/masters/warehouseFormFields'
 import { IndentItemsDialog, indentReference, type IndentPick, type IndentRow } from '@/components/purchase/IndentItemsDialog'
@@ -280,6 +282,9 @@ export interface PurchaseOrder {
   /** The in-house brand the purchase is for; null for a common purchase. */
   brandId?: string | null
   brand?: { id: string; name: string } | null
+  /** The customer's brand it is bought for (Masters → Outside Brands), a reference only. */
+  outsideBrandId?: string | null
+  outsideBrand?: { id: string; name: string } | null
   enquiryNo: string | null
   enquiryDate: string | null
   reference: string | null
@@ -781,6 +786,11 @@ export function PurchaseOrderDialog({
   // The in-house brand this purchase is for (Masters → In House Brands); blank for a common one.
   const [brandId, setBrandId] = useState('')
   const [brands, setBrands] = useState<Array<{ id: string; name: string }>>([])
+  // The customer's brand it is bought for (Masters → Outside Brands): a reference only, never in the number.
+  const [outsideBrandId, setOutsideBrandId] = useState('')
+  const [outsideBrands, setOutsideBrands] = useState<Array<{ id: string; name: string }>>([])
+  /** "+ Add new" in the Outside Brand box: what was typed. */
+  const [outsideForm, setOutsideForm] = useState<string | null>(null)
   /// The indent lines taken onto this order, and the reference they last wrote:
   /// the box follows them until somebody types in it themselves.
   const [indentRows, setIndentRows] = useState<IndentRow[]>([])
@@ -1001,6 +1011,7 @@ export function PurchaseOrderDialog({
     setOrderedBy(record?.orderedBy ?? '')
     filledAttention.current = ''
     setBrandId(record?.brandId ?? '')
+    setOutsideBrandId(record?.outsideBrandId ?? '')
     setIndentRows([])
     setSampleTaken(
       (sampleSource?.needs ?? []).map((n) => ({ sampleMaterialId: n.sampleMaterialId, requestNumber: n.requestNumber }))
@@ -1396,9 +1407,14 @@ export function PurchaseOrderDialog({
       masterResource<{ id: string; name: string }>('brands')
         .list({ limit: 100, active: true, type: 'LD_COTTON_MILLS,VHAGAR' })
         .catch(() => null),
-    ]).then(([s, i, w, cust, c, st, ct, hc, co, ns, dflt, br]) => {
+      // Customers' brands (Masters → Outside Brands), for the Outside Brand box.
+      masterResource<{ id: string; name: string }>('brands')
+        .list({ limit: 500, active: true, type: 'CUSTOM' })
+        .catch(() => null),
+    ]).then(([s, i, w, cust, c, st, ct, hc, co, ns, dflt, br, ob]) => {
       if (cancelled) return
       setBrands(br?.data ?? [])
+      setOutsideBrands([...(ob?.data ?? [])].sort((a, b) => a.name.localeCompare(b.name)))
       setSuppliers((s as Paginated<Option>).data)
       setItems(i.filter((it) => !it._count?.variants))
       setParentItems(i.filter((it) => (it._count?.variants ?? 0) > 0))
@@ -3889,6 +3905,7 @@ export function PurchaseOrderDialog({
     notes: notes.trim() || null,
     terms: terms.trim() || null,
     brandId: brandId || null,
+    outsideBrandId: outsideBrandId || null,
     /*
      * Only rows that have an item, and only the fields the API knows about.
      * The category narrowing and the code box are how a row found its item;
@@ -4173,6 +4190,11 @@ export function PurchaseOrderDialog({
     const brand = brandId
       ? (brands.find((b) => b.id === brandId) ?? (record?.brand?.id === brandId ? record?.brand : null) ?? null)
       : null
+    const outside = outsideBrandId
+      ? (outsideBrands.find((b) => b.id === outsideBrandId) ??
+        (record?.outsideBrand?.id === outsideBrandId ? record?.outsideBrand : null) ??
+        null)
+      : null
 
     return {
       company: header.company,
@@ -4230,6 +4252,7 @@ export function PurchaseOrderDialog({
           : null,
         deliveryAddress: customerAt,
         brand: brand ? { name: brand.name } : null,
+        outsideBrand: outside ? { name: outside.name } : null,
         createdBy: record?.createdBy ?? null,
         lines: sheetLines,
       },
@@ -4616,7 +4639,7 @@ export function PurchaseOrderDialog({
 
                 <div>
                   <label className="form-label" htmlFor="po-brand">
-                    Brand
+                    In House Brand
                   </label>
                   {/* Optional. A purchase for one of the mill's own brands is
                     tagged to it, for purchase and accounts reference; blank is
@@ -4728,6 +4751,55 @@ export function PurchaseOrderDialog({
                       onChange={(e) => setReference(e.target.value)}
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label className="form-label" htmlFor="po-outside-brand">
+                    Outside Brand
+                  </label>
+                  {/* Optional, under the In House Brand box: the customer's brand
+                    the purchase is for (Masters → Outside Brands), a reference
+                    only. The order's number never comes from it. An edited
+                    order keeps its own even if that brand was switched off. */}
+                  <SmartSelect
+                    id="po-outside-brand"
+                    className="form-input"
+                    value={outsideBrandId}
+                    onChange={(e) => setOutsideBrandId(e.target.value)}
+                    onCreate={can('masters.brands', 'create') ? (typed) => setOutsideForm(typed) : undefined}
+                    createNoun="outside brand"
+                  >
+                    <option value="">None — not for a customer&apos;s brand</option>
+                    {record?.outsideBrand && !outsideBrands.some((b) => b.id === record.outsideBrand?.id) && (
+                      <option value={record.outsideBrand.id}>{record.outsideBrand.name}</option>
+                    )}
+                    {outsideBrands.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                  {/* "+ Add new": Masters → Outside Brands' own form over this order; saved, picked here. */}
+                  {outsideForm !== null && (
+                    <MasterQuickDialog<{ id: string; name: string; isActive?: boolean }>
+                      resource="brands"
+                      fields={outsideBrandFormFields}
+                      title="Outside Brand"
+                      columns={3}
+                      typed={outsideForm}
+                      onClose={() => setOutsideForm(null)}
+                      onDone={(row) => {
+                        setOutsideForm(null)
+                        if (row.isActive === false) return
+                        setOutsideBrands((list) =>
+                          [...list.filter((b) => b.id !== row.id), { id: row.id, name: row.name }].sort((a, b) =>
+                            a.name.localeCompare(b.name)
+                          )
+                        )
+                        setOutsideBrandId(row.id)
+                      }}
+                    />
+                  )}
                 </div>
 
                 <div>

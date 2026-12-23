@@ -714,6 +714,12 @@ export function SampleWorkspace({
                     // The tech pack is made on the latest round, whichever round is shown.
                     post={(action, data, roundId) => post(action, data, roundId)}
                     onBusyChange={setFiling}
+                    onFilled={(updated) => {
+                      versionRef.current = updated.version
+                      setRequest(updated)
+                      // A Fill can write construction rows into the draft: its editor reopens as the server has it.
+                      setSpecEpoch((n) => n + 1)
+                    }}
                     held={dirty ? 'Save the technical draft first: the tech pack is made from the saved specification.' : ''}
                   />
                   <SampleStyleCard

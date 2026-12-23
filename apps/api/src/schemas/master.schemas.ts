@@ -466,6 +466,12 @@ export const bomLineSizeSchema = z.object({
   qtyPerUnit: positiveDecimal,
 })
 
+/**
+ * The most colours one BOM may be for (23 Dec 2026, the owner: a style with 61 colours, one BOM for all of them).
+ * It was 60, so such a BOM could not be saved; a style itself has no limit.
+ */
+export const BOM_COLOURS_MAX = 300
+
 export const bomLineSchema = z.object({
   componentItemId: z.string().min(1, 'Component item is required'),
   /**
@@ -492,7 +498,7 @@ export const bomLineSchema = z.object({
    * colour — a common material, as every line was before. Checked against the
    * BOM's own colours when it is saved.
    */
-  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
+  colors: z.array(z.string().trim().min(1).max(60)).max(BOM_COLOURS_MAX).optional(),
   /** The material on the BOM form this line belongs to: one material's colour lines share it. */
   materialGroup: z.string().trim().max(40).optional().nullable(),
   /** A colour's line on another colour's item, on purpose: a contrast (white collar on a navy shirt). */
@@ -565,7 +571,7 @@ export const bomColourPriceSchema = z.object({
         .refine((v) => (v.marginPercent === undefined) !== (v.sellingPrice === undefined), { message: 'Give each colour a margin or a selling price' }),
     )
     .min(1)
-    .max(60),
+    .max(BOM_COLOURS_MAX),
 })
 
 export const createBomSchema = z.object({
@@ -577,7 +583,7 @@ export const createBomSchema = z.object({
    */
   color: z.string().trim().max(60).optional().nullable(),
   /** Every colour of the style this BOM is for (8 Dec 2026): one BOM for all of them. */
-  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
+  colors: z.array(z.string().trim().min(1).max(60)).max(BOM_COLOURS_MAX).optional(),
   version: z.string().max(20).optional(),
   /** The routing that supplies the labour half of the cost. Optional. */
   routingId: z.string().optional().nullable(),
@@ -603,7 +609,7 @@ export const updateBomSchema = z.object({
    * draft's colours can change). A draft only: an approved BOM changes on a
    * new version, as everything else on it does.
    */
-  colors: z.array(z.string().trim().min(1).max(60)).max(60).optional(),
+  colors: z.array(z.string().trim().min(1).max(60)).max(BOM_COLOURS_MAX).optional(),
   isActive,
 })
 

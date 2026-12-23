@@ -34,7 +34,19 @@ import {
 } from '../schemas/settings.schemas'
 import { getPreferences, invalidatePreferences } from '../lib/preferences'
 import { setContractorLogin, unlockContractorLogin } from '../services/sticker/contractorLogin.service'
-import { AI_MODELS, PROVIDER_LABEL, getAiConfig, maskKey, saveAiConfig } from '../lib/aiConfig'
+import {
+  AI_MODELS,
+  PROVIDER_LABEL,
+  getAiConfig,
+  getReaderConfig,
+  isReaderKeyFormat,
+  maskKey,
+  saveAiConfig,
+  saveReaderConfig,
+  type ReaderConfig,
+  type ReaderModel,
+} from '../lib/aiConfig'
+import { OPENROUTER_BASE, fetchReadingModels, resolveReaderModel } from '../services/techPackReader/models'
 import { checkStorageAccess } from '../lib/storage'
 import { getStorageConfig, saveStorageConfig, type StorageConfig } from '../lib/storageConfig'
 import { testAssistant } from '../services/ai.service'
@@ -1769,6 +1781,164 @@ router.post('/ai/test', requirePermission(SETTINGS, 'edit'), async (_req, res) =
           : `Could not reach the assistant: ${(err as Error).message.slice(0, 160)}`,
     })
   }
+})
+
+// ── Tech pack reader (LD-550) ──
+// The card under the assistant's: an OpenRouter key, a model and a switch of its
+// own, so the chat can stay on OpenAI or Gemini while the reader uses OpenRouter.
+
+/**
+ * One five-page tech pack in tokens: what goes in (the pages as pictures and the
+ * instructions) and what comes back (the filled-in list). It is an estimate, so
+ * the card can say "about $0.04 a tech pack" beside each model; what a read
+ * really cost is what OpenRouter reports for it.
+ */
+const TECH_PACK_TOKENS = { prompt: 20000, completion: 4000 }
+
+const readerSettingsSchema = z
+  .object({
+    // An empty string clears the key; undefined leaves it alone.
+    apiKey: z.string().max(200).optional(),
+    // null is Auto; undefined leaves the choice alone.
+    pinned: z.string().max(200).nullable().optional(),
+    enabled: z.boolean().optional(),
+  })
+  .strict()
+
+function perTechPackUsd(m: Pick<ReaderModel, 'promptPrice' | 'completionPrice'>): number {
+  const usd = m.promptPrice * TECH_PACK_TOKENS.prompt + m.completionPrice * TECH_PACK_TOKENS.completion
+  // Prices are tiny floats; to the millionth of a dollar the sum reads back clean.
+  return Math.round(usd * 1e6) / 1e6
+}
+
+/** Everything the card needs, minus the one thing it must never get. */
+function readerView(config: ReaderConfig, models: ReaderModel[]) {
+  // Said only when the list was read: with OpenRouter out of reach nothing is known about the pin.
+  const pinGone = config.pinned !== null && models.length > 0 && !models.some((m) => m.id === config.pinned)
+  return {
+    configured: Boolean(config.apiKey),
+    keyHint: maskKey(config.apiKey),
+    source: config.source,
+    enabled: config.enabled,
+    pinned: config.pinned,
+    auto: config.auto
+      ? { id: config.auto.id, name: config.auto.name, perTechPackUsd: perTechPackUsd(config.auto), checkedAt: config.auto.checkedAt }
+      : null,
+    pinNote: pinGone ? `${config.pinned} can no longer read a tech pack, so Auto is used.` : null,
+    models: models.map((m) => ({ id: m.id, name: m.name, perTechPackUsd: perTechPackUsd(m) })),
+  }
+}
+
+/** The list for the Pin choice. A card that cannot get it still opens and still saves; it just offers no models. */
+const readerModelsOrNone = (): Promise<ReaderModel[]> => fetchReadingModels().catch(() => [])
+
+// Reading only. resolveReaderModel would keep a fresh Auto answer, and opening a
+// screen must not change which model reads; Check again does that, on purpose.
+router.get('/ai/reader', requirePermission(SETTINGS, 'view'), async (_req, res) => {
+  const [config, models] = await Promise.all([getReaderConfig(true), readerModelsOrNone()])
+  res.json({ success: true, data: readerView(config, models) })
+})
+
+router.patch('/ai/reader', requirePermission(SETTINGS, 'edit'), async (req: AuthRequest, res) => {
+  const data = readerSettingsSchema.parse(req.body)
+  // Refused before anything is saved, and without repeating what was typed.
+  const typedKey = data.apiKey?.trim()
+  if (typedKey && !isReaderKeyFormat(typedKey))
+    throw new AppError('An OpenRouter key has only letters, numbers and symbols, with no spaces.', 400, 'INVALID_KEY')
+  const company = await companyId()
+
+  // undefined leaves the choice alone; null, blank or "auto" is Auto.
+  const typed = data.pinned?.trim()
+  const pin = data.pinned === undefined ? undefined : typed && typed !== 'auto' ? typed : null
+
+  // A pin is worth saving only if the reader could use it, and that is known only
+  // from OpenRouter's list. It is asked before anything is saved, so a refused
+  // pin does not leave the key or the switch half-changed.
+  let models: ReaderModel[] | null = null
+  if (pin) {
+    try {
+      models = await fetchReadingModels()
+    } catch {
+      throw new AppError(
+        'A pin cannot be checked while OpenRouter is unreachable. Try again in a minute, or leave the model on Auto.',
+        502,
+        'OPENROUTER_UNREACHABLE',
+      )
+    }
+    if (!models.some((m) => m.id === pin)) {
+      throw new AppError(`${pin} is not one of the models that can read a tech pack.`, 400, 'INVALID_MODEL')
+    }
+  }
+
+  await saveReaderConfig(company, {
+    ...(data.apiKey !== undefined ? { apiKey: data.apiKey } : {}),
+    ...(pin !== undefined ? { pinned: pin } : {}),
+    ...(data.enabled !== undefined ? { enabled: data.enabled } : {}),
+  })
+
+  const after = await getReaderConfig(true)
+
+  // The key must never reach the audit trail, so only the fact of a change is recorded.
+  await writeAuditLog(req, {
+    module: SETTINGS,
+    action: 'UPDATE',
+    entityType: 'TechPackReaderSettings',
+    entityId: company,
+    after: { apiKeyChanged: data.apiKey !== undefined, pinned: after.pinned, enabled: after.enabled },
+  })
+
+  res.json({ success: true, data: readerView(after, models ?? (await readerModelsOrNone())) })
+})
+
+/** Check again: makes Auto's pick now (low cost and fast, see autoModel), whatever the 24 hours say, and keeps it. */
+router.post('/ai/reader/check', requirePermission(SETTINGS, 'edit'), async (_req, res) => {
+  await resolveReaderModel({ recheck: true })
+  const [config, models] = await Promise.all([getReaderConfig(true), readerModelsOrNone()])
+  res.json({ success: true, data: readerView(config, models) })
+})
+
+/**
+ * Asks OpenRouter about the saved key: whether it is accepted, and what is left on it.
+ *
+ * Every answer is a sentence written here. What OpenRouter sends back is never
+ * passed on, because an error body can echo the key it was sent.
+ */
+async function readerKeyStatus(apiKey: string): Promise<{ success: boolean; message: string; creditUsd: number | null }> {
+  const fail = (message: string) => ({ success: false, message, creditUsd: null })
+
+  let answer: Response
+  try {
+    answer = await fetch(`${OPENROUTER_BASE}/key`, {
+      headers: { accept: 'application/json', authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    return fail('Could not reach OpenRouter. Check the connection and try again.')
+  }
+
+  if (answer.status === 401) return fail('OpenRouter did not accept this key. Copy it again from openrouter.ai/keys and replace it.')
+  if (answer.status === 402) return fail('The OpenRouter key is out of credit.')
+  if (answer.status === 403 || answer.status === 429) return fail('OpenRouter is limiting requests. Try again in a minute.')
+  if (!answer.ok) return fail(`OpenRouter answered with an error (${answer.status}). Try again in a minute.`)
+
+  const body = (await answer.json().catch(() => null)) as { data?: { limit_remaining?: unknown } } | null
+  const left = body?.data?.limit_remaining
+  // A key with no spending limit has no figure to show: null, not zero.
+  const creditUsd = typeof left === 'number' && Number.isFinite(left) ? left : null
+
+  if (creditUsd === null) return { success: true, message: 'The key works. It has no spending limit set.', creditUsd }
+  if (creditUsd <= 0) return { success: false, message: 'The OpenRouter key is out of credit.', creditUsd }
+  return { success: true, message: `The key works. $${creditUsd.toFixed(2)} left on this key.`, creditUsd }
+}
+
+// Tests whatever is saved (or set in the server's own settings), not a key still in the box.
+router.post('/ai/reader/test', requirePermission(SETTINGS, 'edit'), async (_req, res) => {
+  const { apiKey } = await getReaderConfig(true)
+  if (!apiKey) {
+    res.json({ success: false, message: 'No OpenRouter key is saved.', creditUsd: null })
+    return
+  }
+  res.json(await readerKeyStatus(apiKey))
 })
 
 // ═══════════════════════════════════════════

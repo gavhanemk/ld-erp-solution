@@ -803,6 +803,22 @@ export const techPackContentSchema = z
 export const techPackDraftSchema = z
   .object({ roundId: id, content: techPackContentSchema, base: z.string().datetime().nullable() })
   .strict()
+/**
+ * Fill from a read tech pack (LD-550): the sample's version the person saw, the
+ * review rows they left ticked, and the tech pack form's state as their window
+ * had it. `techPackBase` is the draft's time (null when there was none);
+ * `techPackStart` is what a new draft starts from, used only when there is no draft.
+ */
+export const techPackFillSchema = z
+  .object({
+    version: z.number().int().min(0),
+    ticked: z.array(z.string().max(80)).max(200),
+    techPackBase: z.string().datetime().nullable(),
+    techPackStart: techPackContentSchema.nullable(),
+  })
+  .strict()
+/** The Masters checklist's ticks: kept on the read so the next person sees them. */
+export const techPackChecklistSchema = z.object({ done: z.array(z.string().max(80)).max(200) }).strict()
 /** Make PDF: the PDF is in storage; it becomes the next version, with the content and what was printed. */
 export const makeTechPackSchema = z
   .object({
