@@ -37,6 +37,8 @@ export interface LabelSize {
   ref: string
   /** This customer's barcodes already saved for this item and size: printed by us, or their own stickers linked. */
   barcodes: string[]
+  /** The same, with what each is, so a wrong one can be taken off. */
+  saved: Array<{ id: string; barcode: string; source: 'PRINTED' | 'SENT' }>
 }
 
 export interface LabelLine {

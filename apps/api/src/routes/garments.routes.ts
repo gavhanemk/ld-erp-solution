@@ -11,7 +11,7 @@ import { addToChallan, dispatchScanned, moveGarments, removeFromChallan, request
 import { skuKey } from '../services/barcode.service'
 import { piecesWhere } from '../services/trace.service'
 import { buyerLabelsOf, saveBuyerLabels, saveSchema } from '../services/buyerLabels.service'
-import { linkBuyerBarcodes, printBuyerBarcodes } from '../services/buyerBarcodes.service'
+import { linkBuyerBarcodes, printBuyerBarcodes, removeBuyerBarcode } from '../services/buyerBarcodes.service'
 import { CONTRACTOR_SELECT, contractorLabel } from '../services/sticker/floorCapture'
 
 /*
@@ -710,6 +710,13 @@ router.post('/buyer-labels/:moId/link', requirePermission(MODULE, 'edit'), async
   if (out.made) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'BuyerBarcode', entityId: req.params.moId, after: { source: 'SENT', links } })
   const what = (n: number) => `${n} ${n === 1 ? 'sticker' : 'stickers'}`
   res.json({ success: true, message: out.made ? `${what(out.made)} linked${out.kept ? `; ${what(out.kept)} already were` : ''}.` : 'Those stickers were already linked.', data: out })
+})
+
+/** A saved customer barcode taken off: a sticker linked to the wrong size, or printed with a wrong colour code. */
+router.delete('/buyer-labels/:moId/barcodes/:barcodeId', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const out = await prisma.$transaction((tx) => removeBuyerBarcode(tx, req.params.moId, req.params.barcodeId))
+  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'BuyerBarcode', entityId: req.params.barcodeId, before: out })
+  res.json({ success: true, message: `${out.barcode} taken off: it no longer scans as this product, and can be saved again for the right one.` })
 })
 
 /** Labels sent to the printer: counted, so a reprint is told apart from a first print. */

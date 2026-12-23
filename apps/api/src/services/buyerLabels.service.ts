@@ -105,12 +105,12 @@ export async function buyerLabelsOf(moId: string, db: Db = prisma) {
     }),
     db.finishedGoodsReceipt.findFirst({ where: { moId: mo.id, cancelledAt: null }, orderBy: { receiptDate: 'desc' }, select: { receiptDate: true } }),
     // The customer's barcodes already saved for these products: printed by us, or their own stickers linked.
-    db.buyerBarcode.findMany({ where: { customerId: c.id, itemId: { in: itemIds } }, select: { barcode: true, itemId: true, sizeId: true }, orderBy: { createdAt: 'asc' } }),
+    db.buyerBarcode.findMany({ where: { customerId: c.id, itemId: { in: itemIds } }, select: { id: true, barcode: true, source: true, itemId: true, sizeId: true }, orderBy: { createdAt: 'asc' } }),
   ])
-  const barcodesOf = new Map<string, string[]>()
+  const barcodesOf = new Map<string, Array<{ id: string; barcode: string; source: 'PRINTED' | 'SENT' }>>()
   for (const b of savedBarcodes) {
     const key = `${b.itemId}|${b.sizeId ?? ''}`
-    barcodesOf.set(key, [...(barcodesOf.get(key) ?? []), b.barcode])
+    barcodesOf.set(key, [...(barcodesOf.get(key) ?? []), { id: b.id, barcode: b.barcode, source: b.source }])
   }
   const packed = new Map(packedRows.map((r) => [`${r.itemId}|${r.sizeId ?? ''}`, Number(r._sum.qty ?? 0)]))
 
@@ -139,7 +139,8 @@ export async function buyerLabelsOf(moId: string, db: Db = prisma) {
           packed: packed.get(`${so.itemId}|${z.id}`) ?? 0,
           text: profile.sizes[z.id]?.text || z.label || z.code,
           ref: profile.sizes[z.id]?.ref ?? '',
-          barcodes: barcodesOf.get(`${so.itemId}|${z.id}`) ?? [],
+          barcodes: (barcodesOf.get(`${so.itemId}|${z.id}`) ?? []).map((b) => b.barcode),
+          saved: barcodesOf.get(`${so.itemId}|${z.id}`) ?? [],
         }))
         .filter((z) => z.ordered > 0 || z.packed > 0)
       const savedInfo = lineInfoSchema.safeParse(so.labelInfo ?? {})

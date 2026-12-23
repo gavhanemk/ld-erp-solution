@@ -326,6 +326,10 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
             setNotice(message)
             void reloadBarcodes()
           }}
+          onRemoved={(message) => {
+            setNotice(message)
+            void reloadBarcodes()
+          }}
         />
       )}
     </div>,

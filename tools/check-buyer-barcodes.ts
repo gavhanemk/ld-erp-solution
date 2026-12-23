@@ -141,6 +141,28 @@ async function database() {
         const same = await link(tx, mo.id, [{ soLineId: lineA.id, sizeId: S1.id, barcode: 'RAY-889012345678' }], user.id).catch((e: Error) => ({ error: e.message }))
         check('link: the same sticker on the same size again → nothing new', (same as { made?: number }).made === 0, same)
 
+        // remove: a sticker linked to the wrong size is taken off, then linked to the right one.
+        const remove = ((svc as { removeBuyerBarcode?: unknown } | null)?.removeBuyerBarcode ?? missing) as (...a: unknown[]) => Promise<{ barcode: string }>
+        const wrongRow = await tx.buyerBarcode.findFirst({ where: { customerId: customer.id, barcode: 'RAY-889012345678' }, select: { id: true } })
+        const removed = await remove(tx, mo.id, wrongRow?.id).catch((e: Error) => ({ error: e.message }))
+        const relinked = await link(tx, mo.id, [{ soLineId: lineB.id, sizeId: S1.id, barcode: 'RAY-889012345678' }], user.id).catch((e: Error) => ({ error: e.message }))
+        const now = await tx.buyerBarcode.findFirst({ where: { customerId: customer.id, barcode: 'RAY-889012345678' }, select: { itemId: true } })
+        check(
+          `remove: RAY-889012345678 taken off ${A.code}, then linked to ${B.code}`,
+          (removed as { barcode?: string }).barcode === 'RAY-889012345678' && (relinked as { made?: number }).made === 1 && now?.itemId === B.id,
+          { removed, relinked, now },
+        )
+        const other = await tx.customer.findFirst({ where: { isActive: true, id: { not: customer.id } }, select: { id: true } })
+        if (other) {
+          const theirs = await tx.buyerBarcode.create({ data: { customerId: other.id, barcode: 'ZZ-OTHER-0001', itemId: A.id, sizeId: S1.id, source: 'SENT' }, select: { id: true } })
+          const refusedRemove = await refusal(() => remove(tx, mo.id, theirs.id))
+          check("remove: another customer's barcode can't be removed through this order → refused NOT_FOUND", refusedRemove.code === 'NOT_FOUND' && (await tx.buyerBarcode.count({ where: { id: theirs.id } })) === 1, refusedRemove)
+          await tx.buyerBarcode.delete({ where: { id: theirs.id } })
+        }
+        // Back as the later checks expect: RAY-889012345678 on line A, size S1.
+        const back = await tx.buyerBarcode.findFirst({ where: { customerId: customer.id, barcode: 'RAY-889012345678' }, select: { id: true } })
+        if (back) await tx.buyerBarcode.update({ where: { id: back.id }, data: { itemId: A.id, sizeId: S1.id, soLineId: lineA.id } })
+
         // labels show saved barcodes
         const labels = await (buyerLabelsOf as (moId: string, db?: unknown) => ReturnType<typeof buyerLabelsOf>)(mo.id, tx).catch((e: Error) => ({ error: e.message }))
         const lineOfA = (labels as { lines?: Array<{ soLineId: string; itemId?: string; sizes: Array<{ sizeId: string; barcodes?: string[] }> }> }).lines?.find((l) => l.soLineId === lineA.id)
@@ -185,10 +207,18 @@ async function scans(
     const found = await findSticker(tx, code)
     check(`scans in every shape: ${code} (${what}) → the customer's barcode for ${ctx.itemCode}`, (found?.kind as string) === 'BUYER' && JSON.stringify(found?.details ?? []).includes(ctx.itemCode), found)
   }
+  // Our own codes, saved as the customer's barcode too: ours are still found first.
   const pkg = await tx.stockPackage.findFirst({ select: { code: true }, orderBy: { code: 'asc' } })
   if (pkg) {
+    await link(tx, ctx.moId, [{ soLineId: ctx.lineId, sizeId: ctx.sizeId, barcode: pkg.code }], null).catch((e: Error) => console.log(`  (link ${pkg.code}: ${e.message})`))
     const ours = await findSticker(tx, pkg.code)
-    check(`scans in every shape: our own sticker ${pkg.code} is still a package`, ours?.kind === 'PACKAGE', ours?.kind)
+    check(`scans in every shape: our own sticker ${pkg.code}, also saved as their barcode, is still our package`, ours?.kind === 'PACKAGE', ours?.kind)
+  }
+  const doc = await tx.salesOrder.findFirst({ where: { soNumber: { startsWith: 'ZZ-BBSO-' } }, select: { soNumber: true } })
+  if (doc) {
+    await link(tx, ctx.moId, [{ soLineId: ctx.lineId, sizeId: ctx.sizeId, barcode: doc.soNumber }], null).catch((e: Error) => console.log(`  (link ${doc.soNumber}: ${e.message})`))
+    const ours = await findSticker(tx, doc.soNumber)
+    check(`scans in every shape: our document ${doc.soNumber}, also saved as their barcode, is still our document`, ours?.kind === 'DOCUMENT', ours?.kind)
   }
   const none = await findSticker(tx, '8909999999999')
   check('scans in every shape: a 13-digit code nobody has → nothing found', none === null, none?.kind)

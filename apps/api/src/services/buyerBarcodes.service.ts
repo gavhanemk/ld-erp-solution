@@ -101,6 +101,20 @@ export async function printBuyerBarcodes(
   return { ...(await registerBuyerBarcodes(tx, data.customer.id, entries, 'PRINTED', userId)), barcodes }
 }
 
+/**
+ * A saved barcode taken off (a sticker scanned into the wrong row, a colour code typed wrong): it no longer scans as
+ * that product, and can be linked or printed again for the right one. Only the order's customer's, for the order's items.
+ */
+export async function removeBuyerBarcode(tx: Prisma.TransactionClient, moId: string, barcodeId: string): Promise<{ barcode: string; source: 'PRINTED' | 'SENT' }> {
+  const data = await buyerLabelsOf(moId, tx)
+  const row = await tx.buyerBarcode.findUnique({ where: { id: barcodeId }, select: { id: true, barcode: true, source: true, customerId: true, itemId: true } })
+  if (!row || row.customerId !== data.customer.id || !data.lines.some((l) => l.itemId === row.itemId)) {
+    throw new AppError(`That barcode is not one of ${data.customer.name}'s on ${data.mo.moNumber}.`, 404, 'NOT_FOUND')
+  }
+  await tx.buyerBarcode.delete({ where: { id: row.id } })
+  return { barcode: row.barcode, source: row.source }
+}
+
 /** A customer's ready-printed stickers linked to our product: one scanned sticker per colour and size. */
 export async function linkBuyerBarcodes(
   tx: Prisma.TransactionClient,
