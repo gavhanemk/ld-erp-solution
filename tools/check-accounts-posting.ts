@@ -5,7 +5,8 @@
 //   - every voucher balances, and carries its document's own total;
 //   - each customer's ledger (what the documents posted to it; vouchers typed in
 //     Accounts are left out) equals what Sales says they owe, less what they
-//     hold on account; each supplier's ledger equals what Purchase says we owe;
+//     hold on account; each supplier's ledger equals what Purchase says we owe,
+//     less what we have paid them ahead and not yet set off against a bill;
 //   - posting again changes nothing;
 //   - a closed period refuses a change to a document dated in it, but not a
 //     save that changes nothing;
@@ -130,8 +131,16 @@ async function run(tx: Prisma.TransactionClient) {
     const agg = await tx.voucherLine.aggregate({ where: { ledgerId: l.id, voucher: { status: 'POSTED', sourceType: { not: null } } }, _sum: { debit: true, credit: true } })
     const ledger = r2(n(agg._sum.credit) - n(agg._sum.debit))
     const bills = await tx.purchaseInvoice.findMany({ where: { supplierId: l.supplierId!, status: { not: 'CANCELLED' } }, select: { totalAmount: true, tdsAmount: true, noteAdjustment: true, paidAmount: true, balanceAmount: true, payments: { where: { status: 'POSTED' }, select: { tdsAmount: true } } } })
+    // Money paid ahead of a bill (Supplier Advances, 23 Dec 2026) is on the ledger as a debit for
+    // its gross, and in Purchase only as far as it has been set off against bills (in their paid
+    // amount); the rest is still held as advance, so it comes off here, as a customer's money on
+    // account does above. Worked out from the documents (gross less set-offs) because this ledger
+    // figure counts only the documents' own vouchers: it is the advance left, plus anything a
+    // voucher typed in Accounts settled against it. None for a supplier never paid ahead.
+    const advances = await tx.supplierPayment.findMany({ where: { supplierId: l.supplierId!, invoiceId: null, status: 'POSTED' }, select: { amount: true, tdsAmount: true, advanceSetOffs: { select: { amount: true } } } })
+    const advanceHeld = advances.reduce((t, a) => t + n(a.amount) + n(a.tdsAmount) - a.advanceSetOffs.reduce((s, o) => s + n(o.amount), 0), 0)
     // Unclamped, the way the ledger counts it: what each bill still asks for.
-    const purchase = r2(bills.reduce((t, b) => t + n(b.totalAmount) - n(b.tdsAmount) - n(b.noteAdjustment) - n(b.paidAmount) - b.payments.reduce((s, p) => s + n(p.tdsAmount), 0), 0) - looseSum)
+    const purchase = r2(bills.reduce((t, b) => t + n(b.totalAmount) - n(b.tdsAmount) - n(b.noteAdjustment) - n(b.paidAmount) - b.payments.reduce((s, p) => s + n(p.tdsAmount), 0), 0) - looseSum - advanceHeld)
     if (ledger !== purchase) supMis.push(`${l.name}: ledger ${ledger}, purchase ${purchase}`)
   }
   check("every supplier's ledger equals what Purchase says we owe", supMis.length === 0, supMis.slice(0, 4).join(' | '))
