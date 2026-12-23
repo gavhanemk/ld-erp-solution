@@ -45,9 +45,11 @@ is('LDCM-SH-2701', 'LDCM-SH-2701', 'ANY')
 is('JWLOT-2627-00001', 'JWLOT-2627-00001', 'ANY')
 is('OPLOT-2627-00001-01', 'OPLOT-2627-00001-01', 'ANY')
 is('LDCM-MO-2627-0001-B001', 'LDCM-MO-2627-0001-B001', 'ANY')
-is('CT-000045', 'CT-0045', 'CARTON')
-is('ct12', 'CT-0012', 'CARTON')
-is('CT-0012', 'CT-0012', 'CARTON')
+// Six-digit carton codes from 23 Dec 2026 (CT-000045); older CT-0045 codes still scan, read as the six-digit form.
+is('CT-000045', 'CT-000045', 'CARTON')
+is('ct45', 'CT-000045', 'CARTON')
+is('CT 45', 'CT-000045', 'CARTON')
+is('CT-0045', 'CT-000045', 'CARTON')
 
 // Numbered by a series: looked up as written, never guessed from a prefix.
 is('LDC-2627-0192-B001', 'LDC-2627-0192-B001', 'ANY')
@@ -74,7 +76,7 @@ check('link for a package', stickerLink(ADDRESS, 'PK-0812') === `${ADDRESS}/s/PK
 check('link: a trailing slash on the address is dropped', stickerLink(`${ADDRESS}/`, 'PK-0812') === `${ADDRESS}/s/PK-0812`)
 check('link for a lay keeps its slashes inside the code', stickerLink(ADDRESS, 'CUT/2627-0001/01') === `${ADDRESS}/s/CUT%2F2627-0001%2F01`)
 check('no address set: the bare code, as today', stickerLink('', 'PK-0812') === 'PK-0812' && stickerLink(null, 'LDCM-SH-2701-BL-M-2612-000001') === 'LDCM-SH-2701-BL-M-2612-000001')
-for (const code of ['PK-0812', 'LDCM-SH-2701-BL-M-2612-004501', 'CT-0042', 'LDC-2627-0192-B004', 'CUT/2627-0001/01', 'STI/2627-0001/03']) {
+for (const code of ['PK-0812', 'LDCM-SH-2701-BL-M-2612-004501', 'CT-000042', 'LDC-2627-0192-B004', 'CUT/2627-0001/01', 'STI/2627-0001/03']) {
   check(`round trip ${code}`, resolveCode(stickerLink(ADDRESS, code)).code === code, resolveCode(stickerLink(ADDRESS, code)))
 }
 check('stickerText keeps a transfer card whole', stickerText('STI/2627-0001/03') === 'STI/2627-0001/03')
@@ -84,7 +86,7 @@ check('normaliseCode: a lay number is not a package', normaliseCode('CUT/2627-00
 check('normaliseCode: a transfer card is not a package', !/^PK-/.test(normaliseCode('STI/2627-0001/03')), normaliseCode('STI/2627-0001/03'))
 check('normaliseCode: a phone link still reads', normaliseCode(`${ADDRESS}/s/PK-0123`) === 'PK-0123' && normaliseCode('https://old.example.test/inventory/scan/pk123') === 'PK-0123')
 check('normaliseGarmentCode: a phone link reads; a challan number is not a garment', normaliseGarmentCode(`${ADDRESS}/s/LDCM-SH-2701-BL-M-000457`) === 'LDCM-SH-2701-BL-M-000457' && normaliseGarmentCode('STI/2627-0001/03') === 'STI/2627-0001/03')
-check('cartonCodeCandidates: a phone link reads', cartonCodeCandidates(`${ADDRESS}/s/CT-0042`).includes('CT-0042'), cartonCodeCandidates(`${ADDRESS}/s/CT-0042`))
+check('cartonCodeCandidates: a phone link reads, old and new forms', cartonCodeCandidates(`${ADDRESS}/s/CT-0042`).includes('CT-0042') && cartonCodeCandidates(`${ADDRESS}/s/CT-0042`).includes('CT-000042'), cartonCodeCandidates(`${ADDRESS}/s/CT-0042`))
 
 console.log(`\n${pass} passed, ${fail} failed`)
 process.exit(fail ? 1 : 0)

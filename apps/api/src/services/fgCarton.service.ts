@@ -15,19 +15,19 @@ import { dispatchChallan, loadOpenOrder, writeChallan } from '../routes/challan.
  * recordMovement): they go with their carton, or the carton is opened first.
  */
 
-/** CT-0001: the carton's sticker, read aloud or typed. */
+/** CT-000045: the carton's sticker, read aloud or typed. Six digits from 23 Dec 2026; older cartons keep CT-0045. */
 export async function nextCartonCode(tx: Prisma.TransactionClient): Promise<string> {
   const [row] = await tx.$queryRaw<Array<{ n: bigint }>>`SELECT nextval('ld_erp.fg_carton_code_seq') AS n`
-  return `CT-${String(Number(row.n)).padStart(4, '0')}`
+  return `CT-${String(Number(row.n)).padStart(6, '0')}`
 }
 
-/** "ct 12", "CT12", "CT-0012", or a phone's link to it: the codes a typed or scanned carton number may be. */
+/** "ct 12", "CT12", "CT-000012", "CT-0012", or a phone's link to it: the codes a typed or scanned carton number may be. */
 export function cartonCodeCandidates(raw: string): string[] {
   const t = linkTail(raw).toUpperCase().replace(/\s+/g, '')
   const m = t.match(/^CT-?(\d+)$/)
   if (!m) return [t]
   const n = String(Number(m[1]))
-  return [...new Set([`CT-${n.padStart(4, '0')}`, `CT-${n}`])]
+  return [...new Set([`CT-${n.padStart(6, '0')}`, `CT-${n.padStart(4, '0')}`, `CT-${n}`])]
 }
 export const looksLikeCarton = (raw: string) => /^CT-?\d{1,8}$/i.test(raw.trim().replace(/\s+/g, ''))
 

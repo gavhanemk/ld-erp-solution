@@ -73,7 +73,7 @@ export function resolveCode(input: string): Resolved {
   if (READABLE_GARMENT.test(tidy)) return { code: tidy, shape: 'GARMENT', raw }
   // CT-0012, ct12.
   const carton = tidy.match(/^CT-?(\d+)$/)
-  if (carton) return { code: `CT-${String(Number(carton[1])).padStart(4, '0')}`, shape: 'CARTON', raw }
+  if (carton) return { code: `CT-${String(Number(carton[1])).padStart(6, '0')}`, shape: 'CARTON', raw }
   return { code: tidy, shape: 'ANY', raw }
 }
 

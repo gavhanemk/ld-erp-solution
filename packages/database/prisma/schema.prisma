@@ -780,6 +780,7 @@ model User {
   reallocationsRejected StockReallocation[] @relation("ReallocationRejectedBy")
   reallocationsReversed StockReallocation[] @relation("ReallocationReversedBy")
   buyerBarcodesMade     BuyerBarcode[]      @relation("BuyerBarcodeCreatedBy")
+  fgCartonMovesMade     FgCartonMove[]      @relation("FgCartonMoveBy")
   id           String     @id @default(cuid())
   openingStocks OpeningStock[] @relation("OpeningStockCreatedBy")
   openingStocksReversed OpeningStock[] @relation("OpeningStockReversedBy")
@@ -1916,6 +1917,8 @@ model Customer {
   labelProfile Json?
   /// Its barcodes saved against our products (buyer_barcodes, 23 Dec 2026).
   buyerBarcodes BuyerBarcode[]
+  /// Cartons of its goods (job work), barcodes Phase 3.
+  fgCartonsOwned FgCarton[] @relation("FgCartonOwner")
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -2139,6 +2142,8 @@ model Warehouse {
   stockCounts StockCount[] @relation("WarehouseCounts")
   garments Garment[] @relation("GarmentStore")
   fgCartons FgCarton[] @relation("FgCartonStore")
+  fgCartonMovesFrom FgCartonMove[] @relation("FgCartonMoveFrom")
+  fgCartonMovesTo   FgCartonMove[] @relation("FgCartonMoveTo")
 }
 
 model Department {
@@ -2695,6 +2700,7 @@ model FinishedGoodsReceipt {
   @@index([soId])
   @@map("finished_goods_receipts")
   garments Garment[] @relation("GarmentReceipt")
+  fgCarton FgCarton? @relation("FgCartonReceipt")
 }
 
 model FinishedGoodsReceiptLine {
@@ -5389,6 +5395,7 @@ model JobWorkChallanRoll {
 // ═══════════════════════════════════════════
 
 model ManufacturingOrder {
+  fgCartons        FgCarton[]          @relation("FgCartonMo")
   reallocations    StockReallocation[] @relation("ReallocationMO")
   materialExtras   MaterialExtra[]     @relation("MaterialExtraMO")
   id               String      @id @default(cuid())
@@ -9328,6 +9335,9 @@ model Garment {
   /// so no other challan can take the same piece; gone with it once dispatched.
   dcId            String?
   dc              DeliveryChallan?   @relation("GarmentChallan", fields: [dcId], references: [id])
+  /// The carton it is sealed in (barcodes Phase 3); cleared when it is taken out.
+  cartonId        String?
+  carton          FgCarton?          @relation("GarmentCarton", fields: [cartonId], references: [id], onDelete: SetNull)
   /// A write-off waiting for approval, or approved. Held while it waits.
   adjustmentId    String?
   /// The credit note it last came back on.
@@ -9350,6 +9360,7 @@ model Garment {
   @@index([bundleId])
   @@index([dcId])
   @@index([adjustmentId])
+  @@index([cartonId])
   @@map("garments")
 }
 
@@ -9451,6 +9462,20 @@ model FgCarton {
   /// Opened: its pieces back in the store, loose.
   openedAt      DateTime?
   openReason    String?
+  /// The manufacturing order it was packed for (barcodes Phase 3, 23 Dec 2026).
+  moId          String?
+  mo            ManufacturingOrder?   @relation("FgCartonMo", fields: [moId], references: [id], onDelete: SetNull)
+  /// Packed at the Packing step: the finished-goods receipt its closing booked in. Undo cancels it.
+  fgReceiptId   String?               @unique
+  fgReceipt     FinishedGoodsReceipt? @relation("FgCartonReceipt", fields: [fgReceiptId], references: [id], onDelete: SetNull)
+  packedAtStep  Boolean               @default(false)
+  /// Typed when wanted, in kg.
+  grossKg       Decimal?              @db.Decimal(10, 2)
+  netKg         Decimal?              @db.Decimal(10, 2)
+  /// Whose goods: ours, or a customer's (job work). A carton never mixes owners.
+  ownership       StockOwnership @default(OWNED)
+  ownerCustomerId String?
+  ownerCustomer   Customer?      @relation("FgCartonOwner", fields: [ownerCustomerId], references: [id], onDelete: SetNull)
   /// The share its pieces are on (multi-brand phase 5): the order's brand, or blank for central.
   brandId       String?
   brand         Brand?           @relation("FgCartonBrand", fields: [brandId], references: [id], onDelete: Restrict)
@@ -9459,11 +9484,15 @@ model FgCarton {
   createdAt     DateTime         @default(now())
   updatedAt     DateTime         @updatedAt
 
-  lines FgCartonLine[]
+  lines    FgCartonLine[]
+  moves    FgCartonMove[]
+  garments Garment[]      @relation("GarmentCarton")
 
   @@index([warehouseId, status])
   @@index([dcId])
   @@index([soId])
+  @@index([moId])
+  @@index([ownerCustomerId])
   @@map("fg_cartons")
 }
 
@@ -9479,6 +9508,8 @@ model FgCartonLine {
   /// "A" first quality, "B" B-grade.
   grade    String   @default("A")
   qty      Int
+  /// Taken out since it was packed; inside = qty − outQty.
+  outQty   Int      @default(0)
 
   @@index([cartonId])
   @@index([itemId, sizeId])
@@ -9492,6 +9523,40 @@ enum FgCartonStatus {
   DISPATCHED
   /// Unpacked: its pieces are loose in the store again.
   OPENED
+  /// Some pieces taken out, some still inside.
+  OPEN
+  /// Every piece taken out. It stays on file with its code.
+  EMPTY
+}
+
+/// What happened to a carton after it was packed: pieces taken out, or the carton moved whole to another store.
+model FgCartonMove {
+  id              String           @id @default(cuid())
+  cartonId        String
+  carton          FgCarton         @relation(fields: [cartonId], references: [id], onDelete: Cascade)
+  kind            FgCartonMoveKind
+  /// Taken out: [{ itemId, sizeId, grade, qty }].
+  lines           Json?
+  /// Taken out by scanning tags: their codes.
+  garmentCodes    String[]
+  fromWarehouseId String?
+  fromWarehouse   Warehouse?       @relation("FgCartonMoveFrom", fields: [fromWarehouseId], references: [id])
+  toWarehouseId   String?
+  toWarehouse     Warehouse?       @relation("FgCartonMoveTo", fields: [toWarehouseId], references: [id])
+  note            String?
+  createdById     String?
+  createdBy       User?            @relation("FgCartonMoveBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt       DateTime         @default(now())
+
+  @@index([cartonId])
+  @@map("fg_carton_moves")
+}
+
+enum FgCartonMoveKind {
+  /// Pieces taken out, loose in the same store.
+  TAKE_OUT
+  /// The carton moved whole to another store.
+  MOVE
 }
 
 /// How a shared expense is split between the brands each month.

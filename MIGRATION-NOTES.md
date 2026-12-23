@@ -7,6 +7,26 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 23 Dec 2026 — Cartons packed at the Packing step
+
+**Migration:** `20261223180000_carton_packing` (after `20261223170000_buyer_barcodes_prefix_index`, below)
+**Branch:** `feat/barcode-cartons` (on top of `feat/barcode-customer-barcodes`)
+
+**What it changes:** additive; no existing row changes.
+- `FgCartonStatus` gains `OPEN` (some pieces taken out) and `EMPTY` (all taken out).
+- `fg_cartons`: `moId`, `fgReceiptId` (unique), `packedAtStep`, `grossKg`, `netKg`, `ownership` (default OWNED),
+  `ownerCustomerId`.
+- `fg_carton_lines.outQty` (default 0): pieces taken out; inside = qty − outQty.
+- New table `fg_carton_moves` (enum `FgCartonMoveKind`: TAKE_OUT, MOVE).
+- `garments.cartonId`: the carton a tag is sealed in.
+
+**On live:** not applied. It goes on live with Phase 4's migration, before the PR is merged (backup, `migrate status`,
+`migrate deploy`), only when the owner says so. Test copy `lderp_restore_thread_test`: applied.
+
+**To do after:** nothing. Existing cartons keep their CT-0001 codes and scan as before; new ones get six digits.
+
+---
+
 ## 23 Dec 2026 — Customers' barcodes found by their start
 
 **Migration:** `20261223170000_buyer_barcodes_prefix_index` (after `20261223160000_buyer_barcodes`, below)
