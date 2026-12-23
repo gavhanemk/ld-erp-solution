@@ -17,24 +17,26 @@ import { linkTail } from './package.service'
  * A piece's own code, readable (23 Dec 2026, the owner: "a human-readable, meaningful and unique code so users can
  * identify the exact product simply by looking at the code", made "when the finished goods are created"):
  *
- *   LDCM-SH-2701-BL-M-2612-0001
- *   └─ style ─┘ │  │  │    └ running number of that product made that month
+ *   LDCM-SH-2701-BL-M-2612-000457
+ *   └─ style ─┘ │  │  │    └ the piece's serial: one running number for every piece of every style
  *               │  │  └ year and month made (YYMM, the receipt's date, India time)
  *               │  └ size (the size run's code)
  *               └ colour (its code in the Colours master)
  *
  * The style code already says LDCM, the garment and the style (LDCM-SH-2701); a style coded before without LDCM gets
- * it in front (LDCM-TE-TS-2601-…). Everything before the running number is the product, so the code is read without
- * looking anything up; the running number makes each piece its own. Never given twice: the column is unique, and the
- * numbers of one product and month are taken under a lock, on from the highest given (a withdrawn tag keeps its).
- * Pieces tagged before keep their G-00001234 codes, and both kinds scan.
+ * it in front (LDCM-TE-TS-2601-…). Everything before the serial is the product, so the code is read without looking
+ * anything up. The serial (23 Dec 2026, the owner: "globally sequential across all styles and garment types", "each
+ * unit must have its own unique serial number") is the database's own counter, the one the G-00001234 tags came from:
+ * taken one at a time even when two people tag at once, never handed out again (a withdrawn tag keeps its), carrying
+ * on from the old tags so no serial is reused. A save that fails can leave a gap; a number is never given twice. Six
+ * digits, growing to seven past 999,999. Pieces tagged before keep their G- codes, and both kinds scan.
  */
 export const GARMENT_CODE_PREFIX = 'LDCM'
-/** A readable piece code: LDCM-…-YYMM-0001. */
+/** A readable piece code: LDCM-…-YYMM-000457. */
 export const READABLE_GARMENT = /^LDCM-[A-Z0-9][A-Z0-9-]*-\d{4}-\d{4,}$/
 const clean = (s: string | null | undefined) => (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
 
-/** What comes before the running number: the product and the month made. */
+/** What comes before the serial: the product and the month made. */
 function codeStem(p: { styleCode: string | null; itemCode: string; colour: string | null; colourCode: string | null; size: string | null; madeOn: Date }) {
   const style = (p.styleCode ?? p.itemCode).toUpperCase().replace(/\s+/g, '').replace(/[^A-Z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '')
   const head = style.startsWith(GARMENT_CODE_PREFIX) ? style : `${GARMENT_CODE_PREFIX}-${style}`
@@ -45,7 +47,7 @@ function codeStem(p: { styleCode: string | null; itemCode: string; colour: strin
   return [head, colour, clean(p.size), yymm].filter(Boolean).join('-')
 }
 
-/** The codes of these pieces, in order: each product and month numbered on from the last given. */
+/** The codes of these pieces, in order, each with the next serial of the one counter for every piece. */
 export async function readableGarmentCodes(
   tx: Prisma.TransactionClient,
   pieces: Array<{ itemId: string; sizeId: string | null | undefined; madeOn: Date }>,
@@ -74,20 +76,14 @@ export async function readableGarmentCodes(
       madeOn: p.madeOn,
     })
   })
-  // Each product-and-month's numbers under its own lock, in one order, so two receipts tagged at once never clash.
-  const next = new Map<string, number>()
-  for (const stem of [...new Set(stems)].sort()) {
-    await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${'garment:' + stem}, 0))`
-    const [top] = await tx.$queryRaw<Array<{ n: number | null }>>`
-      SELECT max(substring(code from ${stem.length + 2}::int)::int) AS n FROM ld_erp.garments
-      WHERE code LIKE ${stem + '-%'} AND substring(code from ${stem.length + 2}::int) ~ '^[0-9]+$'`
-    next.set(stem, Number(top?.n ?? 0) + 1)
-  }
-  return stems.map((stem) => {
-    const n = next.get(stem)!
-    next.set(stem, n + 1)
-    return `${stem}-${String(n).padStart(4, '0')}`
-  })
+  if (!stems.length) return []
+  // One serial a piece, from the one counter, in the order the pieces come.
+  const serials = (
+    await tx.$queryRaw<Array<{ n: bigint }>>`SELECT nextval('ld_erp.garment_code_seq') AS n FROM generate_series(1, ${stems.length}::int)`
+  )
+    .map((r) => Number(r.n))
+    .sort((a, b) => a - b)
+  return stems.map((stem, i) => `${stem}-${String(serials[i]).padStart(6, '0')}`)
 }
 
 /** A scanned or typed garment code, tidied: "g 1234", a link, or the code itself. */

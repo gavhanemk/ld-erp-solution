@@ -2,8 +2,8 @@
  * Finished pieces' readable codes (23 Dec 2026): LDCM-<style>-<colour>-<size>-<YYMM>-<nnnn>.
  *
  *   - a direct order is released, finished goods are received against it and tagged: every piece gets its code,
- *     numbered 0001 on for each product (style, colour, size) and month;
- *   - pieces received and tagged later carry on from the last number; a receipt the next month starts it at 0001;
+ *     with a serial from the one counter for every piece of every style, colour and size (23 Dec 2026);
+ *   - pieces received and tagged later, or in another month, carry on from the last serial: no two pieces share one;
  *   - a code scans (in capitals or small letters, or off its QR link) and finds its piece;
  *   - the database refuses a second piece with the same code.
  *
@@ -91,23 +91,27 @@ async function main() {
         check('1a. Every piece received is tagged (10)', first.created === 10, first)
         check('1b. Every code reads LDCM-…-2611-nnnn (November 2026)', [...a1, ...a2, ...b1].every((c) => READABLE_GARMENT.test(c) && c.includes('-2611-')), [...a1, ...a2, ...b1])
         const stem = (c: string) => c.replace(/-\d{4}-\d+$/, '')
+        const serial = (c: string) => Number(c.split('-').pop())
         check(`1c. It starts with the style (${STYLE}, LDCM in front where its code lacks it)`, a1.every((c) => c.startsWith(STYLE.startsWith('LDCM') ? `${STYLE}-` : `LDCM-${STYLE}-`)), a1)
-        check(`1d. ${A.color} ${S1.code}: 0001 to 0005`, a1.map((c) => c.slice(-4)).join(',') === '0001,0002,0003,0004,0005', a1)
-        check(`1e. ${A.color} ${S2.code} numbers on its own: 0001 to 0003`, a2.map((c) => c.slice(-4)).join(',') === '0001,0002,0003' && stem(a2[0]) !== stem(a1[0]), a2)
-        check(`1f. ${B.color} ${S1.code} has its own colour code and numbers: 0001, 0002`, b1.map((c) => c.slice(-4)).join(',') === '0001,0002' && stem(b1[0]) !== stem(a1[0]), b1)
+        check('1d. The serial is six digits', [...a1, ...a2, ...b1].every((c) => /-\d{6,}$/.test(c)), [...a1, ...a2, ...b1])
+        // One counter for every piece: the ten serials are ten numbers in a row, whatever the colour or size.
+        const all1 = [...a1, ...a2, ...b1].map(serial).sort((x, y) => x - y)
+        check('1e. One serial a piece, running on across colours and sizes (ten in a row, none twice)', new Set(all1).size === 10 && all1[9] - all1[0] === 9, all1)
+        check(`1f. ${A.color} ${S2.code} and ${B.color} ${S1.code} keep their own colour and size in the code`, stem(a2[0]) !== stem(a1[0]) && stem(b1[0]) !== stem(a1[0]), [a1[0], a2[0], b1[0]])
 
         // 2. More of the same product, received and tagged later in the month: on from 0005.
         await receive('2026-11-28', [{ itemId: A.id, sizeId: S1.id, qty: 2 }])
         const second = await generateGarments(tx, mo.id, {}, user.id)
         const a1b = await codesOf(A.id, S1.id)
         check('2a. Only the new pieces are tagged (2)', second.created === 2, second)
-        check('2b. They carry on: 0006, 0007', a1b.slice(-2).map((c) => c.slice(-4)).join(',') === '0006,0007' && a1b.length === 7, a1b)
+        const next2 = a1b.filter((c) => !a1.includes(c)).map(serial).sort((x, y) => x - y)
+        check('2b. They carry on after every serial given so far', a1b.length === 7 && next2.length === 2 && next2[0] === all1[9] + 1 && next2[1] === all1[9] + 2, { before: all1[9], next2 })
 
-        // 3. Received the next month (December): that month starts at 0001.
+        // 3. Received the next month (December): the month changes in the code, the serial carries on.
         await receive('2026-12-02', [{ itemId: A.id, sizeId: S1.id, qty: 1 }])
         await generateGarments(tx, mo.id, {}, user.id)
         const dec = (await codesOf(A.id, S1.id)).filter((c) => c.includes('-2612-'))
-        check('3. A piece received in December 2026: …-2612-0001', dec.length === 1 && dec[0].endsWith('-2612-0001'), dec)
+        check('3. A piece received in December 2026: …-2612-, with the next serial', dec.length === 1 && serial(dec[0]) === next2[1] + 1, { dec, after: next2[1] })
 
         // 4. Scanned: in capitals, small letters, or off its QR link, it finds its piece.
         const code = a1[0]
