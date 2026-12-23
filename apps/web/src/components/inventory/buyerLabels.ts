@@ -67,20 +67,8 @@ export const PATTERN_PARTS: Array<{ token: string; means: string }> = [
   { token: '{sizecode}', means: 'our size, 38 or L' },
 ]
 
-/** One size's barcode: the customer's pattern with its parts filled in. */
-export function buyerBarcode(pattern: string, p: { position: number; code: string; article: string; colour: string; mfd: Date }) {
-  const parts: Record<string, string> = {
-    size: String(p.position).padStart(2, '0'),
-    sizecode: p.code,
-    article: p.article,
-    colour: p.colour,
-    color: p.colour,
-    yy: String(p.mfd.getFullYear()).slice(2),
-    yyyy: String(p.mfd.getFullYear()),
-    mm: String(p.mfd.getMonth() + 1).padStart(2, '0'),
-  }
-  return pattern.replace(/\{(\w+)\}/g, (whole, k: string) => parts[k.toLowerCase()] ?? whole)
-}
+/** One size's barcode: the customer's pattern with its parts filled in — the same function the server saves it with. */
+export { buyerBarcode } from '@ld-erp/shared'
 
 /** Month and year of manufacture as the sticker prints it: 10/2026. */
 export const mfdText = (d: Date) => `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
