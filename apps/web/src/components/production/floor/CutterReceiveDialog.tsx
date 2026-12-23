@@ -9,6 +9,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { fabricQty, newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
+import { MoreToComeChoice } from './MoreToComeChoice'
 import { ColourFabricRule, colourFabricProblem, notOwnFabric, ownFirst, type CutLine } from './ColourFabricRule'
 
 /**
@@ -60,6 +61,8 @@ export function CutterReceiveDialog({
   const [wastage, setWastage] = useState('')
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
+  // Less than is still with the contractor: more to come keeps the issue open (23 Dec 2026).
+  const [moreToCome, setMoreToCome] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
@@ -98,10 +101,14 @@ export function CutterReceiveDialog({
   // Given, less used and waste: what is left over with the contractor.
   const given = fabricGiven.trim() === '' ? null : n(fabricGiven)
   const leftOver = given == null ? null : Math.round((given - n(fabricUsed) - n(wastage)) * 1000) / 1000
+  // A batch with more to come: what is not used stays with them for the rest of the issue.
+  const batch = moreToCome && total > 0 && total < issue.plannedPieces
   const leftNote =
     given == null
       ? { warn: false, text: `Put in the fabric given to ${who} to see what is left over with them.` }
-      : leftOver! > 0
+      : batch && leftOver! > 0
+        ? { warn: false, text: `${fabricQty(leftOver!, unit)} stays with ${who} for the rest of ${issue.cutOrderNumber}.` }
+        : leftOver! > 0
         ? { warn: true, text: `${fabricQty(leftOver!, unit)} left over — it stays on record with ${who} until it is accounted for.` }
         : leftOver! < 0
           ? { warn: true, text: `Used and waste come to ${fabricQty(-leftOver!, unit)} more than the ${fabricQty(given, unit)} given — check the figures.` }
@@ -143,6 +150,7 @@ export function CutterReceiveDialog({
         ...(notOwnFabric(cutLine, fabric) && overrideReason.trim() ? { fabricOverrideReason: overrideReason.trim() } : {}),
         notes: notes.trim() || null,
         clientKey,
+        moreToCome,
       })
       onSaved(res.message ?? 'Received.', res.data.id)
     } catch (err) {
@@ -248,7 +256,7 @@ export function CutterReceiveDialog({
               <thead>
                 <tr className="bg-secondary">
                   <th>Size</th>
-                  <th style={{ textAlign: 'right' }}>Sent</th>
+                  <th style={{ textAlign: 'right' }}>With cutter</th>
                   <th style={{ textAlign: 'right' }}>Received</th>
                 </tr>
               </thead>
@@ -273,6 +281,7 @@ export function CutterReceiveDialog({
           </div>
           {problemAt('receive-pieces')}
         </div>
+        <MoreToComeChoice issueNo={issue.cutOrderNumber} withCutter={issue.plannedPieces} receiving={total} cutter={issue.cutterName} moreToCome={moreToCome} onChange={setMoreToCome} />
         {manager && (
           <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" className="accent-primary" checked={allowExcess} onChange={(e) => setAllowExcess(e.target.checked)} />

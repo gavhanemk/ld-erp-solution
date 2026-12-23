@@ -50,7 +50,7 @@ import { orderSizes, sizeChangeHistory } from '../services/sizeChanges.service'
 import { processCode } from '../services/challanNo'
 import { stageReport } from '../services/stageReport.service'
 import { balancesOf } from '../services/wip.service'
-import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema } from '../services/cutting.service'
+import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema, stillWithCutter } from '../services/cutting.service'
 import { rollsOnIssue, rollsToGive } from '../services/sticker/cuttingRolls.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, orderColourSizes, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
@@ -1170,10 +1170,10 @@ router.post('/cutting/:id/receive', requirePermission(MODULE, 'create'), async (
   const data = cuttingSchema.parse({ ...req.body, fabricItemId: req.body?.fabricItemId || issue.fabricItemId || '' })
   const cut = await prisma.$transaction((tx) => createCutting(tx, issue.moId, data, req.user!.id, { mayApprove: mayApprove(req), issueId: req.params.id }), T)
   const bundles = await prisma.productionBundle.count({ where: { cuttingOrderId: cut.id } })
-  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'CuttingOrder', entityId: cut.id, after: cut })
+  await writeAuditLog(req, { module: MODULE, action: cut.receiptOfId ? 'CREATE' : 'UPDATE', entityType: 'CuttingOrder', entityId: cut.id, after: cut })
   res.json({
     success: true,
-    message: `${cut.cutOrderNumber}: ${pcs(cut.actualPieces)} pieces received from ${cut.cutterName ?? 'the contractor'}, tied into ${bundles} ${bundles === 1 ? 'bundle' : 'bundles'}. Print the stickers.`,
+    message: `${cut.cutOrderNumber}: ${pcs(cut.actualPieces)} pieces received from ${cut.cutterName ?? 'the contractor'}, tied into ${bundles} ${bundles === 1 ? 'bundle' : 'bundles'}. Print the stickers.${await stillWithCutter(prisma, cut)}`,
     data: { ...cut, bundles },
   })
 })

@@ -1,15 +1,15 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, ArrowDown, ArrowUp, Boxes, CheckCircle2, Layers, Loader2, ScanLine, Trash2, XCircle } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
+import { AlertTriangle, ArrowDown, ArrowUp, Boxes, CheckCircle2, Layers, Loader2, XCircle } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
-import { codeFromScan } from '@/lib/stickerLink'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
 import { ColourFabricNote } from './ColourFabricRule'
+import { MoreToComeChoice } from './MoreToComeChoice'
 
 /*
  * A lay with its rolls recorded (docs/16 Phase 2, R8–R14). The cutter scans
@@ -24,7 +24,9 @@ type Reason = { id: string; name: string; paidBy: string; appliesTo: string }
 type Row = {
   packageId: string
   code: string
-  /** What its sticker says, the moment it is scanned: metres on it, the item, who holds it. */
+  /** Cut from in this receipt: ticked. Unticked, it stays with the contractor for a later batch (23 Dec 2026). */
+  use: boolean
+  /** What its sticker says: metres on it, the item, who holds it. */
   held: number | null
   unit: string
   item: string
@@ -80,7 +82,6 @@ export function RollLayDialog({
   givenRolls,
   onClose,
   onSaved,
-  onOtherColours,
 }: {
   d: JobCardDetail
   issue: JobCardCutting
@@ -88,8 +89,6 @@ export function RollLayDialog({
   givenRolls?: GivenRoll[]
   onClose: () => void
   onSaved: (message: string, cuttingId: string) => void
-  /** Cut on one table with other colours of the order: the same window turns into the several-colours form. */
-  onOtherColours?: () => void
 }) {
   // Kept the same between renders: the preview runs again only when something typed changes.
   const sizes = useMemo(() => {
@@ -106,13 +105,13 @@ export function RollLayDialog({
     Object.fromEntries(sizes.map((z) => [z.id, { perPly: fromRatio[z.code.toUpperCase()] ? String(fromRatio[z.code.toUpperCase()]) : '', cut: '', rejected: '' }])),
   )
   const [rows, setRows] = useState<Row[]>(() =>
-    (givenRolls ?? []).map((r) => ({ packageId: r.id, code: r.code, held: r.qty, unit: r.unit, item: r.item, holder: r.holder, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' })),
+    (givenRolls ?? []).map((r) => ({ packageId: r.id, code: r.code, use: true, held: r.qty, unit: r.unit, item: r.item, holder: r.holder, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' })),
   )
-  const [scan, setScan] = useState('')
-  const [scanError, setScanError] = useState<string | null>(null)
   const [reasons, setReasons] = useState<Reason[]>([])
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
+  // Less than is still with the contractor: more to come keeps the issue open (23 Dec 2026).
+  const [moreToCome, setMoreToCome] = useState(true)
   // Rolls not of the colour's own fabric (a colour-wise BOM): a production manager's reason, kept on the lay.
   const [overrideReason, setOverrideReason] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
@@ -122,7 +121,6 @@ export function RollLayDialog({
   const [clientKey] = useState(newClientKey)
   // Save pressed with something missing: the list turns from a hint to a stop.
   const [tried, setTried] = useState(false)
-  const scanBox = useRef<HTMLInputElement>(null)
   const manager = can('production', 'approve')
 
   useEffect(() => {
@@ -156,15 +154,16 @@ export function RollLayDialog({
         const r = perSize[z.id ?? ''] ?? { perPly: '', cut: '', rejected: '' }
         return { sizeId: z.id, perPly: n(r.perPly), cut: r.cut === '' ? null : n(r.cut), rejected: r.rejected === '' ? null : n(r.rejected) }
       }),
-      rolls: rows.map((r) => ({ packageId: r.packageId, plies: n(r.plies), endBit: n(r.endBit), damage: n(r.damage), damageReasonId: r.damageReasonId || null, short: n(r.short) })),
+      rolls: rows.filter((r) => r.use).map((r) => ({ packageId: r.packageId, plies: n(r.plies), endBit: n(r.endBit), damage: n(r.damage), damageReasonId: r.damageReasonId || null, short: n(r.short) })),
       allowExcess: allowExcess && manager,
       fabricOverrideReason: overrideReason.trim() || null,
       notes: notes.trim() || null,
       clientKey,
+      moreToCome,
     }),
-    [issue, date, contractorId, marker, bundleSize, sizes, perSize, rows, allowExcess, manager, overrideReason, notes, clientKey],
+    [issue, date, contractorId, marker, bundleSize, sizes, perSize, rows, allowExcess, manager, overrideReason, notes, clientKey, moreToCome],
   )
-  const ready = rows.length > 0 && n(marker) > 0 && rows.every((r) => n(r.plies) > 0) && body.sizes.some((z) => z.perPly > 0)
+  const ready = rows.some((r) => r.use) && n(marker) > 0 && rows.every((r) => !r.use || n(r.plies) > 0) && body.sizes.some((z) => z.perPly > 0)
 
   // The server's own figures, a moment after each change.
   useEffect(() => {
@@ -187,34 +186,6 @@ export function RollLayDialog({
     }
   }, [body, ready, d.mo.id])
 
-  const addRoll = async () => {
-    const code = codeFromScan(scan)
-    if (!code) return
-    setScanError(null)
-    try {
-      const res = await api.get<{ data: { kind: string; id: string; code: string; title?: string; left?: { qty: number; unit: string } | null; holder?: { name: string } | null } }>(
-        `/scan/${encodeURIComponent(code)}`,
-      )
-      if (res.data.kind !== 'PACKAGE') {
-        setScanError(`${res.data.code} is not a roll.`)
-        return
-      }
-      if (rows.some((r) => r.packageId === res.data.id)) {
-        setScanError(`${res.data.code} is already listed.`)
-      } else {
-        const r = res.data
-        setRows((rs) => [
-          ...rs,
-          { packageId: r.id, code: r.code, held: r.left?.qty ?? null, unit: r.left?.unit ?? '', item: r.title ?? '', holder: r.holder?.name ?? null, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' },
-        ])
-      }
-      setScan('')
-    } catch (err) {
-      setScanError(err instanceof ApiError ? err.message : 'Could not read that code.')
-    } finally {
-      scanBox.current?.focus()
-    }
-  }
   const setRow = (i: number, patch: Partial<Row>) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, ...patch } : r)))
   const move = (i: number, by: number) =>
     setRows((rs) => {
@@ -226,10 +197,10 @@ export function RollLayDialog({
     })
 
   /** What it still needs before it can be worked out, in the order it is filled in. */
-  const noPlies = rows.filter((r) => !(n(r.plies) > 0)).map((r) => r.code)
+  const noPlies = rows.filter((r) => r.use && !(n(r.plies) > 0)).map((r) => r.code)
   const missing = [
     !(n(marker) > 0) && 'the length of one layer',
-    !rows.length && 'a roll',
+    !rows.some((r) => r.use) && 'a roll ticked',
     noPlies.length > 0 && `the layers on ${noPlies.join(', ')}`,
     !body.sizes.some((z) => z.perPly > 0) && 'the pieces per layer of each size',
   ].filter((x): x is string => !!x)
@@ -334,17 +305,17 @@ export function RollLayDialog({
         </div>
       </Section>
 
-      <Section icon={ScanLine} title="Fabric rolls">
+      <Section icon={Layers} title="Fabric rolls">
         <p className="text-muted-foreground mb-3 text-sm">
           {givenRolls?.length
-            ? `${givenRolls.length === 1 ? 'The roll' : `The ${givenRolls.length} rolls`} given with ${issue.cutOrderNumber}, in the order laid. For each roll, enter the layers cut from it and the fabric left over.`
-            : 'Scan each roll in the order it was laid on the table, then enter the layers cut from it and the fabric left over.'}
+            ? `${givenRolls.length === 1 ? 'The roll' : `The ${givenRolls.length} rolls`} with the contractor on ${issue.cutOrderNumber}, in the order laid. Tick each roll cut from now, and enter its layers and the fabric left over. A roll not ticked stays with the contractor for the next batch.`
+            : 'No rolls are with the contractor on this issue.'}
         </p>
         {rows.length > 0 && (
           <div className="border-border overflow-x-auto rounded-lg border">
             <table className="data-table w-full table-fixed text-sm" style={{ minWidth: anyDamage ? '56rem' : '48rem' }}>
               <colgroup>
-                <col style={{ width: '2.25rem' }} />
+                <col style={{ width: '3.25rem' }} />
                 <col />
                 <col style={{ width: '6rem' }} />
                 <col style={{ width: '5.5rem' }} />
@@ -353,11 +324,11 @@ export function RollLayDialog({
                 <col style={{ width: '6.5rem' }} />
                 {anyDamage && <col style={{ width: '10rem' }} />}
                 <col style={{ width: '6rem' }} />
-                <col style={{ width: '4.75rem' }} />
+                <col style={{ width: '4rem' }} />
               </colgroup>
               <thead>
                 <tr className="bg-secondary">
-                  <th>#</th>
+                  <th title="Cut from in this receipt">Use</th>
                   <th>Roll</th>
                   <th style={{ textAlign: 'right' }}>Given ({unit})</th>
                   <th style={{ textAlign: 'right' }}>Layers</th>
@@ -377,8 +348,10 @@ export function RollLayDialog({
                 {rows.map((r, i) => {
                   const f = figure(r.code)
                   return (
-                    <tr key={r.packageId}>
-                      <td className="text-muted-foreground tabular-nums">{i + 1}</td>
+                    <tr key={r.packageId} className={r.use ? '' : 'opacity-55'}>
+                      <td>
+                        <input type="checkbox" className="accent-primary h-4 w-4" checked={r.use} onChange={(e) => setRow(i, { use: e.target.checked })} aria-label={`Use ${r.code}`} />
+                      </td>
                       <td className="min-w-0">
                         <span className="block truncate font-mono text-xs font-semibold" title={r.code}>
                           {r.code}
@@ -390,7 +363,7 @@ export function RollLayDialog({
                       </td>
                       <td className="text-right tabular-nums">{r.held != null ? m(r.held) : f ? m(f.received) : dash}</td>
                       <td>
-                        <StepInput className={numberBox} value={r.plies} placeholder="0" onValueChange={(v) => setRow(i, { plies: v })} aria-label={`${r.code} plies`} />
+                        <StepInput className={numberBox} value={r.use ? r.plies : ''} placeholder={r.use ? '0' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { plies: v })} aria-label={`${r.code} plies`} />
                       </td>
                       <td className="text-right tabular-nums">
                         {f ? (
@@ -403,10 +376,10 @@ export function RollLayDialog({
                         )}
                       </td>
                       <td>
-                        <StepInput decimals className={numberBox} value={r.endBit} placeholder="0.00" onValueChange={(v) => setRow(i, { endBit: v })} aria-label={`${r.code} end-bit`} />
+                        <StepInput decimals className={numberBox} value={r.use ? r.endBit : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { endBit: v })} aria-label={`${r.code} end-bit`} />
                       </td>
                       <td>
-                        <StepInput decimals className={numberBox} value={r.damage} placeholder="0.00" onValueChange={(v) => setRow(i, { damage: v })} aria-label={`${r.code} damaged`} />
+                        <StepInput decimals className={numberBox} value={r.use ? r.damage : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { damage: v })} aria-label={`${r.code} damaged`} />
                       </td>
                       {anyDamage && (
                         <td>
@@ -425,7 +398,7 @@ export function RollLayDialog({
                         </td>
                       )}
                       <td>
-                        <StepInput decimals className={numberBox} value={r.short} placeholder="0.00" onValueChange={(v) => setRow(i, { short: v })} aria-label={`${r.code} short`} />
+                        <StepInput decimals className={numberBox} value={r.use ? r.short : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { short: v })} aria-label={`${r.code} short`} />
                       </td>
                       <td className="whitespace-nowrap text-right">
                         {rows.length > 1 && (
@@ -438,9 +411,6 @@ export function RollLayDialog({
                             </button>
                           </>
                         )}
-                        <button type="button" className="btn-ghost h-7 px-1" title="Take it off" onClick={() => setRows((rs) => rs.filter((_, k) => k !== i))}>
-                          <Trash2 size={13} />
-                        </button>
                       </td>
                     </tr>
                   )
@@ -465,35 +435,6 @@ export function RollLayDialog({
             )}
           </div>
         )}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <input
-            ref={scanBox}
-            className="form-input h-9 w-72 font-mono text-sm"
-            value={scan}
-            onChange={(e) => setScan(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                void addRoll()
-              }
-            }}
-            placeholder={givenRolls?.length ? 'Scan another roll' : 'Scan or type a roll'}
-            aria-label="Scan a roll"
-            autoFocus={!givenRolls?.length}
-          />
-          <button type="button" className="btn-secondary h-9 text-sm" onClick={() => void addRoll()} disabled={!scan.trim()}>
-            <ScanLine size={14} /> Add roll
-          </button>
-          {scanError && <span className="warn-text text-sm">{scanError}</span>}
-          {onOtherColours && (
-            <span className="text-muted-foreground ml-auto text-sm">
-              Cut on the same table with other colours?{' '}
-              <button type="button" className="text-primary font-semibold hover:underline" onClick={onOtherColours}>
-                Add other colours
-              </button>
-            </span>
-          )}
-        </div>
       </Section>
 
       <Section icon={Boxes} title="Pieces received, by size">
@@ -557,6 +498,16 @@ export function RollLayDialog({
           </table>
         </div>
         <p className="text-muted-foreground mt-2 text-xs">Expected is the layers × per layer. Leave Received empty when it is the same as expected.</p>
+        {preview && (
+          <MoreToComeChoice
+            issueNo={issue.cutOrderNumber}
+            withCutter={issue.plannedPieces}
+            receiving={preview.totals.pieces}
+            cutter={issue.cutterName}
+            moreToCome={moreToCome}
+            onChange={setMoreToCome}
+          />
+        )}
         {manager && (
           <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" className="accent-primary" checked={allowExcess} onChange={(e) => setAllowExcess(e.target.checked)} />

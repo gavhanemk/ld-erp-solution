@@ -5614,12 +5614,19 @@ model CuttingOrder {
   /// 2026-12-15-opening-wip-on-floor-design.md §7): a cutting order in name only, so its bundles
   /// keep the required cutting link; it cuts nothing and its pieces are never costed as fabric.
   isOpening       Boolean            @default(false)
+  /// A batch of cut pieces received against an issue to a cutting contractor (the owner, 23 Dec 2026):
+  /// the issue it came back against, which stays open with what is still to come. Empty on the issue
+  /// itself and on a cutting received in one go.
+  receiptOfId     String?
+  receiptOf       CuttingOrder?      @relation("CuttingReceipts", fields: [receiptOfId], references: [id])
+  receipts        CuttingOrder[]     @relation("CuttingReceipts")
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
   layRolls  CuttingLayRoll[]
 
   @@index([layGroup])
+  @@index([receiptOfId])
   @@map("cutting_orders")
 }
 

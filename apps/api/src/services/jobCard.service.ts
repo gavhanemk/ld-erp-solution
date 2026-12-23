@@ -793,6 +793,8 @@ export async function jobCardDetail(db: Db, id: string) {
         // Laid with other colours of the order (docs/16 §23): the lay's number.
         layGroup: true,
         rollsRecorded: true,
+        // A batch received against an issue to a cutting contractor: the issue (23 Dec 2026).
+        receiptOfId: true,
         cutDate: true,
         updatedAt: true,
         status: true,

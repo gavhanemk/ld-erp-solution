@@ -6,7 +6,6 @@ import { api } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { CutterReceiveDialog } from './CutterReceiveDialog'
 import { RollLayDialog, type GivenRoll } from './RollLayDialog'
-import { MultiColourLayDialog } from './MultiColourLayDialog'
 import type { JobCardCutting, JobCardDetail } from './types'
 
 /*
@@ -17,10 +16,11 @@ import type { JobCardCutting, JobCardDetail } from './types'
  *   issue — not again), each roll's plies, end-bit, damage and short. Received any other way they would stay
  *   with the contractor with nothing recorded against them.
  * - No rolls (fabric not tracked on the floor): the totals form — fabric given, used, cut waste, left over.
- * - Several colours cut on one table: "Add other colours" in the rolls form turns the same window into the
- *   several-colours form; "Only this colour" turns it back.
+ * - Rolls are not scanned here (the owner, 23 Dec 2026: scanned once, at the store's issue): each roll handed
+ *   over is ticked when cut from in this receipt; one not ticked stays with the contractor for a later batch.
  *
- * The three forms are the ones there were, so what each saves and checks is unchanged.
+ * The two forms are the ones there were, so what each saves and checks is unchanged; several colours laid on
+ * one table are no longer offered here (the owner, 23 Dec 2026).
  */
 export function ReceiveCutDialog({
   d,
@@ -34,7 +34,6 @@ export function ReceiveCutDialog({
   onSaved: (message: string, cuttingIds: string[]) => void
 }) {
   const [rolls, setRolls] = useState<GivenRoll[] | null>(null)
-  const [together, setTogether] = useState(false)
 
   useEffect(() => {
     let on = true
@@ -68,11 +67,8 @@ export function ReceiveCutDialog({
       </FormFrame>
     )
   }
-  if (together) {
-    return <MultiColourLayDialog moId={d.mo.id} startIssueId={issue.id} onClose={onClose} onBack={() => setTogether(false)} onSaved={onSaved} />
-  }
   if (rolls.length) {
-    return <RollLayDialog d={d} issue={issue} givenRolls={rolls} onClose={onClose} onOtherColours={() => setTogether(true)} onSaved={(message, id) => onSaved(message, [id])} />
+    return <RollLayDialog d={d} issue={issue} givenRolls={rolls} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
   }
   return <CutterReceiveDialog d={d} issue={issue} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
 }

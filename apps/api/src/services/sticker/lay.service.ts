@@ -63,6 +63,8 @@ export const laySchema = z.object({
   fabricOverrideReason: z.string().trim().max(300).nullish(),
   notes: z.string().trim().max(1000).nullish(),
   clientKey: z.string().trim().max(100).nullish(),
+  /** Received against an issue with more still to come: saved as a batch of it, the issue kept open (23 Dec 2026). */
+  moreToCome: z.boolean().optional(),
 })
 export type LayInput = z.infer<typeof laySchema>
 
@@ -328,6 +330,7 @@ export async function saveLay(tx: Db, moId: string, data: LayInput, userId: stri
       fabricOverrideReason: data.fabricOverrideReason ?? null,
       notes: data.notes ?? null,
       clientKey: data.clientKey ?? null,
+      moreToCome: data.moreToCome,
       // The lay's own cutter, when picked from the master (R23); else the cutting step's.
       ...(contractor ? { contractorId: contractor.id } : {}),
     } as Parameters<typeof createCutting>[2],
