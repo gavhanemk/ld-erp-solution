@@ -128,8 +128,27 @@ async function main() {
     })
   const approveAndIssue = async (mrId: string) => {
     const ap = await call('PATCH', `/inventory/requisitions/${mrId}/approve`, {})
-    const mr = await prisma.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { lines: { select: { id: true } } } })
-    const is = await call('POST', `/inventory/requisitions/${mrId}/issue`, { lines: mr.lines.map((l) => ({ lineId: l.id, issueQty: 2 })) })
+    const mr = await prisma.materialRequisition.findUniqueOrThrow({ where: { id: mrId }, select: { lines: { select: { id: true, itemId: true, ownership: true, ownerCustomerId: true } } } })
+    let is = await call('POST', `/inventory/requisitions/${mrId}/issue`, { lines: mr.lines.map((l) => ({ lineId: l.id, issueQty: 2 })) })
+    // Stickered fabric is issued by its sticker, never a typed quantity (sticker issuing, #206): the oldest, 2 in all.
+    if (is.status === 400 && is.body?.code === 'SCAN_TO_ISSUE') {
+      for (const l of mr.lines) {
+        let left = 2
+        // Central stickers first: the issue draws them into the order's brand (older demo stickers name a brand that holds none).
+        const pkgs = await prisma.stockPackage.findMany({
+          where: { itemId: l.itemId, warehouseId: fabricStore.id, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, status: 'IN_STOCK', grade: { notIn: ['R', 'Q'] }, qty: { gt: 0 } },
+          orderBy: [{ brandId: { sort: 'asc', nulls: 'first' } }, { createdAt: 'asc' }, { code: 'asc' }],
+          select: { id: true, qty: true },
+        })
+        for (const p of pkgs) {
+          if (left <= 0.0005) break
+          const qty = Math.min(left, Number(p.qty))
+          is = await call('POST', `/packages/${p.id}/issue`, { mrId, lineId: l.id, qty, fifoReason: 'ZZTEST: central stock, for the order’s brand', requestId: `zz-dmo-${Date.now()}-${Math.random().toString(36).slice(2, 10)}` })
+          if (!okay(is)) break
+          left = Math.round((left - qty) * 1000) / 1000
+        }
+      }
+    }
     return { ap, is }
   }
   const issuedOut = (mrId: string) => prisma.stockLedger.findMany({ where: { referenceId: mrId, outQty: { gt: 0 } }, select: { itemId: true, ownership: true, ownerCustomerId: true, outQty: true } })
