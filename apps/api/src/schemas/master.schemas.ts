@@ -418,6 +418,10 @@ export const createStyleSchema = z.object({
   // brandType alone is still taken, from an import or an older screen.
   brandId: z.string().min(1).optional().nullable(),
   brandType: BrandTypeEnum.optional(),
+  // The brand of ours its pieces are coded under (VHA-SH-2701-…), for a style
+  // under a customer's brand; one of our own brands is its own. Empty: the
+  // default (lib/productCode).
+  inHouseBrandId: z.string().optional().nullable(),
   category: z.string().max(100).optional().nullable(),
   collarType: z.string().max(100).optional().nullable(),
   sleeveType: z.string().max(100).optional().nullable(),

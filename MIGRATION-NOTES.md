@@ -7,6 +7,28 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 23 Dec 2026 — Every style gets its In House Brand and product code
+
+**Migration:** `20261223130000_style_in_house_brand_product_code`
+**Branch:** `feat/barcode-labelling`
+
+**What it changes:** additive, but it writes the two new columns on every existing style row.
+- `styles.inHouseBrandId` (nullable, link to `brands`, set null when the brand is deleted, indexed): the brand of ours
+  whose code a style's pieces carry (VHA-SH-2701-BL-M-000123). Filled with the style's own brand where that is one of
+  ours, else the default in-house brand (LD Cotton Mills).
+- `styles.productCode` (nullable, unique): the style part of the product code (SH-2701), the style code without its
+  leading LDCM or brand code, oldest style first. A later style whose short form is taken keeps its whole code
+  (VH-SH-2601), then gets -2, -3.
+
+**On live:** not applied. It goes on live before the branch's PR is merged (backup, `migrate status`, `migrate
+deploy`), only when the owner says so, and the question says that it fills these two columns on every live style.
+Safe against the running code. Test copy `lderp_restore_thread_test`: applied.
+
+**To do after:** nothing; new styles get both when they are saved, and an older style without a product code gets
+one the first time its pieces are tagged.
+
+---
+
 ## 23 Dec 2026 — Job Work Out audit fixes
 
 **Migrations:** `20261223100000_job_work_audit_fixes`, then `20261223100100_job_work_order_stitches`

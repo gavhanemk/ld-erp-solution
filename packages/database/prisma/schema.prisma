@@ -1122,7 +1122,9 @@ model Brand {
   quotations          SalesQuotation[] @relation("QuoteBrand")
   /// Quotations made for this customer's brand (an Outside Brand): a reference only.
   outsideBrandQuotes  SalesQuotation[] @relation("QuoteOutsideBrand")
-  styles              Style[]
+  styles              Style[]          @relation("StyleBrand")
+  /// Styles whose pieces carry this brand's code: its own, and customers' styles it makes.
+  inHouseStyles       Style[]          @relation("StyleInHouseBrand")
   costCentre          CostCentre?
   purchaseOrders      PurchaseOrder[]  @relation("PurchaseOrderBrand")
   stockRows           StockLedger[]        @relation("StockLedgerBrand")
@@ -1579,7 +1581,17 @@ model Style {
   /// The brand from the Brands master it is made under; brandType follows
   /// from that brand's kind.
   brandId     String?
-  brand       Brand?     @relation(fields: [brandId], references: [id])
+  brand       Brand?     @relation("StyleBrand", fields: [brandId], references: [id])
+  /// Which of our own brands its pieces belong to (23 Dec 2026): a style made
+  /// under a customer's brand (RAYMOND) is still coded as ours. Its pieces'
+  /// codes start with this brand's code (LDCM, VHA); a style under one of our
+  /// own brands has that brand here (lib/productCode).
+  inHouseBrandId String?
+  inHouseBrand   Brand?  @relation("StyleInHouseBrand", fields: [inHouseBrandId], references: [id], onDelete: SetNull)
+  /// The style's part of its pieces' product code (SH-2701): its code without
+  /// the leading company or brand part, worked out once and never changed, so
+  /// codes printed for life stay true (lib/productCode).
+  productCode String?    @unique
   category    String?
   collarType  String?
   sleeveType  String?
@@ -1628,6 +1640,7 @@ model Style {
 
   @@index([code])
   @@index([brandId])
+  @@index([inHouseBrandId])
   @@index([stage])
   @@index([fabricItemId])
   @@index([assignedRoutingId])

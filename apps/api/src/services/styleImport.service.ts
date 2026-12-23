@@ -4,6 +4,7 @@ import { AppError } from '../middleware/errorHandler'
 import { addDropdowns, addHowToSheet, addTemplateSheet, readSheetRows, type SheetColumn } from '../lib/sheet'
 import { createStyleSchema } from '../schemas/master.schemas'
 import { colourMaster } from '../lib/styleColours'
+import { ensureProductCode, resolveInHouseBrand } from '../lib/productCode'
 import { labelKey, listValues, STYLE_FABRIC_WHERE, STYLE_LISTS, STYLE_LIST_KEYS, type StyleList } from '../lib/styleLists'
 
 /**
@@ -322,11 +323,14 @@ export async function runImport(plans: Resolved[]) {
       const created: Array<{ code: string; name: string }> = []
       for (const p of plans) {
         if (!p.create) continue
+        // Coded under the brand of ours it belongs to, with its product code made once (lib/productCode).
+        const inHouseBrandId = await resolveInHouseBrand(tx, { brandId: p.create.brandId as string | null | undefined }, null)
         const s = await tx.style.create({
-          data: p.create as Parameters<typeof tx.style.create>[0]['data'],
-          select: { code: true, name: true },
+          data: { ...p.create, inHouseBrandId } as Parameters<typeof tx.style.create>[0]['data'],
+          select: { id: true, code: true, name: true },
         })
-        created.push(s)
+        await ensureProductCode(tx, s.id)
+        created.push({ code: s.code, name: s.name })
       }
       return created
     },
