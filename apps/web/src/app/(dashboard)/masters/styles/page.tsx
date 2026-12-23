@@ -17,6 +17,8 @@ interface Style {
   season: string | null
   brandType: 'LD_COTTON_MILLS' | 'VHAGAR' | 'CUSTOM'
   brand?: { id: string; name: string } | null
+  /** Which of our own brands its pieces are coded under; the Brand itself when that is ours. */
+  inHouseBrand?: { id: string; name: string; code: string | null } | null
   category: string | null
   collarType: string | null
   sleeveType: string | null
@@ -58,9 +60,17 @@ const baseColumns: Column<Style>[] = [
     key: 'brandType',
     header: 'Brand',
     render: (s) => (
-      <span className={cn('whitespace-nowrap text-[13px]', s.brandType === 'VHAGAR' && 'vhagar-accent font-bold')}>
-        {s.brand?.name ?? BRAND_LABEL[s.brandType] ?? s.brandType}
-      </span>
+      <div className="text-[13px]">
+        <div className={cn('whitespace-nowrap', s.brandType === 'VHAGAR' && 'vhagar-accent font-bold')}>
+          {s.brand?.name ?? BRAND_LABEL[s.brandType] ?? s.brandType}
+        </div>
+        {/* A customer's style: the brand of ours its pieces are coded under, by the code they start with. */}
+        {s.inHouseBrand && s.inHouseBrand.id !== s.brand?.id && (
+          <div className="text-muted-foreground" title={`In House Brand: ${s.inHouseBrand.name}`}>
+            In-house: {s.inHouseBrand.code ?? s.inHouseBrand.name}
+          </div>
+        )}
+      </div>
     ),
   },
   {
