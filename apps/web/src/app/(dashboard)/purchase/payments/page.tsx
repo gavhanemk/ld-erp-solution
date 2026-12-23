@@ -13,10 +13,12 @@ import {
   Trash2,
   Undo2,
   Printer,
+  Wallet,
 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { RecordPaymentDialog, type PayableBill } from '@/components/purchase/RecordPaymentDialog'
 import { BookPaymentDialog } from '@/components/purchase/BookPaymentDialog'
+import { PayAdvanceDialog } from '@/components/purchase/PayAdvanceDialog'
 import { BillFilesDialog, billFiles } from '@/components/purchase/BillDetail'
 import { FilesCell } from '@/components/tables/FilesCell'
 import { RowPanel } from '@/components/tables/RowPanel'
@@ -380,6 +382,7 @@ export default function SupplierPaymentsPage() {
   const [to, setTo] = useState('')
   const [paying, setPaying] = useState<OutstandingBill | null>(null)
   const [booking, setBooking] = useState(false)
+  const [payingAdvance, setPayingAdvance] = useState(false)
   const [busy, setBusy] = useState(false)
   const canDelete = useCanDeletePurchase()
 
@@ -741,6 +744,12 @@ export default function SupplierPaymentsPage() {
             onReport={tab === 'outstanding' ? exportReport : undefined}
             disabled={loading}
           />
+          {/* Money paid before there is a bill to pay (Supplier Advances, 23 Dec 2026) —
+            secondary, and no hotkey of its own: Book Payment keeps Alt+N. */}
+          <button className="btn-secondary" onClick={() => setPayingAdvance(true)}>
+            <Wallet size={15} />
+            Pay advance
+          </button>
           {/* Several bills of one supplier at once (owner, 10 Dec 2026). */}
           <button className="btn-primary" onClick={() => setBooking(true)} data-hotkey="new">
             <IndianRupee size={15} />
@@ -1538,6 +1547,18 @@ export default function SupplierPaymentsPage() {
           onClose={() => setBooking(false)}
           onSaved={(msg) => {
             setBooking(false)
+            setError(null)
+            setMessage(msg)
+            void load()
+          }}
+        />
+      )}
+
+      {payingAdvance && (
+        <PayAdvanceDialog
+          onClose={() => setPayingAdvance(false)}
+          onSaved={(msg) => {
+            setPayingAdvance(false)
             setError(null)
             setMessage(msg)
             void load()
