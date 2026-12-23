@@ -38,6 +38,7 @@ import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave,
 import { assertNoVariantParents, canBecomeParent, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { isFabricCategory, ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { bomNotYetApprovable } from '../lib/styleStage'
+import { styleColourRows, withStyleSummary } from '../lib/styleSummary'
 import { colourCheck, colourMaster, useMasterSpelling } from '../lib/styleColours'
 import {
   addUsedOnStyles,
@@ -135,6 +136,7 @@ import {
   updateWorkstationSchema,
   gstin,
   stateCode,
+  BOM_COLOURS_MAX,
 } from '../schemas/master.schemas'
 
 const ITEM_GROUPS = new Set(['RAW_MATERIALS', 'SEMI_FINISHED', 'FINISHED_GOODS', 'FIXED_ASSETS', 'EXPENSES'])
@@ -1552,6 +1554,11 @@ router.get('/styles/routing-choices', readStyleForm, async (req, res) => {
   res.json({ success: true, data: { own: own.map(choiceOf), shared: shared.map(choiceOf) } })
 })
 
+/** A style's colours, each with what its BOM gives it, its item and barcodes: the table opened under it on the list. */
+router.get('/styles/:id/colours', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await styleColourRows(prisma, req.params.id, maySeeCosts(req.user)) })
+})
+
 // How a style is saved lives in lib/styleSave, which a sample's style uses too (14 Dec 2026).
 
 router.use(
@@ -1566,6 +1573,9 @@ router.use(
     sortableFields: ['name', 'code', 'createdAt', 'season'],
     defaultSort: { field: 'code', order: 'asc' },
     include: styleInclude,
+    // The Styles list's figures (sizes, BOM, routing, MRP; cost and price for those who may see costs), worked out
+    // only when the list asks (`summary=true`): the style pickers on orders and BOMs read this list too, and need none.
+    afterRead: async (rows, req) => (req.query.summary === 'true' ? withStyleSummary(prisma, rows, maySeeCosts(req.user)) : rows),
     // A new style, its code and (when made on its form) its routing, in one
     // transaction: the code is taken from its run's counter there (LDCM-SH-2701,
     // 12 Dec 2026), so a save that fails gives the number back. A code given
@@ -4358,13 +4368,14 @@ router.get('/bom', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
 const similaritySchema = z.object({
   styleId: z.string().optional(), color: z.string().nullable().optional(), excludeId: z.string().optional(),
   // Every colour ticked on the new BOM (21 Dec 2026): a style BOM is the same target when it covers any of them.
-  colors: z.array(z.string()).max(60).optional(),
+  colors: z.array(z.string()).max(BOM_COLOURS_MAX).optional(),
   lines: z.array(z.object({ componentItemId: z.string().min(1), departmentId: z.string().nullable().optional(),
     component: z.string().nullable().optional(), qtyPerUnit: z.number().finite().min(0),
     wastagePercent: z.number().finite().min(0).max(100).optional(), unitCost: z.number().finite().min(0).nullable(),
     sizes: z.array(z.object({ sizeId: z.string(), qtyPerUnit: z.number().finite().min(0) })).optional(),
-    colors: z.array(z.string()).max(60).optional(),
-  })).max(200),
+    colors: z.array(z.string()).max(BOM_COLOURS_MAX).optional(),
+    // A colour-wise material has a line a colour: four of them on a 61-colour BOM is already past 200.
+  })).max(2000),
 })
 router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const input = similaritySchema.parse(req.body)
