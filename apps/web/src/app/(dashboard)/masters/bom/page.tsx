@@ -521,27 +521,32 @@ export default function BomPage() {
             <table className="data-table table-compact min-w-full">
               <thead>
                 <tr className="bg-secondary">
+                  {/*
+                   * Text first, figures together at the right (23 Dec 2026, the owner: headings left and right in
+                   * turn looked untidy). Each heading sits over its figures, as asked on 28 Nov; the count is
+                   * centred; figure columns are as wide as their figures (width 1%), the text ones take the rest.
+                   */}
                   <th style={{ width: 44 }} />
                   <th className="whitespace-nowrap">Colour · version</th>
                   <th className="whitespace-nowrap">Status</th>
-                  <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
+                  <th className="whitespace-nowrap">Approved</th>
+                  <th className="whitespace-nowrap" style={{ textAlign: 'center', width: '1%' }}>
                     Components
                   </th>
-                  <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
+                  <th className="whitespace-nowrap" style={{ textAlign: 'right', width: '1%' }}>
                     Material / pc
                   </th>
                   {canCost && (
-                    <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
+                    <th className="whitespace-nowrap" style={{ textAlign: 'right', width: '1%' }}>
                       Cost / pc
                     </th>
                   )}
                   {canCost && (
-                    <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
+                    <th className="whitespace-nowrap" style={{ textAlign: 'right', width: '1%' }}>
                       Selling price
                     </th>
                   )}
-                  <th className="whitespace-nowrap">Approved</th>
-                  <th />
+                  <th style={{ width: '1%' }} />
                 </tr>
               </thead>
               <tbody>
@@ -812,7 +817,18 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
           {!bom.isActive && <span className="badge-danger ml-1.5">Not offered</span>}
           <div className="mt-0.5 text-[11px] text-muted-foreground">{MEANS[bom.status] ?? ''}</div>
         </td>
-        <td className="whitespace-nowrap text-right tabular-nums">{n}</td>
+        {/* Who approved it, with the text columns; the figures follow together. */}
+        <td className="whitespace-nowrap text-xs">
+          {bom.approvedBy ? (
+            <>
+              <div className="text-foreground">{bom.approvedBy.name}</div>
+              {bom.approvedAt && <div className="text-muted-foreground">{formatDate(bom.approvedAt)}</div>}
+            </>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </td>
+        <td className="whitespace-nowrap text-center tabular-nums">{n}</td>
         <td className="whitespace-nowrap text-right font-mono text-sm">
           {materialShown}
           {byColour && <div className="font-sans text-[11px] text-muted-foreground">by colour</div>}
@@ -839,16 +855,6 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
             )}
           </td>
         )}
-        <td className="whitespace-nowrap text-xs">
-          {bom.approvedBy ? (
-            <>
-              <div className="text-foreground">{bom.approvedBy.name}</div>
-              {bom.approvedAt && <div className="text-muted-foreground">{formatDate(bom.approvedAt)}</div>}
-            </>
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          )}
-        </td>
         <td className="whitespace-nowrap text-right">
           <div className="flex justify-end gap-1.5">
             {mayApprove ? (

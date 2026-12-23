@@ -135,16 +135,17 @@ export function StyleColoursPanel({ styleId }: { styleId: string }) {
     { value: 'noItem', label: 'No item yet', count: counts.noItem },
     { value: 'noBarcodes', label: 'Barcodes missing', count: counts.noBarcodes },
   ]
-  // Fixed widths for the short columns; the two material columns share what is left.
-  const cols: Array<{ label: string; width?: string; right?: boolean }> = [
+  // Fixed widths for the short columns; the two material columns share what is left. Text first, then the figures
+  // together (23 Dec 2026, the owner: headings left and right in turn looked untidy): money right, counts centred.
+  const cols: Array<{ label: string; width?: string; align?: 'right' | 'center' }> = [
     { label: 'Colour', width: '11rem' },
     ...(bomColumn ? [{ label: 'BOM', width: '10rem' }] : []),
     { label: 'Its fabric' },
     { label: 'Its other materials' },
-    ...(data.seesCosts ? [{ label: 'Cost / pc', width: '7rem', right: true }, { label: 'Price', width: '6rem', right: true }] : []),
     { label: 'Finished item', width: '9rem' },
-    { label: 'SKUs', width: '4.5rem', right: true },
-    { label: 'Barcodes', width: '6rem', right: true },
+    ...(data.seesCosts ? [{ label: 'Cost / pc', width: '7rem', align: 'right' as const }, { label: 'Price', width: '6rem', align: 'right' as const }] : []),
+    { label: 'SKUs', width: '4.5rem', align: 'center' as const },
+    { label: 'Barcodes', width: '6rem', align: 'center' as const },
   ]
   const note = [
     `${total} ${total === 1 ? 'colour' : 'colours'} on ${data.style.code}`,
@@ -203,7 +204,7 @@ export function StyleColoursPanel({ styleId }: { styleId: string }) {
         <thead className="sticky top-0 z-10">
           <tr>
             {cols.map((c) => (
-              <th key={c.label} className={c.right ? 'text-right' : undefined}>
+              <th key={c.label} className={c.align === 'right' ? 'text-right' : c.align === 'center' ? 'text-center' : undefined}>
                 {c.label}
               </th>
             ))}
@@ -264,6 +265,7 @@ export function StyleColoursPanel({ styleId }: { styleId: string }) {
                   Not on the BOM yet
                 </td>
               )}
+              <td className="truncate">{r.item ? <span className="font-mono">{r.item.code}</span> : <span className="text-amber-600">No item yet</span>}</td>
               {data.seesCosts && (
                 <td className="text-right tabular-nums">
                   {r.cost != null ? rupee(r.cost) : r.bom ? <span className="text-muted-foreground">not costed</span> : dash}
@@ -274,9 +276,8 @@ export function StyleColoursPanel({ styleId }: { styleId: string }) {
                   {r.price != null ? rupee(r.price) : r.bom ? <span className="text-muted-foreground font-normal">not priced</span> : dash}
                 </td>
               )}
-              <td className="truncate">{r.item ? <span className="font-mono">{r.item.code}</span> : <span className="text-amber-600">No item yet</span>}</td>
-              <td className="text-right tabular-nums">{r.item ? r.skus : dash}</td>
-              <td className="text-right tabular-nums">
+              <td className="text-center tabular-nums">{r.item ? r.skus : dash}</td>
+              <td className="text-center tabular-nums">
                 {r.item ? <span className={r.barcodes < r.skus ? 'text-amber-600' : undefined}>{r.barcodes} of {r.skus}</span> : dash}
               </td>
             </tr>
