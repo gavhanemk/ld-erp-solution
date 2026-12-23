@@ -12,6 +12,7 @@ import { ITEM_SHADE } from '../lib/fabric'
 import { amountInWords, getPrintHeader } from '../lib/printData'
 import { nextDocumentNumber } from '../lib/docNumber'
 import { balanceOf, recordMovement } from '../services/stock.service'
+import { putBackOnStickers } from '../services/sticker/putBack.service'
 import { billLineShare } from '../services/brandStock.service'
 import { assertSampleStoreLines } from '../services/sampleSourcing.service'
 import { assertPoolsHold, lockRequests, requestsOfBillLines } from '../services/samplePool.service'
@@ -834,6 +835,19 @@ async function cancelReturnWithin(
       grade: m.grade,
       notes: `${before.returnNumber} cancelled — goods back in stock${m.grade === REJECTED_GRADE ? ', held as rejected' : ''}`,
       earlierDate: 'move-up',
+    })
+    // Back on the stickers the labels window took down for it, with their code and lot (22 Dec 2026, the owner: same sticker for life).
+    await putBackOnStickers(tx, {
+      takenBy: { referenceType: 'PurchaseReturn', referenceIds: [before.id] },
+      itemId: m.itemId,
+      ownership: 'OWNED',
+      ownerCustomerId: null,
+      brandId: m.brandId,
+      grade: m.grade,
+      warehouseId: m.warehouseId,
+      qty: Number(m.outQty),
+      by: { referenceType: 'PURCHASE_RETURN_CANCELLED', referenceId: before.id, referenceNumber: before.returnNumber, notes: `${before.returnNumber} cancelled: back on its own sticker` },
+      userId: user.id,
     })
   }
   // The check that rejected them counts them as held again.

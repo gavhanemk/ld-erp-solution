@@ -5,6 +5,7 @@ import { recordMovement, sharesOf } from './stock.service'
 import { afterAdjustmentDecided } from './garmentHooks.service'
 import { afterCountDecided } from './stockCountHooks.service'
 import { autoStickers } from './stickers.service'
+import { inwardLotKey, lotsForInward } from '../lib/inwardLots'
 
 /**
  * A stock adjustment is a count the store keeper made; it changes stock only
@@ -139,9 +140,35 @@ export async function approveAdjustmentIn(tx: Prisma.TransactionClient, id: stri
     )
   }
 
+  /*
+   * A stock-in's lots (22 Dec 2026, the owner: every inward's material its own unique lot): its own from the SILOT
+   * series (SILOT-2627-00001), each material on it — each customer's apart — a lot under that (-01, -02) in the lots
+   * register, on its stock and so on its stickers. Not a garment counted by size (its tags and bundle trace it), nor
+   * a fixed asset (a tag and serial, not a lot). A count that finds more is not a stock-in: it gets none.
+   */
+  let lotOf = new Map<string, string>()
+  if (before.kind === 'STOCK_IN') {
+    const fixed = new Set(
+      (await tx.item.findMany({ where: { id: { in: before.lines.map((l) => l.itemId) }, type: 'FIXED_ASSET' }, select: { id: true } })).map((i) => i.id),
+    )
+    const lots = await lotsForInward(tx, {
+      series: 'SILOT',
+      date: before.adjustmentDate,
+      sourceType: 'STOCK_IN',
+      sourceId: before.id,
+      userId,
+      materials: before.lines
+        .filter((l) => Number(l.difference) > 0 && !l.sizeId && !fixed.has(l.itemId))
+        .map((l) => ({ itemId: l.itemId, customerId: l.ownership === 'CUSTOMER_OWNED' ? l.ownerCustomerId : null, qty: Number(l.difference) })),
+    })
+    if (lots.entryLot) await tx.stockAdjustment.update({ where: { id: before.id }, data: { lotNo: lots.entryLot, lotSeq: lots.count } })
+    lotOf = lots.lotOf
+  }
+
   for (const line of before.lines) {
     const difference = Number(line.difference)
     if (difference === 0) continue
+    const lotNo = difference > 0 ? (lotOf.get(inwardLotKey({ itemId: line.itemId, customerId: line.ownership === 'CUSTOMER_OWNED' ? line.ownerCustomerId : null })) ?? null) : null
     const owner = line.ownership === 'CUSTOMER_OWNED' ? ` (${line.ownerCustomer?.name ?? 'customer'}'s)` : ''
     // A gain is central stock; a shortage comes off the shares as `shortageShares` sets out.
     const parts = difference > 0 ? [{ brandId: null as string | null, qty: Math.abs(difference) }] : await shortageShares(tx, before.id, before.warehouseId, line)
@@ -163,6 +190,8 @@ export async function approveAdjustmentIn(tx: Prisma.TransactionClient, id: stri
       // A stock-in reads as one in the ledger and the reports, not as a count.
       referenceType: before.kind === 'STOCK_IN' ? 'STOCK_IN' : 'STOCK_ADJUSTMENT',
       referenceId: before.id,
+      // Its lot, so its stickers carry it.
+      batchNumber: lotNo,
       transactionDate: before.adjustmentDate,
       notes: `${before.adjustmentNumber}${owner}${brandWord}: ${before.reason}`,
       // Approved now: entered just after the last movement if its count date is earlier.

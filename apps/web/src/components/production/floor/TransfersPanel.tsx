@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowRight, ClipboardCheck, ExternalLink, Printer, Scale, Search, Undo2 } from 'lucide-react'
+import { AlertCircle, ArrowRight, ClipboardCheck, ExternalLink, Printer, Scale, Search, Truck, Undo2 } from 'lucide-react'
 import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { formatDate } from '@/lib/utils'
@@ -16,6 +16,21 @@ import { BrandTag } from '@/components/sales/brand'
 import { TransferDetailDialog, mayTakeBack, type TransferRow } from '@/components/production/floor/TransferDetailDialog'
 import { pcs, sheetHref, type FlowTransfer, type JobCardDetail } from '@/components/production/floor/types'
 import { moCustomer } from '@/components/production/moCustomer'
+import { TransportDialog } from '@/components/inventory/jobWorkOrders/TransportDialog'
+
+/** A challan to a unit, as the list reads it: its transport and the e-way check kept on it. */
+type WithTransport = TransferRow & {
+  transporter?: string | null
+  lrNumber?: string | null
+  lrDate?: string | null
+  eWayBillNo?: string | null
+  eWayBillDate?: string | null
+  eWayRequired?: boolean | null
+  eWayReason?: string | null
+}
+const transportOf = (t: TransferRow) => t as WithTransport
+/** A challan to a unit that has not been cancelled: its transport and e-way bill can be added or put right. */
+const takesTransport = (t: TransferRow) => !!t.vendor && t.status !== 'CANCELLED' && can('production', 'edit')
 
 /**
  * Production Floor's "Job cards" and "Transfer cards" tabs (until 12 Nov 2026
@@ -120,6 +135,8 @@ export function TransfersPanel({
   const [settling, setSettling] = useState<TransferRow | null>(null)
   // Sent by mistake: the pieces go back to the department that sent them.
   const [takingBack, setTakingBack] = useState<TransferRow | null>(null)
+  // A challan to a unit: its vehicle, transporter, lorry receipt and e-way bill, after it went.
+  const [transport, setTransport] = useState<WithTransport | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   const [busy, setBusy] = useState(false)
   const latest = useRef(0)
@@ -202,6 +219,7 @@ export function TransfersPanel({
     setCounting(null)
     setSettling(null)
     setDetail(null)
+    setTransport(null)
     onMessage(m)
     setRefreshKey((k) => k + 1)
     void load()
@@ -501,6 +519,9 @@ export function TransfersPanel({
                             <span className="text-foreground font-medium">{t.toStep.name}</span>
                           </span>
                           {t.vendor && <span className="text-muted-foreground block text-[11px]">at {t.vendor.name} (outside unit)</span>}
+                          {t.vendor && t.status !== 'CANCELLED' && transportOf(t).eWayRequired && !transportOf(t).eWayBillNo && (
+                            <span className="warn-text block text-[11px]">E-way bill needed: add its number</span>
+                          )}
                           {!!t.passed?.length && <span className="warn-text block text-[11px]">Passed {t.passed.join(', ')}: take it back</span>}
                         </td>
                         <td className="text-right text-xs tabular-nums">
@@ -521,6 +542,17 @@ export function TransfersPanel({
                             <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={() => print(t)} aria-label={`Print ${t.transferNumber}`} title="Print the card">
                               <Printer size={14} />
                             </button>
+                            {takesTransport(t) && (
+                              <button
+                                type="button"
+                                className="btn-ghost h-8 px-2 text-xs"
+                                onClick={() => setTransport(transportOf(t))}
+                                aria-label={`Transport and e-way bill of ${t.transferNumber}`}
+                                title="Transport & e-way bill"
+                              >
+                                <Truck size={14} />
+                              </button>
+                            )}
                             {can('production', 'edit') && mayTakeBack(t) && (t.passed?.length || (t.status === 'DISPATCHED' && !got)) && (
                               <button
                                 type="button"
@@ -564,6 +596,11 @@ export function TransfersPanel({
                       <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={() => print(t)}>
                         <Printer size={14} /> Print
                       </button>
+                      {takesTransport(t) && (
+                        <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={() => setTransport(transportOf(t))}>
+                          <Truck size={14} /> Transport &amp; e-way bill
+                        </button>
+                      )}
                       {can('production', 'edit') && mayTakeBack(t) && (t.passed?.length || t.status === 'DISPATCHED') && (
                         <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={() => setTakingBack(t)}>
                           <Undo2 size={14} /> Take back
@@ -601,6 +638,23 @@ export function TransfersPanel({
         <CountInDialog transfer={counting as unknown as FlowTransfer} moNumber={counting.mo.moNumber} moId={counting.mo.id} sizes={countSizes} onClose={() => setCounting(null)} onSaved={saved} />
       )}
       {settling && <SettleDialog transfer={settling as unknown as FlowTransfer} onClose={() => setSettling(null)} onSaved={saved} />}
+      {transport && (
+        <TransportDialog
+          challanNumber={transport.transferNumber}
+          eWayNote={transport.eWayReason ?? null}
+          initial={{
+            vehicleNo: transport.vehicleNo ?? null,
+            transporter: transport.transporter ?? null,
+            lrNumber: transport.lrNumber ?? null,
+            lrDate: transport.lrDate ?? null,
+            eWayBillNo: transport.eWayBillNo ?? null,
+            eWayBillDate: transport.eWayBillDate ?? null,
+          }}
+          saveUrl={`/production/transfers/${transport.id}/transport`}
+          onClose={() => setTransport(null)}
+          onSaved={saved}
+        />
+      )}
       {takingBack && (
         <ReasonDialog
           title={`Take back ${takingBack.transferNumber}?`}

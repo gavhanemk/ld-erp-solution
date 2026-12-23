@@ -619,6 +619,7 @@ export function ManufacturingOrderDetailDialog({
         planned: mo.totalPlannedQty,
         packed: mo.totalPackedQty,
         orderClosed: mo.stage === 'ORDER_CLOSED',
+        moNumber: mo.moNumber,
       }
     : null
   const tab: MoTab = mo && tabPick?.moId === mo.id ? tabPick.tab : facts ? currentMoTab(facts) : 'order'
@@ -701,7 +702,8 @@ export function ManufacturingOrderDetailDialog({
             })()}
             {mo && mo.status !== 'CLOSED' && mo.status !== 'COMPLETED' && can('production', 'edit') && (
               <button
-                className="btn-ghost text-destructive"
+                // A real button like its neighbours, in red (owner's review, 22 Dec 2026).
+                className="btn-secondary border-destructive/40 text-destructive hover:bg-destructive/5"
                 onClick={() => {
                   setCloseWith('')
                   setClosing(true)
@@ -1266,6 +1268,7 @@ export function ManufacturingOrderDetailDialog({
                     requisitionsRaised={raised}
                     cutWithoutStages={cutWithoutStages}
                     packed={mo.totalPackedQty}
+                    due={mo.plannedEndDate}
                     onLoadStages={() => setSettingRoute(true)}
                     onChanged={(msg) => void refresh(msg)}
                   />

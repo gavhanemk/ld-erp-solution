@@ -10,7 +10,7 @@ import { PACK_TYPES, openPrintTab, printLabels, qtyText } from './packageTypes'
 import { PackageRows, emptyRow, notesOf, rowsOf, sizesOf, type SizeRow } from './PackageRows'
 
 /** The inward documents the sticker window opens after. */
-export type InwardSource = 'GRN' | 'STOCK_IN' | 'OPENING' | 'CUSTOMER_GRN' | 'JOB_WORK_RETURN' | 'MR_RETURN'
+export type InwardSource = 'GRN' | 'STOCK_IN' | 'OPENING' | 'CUSTOMER_GRN' | 'JOB_WORK_RETURN' | 'MR_RETURN' | 'SUPPLIER_REPLACEMENT'
 
 /** What the window is for: a document, and — for a return from the floor — what came back on it. */
 export interface InwardRef {

@@ -7,7 +7,7 @@ import {
   Plus, Search, RefreshCw, AlertCircle, Ban, X, Download, Loader2, FileSpreadsheet, CalendarDays,
   List, LayoutDashboard, FileText, Boxes, AlertTriangle, Users, Warehouse as WarehouseIcon, PackageCheck,
   LineChart, Target, PieChart as PieIcon, Undo2, Printer, Ruler, Table2, Hourglass, XCircle, CheckCircle2,
-  Pencil, Send, BadgeCheck, CornerUpLeft, RotateCcw, ShieldCheck, ClipboardCheck, Trash2, ChevronDown, ChevronRight,
+  Pencil, Send, BadgeCheck, CornerUpLeft, RotateCcw, ShieldCheck, ClipboardCheck, Trash2, ChevronDown, ChevronRight, Tags,
 } from 'lucide-react'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { api, ApiError, can, currentUser } from '@/lib/api'
@@ -31,7 +31,7 @@ import { formatDate } from '@/lib/utils'
 import { itemShade, itemShadeCols, type ShadeFields } from '@/lib/items'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import type { InwardRef } from '@/components/packages/InwardStickers'
-import { StickersReady } from '@/components/packages/StickersReady'
+import { StickersReady, printDocStickers } from '@/components/packages/StickersReady'
 import { OutwardStickers } from '@/components/packages/OutwardStickers'
 import type { OutwardRef } from '@/components/packages/packageTypes'
 
@@ -166,6 +166,11 @@ interface ReturnRow extends ShadeFields {
   qty: number
   lineNotes: string | null
 }
+
+/** The sideways bar, easy to find and grab, as on Goods Receipt. */
+const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
+/** Room kept under the receipts list for the page numbers, when it is fitted to the screen. */
+const TABLE_FOOT_ROOM = 72
 
 /** Receipts and returns share the fields the filters read, so one filter row serves both tabs. */
 type AnyRow = LineRow | ReturnRow
@@ -576,6 +581,8 @@ function CustomerMaterialScreen() {
       items.push({ key: 'cancel', label: `Cancel (${all})`, icon: icon(<Ban size={14} />), onClick: () => void cancel(r), danger: true, disabled: spin })
     } else if (r.status === 'POSTED') {
       items.push({ key: 'print', label: 'Print receipt', icon: <Printer size={14} />, href: `/print/customer-grn/${r.receiptId}`, newTab: true })
+      // The roll / package stickers made when it was approved, any time after (owner, 11 Dec 2026) — as on Goods Receipt.
+      items.push({ key: 'stickers', label: 'Print stickers', icon: <Tags size={14} />, onClick: () => void printDocStickers({ type: 'CUSTOMER_GRN', id: r.receiptId }).then(setMessage) })
       if ((r.heldQty ?? 0) > 0) {
         if (mayApprove) items.push({ key: 'release', label: `Release from hold (${qtyFmt(r.heldQty ?? 0)} ${r.uom})`, icon: icon(<ShieldCheck size={14} />), onClick: () => void release(r), disabled: spin })
         items.push({ key: 'return', label: 'Send rejected back to customer', icon: <Undo2 size={14} />, onClick: () => setReturning({ customerId: r.customerId, warehouseId: r.warehouseId, itemId: r.itemId, grnId: r.receiptId, reason: 'REJECTED' }) })
@@ -1377,8 +1384,10 @@ function CustomerMaterialScreen() {
               </div>
             ) : (
               <div className={`transition-opacity ${loading ? 'opacity-60' : ''}`}>
-                {/* A size container, so "What arrived" can be exactly as wide as the list on screen (100cqw). */}
-                <ScrollableTable className="[container-type:inline-size]">
+                {/* A size container, so "What arrived" can be exactly as wide as the list on screen (100cqw).
+                  Fitted to the screen with a chunky sideways bar, so the bar is in view without scrolling the
+                  page down to the last receipt (owner, 11 Dec 2026) — as on Goods Receipt. */}
+                <ScrollableTable fitScreen={TABLE_FOOT_ROOM} minHeight={200} className={`[container-type:inline-size] ${EASY_SIDEWAYS_BAR}`}>
                 <table className="data-table table-compact min-w-full">
                   <thead>
                     <tr className="bg-secondary">
@@ -1416,6 +1425,8 @@ function CustomerMaterialScreen() {
                         </div>
                       )
                       const rejected = totals.filter((t) => t.rejected > 0)
+                      /** Whether any item on this receipt has its own actions, for What arrived's Actions column. */
+                      const itemActions = expanded && lines.some((l) => lineMenu(l).length > 0)
                       return (
                         <Fragment key={r.receiptId}>
                           <tr className={r.cancelledAt ? 'opacity-60' : undefined} data-row tabIndex={i === 0 ? 0 : -1}>
@@ -1513,6 +1524,9 @@ function CustomerMaterialScreen() {
                                     title="What arrived"
                                     note={`${lines.length} ${lines.length === 1 ? 'item' : 'items'} on ${r.grnNumber}${r.receiptLotNo ? ` · receipt lot ${r.receiptLotNo}` : ''}`}
                                   >
+                                    {/* Its own sideways bar, chunky and in view, so every column after Markings
+                                      can be reached when the panel is narrower than the table (owner, 11 Dec 2026). */}
+                                    <div className={`overflow-x-auto ${EASY_SIDEWAYS_BAR}`}>
                                     <table className="subtable subtable-grid w-full">
                                       <thead className="sticky top-0 z-10">
                                         <tr>
@@ -1530,7 +1544,9 @@ function CustomerMaterialScreen() {
                                           <th className="text-right">Short / extra</th>
                                           <th className="text-right">Rejected</th>
                                           <th>Markings</th>
-                                          <th />
+                                          {/* An item's own actions (its held rejects, deleting just it) — named, and
+                                            only there when some item on the receipt has one. */}
+                                          {itemActions && <th className="text-right">Actions</th>}
                                         </tr>
                                       </thead>
                                       <tbody>
@@ -1581,14 +1597,17 @@ function CustomerMaterialScreen() {
                                               <td className="max-w-[180px] truncate text-muted-foreground" title={l.markings ?? undefined}>
                                                 {l.markings ?? '—'}
                                               </td>
-                                              <td className="whitespace-nowrap text-right">
-                                                {more.length > 0 && <ActionMenu label={`Actions for ${l.itemCode} on ${r.grnNumber}`} items={more} />}
-                                              </td>
+                                              {itemActions && (
+                                                <td className="whitespace-nowrap text-right">
+                                                  {more.length > 0 && <ActionMenu label={`Actions for ${l.itemCode} on ${r.grnNumber}`} items={more} />}
+                                                </td>
+                                              )}
                                             </tr>
                                           )
                                         })}
                                       </tbody>
                                     </table>
+                                    </div>
                                   </RowPanel>
                                 </div>
                               </td>

@@ -11,6 +11,9 @@ import { ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { recordMovement } from './stock.service'
 import { billLineShare } from './brandStock.service'
 import { assertSampleStoreLines } from './sampleSourcing.service'
+import { withdrawStickers } from './stickers.service'
+import { putBackOnStickers } from './sticker/putBack.service'
+import { inwardLotKey, lotsForInward } from '../lib/inwardLots'
 
 /**
  * What a debit or credit note against a supplier actually means.
@@ -948,7 +951,9 @@ export async function moveNoteStock(
     }>
   },
   /** POST moves the goods the way the note says; REVERSE puts them back. */
-  mode: 'POST' | 'REVERSE'
+  mode: 'POST' | 'REVERSE',
+  /** Who is posting or cancelling it: on the lots a replacement is given, and on its stickers withdrawn. */
+  userId: string | null = null
 ): Promise<number> {
   /*
    * A note raised from a return challan is the money side of goods that have
@@ -982,13 +987,42 @@ export async function moveNoteStock(
     )
   }
 
+  /*
+   * A supplier's replacement goods are new stock, so they get their lots (22 Dec 2026, the owner: every inward's
+   * material its own unique lot): the note's own from the RPLOT series (RPLOT-2627-00001), each material a lot under
+   * it (-01, -02) in the lots register, on its stock and so on its stickers. Not a fixed asset (a tag, not a lot).
+   * Cancelled, the note's own stickers come off first, so taking the goods out does not take another receipt's down.
+   */
+  let lotOf = new Map<string, string>()
+  if (mode === 'POST' && direction === 'IN') {
+    const fixed = new Set(
+      (await tx.item.findMany({ where: { id: { in: note.lines.map((l) => l.itemId) }, type: 'FIXED_ASSET' }, select: { id: true } })).map((i) => i.id),
+    )
+    const lots = await lotsForInward(tx, {
+      series: 'RPLOT',
+      date: note.noteDate,
+      sourceType: 'SUPPLIER_REPLACEMENT',
+      sourceId: note.id,
+      userId,
+      materials: note.lines.filter((l) => !fixed.has(l.itemId)).map((l) => ({ itemId: l.itemId, customerId: null, qty: round3(Number(l.qty)) })),
+    })
+    if (lots.entryLot) await tx.purchaseNote.update({ where: { id: note.id }, data: { lotNo: lots.entryLot, lotSeq: lots.count } })
+    lotOf = lots.lotOf
+  }
+  if (mode === 'REVERSE' && natural === 'IN') {
+    await withdrawStickers(tx, { type: 'SUPPLIER_REPLACEMENT', id: note.id, ref: note.noteNumber }, `${note.noteNumber} cancelled`, userId)
+  }
+
   let moved = 0
   for (const line of note.lines) {
     const qty = round3(Number(line.qty))
     if (qty <= 0) continue
+    // Multi-brand phase 5: the share the goods came in on, both ways.
+    const share = await billLineShare(tx, { grnLineId: line.grnLineId, billLineId: line.billLineId })
     await recordMovement(tx, {
-      // Multi-brand phase 5: the share the goods came in on, both ways.
-      brandId: await billLineShare(tx, { grnLineId: line.grnLineId, billLineId: line.billLineId }),
+      // The replacement's lot, so its stickers carry it.
+      batchNumber: direction === 'IN' && mode === 'POST' ? (lotOf.get(inwardLotKey({ itemId: line.itemId })) ?? null) : null,
+      brandId: share,
       itemId: line.itemId,
       warehouseId: note.warehouseId,
       direction,
@@ -1009,6 +1043,20 @@ export async function moveNoteStock(
             : `Received against ${note.noteNumber}`
           : `${note.noteNumber} cancelled — stock put back`,
     })
+    // Goods it took out (returned, written off), cancelled: back on the stickers it took down (22 Dec 2026).
+    if (mode === 'REVERSE' && natural === 'OUT') {
+      await putBackOnStickers(tx, {
+        takenBy: { referenceType: 'PurchaseNote', referenceIds: [note.id] },
+        itemId: line.itemId,
+        ownership: 'OWNED',
+        ownerCustomerId: null,
+        brandId: share,
+        warehouseId: note.warehouseId,
+        qty,
+        by: { referenceType: 'PURCHASE_NOTE_CANCELLED', referenceId: note.id, referenceNumber: note.noteNumber, notes: `${note.noteNumber} cancelled: back on its own sticker` },
+        userId,
+      })
+    }
     moved += 1
   }
   return moved

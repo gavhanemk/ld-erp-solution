@@ -1766,6 +1766,8 @@ router.post('/:id/return', allowedOnAnyOf(['inventory.stickers', 'inventory.requ
           on.mrId,
           { reason: data.reason || `End-bit of ${pkg.code}, on its own sticker`, lines: [{ lineId: on.lineId, qty: data.qty, warehouseId: data.warehouseId }] },
           req.user!.id,
+          // Its own sticker comes back by itself, just below: nothing else is put back for it.
+          { putBack: false },
         )
         const back = await endBitBack(
           tx,
@@ -1901,6 +1903,7 @@ router.post('/:id/split', requirePermission(MODULE, 'edit'), async (req: AuthReq
         packUnit: pkg.packUnit,
         qtys: left > 0.0005 ? [...data.qtys, left] : data.qtys,
         lotNo: pkg.lotNo,
+        supplierLot: pkg.supplierLot,
         rack: pkg.rack,
         notes: `Split from ${pkg.code}`,
         sourceType: 'SPLIT',

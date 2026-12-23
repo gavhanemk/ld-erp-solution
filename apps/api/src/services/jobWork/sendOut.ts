@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client'
 import { AppError } from '../../middleware/errorHandler'
 import { lockRow } from '../../lib/lockRow'
 import { getNumericPreference } from '../../lib/preferences'
-import { createOrder, sentByLine, STATUS_WORDS } from './order.service'
+import { assertOrderTargetOpen, createOrder, sentByLine, STATUS_WORDS } from './order.service'
 import { ensureJobWorkerStore } from './stores'
 
 /**
@@ -63,6 +63,8 @@ export async function orderForChallan(
     soId?: string | null
     expectedBackOn?: Date | null
     challanDate?: Date | null
+    /** Embroidery priced per 1,000 stitches: the stitches in one piece. */
+    stitchesPerPiece?: number | null
     lines: ChallanLineIn[]
   },
   whose: Whose[],
@@ -113,7 +115,8 @@ export async function orderForChallan(
       moId: data.moId ?? null,
       soId: data.soId ?? null,
       orderDate: data.challanDate ?? undefined,
-      expectedBy: data.expectedBackOn ?? null,
+      // Left empty: the rate card's turnaround days set it.
+      expectedBy: data.expectedBackOn ?? undefined,
       notes: 'Made with its challan on Send out',
       release: true,
       lines: [...planned.values()].map((p) => ({
@@ -126,6 +129,15 @@ export async function orderForChallan(
     },
     userId,
   )
+  // Priced per 1,000 stitches: the count goes on the order, or no charge could be worked out.
+  const { rateBasis } = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: order.id }, select: { rateBasis: true } })
+  if (rateBasis === 'PER_1000_STITCHES') {
+    const stitches = data.stitchesPerPiece ?? 0
+    if (!(Number.isInteger(stitches) && stitches > 0)) {
+      throw new AppError(`${operation.name} for this job worker is priced per 1,000 stitches: type the stitches in one piece.`, 400, 'STITCHES_NEEDED')
+    }
+    await tx.jobWorkOrder.update({ where: { id: order.id }, data: { stitchesPerPiece: stitches } })
+  }
   const lineOf = new Map(order.lines.map((l) => [keyOf(l.inputItemId, { ownership: l.ownership, ownerCustomerId: l.ownerCustomerId, sizeId: l.inputSizeId }), l.id]))
   return {
     orderId: order.id,
@@ -137,8 +149,32 @@ export async function orderForChallan(
     expectedBy: order.expectedBy,
     quick: true,
     lineIds: data.lines.map((l, i) => lineOf.get(keyOf(l.itemId, whose[i]))!),
-    overSend: [],
+    overSend: order.moId ? await overMoPieces(tx, { moId: order.moId, operationId: operation.id, processName: operation.name, orderId: order.id, lines: data.lines }) : [],
   }
+}
+
+/**
+ * Every Send out makes its own order, so an order's plan is never exceeded: the MO is the ceiling.
+ * Pieces of an MO sent for one process, first time (not rework), across all its orders, against the
+ * pieces the MO makes — beyond the over-send allowance a manager approves first. Only garments
+ * (semi-finished and finished) count: fabric and trims go by their own measure.
+ */
+const GARMENT_TYPES = ['SEMI_FINISHED', 'FINISHED_GOOD'] as const
+async function overMoPieces(tx: Tx, a: { moId: string; operationId: string; processName: string; orderId: string; lines: ChallanLineIn[] }) {
+  const items = await tx.item.findMany({ where: { id: { in: a.lines.map((l) => l.itemId) }, type: { in: [...GARMENT_TYPES] } }, select: { id: true } })
+  const pieceIds = new Set(items.map((i) => i.id))
+  const now = round3(a.lines.filter((l) => pieceIds.has(l.itemId)).reduce((t, l) => t + l.qty, 0))
+  if (!(now > 0)) return []
+  const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: a.moId }, select: { moNumber: true, lines: { select: { totalQty: true } } } })
+  const makes = mo.lines.reduce((t, l) => t + l.totalQty, 0)
+  if (!(makes > 0)) return []
+  const before = await tx.jobWorkChallanLine.findMany({
+    where: { reworkRound: 0, item: { type: { in: [...GARMENT_TYPES] } }, challan: { status: { not: 'CANCELLED' }, order: { moId: a.moId, operationId: a.operationId, id: { not: a.orderId } } } },
+    select: { qty: true },
+  })
+  const sent = round3(before.reduce((t, l) => t + Number(l.qty), 0) + now)
+  const pct = await getNumericPreference('jobWorkOverSendPct', 0)
+  return sent > makes * (1 + pct / 100) + 1e-9 ? [`${mo.moNumber}: ${sent} pieces for ${a.processName} against the ${makes} it makes`] : []
 }
 
 async function onOrder(
@@ -181,6 +217,7 @@ async function onOrder(
   if ((data.moId && data.moId !== o.moId) || (data.soId && data.soId !== o.soId)) {
     throw new AppError(`${o.orderNumber} is for another order. Its challans go for the MO or sales order it names.`, 400, 'WRONG_ORDER')
   }
+  await assertOrderTargetOpen(tx, { moId: o.moId, soId: o.soId })
 
   const sent = await sentByLine(tx, [o.id])
   const adding = new Map<string, number>()

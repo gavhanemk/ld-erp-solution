@@ -111,6 +111,7 @@ export function RouteStrip({
   fabric = [],
   label = 'Route',
   variant = 'boxes',
+  planned,
 }: {
   steps: StripStep[]
   /** The stage being looked at, ringed. */
@@ -124,8 +125,10 @@ export function RouteStrip({
   label?: string
   /** Boxes on the board; numbered steps at the top of a sheet (19 Dec 2026, the owner). */
   variant?: 'boxes' | 'steps'
+  /** The work card's pieces: cutting with nothing cut says "0 of 30 cut". */
+  planned?: number
 }) {
-  if (variant === 'steps') return <Steps steps={steps} current={current} onPick={onPick} withCutters={withCutters} fabric={fabric} label={label} />
+  if (variant === 'steps') return <Steps steps={steps} current={current} onPick={onPick} withCutters={withCutters} fabric={fabric} label={label} planned={planned} />
   return (
     <div className="-mx-1 flex items-stretch gap-1 overflow-x-auto px-1 pb-1" role="list" aria-label={label}>
       {steps.map((s, i) => {
@@ -204,6 +207,7 @@ function Steps({
   withCutters,
   fabric,
   label,
+  planned,
 }: {
   steps: StripStep[]
   current?: string | null
@@ -211,6 +215,7 @@ function Steps({
   withCutters: number
   fabric: FabricRecord[]
   label: string
+  planned?: number
 }) {
   return (
     <ol className="border-border bg-card flex items-start overflow-x-auto rounded-lg border p-2" aria-label={label}>
@@ -220,7 +225,8 @@ function Steps({
         const on = s.id === current
         const done = !s.skipped && s.figures?.state === 'DONE'
         const outside = s.execution === 'OUTSOURCED'
-        const lines = note.lines.map((l) => (l === '—' ? 'Nothing yet' : l))
+        // Nothing there yet: cutting says how many are still to cut; a stage not reached says nothing (owner's review, 22 Dec 2026).
+        const lines = note.lines.flatMap((l) => (l !== '—' ? [l] : s.kind === 'CUTTING' && planned ? [`0 of ${planned.toLocaleString('en-IN')} cut`] : []))
         const body = (
           <>
             <span
@@ -237,12 +243,12 @@ function Steps({
                 {outside && <Truck size={12} className="text-muted-foreground" aria-label="done at an outside unit" />}
               </span>
               {lines.map((l) => (
-                <span key={l} className={cn('block whitespace-nowrap text-[11px] leading-tight', note.tone === 'idle' ? 'text-muted-foreground' : NOTE[note.tone])}>
+                <span key={l} className={cn('block whitespace-nowrap text-xs leading-tight', note.tone === 'idle' ? 'text-muted-foreground' : NOTE[note.tone])}>
                   {l}
                 </span>
               ))}
               {record.map((r) => (
-                <span key={r.text} title={r.title} className={cn('block whitespace-nowrap text-[11px] leading-tight', r.warn ? 'warn-text font-semibold' : 'text-muted-foreground')}>
+                <span key={r.text} title={r.title} className={cn('block whitespace-nowrap text-xs leading-tight', r.warn ? 'warn-text font-semibold' : 'text-muted-foreground')}>
                   {r.text}
                 </span>
               ))}

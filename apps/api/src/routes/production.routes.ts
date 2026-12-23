@@ -579,9 +579,10 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       soNumber: mo.so?.soNumber ?? null,
       purpose: mo.purpose,
       deliveryDate: mo.so?.deliveryDate ?? null,
-      // A manufacturing order can cover several styles, so the list gets all
-      // their codes and decides how many to show.
-      styles: mo.lines.map((l) => (l.color ? `${l.style.code} ${l.color}` : l.style.code)),
+      // A manufacturing order can cover several styles, so the list gets every
+      // style's own code, once each — not once per colour: colour is what the
+      // row opens to show, under "Styles on this order" (the owner, 18 Dec 2026).
+      styles: [...new Set(mo.lines.map((l) => l.style.code))],
       // Its own lines, for the list's row that opens under it (style, colour, item, sizes, BOM).
       lines: mo.lines.map((l) => {
         const item = l.soLine?.item ?? l.style.items.find((i) => i.color === l.color) ?? null

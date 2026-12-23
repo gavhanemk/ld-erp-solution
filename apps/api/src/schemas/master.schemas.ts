@@ -726,7 +726,7 @@ export const createOperationSchema = z.object({
   // ── Job work defaults: what a new job work order for this process starts with ──
   /** The same item back one step on, or something else made from it by a yield. */
   jobWorkMode: z.enum(['SAME_ITEM', 'CONVERTS']).optional(),
-  defaultRateBasis: z.enum(['PER_PIECE', 'PER_DOZEN', 'PER_METRE', 'PER_KG', 'LUMP_SUM']).optional(),
+  defaultRateBasis: z.enum(['PER_PIECE', 'PER_DOZEN', 'PER_METRE', 'PER_KG', 'LUMP_SUM', 'PER_1000_STITCHES']).optional(),
   /** Blank: the "Default process loss norm %" setting. */
   defaultLossNormPct: z.number().min(0, 'A loss norm cannot be below 0%').max(100, 'A loss norm cannot be above 100%').optional().nullable(),
   inspectionRequired: z.boolean().optional(),
@@ -758,7 +758,7 @@ const jobWorkRateFields = z.object({
   jobWorkerId: z.string().min(1).optional().nullable(),
   styleId: z.string().min(1).optional().nullable(),
   itemCategoryId: z.string().min(1).optional().nullable(),
-  basis: z.enum(['PER_PIECE', 'PER_DOZEN', 'PER_METRE', 'PER_KG', 'LUMP_SUM'], { errorMap: () => ({ message: 'Say how the rate is counted' }) }),
+  basis: z.enum(['PER_PIECE', 'PER_DOZEN', 'PER_METRE', 'PER_KG', 'LUMP_SUM', 'PER_1000_STITCHES'], { errorMap: () => ({ message: 'Say how the rate is counted' }) }),
   rate: z.number({ invalid_type_error: 'The rate has to be a number' }).positive('A rate is more than zero').max(999_999, 'That rate looks like a typo'),
   lossNormPct: z.number().min(0, 'A loss norm cannot be below 0%').max(100, 'A loss norm cannot be above 100%').optional().nullable(),
   turnaroundDays: z.number().int().min(0).max(365, 'Turnaround is at most 365 days').optional().nullable(),
@@ -869,7 +869,8 @@ export const updateHsnCodeSchema = hsnFields.partial().superRefine(slabBothOrNei
  * City and State (19 Dec 2026) pick a party's city and state from here
  * instead of each being typed afresh on every supplier, customer and agent.
  */
-export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT', 'WASH_CARE', 'CITY', 'STATE'] as const
+// OVERHEAD (22 Dec 2026): the names a BOM's overheads are picked from.
+export const DROPDOWN_LISTS = ['RETURN_REASON', 'GARMENT_TYPE', 'COLLAR_TYPE', 'SLEEVE_TYPE', 'FIT', 'WASH_CARE', 'CITY', 'STATE', 'OVERHEAD'] as const
 
 const dropdownFields = z.object({
   // Defaults to the only list there is, so a form that does not ask still

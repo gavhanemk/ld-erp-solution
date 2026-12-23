@@ -1,5 +1,6 @@
 'use client'
 import { BomReusePanel, type BomReuseHandle } from './BomReusePanel'
+import type { BomCopyPlan, CopyNote } from './BomCopyDialog'
 // Loaded when first opened: a new routing for this style, made over this form.
 const RoutingFormDialog = dynamic(() => import('./RoutingFormDialog').then((m) => m.RoutingFormDialog), { ssr: false })
 // Loaded when first opened: an item's own Variants window, to add a colour Split by colour did not find.
@@ -52,7 +53,9 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { itemFormFields, ITEM_TYPE_LABEL } from '@/components/masters/itemFormFields'
+import { withVariantPicker } from '@/components/masters/variantField'
 import { processFormFields } from '@/components/masters/processFormFields'
+import { OVERHEAD_LIST, overheadListFields } from '@/components/masters/overheadFields'
 import { BomReviewDialog } from '@/components/masters/BomReviewDialog'
 
 export interface BomLineSize {
@@ -90,6 +93,8 @@ export interface BomLine {
     name: string
     standardRate: string | number | null
     uom?: { symbol: string } | null
+    /** A colour variant's parent (FAB-002 for FAB-002/WT): a copy matches the new style's colours by it. */
+    parentItemId?: string | null
   }
 }
 
@@ -161,6 +166,8 @@ export interface Bom {
     brandType: string
     sizeGroupId: string | null
     colors: string[]
+    /** Its garment type: BOMs to copy from are offered first among the same garment's. */
+    category?: string | null
     /** DEVELOPMENT: a sample's BOM, approved after its handover (16 Dec 2026). */
     stage?: string
     /** The BOM's brand: its style's. A BOM has none of its own. */
@@ -211,6 +218,13 @@ interface CategoryOption {
 // asset: a machine makes the garment, it is not part of it.
 const COMPONENT_TYPES = Object.keys(ITEM_TYPE_LABEL).filter((t) => t !== 'FINISHED_GOOD' && t !== 'FIXED_ASSET').join(',')
 
+/*
+ * + New item from a material (22 Dec 2026, the owner: a thread in its colours, like a fabric): the Items
+ * master's form with its Colours & sizes, so one item is made with a variant for each colour ticked.
+ * Nothing is ticked for the person (never pre-ticked); each colour's line then takes its own variant.
+ */
+const NEW_ITEM_FIELDS = withVariantPicker(itemFormFields)
+
 /** An item's main category and sub-category: a category with a parent is a sub-category. */
 const placeOf = (it: ItemOption | undefined) => {
   const c = it?.category
@@ -227,6 +241,8 @@ interface StyleOption {
   sizeGroupId?: string | null
   /** The style's brand, which is the BOM's too: a BOM has no brand of its own. */
   brand?: { id: string; name: string } | null
+  /** Its garment type: BOMs to copy from are offered first among the same garment's. */
+  category?: string | null
 }
 
 /** A size of the style's run, in its order. */
@@ -265,6 +281,20 @@ interface RoutingOption {
     department?: { id: string; name: string } | null
     operation?: { name: string } | null
   }>
+}
+
+/** GET /masters/routings?forStyle=: the style's own routings and the shared one it follows, and which it follows. */
+interface StyleRoutings {
+  data: RoutingOption[]
+  follows: { id: string; applies: 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY' } | null
+}
+
+/** Why a shared routing is the style's, in words: "chosen on the style". */
+const FOLLOWS_WORDS: Record<'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY', string> = {
+  STYLE: "the style's own",
+  ASSIGNED: 'chosen on the style',
+  CATEGORY: "its garment type's",
+  ANY: 'the routing for any style',
 }
 
 interface Props {
@@ -307,6 +337,24 @@ interface Props {
   forSample?: boolean
 }
 
+/*
+ * The BOM window, switched to the style's own BOM on its word (23 Dec 2026, the owner: "if a BOM already exists for
+ * that style, give 2 options: use that BOM or create new anyway"). "Use that BOM" opens the existing one in this same
+ * window, to change it, in place of the new one; every place that opens a new BOM gets it. A sample keeps its own flow.
+ */
+export function BomFormDialog(props: Props) {
+  const [instead, setInstead] = useState<Bom | null>(null)
+  useEffect(() => {
+    if (!props.open) setInstead(null)
+  }, [props.open])
+  const useExisting = async (bom: Bom) => {
+    // The BOM in full (its costing, routing and sizes), as the BOM list opens it to edit.
+    const full = await api.get<{ data: Bom }>(`/masters/bom/${bom.id}`).catch(() => null)
+    setInstead(full?.data ?? bom)
+  }
+  return <BomFormWindow {...props} record={instead ?? props.record} onUseExisting={props.forSample || props.record || instead ? undefined : useExisting} />
+}
+
 /** Every BOM save answers with the BOM as it now stands, and sometimes a word about it. */
 interface SaveResponse {
   success: boolean
@@ -333,6 +381,8 @@ const nothingCarried: CarriedOver = { component: null, wastagePercent: 0, notes:
 interface EditLine {
   /** A stable React key, so a line added mid-list does not take over the next line's inputs. */
   rowKey: number
+  /** The wastage % as it is being typed ("2." stays "2."); the figure itself is carried.wastagePercent. */
+  wastageText?: string
   /**
    * The material it is a line of (21 Dec 2026, the style BOM): a common
    * material is one line; a colour-wise one is a line for each colour, or
@@ -562,7 +612,7 @@ const STEPS: Array<{ id: Step; label: string; hint: string }> = [
  * a fact about how the garment is made, price is a commercial call that moves
  * with each buyer.
  */
-export function BomFormDialog({
+function BomFormWindow({
   open,
   onClose,
   onSaved: onSavedMessage,
@@ -574,7 +624,8 @@ export function BomFormDialog({
   presetColours,
   onSavedBom,
   forSample = false,
-}: Props) {
+  onUseExisting,
+}: Props & { onUseExisting?: (bom: Bom) => void }) {
   // Every save tells the caller its message, and a sample the BOM as saved.
   const saved = (res: { message?: string; data: Bom }) => {
     onSavedBom?.(res.data)
@@ -620,6 +671,14 @@ export function BomFormDialog({
   const [routingId, setRoutingId] = useState('')
   const [styleSizes, setStyleSizes] = useState<SizeOption[]>([])
   const [styleRoutings, setStyleRoutings] = useState<RoutingOption[]>([])
+  /**
+   * The routing the style follows (23 Dec 2026, the owner: "if we created
+   * routing at style then it should come pre fill in bom"): its own, else the
+   * shared one chosen on the style, else its garment type's, else any style's.
+   * A new BOM starts on it until the box is changed by hand.
+   */
+  const [follows, setFollows] = useState<{ id: string; applies: 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY' } | null>(null)
+  const routingTouched = useRef(false)
   const [routingReload, setRoutingReload] = useState(0)
   const [makingRouting, setMakingRouting] = useState(false)
   /** The lines whose size-wise quantities are open, by row key. */
@@ -668,6 +727,8 @@ export function BomFormDialog({
   const [menu, setMenu] = useState<{ kind: 'material' | 'line' | 'copy'; key: string } | null>(null)
   const [busyGroup, setBusyGroup] = useState<string | null>(null)
   const variantCache = useRef(new Map<string, Map<string, ItemOption>>())
+  /** Each parent's variants, all of them: an item in colours and sizes has several in one colour. */
+  const variantList = useRef(new Map<string, ItemOption[]>())
   /** What the selection bar of a colour-wise material applies, and the colours a line is copied to. */
   const [applyQty, setApplyQty] = useState('')
   const [applyRate, setApplyRate] = useState('')
@@ -682,7 +743,9 @@ export function BomFormDialog({
     flashTimer.current = setTimeout(() => setFlashText(null), 4000)
   }
   // The item whose own Variants window is open over this form, to add a colour Split by colour did not find.
-  const [variantsFor, setVariantsFor] = useState<{ id: string; code: string } | null>(null)
+  // The item whose Variants window is open over the form; opened for one colour's line, that colour and the line, so
+  // the line takes the variant once the person has ticked it and pressed Make (nothing comes ticked: 22 Dec 2026).
+  const [variantsFor, setVariantsFor] = useState<{ id: string; code: string; colour?: string; rowKey?: number } | null>(null)
   // A ⋯ menu closes on a click outside it, and on Escape — which then does not close the whole form.
   useEffect(() => {
     if (!menu) return
@@ -704,6 +767,20 @@ export function BomFormDialog({
   }, [menu])
 
   const [costRows, setCostRows] = useState<EditCostRow[]>([])
+  // The names overheads are picked from (Masters → Dropdown Lists → Overheads, 22 Dec 2026), and one being added from a row.
+  const [overheadNames, setOverheadNames] = useState<string[]>([])
+  const [addingOverhead, setAddingOverhead] = useState<{ rowKey: number; typed: string } | null>(null)
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    api
+      .get<{ data: Array<{ label: string }> }>(`/masters/dropdown-values?list=${OVERHEAD_LIST}&active=true&sort=label&order=asc&limit=500`)
+      .then((r) => alive && setOverheadNames(r.data.map((v) => v.label)))
+      .catch(() => alive && setOverheadNames([]))
+    return () => {
+      alive = false
+    }
+  }, [open])
   const [routingPick, setRoutingPick] = useState('')
 
   const [margin, setMargin] = useState('')
@@ -796,6 +873,7 @@ export function BomFormDialog({
     setCostRows(startRows)
     setBaseSizeId(record?.baseSizeId ?? '')
     setRoutingId(record?.routingId ?? '')
+    routingTouched.current = false
     setSizesOpen(new Set())
     setMakingRouting(false)
     setBaseline({
@@ -863,6 +941,7 @@ export function BomFormDialog({
     if (!open || !styleId) {
       setStyleSizes([])
       setStyleRoutings([])
+      setFollows(null)
       return
     }
     let cancelled = false
@@ -873,12 +952,24 @@ export function BomFormDialog({
         .catch(() => !cancelled && setStyleSizes([]))
     } else setStyleSizes([])
     void api
-      .get<Paginated<RoutingOption>>(`/masters/routings?styleId=${styleId}&active=true&limit=50`)
-      .then((r) => !cancelled && setStyleRoutings(r.data))
-      .catch(() => !cancelled && setStyleRoutings([]))
+      .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
+      .then((r) => {
+        if (cancelled) return
+        setStyleRoutings(r.data)
+        setFollows(r.follows ?? null)
+        // A new BOM starts on the style's routing; one being edited keeps what it has.
+        if (!record && !routingTouched.current && r.follows) setRoutingId(r.follows.id)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setStyleRoutings([])
+        setFollows(null)
+      })
     return () => {
       cancelled = true
     }
+    // record is fixed while the window is open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, styleId, styleSizeGroup, routingReload])
 
   // The style's routings, fetched when costing is reached, for "Fill from routing".
@@ -886,11 +977,12 @@ export function BomFormDialog({
     if (!open || step !== 2 || !styleId || frozen) return
     let cancelled = false
     void api
-      .get<Paginated<RoutingOption>>(`/masters/routings?styleId=${styleId}&active=true&limit=50`)
+      .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
       .then((res) => {
         if (cancelled) return
         setRoutings(res.data)
-        setRoutingPick((picked) => picked || res.data[0]?.id || '')
+        const has = (id?: string | null) => (id && res.data.some((r) => r.id === id) ? id : '')
+        setRoutingPick((picked) => picked || has(routingId) || has(res.follows?.id) || res.data[0]?.id || '')
       })
       .catch(() => {
         if (!cancelled) setRoutings([])
@@ -1112,6 +1204,47 @@ export function BomFormDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, isEdit, styleId, styleColours.length])
 
+  // Under each item, its stock and last purchase rate (owner's review, 22 Dec 2026): read once per new item.
+  const [guide, setGuide] = useState<Record<string, { onHand: number; lastRate: number | null; lastAt: string | null; lastPo: string | null }>>({})
+  const guideIds = [...new Set(lines.map((l) => l.componentItemId).filter(Boolean))].sort().join(',')
+  useEffect(() => {
+    if (!open || !guideIds) return
+    const wanted = guideIds.split(',').filter((id) => !(id in guide))
+    if (!wanted.length) return
+    let live = true
+    api
+      .get<{ data: typeof guide }>(`/masters/bom/item-guide?itemIds=${encodeURIComponent(wanted.join(','))}`)
+      .then((r) => live && setGuide((g) => ({ ...g, ...r.data })))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+    // Once per new set of items: the figures already read are kept.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, guideIds])
+
+  /*
+   * The steps clickable (22 Dec 2026, the owner): one behind is gone back to, as Back does; one ahead is reached
+   * the way Save and continue reaches it, each step on the way saved in turn. Something refused on the way
+   * (an error said) stops it there.
+   */
+  const jumpTo = useRef<Step | null>(null)
+  useEffect(() => {
+    const target = jumpTo.current
+    if (!target) return
+    if (error) {
+      jumpTo.current = null
+      return
+    }
+    if (saving) return
+    if (step >= target) {
+      jumpTo.current = null
+      return
+    }
+    submitRef.current?.()
+  }, [step, saving, error])
+  const submitRef = useRef<(() => void) | null>(null)
+
   if (!open) return null
 
   // ── Materials ──────────────────────────────────────────────
@@ -1141,6 +1274,30 @@ export function BomFormDialog({
     const tail = it.name.split(/\s[—–-]\s/).pop() ?? ''
     return [...colours, ...styleColours, ...masterColours].find((c) => colourKey(c) === colourKey(tail)) ?? null
   }
+  /** Under an item: how much is in stock, and (for someone who may see costs) what it was last bought at. */
+  const guideText = (it: ItemOption) => {
+    const g = guide[it.id]
+    if (!g) return ''
+    const unit = it.uom?.symbol ?? ''
+    const stock = g.onHand > 0 ? `${g.onHand} ${unit} in stock`.replace(/\s+/g, ' ') : 'none in stock'
+    const last = canCost && g.lastRate != null ? `last bought ₹${g.lastRate}${unit ? `/${unit}` : ''}${g.lastAt ? ` on ${formatDate(g.lastAt)}` : ''}` : ''
+    return [stock, last].filter(Boolean).join(' · ')
+  }
+  /** What a line's status means, on its badge. */
+  const statusTitle = (mapping: string, cs: string[], it: ItemOption | undefined) =>
+    mapping === 'auto'
+      ? `The system found ${cs.join(' and ')}'s own version of this material by its colour`
+      : mapping === 'miss'
+        ? 'No item for this colour yet'
+        : mapping === 'wrong'
+          ? `Another colour's item: ${cs.join(' and ')} would be cut from it`
+          : mapping === 'other'
+            ? `${itemColour(it)} is not one of this BOM's colours: check it`
+            : mapping === 'contrast'
+              ? "Another colour's item, on purpose"
+              : 'Someone picked this item by hand: it has no colour to go by'
+  /** How many of a material's lines are ticked. */
+  const chosenIn = (g: string) => linesOf(g).filter((l) => picked.has(l.rowKey)).length
   /** Whether a colour is one this BOM is for. */
   const onBom = (c: string | null) => !!c && colours.some((x) => colourKey(x) === colourKey(c))
   /** A fabric: filed under Fabric, as a category or sub-category. */
@@ -1167,6 +1324,21 @@ export function BomFormDialog({
     const c = itemColour(itemsById.get(l.componentItemId))
     return c && !onBom(c) && coversOf(l).some((x) => colourKey(x) !== colourKey(c)) ? c : null
   }
+  /**
+   * The item a colour-wise material is the colours of — FAB-005 for FAB-005/WH and /SB (21 Dec 2026) — the
+   * parent most of its lines' items share (or a waiting line's), else null.
+   */
+  const familyOf = (g: string) => {
+    const count = new Map<string, { n: number; p: { id: string; code: string; name: string } }>()
+    for (const l of linesOf(g)) {
+      const p = itemsById.get(l.componentItemId)?.parentItem ?? (l.pending ? { id: l.pending.parentId, code: l.pending.parentCode, name: l.pending.parentCode } : null)
+      if (p) count.set(p.id, { n: (count.get(p.id)?.n ?? 0) + 1, p })
+    }
+    return [...count.values()].sort((a, b) => b.n - a.n)[0]?.p ?? null
+  }
+  /** That item's own variant in a colour, among the items read. */
+  const familyVariant = (parentId: string, colour: string) =>
+    items.find((i) => i.parentItemId === parentId && !!i.color && colourKey(i.color) === colourKey(colour)) ?? null
   /** A material's name: its item's — without the colour for one of several colours — else what it waits for. */
   const materialName = (ls: EditLine[]) => {
     const it = itemsById.get(ls.find((l) => l.componentItemId)?.componentItemId ?? '')
@@ -1277,37 +1449,44 @@ export function BomFormDialog({
     })
     const found = new Map(res.data.filter((v) => v.color).map((v) => [colourKey(v.color!), v]))
     variantCache.current.set(parentId, found)
+    // Every variant too: an item in colours and sizes (buttons, 14L and 18L) has several in one colour.
+    variantList.current.set(parentId, res.data)
     return found
   }
 
   /**
    * A line of a material for one colour, made from another line of it: the
    * same item's variant in that colour, found by its colour in the Colour
-   * master (WHITE → FAB-002/WT), with the quantity. A rate typed on the line
-   * was its own item's, so another variant takes its own standard rate. An
+   * master (WHITE → FAB-002/WT), with the quantity and the rate typed on the
+   * line: every colour starts at it, to be changed where a colour costs more
+   * (the owner, 21 Dec 2026); left blank, each colour's own standard rate. An
    * item with no variants comes across as it is; a colour with no variant
    * waits, amber, for one to be made in the item's own Variants window.
    */
-  const lineFor = async (base: EditLine, colour: string): Promise<EditLine> => {
-    const item = itemsById.get(base.componentItemId)
+  const lineFor = async (base: EditLine, colour: string, given?: ItemOption): Promise<EditLine> => {
+    const item = given ?? itemsById.get(base.componentItemId)
     const parentId = item?.parentItemId ?? base.pending?.parentId ?? null
     const fresh: EditLine = { ...base, rowKey: nextRowKey++, colors: [colour], pending: undefined, contrast: false }
     if (!parentId) {
       // An item of one colour with no variants ("Cotton Twill — Beige") is not another colour's: that
       // colour's line waits, empty, for its own item. An item with no colour (interlining) comes across.
       const c = itemColour(item)
-      if (item && c && colourKey(c) !== colourKey(colour)) return { ...fresh, componentItemId: '', unitCost: '', carried: nothingCarried }
+      if (item && c && colourKey(c) !== colourKey(colour)) return { ...fresh, componentItemId: '', carried: nothingCarried }
       return fresh
     }
-    const v = (await variantsByColour(parentId)).get(colourKey(colour))
+    const byColour = (await variantsByColour(parentId)).get(colourKey(colour))
+    // Its own size in the other colour (18L stays 18L, 22 Dec 2026), where the item comes in sizes; else any in that colour.
+    const sized = item?.size
+      ? (variantList.current.get(parentId) ?? []).find((x) => x.color && colourKey(x.color) === colourKey(colour) && (x.size ?? '').trim().toLowerCase() === item.size!.trim().toLowerCase())
+      : undefined
+    const v = sized ?? byColour
     const parentCode = item?.parentItem?.code ?? base.pending?.parentCode ?? item?.code.split('/')[0] ?? ''
-    if (!v) return { ...fresh, componentItemId: '', unitCost: '', pending: { parentId, parentCode, colour } }
+    if (!v) return { ...fresh, componentItemId: '', pending: { parentId, parentCode, colour } }
     const at = placeOf(v)
     return {
       ...fresh,
       componentItemId: v.id,
       ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-      unitCost: v.id === base.componentItemId ? base.unitCost : '',
     }
   }
 
@@ -1418,47 +1597,120 @@ export function BomFormDialog({
       })
     })
 
-  /** Apply to selected colours: a quantity, a rate, or both, on every line ticked in this material. */
+  /** A new item of one colour (or none) on the line it was made for, with its category and process. */
+  const putNewItem = (rowKey: number, row: ItemOption) => {
+    setItems((list) => [...list.filter((i) => i.id !== row.id), row])
+    const at = placeOf(row)
+    // Its process: the new item's own, else its sub-category's — unless one was picked by hand.
+    const process = row.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
+    setLines((ls) =>
+      ls.map((l) =>
+        l.rowKey === rowKey
+          ? {
+              ...l,
+              componentItemId: row.id,
+              ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+              ...(process && (!l.departmentId || l.departmentId === processFor(l)) ? { departmentId: process } : {}),
+              carried: nothingCarried,
+            }
+          : l,
+      ),
+    )
+  }
+
+  /**
+   * A new item made from a material's + New item with its colours ticked (22 Dec 2026, the owner: thread
+   * colour-wise, like fabric). The item made is only its colours' parent, never on a line itself: each
+   * colour's line takes its own colour, found by colour — a material for every colour is split by colour
+   * first. A colour of the BOM the item was not made in waits, amber, to be added on its line.
+   */
+  const placeFamily = (rowKey: number, parent: { id: string; code: string }, found: Map<string, ItemOption>) => {
+    const line = lines.find((l) => l.rowKey === rowKey)
+    if (!line) return
+    const g = line.group
+    // A line for the new item's colours: nothing carried from an item it had before.
+    const base = (l: EditLine): EditLine => ({ ...l, componentItemId: '', carried: nothingCarried, contrast: false, pending: { parentId: parent.id, parentCode: parent.code, colour: '' } })
+    const ls = linesOf(g)
+    const made = `${parent.code} made in ${found.size} ${found.size === 1 ? 'colour' : 'colours'}`
+    // One colour on the BOM, or none: the material stays one line, with the colour it is for.
+    if (colours.length < 2) {
+      const v = colours.length ? found.get(colourKey(colours[0])) : found.size === 1 ? [...found.values()][0] : undefined
+      if (v) putItem(line, v.id, v)
+      flash(
+        v
+          ? `${made}: ${v.code} is on the line.`
+          : colours.length
+            ? `${made}, not in ${colours[0]}: add ${colours[0]} to it, or pick another item.`
+            : `${made}: pick the one this BOM uses.`,
+      )
+      return
+    }
+    void busy(g, async () => {
+      const next: EditLine[] = []
+      if (!isColourWise(ls)) {
+        // For every colour: a line for each, its colour's variant.
+        for (const c of colours) next.push(await lineFor(base(line), c))
+      } else {
+        // By colour already: the line it was made for, and every line still without an item, take the new colours.
+        for (const l of ls) {
+          if (l.rowKey !== rowKey && l.componentItemId) {
+            next.push(l)
+            continue
+          }
+          for (const c of coversOf(l).length ? coversOf(l) : l.colors) next.push(await lineFor(base(l), c))
+        }
+      }
+      setMenu(null)
+      setLines((cur) => inColourOrder(withGroup(cur, g, next), g))
+      openMaterial(g)
+      const waiting = next.filter((m) => m.pending?.parentId === parent.id).map((m) => m.pending!.colour)
+      flash(
+        `${made}: each colour's line has its own.` +
+          (waiting.length ? ` ${waiting.join(', ')} ${waiting.length === 1 ? 'waits' : 'wait'}: add ${waiting.length === 1 ? 'it' : 'them'} on the amber ${waiting.length === 1 ? 'line' : 'lines'}.` : ''),
+      )
+    })
+  }
+
+  /**
+   * Apply to selected colours (22 Dec 2026, the owner: one Apply for everything filled in, and the rows stay
+   * ticked): a quantity, a rate and one item for them, whichever are filled. One item makes the lines one line
+   * for all their colours, which stays ticked.
+   */
   const applyToPicked = (g: string) => {
     const qty = applyQty.trim()
     const rate = applyRate.trim()
-    if (!qty && !rate) {
-      flash('Type a quantity or a rate to apply.')
+    if (!qty && !rate && !assignItem) {
+      flash('Type a quantity or a rate, or pick one item for them, then Apply.')
       return
     }
     const chosen = linesOf(g).filter((l) => picked.has(l.rowKey))
-    setLines((cur) => cur.map((l) => (chosen.includes(l) ? { ...l, ...(qty ? { qtyPerUnit: qty } : {}), ...(rate ? { unitCost: rate } : {}) } : l)))
+    if (!chosen.length) return
+    const cs = colours.filter((c) => chosen.some((l) => lineIsFor(l, c)))
+    const typed = (l: EditLine): EditLine => ({ ...l, ...(qty ? { qtyPerUnit: qty } : {}), ...(rate ? { unitCost: rate } : {}) })
+    if (assignItem) {
+      const base = chosen[0]
+      const at = placeOf(itemsById.get(assignItem))
+      const merged = typed({
+        ...base,
+        rowKey: nextRowKey++,
+        componentItemId: assignItem,
+        ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+        unitCost: assignItem === base.componentItemId ? base.unitCost : '',
+        carried: assignItem === base.componentItemId ? base.carried : nothingCarried,
+        colors: cs,
+        pending: undefined,
+      })
+      setLines((cur) => inColourOrder(cur.flatMap((l) => (l.rowKey === base.rowKey ? [merged] : chosen.includes(l) ? [] : [l])), g))
+      // The one line they became stays ticked, in place of the lines that went into it.
+      setPicked((s) => new Set([...[...s].filter((k) => !chosen.some((l) => l.rowKey === k)), merged.rowKey]))
+    } else {
+      setLines((cur) => cur.map((l) => (chosen.includes(l) ? typed(l) : l)))
+    }
+    const what = [qty ? `${qty} a piece` : null, rate ? `₹${rate}` : null, assignItem ? (itemsById.get(assignItem)?.code ?? 'the item') : null].filter(Boolean).join(', ')
     setApplyQty('')
     setApplyRate('')
-    unpick(g)
-    flash(`Applied to ${chosen.length} selected line${chosen.length === 1 ? '' : 's'}: ${colours.filter((c) => chosen.some((l) => lineIsFor(l, c))).join(', ')}.`)
-  }
-
-  /** Bulk assign: one item for every line ticked, made one line for all their colours. */
-  const assignToPicked = (g: string) => {
-    if (!assignItem) {
-      flash('Pick the item to assign first.')
-      return
-    }
-    const chosen = linesOf(g).filter((l) => picked.has(l.rowKey))
-    if (chosen.length === 0) return
-    const base = chosen[0]
-    const cs = colours.filter((c) => chosen.some((l) => lineIsFor(l, c)))
-    const at = placeOf(itemsById.get(assignItem))
-    const merged: EditLine = {
-      ...base,
-      rowKey: nextRowKey++,
-      componentItemId: assignItem,
-      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-      unitCost: assignItem === base.componentItemId ? base.unitCost : '',
-      carried: assignItem === base.componentItemId ? base.carried : nothingCarried,
-      colors: cs,
-      pending: undefined,
-    }
-    setLines((cur) => inColourOrder(cur.flatMap((l) => (l.rowKey === base.rowKey ? [merged] : chosen.includes(l) ? [] : [l])), g))
     setAssignItem('')
-    unpick(g)
-    flash(`${itemsById.get(assignItem)?.code ?? 'The item'} assigned to ${cs.join(', ')}: one line for those colours.`)
+    flash(`${what} applied to ${cs.join(', ')}. They stay ticked: apply more, or Clear.`)
   }
 
   /**
@@ -1578,7 +1830,8 @@ export function BomFormDialog({
     const rate = typedRate ? Number(line.unitCost) : (standardRate ?? 0)
     const effective = round(qty * (1 + wastage / 100), 4)
     return {
-      cost: round(effective * rate, 2),
+      // No item yet, no cost: the row says "—", and the panel, the average and the total leave it out too.
+      cost: hasItem ? round(effective * rate, 2) : 0,
       unit: item?.uom?.symbol ?? '',
       wastage,
       standardRate,
@@ -1619,10 +1872,16 @@ export function BomFormDialog({
    * colour's material for one piece — its common materials and its own — and
    * the style's range and average across them.
    */
-  const perColour = colours.map((c) => ({ colour: c, material: round(lines.reduce((sum, l, i) => sum + (lineIsFor(l, c) ? priced[i].cost : 0), 0), 2) }))
-  const lowest = perColour.length ? Math.min(...perColour.map((c) => c.material)) : grandTotal
-  const highest = perColour.length ? Math.max(...perColour.map((c) => c.material)) : grandTotal
-  const average = perColour.length ? round(perColour.reduce((s, c) => s + c.material, 0) / perColour.length, 2) : grandTotal
+  const perColour = colours.map((c) => ({
+    colour: c,
+    material: round(lines.reduce((sum, l, i) => sum + (lineIsFor(l, c) ? priced[i].cost : 0), 0), 2),
+    // A line of it still waiting for its item (owner's review, 22 Dec 2026): not costed yet, not ₹0.
+    waiting: lines.some((l) => lineIsFor(l, c) && l.colors.length > 0 && !l.componentItemId),
+  }))
+  const costed = perColour.filter((c) => !c.waiting)
+  const lowest = costed.length ? Math.min(...costed.map((c) => c.material)) : grandTotal
+  const highest = costed.length ? Math.max(...costed.map((c) => c.material)) : grandTotal
+  const average = costed.length ? round(costed.reduce((s, c) => s + c.material, 0) / costed.length, 2) : grandTotal
 
   /*
    * What the materials still need, material by material, said where it is
@@ -1645,7 +1904,7 @@ export function BomFormDialog({
       const p = priceOfLine(l)
       const it = itemsById.get(l.componentItemId)
       const wrong = wrongFor(l)
-      if (l.pending && !l.componentItemId) issues.push({ group: g, text: `${label}: ${l.pending.parentCode} has no ${l.pending.colour} variant yet. Add it in its Variants`, stops: true })
+      if (l.pending && !l.componentItemId) issues.push({ group: g, text: `${label}: ${l.pending.parentCode} has no ${l.pending.colour} variant yet — add it on its line`, stops: true })
       else if (!l.componentItemId) issues.push({ group: g, text: `${label}: ${l.qtyPerUnit.trim() || wise ? `pick ${wise ? `${coversOf(l).join(' and ')}'s own` : 'its'} item` : 'pick its item'}`, stops: wise || !!l.qtyPerUnit.trim() })
       // Another colour's fabric on this colour's line: it would be planned and cut from it. A trim of another colour is only a check.
       else if (wrong.length && !l.contrast)
@@ -1825,6 +2084,101 @@ export function BomFormDialog({
     setCurrent(res.data)
     setRevisedFrom(b.version)
     return { res, from: b.version }
+  }
+
+  /*
+   * A BOM to copy from, matched to this one (22 Dec 2026, the owner: "BOMs should be copied intelligently rather
+   * than blindly"). Worked out before anything is copied, for the window to show, and copied only on its word:
+   *  - a material for all colours comes across as it is;
+   *  - a colour-wise material: each of this BOM's colours takes the line for the same colour where the source has
+   *    one, else the same item's variant in that colour (FAB-002/YL for YELLOW), else a line waiting, amber, for
+   *    that variant to be made; the source's colours this BOM does not have are left out, not made common;
+   *  - each line at its item's standard rate today (the source's rate only where an item has none);
+   *  - labour, job work and overheads as they are; the selling price worked out again from the margin.
+   */
+  const planCopy = async (source: Bom): Promise<BomCopyPlan> => {
+    const notes: CopyNote[] = []
+    const target = colours
+    if (!styleId || !target.length) {
+      return { notes, blocked: 'Pick the style and its colours on the BOM first, so the copy can match them.', apply: () => {} }
+    }
+    const theirs = new Map<string, ItemOption>()
+    for (const l of source.lines ?? []) if (l.componentItem) theirs.set(l.componentItem.id, l.componentItem as unknown as ItemOption)
+    const variantOf = (id: string) => {
+      for (const m of variantCache.current.values()) for (const v of m.values()) if (v.id === id) return v
+      return undefined
+    }
+    const itemOf = (id: string) => itemsById.get(id) ?? theirs.get(id) ?? variantOf(id)
+    const base = toEditLines(source.lines ?? [])
+    const order: string[] = []
+    for (const l of base) if (!order.includes(l.group)) order.push(l.group)
+    const out: EditLine[] = []
+    let common = 0
+    for (const g of order) {
+      const ls = base.filter((l) => l.group === g)
+      const name = itemOf(ls[0].componentItemId)?.name ?? 'A material'
+      if (!ls.some((l) => l.colors.length)) {
+        out.push(...ls)
+        common += 1
+        continue
+      }
+      const same: string[] = []
+      const matched: string[] = []
+      const waiting: string[] = []
+      const toPick: string[] = []
+      for (const t of target) {
+        const own = ls.find((l) => l.colors.some((c) => colourKey(c) === colourKey(t)))
+        if (own) {
+          out.push({ ...own, rowKey: nextRowKey++, colors: [t] })
+          same.push(t)
+          continue
+        }
+        const from = ls.find((l) => l.componentItemId) ?? ls[0]
+        const line = await lineFor(from, t, itemOf(from.componentItemId))
+        out.push(line)
+        if (line.pending) waiting.push(`${t} (no ${t} variant of ${line.pending.parentCode} yet: add it on its line)`)
+        else if (!line.componentItemId) toPick.push(t)
+        else matched.push(`${t} → ${itemOf(line.componentItemId)?.code ?? 'its variant'}`)
+      }
+      const left = [...new Set(ls.flatMap((l) => l.colors))].filter((c) => !target.some((t) => colourKey(t) === colourKey(c)))
+      if (same.length) notes.push({ tone: 'ok', text: `${name}: ${same.join(', ')} as on it` })
+      if (matched.length) notes.push({ tone: 'ok', text: `${name}: matched by colour — ${matched.join(', ')}` })
+      if (waiting.length) notes.push({ tone: 'warn', text: `${name}: ${waiting.join('; ')}` })
+      if (toPick.length) notes.push({ tone: 'warn', text: `${name}: ${toPick.join(', ')} needs its own item: pick it on its line` })
+      if (left.length) notes.push({ tone: 'drop', text: `${name}: ${left.join(', ')} left out — ${style?.code ?? 'this style'} has no ${left.join(' or ')}` })
+    }
+    if (common) notes.unshift({ tone: 'ok', text: `${common} ${common === 1 ? 'material' : 'materials'} for all colours, as on it` })
+    // Today's rates: an item's standard rate; the copied rate only where the item has none.
+    const priced = out.map((l) => (itemOf(l.componentItemId)?.standardRate != null ? { ...l, unitCost: '' } : l))
+    notes.push({ tone: 'info', text: "Rates: each item's standard rate today (the copied rate only where an item has none)" })
+    const costs = source.costLines ?? []
+    if (costs.length) notes.push({ tone: 'info', text: `Labour, job work and overheads: ${costs.length} ${costs.length === 1 ? 'row' : 'rows'} as on it` })
+    notes.push({
+      tone: 'info',
+      text: source.marginPercent != null ? `Selling price: worked out again from its ${Number(source.marginPercent)}% margin` : 'Selling price: set it on the Pricing step',
+    })
+    const waitingAny = priced.some((l) => l.pending)
+    return {
+      notes,
+      apply: () => {
+        setCopySource(source)
+        setItems((previous) => {
+          const known = new Set(previous.map((i) => i.id))
+          return [...previous, ...[...theirs.values()].filter((i) => !known.has(i.id))]
+        })
+        setNotes(source.notes ?? '')
+        setLines(priced.length ? priced : [blankLine()])
+        setOpenGroups(new Set())
+        setPicked(new Set())
+        setCostRows(costs.map((c) => ({ rowKey: nextRowKey++, kind: c.kind, name: c.name, departmentId: c.departmentId ?? '', basis: c.basis, value: plain(c.value) })))
+        setMargin(plain(source.marginPercent))
+        setPrice('')
+        setPriceSource('margin')
+        setError(null)
+        setNotice(`Copied from ${source.style?.code ?? 'a BOM'} v${source.version}, matched to ${target.join(', ')}.${waitingAny ? ' Amber lines wait for a colour variant: add it on the line.' : ''}`)
+        setStep(1)
+      },
+    }
   }
 
   const loadSource = (source: Bom) => {
@@ -2064,6 +2418,18 @@ export function BomFormDialog({
     })
   }
 
+  const goToStep = (target: Step) => {
+    if (saving || target === step) return
+    setError(null)
+    if (target < step) {
+      jumpTo.current = null
+      setStep(target)
+      return
+    }
+    jumpTo.current = target
+    submit()
+  }
+
   const submit = () => {
     if (step === 1) {
       // An approver looking at an approved BOM just moves on: nothing on this
@@ -2075,6 +2441,8 @@ export function BomFormDialog({
       else saveCosting()
     } else savePrice()
   }
+
+  submitRef.current = submit
 
   const title = isEdit ? 'Edit Bill of Materials' : 'New Bill of Materials'
   // The version is not edited here, but an open BOM still says which one it is.
@@ -2154,7 +2522,7 @@ export function BomFormDialog({
   /** A box with its small label over it, on a material's own lines. */
   const labelled = (text: string, box: React.ReactNode) => (
     <div className="flex min-w-0 flex-col gap-1">
-      <span className="text-[11px] font-medium text-muted-foreground">{text}</span>
+      <span className="text-sm font-medium text-foreground">{text}</span>
       {box}
     </div>
   )
@@ -2275,6 +2643,25 @@ export function BomFormDialog({
     )
   }
 
+  /** An item put on a line: its category and process with it, and what the old item carried left behind. */
+  const putItem = (l: EditLine, id: string, item = itemsById.get(id)) => {
+    const at = placeOf(item)
+    setLine(
+      l.rowKey,
+      withProcess(l, {
+        componentItemId: id,
+        // The item's own category and sub-category, so the boxes say where it is.
+        ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
+        // A different item is a different line: what the old one carried (its part, sizes) was about that
+        // item. Its colours stay (a contrast), and its wastage % (typed for the cutting, 22 Dec 2026).
+        carried: { ...nothingCarried, wastagePercent: l.carried.wastagePercent },
+        pending: undefined,
+        // Another item: whether it is a contrast is asked again.
+        contrast: false,
+      }),
+    )
+  }
+
   const itemBox = (l: EditLine, label: string, placeholder = 'Select item...') => {
     const it = itemsById.get(l.componentItemId)
     return (
@@ -2287,23 +2674,7 @@ export function BomFormDialog({
         aria-label={`${label} item`}
         createNoun="item"
         onCreate={mayAddItem && !frozen ? (typed) => setAddingItem({ rowKey: l.rowKey, typed }) : undefined}
-        onChange={(e) => {
-          const at = placeOf(itemsById.get(e.target.value))
-          setLine(
-            l.rowKey,
-            withProcess(l, {
-              componentItemId: e.target.value,
-              // The item's own category and sub-category, so the boxes say where it is.
-              ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-              // A different item is a different line: what the old one carried
-              // (its part, wastage, sizes) was about that item. Its colours stay (a contrast).
-              carried: nothingCarried,
-              pending: undefined,
-              // Another item: whether it is a contrast is asked again.
-              contrast: false,
-            }),
-          )
-        }}
+        onChange={(e) => putItem(l, e.target.value)}
       >
         <option value="">{placeholder}</option>
         {/* A fabric's design and colour under its name, and searched: same-name fabrics differ by them. */}
@@ -2316,20 +2687,44 @@ export function BomFormDialog({
     )
   }
 
-  const qtyBox = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => (
-    // The unit sits inside the box, where it reads with the figure.
+  /** A line's unit: its item's, else (a colour still waiting for its item) its material's other lines'. */
+  const unitOf = (l: EditLine, p: ReturnType<typeof priceOf>) =>
+    p.unit || linesOf(l.group).map((x) => itemsById.get(x.componentItemId)?.uom?.symbol).find(Boolean) || ''
+
+  const qtyBox = (l: EditLine, label: string, p: ReturnType<typeof priceOf>) => {
+    const unit = unitOf(l, p)
+    return (
+      // The unit sits inside the box, where it reads with the figure.
+      <div className="relative">
+        <StepInput
+          decimals
+          step={0.01}
+          className={cn(field, 'text-right tabular-nums', unit && 'pr-10', p.needsQty && 'border-accent')}
+          value={l.qtyPerUnit}
+          disabled={frozen}
+          aria-label={`${label} quantity per piece${unit ? `, in ${unit}` : ''}`}
+          title={p.needsQty ? 'Enter how much one piece uses' : undefined}
+          onValueChange={(v) => setLine(l.rowKey, { qtyPerUnit: v })}
+        />
+        {unit && <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">{unit}</span>}
+      </div>
+    )
+  }
+
+  /** The cutting / making loss on a line, as a % on top of what one piece uses (the server already prices it). */
+  const wasteBox = (l: EditLine, label: string) => (
     <div className="relative">
       <StepInput
         decimals
-        step={0.01}
-        className={cn(field, 'text-right tabular-nums', p.unit && 'pr-10', p.needsQty && 'border-accent')}
-        value={l.qtyPerUnit}
+        className={cn(field, 'pr-7 text-right tabular-nums')}
+        value={l.wastageText ?? (l.carried.wastagePercent ? String(l.carried.wastagePercent) : '')}
         disabled={frozen}
-        aria-label={`${label} quantity per piece${p.unit ? `, in ${p.unit}` : ''}`}
-        title={p.needsQty ? 'Enter how much one piece uses' : undefined}
-        onValueChange={(v) => setLine(l.rowKey, { qtyPerUnit: v })}
+        placeholder="0"
+        aria-label={`${label} wastage %`}
+        title="Fabric lost in cutting (or any making loss), on top of what one piece uses"
+        onValueChange={(v) => setLine(l.rowKey, { wastageText: v, carried: { ...l.carried, wastagePercent: Math.min(100, Math.max(0, Number(v) || 0)) } })}
       />
-      {p.unit && <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">{p.unit}</span>}
+      <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">%</span>
     </div>
   )
 
@@ -2338,7 +2733,7 @@ export function BomFormDialog({
       <span className="pointer-events-none absolute inset-y-0 left-3 flex items-center text-sm text-muted-foreground">₹</span>
       <StepInput
         decimals
-        className={cn(field, 'pl-7 text-right tabular-nums', p.needsRate && 'border-accent')}
+        className={cn(field, 'pl-7 text-right tabular-nums', unitOf(l, p) && 'pr-12', p.needsRate && 'border-accent')}
         value={l.unitCost}
         disabled={frozen}
         // "std 178", never a bare "178": a figure that looks typed is how an empty box got mistaken for a filled one.
@@ -2353,6 +2748,10 @@ export function BomFormDialog({
         }
         onValueChange={(v) => setLine(l.rowKey, { unitCost: v })}
       />
+      {/* What the rate is per (owner's review, 22 Dec 2026): ₹100 a metre, not a piece. */}
+      {unitOf(l, p) && (
+        <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">/{unitOf(l, p)}</span>
+      )}
     </div>
   )
 
@@ -2412,24 +2811,42 @@ export function BomFormDialog({
     const differ = l.carried.sizes.filter((z) => z.sizeId !== baseSizeId).length
     return (
       <>
-        {/* Where the item comes from, then the item, on one row; how it is used on the next: the item's name shows whole. */}
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,2.2fr)]">
-          {labelled('Category', categoryBox(g, l, name))}
-          {labelled('Sub-category', subCategoryBox(g, l, name))}
-          <div className="sm:col-span-2 lg:col-span-1">
+        {/* Where the item comes from, then the item, on one row; how it is used on the next: the item's name shows whole.
+            ← → ↑ ↓ move between the boxes; Enter goes on to the next one (owner, 21 Dec 2026). */}
+        <div className="space-y-3" data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12" data-grid-row>
+          <div className="min-w-0 lg:col-span-3">{labelled('Category', categoryBox(g, l, name))}</div>
+          <div className="min-w-0 lg:col-span-3">{labelled('Sub-category', subCategoryBox(g, l, name))}</div>
+          <div className="min-w-0 sm:col-span-2 lg:col-span-6">
             {labelled(
               'Item',
               <>
                 {itemBox(l, name)}
-                {it && itemShade(it) && <span className="truncate text-[11px] text-muted-foreground">{itemShade(it)}</span>}
+                {it && [itemShade(it), guideText(it)].filter(Boolean).length > 0 && (
+                  <span className="truncate text-[11px] text-muted-foreground">{[itemShade(it), guideText(it)].filter(Boolean).join(' · ')}</span>
+                )}
               </>,
             )}
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-[minmax(0,1fr)_128px_128px] lg:max-w-2xl">
-          {labelled('Process', processBox(g, l, name))}
-          {labelled('Qty / pc', qtyBox(l, name, p))}
-          {labelled('Rate (₹ / unit)', rateBox(l, name, p))}
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-12" data-grid-row>
+          <div className="col-span-2 min-w-0 lg:col-span-3">{labelled('Process', processBox(g, l, name))}</div>
+          <div className="min-w-0 lg:col-span-3">{labelled('Qty / pc', qtyBox(l, name, p))}</div>
+          <div className="min-w-0 lg:col-span-2">{labelled('Waste %', wasteBox(l, name))}</div>
+          <div className="min-w-0 lg:col-span-2">{labelled('Rate (₹)', rateBox(l, name, p))}</div>
+          <div className="min-w-0 lg:col-span-2">
+            {labelled(
+              'Cost / pc',
+              <div
+                className="bom-figure flex h-9 items-center justify-end rounded-lg border border-border bg-secondary/50 px-3 text-sm font-bold text-foreground"
+                title={p.wastage > 0 ? `Quantity × rate, with ${p.wastage}% waste` : 'Quantity × rate'}
+                data-material-cost
+              >
+                {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
+              </div>,
+            )}
+          </div>
+        </div>
         </div>
         {(() => {
           // A fabric of one colour for every colour: say so where it is typed.
@@ -2471,16 +2888,6 @@ export function BomFormDialog({
               <Ruler size={12} /> {differ > 0 ? `${differ} by size` : 'By size'}
             </button>
           )}
-          <span className="ml-auto flex items-center gap-2">
-            {p.wastage > 0 && (
-              // A line saved when wastage was still typed here keeps it, so its cost is more than quantity times rate.
-              <span className="text-accent" title={`Includes ${p.wastage}% wastage saved on this line earlier`}>
-                +{p.wastage}%
-              </span>
-            )}
-            <span className="text-muted-foreground">Cost</span>
-            <span className="font-mono text-sm font-semibold text-foreground">{p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}</span>
-          </span>
         </div>
         {sized && sizesOpen.has(l.rowKey) && sizesPanel(l, name, p)}
       </>
@@ -2500,11 +2907,12 @@ export function BomFormDialog({
     const differ = l.carried.sizes.filter((z) => z.sizeId !== baseSizeId).length
     return (
       <Fragment key={l.rowKey}>
-        <tr className={cn('border-b border-border/50', picked.has(l.rowKey) && 'bg-primary/5')}>
-          <td className="py-2 pl-3 pr-1 align-middle">
+        <tr className={cn('group border-b border-border/50', picked.has(l.rowKey) && 'bg-primary/5')} data-grid-row>
+          <td className="py-2.5 pl-3 pr-1 align-middle" data-grid-skip>
             <input
               type="checkbox"
-              className="h-4 w-4"
+              // Out of the way until wanted (owner's review): shown on the row under the pointer, when ticked, or once any is.
+              className={cn('h-4 w-4', chosenIn(g) === 0 && !picked.has(l.rowKey) && 'md:opacity-0 md:group-hover:opacity-100 md:focus-visible:opacity-100')}
               checked={picked.has(l.rowKey)}
               disabled={frozen}
               aria-label={`Tick ${name} for ${cs.join(', ')}`}
@@ -2518,24 +2926,25 @@ export function BomFormDialog({
               }
             />
           </td>
-          <td className="px-2 py-2 align-middle">
+          <td className="px-2.5 py-2.5 align-middle">
             <span className="flex flex-wrap gap-1">
               {(cs.length ? cs : l.colors).map((c) => (
-                <span key={c} className="inline-flex items-center gap-1 rounded-full border border-border px-1.5 py-0.5 text-[11px] text-foreground">
+                <span key={c} className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
                   <Dot name={c} />
                   {c}
                 </span>
               ))}
             </span>
           </td>
-          <td className="px-2 py-2 align-middle">
+          <td className="px-2.5 py-2.5 align-middle">
             {l.pending && !l.componentItemId ? (
               <p className="warn-text flex flex-wrap items-center gap-x-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs">
+                <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent">Missing</span>
                 <span>
                   {l.pending.parentCode} has no {l.pending.colour} variant yet.
                 </span>
                 {mayAddItem && !frozen && (
-                  <button type="button" className="font-semibold underline" onClick={() => setVariantsFor({ id: l.pending!.parentId, code: l.pending!.parentCode })}>
+                  <button type="button" className="font-semibold underline" onClick={() => setVariantsFor({ id: l.pending!.parentId, code: l.pending!.parentCode, colour: l.pending!.colour, rowKey: l.rowKey })}>
                     Add the {l.pending.colour} variant
                   </button>
                 )}
@@ -2543,10 +2952,40 @@ export function BomFormDialog({
             ) : (
               <>
                 {itemBox(l, label, `Pick ${cs.join(' and ')}'s own item…`)}
-                {it && itemShade(it) && <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{itemShade(it)}</p>}
+                {(() => {
+                  // One line under the item (owner's review, 22 Dec 2026): how it was found, as a badge only when it
+                  // needs looking at; its details less the colour the line already says; stock and last purchase.
+                  const shade = itemShade(it)
+                    .split(' · ')
+                    .filter((x) => x && !(cs.length === 1 && x.toLowerCase() === `colour: ${cs[0].toLowerCase()}`))
+                    .join(' · ')
+                  const flag = mapping === 'miss' || mapping === 'wrong' || mapping === 'other' || mapping === 'contrast'
+                  const word = { auto: 'Found by colour', hand: 'Chosen by hand', miss: 'Missing', wrong: 'Wrong colour', other: 'Other colour', contrast: 'Contrast' }[mapping]
+                  const bits = [shade, it ? guideText(it) : ''].filter(Boolean)
+                  return (
+                    <p className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
+                      <span
+                        className={cn(
+                          flag
+                            ? cn(
+                                'rounded-full px-2 py-0.5 font-semibold',
+                                mapping === 'other' ? 'warn-text bg-amber-500/10' : mapping === 'contrast' ? 'bg-secondary text-muted-foreground' : 'bg-accent/10 text-accent',
+                              )
+                            : mapping === 'auto' && 'text-primary',
+                        )}
+                        title={statusTitle(mapping, cs, it)}
+                      >
+                        {mapping === 'auto' ? `✓ ${word}` : word}
+                      </span>
+                      {bits.map((b) => (
+                        <span key={b}>· {b}</span>
+                      ))}
+                    </p>
+                  )
+                })()}
                 {(wrongFor(l).length > 0 || otherColourOf(l)) && (
                   // Another colour's item on this colour's line: a slip, or a contrast on purpose.
-                  <label className={cn('mt-1 flex items-start gap-1.5 text-[11px]', l.contrast ? 'text-muted-foreground' : 'warn-text font-medium')}>
+                  <label className={cn('mt-1 flex items-start gap-1.5 text-[11px]', l.contrast ? 'text-muted-foreground' : 'warn-text font-medium')} data-grid-skip>
                     <input
                       type="checkbox"
                       className="mt-0.5 h-3.5 w-3.5"
@@ -2564,59 +3003,49 @@ export function BomFormDialog({
                     </span>
                   </label>
                 )}
+                {(() => {
+                  // The material's own fabric in this colour (21 Dec 2026): used if it is there, else added to that
+                  // fabric as a colour — never set up as another item.
+                  const fam = cs.length === 1 && !frozen ? familyOf(g) : null
+                  if (!fam) return null
+                  const own = familyVariant(fam.id, cs[0])
+                  if (own?.id === l.componentItemId) return null
+                  if (own)
+                    return (
+                      <p className="mt-1 text-[11px] text-muted-foreground" data-grid-skip>
+                        {own.code} is {fam.code} in {cs[0]}.{' '}
+                        <button type="button" className="font-semibold text-primary hover:underline" onClick={() => putItem(l, own.id, own)}>
+                          Use {own.code}
+                        </button>
+                      </p>
+                    )
+                  return (
+                    <p className="mt-1 text-[11px] text-muted-foreground" data-grid-skip>
+                      {fam.name} has no {cs[0]} yet.{' '}
+                      {mayAddItem ? (
+                        <button
+                          type="button"
+                          className="font-semibold text-primary hover:underline"
+                          onClick={() => setVariantsFor({ id: fam.id, code: fam.code, colour: cs[0], rowKey: l.rowKey })}
+                        >
+                          Add {cs[0]} to {fam.code}
+                        </button>
+                      ) : (
+                        `Someone who may add items adds it as a colour of ${fam.code}.`
+                      )}
+                    </p>
+                  )
+                })()}
               </>
             )}
           </td>
-          <td className="px-2 py-2 align-middle">
-            <span
-              className={cn(
-                'whitespace-nowrap rounded-full px-2 py-0.5 text-[10.5px] font-semibold',
-                mapping === 'auto'
-                  ? 'bg-primary/10 text-primary'
-                  : mapping === 'miss' || mapping === 'wrong'
-                    ? 'bg-accent/10 text-accent'
-                    : mapping === 'other'
-                      ? 'warn-text border border-amber-500/40 bg-amber-500/10'
-                      : 'border border-border bg-secondary text-muted-foreground',
-              )}
-              title={
-                mapping === 'auto'
-                  ? `The system found ${cs.join(' and ')}'s own version of this material by its colour`
-                  : mapping === 'miss'
-                    ? 'No item for this colour yet'
-                    : mapping === 'wrong'
-                      ? `Another colour's item: ${cs.join(' and ')} would be cut from it`
-                      : mapping === 'other'
-                        ? `${itemColour(it)} is not one of this BOM's colours: check it`
-                        : mapping === 'contrast'
-                          ? "Another colour's item, on purpose"
-                          : 'Someone picked this item by hand: it has no colour to go by'
-              }
-            >
-              {mapping === 'auto'
-                ? 'Found by colour'
-                : mapping === 'miss'
-                  ? 'Missing'
-                  : mapping === 'wrong'
-                    ? 'Wrong colour'
-                    : mapping === 'other'
-                      ? 'Other colour'
-                      : mapping === 'contrast'
-                        ? 'Contrast'
-                        : 'Chosen by hand'}
-            </span>
-          </td>
-          <td className="px-2 py-2 align-middle">{qtyBox(l, label, p)}</td>
-          <td className="px-2 py-2 align-middle">{rateBox(l, label, p)}</td>
-          <td className="whitespace-nowrap px-2 py-2 text-right align-middle font-mono text-sm font-semibold text-foreground">
-            {p.wastage > 0 && (
-              <span className="mr-1 font-sans text-xs font-normal text-accent" title={`Includes ${p.wastage}% wastage saved on this line earlier`}>
-                +{p.wastage}%
-              </span>
-            )}
+          <td className="px-2.5 py-2.5 align-middle">{qtyBox(l, label, p)}</td>
+          <td className="px-2.5 py-2.5 align-middle">{wasteBox(l, label)}</td>
+          <td className="px-2.5 py-2.5 align-middle">{rateBox(l, label, p)}</td>
+          <td className="bom-figure whitespace-nowrap px-2.5 py-2.5 text-right align-middle text-sm font-bold text-foreground">
             {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
           </td>
-          <td className="relative py-2 pl-1 pr-3 text-right align-middle" data-bom-menu>
+          <td className="relative py-2.5 pl-1 pr-3 text-right align-middle" data-bom-menu data-grid-skip>
             {!frozen && (
               <>
                 {moreButton(`More for ${label}`, rowMenu || copyOpen, () => setMenu(rowMenu || copyOpen ? null : { kind: 'line', key: String(l.rowKey) }))}
@@ -2677,7 +3106,7 @@ export function BomFormDialog({
           </td>
         </tr>
         {sized && sizesOpen.has(l.rowKey) && (
-          <tr className="border-b border-border/50">
+          <tr className="border-b border-border/50" data-grid-row="sizes">
             <td colSpan={8} className="px-3 pb-3 pt-1">
               {sizesPanel(l, label, p)}
             </td>
@@ -2691,13 +3120,17 @@ export function BomFormDialog({
   const colourBody = (g: string, ls: EditLine[], name: string) => {
     const first = ls[0]
     const chosen = ls.filter((l) => picked.has(l.rowKey))
+    const chosenColours = colours.filter((c) => chosen.some((l) => lineIsFor(l, c)))
     const uncovered = colours.filter((c) => !ls.some((l) => lineIsFor(l, c)))
     return (
       <>
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3 lg:max-w-4xl">
-          {labelled('Category', categoryBox(g, first, name))}
-          {labelled('Sub-category', subCategoryBox(g, first, name))}
-          {labelled('Process', processBox(g, first, name))}
+        <div data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
+          {/* The same columns as a material for all colours, so the two read alike. */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-12" data-grid-row>
+            <div className="min-w-0 lg:col-span-3">{labelled('Category', categoryBox(g, first, name))}</div>
+            <div className="min-w-0 lg:col-span-3">{labelled('Sub-category', subCategoryBox(g, first, name))}</div>
+            <div className="min-w-0 lg:col-span-3">{labelled('Process', processBox(g, first, name))}</div>
+          </div>
         </div>
         {ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast) && !frozen && (
           <p className="rounded-md bg-secondary/70 px-2.5 py-1.5 text-xs text-muted-foreground">
@@ -2728,20 +3161,22 @@ export function BomFormDialog({
               value={applyRate}
               onValueChange={setApplyRate}
             />
-            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => applyToPicked(g)}>
-              Apply
-            </button>
-            <span className="text-muted-foreground">or</span>
+            {/* Only items in the ticked rows' colours, or with no colour (22 Dec 2026, the owner). */}
             <SmartSelect className={cn(field, 'h-8 w-64 py-1 text-xs')} value={assignItem} aria-label="Item to assign to the selected lines" onChange={(e) => setAssignItem(e.target.value)}>
-              <option value="">One item for them…</option>
-              {itemsFor({ ...first, componentItemId: '' }).map((i) => (
-                <option key={i.id} value={i.id} data-sub={itemShade(i) || undefined}>
-                  {i.code} — {i.name}
-                </option>
-              ))}
+              <option value="">One item for them (optional)…</option>
+              {itemsFor({ ...first, componentItemId: '' })
+                .filter((i) => {
+                  const c = itemColour(i)
+                  return !c || chosenColours.some((x) => colourKey(x) === colourKey(c))
+                })
+                .map((i) => (
+                  <option key={i.id} value={i.id} data-sub={itemShade(i) || undefined}>
+                    {i.code} — {i.name}
+                  </option>
+                ))}
             </SmartSelect>
-            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => assignToPicked(g)}>
-              Assign to them
+            <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => applyToPicked(g)}>
+              Apply
             </button>
             <button type="button" className="font-semibold text-primary hover:underline" onClick={() => unpick(g)}>
               Clear
@@ -2749,16 +3184,17 @@ export function BomFormDialog({
           </div>
         )}
         <div className="overflow-x-auto rounded-lg border border-border">
-          <table className="w-full min-w-[880px] table-fixed text-sm">
+          {/* Narrow columns kept narrow, so the item's name has the room (22 Dec 2026). */}
+          <table className="sheet-table quiet-cells w-full min-w-[760px] table-fixed text-sm">
             <colgroup>
               <col className="w-9" />
-              <col className="w-36" />
+              <col className="w-28" />
               <col />
               <col className="w-[104px]" />
-              <col className="w-28" />
-              <col className="w-28" />
-              <col className="w-24" />
-              <col className="w-12" />
+              <col className="w-[84px]" />
+              <col className="w-[128px]" />
+              <col className="w-[96px]" />
+              <col className="w-10" />
             </colgroup>
             <thead className="bg-secondary/60">
               <tr className="border-b border-border">
@@ -2774,16 +3210,18 @@ export function BomFormDialog({
                 </th>
                 <th className={cn(th, 'text-left')}>Colours</th>
                 <th className={cn(th, 'text-left')}>Item</th>
-                <th className={cn(th, 'text-left')}>Status</th>
                 <th className={cn(th, 'text-right')}>Qty / pc</th>
+                <th className={cn(th, 'text-right')} title="Fabric lost in cutting (or any making loss), on top of what one piece uses">
+                  Waste %
+                </th>
                 <th className={cn(th, 'text-right')}>Rate (₹)</th>
-                <th className={cn(th, 'text-right')}>Cost</th>
+                <th className={cn(th, 'text-right')}>Cost / pc</th>
                 <th className={cn(th, 'pr-3')}>
                   <span className="sr-only">More</span>
                 </th>
               </tr>
             </thead>
-            <tbody>{ls.map((l) => colourRow(g, l, name))}</tbody>
+            <tbody data-grid data-grid-arrows data-grid-end="next">{ls.map((l) => colourRow(g, l, name))}</tbody>
           </table>
         </div>
         {uncovered.length > 0 && (
@@ -2816,9 +3254,12 @@ export function BomFormDialog({
     const item = itemsById.get(withItem?.componentItemId ?? '')
     const Icon = itemIcon(item)
     const unit = item?.uom?.symbol ?? ''
-    const costs = (colours.length ? colours : ['']).map((c) => round(ls.reduce((sum, l) => sum + (!c || lineIsFor(l, c) ? priceOfLine(l).cost : 0), 0), 2))
-    const lo = Math.min(...costs)
-    const hi = Math.max(...costs)
+    // Its cost by colour, a colour still waiting for its item left out (not ₹0: owner's review, 22 Dec 2026).
+    const costs = (colours.length ? colours : [''])
+      .filter((c) => !c || !ls.some((l) => lineIsFor(l, c) && l.colors.length > 0 && !l.componentItemId))
+      .map((c) => round(ls.reduce((sum, l) => sum + (!c || lineIsFor(l, c) ? priceOfLine(l).cost : 0), 0), 2))
+    const lo = costs.length ? Math.min(...costs) : 0
+    const hi = costs.length ? Math.max(...costs) : 0
     const hasCost = ls.some((l) => l.componentItemId && l.qtyPerUnit.trim() !== '')
     const qtys = [...new Set(ls.filter((l) => l.qtyPerUnit.trim() !== '').map((l) => Number(l.qtyPerUnit)))]
     const covered = colours.filter((c) => ls.some((l) => lineIsFor(l, c))).length
@@ -2832,12 +3273,12 @@ export function BomFormDialog({
     const menuOpen = menu?.kind === 'material' && menu.key === g
     const seg = (on: boolean) =>
       cn(
-        'flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed',
-        on ? 'bg-card font-semibold text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground disabled:opacity-50',
+        'flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-all disabled:cursor-not-allowed',
+        on ? 'bom-seg-on bg-card font-semibold text-primary' : 'text-muted-foreground hover:text-foreground disabled:opacity-50',
       )
     return (
-      <div key={g} data-material={g} className="border-t border-border first:border-t-0">
-        <div className="grid grid-cols-[28px_minmax(0,1fr)_32px] items-center gap-x-3 gap-y-2 px-3 py-2.5 md:grid-cols-[28px_minmax(200px,1.7fr)_auto_minmax(140px,1fr)_96px_136px_32px]">
+      <div key={g} data-material={g} className="border-b border-border/70 last:border-b-0">
+        <div className="grid grid-cols-[28px_minmax(0,1fr)_32px] items-center gap-x-3 gap-y-2 py-3 md:grid-cols-[28px_minmax(200px,1.7fr)_auto_minmax(140px,1fr)_96px_136px_32px]">
           <button
             type="button"
             onClick={toggle}
@@ -2850,20 +3291,20 @@ export function BomFormDialog({
           <button type="button" tabIndex={-1} onClick={toggle} className="flex min-w-0 items-center gap-2.5 text-left">
             <span
               aria-hidden="true"
-              className={cn('flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border', item ? 'border-primary/20 bg-primary/10 text-primary' : 'border-border bg-secondary text-muted-foreground')}
+              className={cn('bom-tile flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border', item ? 'border-primary/25 bg-primary/10 text-primary' : 'border-border bg-secondary text-muted-foreground')}
             >
-              <Icon size={15} />
+              <Icon size={16} />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-foreground" title={name}>
+              <span className="block truncate text-[15px] font-semibold tracking-tight text-foreground" title={name}>
                 {name}
               </span>
-              <span className="block truncate text-[11px] text-muted-foreground">{place || 'Pick its category and item'}</span>
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground">{place || 'Pick its category and item'}</span>
             </span>
           </button>
           {/* On a phone these wrap under the name; wider, each is a column. */}
           <div className="col-span-2 col-start-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 md:contents">
-            <div role="group" aria-label={`${name}: for which colours`} className="inline-flex shrink-0 justify-self-start rounded-lg border border-border bg-secondary/60 p-0.5">
+            <div role="group" aria-label={`${name}: for which colours`} className="bom-seg inline-flex shrink-0 justify-self-start rounded-lg border border-border p-0.5">
               <button
                 type="button"
                 aria-pressed={!wise}
@@ -2887,12 +3328,17 @@ export function BomFormDialog({
               </button>
             </div>
             <div className="min-w-0 text-xs text-muted-foreground">
-              {wise ? (
+              {wise && isOpen ? (
+                // Open, the table below lists the colours: the header says only how many are done (22 Dec 2026).
+                <span className={colours.every((c) => colourDone(c)) ? 'text-foreground' : 'text-accent'}>
+                  {colours.filter((c) => colourDone(c)).length} of {colours.length} colours ready
+                </span>
+              ) : wise ? (
                 <span className="flex flex-wrap gap-1">
                   {colours.map((c) => (
                     <span
                       key={c}
-                      className={cn('inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]', colourDone(c) ? 'border-border text-foreground' : 'border-accent/60 bg-accent/10 text-accent')}
+                      className={cn('inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]', colourDone(c) ? 'border-border bg-card text-foreground' : 'border-accent/60 bg-accent/10 text-accent')}
                       title={colourDone(c) ? `${c}: done` : `${c}: still needs something`}
                     >
                       <Dot name={c} />
@@ -2909,7 +3355,7 @@ export function BomFormDialog({
                 <span className="text-accent">Pick the item</span>
               )}
             </div>
-            <div className="whitespace-nowrap text-xs tabular-nums text-foreground md:text-right">
+            <div className={cn('bom-figure whitespace-nowrap text-sm font-semibold text-foreground md:text-right', isOpen && 'invisible')} aria-hidden={isOpen}>
               {!wise && first.componentItemId && first.qtyPerUnit.trim() === '' ? (
                 <span className="text-accent">no qty</span>
               ) : qtys.length === 1 ? (
@@ -2920,11 +3366,11 @@ export function BomFormDialog({
                 '—'
               )}
             </div>
-            <div className="ml-auto text-right md:ml-0">
-              <span className="block whitespace-nowrap font-mono text-sm font-semibold tabular-nums text-foreground">
+            <div className={cn('ml-auto text-right md:ml-0', isOpen && 'invisible')} aria-hidden={isOpen}>
+              <span className="bom-figure block whitespace-nowrap text-[15px] font-bold text-foreground">
                 {hasCost ? (lo === hi ? formatRupees(lo) : `${formatRupees(lo)}–${formatRupees(hi)}`) : '—'}
               </span>
-              <span className="block text-[10px] text-muted-foreground">{wise ? 'by colour' : colours.length > 1 ? 'every colour' : 'a piece'}</span>
+              <span className="block text-[11px] text-muted-foreground">{wise ? 'by colour' : colours.length > 1 ? 'every colour' : 'a piece'}</span>
             </div>
           </div>
           <div className="relative col-start-3 row-start-1 justify-self-end md:col-start-7" data-bom-menu>
@@ -2940,7 +3386,7 @@ export function BomFormDialog({
                             setPicked((s) => new Set([...s, ...ls.map((l) => l.rowKey)]))
                             openMaterial(g)
                             setMenu(null)
-                            flash('Every line ticked. Pick the item in the bar, then Assign to them.')
+                            flash('Every line ticked. Pick the item in the bar, then Apply.')
                           }),
                           covered < colours.length &&
                             menuItem('Add the missing colours', () => {
@@ -2958,7 +3404,7 @@ export function BomFormDialog({
           </div>
         </div>
         {isOpen && (
-          <div className="space-y-2.5 px-3 pb-3 md:pl-[52px]">
+          <div className="quiet-cells space-y-3 pb-4 md:pl-10">
             {/* What is left is said on the boxes themselves and in the To finish list: here only that it is done. */}
             {!own.length && (
               <span className="inline-flex rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary">
@@ -2972,12 +3418,35 @@ export function BomFormDialog({
     )
   }
 
+  /** Expand or collapse every material, and add one: above the list, and again under it once it is long. */
+  const materialButtons = (
+    <div className="flex flex-wrap items-center gap-2">
+      {groupOrder.length > 1 && (
+        <button
+          type="button"
+          className="btn-secondary h-9 px-3.5 text-sm font-medium"
+          onClick={() => setOpenGroups(groupOrder.every((g) => openGroups.has(g)) ? new Set() : new Set(groupOrder))}
+        >
+          {groupOrder.every((g) => openGroups.has(g)) ? 'Collapse all' : 'Expand all'}
+        </button>
+      )}
+      {!frozen && (
+        <button type="button" className="bom-add btn-secondary h-9 border-primary/60 px-3.5 text-sm font-semibold text-primary hover:bg-primary/5" onClick={addMaterial}>
+          <Plus size={15} /> Add material
+        </button>
+      )}
+    </div>
+  )
+
   /** Beside the materials: each colour's material for one piece, and the style's range and average. */
   const costPanel = (
-    <section className="rounded-xl border border-border bg-card" aria-label="Material per piece">
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
-        <h3 className="text-[15px] font-semibold text-foreground">Material per piece</h3>
-        <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Live</span>
+    <section className="form-section rounded-2xl border border-border bg-card" aria-label="Material per piece">
+      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+        <h3 className="text-[15px] font-bold tracking-tight text-foreground">Material per piece</h3>
+        <span className="flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
+          <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
+          Live
+        </span>
       </div>
       <div className="px-4 py-3">
         {perColour.length > 1 ? (
@@ -2988,27 +3457,35 @@ export function BomFormDialog({
                   <div className="flex items-center gap-2 text-sm">
                     <Dot name={c.colour} />
                     <span className="min-w-0 flex-1 truncate text-foreground">{c.colour}</span>
-                    <span className="font-mono font-semibold tabular-nums text-foreground">{formatRupees(c.material)}</span>
+                    {c.waiting ? (
+                      <span className="text-xs text-accent" title="A line of this colour has no item yet">not costed yet</span>
+                    ) : (
+                      <span className="bom-figure font-semibold text-foreground">{formatRupees(c.material)}</span>
+                    )}
                   </div>
-                  <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary">
-                    <div className="h-full rounded-full bg-primary" style={{ width: `${highest > 0 ? Math.max(2, (c.material / highest) * 100) : 0}%` }} />
-                  </div>
+                  {highest > lowest && !c.waiting && (
+                    <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-secondary">
+                      <div className="h-full rounded-full bg-primary" style={{ width: `${highest > 0 ? Math.max(2, (c.material / highest) * 100) : 0}%` }} />
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>
             <div className="mt-3 border-t border-border/70 pt-3">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Style</p>
-              <p className="font-mono text-xl font-bold tabular-nums text-foreground" data-style-cost>
+              <p className="bom-figure text-[22px] font-bold leading-tight text-foreground" data-style-cost>
                 {lowest === highest ? formatRupees(lowest) : `${formatRupees(lowest)} – ${formatRupees(highest)}`}
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
-                Average {formatRupees(average)} a piece across {perColour.length} colours. Material only{canCost ? '; labour, job work and overheads come on Costing' : ''}.
+                Average {formatRupees(average)} a piece across {costed.length} {costed.length === 1 ? 'colour' : 'colours'}
+                {costed.length < perColour.length ? ` (${perColour.length - costed.length} not costed yet)` : ''}. Material only
+                {canCost ? '; labour, job work and overheads come on Costing' : ''}.
               </p>
             </div>
           </>
         ) : (
           <>
-            <p className="font-mono text-xl font-bold tabular-nums text-foreground" data-style-cost>
+            <p className="bom-figure text-[22px] font-bold leading-tight text-foreground" data-style-cost>
               {formatRupees(grandTotal)}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
@@ -3023,14 +3500,14 @@ export function BomFormDialog({
 
   /** What is left to do, each a link to its material; the ones that stop the save shaded. */
   const finishPanel = (
-    <section className="rounded-xl border border-border bg-card" aria-label="To finish">
-      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-2.5">
-        <h3 className="text-[15px] font-semibold text-foreground">To finish</h3>
+    <section className="form-section rounded-2xl border border-border bg-card" aria-label="To finish">
+      <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
+        <h3 className="text-[15px] font-bold tracking-tight text-foreground">To finish</h3>
         {issues.length > 0 && <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent">{issues.length}</span>}
       </div>
       <div className="space-y-1.5 px-4 py-3">
         {issues.length === 0 ? (
-          <p className="rounded-lg bg-primary/10 px-3 py-2 text-xs text-primary">✓ Every colour has its materials, quantities and items. Ready to save.</p>
+          <p className="rounded-lg border border-primary/25 bg-primary/[0.07] px-3 py-2 text-xs font-medium text-primary">✓ Every colour has its materials, quantities and items. Ready to save.</p>
         ) : (
           <>
             {issues.slice(0, 10).map((i, n) => (
@@ -3076,6 +3553,7 @@ export function BomFormDialog({
                 setColor('')
                 setBaseSizeId('')
                 setRoutingId('')
+                routingTouched.current = false
               }}
               // A BOM belongs to the style it was created against; moving it
               // would silently rewrite another style's costing.
@@ -3134,13 +3612,19 @@ export function BomFormDialog({
                       title={on ? `Take ${c} off this BOM` : `Add ${c} to this BOM`}
                       onClick={() => (on ? dropColour(c) : addColour(c))}
                       className={cn(
-                        'flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-sm transition-colors disabled:opacity-60',
-                        on ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-dashed border-border text-muted-foreground hover:border-primary/50 hover:text-foreground',
+                        'bom-chip flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-sm transition-all disabled:opacity-60',
+                        on ? 'bom-chip-on border-primary/70 font-semibold text-primary' : 'border-dashed border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground',
                       )}
                     >
                       <Dot name={c} />
                       {c}
-                      {on ? <Check size={13} /> : <Plus size={13} />}
+                      {on ? (
+                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                          <Check size={10} strokeWidth={3} />
+                        </span>
+                      ) : (
+                        <Plus size={13} />
+                      )}
                     </button>
                   )
                 })}
@@ -3150,8 +3634,8 @@ export function BomFormDialog({
             {styleId && colourOptions.length > 0 && (
               <p className="form-help">
                 {revising
-                  ? 'One BOM for every colour ticked. A change of colours, like any change here, is saved as a new version.'
-                  : 'One BOM for every colour ticked. Tick one to add it: each colour-wise material gets a line for it, its variant found by colour. Untick one and its lines are set aside, not lost.'}
+                  ? 'One BOM for every colour ticked.'
+                  : 'One BOM for every colour ticked. Untick one and its lines are set aside, not lost.'}
               </p>
             )}
             {Object.values(aside)
@@ -3203,7 +3687,7 @@ export function BomFormDialog({
               ))}
             </SmartSelect>
             <p className="form-help">
-              The size the quantities below are for. Pick one to give a line its own quantity for other sizes (By size, under the line's buttons).
+              The size the quantities below are for.
             </p>
           </div>
           <div>
@@ -3217,7 +3701,16 @@ export function BomFormDialog({
                 </button>
               )}
             </div>
-            <SmartSelect id="bom-routing" className={field} value={routingId} disabled={frozen || !styleId} onChange={(e) => setRoutingId(e.target.value)}>
+            <SmartSelect
+              id="bom-routing"
+              className={field}
+              value={routingId}
+              disabled={frozen || !styleId}
+              onChange={(e) => {
+                routingTouched.current = true
+                setRoutingId(e.target.value)
+              }}
+            >
               <option value="">{!styleId ? 'Pick a style first' : styleRoutings.length === 0 ? 'No routing for this style yet' : 'No routing'}</option>
               {[
                 ...styleRoutings,
@@ -3229,13 +3722,19 @@ export function BomFormDialog({
                 </option>
               ))}
             </SmartSelect>
-            <p className="form-help">The order of work this style goes through. If it has none, make one here with New routing.</p>
+            <p className="form-help">
+              {routingId && routingId === follows?.id
+                ? follows.applies === 'STYLE'
+                  ? "The style's own routing, filled in from the style."
+                  : `Filled in from the style: it follows ${styleRoutings.find((r) => r.id === routingId)?.code ?? 'this routing'}, ${FOLLOWS_WORDS[follows.applies]}.`
+                : 'The order of work for this style.'}
+            </p>
           </div>
         </div>
 
         {isEdit && (
           <p className="mt-3 text-xs text-muted-foreground">
-            The style is fixed once a BOM is made. To make this BOM for another style, copy it.
+            The style is fixed once a BOM is made; copy it to use it for another style.
           </p>
         )}
         {!isEdit && fabricHint && (
@@ -3248,43 +3747,24 @@ export function BomFormDialog({
       <Section
         icon={Layers}
         title={filledLines > 0 ? `Materials (${filledLines})` : 'Materials'}
-        actions={
-          <div className="flex flex-wrap items-center gap-2">
-            {groupOrder.length > 1 && (
-              <button
-                type="button"
-                className="btn-secondary h-8 px-3 text-xs"
-                onClick={() => setOpenGroups(groupOrder.every((g) => openGroups.has(g)) ? new Set() : new Set(groupOrder))}
-              >
-                {groupOrder.every((g) => openGroups.has(g)) ? 'Collapse all' : 'Expand all'}
-              </button>
-            )}
-            {!frozen && (
-              <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={addMaterial}>
-                <Plus size={14} /> Add material
-              </button>
-            )}
-          </div>
-        }
+        actions={materialButtons}
       >
         {hint(
           <>
-            {filledLines > 0 && (
-              <b className="text-foreground">
-                {colourWiseCount} by colour, {filledLines - colourWiseCount} for all colours.{' '}
-              </b>
-            )}
-<b className="text-foreground">All colours</b>: one item for every colour. <b className="text-foreground">By colour</b>: each colour its own item, like its own fabric.
+<b className="text-foreground">All colours</b>: one item for every colour · <b className="text-foreground">By colour</b>: each colour its own item
           </>,
         )}
-        <div className="rounded-lg border border-border bg-card">{groupOrder.map(materialBlock)}</div>
+        {/* Each material straight in the panel, a line between them: no box round them (owner, 22 Dec 2026). */}
+        <div className="border-t border-border/70">{groupOrder.map(materialBlock)}</div>
+        {/* At the foot too (owner, 21 Dec 2026): nobody scrolls back up to add the next material. */}
+        {groupOrder.length > 1 && <div className="mt-2.5 flex justify-end">{materialButtons}</div>}
       </Section>
 
       <Section icon={FileText} title="Notes">
         <textarea
           id="bom-notes"
           aria-label="Notes"
-          rows={2}
+          rows={3}
           className={field}
           placeholder="Anything the cutting floor or the store should know about this BOM"
           value={notes}
@@ -3312,11 +3792,15 @@ export function BomFormDialog({
         setMakingRouting(false)
         const before = new Set(styleRoutings.map((r) => r.id))
         void api
-          .get<Paginated<RoutingOption>>(`/masters/routings?styleId=${styleId}&active=true&limit=50`)
+          .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
           .then((r) => {
             setStyleRoutings(r.data)
+            setFollows(r.follows ?? null)
             const made = r.data.find((x) => !before.has(x.id))
-            if (made) setRoutingId(made.id)
+            if (made) {
+              routingTouched.current = true
+              setRoutingId(made.id)
+            }
           })
           .catch(() => setRoutingReload((n) => n + 1))
       }}
@@ -3334,7 +3818,7 @@ export function BomFormDialog({
 
     return (
       <div className="overflow-x-auto rounded-lg border border-border bg-card">
-        <table className="w-full min-w-[720px] table-fixed text-sm">
+        <table className="sheet-table w-full min-w-[720px] table-fixed text-sm">
           <colgroup>
             <col />
             {perPiece ? <col className="w-56" /> : <col className="w-72" />}
@@ -3355,7 +3839,7 @@ export function BomFormDialog({
               <th className={cn(th, 'pr-3 text-center')}>Actions</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody data-grid data-grid-arrows>
             {rows.length === 0 && (
               <tr>
                 <td colSpan={columns} className="px-3 py-4">
@@ -3384,7 +3868,7 @@ export function BomFormDialog({
               </tr>
             )}
             {rows.map((row) => (
-              <tr key={row.rowKey} className="border-b border-border/50">
+              <tr key={row.rowKey} className="border-b border-border/50" data-grid-row>
                 <td className="py-2 pl-3 pr-2 align-middle">
                   {perPiece ? (
                     (() => {
@@ -3415,15 +3899,30 @@ export function BomFormDialog({
                       )
                     })()
                   ) : (
-                    <input
-                      className={field}
-                      value={row.name}
-                      disabled={frozen}
-                      autoFocus={row.rowKey === addedKey}
-                      placeholder="e.g. Factory overhead"
-                      aria-label="Overhead name"
-                      onChange={(e) => setCostRow(row.rowKey, { name: e.target.value })}
-                    />
+                    (() => {
+                      // A name saved before the list (or switched off since) still shows, marked, so the row reads as it was saved.
+                      const listed = overheadNames.find((n) => n.toLowerCase() === row.name.trim().toLowerCase())
+                      return (
+                        <SmartSelect
+                          className={field}
+                          value={listed ?? row.name}
+                          disabled={frozen}
+                          autoFocus={row.rowKey === addedKey}
+                          aria-label="Overhead name"
+                          createNoun="overhead"
+                          onCreate={!frozen && can('masters', 'create') ? (typed) => setAddingOverhead({ rowKey: row.rowKey, typed }) : undefined}
+                          onChange={(e) => setCostRow(row.rowKey, { name: e.target.value })}
+                        >
+                          <option value="">Pick the overhead…</option>
+                          {row.name.trim() && !listed && <option value={row.name}>{row.name} (not in Dropdown Lists)</option>}
+                          {overheadNames.map((n) => (
+                            <option key={n} value={n}>
+                              {n}
+                            </option>
+                          ))}
+                        </SmartSelect>
+                      )
+                    })()
                   )}
                 </td>
                 <td className="px-2 py-2 align-middle">
@@ -3490,7 +3989,7 @@ export function BomFormDialog({
                 {kind === 'OVERHEAD' && (
                   <td className="px-2 py-2 align-middle">
                     <div className={readout}>
-                      <span className="whitespace-nowrap font-mono text-sm font-semibold text-foreground">
+                      <span className="bom-figure whitespace-nowrap text-sm font-semibold text-foreground">
                         {row.value.trim() !== '' ? formatRupees(overheadOf(row)) : '—'}
                       </span>
                     </div>
@@ -3512,7 +4011,7 @@ export function BomFormDialog({
                 <td colSpan={columns - 2} className="py-3 pl-3 pr-2 text-right text-sm font-medium text-primary">
                   {kind === 'LABOUR' ? 'Labour per piece' : kind === 'JOB_WORK' ? 'Job work per piece' : 'Overhead per piece'}
                 </td>
-                <td className="whitespace-nowrap py-3 pl-2 pr-5 text-right font-mono text-base font-bold text-primary">
+                <td className="bom-figure whitespace-nowrap py-3 pl-2 pr-5 text-right text-base font-bold text-primary">
                   {formatRupees(kind === 'LABOUR' ? labourCost : kind === 'JOB_WORK' ? jobWorkCost : overheadCost)}
                 </td>
                 <td />
@@ -3579,7 +4078,7 @@ export function BomFormDialog({
         // a percentage overhead of that colour's own total — worked out as the server saves it.
         <Section icon={Layers} title="Cost per colour">
           <div className="overflow-x-auto rounded-lg border border-border">
-            <table className="w-full text-sm tabular-nums">
+            <table className="sheet-table w-full text-sm tabular-nums">
               <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2 text-left font-semibold">Colour</th>
@@ -3667,7 +4166,7 @@ export function BomFormDialog({
   /** Price by colour: each colour's cost, its own margin and price, and its profit. */
   const colourPriceTable = (
     <div className="overflow-x-auto rounded-lg border border-border">
-      <table className="w-full min-w-[680px] text-sm tabular-nums">
+      <table className="sheet-table w-full min-w-[680px] text-sm tabular-nums">
         <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
           <tr>
             <th className="px-3 py-2 text-left font-semibold">Colour</th>
@@ -3677,14 +4176,14 @@ export function BomFormDialog({
             <th className="px-3 py-2 text-right font-semibold">Profit per piece</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody data-grid data-grid-arrows data-grid-end="next">
           {pricedColours.map((c) => {
             const each = Number(c.costPerPiece ?? 0)
             const p = colourPrice[colourKey(c.colour)] ?? { margin: '', price: '', source: 'margin' as const }
             const sells = Number(p.price)
             const gain = sells > 0 ? round(sells - each, 2) : null
             return (
-              <tr key={c.colour} className="border-t border-border" data-colour-price={c.colour}>
+              <tr key={c.colour} className="border-t border-border" data-colour-price={c.colour} data-grid-row>
                 <td className="px-3 py-2">
                   <span className="flex items-center gap-1.5 font-medium text-foreground">
                     <Dot name={c.colour} /> {c.colour}
@@ -3716,7 +4215,7 @@ export function BomFormDialog({
                     />
                   </div>
                 </td>
-                <td className={cn('px-3 py-2 text-right font-mono font-semibold', gain !== null && gain < 0 ? 'text-red-400' : 'text-primary')}>
+                <td className={cn('bom-figure px-3 py-2 text-right font-semibold', gain !== null && gain < 0 ? 'text-red-400' : 'text-primary')}>
                   {gain !== null ? formatRupees(gain) : '—'}
                   {sells > 0 && gstRate !== null && (
                     <span className="block font-sans text-[11px] font-normal text-muted-foreground">
@@ -3735,7 +4234,7 @@ export function BomFormDialog({
   /** One price on a colour-wise BOM: what each colour makes at it, its cost being its own. */
   const onePriceByColour = (
     <div className="overflow-x-auto rounded-lg border border-border">
-      <table className="w-full min-w-[560px] text-sm tabular-nums">
+      <table className="sheet-table w-full min-w-[560px] text-sm tabular-nums">
         <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
           <tr>
             <th className="px-3 py-2 text-left font-semibold">Colour</th>
@@ -3756,7 +4255,7 @@ export function BomFormDialog({
                   </span>
                 </td>
                 <td className="px-3 py-2 text-right">{formatRupees(each)}</td>
-                <td className={cn('px-3 py-2 text-right font-mono font-semibold', gain < 0 ? 'text-red-400' : 'text-primary')}>{formatRupees(gain)}</td>
+                <td className={cn('bom-figure px-3 py-2 text-right font-semibold', gain < 0 ? 'text-red-400' : 'text-primary')}>{formatRupees(gain)}</td>
                 <td className="px-3 py-2 text-right text-muted-foreground">{priceNum > 0 ? `${marginFromPrice(each, priceNum)}%` : '—'}</td>
               </tr>
             )
@@ -3850,7 +4349,7 @@ export function BomFormDialog({
               <p className="text-xs text-muted-foreground">Profit per piece</p>
               <p
                 className={cn(
-                  'font-mono text-lg font-bold',
+                  'bom-figure text-lg font-bold',
                   profit !== null && profit < 0 ? 'text-red-400' : 'text-primary',
                 )}
               >
@@ -3931,7 +4430,7 @@ export function BomFormDialog({
   const primaryButton = (
     <button
       type="button"
-      className="btn-primary"
+      className="btn-primary !h-12 !px-7 !text-base shadow-lg shadow-primary/25"
       onClick={submit}
       disabled={saving || (step === 3 && cost <= 0)}
       data-hotkey="save"
@@ -3954,12 +4453,34 @@ export function BomFormDialog({
       title={title}
       subtitle={
         <>
-          {statusBadge && <span className={cn(statusBadge.cls, 'mr-2 align-middle')}>{statusBadge.label}</span>}
-          {summary || 'Pick a style and colour, then list what goes into one piece.'}
+          {/* What it is, at a glance (owner, 22 Dec 2026): status, the style, its colours, the version. */}
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            {statusBadge && <span className={statusBadge.cls}>{statusBadge.label}</span>}
+            {style ? (
+              <>
+                <span className="font-semibold text-foreground">{style.code}</span>
+                {style.name && <span className="text-muted-foreground">{style.name}</span>}
+                <span aria-hidden="true" className="text-border">|</span>
+                <span>
+                  {colours.length} {colours.length === 1 ? 'colour' : 'colours'}
+                </span>
+                {current && (
+                  <span className="bom-figure rounded-md border border-border bg-card px-1.5 py-0.5 text-[11px] font-semibold text-foreground">v{current.version}</span>
+                )}
+              </>
+            ) : (
+              summary || 'Pick a style and colour, then list what goes into one piece.'
+            )}
+          </span>
         </>
       }
-      // The whole width beside the sidebar, as the order forms: the component lines need it.
-      width="max-w-none"
+      // Beside the sidebar, about 2 cm in from each side (22 Dec 2026, the owner: "so it will look elegant"); a phone keeps the full width.
+      width="sm:max-w-[calc(100%-9.5rem)]"
+      // The purchase windows' look, the save at the foot only (owner, 22 Dec 2026), with a finer finish of its own
+      // (23 Dec 2026, the owner: "sharper, more premium"; .bom-sheet in globals.css — the layout as it was).
+      sheet
+      className="bom-sheet"
+      primaryInHeader={false}
       primary={primaryButton}
       error={error}
       busy={saving}
@@ -3967,9 +4488,9 @@ export function BomFormDialog({
       footerNote={stillNeeds ? <span className="text-accent xl:hidden">{stillNeeds}</span> : undefined}
       footer={
         <>
-          <div className="mr-2 text-right">
+          <div className={cn('mr-2 text-right', step === 1 && 'xl:hidden')}>
             <p className="text-xs text-muted-foreground">{footerFigure.label}</p>
-            <p className="font-mono text-sm font-bold text-foreground">{footerFigure.text ?? (footerFigure.amount !== null ? formatRupees(footerFigure.amount) : '—')}</p>
+            <p className="bom-figure text-sm font-bold text-foreground">{footerFigure.text ?? (footerFigure.amount !== null ? formatRupees(footerFigure.amount) : '—')}</p>
           </div>
           {step === 1 ? (
             <button type="button" onClick={onClose} className="btn-secondary" disabled={saving}>
@@ -4000,30 +4521,39 @@ export function BomFormDialog({
       }
     >
       <div ref={topRef} className="-mt-3 h-0" aria-hidden="true" />
-      {/* Where the person is, as the MO window's steps. Not clickable: each step saves on the way out. */}
+      {/* Where the person is, and a way to any step: one behind as Back, one ahead saving each step on the way (22 Dec 2026). */}
       {canCost && (
         <ol className="grid grid-cols-3 gap-1.5" aria-label="Steps">
           {STEPS.map((s) => {
             const done = step > s.id
             const active = step === s.id
             return (
-              <li
-                key={s.id}
-                aria-current={active ? 'step' : undefined}
-                className={cn('flex items-center gap-2.5 rounded-lg border bg-card px-3 py-2', active ? 'border-primary ring-1 ring-primary' : 'border-border')}
-              >
+              <li key={s.id} className="flex">
+                <button
+                  type="button"
+                  aria-current={active ? 'step' : undefined}
+                  disabled={saving}
+                  onClick={() => goToStep(s.id)}
+                  title={active ? undefined : s.id < step ? `Back to ${s.label}` : `Save and go to ${s.label}`}
+                  className={cn(
+                    'bom-step flex w-full items-center gap-2.5 rounded-xl border bg-card px-3 py-2 text-left transition-all disabled:cursor-wait',
+                    active ? 'bom-step-on border-primary ring-1 ring-primary' : 'border-border hover:border-primary/60 hover:bg-primary/5',
+                  )}
+                >
                 <span
                   className={cn(
                     'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold',
-                    done ? 'bg-primary text-primary-foreground' : active ? 'border-2 border-primary text-primary' : 'bg-secondary text-muted-foreground',
+                    done || active ? 'bg-primary text-primary-foreground' : 'border border-border bg-secondary text-muted-foreground',
+                    active && 'bom-step-dot',
                   )}
                 >
                   {done ? <Check size={14} /> : s.id}
                 </span>
                 <span className="min-w-0">
-                  <span className={cn('block truncate text-sm font-semibold', active ? 'text-primary' : 'text-foreground')}>{s.label}</span>
-                  <span className="block truncate text-[11px] text-muted-foreground">{s.hint}</span>
+                  <span className={cn('block truncate text-sm font-semibold tracking-tight', active ? 'text-primary' : 'text-foreground')}>{s.label}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{s.hint}</span>
                 </span>
+                </button>
               </li>
             )
           })}
@@ -4043,9 +4573,8 @@ export function BomFormDialog({
         <div className="flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
           <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
           <p className="text-sm text-foreground">
-            <b>This BOM is approved and in use.</b> Change its materials, costing or notes and the change is saved as a new version, a draft:
-            v{current?.version} stays in use until the new version is approved, and orders and MOs already made keep v{current?.version}.
-            {canCost ? ' Notes are part of it too. Only the price changes on this version.' : ' Notes are part of it too.'}
+            <b>Approved and in use.</b> A change here is saved as a new draft version; v{current?.version} stays in use, and orders already
+            made keep it, until the new one is approved.{canCost ? ' Only the price is changed on this version.' : ''}
           </p>
         </div>
       )}
@@ -4058,6 +4587,7 @@ export function BomFormDialog({
       )}
 
       {step === 1 && !current && <BomReusePanel key={copyVersion} ref={reuseRef} styleId={styleId} color={color} colours={colours} source={copySource} disabled={saving} onCopy={loadSource}
+        planCopy={planCopy} target={{ styleCode: style?.code ?? null, garment: style?.category ?? null, colours }} onUseExisting={onUseExisting}
         itemLabels={Object.fromEntries(items.map(i => [i.id, { name: i.name, shade: itemShade(i), unit: i.uom?.symbol, category: [i.category?.parent?.name, i.category?.name].filter(Boolean).join(' / ') }]))}
         processLabels={Object.fromEntries(departments.map(d => [d.id, d.name]))}
         lines={lines.filter(l => l.componentItemId).map(l => ({ componentItemId: l.componentItemId, departmentId: l.departmentId || null,
@@ -4071,8 +4601,9 @@ export function BomFormDialog({
         <FormFrame
           icon={CheckCircle2}
           title="Saved as a draft"
-          subtitle={`${savedDraft.style?.code ?? style?.code ?? ''}${savedDraft.color ? ` · ${savedDraft.color}` : ''} · v${savedDraft.version}`}
-          width="max-w-lg"
+          subtitle={`${savedDraft.style?.code ?? style?.code ?? ''} · v${savedDraft.version}`}
+          width="max-w-xl"
+          sheet
           primaryInHeader={false}
           onClose={onClose}
           primary={
@@ -4094,19 +4625,41 @@ export function BomFormDialog({
             ) : undefined
           }
         >
-          <div className="space-y-3">
-            <div className="flex items-start gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3">
-              <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
-              <p className="text-sm text-foreground">
-                Orders and MOs use only an approved BOM, so this one is <b>not in use yet</b>.
-                {revisedFrom ? ` Until it is approved, v${revisedFrom} stays in use.` : ''}
+          {/* What was saved, then what it means and what comes next (22 Dec 2026, the owner: structured). */}
+          <section className="form-section rounded-2xl border border-border bg-card">
+            <dl className="divide-y divide-border/70 text-sm">
+              {(
+                [
+                  ['Style', [savedDraft.style?.code ?? style?.code, savedDraft.style?.name ?? style?.name].filter(Boolean).join(' · ')],
+                  ['Colours', [...new Set([savedDraft.color ?? '', ...(savedDraft.colors ?? [])].map((c) => c.trim()).filter(Boolean))].join(', ') || '—'],
+                  ['Version', `v${savedDraft.version}`],
+                ] as Array<[string, string]>
+              ).map(([k, v]) => (
+                <div key={k} className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3 px-4 py-2.5">
+                  <dt className="text-muted-foreground">{k}</dt>
+                  <dd className="font-medium text-foreground">{v}</dd>
+                </div>
+              ))}
+              <div className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-3 px-4 py-2.5">
+                <dt className="text-muted-foreground">Status</dt>
+                <dd>
+                  <span className="badge-warning">Draft · not in use yet</span>
+                </dd>
+              </div>
+            </dl>
+          </section>
+          <div className="flex items-start gap-3 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3">
+            <AlertCircle size={16} className="mt-0.5 shrink-0 text-primary" />
+            <div className="space-y-1 text-sm">
+              <p className="text-foreground">
+                Orders and MOs use only an approved BOM.{revisedFrom ? ` Until this one is approved, v${revisedFrom} stays in use.` : ''}
+              </p>
+              <p className="text-muted-foreground">
+                {mayApprove
+                  ? 'Review and approve it now, or later from Bill of Materials → Drafts.'
+                  : 'Someone who may approve masters approves it, from Bill of Materials → Drafts.'}
               </p>
             </div>
-            <p className="text-sm text-muted-foreground">
-              {mayApprove
-                ? 'Review it now and approve it, or approve it later from Bill of Materials → Drafts.'
-                : 'Someone who may approve masters approves it, from Bill of Materials → Drafts.'}
-            </p>
           </div>
         </FormFrame>
       )}
@@ -4135,13 +4688,44 @@ export function BomFormDialog({
         // The item's own Variants window, over this form (21 Dec 2026): a missing colour is added there, never here.
         <ItemVariantsDialog
           item={{ id: variantsFor.id }}
+          // Made, it closes: the BOM is where the person was (22 Dec 2026, the owner).
+          closeOnMade
           onClose={() => setVariantsFor(null)}
           onSaved={(message) => {
-            const parentId = variantsFor.id
+            const { id: parentId, code, colour, rowKey } = variantsFor
             void fillPending(parentId)
-              .then((n) => setNotice(n ? `${message} ${n} colour line${n === 1 ? '' : 's'} of ${variantsFor.code} now ${n === 1 ? 'has its' : 'have their'} variant.` : message))
+              .then(async (n) => {
+                // Opened for one colour of one line: that line takes the colour's new variant.
+                const line = rowKey != null ? lines.find((l) => l.rowKey === rowKey) : undefined
+                const v = colour && line ? (await variantsByColour(parentId, true)).get(colourKey(colour)) : undefined
+                if (v && line) {
+                  putItem(line, v.id, v)
+                  return `${message} ${colour}'s line now has ${v.code}.`
+                }
+                return n ? `${message} ${n} colour line${n === 1 ? '' : 's'} of ${code} now ${n === 1 ? 'has its' : 'have their'} variant.` : message
+              })
+              .then(setNotice)
               .catch(() => setNotice(message))
           }}
+        />
+      )}
+      {addingOverhead && (
+        <MasterFormDialog<{ id: string; label: string } & Record<string, unknown>>
+          open
+          stacked
+          sheet
+          onClose={() => setAddingOverhead(null)}
+          onSaved={() => {}}
+          onCreated={(row) => {
+            setOverheadNames((list) => [...list.filter((n) => n.toLowerCase() !== row.label.toLowerCase()), row.label].sort((a, b) => a.localeCompare(b)))
+            setCostRow(addingOverhead.rowKey, { name: row.label })
+            setAddingOverhead(null)
+          }}
+          resource="dropdown-values"
+          fields={overheadListFields}
+          initialValues={{ ...(addingOverhead.typed.trim() ? { label: addingOverhead.typed.trim() } : {}), list: OVERHEAD_LIST, isActive: true }}
+          title="Overhead"
+          columns={3}
         />
       )}
       {addingProcess && (
@@ -4168,31 +4752,32 @@ export function BomFormDialog({
           onClose={() => setAddingItem(null)}
           onSaved={() => {}}
           onCreated={(row) => {
-            setItems((list) => [...list.filter((i) => i.id !== row.id), row])
-            const at = placeOf(row)
-            // Its process: the new item's own, else its sub-category's — unless one was picked by hand.
-            const process = row.departmentId || processFor({ categoryId: at.main, subCategoryId: at.sub, componentItemId: '' })
-            setLines((ls) =>
-              ls.map((l) =>
-                l.rowKey === addingItem.rowKey
-                  ? {
-                      ...l,
-                      componentItemId: row.id,
-                      ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-                      ...(process && (!l.departmentId || l.departmentId === processFor(l)) ? { departmentId: process } : {}),
-                      carried: nothingCarried,
-                    }
-                  : l,
-              ),
-            )
+            const rowKey = addingItem.rowKey
+            // Made with colours ticked, the item is their parent: its colours go on the colours' lines.
+            void variantsByColour(row.id, true)
+              .catch(() => new Map<string, ItemOption>())
+              .then((found) => (found.size ? placeFamily(rowKey, row, found) : putNewItem(rowKey, row)))
           }}
           resource="items"
-          fields={itemFormFields}
+          fields={NEW_ITEM_FIELDS}
+          onAddColour={(row, colour) => {
+            const rowKey = addingItem.rowKey
+            setAddingItem(null)
+            setVariantsFor({ id: String(row.id), code: String(row.code ?? ''), colour, rowKey })
+          }}
+          onUseExisting={(row) => {
+            // The item already here goes on the line the new one was for (22 Dec 2026): nothing new is made.
+            const item = row as unknown as ItemOption
+            const line = lines.find((l) => l.rowKey === addingItem.rowKey)
+            setAddingItem(null)
+            setItems((list) => (list.some((i) => i.id === item.id) ? list : [...list, item]))
+            if (line) putItem(line, item.id, item)
+          }}
           initialValues={(() => {
             const line = lines.find((l) => l.rowKey === addingItem.rowKey)
             return {
               ...(addingItem.typed ? { name: addingItem.typed } : {}),
-              ...(line?.categoryId ? { mainCategoryId: line.categoryId } : {}),
+              ...(line?.categoryId ? { mainCategoryId: line.categoryId, group: categories.find((c) => c.id === line.categoryId)?.itemGroup } : {}),
               ...(line?.subCategoryId ? { subCategoryId: line.subCategoryId } : {}),
               isActive: true,
             }
@@ -4216,7 +4801,7 @@ function Term({ label, amount, strong }: { label: string; amount: number; strong
       )}
     >
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <p className={cn('mt-1 font-mono text-lg font-bold', strong ? 'text-primary' : 'text-foreground')}>
+      <p className={cn('bom-figure mt-1 text-lg font-bold', strong ? 'text-primary' : 'text-foreground')}>
         {formatRupees(amount)}
       </p>
     </div>

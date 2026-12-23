@@ -117,16 +117,19 @@ function describe(action: string, beforeRaw: unknown, afterRaw: unknown): { what
   const a = asObj(afterRaw)
 
   if (action === 'CREATE' && isBom(a)) {
+    // Every colour it is for, not only the first (22 Dec 2026).
+    const made = [a.color, ...(a.colors ?? [])].filter((v: unknown, i: number, arr: unknown[]) => v && arr.indexOf(v) === i)
+    const forColours = made.length ? ` (${made.join(', ')})` : ''
     if (a.copiedFromId) {
       return {
-        what: `Copied to v${a.version}${a.color ? ` (${a.color})` : ''} from v${a.copiedFrom?.version ?? '?'}`,
+        what: `Copied to v${a.version}${forColours} from v${a.copiedFrom?.version ?? '?'}`,
         changes: [`${a.lines.length} component${a.lines.length === 1 ? '' : 's'} carried over`],
       }
     }
     const changes = (a.lines as Snap[]).map((l) => `${lineName(l)}: ${qty(l.qtyPerUnit)} at ${rupees(l.unitCost)}`)
     if (a.routing?.code) changes.push(`Routing ${a.routing.code}`)
     if (a.notes) changes.push(`Notes: “${a.notes}”`)
-    return { what: `Created as v${a.version}${a.color ? ` (${a.color})` : ''}`, changes }
+    return { what: `Created as v${a.version}${forColours}`, changes }
   }
 
   if (action === 'APPROVE' && isBom(a)) {

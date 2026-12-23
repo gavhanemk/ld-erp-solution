@@ -28,7 +28,8 @@ type StepInput = z.infer<typeof routingStepSchema>
 const person = { select: { id: true, name: true } } as const
 
 export const routingInclude = {
-  style: { select: { id: true, code: true, name: true } },
+  // Its garment type too: a routing to copy from is offered first among the same garment's (22 Dec 2026).
+  style: { select: { id: true, code: true, name: true, category: true } },
   // With its design and colour: several fabric items share a name.
   fabric: { select: { id: true, code: true, name: true, uom: { select: { symbol: true } }, ...ITEM_SHADE } },
   createdBy: person,

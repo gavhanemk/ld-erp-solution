@@ -242,7 +242,7 @@ export async function lockPackage(tx: Prisma.TransactionClient, id: string) {
 }
 
 /** What a package was labelled from: a GRN, stock already on the rack, a split, or another inward. */
-export type PackageSource = 'GRN' | 'STOCK' | 'SPLIT' | 'STOCK_IN' | 'OPENING' | 'CUSTOMER_GRN' | 'JOB_WORK_RETURN' | 'MR_RETURN' | 'MERGE'
+export type PackageSource = 'GRN' | 'STOCK' | 'SPLIT' | 'STOCK_IN' | 'OPENING' | 'CUSTOMER_GRN' | 'JOB_WORK_RETURN' | 'MR_RETURN' | 'MERGE' | 'SUPPLIER_REPLACEMENT'
 
 export interface StockSpot {
   itemId: string
@@ -625,6 +625,8 @@ export async function createPackages(
     /** A note for each package, in the order of `qtys`; `notes` where it has none. */
     notesEach?: Array<string | null>
     lotNo?: string | null
+    /** The supplier's (or an old ERP's) lot, beside the system lot (22 Dec 2026): copied as the lot is. */
+    supplierLot?: string | null
     /** The rack it sits on: a split keeps the rack of the package it was cut from. */
     rack?: string | null
     notes?: string | null
@@ -711,6 +713,7 @@ export async function createPackages(
         initialQty: q,
         qty: q,
         lotNo: input.lotNo || null,
+        supplierLot: input.supplierLot || null,
         rack: input.rack || null,
         notes: note,
         sourceType: input.sourceType,
@@ -757,6 +760,7 @@ export type Splittable = {
   /** Its parts keep the unit's name ("Lump") when the caller read it. */
   packUnit?: string | null
   lotNo: string | null
+  supplierLot?: string | null
   rack: string | null
   sourceId: string | null
   sourceRef: string | null
@@ -796,6 +800,7 @@ export async function splitOff(
     packType: pkg.packType,
     packUnit: pkg.packUnit ?? null,
     lotNo: pkg.lotNo,
+    supplierLot: pkg.supplierLot ?? null,
     rack: pkg.rack,
     sourceType: 'SPLIT' as const,
     sourceId: pkg.sourceId,
@@ -894,6 +899,7 @@ export async function cutOffForMove(
     packUnit: pkg.packUnit ?? null,
     qtys: [t],
     lotNo: pkg.lotNo,
+    supplierLot: pkg.supplierLot ?? null,
     rack: pkg.rack,
     notes: `${t}${unit} of ${pkg.code}: ${why.notes}`,
     sourceType: 'SPLIT',
@@ -1096,6 +1102,8 @@ export async function mergePackages(
       initialQty: qty,
       qty,
       lotNo: first.lotNo,
+      // The same lot on every sticker put together; their supplier lot when they share one.
+      supplierLot: oneOf((p) => p.supplierLot ?? '') || null,
       rack: oneOf((p) => p.rack ?? '') || null,
       notes: input.notes?.trim() || `Put together from ${codes.join(', ')}`,
       sourceType: sameSource ? first.sourceType : 'MERGE',
@@ -1141,10 +1149,16 @@ export async function mergePackages(
 }
 
 /**
- * Whether a lot is one Job Work In receiving gave (JWLOT-2627-00001-02, 5 Dec
- * 2026). Such a lot is fixed for good: it is not edited on a package, and not
- * typed onto another one. Any other lot is the store's own, as before.
+ * Whether a lot is one the system gave when the material came in — on a
+ * purchase receipt (P015-G042-L001-01-26-27), Job Work In (JWLOT-2627-00001-02),
+ * opening stock (OPLOT-2627-00001-01), a stock-in (SILOT-2627-00001-01) or a
+ * supplier's replacement goods (RPLOT-2627-00001-01) — all in the lots register
+ * since 22 Dec 2026. Such a lot is fixed for good: it is not edited on a
+ * package, and not typed onto another one.
  */
+/** A lot number in a form only the system gives: P015-G042-L001…, JWLOT-…, OPLOT-…, SILOT-…, RPLOT-…. */
+export const looksLikeSystemLot = (lotNo: string | null | undefined) => /^\s*(P\d+-G\d+-L\d+|JWLOT-|OPLOT-|SILOT-|RPLOT-)/i.test(lotNo ?? '')
+
 export async function isReceivedLot(db: Pick<Prisma.TransactionClient, 'lot'>, lotNo: string | null | undefined) {
   const v = (lotNo ?? '').trim()
   if (!v) return false
@@ -1167,12 +1181,16 @@ export async function editPackage(
   const change: Prisma.StockPackageUpdateInput = {}
   const said: string[] = []
   if (input.lotNo !== undefined && clean(input.lotNo) !== clean(pkg.lotNo)) {
-    // A lot given at receiving stays as it was given (5 Dec 2026).
+    // A lot given when it came in stays as it was given (5 Dec 2026; every inward since 22 Dec 2026).
     if (await isReceivedLot(tx, pkg.lotNo)) {
-      throw new AppError(`${pkg.code} is lot ${pkg.lotNo}, given when it was received on Job Work In. That lot does not change.`, 400, 'LOT_LOCKED')
+      throw new AppError(`${pkg.code} is lot ${pkg.lotNo}, given by the system when it came in. That lot does not change.`, 400, 'LOT_LOCKED')
     }
     if (await isReceivedLot(tx, input.lotNo)) {
-      throw new AppError(`${clean(input.lotNo)} is a lot Job Work In receiving gave to other material, so it cannot be typed onto ${pkg.code}.`, 400, 'LOT_LOCKED')
+      throw new AppError(`${clean(input.lotNo)} is a lot the system gave to other material when it came in, so it cannot be typed onto ${pkg.code}.`, 400, 'LOT_LOCKED')
+    }
+    // No lot number is ever two lots (22 Dec 2026): one in the system's own form is only ever given by it.
+    if (looksLikeSystemLot(input.lotNo)) {
+      throw new AppError(`${clean(input.lotNo)} is in the form of a lot the system gives (purchase, Job Work In, opening stock, stock in, replacement goods), so it cannot be typed. Leave the lot to the system.`, 400, 'LOT_LOCKED')
     }
     change.lotNo = clean(input.lotNo)
     said.push(`lot ${pkg.lotNo ?? '—'} → ${clean(input.lotNo) ?? '—'}`)

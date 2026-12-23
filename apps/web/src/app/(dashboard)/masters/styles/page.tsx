@@ -1,13 +1,14 @@
 'use client'
 
-import { useMemo, useState } from 'react'
-import { Barcode, FileSpreadsheet } from 'lucide-react'
+import { useState } from 'react'
+import { FileSpreadsheet, IndianRupee } from 'lucide-react'
 import { StyleBarcodesDialog } from '@/components/masters/StyleBarcodesDialog'
 import { ActiveBadge, MasterTable, type Column, type FilterDef } from '@/components/masters/MasterTable'
 import { BRAND_LABEL, styleFormFields } from '@/components/masters/styleFormFields'
 import { ImportStylesDialog } from '@/components/masters/ImportStylesDialog'
 import { StyleColourCheck } from '@/components/masters/StyleColourCheck'
 import { STYLE_STAGES, STYLE_STAGE_LABEL, type StyleStage } from '@ld-erp/shared'
+import { cn } from '@/lib/utils'
 
 interface Style {
   id: string
@@ -33,96 +34,103 @@ interface Style {
   isActive: boolean
 }
 
+/*
+ * The list's columns, tidied (22 Dec 2026, the owner: "tables structured and readable"): the style's code and
+ * name together, the code on one line; season under the garment type; GSM and construction under the fabric;
+ * the colours by name; stage and status in one. All of it fits a laptop screen without scrolling sideways.
+ */
+const none = <span className="text-muted-foreground">—</span>
 const baseColumns: Column<Style>[] = [
-  { key: 'code', header: 'Style Code', sortable: true, className: 'font-mono text-xs text-teal-400' },
-  { key: 'name', header: 'Style Name', sortable: true, className: 'font-medium' },
+  {
+    key: 'code',
+    header: 'Style',
+    sortable: true,
+    render: (s) => (
+      <div className="min-w-[10rem]">
+        <div className="text-primary whitespace-nowrap font-mono text-[13px] font-semibold">{s.code}</div>
+        <div className="text-foreground max-w-[11rem] truncate text-[13px]" title={s.name}>
+          {s.name}
+        </div>
+      </div>
+    ),
+  },
   {
     key: 'brandType',
     header: 'Brand',
     render: (s) => (
-      <span
-        className={
-          s.brandType === 'VHAGAR' ? 'vhagar-accent font-bold text-xs' : 'text-muted-foreground text-xs'
-        }
-      >
+      <span className={cn('whitespace-nowrap text-[13px]', s.brandType === 'VHAGAR' && 'vhagar-accent font-bold')}>
         {s.brand?.name ?? BRAND_LABEL[s.brandType] ?? s.brandType}
       </span>
     ),
   },
   {
     key: 'category',
-    header: 'Garment',
-    render: (s) => s.category ?? <span className="text-muted-foreground">—</span>,
+    header: 'Garment · Season',
+    render: (s) =>
+      s.category || s.season ? (
+        <div className="text-[13px]">
+          <div className="whitespace-nowrap font-medium">{s.category ?? '—'}</div>
+          {s.season && <div className="text-muted-foreground whitespace-nowrap">{s.season}</div>}
+        </div>
+      ) : (
+        none
+      ),
   },
-  { key: 'season', header: 'Season', sortable: true },
   {
     key: 'fabric',
     header: 'Fabric',
-    render: (s) => (
-      <span className="text-xs">
-        {s.fabricItem ? (
-          <span title={s.fabricItem.code}>{s.fabricItem.name}</span>
-        ) : s.fabricType ? (
-          <span title="Typed — not linked to a fabric item">{s.fabricType}</span>
-        ) : (
-          '—'
-        )}
-        {s.gsm ? <span className="text-muted-foreground"> · {s.gsm} GSM</span> : null}
-      </span>
-    ),
-  },
-  {
-    key: 'construction',
-    header: 'Construction',
     render: (s) => {
-      const parts = [s.collarType, s.sleeveType, s.fit].filter(Boolean)
-      return parts.length ? (
-        <span className="text-xs text-muted-foreground">{parts.join(' · ')}</span>
-      ) : (
-        <span className="text-muted-foreground">—</span>
+      const fabric = s.fabricItem?.name ?? s.fabricType
+      const detail = [s.gsm ? `${s.gsm} GSM` : null, s.collarType, s.sleeveType, s.fit].filter(Boolean)
+      if (!fabric && !detail.length) return none
+      return (
+        <div className="max-w-[10rem] text-[13px]">
+          <div className="truncate" title={s.fabricItem ? s.fabricItem.code : s.fabricType ? 'Typed — not linked to a fabric item' : undefined}>
+            {fabric ?? '—'}
+          </div>
+          {detail.length > 0 && (
+            <div className="text-muted-foreground truncate" title={detail.join(' · ')}>
+              {detail.join(' · ')}
+            </div>
+          )}
+        </div>
       )
     },
   },
   {
-    key: 'sizeGroup',
-    header: 'Size Run',
-    render: (s) =>
-      s.sizeGroup ? (
-        <span className="text-xs">{s.sizeGroup.name}</span>
-      ) : (
-        <span className="text-muted-foreground">—</span>
-      ),
-  },
-  {
     key: 'colors',
-    header: 'Colours',
-    align: 'center',
+    header: 'Sizes · Colours',
     render: (s) =>
-      s.colors?.length ? (
-        <span className="badge-neutral" title={s.colors.join(', ')}>
-          {s.colors.length}
-        </span>
+      s.sizeGroup || s.colors?.length ? (
+        <div className="max-w-[11rem] text-[13px]">
+          <div className="truncate" title={s.sizeGroup?.name}>
+            {s.sizeGroup?.name ?? <span className="text-muted-foreground">No size run</span>}
+          </div>
+          {s.colors?.length ? (
+            <div className="text-muted-foreground truncate" title={s.colors.join(', ')}>
+              {s.colors.length} · {s.colors.join(', ')}
+            </div>
+          ) : null}
+        </div>
       ) : (
-        <span className="text-muted-foreground">—</span>
+        none
       ),
   },
   {
     key: 'stage',
     header: 'Stage',
     render: (s) => (
-      <span
-        className={s.stage === 'DEVELOPMENT' ? 'badge-warning' : 'badge-success'}
-        title={
-          s.stage === 'DEVELOPMENT'
-            ? 'Being sampled. Kept off orders, BOMs and production until its sample is handed over.'
-            : undefined
-        }
-      >
-        {STYLE_STAGE_LABEL[s.stage] ?? s.stage}
-      </span>
+      <div className="flex flex-wrap items-center gap-1">
+        <span
+          className={s.stage === 'DEVELOPMENT' ? 'badge-warning' : 'badge-success'}
+          title={s.stage === 'DEVELOPMENT' ? 'Being sampled. Kept off orders, BOMs and production until its sample is handed over.' : undefined}
+        >
+          {STYLE_STAGE_LABEL[s.stage] ?? s.stage}
+        </span>
+        {!s.isActive && <ActiveBadge isActive={false} />}
+      </div>
     ),
   },
-  { key: 'isActive', header: 'Status', render: (s) => <ActiveBadge isActive={s.isActive} /> },
 ]
 
 /*
@@ -166,29 +174,20 @@ export default function StylesPage() {
   // Bumped when a style is saved, so the colour check reads the styles again.
   const [checkKey, setCheckKey] = useState(0)
 
-  // The retail barcodes of a style's colours and sizes, one press from its row.
-  const columns = useMemo<Column<Style>[]>(
-    () => [
-      ...baseColumns,
-      {
-        key: 'barcodes',
-        header: '',
-        render: (s) => (
-          <button
-            type="button"
-            className="btn-secondary h-8 px-2.5 text-xs"
-            onClick={(e) => {
-              e.stopPropagation()
-              setBarcodesFor(s.id)
-            }}
-            title="EAN-13 barcodes and MRP by size, for the retail tag"
-          >
-            <Barcode size={13} /> Barcodes
-          </button>
-        ),
-      },
-    ],
-    [],
+  // A style's MRP by size (23 Dec 2026), one press from its row: first among its actions.
+  const barcodesButton = (s: Style) => (
+    <button
+      type="button"
+      className="btn-ghost text-primary p-1.5"
+      onClick={(e) => {
+        e.stopPropagation()
+        setBarcodesFor(s.id)
+      }}
+      title="MRP by size"
+      aria-label={`MRP by size of ${s.code}`}
+    >
+      <IndianRupee size={15} />
+    </button>
   )
 
   return (
@@ -197,7 +196,8 @@ export default function StylesPage() {
         title="Styles & SKUs"
         entityName="Style"
         resource="styles"
-        columns={columns}
+        columns={baseColumns}
+        rowActions={barcodesButton}
         formFields={styleFormFields}
         formColumns={4}
         filterDefs={filterDefs}

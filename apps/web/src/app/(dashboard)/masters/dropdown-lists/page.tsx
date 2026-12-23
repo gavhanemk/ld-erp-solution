@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { FileSpreadsheet, Landmark, ListPlus, Loader2, Maximize2, MapPin, Ruler, Scissors, Shirt, Undo2, WashingMachine, X, type LucideIcon } from 'lucide-react'
+import { Factory, FileSpreadsheet, Landmark, ListPlus, Loader2, Maximize2, MapPin, Ruler, Scissors, Shirt, Undo2, WashingMachine, X, type LucideIcon } from 'lucide-react'
 import { api, apiErrorMessage, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { ActiveBadge, MasterTable, type Column } from '@/components/masters/MasterTable'
@@ -9,6 +9,7 @@ import { RETURN_REASON_TYPES, returnReasonFields } from '@/components/purchase/r
 import { styleListFields } from '@/components/masters/styleFormFields'
 import { washCareFields } from '@/components/masters/washCareFields'
 import { locationListFields } from '@/components/masters/locationFields'
+import { overheadListFields } from '@/components/masters/overheadFields'
 import { ImportLocationsDialog } from '@/components/masters/ImportLocationsDialog'
 import { WashSymbol } from '@/components/packages/WashCare'
 import type { FormField } from '@/components/masters/MasterFormDialog'
@@ -122,6 +123,15 @@ const LISTS: ListDef[] = [
     fields: locationListFields('STATE', 'State', 'Maharashtra'),
     icon: Landmark,
     hint: 'Supplier, customer, agent forms',
+  },
+  {
+    key: 'OVERHEAD',
+    label: 'Overheads',
+    entity: 'Overhead',
+    note: 'Offered as the overhead on a BOM\'s Costing: electricity, rent, transport and the like. Add your own here, or with "+ Add new" in that dropdown.',
+    fields: overheadListFields,
+    icon: Factory,
+    hint: 'BOM costing',
   },
 ]
 

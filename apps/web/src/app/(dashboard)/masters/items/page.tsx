@@ -642,6 +642,8 @@ function Items() {
           }
         }}
         onActiveOnlyChange={setActiveOnly}
+        // A new item that would be an existing one in another colour: its Variants window, to add the colour there.
+        onAddColour={(row) => setVariantsOf({ id: String(row.id) })}
         subHeader={tabs}
         // The list as a sheet: a variant with its parent's code, colour and size.
         exportable

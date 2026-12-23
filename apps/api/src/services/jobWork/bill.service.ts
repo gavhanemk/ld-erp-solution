@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { lockRow } from '../../lib/lockRow'
 import { getPreference } from '../../lib/preferences'
+import { EXPENSE_BILL } from '../../lib/billKind'
 import { bookBill } from '../../routes/purchase.routes'
 import { createBillSchema } from '../../schemas/bill.schemas'
 import { billedThisYear, rateFor, sectionTermsOn, tdsOn } from '../tds.service'
@@ -51,7 +52,7 @@ export type JobWorkBillIn = z.infer<typeof jobWorkBillSchema>
 
 export const decideRequestSchema = z.object({ reason: z.string().trim().max(500).optional().nullable() })
 
-const BASIS_UNIT: Record<string, string> = { PER_PIECE: 'pcs', PER_DOZEN: 'dozen', PER_METRE: 'm', PER_KG: 'kg', LUMP_SUM: 'lump sum' }
+const BASIS_UNIT: Record<string, string> = { PER_PIECE: 'pcs', PER_DOZEN: 'dozen', PER_METRE: 'm', PER_KG: 'kg', PER_1000_STITCHES: 'thousand stitches', LUMP_SUM: 'lump sum' }
 
 /** Billed so far on each charge, on bills not cancelled. */
 async function billedOn(db: Tx, chargeIds: string[]) {
@@ -270,7 +271,8 @@ async function tdsFor(tx: Tx, supplier: { id: string; tdsSectionId: string | nul
       Number(
         (
           await tx.purchaseInvoice.aggregate({
-            where: { supplierId: supplier.id, status: { not: 'CANCELLED' }, billDate: { gte: fy.start, lt: fy.end }, tdsAmount: 0 },
+            // The bills the yearly limit counts (billedThisYear): this section's, or expense bills — never their goods bills.
+            where: { supplierId: supplier.id, status: { not: 'CANCELLED' }, billDate: { gte: fy.start, lt: fy.end }, tdsAmount: 0, OR: [{ tdsSectionId: supplier.tdsSectionId }, EXPENSE_BILL] },
             _sum: { taxableAmount: true },
           })
         )._sum.taxableAmount ?? 0,

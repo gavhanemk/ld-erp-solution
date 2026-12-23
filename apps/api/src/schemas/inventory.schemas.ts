@@ -737,6 +737,8 @@ export const createJobWorkChallanSchema = z
     eWayBillNo: z.string().trim().max(20).optional().nullable(),
     eWayBillDate: z.coerce.date().optional().nullable(),
     notes: z.string().max(1000).optional().nullable(),
+    /** Embroidery priced per 1,000 stitches: the stitches in one piece (asked only then). */
+    stitchesPerPiece: z.number({ invalid_type_error: 'Stitches has to be a number' }).int('Stitches is a whole number').positive('Stitches is more than nothing').max(10_000_000, 'That looks like a typo').optional().nullable(),
     /** The order this outside work is for, when there is one. */
     soId: z.string().optional().nullable(),
     moId: z.string().optional().nullable(),
@@ -790,7 +792,9 @@ export const createJobWorkChallanSchema = z
       .min(1, 'Add at least one item'),
   })
   .superRefine((data, ctx) => {
-    if (data.expectedBackOn && data.challanDate && data.expectedBackOn < data.challanDate) {
+    // Against the day it goes out (today when no date is sent), a day's slack for the time zone.
+    const leaves = (data.challanDate ?? new Date()).getTime() - 24 * 3600 * 1000
+    if (data.expectedBackOn && data.expectedBackOn.getTime() < leaves) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['expectedBackOn'],

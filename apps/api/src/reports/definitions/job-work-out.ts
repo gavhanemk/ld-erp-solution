@@ -583,7 +583,7 @@ export const jobWorkChargesReport: ReportDefinition = {
   id: 'job-work-charges',
   module: 'inventory',
   title: 'Job Work Charges',
-  description: 'What each job worker has earned (accrued), what their bills have billed, what is received but not billed, paid, and still to pay.',
+  description: 'What each job worker has earned (accrued), what their bills have billed, what is received but not billed, paid, what our debit notes recover from them, and still to pay.',
   filters: [workerFilter],
   columns: [
     { key: 'jobWorker', label: 'Job Worker', type: 'text', width: 26 },
@@ -594,6 +594,7 @@ export const jobWorkChargesReport: ReportDefinition = {
     { key: 'oldestNotBilled', label: 'Oldest Not Billed (days)', type: 'integer', total: 'none' },
     { key: 'waitingForRate', label: 'Waiting for a Rate', type: 'integer', total: 'sum' },
     { key: 'paid', label: 'Paid', type: 'money', total: 'sum' },
+    { key: 'debitNotes', label: 'Debit Notes', type: 'money', total: 'sum' },
     { key: 'outstanding', label: 'Outstanding', type: 'money', total: 'sum' },
   ],
   summary: { title: 'Most received and not billed', columns: ['jobWorker', 'notBilled', 'oldestNotBilled', 'outstanding'], by: 'notBilled', limit: 12 },
@@ -606,6 +607,8 @@ export const jobWorkChargesReport: ReportDefinition = {
       select: {
         jobWorkerId: true,
         chargeDate: true,
+        source: true,
+        basis: true,
         qty: true,
         rate: true,
         amount: true,
@@ -617,13 +620,22 @@ export const jobWorkChargesReport: ReportDefinition = {
       where: { id: { in: [...new Set(charges.flatMap((c) => c.billings.map((b) => b.purchaseInvoiceId)))] } },
       select: { id: true, supplierId: true, paidAmount: true, balanceAmount: true },
     })
-    const rows = new Map<string, { jobWorker: string; msme: string; accrued: number; billed: number; notBilled: number; oldest: Date | null; waitingForRate: number; paid: number; outstanding: number }>()
+    // Our debit notes on them for job work, not cancelled; one adjusted on a bill is already in that bill's balance.
+    const notes = await tx.purchaseNote.findMany({
+      where: { jobWorkProposals: { some: {} }, billId: null, status: { notIn: ['CANCELLED', 'REJECTED'] }, ...(params.jobWorkerId ? { supplierId: params.jobWorkerId } : {}) },
+      select: { supplierId: true, totalAmount: true, supplier: { select: { name: true, isMsme: true, msmeCategory: true } } },
+    })
+    type Row = { jobWorker: string; msme: string; accrued: number; billed: number; notBilled: number; oldest: Date | null; waitingForRate: number; paid: number; debitNotes: number; outstanding: number }
+    const rows = new Map<string, Row>()
+    const rowOf = (id: string, w: { name: string; isMsme: boolean; msmeCategory: unknown }): Row =>
+      rows.get(id) ?? { jobWorker: w.name, msme: w.isMsme ? String(w.msmeCategory ?? 'Yes').toLowerCase() : '', accrued: 0, billed: 0, notBilled: 0, oldest: null, waitingForRate: 0, paid: 0, debitNotes: 0, outstanding: 0 }
     for (const c of charges) {
-      const r = rows.get(c.jobWorkerId) ?? { jobWorker: c.jobWorker.name, msme: c.jobWorker.isMsme ? (c.jobWorker.msmeCategory ?? 'Yes').toString().toLowerCase() : '', accrued: 0, billed: 0, notBilled: 0, oldest: null, waitingForRate: 0, paid: 0, outstanding: 0 }
+      const r = rowOf(c.jobWorkerId, c.jobWorker)
       if (c.rate == null) r.waitingForRate++
       const billedQty = c.billings.reduce((s, b) => s + Number(b.qty), 0)
       const left = Math.max(0, Number(c.qty) - billedQty)
-      r.accrued += Number(c.amount ?? 0)
+      // A lump sum's pieces carry its shares only to value the stock: the lump itself is what is earned.
+      if (!(c.basis === 'LUMP_SUM' && c.source !== 'LUMP_SUM')) r.accrued += Number(c.amount ?? 0)
       r.billed += c.billings.reduce((s, b) => s + Number(b.amount), 0)
       if (left > 0.0005 && c.rate != null) {
         r.notBilled += left * Number(c.rate)
@@ -637,6 +649,12 @@ export const jobWorkChargesReport: ReportDefinition = {
       r.paid += Number(b.paidAmount)
       r.outstanding += Number(b.balanceAmount)
     }
+    for (const n of notes) {
+      const r = rowOf(n.supplierId, n.supplier)
+      r.debitNotes += Number(n.totalAmount)
+      r.outstanding -= Number(n.totalAmount)
+      rows.set(n.supplierId, r)
+    }
     const all = [...rows.values()]
       .map((r) => ({
         jobWorker: r.jobWorker,
@@ -647,6 +665,7 @@ export const jobWorkChargesReport: ReportDefinition = {
         oldestNotBilled: r.oldest ? daysFrom(r.oldest, now) : null,
         waitingForRate: r.waitingForRate,
         paid: round2(r.paid),
+        debitNotes: round2(r.debitNotes),
         outstanding: round2(r.outstanding),
       }))
       .sort((a, b) => b.notBilled - a.notBilled)
@@ -655,18 +674,19 @@ export const jobWorkChargesReport: ReportDefinition = {
       rows: all.slice(0, rowCap),
       totalRows: all.length > rowCap ? all.length : undefined,
       analysis: {
-        headline: all.length ? `${rupees(round2(all.reduce((s, r) => s + r.notBilled, 0)))} received and not billed; ${rupees(round2(all.reduce((s, r) => s + r.outstanding, 0)))} billed and still to pay.` : 'No job work charges yet.',
+        headline: all.length ? `${rupees(round2(all.reduce((s, r) => s + r.notBilled, 0)))} received and not billed; ${rupees(round2(all.reduce((s, r) => s + r.outstanding, 0)))} billed and still to pay, after debit notes.` : 'No job work charges yet.',
         kpis: [
           { label: 'Accrued', value: all.length ? round2(all.reduce((s, r) => s + r.accrued, 0)) : null, format: 'money', basis: 'earned at the orders’ rates' },
           { label: 'Received, not billed', value: all.length ? round2(all.reduce((s, r) => s + r.notBilled, 0)) : null, format: 'money', basis: 'at the orders’ rates' },
-          { label: 'Outstanding', value: all.length ? round2(all.reduce((s, r) => s + r.outstanding, 0)) : null, format: 'money', basis: 'on their job work bills' },
+          { label: 'Outstanding', value: all.length ? round2(all.reduce((s, r) => s + r.outstanding, 0)) : null, format: 'money', basis: 'on their job work bills, less debit notes' },
         ],
         exceptions: stale.length ? [{ label: `Not billed for over ${t.unbilledDays} days`, value: stale.length, format: 'integer', basis: 'job workers to ask for their bill', tone: 'warn' }] : [],
         panels: [],
         insights: [],
         caveats: [
-          'Accrued: every charge not waived, at the rate it carries (one waiting for a rate counts nothing until it has one). Billed: what their bills billed of them, cancelled bills left out.',
-          'Paid and outstanding are of the job work bills, whole (a bill with other lines counts whole).',
+          'Accrued: every charge not waived, at the rate it carries (one waiting for a rate counts nothing until it has one); a lump sum counts once. Billed: what their bills billed of them, cancelled bills left out.',
+          'Paid is of the job work bills, whole (a bill with other lines counts whole).',
+          'Debit notes: our job work debit notes on them (damaged, rejected, lost, excess loss), draft or posted, cancelled ones left out. Outstanding is what their job work bills still owe them less these; below nothing, they owe us.',
           `Oldest not billed: days since the oldest charge still unbilled (alerts after ${t.unbilledDays} days).`,
         ],
       },

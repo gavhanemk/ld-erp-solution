@@ -50,7 +50,20 @@ export function SheetView({
     <FormFrame
       icon={icon}
       title={step ? `${step.name} sheet` : 'Process sheet'}
-      subtitle={d ? `${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color} · ${pcs(d.line?.totalQty ?? 0)} pcs · ${moWithRef(d.mo)}${moCustomer(d.mo) ? ` · ${moCustomer(d.mo)}` : ''}` : undefined}
+      // The order's number once (22 Dec 2026): a work card's number already starts with it.
+      subtitle={
+        d
+          ? [
+              d.card.jobCardNumber,
+              `${d.line?.style.code} ${d.line?.color}`,
+              `${pcs(d.line?.totalQty ?? 0)} pcs`,
+              d.card.jobCardNumber.startsWith(d.mo.moNumber) ? (d.mo.openingRef ? `old ref ${d.mo.openingRef}` : null) : moWithRef(d.mo),
+              moCustomer(d.mo) || null,
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : undefined
+      }
       width="max-w-7xl"
       // Print once, in the title bar: the footer is only Close.
       primaryInFooter={false}
@@ -85,6 +98,7 @@ export function SheetView({
             withCutters={d.cuttings.filter((c) => c.status === 'IN_PROGRESS').reduce((t, c) => t + c.plannedPieces, 0)}
             fabric={d.fabric}
             label={`${d.card.jobCardNumber} route`}
+            planned={d.line?.totalQty}
             variant="steps"
           />
           {message && (

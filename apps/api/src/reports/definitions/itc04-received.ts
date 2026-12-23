@@ -109,8 +109,10 @@ async function storeRows(tx: Tx, period: { from: Date; to: Date }, table: '5A' |
     },
     orderBy: [{ jobWorkReturn: { returnDate: 'asc' } }, { jobWorkReturn: { returnNumber: 'asc' } }],
     select: {
+      itemId: true,
       receivedQty: true,
       rejectedQty: true,
+      unworkedQty: true,
       wastedQty: true,
       excessLossQty: true,
       damagedQty: true,
@@ -120,7 +122,8 @@ async function storeRows(tx: Tx, period: { from: Date; to: Date }, table: '5A' |
       challanLine: {
         select: {
           ownership: true,
-          item: { select: { uom: { select: { symbol: true } } } },
+          itemId: true,
+          item: { select: { name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
           sources: sourcesPick,
           challan: {
             select: {
@@ -141,7 +144,11 @@ async function storeRows(tx: Tx, period: { from: Date; to: Date }, table: '5A' |
     .flatMap((l): Row[] => {
       const p = party(l.challanLine.challan.jobWorker)
       const theirNo = l.jobWorkReturn.theirChallanNo?.trim() || ''
-      const qty = r3(Number(l.receivedQty) + Number(l.rejectedQty))
+      // Sent back unworked is received back too, so the return balances: with what came back when it is
+      // the same item, else on a row of its own as the input it is.
+      const unworked = Number(l.unworkedQty)
+      const sameItem = l.itemId === l.challanLine.itemId
+      const qty = r3(Number(l.receivedQty) + Number(l.rejectedQty) + (sameItem ? unworked : 0))
       // Every loss is a loss here: process loss (excess too), damaged, and lost (R50).
       const loss = r3(Number(l.wastedQty) + Number(l.damagedQty) + Number(l.lostQty))
       const base = {
@@ -160,6 +167,7 @@ async function storeRows(tx: Tx, period: { from: Date; to: Date }, table: '5A' |
         sentOnBy: l.challanLine.challan.fromJobWorker?.name ?? '',
         source: 'Store challan',
       }
+      const unworkedRow = !sameItem && unworked > 0.0005 ? { ...base, description: `${itemLabel(l.challanLine.item.name, l.challanLine.item)} (back unworked)`, uqc: uqcOf(l.challanLine.item.uom?.symbol), lossUqc: '' } : null
       const checks = (deep: boolean) =>
         [
           !p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '',
@@ -171,14 +179,28 @@ async function storeRows(tx: Tx, period: { from: Date; to: Date }, table: '5A' |
           .filter(Boolean)
           .join('; ')
       if (table === '5A') {
-        return [{ ...base, originalChallan: l.challanLine.challan.challanNumber, originalDate: l.challanLine.challan.challanDate, qty, lossQty: loss, check: checks(false) }]
+        const at = { originalChallan: l.challanLine.challan.challanNumber, originalDate: l.challanLine.challan.challanDate }
+        return [
+          ...(qty > 0 || loss > 0 || !unworkedRow ? [{ ...base, ...at, qty, lossQty: loss, check: checks(false) }] : []),
+          ...(unworkedRow ? [{ ...unworkedRow, ...at, qty: r3(unworked), lossQty: 0, check: checks(false) }] : []),
+        ]
       }
       // 5B: the original challans behind the onward one, each with its share of what came back.
       const origin = roots(l.challanLine.sources as unknown as Array<{ qty: Prisma.Decimal; parentLine: ParentLine }>)
-      if (!origin.length) return [{ ...base, originalChallan: '', originalDate: null, qty, lossQty: loss, check: [checks(false), 'No original challan found'].filter(Boolean).join('; ') }]
+      if (!origin.length) {
+        const none = [checks(false), 'No original challan found'].filter(Boolean).join('; ')
+        return [
+          { ...base, originalChallan: '', originalDate: null, qty, lossQty: loss, check: none },
+          ...(unworkedRow ? [{ ...unworkedRow, originalChallan: '', originalDate: null, qty: r3(unworked), lossQty: 0, check: none }] : []),
+        ]
+      }
       const q = splitByWeight(qty, origin.map((o) => o.weight), false)
       const lq = splitByWeight(loss, origin.map((o) => o.weight), false)
-      return origin.map((o, k) => ({ ...base, originalChallan: o.challanNumber, originalDate: o.challanDate, qty: q[k], lossQty: lq[k], check: checks(o.deep) }))
+      const uq = unworkedRow ? splitByWeight(unworked, origin.map((o) => o.weight), false) : []
+      return origin.flatMap((o, k) => [
+        { ...base, originalChallan: o.challanNumber, originalDate: o.challanDate, qty: q[k], lossQty: lq[k], check: checks(o.deep) },
+        ...(unworkedRow && uq[k] > 0 ? [{ ...unworkedRow, originalChallan: o.challanNumber, originalDate: o.challanDate, qty: uq[k], lossQty: 0, check: checks(o.deep) }] : []),
+      ])
     })
   return { rows, theirs }
 }
@@ -340,6 +362,7 @@ function receivedTable(table: '5A' | '5B'): ReportDefinition {
             "Only our own inputs; a customer's material is theirs to declare as principal.",
             "The job worker's challan date is their challan's own date when it was entered on our receipt; the day we received the goods otherwise.",
             'Losses & wastes are the process loss (above the allowance too), what was damaged at the unit, and what was written off as lost — in the unit the goods went out in.',
+            'Material sent back unworked is received back too: in the quantity when the same item came back, else on a row of its own as the item that went out.',
             ...(a ? ["Production's returns are matched to the challans their pieces went out on, oldest first."] : []),
             'This is the form’s content, not the GST offline tool’s file: copy it into ITC_04_Offline.xls and let the tool check it.',
           ],

@@ -26,6 +26,8 @@ export function bomListWhere(query: Record<string, unknown>, skip?: BomFacet): R
   if (query.active === 'true') and.push({ isActive: true })
   else if (query.active === 'false') and.push({ isActive: false })
   if (typeof query.styleId === 'string' && query.styleId) and.push({ styleId: query.styleId })
+  // A garment type's BOMs (22 Dec 2026): the ones to copy from first.
+  if (typeof query.garment === 'string' && query.garment.trim()) and.push({ style: { category: { equals: query.garment.trim(), mode: 'insensitive' } } })
   // A BOM covering several colours (8 Dec 2026) is one of each colour's.
   if (typeof query.color === 'string' && query.color) and.push(bomForAnyColour([query.color]))
 

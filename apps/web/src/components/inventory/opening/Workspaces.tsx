@@ -1127,7 +1127,10 @@ function LotRows({
               <th className="px-2 py-2">Serial numbers</th>
             ) : (
               <>
-                <th className="px-2 py-2">Lot / Batch / Roll No.</th>
+                {/* The system gives the lot on save, OPLOT-…; what is typed here is kept beside it (22 Dec 2026). */}
+                <th className="px-2 py-2" title="The supplier's or the old system's lot. The lot itself is given on save (OPLOT-…).">
+                  Supplier lot
+                </th>
                 <th className="px-2 py-2">Bundle / Barcode No.</th>
               </>
             )}
@@ -1186,7 +1189,7 @@ function LotRows({
               ) : (
                 <>
                   <td className="px-2 py-1.5">
-                    <input className="form-input h-9" value={l.lot} onChange={(e) => set(l.key, { lot: e.target.value })} placeholder="Optional" aria-label={`Lot of ${item.code}, row ${i + 1}`} />
+                    <input className="form-input h-9" value={l.lot} onChange={(e) => set(l.key, { lot: e.target.value })} placeholder="Optional" aria-label={`Supplier lot of ${item.code}, row ${i + 1}`} />
                   </td>
                   <td className="px-2 py-1.5">
                     <input className="form-input h-9" value={l.bundle} onChange={(e) => set(l.key, { bundle: e.target.value })} placeholder="Optional" aria-label={`Bundle of ${item.code}, row ${i + 1}`} />

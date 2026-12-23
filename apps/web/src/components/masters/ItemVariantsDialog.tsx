@@ -53,10 +53,16 @@ export function ItemVariantsDialog({
   onClose,
   onSaved,
   onRefused,
+  closeOnMade = false,
 }: {
   item: { id: string }
   onClose: () => void
   onSaved: (message: string) => void
+  /**
+   * Closes once its variants are made — or pressed with every colour and size already made — for a window opened
+   * from another (a BOM's line, 22 Dec 2026, the owner): the person goes back to where they were.
+   */
+  closeOnMade?: boolean
   /** Told why variants can't be made (it has stock, orders or open documents), for a screen to show it after the window (Opening Stock). */
   onRefused?: (message: string) => void
 }) {
@@ -136,6 +142,12 @@ export function ItemVariantsDialog({
   const make = async () => {
     // A second press while the first is on its way is let go: each combination is made once.
     if (inFlight.current) return
+    if (!fresh.length && !switching && !extending && closeOnMade && data?.variants.length) {
+      // Opened from a line, with everything ticked made already: back to the line, which takes the one it needs.
+      onSaved(`${data.parent.code}: every colour and size ticked is already a variant.`)
+      onClose()
+      return
+    }
     if (!fresh.length && !switching && !extending) {
       // Save stays pressable: what is missing is said beside the ticks, and scrolled to.
       setMissing(
@@ -161,6 +173,10 @@ export function ItemVariantsDialog({
       })
       setMessage(r.message)
       onSaved(r.message)
+      if (closeOnMade) {
+        onClose()
+        return
+      }
       await load()
     } catch (err) {
       const said =

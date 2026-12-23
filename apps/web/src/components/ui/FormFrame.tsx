@@ -37,6 +37,8 @@ export function FormFrame({
   primaryInHeader = true,
   primaryInFooter = true,
   layer = 'z-50',
+  sheet = false,
+  className = '',
   children,
 }: {
   icon: LucideIcon
@@ -66,6 +68,13 @@ export function FormFrame({
    * is not drawn underneath it.
    */
   layer?: string
+  /**
+   * The purchase windows' look (22 Dec 2026, the owner: "as good as our other models"): white boxes, a light
+   * window, round panel icons, dark table heads, full-size buttons at the foot — `.purchase-sheet` and its hooks.
+   */
+  sheet?: boolean
+  /** A class of the window's own, for a finish only it has (the BOM window's, 23 Dec 2026). */
+  className?: string
   children: React.ReactNode
 }) {
   // Escape closes this form only — not the windows behind it.
@@ -89,12 +98,12 @@ export function FormFrame({
     <div className={`fixed inset-0 ${layer} flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3`}>
       <div
         ref={cardRef}
-        className={`glass-card po-form flex max-h-full w-full ${width} flex-col self-center overflow-hidden`}
+        className={`glass-card po-form ${sheet ? 'purchase-sheet' : ''} ${className} flex max-h-full w-full ${width} flex-col self-center overflow-hidden`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
       >
-        <div className="border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
+        <div className="sheet-head border-border flex shrink-0 items-center justify-between gap-4 border-b px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-3">
             <div className="bg-primary/10 border-primary/20 flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border">
               <Icon size={19} className="text-primary" />
@@ -125,7 +134,7 @@ export function FormFrame({
           </div>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-4 py-3">
+        <div className={`sheet-body flex-1 overflow-y-auto ${sheet ? 'space-y-4 px-5 py-4' : 'space-y-3 px-4 py-3'}`}>
           {error && (
             <div className="flex items-start gap-3 rounded-lg border border-red-500/40 bg-red-500/5 p-3">
               <AlertCircle size={16} className="mt-0.5 shrink-0 text-red-400" />
@@ -135,7 +144,7 @@ export function FormFrame({
           {children}
         </div>
 
-        <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3">
+        <div className={`sheet-foot border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 ${sheet ? 'py-3.5' : 'py-3'}`}>
           {footerNote && (
             <p className="text-muted-foreground mr-auto min-w-0 text-xs">{footerNote}</p>
           )}
