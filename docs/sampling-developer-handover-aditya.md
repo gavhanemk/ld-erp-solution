@@ -325,7 +325,7 @@ These were applied to live on 16 Dec 2026, before the PR. A backup was taken fir
 
 **Checks.** `check-tech-pack-reader-pure.cjs` (no database) and `check-tech-pack-reader.cjs` (local `lderp_sampling` plus a stub OpenRouter it starts itself, pointed at by the two env vars above). **No check calls the real OpenRouter or uses a real key.** Run both along with the 18 sets above: 20 sets in all. The reader check accepts only the database on port 55439, not the scratch copy.
 
-**Migration.** `20261222120000_sample_tech_pack_reads` is one new, empty, additive table. Apply it to live **before** the merge, backup first (§6). A local `migrate diff` also shows three older drift items in tables this PR never touched (the `grn_lines.packQtys` default and the foreign keys `purchase_order_lines.shortClosedById` and `supplier_payments.reversedById`): on live, look only at the `sample_tech_pack_reads` lines.
+**Migration.** `20261223120000_sample_tech_pack_reads` is one new, empty, additive table. Apply it to live **before** the merge, backup first (§6). A local `migrate diff` also shows three older drift items in tables this PR never touched (the `grn_lines.packQtys` default and the foreign keys `purchase_order_lines.shortClosedById` and `supplier_payments.reversedById`): on live, look only at the `sample_tech_pack_reads` lines.
 
 **Small items left for later**
 1. Two presses can make two paid reads: the window disables Read while one runs, the server does not. A 20 MB file also takes about 100 MB of memory while it is sent, and concurrent reads are not capped.
