@@ -23,6 +23,12 @@ export function buyerBarcode(pattern: string, p: { position: number; code: strin
   return pattern.replace(/\{(\w+)\}/g, (whole, k: string) => parts[k.toLowerCase()] ?? whole)
 }
 
+/** The sticker's MFD, month and year in India time: the same month the barcode's {mm} and {yy} carry. */
+export function buyerMfdText(mfd: Date): string {
+  const india = new Date(mfd.getTime() + IST_MS)
+  return `${String(india.getUTCMonth() + 1).padStart(2, '0')}/${india.getUTCFullYear()}`
+}
+
 /** A barcode as it is saved and looked up — as the scanner tidies a scan: trimmed, capitals, no spaces. */
 export function normaliseBuyerBarcode(s: string): string {
   return s.trim().toUpperCase().replace(/\s+/g, '')

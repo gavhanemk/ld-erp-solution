@@ -2,9 +2,12 @@
 
 import { useRef, useState } from 'react'
 import { Link2, Loader2, Save, X } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import type { BuyerLabelData } from './buyerLabels'
+
+/** The longest scan saved: longer is refused with a message, never cut off. */
+const MAX_SCAN = 200
 
 /**
  * A customer's ready-printed stickers linked to our product (23 Dec 2026, §7.5): one sticker of each colour and size
@@ -27,13 +30,7 @@ export function LinkBuyerStickersDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const boxes = useRef<Array<HTMLInputElement | null>>([])
-  const user = (() => {
-    try {
-      return (JSON.parse(localStorage.getItem('user') ?? 'null') as { name?: string } | null)?.name ?? null
-    } catch {
-      return null
-    }
-  })()
+  const user = (currentUser() as { name?: string } | null)?.name ?? null
   const filled = rows.filter((r) => (typed[r.key] ?? '').trim())
 
   const takeOff = async (b: { id: string; barcode: string; source: 'PRINTED' | 'SENT' }, what: string) => {
@@ -60,6 +57,12 @@ export function LinkBuyerStickersDialog({
       setError('Scan one of their stickers into the row of its colour and size first.')
       return
     }
+    const long = filled.find((r) => typed[r.key].trim().length > MAX_SCAN)
+    if (long) {
+      setError(`The scan for ${long.line.itemCode} size ${long.size.code} is longer than ${MAX_SCAN} characters: clear the box and scan it again.`)
+      boxes.current[rows.indexOf(long)]?.focus()
+      return
+    }
     setBusy(true)
     setError(null)
     try {
@@ -84,6 +87,7 @@ export function LinkBuyerStickersDialog({
       busy={busy}
       error={error}
       width="max-w-3xl"
+      layer="z-[60]"
       primary={
         <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy}>
           {busy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save {filled.length ? filled.length : ''}
@@ -147,7 +151,6 @@ export function LinkBuyerStickersDialog({
                       }}
                       className="form-input h-8 w-56 font-mono text-xs"
                       value={typed[r.key] ?? ''}
-                      maxLength={80}
                       placeholder="Scan their barcode"
                       autoComplete="off"
                       onChange={(e) => setTyped((t) => ({ ...t, [r.key]: e.target.value }))}

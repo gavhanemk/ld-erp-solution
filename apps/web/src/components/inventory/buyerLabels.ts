@@ -72,11 +72,11 @@ export const PATTERN_PARTS: Array<{ token: string; means: string }> = [
   { token: '{sizecode}', means: 'our size, 38 or L' },
 ]
 
-/** One size's barcode: the customer's pattern with its parts filled in — the same function the server saves it with. */
-export { buyerBarcode } from '@ld-erp/shared'
-
-/** Month and year of manufacture as the sticker prints it: 10/2026. */
-export const mfdText = (d: Date) => `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
+/**
+ * One size's barcode: the customer's pattern with its parts filled in — the same function the server saves it with.
+ * mfdText: month and year of manufacture as the sticker prints it, 10/2026, in India time like the barcode.
+ */
+export { buyerBarcode, buyerMfdText as mfdText } from '@ld-erp/shared'
 
 /** Stickers wanted for a size: one per garment, or one per pack, of what is packed. */
 export const defaultCount = (packed: number, packQty: number) => (packed > 0 ? Math.ceil(packed / Math.max(1, packQty)) : 0)

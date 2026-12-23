@@ -9418,7 +9418,8 @@ model BuyerBarcode {
   createdAt   DateTime           @default(now())
 
   @@unique([customerId, barcode])
-  @@index([barcode])
+  // text_pattern_ops: Track & Trace finds a barcode by its start, whatever the database sorting.
+  @@index([barcode(ops: raw("text_pattern_ops"))])
   @@index([itemId, sizeId])
   @@map("buyer_barcodes")
 }

@@ -1,6 +1,7 @@
 import { normaliseBuyerBarcode } from '@ld-erp/shared'
 import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
+import { customerBarcodeSteps } from './buyerBarcodeSteps'
 import { normaliseGarmentCode } from './garment.service'
 import { stepFigures, type FigureStep } from './floor.service'
 import { netSizeChanges, sizeChangeHistory } from './sizeChanges.service'
@@ -1245,6 +1246,16 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
     }
   }
   steps.push(...stockSteps, ...openings)
+  // Customers' own barcodes for the order (23 Dec 2026): their stickers printed by us, or theirs linked.
+  if (so) {
+    const saved = await prisma.buyerBarcode.findMany({
+      where: { soLine: { soId: so.id } },
+      select: { barcode: true, source: true, createdAt: true, createdBy: { select: { name: true } }, item: { select: { code: true } }, size: { select: { code: true } } },
+      orderBy: { createdAt: 'asc' },
+      take: 2000,
+    })
+    steps.push(...customerBarcodeSteps(saved.map((b) => ({ barcode: b.barcode, source: b.source, createdAt: b.createdAt, by: b.createdBy?.name ?? null, item: b.item.code, size: b.size?.code ?? null }))))
+  }
   steps.sort(byTime)
 
   const ordered = so ? so.lines.reduce((s, l) => s + n(l.totalQty), 0) : mos.reduce((s, m) => s + m.totalPlannedQty, 0)

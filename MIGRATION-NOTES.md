@@ -7,6 +7,22 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 23 Dec 2026 — Customers' barcodes found by their start
+
+**Migration:** `20261223170000_buyer_barcodes_prefix_index` (after `20261223160000_buyer_barcodes`, below)
+**Branch:** `feat/barcode-customer-barcodes`
+
+**What it changes:** one index rebuilt; no table or row changes. `buyer_barcodes_barcode_idx` is dropped and made
+again with `text_pattern_ops`, so Track & Trace's "starts with" search for a customer's barcode uses it whatever the
+database's sorting. Same name, same column.
+
+**On live:** not applied. It goes on live with `20261223160000`, in the same `migrate deploy`, only when the owner says
+so. The table is new and empty on live, so it is instant. Test copy `lderp_restore_thread_test`: applied.
+
+**To do after:** nothing.
+
+---
+
 ## 23 Dec 2026 — Customers' own barcodes saved
 
 **Migration:** `20261223160000_buyer_barcodes` (after `20261223130000_style_in_house_brand_product_code`, below)

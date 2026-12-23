@@ -5,13 +5,17 @@ import { useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import { PrintToolbar } from '@/components/print/PrintSheet'
 import { BARCODE_STICKER_CSS, BarcodeSticker, type StickerFace } from '@/components/print/BarcodeSticker'
-import { buyerBarcode, mfdText, parseCounts, type BuyerLabelData } from '@/components/inventory/buyerLabels'
+import { mfdText, parseCounts, type BuyerLabelData } from '@/components/inventory/buyerLabels'
+
+/** What the save before printing sent back: each size's barcode as printed, and the MFD it was made with. */
+type Printed = { mfd: string; barcodes: Array<{ soLineId: string; sizeId: string; printed: string }> }
 
 /** Buyer stickers for an order, nine to an A4 sheet, as many of each size as the setup window asked for. */
 function Sheets() {
   const params = useSearchParams()
   const moId = params.get('moId')
   const [data, setData] = useState<BuyerLabelData | null>(null)
+  const [printed, setPrinted] = useState<Printed | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -19,7 +23,7 @@ function Sheets() {
       setError('Open the buyer stickers from Inventory → Garment Tags.')
       return
     }
-    // The stickers' barcodes saved before the sheet shows (23 Dec 2026), so a printed sheet is always a saved one;
+    // The stickers' barcodes saved before the sheet shows (23 Dec 2026), and the sheet prints exactly what was saved;
     // refused when one barcode would stand for two products. Saving the same ones again changes nothing.
     const counts = Object.entries(parseCounts(params.get('c')))
       .map(([k, n]) => ({ soLineId: k.split('~')[0], sizeId: k.split('~')[1], n }))
@@ -27,7 +31,7 @@ function Sheets() {
     api
       .get<{ data: BuyerLabelData }>(`/garments/buyer-labels/${moId}`)
       .then(async (r) => {
-        if (counts.length) await api.post(`/garments/buyer-labels/${moId}/print`, { counts })
+        if (counts.length) setPrinted((await api.post<{ data: Printed }>(`/garments/buyer-labels/${moId}/print`, { counts })).data)
         setData(r.data)
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the order.'))
@@ -37,15 +41,17 @@ function Sheets() {
   if (!data) return <p style={{ padding: 48, color: '#ddd' }}>Opening the stickers…</p>
 
   const counts = parseCounts(params.get('c'))
-  const mfd = new Date(data.mfd)
+  const mfd = new Date(printed?.mfd ?? data.mfd)
+  const codes = new Map((printed?.barcodes ?? []).map((b) => [`${b.soLineId}~${b.sizeId}`, b.printed]))
   const p = data.profile
   const refNo = p.refSource === 'PO' ? data.so.poRef : p.refSource === 'FIXED' ? p.refValue || null : null
   const stickers: StickerFace[] = []
   for (const l of data.lines) {
     for (const z of l.sizes) {
-      const n = counts[`${l.soLineId}~${z.sizeId}`] ?? 0
+      const code = codes.get(`${l.soLineId}~${z.sizeId}`)
+      const n = code ? (counts[`${l.soLineId}~${z.sizeId}`] ?? 0) : 0
       const one: Omit<StickerFace, 'key'> = {
-        code: buyerBarcode(p.barcodePattern, { position: z.position, code: z.code, article: l.info.article, colour: l.info.colour, mfd }),
+        code: code ?? '',
         brand: p.brand || data.customer.name,
         articleColour: [l.info.article, l.info.colour].filter(Boolean).join('-'),
         product: l.info.product,

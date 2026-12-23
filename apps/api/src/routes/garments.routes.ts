@@ -686,7 +686,7 @@ const buyerPrintSchema = z.object({
 })
 const buyerLinkSchema = z.object({
   links: z
-    .array(z.object({ soLineId: z.string().min(1), sizeId: z.string().min(1).nullable(), barcode: z.string().trim().min(1, "Scan the sticker's barcode").max(80) }))
+    .array(z.object({ soLineId: z.string().min(1), sizeId: z.string().min(1).nullable(), barcode: z.string().trim().min(1, "Scan the sticker's barcode").max(200, 'A scan can be up to 200 characters') }))
     .min(1, 'Scan at least one sticker')
     .max(500),
 })
@@ -709,7 +709,11 @@ router.post('/buyer-labels/:moId/link', requirePermission(MODULE, 'edit'), async
   const out = await prisma.$transaction((tx) => linkBuyerBarcodes(tx, req.params.moId, links, req.user?.id ?? null), { timeout: 60_000 })
   if (out.made) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'BuyerBarcode', entityId: req.params.moId, after: { source: 'SENT', links } })
   const what = (n: number) => `${n} ${n === 1 ? 'sticker' : 'stickers'}`
-  res.json({ success: true, message: out.made ? `${what(out.made)} linked${out.kept ? `; ${what(out.kept)} already were` : ''}.` : 'Those stickers were already linked.', data: out })
+  // Saved, but one of our own codes scans first: said, so nobody wonders why the scanner shows ours.
+  const hidden = out.hidden.length
+    ? ` ${out.hidden.join(', ')} ${out.hidden.length === 1 ? 'is' : 'are'} also one of our own codes: the scanner shows ours, not their product.`
+    : ''
+  res.json({ success: true, message: `${out.made ? `${what(out.made)} linked${out.kept ? `; ${what(out.kept)} already were` : ''}.` : 'Those stickers were already linked.'}${hidden}`, data: out })
 })
 
 /** A saved customer barcode taken off: a sticker linked to the wrong size, or printed with a wrong colour code. */

@@ -63,8 +63,9 @@ export async function findSticker(db: Db, input: string): Promise<Sticker | null
   if (r.shape === 'PACKAGE') return (await packageOf(db, r)) ?? buyerOf(db, r)
   // Shaped like a piece's code but no piece has it (a customer's barcode, 23 Dec 2026): asked of every table, as below.
   if (r.shape === 'GARMENT') return (await garmentOf(db, r.code)) ?? anyOf(db, r)
-  if (r.shape === 'CARTON') return cartonOf(db, r.code)
-  if (r.shape === 'RETAIL') return (await retailOf(db, r.code)) ?? (await buyerOf(db, r)) ?? anyOf(db, r)
+  if (r.shape === 'CARTON') return (await cartonOf(db, r.code)) ?? buyerOf(db, r)
+  // Thirteen digits no shirt has: asked of every table, a customer's barcode last.
+  if (r.shape === 'RETAIL') return (await retailOf(db, r.code)) ?? anyOf(db, r)
   return anyOf(db, r)
 }
 
@@ -103,19 +104,19 @@ async function buyerOf(db: Db, r: Resolved): Promise<Sticker | null> {
   })
   const b = rows[0]
   if (!b) return null
-  const others = new Set(rows.filter((x) => x.customer.name !== b.customer.name).map((x) => x.customer.name)).size
+  // The same barcode saved for several customers: each one's product, oldest first.
+  const customers = [...new Set(rows.map((x) => x.customer.name))]
+  const productOf = (x: (typeof rows)[number]) => [`${x.item.code} · ${x.item.name}`, x.size ? `Size ${x.size.code}` : null].filter(Boolean).join(' · ')
   return {
     kind: 'BUYER',
     traceKind: null,
     id: b.id,
     code: b.barcode,
-    title: `${b.customer.name}'s barcode`,
-    details: [
-      `${b.item.code} · ${b.item.name}`,
-      b.item.color,
-      b.size ? `Size ${b.size.code}` : null,
-      others ? `Also saved for ${others} other ${others === 1 ? 'customer' : 'customers'}` : null,
-    ].filter((x): x is string => !!x),
+    title: customers.length > 1 ? `Barcode saved for ${customers.length} customers` : `${b.customer.name}'s barcode`,
+    details:
+      customers.length > 1
+        ? customers.map((name) => `${name}: ${productOf(rows.find((x) => x.customer.name === name)!)}`)
+        : [`${b.item.code} · ${b.item.name}`, b.item.color, b.size ? `Size ${b.size.code}` : null].filter((x): x is string => !!x),
     // How it came: the kind already says "Customer barcode".
     status: b.source === 'PRINTED' ? 'Printed by us' : 'Their own sticker',
     tone: 'info',

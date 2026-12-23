@@ -93,6 +93,7 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
     const tab = andPrint ? window.open('about:blank', '_blank') : null
     setBusy(andPrint ? 'print' : 'save')
     setError(null)
+    let detailsSaved = false
     try {
       // Every size's wording goes with the customer, filled from the screen.
       const sizes = { ...profile.sizes }
@@ -103,6 +104,7 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
             lines: data.lines.map((l) => ({ soLineId: l.soLineId, info: { ...infos[l.soLineId], mrp: infos[l.soLineId].mrp == null ? null : Number(infos[l.soLineId].mrp) } })),
           })
         : null
+      detailsSaved = !!res
       if (andPrint) {
         // Their barcodes saved before anything prints (23 Dec 2026): refused when one barcode would stand for two products.
         const list = data.lines.flatMap((l) => l.sizes.map((z) => ({ soLineId: l.soLineId, sizeId: z.sizeId, n: counts[key(l.soLineId, z.sizeId)] ?? 0 })))
@@ -114,7 +116,9 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
       onSaved(res?.message ?? 'Buyer stickers opened.')
     } catch (err) {
       tab?.close()
-      setError(err instanceof ApiError ? err.message : 'Could not save the sticker details.')
+      const said = err instanceof ApiError ? err.message : 'Could not save the sticker details.'
+      // Refused at printing, after the details were saved: said, so nobody types them in again.
+      setError(detailsSaved && andPrint ? `${said} The sticker details are saved; nothing was printed.` : said)
     } finally {
       setBusy(null)
     }
