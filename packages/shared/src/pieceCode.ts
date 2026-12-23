@@ -34,3 +34,16 @@ export function productCodeFor(styleCode: string, takeOff: readonly string[], ta
   while (taken.has(`${whole}-${n}`)) n++
   return `${whole}-${n}`
 }
+
+/**
+ * A finished piece's code, as the scanner and search read it (§7.2): a brand code of 1–8 letters or digits (the
+ * Brands master's rule), the product code, and a serial of six or more digits — VHA-SH-2701-BL-M-000123. It never
+ * catches a carton (CT-000045), a package (PK-000123), a lot (OPLOT-2627-00001-01) or a bundle (…-B001); a code of
+ * this shape that is not a piece (a customer's barcode) is still looked up the normal way.
+ */
+export const PIECE_CODE = /^[A-Z0-9]{1,8}-[A-Z0-9][A-Z0-9-]*-\d{6,}$/
+
+/** What comes before a piece's serial: the brand of ours, the product code, the colour and the size, each when known. */
+export function pieceCodeStem(p: { brandCode: string; productCode: string; colourCode: string | null; sizeCode: string | null }): string {
+  return [p.brandCode, p.productCode, p.colourCode, p.sizeCode].filter(Boolean).join('-')
+}

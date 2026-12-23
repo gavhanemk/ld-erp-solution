@@ -200,7 +200,14 @@ function TraceScreen() {
   const onCode = async (raw: string) => {
     const q = raw.trim()
     setHits(null)
-    if (looksLikeGarment(q)) return open({ kind: 'g', id: q })
+    if (looksLikeGarment(q)) {
+      // A piece opens at once; a code shaped like one that no piece has (a customer's barcode) is searched instead.
+      const piece = await api.get(urlOf({ kind: 'g', id: q })).then(
+        () => true,
+        (err) => !(err instanceof ApiError && err.status === 404),
+      )
+      if (piece) return open({ kind: 'g', id: q })
+    }
     // Filtering: what is typed already narrows the list below.
     if (filtering) return
     setSearching(true)

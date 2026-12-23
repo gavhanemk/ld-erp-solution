@@ -7,7 +7,7 @@ import { READABLE_GARMENT } from '../garment.service'
  * without a database; the lookup that follows is services/sticker/lookup.ts.
  *
  * Only the code counters that never change form are told apart by their
- * shape: PK- (stock_package_code_seq), a piece's LDCM-…-YYMM-000457
+ * shape: PK- (stock_package_code_seq), a piece's VHA-SH-2701-BL-M-000457
  * (garment_code_seq) and CT- (fg_carton_code_seq). Everything else — a bundle, a lay, a document — is
  * numbered by a series whose prefix is set in Settings and carries the brand
  * (LDC-2627-0192-B001, CUT/2627-0001/01), so it is looked up as written in
@@ -68,7 +68,8 @@ export function resolveCode(input: string): Resolved {
   if (/^\d{13}$/.test(tidy)) return { code: tidy, shape: 'RETAIL', raw }
   // PK-0057, pk57, 57, or an old six-digit PK-000057.
   if (/^(?:PK-?)?\d{1,9}$/.test(tidy)) return { code: normaliseCode(tidy), shape: 'PACKAGE', raw }
-  // A piece's code (23 Dec 2026): LDCM-SH-2701-BL-M-2612-000457, in any case.
+  // A piece's code (23 Dec 2026): VHA-SH-2701-BL-M-000457, in any case. One of that shape that no piece has (a
+  // customer's barcode) is still found: the lookup falls back to every table (lookup.ts).
   if (READABLE_GARMENT.test(tidy)) return { code: tidy, shape: 'GARMENT', raw }
   // CT-0012, ct12.
   const carton = tidy.match(/^CT-?(\d+)$/)

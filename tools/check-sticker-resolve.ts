@@ -36,12 +36,16 @@ is('https://old.example.test/inventory/scan/PK-0123', 'PK-0123', 'PACKAGE')
 // Garments and cartons.
 // The old G-00001234 form is no piece code any more (23 Dec 2026): looked up as written, like any other text.
 is('G-00001234', 'G-00001234', 'ANY')
-// A piece's readable code (23 Dec 2026): typed in lower case, or read off its QR link.
-is('LDCM-SH-2701-BL-M-2612-0001', 'LDCM-SH-2701-BL-M-2612-0001', 'GARMENT')
-is('ldcm-sh-2701-bl-2xl-2612-0012', 'LDCM-SH-2701-BL-2XL-2612-0012', 'GARMENT')
-is(`${ADDRESS}/s/LDCM-TE-TS-2601-WT-M-2612-0001`, 'LDCM-TE-TS-2601-WT-M-2612-0001', 'GARMENT')
-// A style code alone is not a piece.
+// A piece's code (23 Dec 2026): <In House Brand>-<product code>-<serial>, typed in lower case, or read off its QR link.
+is('VHA-SH-2701-BL-M-000123', 'VHA-SH-2701-BL-M-000123', 'GARMENT')
+is('ldcm-sh-2701-bl-2xl-000012', 'LDCM-SH-2701-BL-2XL-000012', 'GARMENT')
+is(`${ADDRESS}/s/LDCM-TS-2601-WT-M-000001`, 'LDCM-TS-2601-WT-M-000001', 'GARMENT')
+// Not pieces, looked up as written: a style code alone, lots, a bundle.
 is('LDCM-SH-2701', 'LDCM-SH-2701', 'ANY')
+is('JWLOT-2627-00001', 'JWLOT-2627-00001', 'ANY')
+is('OPLOT-2627-00001-01', 'OPLOT-2627-00001-01', 'ANY')
+is('LDCM-MO-2627-0001-B001', 'LDCM-MO-2627-0001-B001', 'ANY')
+is('CT-000045', 'CT-0045', 'CARTON')
 is('ct12', 'CT-0012', 'CARTON')
 is('CT-0012', 'CT-0012', 'CARTON')
 
@@ -79,7 +83,7 @@ check('stickerText keeps a transfer card whole', stickerText('STI/2627-0001/03')
 check('normaliseCode: a lay number is not a package', normaliseCode('CUT/2627-0001/01') === 'CUT/2627-0001/01', normaliseCode('CUT/2627-0001/01'))
 check('normaliseCode: a transfer card is not a package', !/^PK-/.test(normaliseCode('STI/2627-0001/03')), normaliseCode('STI/2627-0001/03'))
 check('normaliseCode: a phone link still reads', normaliseCode(`${ADDRESS}/s/PK-0123`) === 'PK-0123' && normaliseCode('https://old.example.test/inventory/scan/pk123') === 'PK-0123')
-check('normaliseGarmentCode: a phone link reads; a challan number is not a garment', normaliseGarmentCode(`${ADDRESS}/s/LDCM-SH-2701-BL-M-2612-000457`) === 'LDCM-SH-2701-BL-M-2612-000457' && normaliseGarmentCode('STI/2627-0001/03') === 'STI/2627-0001/03')
+check('normaliseGarmentCode: a phone link reads; a challan number is not a garment', normaliseGarmentCode(`${ADDRESS}/s/LDCM-SH-2701-BL-M-000457`) === 'LDCM-SH-2701-BL-M-000457' && normaliseGarmentCode('STI/2627-0001/03') === 'STI/2627-0001/03')
 check('cartonCodeCandidates: a phone link reads', cartonCodeCandidates(`${ADDRESS}/s/CT-0042`).includes('CT-0042'), cartonCodeCandidates(`${ADDRESS}/s/CT-0042`))
 
 console.log(`\n${pass} passed, ${fail} failed`)

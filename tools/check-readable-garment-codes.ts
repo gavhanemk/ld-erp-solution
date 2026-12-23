@@ -1,14 +1,19 @@
 /**
- * Finished pieces' readable codes (23 Dec 2026): LDCM-<style>-<colour>-<size>-<YYMM>-<nnnn>.
+ * Finished pieces' codes (23 Dec 2026): <In House Brand>-<product code>-<serial>, e.g. LDCM-TS-2601-BL-XS-000001.
  *
  *   - a direct order is released, finished goods are received against it and tagged: every piece gets its code,
  *     with a serial from the one counter for every piece of every style, colour and size (23 Dec 2026);
+ *   - the code starts with the style's In House Brand's code and its product code; no month is in it;
  *   - pieces received and tagged later, or in another month, carry on from the last serial: no two pieces share one;
+ *   - a style moved to another brand of ours: its new pieces start with that brand's code;
  *   - a code scans (in capitals or small letters, or off its QR link) and finds its piece;
+ *   - a code shaped like a piece's that no piece has (a customer's barcode on a package) is still found;
  *   - the database refuses a second piece with the same code.
  *
  * Inside one transaction that always throws: nothing is kept. Test copies only (lderp_restore_thread_test or
- * lderp_demo), needing a production style with a size run, an approved BOM and two colour items. From apps/api:
+ * lderp_demo), after the migration 20261223130000, needing a production style with a size run, an approved BOM and
+ * two colour items. VHAGAR is never used (the owner, 17 Oct 2026): a throwaway brand of ours, made inside the
+ * transaction, stands in for another brand. From apps/api:
  *
  *   DATABASE_URL="postgresql://postgres:demo@localhost:5433/lderp_restore_thread_test?schema=ld_erp" \
  *   npx tsx ../../tools/check-readable-garment-codes.ts [style code, default TE-TS-2601]
@@ -35,20 +40,23 @@ async function main() {
     process.exitCode = 2
     return
   }
-  const style = await prisma.style.findUnique({ where: { code: STYLE }, include: { sizeGroup: { include: { sizes: true } } } })
+  const style = await prisma.style.findUnique({ where: { code: STYLE }, include: { sizeGroup: { include: { sizes: true } }, inHouseBrand: { select: { code: true } } } })
   const items = await prisma.item.findMany({
     where: { styleId: style?.id ?? '', type: 'FINISHED_GOOD', isActive: true, variants: { none: {} }, color: { not: null } },
     select: { id: true, code: true, color: true },
     orderBy: { code: 'asc' },
     take: 2,
   })
-  const brand = await prisma.brand.findFirst({ where: { isActive: true, isDefault: true }, select: { id: true } })
+  const brand = await prisma.brand.findFirst({ where: { isActive: true, isDefault: true }, select: { id: true, companyId: true } })
   const user = await prisma.user.findFirst({ where: { role: { name: { in: ['Super Admin', 'Admin'] } } }, select: { id: true } })
   const company = await prisma.warehouse.findFirst({ select: { companyId: true } })
-  if (!style?.sizeGroup || items.length < 2 || !brand || !user || !company) throw new Error(`test data missing for ${STYLE}`)
+  if (!style?.sizeGroup || !style.productCode || items.length < 2 || !brand || !user || !company) throw new Error(`test data missing for ${STYLE}`)
+  // What every code starts with: the In House Brand's code and the product code (TE-TS-2601 is LD Cotton Mills', TS-2601).
+  const HEAD = STYLE === 'TE-TS-2601' ? 'LDCM-TS-2601-' : `${style.inHouseBrand?.code}-${style.productCode}-`
   const [S1, S2] = [...style.sizeGroup.sizes].sort((a, b) => a.sequence - b.sequence)
   const [A, B] = items
-  console.log(`${STYLE}: ${A.code} (${A.color}) and ${B.code} (${B.color}), sizes ${S1.code} and ${S2.code}`)
+  const garmentsBefore = await prisma.garment.count()
+  console.log(`${STYLE} (codes start ${HEAD}): ${A.code} (${A.color}) and ${B.code} (${B.color}), sizes ${S1.code} and ${S2.code}`)
 
   try {
     await prisma.$transaction(
@@ -88,18 +96,24 @@ async function main() {
         const a2 = await codesOf(A.id, S2.id)
         const b1 = await codesOf(B.id, S1.id)
         console.log('tagged:', { [`${A.color} ${S1.code}`]: a1, [`${A.color} ${S2.code}`]: a2, [`${B.color} ${S1.code}`]: b1 })
+        const all = [...a1, ...a2, ...b1]
         check('1a. Every piece received is tagged (10)', first.created === 10, first)
-        check('1b. Every code reads LDCM-…-2611-nnnn (November 2026)', [...a1, ...a2, ...b1].every((c) => READABLE_GARMENT.test(c) && c.includes('-2611-')), [...a1, ...a2, ...b1])
-        const stem = (c: string) => c.replace(/-\d{4}-\d+$/, '')
+        // After the head: the colour's code, the size's code and the serial — three parts, no month among them.
+        check(
+          `1b. Every code reads ${HEAD}<colour>-<size>-<serial>, with no month in it`,
+          all.every((c) => READABLE_GARMENT.test(c) && c.startsWith(HEAD) && /^[A-Z0-9]+-[A-Z0-9]+-\d{6}$/.test(c.slice(HEAD.length))),
+          all,
+        )
+        const stem = (c: string) => c.replace(/-\d{6,}$/, '')
         const serial = (c: string) => Number(c.split('-').pop())
-        check(`1c. It starts with the style (${STYLE}, LDCM in front where its code lacks it)`, a1.every((c) => c.startsWith(STYLE.startsWith('LDCM') ? `${STYLE}-` : `LDCM-${STYLE}-`)), a1)
-        check('1d. The serial is six digits', [...a1, ...a2, ...b1].every((c) => /-\d{6,}$/.test(c)), [...a1, ...a2, ...b1])
+        check(`1c. It starts with the In House Brand's code and the product code (${HEAD})`, all.every((c) => c.startsWith(HEAD)), a1)
+        check('1d. The serial is six digits', all.every((c) => /-\d{6,}$/.test(c)), all)
         // One counter for every piece: the ten serials are ten numbers in a row, whatever the colour or size.
-        const all1 = [...a1, ...a2, ...b1].map(serial).sort((x, y) => x - y)
+        const all1 = all.map(serial).sort((x, y) => x - y)
         check('1e. One serial a piece, running on across colours and sizes (ten in a row, none twice)', new Set(all1).size === 10 && all1[9] - all1[0] === 9, all1)
         check(`1f. ${A.color} ${S2.code} and ${B.color} ${S1.code} keep their own colour and size in the code`, stem(a2[0]) !== stem(a1[0]) && stem(b1[0]) !== stem(a1[0]), [a1[0], a2[0], b1[0]])
 
-        // 2. More of the same product, received and tagged later in the month: on from 0005.
+        // 2. More of the same product, received and tagged later in the month.
         await receive('2026-11-28', [{ itemId: A.id, sizeId: S1.id, qty: 2 }])
         const second = await generateGarments(tx, mo.id, {}, user.id)
         const a1b = await codesOf(A.id, S1.id)
@@ -107,11 +121,20 @@ async function main() {
         const next2 = a1b.filter((c) => !a1.includes(c)).map(serial).sort((x, y) => x - y)
         check('2b. They carry on after every serial given so far', a1b.length === 7 && next2.length === 2 && next2[0] === all1[9] + 1 && next2[1] === all1[9] + 2, { before: all1[9], next2 })
 
-        // 3. Received the next month (December): the month changes in the code, the serial carries on.
+        // 3. Received the next month (December): the same stem (no month in it), the serial carries on.
         await receive('2026-12-02', [{ itemId: A.id, sizeId: S1.id, qty: 1 }])
         await generateGarments(tx, mo.id, {}, user.id)
-        const dec = (await codesOf(A.id, S1.id)).filter((c) => c.includes('-2612-'))
-        check('3. A piece received in December 2026: …-2612-, with the next serial', dec.length === 1 && serial(dec[0]) === next2[1] + 1, { dec, after: next2[1] })
+        const dec = (await codesOf(A.id, S1.id)).filter((c) => !a1b.includes(c))
+        check('3. A piece received in December 2026: the same stem as November\'s, with the next serial', dec.length === 1 && stem(dec[0]) === stem(a1[0]) && serial(dec[0]) === next2[1] + 1, { dec, nov: a1[0], after: next2[1] })
+
+        // 3b. The style moved to another brand of ours: its new pieces start with that brand's code.
+        const ours = await tx.brand.create({ data: { companyId: brand.companyId, name: 'ZZTEST In House Brand', code: 'ZZT', type: 'LD_COTTON_MILLS' }, select: { id: true } })
+        await tx.style.update({ where: { id: style.id }, data: { inHouseBrandId: ours.id } })
+        await receive('2026-12-05', [{ itemId: A.id, sizeId: S1.id, qty: 1 }])
+        await generateGarments(tx, mo.id, {}, user.id)
+        const moved = (await codesOf(A.id, S1.id)).filter((c) => !a1b.includes(c) && !dec.includes(c))
+        const ZZT_HEAD = `ZZT-${HEAD.split('-').slice(1).join('-')}`
+        check(`3b. Moved to ZZTEST In House Brand: the new piece starts ${ZZT_HEAD}, the older ones keep theirs`, moved.length === 1 && moved[0].startsWith(ZZT_HEAD) && a1.every((c) => c.startsWith(HEAD)), { moved, kept: a1[0] })
 
         // 4. Scanned: in capitals, small letters, or off its QR link, it finds its piece.
         const code = a1[0]
@@ -122,7 +145,17 @@ async function main() {
         check('4b. Typed in small letters too', small?.kind === 'GARMENT' && small.code === code, small)
         check('4c. Read off its QR link too', link?.kind === 'GARMENT' && link.code === code, link)
         check('4d. The piece is shown with its colour and size', JSON.stringify(found?.details ?? []).includes(String(A.color)) && JSON.stringify(found?.details ?? []).includes(S1.code), found?.details)
-        check('4e. Every code counts as a piece code', [...a1b, ...a2, ...b1].every((c) => isGarmentCode(c)))
+        check('4e. Every code counts as a piece code', [...a1b, ...a2, ...b1, ...moved].every((c) => isGarmentCode(c)))
+
+        // 4f. Lookup falls back: shaped like a piece's code, but a customer's barcode on a package.
+        const pkgs = await tx.stockPackage.findMany({ select: { id: true, code: true }, orderBy: { code: 'asc' }, take: 2 })
+        if (pkgs.length === 2) {
+          for (const [i, barcode] of ['AB-SUPPLIER-123456', 'LDCM-ZZ-NOT-2612-123456'].entries()) {
+            await tx.stockPackage.update({ where: { id: pkgs[i].id }, data: { barcode } })
+            const theirs = await findSticker(tx, barcode)
+            check(`4f. Lookup falls back: ${barcode} finds the package it is on (${pkgs[i].code})`, theirs?.kind === 'PACKAGE' && theirs.code === pkgs[i].code, theirs)
+          }
+        } else console.log('SKIP  4f. fewer than two stock packages on this copy to carry a barcode')
 
         // 5. A second piece with the same code is refused by the database.
         const one = await tx.garment.findFirstOrThrow({ where: { code }, select: { moId: true, fgReceiptId: true, fgReceiptLineId: true, itemId: true, sizeId: true, warehouseId: true } })
@@ -142,11 +175,15 @@ async function main() {
   } catch (e) {
     if (e !== ROLLBACK) throw e
   }
-  const left = await prisma.garment.count({ where: { code: { startsWith: 'LDCM-' } } })
-  check('Nothing kept: no readable-code pieces left on the copy', left === 0, left)
+  const garmentsAfter = await prisma.garment.count()
+  const brandLeft = await prisma.brand.count({ where: { code: 'ZZT' } })
+  check('Nothing kept: no piece or brand left on the copy', garmentsAfter === garmentsBefore && brandLeft === 0, { garmentsBefore, garmentsAfter, brandLeft })
   console.log(`\n${pass} passed, ${fail} failed`)
   await prisma.$disconnect()
   if (fail) process.exitCode = 1
 }
 
-void main()
+main().catch((e) => {
+  console.error(e)
+  process.exitCode = 1
+})

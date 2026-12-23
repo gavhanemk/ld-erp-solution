@@ -103,13 +103,20 @@ function ScanScreen() {
           setGarment(null)
           setCarton(res.data)
           router.replace(`/inventory/scan?code=${res.data.code}`, { scroll: false })
-        } else if (looksLikeGarment(code)) {
-          const res = await api.get<{ data: GarmentDetail }>(`/garments/scan/${encodeURIComponent(code)}`)
-          setPkg(null)
-          setCarton(null)
-          setGarment(res.data)
-          router.replace(`/inventory/scan?code=${res.data.code}`, { scroll: false })
         } else {
+          if (looksLikeGarment(code)) {
+            try {
+              const res = await api.get<{ data: GarmentDetail }>(`/garments/scan/${encodeURIComponent(code)}`)
+              setPkg(null)
+              setCarton(null)
+              setGarment(res.data)
+              router.replace(`/inventory/scan?code=${res.data.code}`, { scroll: false })
+              return
+            } catch (err) {
+              // Shaped like a piece's code but no piece has it (a customer's barcode): looked up as any other code.
+              if (!(err instanceof ApiError) || err.status !== 404) throw err
+            }
+          }
           let res: { data: PackageDetail }
           try {
             res = await api.get<{ data: PackageDetail }>(`/packages/scan/${encodeURIComponent(code)}`)

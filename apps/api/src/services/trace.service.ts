@@ -66,7 +66,7 @@ export async function search(raw: string): Promise<Hit[]> {
   const digits = q.replace(/^0+/, '')
   // A piece's code, whole or its start (LDCM-SH-2701-BL-M finds that product's pieces); digits find a serial.
   const tidy = normaliseGarmentCode(q)
-  const readable = /^LDCM-[A-Z0-9-]{3,}$/.test(tidy) ? tidy : ''
+  const readable = /^[A-Z0-9]{1,8}-[A-Z0-9-]{3,}$/.test(tidy) ? tidy : ''
 
   const [garments, sos, mos, challans, receipts, customers, styles, items, packages, bundles, lays] = await Promise.all([
     readable || /^\d{3,}$/.test(digits)

@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { AlertTriangle, CheckCircle2, Factory, History, Printer, Trash2 } from 'lucide-react'
+import { PIECE_CODE } from '@ld-erp/shared'
 import { api, ApiError, can } from '@/lib/api'
 import { QrCode } from './QrCode'
 
@@ -55,12 +56,15 @@ export interface GarmentDetail {
   events: Array<{ type: string; notes: string | null; referenceNumber: string | null; by: string | null; at: string }>
 }
 
-/** Normalises what a scanner typed and says whether it is a garment's code: LDCM-SH-2701-BL-M-2612-000457. */
+/**
+ * Normalises what a scanner typed and says whether it is shaped like a piece's code: VHA-SH-2701-BL-M-000457. One of
+ * that shape that no piece has (a customer's barcode) is then looked up like any other code.
+ */
 export const looksLikeGarment = (raw: string) => {
   let s = raw.trim()
   if (s.includes('/')) s = s.split('/').filter(Boolean).pop() ?? s
   const tidy = s.replace(/\s+/g, '').toUpperCase()
-  return /^LDCM-[A-Z0-9][A-Z0-9-]*-\d{4}-\d{4,}$/.test(tidy)
+  return PIECE_CODE.test(tidy)
 }
 
 const STATUS: Record<string, { label: string; cls: string }> = {

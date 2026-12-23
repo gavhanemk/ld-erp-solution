@@ -59,10 +59,15 @@ export async function findSticker(db: Db, input: string): Promise<Sticker | null
   const r = resolveCode(input)
   if (!r.code) return null
   if (r.shape === 'PACKAGE') return packageOf(db, r)
-  if (r.shape === 'GARMENT') return garmentOf(db, r.code)
+  // Shaped like a piece's code but no piece has it (a customer's barcode, 23 Dec 2026): asked of every table, as below.
+  if (r.shape === 'GARMENT') return (await garmentOf(db, r.code)) ?? anyOf(db, r)
   if (r.shape === 'CARTON') return cartonOf(db, r.code)
   if (r.shape === 'RETAIL') return retailOf(db, r.code)
-  // Not one of the fixed shapes: a bundle, a lay, a document — or a supplier's barcode or a roll's key on a package.
+  return anyOf(db, r)
+}
+
+/** Not one of the fixed shapes: a bundle, a lay, a document — or a supplier's barcode or a roll's key on a package. */
+async function anyOf(db: Db, r: Resolved): Promise<Sticker | null> {
   return (await bundleOf(db, r.code)) ?? (await layOf(db, r.code)) ?? (await washLotOf(db, r.code)) ?? (await documentOf(db, r.code)) ?? (await packageOf(db, r))
 }
 

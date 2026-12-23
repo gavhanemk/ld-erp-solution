@@ -1,5 +1,7 @@
 import type { Prisma } from '@prisma/client'
+import { COMPANY_STYLE_PREFIX, PIECE_CODE, cleanCodePart, pieceCodeStem, productCodeFor } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
+import { defaultInHouseBrand, ensureProductCode } from '../lib/productCode'
 import { assertStylesInProduction } from '../lib/styleStage'
 import { writeLinks } from './sticker/traceLinks.service'
 import { linkTail } from './package.service'
@@ -14,66 +16,68 @@ import { linkTail } from './package.service'
  */
 
 /*
- * A piece's own code, readable (23 Dec 2026, the owner: "a human-readable, meaningful and unique code so users can
- * identify the exact product simply by looking at the code", made "when the finished goods are created"):
+ * A piece's own code (23 Dec 2026, the owner: "a human-readable, meaningful and unique code so users can identify
+ * the exact product simply by looking at the code", made "when the finished goods are created"; then "make it
+ * little small" and "in house brand wise: VHA for vhagar, LDCM for Ld cotton mills"):
  *
- *   LDCM-SH-2701-BL-M-2612-000457
- *   └─ style ─┘ │  │  │    └ the piece's serial: one running number for every piece of every style
- *               │  │  └ year and month made (YYMM, the receipt's date, India time)
- *               │  └ size (the size run's code)
- *               └ colour (its code in the Colours master)
+ *   VHA-SH-2701-BL-M-000457
+ *   │   └ product ──┘ └ the piece's serial: one running number for every piece of every style
+ *   └ the style's In House Brand's code (LDCM, VHA): never the stock's brand of the day, so it never changes
  *
- * The style code already says LDCM, the garment and the style (LDCM-SH-2701); a style coded before without LDCM gets
- * it in front (LDCM-TE-TS-2601-…). Everything before the serial is the product, so the code is read without looking
- * anything up. The serial (23 Dec 2026, the owner: "globally sequential across all styles and garment types", "each
- * unit must have its own unique serial number") is the database's own counter (garment_code_seq): taken one at a
- * time even when two people tag at once, never handed out again (a withdrawn tag keeps its). A save that fails can
- * leave a gap; a number is never given twice. Six digits, growing to seven past 999,999. The only piece code there
- * is (the G-00001234 codes before it were never used for real: no piece had been tagged when it came in).
+ * The product is the style's product code (SH-2701, kept on the style: lib/productCode), the colour (its code in
+ * the Colours master) and the size (the size run's code), so the code is read without looking anything up. The
+ * month made prints on the tag (MFD), not in the code. The serial (23 Dec 2026, the owner: "globally sequential
+ * across all styles and garment types", "each unit must have its own unique serial number") is the database's own
+ * counter (garment_code_seq): taken one at a time even when two people tag at once, never handed out again (a
+ * withdrawn tag keeps its). A save that fails can leave a gap; a number is never given twice. Six digits, growing to
+ * seven past 999,999.
  */
-export const GARMENT_CODE_PREFIX = 'LDCM'
-/** A readable piece code: LDCM-…-YYMM-000457. */
-export const READABLE_GARMENT = /^LDCM-[A-Z0-9][A-Z0-9-]*-\d{4}-\d{4,}$/
-const clean = (s: string | null | undefined) => (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+/** A piece's code: VHA-SH-2701-BL-M-000457 (@ld-erp/shared PIECE_CODE). */
+export const READABLE_GARMENT = PIECE_CODE
 
-/** What comes before the serial: the product and the month made. */
-function codeStem(p: { styleCode: string | null; itemCode: string; colour: string | null; colourCode: string | null; size: string | null; madeOn: Date }) {
-  const style = (p.styleCode ?? p.itemCode).toUpperCase().replace(/\s+/g, '').replace(/[^A-Z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '')
-  const head = style.startsWith(GARMENT_CODE_PREFIX) ? style : `${GARMENT_CODE_PREFIX}-${style}`
-  // Its colour's code in the Colours master, else the one its item code ends with (SHI-001/BL), else its first letters.
-  const colour = p.colour ? clean(p.colourCode) || clean(p.itemCode.includes('/') ? p.itemCode.split('/').pop() : '') || clean(p.colour).slice(0, 3) : ''
-  const ist = new Date(p.madeOn.getTime() + 5.5 * 3600 * 1000)
-  const yymm = `${String(ist.getUTCFullYear()).slice(-2)}${String(ist.getUTCMonth() + 1).padStart(2, '0')}`
-  return [head, colour, clean(p.size), yymm].filter(Boolean).join('-')
+/** A piece's colour as a code: its code in the Colours master, else the one its item code ends with (SHI-001/BL), else its first letters. */
+function colourPart(p: { itemCode: string; colour: string | null; colourCode: string | null }): string | null {
+  if (!p.colour) return null
+  return (
+    cleanCodePart(p.colourCode) ||
+    cleanCodePart(p.itemCode.includes('/') ? p.itemCode.split('/').pop() : '') ||
+    cleanCodePart(p.colour).slice(0, 3)
+  )
 }
 
 /** The codes of these pieces, in order, each with the next serial of the one counter for every piece. */
 export async function readableGarmentCodes(
   tx: Prisma.TransactionClient,
-  pieces: Array<{ itemId: string; sizeId: string | null | undefined; madeOn: Date }>,
+  pieces: Array<{ itemId: string; sizeId: string | null | undefined }>,
 ): Promise<string[]> {
   const items = new Map(
     (
       await tx.item.findMany({
         where: { id: { in: [...new Set(pieces.map((p) => p.itemId))] } },
-        select: { id: true, code: true, color: true, style: { select: { code: true } } },
+        select: { id: true, code: true, color: true, styleId: true, style: { select: { inHouseBrand: { select: { code: true } } } } },
       })
     ).map((i) => [i.id, i]),
   )
-  const sizeIds = [...new Set(pieces.map((p) => p.sizeId).filter((s): s is string => !!s))]
-  const sizes = new Map((sizeIds.length ? await tx.size.findMany({ where: { id: { in: sizeIds } }, select: { id: true, code: true } }) : []).map((s) => [s.id, s.code]))
+  // Each style's product code (made now if it has none yet); a style with no brand of ours takes the default's code.
+  const products = new Map<string, string>()
+  for (const styleId of new Set([...items.values()].map((i) => i.styleId).filter((x): x is string => !!x))) {
+    products.set(styleId, await ensureProductCode(tx, styleId))
+  }
+  const fallbackBrand = cleanCodePart((await defaultInHouseBrand(tx))?.code) || COMPANY_STYLE_PREFIX
+  const sizeIds = [...new Set(pieces.map((p) => p.sizeId).filter((x): x is string => !!x))]
+  const sizes = new Map((sizeIds.length ? await tx.size.findMany({ where: { id: { in: sizeIds } }, select: { id: true, code: true } }) : []).map((x) => [x.id, x.code]))
   const colourValues = (await tx.parameter.findUnique({ where: { code: 'COLOUR' }, select: { values: { select: { name: true, code: true } } } }))?.values ?? []
   const colourCode = (name: string | null) => colourValues.find((v) => v.name.trim().toLowerCase() === (name ?? '').trim().toLowerCase())?.code ?? null
 
   const stems = pieces.map((p) => {
     const item = items.get(p.itemId)
-    return codeStem({
-      styleCode: item?.style?.code ?? null,
-      itemCode: item?.code ?? 'ITEM',
-      colour: item?.color ?? null,
-      colourCode: colourCode(item?.color ?? null),
-      size: p.sizeId ? (sizes.get(p.sizeId) ?? null) : null,
-      madeOn: p.madeOn,
+    const itemCode = item?.code ?? 'ITEM'
+    return pieceCodeStem({
+      brandCode: cleanCodePart(item?.style?.inHouseBrand?.code) || fallbackBrand,
+      // An item with no style (made before styles had items) stands for its own product.
+      productCode: (item?.styleId && products.get(item.styleId)) || productCodeFor(itemCode.split('/')[0], [], new Set()),
+      colourCode: colourPart({ itemCode, colour: item?.color ?? null, colourCode: colourCode(item?.color ?? null) }),
+      sizeCode: cleanCodePart(p.sizeId ? sizes.get(p.sizeId) : null) || null,
     })
   })
   if (!stems.length) return []
@@ -82,7 +86,7 @@ export async function readableGarmentCodes(
     await tx.$queryRaw<Array<{ n: bigint }>>`SELECT nextval('ld_erp.garment_code_seq') AS n FROM generate_series(1, ${stems.length}::int)`
   )
     .map((r) => Number(r.n))
-    .sort((a, b) => a - b)
+    .sort((x, y) => x - y)
   return stems.map((stem, i) => `${stem}-${String(serials[i]).padStart(6, '0')}`)
 }
 
@@ -92,7 +96,7 @@ export function normaliseGarmentCode(raw: string): string {
   return linkTail(raw).toUpperCase().replace(/\s+/g, '')
 }
 
-/** A piece's code: LDCM-SH-2701-BL-M-2612-000457. */
+/** A piece's code: VHA-SH-2701-BL-M-000457. */
 export const isGarmentCode = (raw: string) => READABLE_GARMENT.test(normaliseGarmentCode(raw))
 
 /** Held for the rest of the transaction, so two people cannot tag the same pieces twice. */
@@ -222,11 +226,10 @@ export async function generateGarments(
   if (!toCreate.length) return { created: 0, first: null as string | null, last: null as string | null }
   if (toCreate.length > 20_000) throw new AppError('More than 20,000 pieces at once. Tag one size or item at a time.', 400, 'TOO_MANY')
 
-  // Each piece's own readable code, made from its product and the month its receipt brought it in.
-  const madeOn = new Map(receipts.map((r) => [r.id, r.receiptDate]))
+  // Each piece's own code: its brand of ours, its product and the next serial.
   const codes = await readableGarmentCodes(
     tx,
-    toCreate.map((g) => ({ itemId: g.itemId, sizeId: g.sizeId, madeOn: madeOn.get(g.fgReceiptId) ?? new Date() })),
+    toCreate.map((g) => ({ itemId: g.itemId, sizeId: g.sizeId })),
   )
   toCreate.forEach((g, i) => (g.code = codes[i]))
   const made = await tx.garment.createManyAndReturn({ data: toCreate, select: { id: true, code: true, bundleId: true } })

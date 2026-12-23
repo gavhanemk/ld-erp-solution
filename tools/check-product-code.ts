@@ -16,6 +16,7 @@
  */
 import { readFileSync } from 'fs'
 import { join } from 'path'
+import * as codes from '../packages/shared/src/pieceCode'
 import { cleanCodePart, productCodeFor } from '../packages/shared/src/pieceCode'
 
 let pass = 0
@@ -49,6 +50,18 @@ function pure() {
   is('cleans odd style codes: doubled and loose dashes', productCodeFor('--LDCM--SH--2701-', ['LDCM'], new Set()), 'SH-2701')
   is('cleanCodePart: a size typed loosely', cleanCodePart(' 2xl '), '2XL')
   is('cleanCodePart: nothing', cleanCodePart(null), '')
+
+  // A piece's code (§7.2): <brand>-<product code>-<serial>; the shape the scanner and search read it by.
+  const stem = (p: { brandCode: string; productCode: string; colourCode: string | null; sizeCode: string | null }) =>
+    typeof codes.pieceCodeStem === 'function' ? codes.pieceCodeStem(p) : '(pieceCodeStem missing)'
+  is('pieceCodeStem: brand, product, colour and size', stem({ brandCode: 'VHA', productCode: 'SH-2701', colourCode: 'BL', sizeCode: 'M' }), 'VHA-SH-2701-BL-M')
+  is('pieceCodeStem: no colour', stem({ brandCode: 'VHA', productCode: 'SH-2701', colourCode: null, sizeCode: 'M' }), 'VHA-SH-2701-M')
+  is('pieceCodeStem: no size', stem({ brandCode: 'VHA', productCode: 'SH-2701', colourCode: 'BL', sizeCode: null }), 'VHA-SH-2701-BL')
+  const shape = (c: string) => (codes.PIECE_CODE instanceof RegExp ? codes.PIECE_CODE.test(c) : null)
+  for (const c of ['VHA-SH-2701-BL-M-000123', 'V2-SH-2701-BL-M-1234567']) check(`PIECE_CODE takes ${c}`, shape(c) === true, shape(c))
+  for (const c of ['CT-000045', 'PK-000123', 'JWLOT-2627-00001', 'OPLOT-2627-00001-01', 'LDCM-MO-2627-0001-B001', 'P015-G042-L001-01-03-26-27', 'LDCM-SH-2701']) {
+    check(`PIECE_CODE refuses ${c}`, shape(c) === false, shape(c))
+  }
 }
 
 async function database() {
