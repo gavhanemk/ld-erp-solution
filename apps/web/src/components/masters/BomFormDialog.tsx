@@ -3960,8 +3960,21 @@ function BomFormWindow({
                 </option>
               ))}
             </SmartSelect>
-            <p className="form-help">
-              The size the quantities below are for.
+            {/*
+             * What base size does, said where it is picked (23 Dec 2026, the owner asked its logic): the quantities
+             * are measured on it and the cost worked out at it; a size that uses more or less gets its own quantity,
+             * and one left blank uses the base size's. Nothing about it changed, only the words.
+             */}
+            <p className="form-help" data-base-size-help>
+              {!styleId
+                ? 'The size the quantities below are measured on.'
+                : styleSizes.length === 0
+                  ? 'This style has no size run, so every size uses the same quantity.'
+                  : !baseSizeId
+                    ? 'Every size uses the same quantity. Pick the size the quantities are measured on (often a middle size) to give a bigger or smaller size its own.'
+                    : styleSizes.length === 1
+                      ? `The quantities below are for size ${styleSizes.find((z) => z.id === baseSizeId)?.code ?? ''}, the style's only size.`
+                      : `The quantities below are for size ${styleSizes.find((z) => z.id === baseSizeId)?.code ?? ''}, and the cost is worked out at it. Give another size its own with By size under a material (Quantities by size in a colour line's ⋯ menu); a size left blank uses size ${styleSizes.find((z) => z.id === baseSizeId)?.code ?? ''}'s.`}
             </p>
           </div>
           <div>
