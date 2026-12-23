@@ -1,0 +1,120 @@
+'use client'
+
+import { useRef, useState } from 'react'
+import { Link2, Loader2, Save } from 'lucide-react'
+import { api, ApiError } from '@/lib/api'
+import { FormFrame } from '@/components/ui/FormFrame'
+import type { BuyerLabelData } from './buyerLabels'
+
+/**
+ * A customer's ready-printed stickers linked to our product (23 Dec 2026, §7.5): one sticker of each colour and size
+ * scanned once, so every sticker like it scans in the ERP from then on. A scanner's Enter moves to the next row.
+ */
+export function LinkBuyerStickersDialog({ data, onClose, onLinked }: { data: BuyerLabelData; onClose: () => void; onLinked: (message: string) => void }) {
+  const rows = data.lines.flatMap((l) => l.sizes.map((z) => ({ key: `${l.soLineId}~${z.sizeId}`, line: l, size: z })))
+  const [typed, setTyped] = useState<Record<string, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const boxes = useRef<Array<HTMLInputElement | null>>([])
+  const user = (() => {
+    try {
+      return (JSON.parse(localStorage.getItem('user') ?? 'null') as { name?: string } | null)?.name ?? null
+    } catch {
+      return null
+    }
+  })()
+  const filled = rows.filter((r) => (typed[r.key] ?? '').trim())
+
+  const save = async () => {
+    // Save stays pressable: with nothing scanned it says so.
+    if (!filled.length) {
+      setError('Scan one of their stickers into the row of its colour and size first.')
+      return
+    }
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await api.post<{ message: string }>(`/garments/buyer-labels/${data.mo.id}/link`, {
+        links: filled.map((r) => ({ soLineId: r.line.soLineId, sizeId: r.size.sizeId, barcode: typed[r.key].trim() })),
+      })
+      setTyped({})
+      onLinked(res.message)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not link the stickers.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <FormFrame
+      icon={Link2}
+      title={`Link their stickers · ${data.mo.moNumber}`}
+      subtitle={`${data.customer.name}'s own ready-printed stickers: scan one of each colour and size`}
+      onClose={onClose}
+      busy={busy}
+      error={error}
+      width="max-w-3xl"
+      primary={
+        <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy}>
+          {busy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save {filled.length ? filled.length : ''}
+        </button>
+      }
+      footer={
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+          Close
+        </button>
+      }
+      footerNote={filled.length ? `${filled.length} ${filled.length === 1 ? 'sticker' : 'stickers'} to link` : 'Each sticker scanned stands for its colour and size from then on'}
+    >
+      <div className="space-y-3">
+        <p className="text-muted-foreground text-xs">
+          {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+          {user ? ` · linked by ${user}` : ''}
+        </p>
+        <div className="border-border overflow-x-auto rounded-lg border">
+          <table className="data-table table-compact w-full">
+            <thead>
+              <tr className="bg-secondary">
+                <th>Colour</th>
+                <th>Item</th>
+                <th>Size</th>
+                <th>Already saved</th>
+                <th>Scan one sticker</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r, i) => (
+                <tr key={r.key}>
+                  <td className="whitespace-nowrap">{r.line.color}</td>
+                  <td className="whitespace-nowrap font-mono text-xs">{r.line.itemCode}</td>
+                  <td className="whitespace-nowrap font-semibold">{r.size.code}</td>
+                  <td className="text-muted-foreground font-mono text-[11px]">{r.size.barcodes?.length ? r.size.barcodes.join(', ') : '—'}</td>
+                  <td>
+                    <input
+                      ref={(el) => {
+                        boxes.current[i] = el
+                      }}
+                      className="form-input h-8 w-56 font-mono text-xs"
+                      value={typed[r.key] ?? ''}
+                      maxLength={80}
+                      placeholder="Scan their barcode"
+                      autoComplete="off"
+                      onChange={(e) => setTyped((t) => ({ ...t, [r.key]: e.target.value }))}
+                      onKeyDown={(e) => {
+                        if (e.key !== 'Enter') return
+                        e.preventDefault()
+                        boxes.current[i + 1]?.focus()
+                      }}
+                      aria-label={`Their sticker for ${r.line.itemCode} size ${r.size.code}`}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </FormFrame>
+  )
+}

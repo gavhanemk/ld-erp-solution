@@ -19,11 +19,19 @@ function Sheets() {
       setError('Open the buyer stickers from Inventory → Garment Tags.')
       return
     }
+    // The stickers' barcodes saved before the sheet shows (23 Dec 2026), so a printed sheet is always a saved one;
+    // refused when one barcode would stand for two products. Saving the same ones again changes nothing.
+    const counts = Object.entries(parseCounts(params.get('c')))
+      .map(([k, n]) => ({ soLineId: k.split('~')[0], sizeId: k.split('~')[1], n }))
+      .filter((c) => c.n > 0)
     api
       .get<{ data: BuyerLabelData }>(`/garments/buyer-labels/${moId}`)
-      .then((r) => setData(r.data))
+      .then(async (r) => {
+        if (counts.length) await api.post(`/garments/buyer-labels/${moId}/print`, { counts })
+        setData(r.data)
+      })
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the order.'))
-  }, [moId])
+  }, [moId, params])
 
   if (error) return <p style={{ padding: 48, color: '#fff' }}>{error}</p>
   if (!data) return <p style={{ padding: 48, color: '#ddd' }}>Opening the stickers…</p>

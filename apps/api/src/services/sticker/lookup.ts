@@ -114,10 +114,10 @@ async function buyerOf(db: Db, r: Resolved): Promise<Sticker | null> {
       `${b.item.code} · ${b.item.name}`,
       b.item.color,
       b.size ? `Size ${b.size.code}` : null,
-      b.source === 'PRINTED' ? 'Printed by us' : 'Their own sticker',
       others ? `Also saved for ${others} other ${others === 1 ? 'customer' : 'customers'}` : null,
     ].filter((x): x is string => !!x),
-    status: 'Customer barcode',
+    // How it came: the kind already says "Customer barcode".
+    status: b.source === 'PRINTED' ? 'Printed by us' : 'Their own sticker',
     tone: 'info',
     left: null,
     holder: null,

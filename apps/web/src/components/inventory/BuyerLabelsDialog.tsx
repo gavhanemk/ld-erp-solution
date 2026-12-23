@@ -1,12 +1,13 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Barcode, Loader2, Printer, Save, X } from 'lucide-react'
+import { Barcode, Link2, Loader2, Printer, Save, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { useEscape } from '@/lib/useEscape'
+import { LinkBuyerStickersDialog } from './LinkBuyerStickersDialog'
 import {
   PATTERN_PARTS,
   buyerBarcode,
@@ -33,7 +34,14 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [busy, setBusy] = useState<'save' | 'print' | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [linking, setLinking] = useState(false)
   const editor = can('inventory', 'edit')
+  // A refusal shows at the top of the window: brought into view, as Print is pressed at the bottom.
+  const messageRef = useRef<HTMLParagraphElement | null>(null)
+  useEffect(() => {
+    if (error || notice) messageRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }, [error, notice])
 
   const take = (d: BuyerLabelData) => {
     setData(d)
@@ -47,10 +55,16 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
       .then((r) => take(r.data))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not open the buyer stickers.'))
   }, [moId])
-  // Escape closes this window only — not the ones behind it.
+  // Escape closes this window only — not the ones behind it, nor this one under the link window.
   useEscape(() => {
-    if (!busy) onClose()
+    if (!busy && !linking) onClose()
   })
+  // Fresh saved barcodes after linking, keeping what is typed on the screen.
+  const reloadBarcodes = () =>
+    api
+      .get<{ data: BuyerLabelData }>(`/garments/buyer-labels/${moId}`)
+      .then((r) => setData(r.data))
+      .catch(() => {})
 
   const mfd = useMemo(() => (data ? new Date(data.mfd) : new Date()), [data])
   const setP = (patch: Partial<LabelProfile>) => setProfile((p) => (p ? { ...p, ...patch } : p))
@@ -90,6 +104,9 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
           })
         : null
       if (andPrint) {
+        // Their barcodes saved before anything prints (23 Dec 2026): refused when one barcode would stand for two products.
+        const list = data.lines.flatMap((l) => l.sizes.map((z) => ({ soLineId: l.soLineId, sizeId: z.sizeId, n: counts[key(l.soLineId, z.sizeId)] ?? 0 })))
+        await api.post(`/garments/buyer-labels/${moId}/print`, { counts: list.filter((c) => c.n > 0) })
         const url = `/print/buyer-labels?moId=${moId}&c=${encodeURIComponent(countsParam(counts))}`
         if (tab && !tab.closed) tab.location.href = url
         else window.open(url, '_blank')
@@ -133,7 +150,16 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
         </div>
 
         <div className="flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
-          {error && <p className="rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-500">{error}</p>}
+          {error && (
+            <p ref={messageRef} className="rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-500">
+              {error}
+            </p>
+          )}
+          {notice && !error && (
+            <p ref={messageRef} className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3 text-sm text-emerald-600">
+              {notice}
+            </p>
+          )}
           {!data || !profile ? (
             !error && (
               <p className="text-muted-foreground flex items-center gap-2 text-sm">
@@ -250,6 +276,11 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
                                 </td>
                                 <td className="whitespace-nowrap font-mono text-[11px]">
                                   {buyerBarcode(profile.barcodePattern, { position: z.position, code: z.code, article: info.article, colour: info.colour, mfd })}
+                                  {z.barcodes?.length ? (
+                                    <span className="text-muted-foreground block font-sans text-[10px]" title="Saved for this size: scanning any of these finds it">
+                                      Saved: {z.barcodes.join(', ')}
+                                    </span>
+                                  ) : null}
                                 </td>
                               </tr>
                             )
@@ -268,6 +299,11 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
           <span className="text-muted-foreground mr-auto text-xs">
             {total} {total === 1 ? 'sticker' : 'stickers'} · A4, 9 to a page{total ? ` · ${Math.ceil(total / 9)} ${Math.ceil(total / 9) === 1 ? 'page' : 'pages'}` : ''}
           </span>
+          {editor && (
+            <button type="button" className="btn-ghost" onClick={() => setLinking(true)} disabled={!data || !!busy} title="Stickers the customer sends ready-printed: scan one of each colour and size">
+              <Link2 size={15} /> Link their ready-printed stickers
+            </button>
+          )}
           <button type="button" className="btn-secondary" onClick={onClose} disabled={!!busy}>
             Cancel
           </button>
@@ -281,6 +317,17 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
           </button>
         </div>
       </div>
+      {linking && data && (
+        <LinkBuyerStickersDialog
+          data={data}
+          onClose={() => setLinking(false)}
+          onLinked={(message) => {
+            setLinking(false)
+            setNotice(message)
+            void reloadBarcodes()
+          }}
+        />
+      )}
     </div>,
     document.body,
   )

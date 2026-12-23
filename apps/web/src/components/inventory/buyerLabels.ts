@@ -35,10 +35,13 @@ export interface LabelSize {
   packed: number
   text: string
   ref: string
+  /** This customer's barcodes already saved for this item and size: printed by us, or their own stickers linked. */
+  barcodes: string[]
 }
 
 export interface LabelLine {
   soLineId: string
+  itemId: string
   itemCode: string
   itemName: string
   style: string
