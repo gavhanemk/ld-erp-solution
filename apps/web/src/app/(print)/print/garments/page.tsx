@@ -658,7 +658,7 @@ function RetailGaps({ garments, gs1 }: { garments: Label[]; gs1: boolean }) {
   if (!noMrp && !noEan) return null
   return (
     <span style={{ color: '#b45309', fontSize: 12, fontWeight: 600 }}>
-      {[noMrp ? `${noMrp} without MRP (Masters → Styles)` : null, noEan ? `${noEan} without a barcode (Masters → Styles → Barcodes)` : null]
+      {[noMrp ? `${noMrp} without MRP (Masters → Styles & SKUs)` : null, noEan ? `${noEan} without a barcode (Masters → Styles & SKUs → MRP by size)` : null]
         .filter(Boolean)
         .join(' · ')}
     </span>

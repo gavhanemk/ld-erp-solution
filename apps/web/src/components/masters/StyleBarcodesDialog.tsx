@@ -1,7 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useState } from 'react'
-import { Barcode, Info, Loader2, Save } from 'lucide-react'
+import { Barcode, IndianRupee, Info, Loader2, Save } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -15,7 +15,7 @@ interface Row {
   sizeId: string | null
   size: string
   ean: string | null
-  /** An internal barcode (starting 200): our own number, not one from a GS1 prefix. */
+  /** A 13-digit number of our own (starting 200), not one from a GS1 prefix. */
   store: boolean
   mrp: number | null
 }
@@ -31,11 +31,12 @@ const th = '!text-foreground/80'
 const rupees = (n: number) => `₹${n.toLocaleString('en-IN')}`
 
 /**
- * A style's barcodes: every colour and size, its EAN-13 and its MRP.
- * Internal barcodes (22 Dec 2026, the owner: "we dont need gs1, can we generate our own barcode no for internal
- * use for tracking"): our own EAN-13 numbers starting 200, given in one press, one per colour and size, for good.
- * They scan on our own scanners for stock, packing, dispatch and the counter. A GS1 prefix, if one is ever saved in
- * Settings → Company, is used for new numbers instead. A size whose MRP differs from the style's carries its own.
+ * A style's MRP by size (23 Dec 2026, the owner: the window should match how tags work now). Each finished piece
+ * carries its own readable code, made when its tag is made on Garment Tags (LDCM-SH-2701-BL-M-2612-000001), so
+ * what is set here is the price: the style's MRP, and a size's own where it sells for more or less (a dearer 2XL).
+ * The 13-digit EAN numbers, for outside shops only, show here — with Give barcodes — once a GS1 prefix is saved in
+ * Settings → Company; until then no tag prints them and they stay out of sight. A size's MRP is kept on its
+ * barcode row as before, so saving one needs no change to the database.
  */
 export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onClose: () => void }) {
   const [data, setData] = useState<Data | null>(null)
@@ -50,7 +51,7 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
       setData(res.data)
       setEdits({})
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not load the barcodes.')
+      setError(err instanceof ApiError ? err.message : 'Could not load the sizes.')
     }
   }, [styleId])
 
@@ -61,10 +62,13 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
   // Each colour's sizes together, in the order the colours come.
   const all = data?.rows ?? []
   const rows = [...new Set(all.map((r) => r.itemId))].flatMap((id) => all.filter((r) => r.itemId === id))
+  // The 13-digit numbers only for a company that sells through outside shops (a GS1 prefix is saved).
+  const gs1 = Boolean(data?.prefix)
   const missing = rows.filter((r) => !r.ean).length
   const changed = Object.keys(edits).length
   const colours = [...new Set(rows.map((r) => r.itemId))]
   const sizes = new Set(rows.map((r) => r.size).filter(Boolean)).size
+  const ownMrp = rows.filter((r) => r.mrp != null).length
 
   const assign = async () => {
     setBusy(true)
@@ -96,7 +100,7 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
         await api.patch('/retail/barcodes', {
           itemId: r.itemId,
           sizeId: r.sizeId,
-          ...(e.ean !== undefined && e.ean.trim() && e.ean.trim() !== r.ean ? { ean: e.ean.trim() } : {}),
+          ...(gs1 && e.ean !== undefined && e.ean.trim() && e.ean.trim() !== r.ean ? { ean: e.ean.trim() } : {}),
           ...(e.mrp !== undefined ? { mrp: e.mrp.trim() === '' ? null : Number(e.mrp) } : {}),
         })
       }
@@ -109,11 +113,19 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
     }
   }
 
+  const figures = [
+    { label: 'Colours', value: String(colours.length) },
+    { label: 'Sizes', value: String(sizes) },
+    { label: 'Style MRP', value: data?.style.mrp != null ? rupees(data.style.mrp) : 'Not set', warn: data?.style.mrp == null },
+    { label: 'Sizes with their own MRP', value: `${ownMrp} of ${rows.length}` },
+    ...(gs1 ? [{ label: 'Barcodes given', value: `${rows.length - missing} of ${rows.length}`, warn: missing > 0 }] : []),
+  ]
+
   return (
     <FormFrame
-      icon={Barcode}
-      title={data ? `Barcodes · ${data.style.code}` : 'Barcodes'}
-      subtitle={data ? `${data.style.name} — one barcode for every colour and size, printed on its tag` : undefined}
+      icon={IndianRupee}
+      title={data ? `MRP by size · ${data.style.code}` : 'MRP by size'}
+      subtitle={data ? `${data.style.name} — the price printed on each size's tag` : undefined}
       onClose={onClose}
       busy={busy}
       error={error}
@@ -138,14 +150,9 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
         </div>
       ) : (
         <div className="space-y-4">
-          {/* The style at a glance: what has a barcode, and what it sells for. */}
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[
-              { label: 'Barcodes given', value: `${rows.length - missing} of ${rows.length}`, warn: missing > 0 },
-              { label: 'Colours', value: String(colours.length) },
-              { label: 'Sizes', value: String(sizes) },
-              { label: 'Style MRP', value: data.style.mrp != null ? rupees(data.style.mrp) : 'Not set', warn: data.style.mrp == null },
-            ].map((f) => (
+          {/* The style at a glance: its price, and how many sizes carry their own. */}
+          <div className={cn('grid grid-cols-2 gap-3', gs1 ? 'sm:grid-cols-5' : 'sm:grid-cols-4')}>
+            {figures.map((f) => (
               <div key={f.label} className="border-border bg-card rounded-xl border px-3.5 py-2.5">
                 <p className="text-muted-foreground text-xs font-medium">{f.label}</p>
                 <p className={cn('text-lg font-semibold tabular-nums', f.warn ? 'text-amber-600' : 'text-foreground')}>{f.value}</p>
@@ -154,10 +161,10 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
           </div>
 
           <Section
-            icon={Barcode}
+            icon={IndianRupee}
             title="Colours and sizes"
             actions={
-              missing > 0 ? (
+              gs1 && missing > 0 ? (
                 <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => void assign()} disabled={busy}>
                   <Barcode size={14} /> Give barcodes to {missing} {missing === 1 ? 'size' : 'sizes'}
                 </button>
@@ -168,17 +175,15 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
               <p className="text-muted-foreground flex items-start gap-2 text-[13px]">
                 <Info size={14} className="text-primary mt-0.5 shrink-0" />
                 <span>
-                  {data.prefix ? (
+                  Each piece gets its own code when its tag is made on Garment Tags, such as{' '}
+                  <b className="text-foreground font-mono">LDCM-SH-2701-BL-M-2612-000001</b>: style, colour, size, month made and
+                  serial. Here you set a size&apos;s own MRP, for a size that sells at a different price; an empty one uses the
+                  style&apos;s{data.style.mrp != null ? ` (${rupees(data.style.mrp)})` : ''}.
+                  {gs1 && (
                     <>
-                      New barcodes are made from your GS1 prefix <span className="text-foreground font-mono">{data.prefix}</span>. Ones marked{' '}
-                      <b className="text-foreground">internal</b> are our own numbers, starting 200.
-                    </>
-                  ) : (
-                    <>
-                      Each piece gets its own readable code when its tag is made on Garment Tags, such as{' '}
-                      <b className="text-foreground font-mono">LDCM-SH-2701-BL-M-2612-0001</b>: style, colour, size, month made and a running
-                      number. Here you set a size&apos;s own MRP. The 13-digit numbers below are needed only to sell through outside shops,
-                      and print on tags only once a GS1 prefix is saved in Settings → Company.
+                      {' '}
+                      The 13-digit numbers print on shop tags for outside shops, from your GS1 prefix{' '}
+                      <span className="text-foreground font-mono">{data.prefix}</span>.
                     </>
                   )}
                 </span>
@@ -192,8 +197,8 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
                       <tr>
                         <th className={cn(th, 'w-px whitespace-nowrap')}>Colour</th>
                         <th className={cn(th, 'w-px whitespace-nowrap')}>Item code</th>
-                        <th className={cn(th, 'w-px whitespace-nowrap')}>Size</th>
-                        <th className={th}>Barcode (EAN-13)</th>
+                        <th className={cn(th, gs1 ? 'w-px whitespace-nowrap' : '')}>Size</th>
+                        {gs1 && <th className={th}>Barcode (EAN-13)</th>}
                         <th className={cn(th, 'w-px whitespace-nowrap')} style={{ textAlign: 'right' }}>
                           MRP for this size (₹)
                         </th>
@@ -218,20 +223,22 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
                               </>
                             )}
                             <td className="whitespace-nowrap font-semibold">{r.size || '—'}</td>
-                            <td>
-                              <div className="flex items-center gap-2">
-                                <input
-                                  className="form-input h-8 w-44 font-mono text-[13px] tracking-wide"
-                                  value={e.ean ?? r.ean ?? ''}
-                                  placeholder="Not given yet"
-                                  maxLength={13}
-                                  inputMode="numeric"
-                                  onChange={(ev) => setEdits((p) => ({ ...p, [key(r)]: { ...p[key(r)], ean: ev.target.value.replace(/\D/g, '') } }))}
-                                  aria-label={`Barcode for ${r.color} ${r.size}`}
-                                />
-                                {data.prefix && r.store && <span className="badge-neutral">internal</span>}
-                              </div>
-                            </td>
+                            {gs1 && (
+                              <td>
+                                <div className="flex items-center gap-2">
+                                  <input
+                                    className="form-input h-8 w-44 font-mono text-[13px] tracking-wide"
+                                    value={e.ean ?? r.ean ?? ''}
+                                    placeholder="Not given yet"
+                                    maxLength={13}
+                                    inputMode="numeric"
+                                    onChange={(ev) => setEdits((p) => ({ ...p, [key(r)]: { ...p[key(r)], ean: ev.target.value.replace(/\D/g, '') } }))}
+                                    aria-label={`Barcode for ${r.color} ${r.size}`}
+                                  />
+                                  {r.store && <span className="badge-neutral">internal</span>}
+                                </div>
+                              </td>
+                            )}
                             <td className="text-right">
                               <StepInput
                                 className="form-input ml-auto h-8 w-28 text-right"
@@ -249,9 +256,7 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
                   </table>
                 </div>
               )}
-              <p className="text-muted-foreground text-xs">
-                An empty MRP uses the style&apos;s{data.style.mrp != null ? ` (${rupees(data.style.mrp)})` : ''}.
-              </p>
+              <p className="text-muted-foreground text-xs">A changed MRP shows on tags printed afterwards; tags already printed keep the old price until reprinted.</p>
             </div>
           </Section>
         </div>

@@ -1,7 +1,7 @@
 'use client'
 
 import { useState } from 'react'
-import { Barcode, FileSpreadsheet } from 'lucide-react'
+import { FileSpreadsheet, IndianRupee } from 'lucide-react'
 import { StyleBarcodesDialog } from '@/components/masters/StyleBarcodesDialog'
 import { ActiveBadge, MasterTable, type Column, type FilterDef } from '@/components/masters/MasterTable'
 import { BRAND_LABEL, styleFormFields } from '@/components/masters/styleFormFields'
@@ -174,7 +174,7 @@ export default function StylesPage() {
   // Bumped when a style is saved, so the colour check reads the styles again.
   const [checkKey, setCheckKey] = useState(0)
 
-  // The barcodes of a style's colours and sizes, one press from its row: first among its actions.
+  // A style's MRP by size (23 Dec 2026), one press from its row: first among its actions.
   const barcodesButton = (s: Style) => (
     <button
       type="button"
@@ -183,10 +183,10 @@ export default function StylesPage() {
         e.stopPropagation()
         setBarcodesFor(s.id)
       }}
-      title="Barcodes and MRP for every colour and size"
-      aria-label={`Barcodes of ${s.code}`}
+      title="MRP by size"
+      aria-label={`MRP by size of ${s.code}`}
     >
-      <Barcode size={15} />
+      <IndianRupee size={15} />
     </button>
   )
 
