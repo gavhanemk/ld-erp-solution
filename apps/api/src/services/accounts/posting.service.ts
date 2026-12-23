@@ -7,6 +7,7 @@ import { keyedLedgerId, partyLedgerId } from './chart.service'
 import { allocationJournal, runDay } from './allocation.service'
 import { bankDatesOf, bankKey, booksSettings, checkBalancedNow, dayText, dayValue, istDay, r2, type BooksSettings } from './books.service'
 import { keepRevision } from './revision.service'
+import { advanceRefs } from '../supplierAdvanceMath'
 
 /**
  * Sales and Purchase documents into the books.
@@ -583,30 +584,48 @@ async function planSupplierPayment(tx: Tx, id: string): Promise<Plan | null> {
     include: {
       supplier: { select: { name: true, tdsSection: { select: { id: true, section: true } } } },
       invoice: { select: { billNumber: true, supplierInvoiceNo: true, billDate: true, supplierInvoiceDate: true, tdsSectionRef: { select: { id: true, section: true } } } },
+      // An advance's own TDS section, and the bills it has been set off against
+      // (Supplier Advances, 23 Dec 2026). A payment against a bill has neither.
+      tdsSectionRef: { select: { id: true, section: true } },
+      advanceSetOffs: {
+        orderBy: [{ setOffDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        select: { amount: true, invoice: { select: { billNumber: true, supplierInvoiceNo: true, billDate: true, supplierInvoiceDate: true } } },
+      },
     },
   })
   if (!p) return null
   const date = istDay(p.paymentDate)
   const amount = n(p.amount)
   const tds = n(p.tdsAmount)
-  const ref: PlanRef = p.invoice
-    ? {
-        kind: 'AGAINST_REF',
-        billNo: supplierBillNo(p.invoice),
-        billDate: istDay(p.invoice.supplierInvoiceDate ?? p.invoice.billDate),
-        dueDate: null,
-        amount: r2(amount + tds),
-      }
-    : { kind: 'ADVANCE', billNo: p.paymentNumber, billDate: date, dueDate: null, amount: r2(amount + tds) }
+  // Set-offs against a bill in this database; one against an old bill by its number (Part B) is not written yet.
+  const setOffs = p.advanceSetOffs.flatMap((s) =>
+    s.invoice ? [{ billNo: supplierBillNo(s.invoice), billDate: istDay(s.invoice.supplierInvoiceDate ?? s.invoice.billDate), amount: n(s.amount) }] : [],
+  )
+  // A payment on account settles the bills it has been set off against, and is
+  // an advance for the rest — as Sales rewrites a receipt applied to invoices.
+  // With none set off, that is one ADVANCE line for the whole, as before.
+  const refs: PlanRef[] = p.invoice
+    ? [
+        {
+          kind: 'AGAINST_REF',
+          billNo: supplierBillNo(p.invoice),
+          billDate: istDay(p.invoice.supplierInvoiceDate ?? p.invoice.billDate),
+          dueDate: null,
+          amount: r2(amount + tds),
+        },
+      ]
+    : advanceRefs({ paymentNumber: p.paymentNumber, date, gross: r2(amount + tds) }, setOffs)
   const L = new Lines()
-  L.add(await party(tx, 'SUPPLIER', p.supplierId), r2(amount + tds), null, [ref])
+  L.add(await party(tx, 'SUPPLIER', p.supplierId), r2(amount + tds), null, refs)
   L.add(await moneyLedger(tx, p.bankAccountId, p.bankAccountId ? p.mode : 'CASH'), -amount)
-  if (tds > 0) L.add(await tdsPayable(tx, p.invoice?.tdsSectionRef ?? p.supplier.tdsSection ?? null), -tds)
+  if (tds > 0) L.add(await tdsPayable(tx, p.invoice?.tdsSectionRef ?? p.tdsSectionRef ?? p.supplier.tdsSection ?? null), -tds)
+  // Words unchanged for an advance not yet set off.
+  const onAccount = setOffs.length ? ` on account, set off against bill ${setOffs.map((s) => s.billNo).join(', ')}` : ' on account'
   return {
     kind: 'PAYMENT',
     voucherNo: p.paymentNumber,
     date,
-    narration: `Paid to ${p.supplier.name}${p.invoice ? ` against bill ${supplierBillNo(p.invoice)}` : ' on account'}`,
+    narration: `Paid to ${p.supplier.name}${p.invoice ? ` against bill ${supplierBillNo(p.invoice)}` : onAccount}`,
     mode: p.mode,
     referenceNo: p.referenceNo,
     chequeNo: p.chequeNo,

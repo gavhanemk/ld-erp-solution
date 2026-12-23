@@ -166,7 +166,9 @@ export const tdsRegister: ReportDefinition = {
               amount: true,
               tdsAmount: true,
               invoice: { select: { billNumber: true, supplierInvoiceNo: true, taxableAmount: true, totalAmount: true } },
-              supplier: { select: { name: true, pan: true } },
+              // An advance has no bill: its section is its own, else the supplier's, as the books take it.
+              supplier: { select: { name: true, pan: true, tdsSection: { select: { section: true, label: true } } } },
+              tdsSectionRef: { select: { section: true, label: true } },
             },
           })
         : Promise.resolve([]),
@@ -225,8 +227,12 @@ export const tdsRegister: ReportDefinition = {
       if (own > 0.005) {
         // The bill's taxable value this payment settled: (cash + TDS) out of the bill total.
         const total = Number(p.invoice?.totalAmount ?? 0)
-        const base = total > 0 ? round2(Number(p.invoice?.taxableAmount ?? 0) * ((Number(p.amount) + Number(p.tdsAmount)) / total)) : null
-        rows.push({ ...head, source: SOURCE_WORDS.PAYMENT, section: '', sectionLabel: '', amount: base, rate: base ? round2((own / base) * 10000) / 10000 : null, tds: own })
+        // An advance has no bill to take a base or section from: TDS is on the
+        // whole of it (cash + TDS), under its own section, else the supplier's.
+        const advance = !p.invoice
+        const base = advance ? round2(Number(p.amount) + Number(p.tdsAmount)) : total > 0 ? round2(Number(p.invoice?.taxableAmount ?? 0) * ((Number(p.amount) + Number(p.tdsAmount)) / total)) : null
+        const section = advance ? (p.tdsSectionRef ?? p.supplier.tdsSection) : null
+        rows.push({ ...head, source: SOURCE_WORDS.PAYMENT, section: section?.section ?? '', sectionLabel: section?.label ?? '', amount: base, rate: base ? round2((own / base) * 10000) / 10000 : null, tds: own })
       }
       pendingRows(head, 'At payment — pending TDS taken', mine)
     }
