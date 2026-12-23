@@ -1125,7 +1125,9 @@ model Brand {
   styles              Style[]
   costCentre          CostCentre?
   purchaseOrders      PurchaseOrder[]  @relation("PurchaseOrderBrand")
-  stockRows           StockLedger[]        @relation("StockLedgerBrand")
+  /// Purchase orders bought for this customer's brand (an Outside Brand): a reference only.
+  outsideBrandPOs     PurchaseOrder[]  @relation("POOutsideBrand")
+  stockRows          StockLedger[]        @relation("StockLedgerBrand")
   stockHolds          StockReservation[]   @relation("ReservationBrand")
   stockPackages       StockPackage[]       @relation("PackageBrand")
   garments            Garment[]            @relation("GarmentBrand")
@@ -3190,6 +3192,11 @@ model PurchaseOrder {
   /// effect yet; the multi-brand allocation will earmark what arrives to it.
   brandId String?
   brand   Brand?  @relation("PurchaseOrderBrand", fields: [brandId], references: [id], onDelete: SetNull)
+  /// The customer's brand the purchase is for (Masters → Outside Brands), a
+  /// reference only beside the in-house brand (23 Dec 2026). Optional; the
+  /// order's number never comes from it.
+  outsideBrandId String?
+  outsideBrand   Brand?  @relation("POOutsideBrand", fields: [outsideBrandId], references: [id], onDelete: SetNull)
 
   @@index([deletedAt])
   @@index([brandId])
