@@ -164,6 +164,8 @@ export const supplierOutstanding: ReportDefinition = {
         balanceAmount: true,
         // TDS kept back when paying (and pending TDS taken there): not in the bill's own TDS, nor in Paid, which is cash.
         payments: { where: { status: 'POSTED' }, select: { paymentDate: true, amount: true, tdsAmount: true } },
+        // Advances set off against the bill count as paid, as in the bill's own Paid (none on most bills).
+        advanceSetOffs: { select: { amount: true, setOffDate: true } },
         adjustments: { where: { status: 'POSTED' }, select: { effect: true, totalAmount: true, postedAt: true, noteDate: true } },
         supplier: { select: { name: true, isMsme: true } },
         po: { select: { poNumber: true } },
@@ -178,7 +180,8 @@ export const supplierOutstanding: ReportDefinition = {
     let rows = bills.map((b) => {
       // As on a past day the figures are rebuilt from the bill's documents up to it; today they are the bill's own.
       const pays = byAsOn ? b.payments.filter((p) => onOrBefore(p.paymentDate)) : b.payments
-      const paid = byAsOn ? round2(pays.reduce((s, p) => s + Number(p.amount), 0)) : Number(b.paidAmount)
+      const setOffs = b.advanceSetOffs.filter((s) => onOrBefore(s.setOffDate)).reduce((s, x) => s + Number(x.amount), 0)
+      const paid = byAsOn ? round2(pays.reduce((s, p) => s + Number(p.amount), 0) + setOffs) : Number(b.paidAmount)
       const paymentTds = pays.reduce((s, p) => s + Number(p.tdsAmount), 0)
       const adjusted = byAsOn ? round2(b.adjustments.filter((n) => onOrBefore(n.postedAt ?? n.noteDate)).reduce((s, n) => s + signed(n), 0)) : Number(b.noteAdjustment)
       const tds = round2(Number(b.tdsAmount) + paymentTds)

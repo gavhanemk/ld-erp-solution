@@ -76,6 +76,7 @@ import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText, receiptOnOrder } from
 import { assertChallanFree, challanKey, findChallanBooking, loadReceiptOrders, receiptOrderIds, syncReceiptOrders } from '../services/grnOrders.service'
 import { lotsForReceipt } from '../services/grnLots.service'
 import { lockBillSources } from '../services/billLocks.service'
+import { billSetOffTotal } from '../services/supplierAdvance.service'
 import { rateFor, sectionTermsOn, tdsOn } from '../services/tds.service'
 import { withHsnRates } from '../lib/hsn'
 import { qcSummaryOf, refuseIfInspected } from '../services/grnQc.service'
@@ -6630,7 +6631,7 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
   // Once money has moved against it the bill is part of the payment record.
   if (Number(before.paidAmount) > 0) {
     throw new AppError(
-      `${before.billNumber} has already been paid against and can no longer be edited. Raise a debit note instead.`,
+      `${before.billNumber} has already been paid against, or an advance set off against it, and can no longer be edited. Raise a debit note instead.`,
       409,
       'BILL_PAID'
     )
@@ -6923,7 +6924,7 @@ router.patch(
     }
     if (Number(before.paidAmount) > 0) {
       throw new AppError(
-        `${before.billNumber} has payments against it. Reverse those first, or raise a debit note.`,
+        `${before.billNumber} has payments against it, or an advance set off against it. Reverse those first, or raise a debit note.`,
         409,
         'BILL_PAID'
       )
@@ -7032,6 +7033,7 @@ async function billDeleteImpact(db: Prisma.TransactionClient | typeof prisma, id
       payments: { select: { id: true, paymentNumber: true, amount: true, status: true } },
       adjustments: { select: { id: true, noteNumber: true, status: true, raisedForShortfall: true } },
       returns: { select: { id: true, returnNumber: true, status: true } },
+      advanceSetOffs: { select: { payment: { select: { paymentNumber: true } } } },
     },
   })
   if (!bill) throw new AppError('That bill no longer exists', 404, 'NOT_FOUND')
@@ -7043,6 +7045,9 @@ async function billDeleteImpact(db: Prisma.TransactionClient | typeof prisma, id
     ...bill.returns
       .filter((r) => r.status !== 'CANCELLED')
       .map((r) => `${r.returnNumber} sent goods back against it — delete that return first`),
+    // An advance set off against it belongs to the advance, not the bill: the
+    // set-off is removed from the advance first. None on a bill never set off against.
+    ...bill.advanceSetOffs.map((s) => `${s.payment.paymentNumber} (an advance) is set off against it — remove that set-off first`),
   ]
   return {
     bill,
@@ -7320,8 +7325,11 @@ const paymentInclude = {
  * drifts the first time one is entered twice or removed, and then nobody can
  * say which number is true. The payments are the record; this is just their
  * sum written where a list screen can sort on it.
+ *
+ * An advance set off against the bill settles it exactly as a payment does,
+ * so its set-offs are in the paid total too (Supplier Advances, 23 Dec 2026).
  */
-async function syncBillFromPayments(tx: Prisma.TransactionClient, billId: string) {
+export async function syncBillFromPayments(tx: Prisma.TransactionClient, billId: string) {
   const bill = await tx.purchaseInvoice.findUnique({
     where: { id: billId },
     select: {
@@ -7340,7 +7348,8 @@ async function syncBillFromPayments(tx: Prisma.TransactionClient, billId: string
     where: { invoiceId: billId, status: 'POSTED' },
     _sum: { amount: true, tdsAmount: true },
   })
-  const paidAmount = round2(Number(paid._sum.amount ?? 0))
+  // Plus what advances set off against it cleared: nothing for a bill never set off against.
+  const paidAmount = round2(Number(paid._sum.amount ?? 0) + (await billSetOffTotal(tx, billId)))
   // Tax withheld at payment goes to the government rather than to the
   // supplier, so it settles the bill exactly as the cash does. Left out, a
   // bill paid net of TDS would sit part-paid for the rest of its life.
@@ -7539,13 +7548,19 @@ router.get('/payments/:id/print', requirePermission(MODULE, 'view'), async (req,
       },
       _sum: { amount: true, tdsAmount: true },
     })
+    // Advances set off against the bill before this payment was saved, on the
+    // same clock as the payments above. Nothing for a bill never set off against.
+    const earlierSetOffs = await prisma.supplierAdvanceSetOff.aggregate({
+      where: { invoiceId: payment.invoice.id, createdAt: { lt: payment.createdAt } },
+      _sum: { amount: true },
+    })
     const settleable =
       Number(payment.invoice.totalAmount) - Number(payment.invoice.tdsAmount) - Number(payment.invoice.noteAdjustment)
     const { noteAdjustment: _n, id: _id, ...facts } = payment.invoice
     invoice = {
       ...facts,
       balanceBefore: round2(
-        Math.max(0, settleable - Number(earlier._sum.amount ?? 0) - Number(earlier._sum.tdsAmount ?? 0))
+        Math.max(0, settleable - Number(earlier._sum.amount ?? 0) - Number(earlier._sum.tdsAmount ?? 0) - Number(earlierSetOffs._sum.amount ?? 0))
       ),
     }
   }
@@ -7659,7 +7674,8 @@ async function recordPayment(
     where: { invoiceId: bill.id, status: 'POSTED' },
     _sum: { amount: true, tdsAmount: true },
   })
-  const alreadyPaid = round2(Number(paid._sum.amount ?? 0) + Number(paid._sum.tdsAmount ?? 0))
+  // An advance set off against it settled part of it too, as in `syncBillFromPayments`.
+  const alreadyPaid = round2(Number(paid._sum.amount ?? 0) + Number(paid._sum.tdsAmount ?? 0) + (await billSetOffTotal(tx, bill.id)))
   /*
    * Posted notes come off before the ceiling is worked out, exactly as they
    * do in `syncBillFromPayments`. The two have to subtract the same things
