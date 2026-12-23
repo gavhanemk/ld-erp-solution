@@ -32,6 +32,7 @@ import { moChanges, moHistory, orderJourney } from '../services/moHistory.servic
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
+import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
 /**
@@ -861,6 +862,8 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       purpose,
       customerId,
       isJobWork,
+      // Our piece tags on for an own-brand order; a customer-brand or job-work order carries the customer's stickers.
+      tagGarments: ownBrandOrder({ isJobWork, outsideBrandId }),
       plannedStartDate: data.plannedStartDate ?? null,
       plannedEndDate: data.plannedEndDate ?? so?.deliveryDate ?? null,
       totalPlannedQty: total,
@@ -1102,6 +1105,9 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
       lines: { create },
     },
   })
+  // Our tags follow: off for an order now under a customer's brand or job work (refused once its pieces carry them),
+  // on for one that has become ours.
+  await applyTagRule(tx, before.id, ownBrandOrder(before))
   // A direct draft moved to another brand takes that brand's prefix.
   if (!before.soId && data.brandId) await rebrandDraftMos(tx, { id: before.id }, data.brandId)
   // A different routing is copied afresh; the same one is checked against

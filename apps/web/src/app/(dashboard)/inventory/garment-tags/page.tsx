@@ -12,6 +12,8 @@ interface Order {
   moNumber: string
   status: string
   tagGarments: boolean
+  /** A customer-brand or job-work order is false: it carries the customer's stickers, never our tags. */
+  ownBrand: boolean
   planned: number
   soNumber: string | null
   customerPORef: string | null
@@ -26,6 +28,7 @@ interface OrderDetail {
   id: string
   moNumber: string
   tagGarments: boolean
+  ownBrand: boolean
   rows: Array<{
     key: string
     itemId: string
@@ -226,10 +229,15 @@ export default function GarmentTagsPage() {
                         <td onClick={(e) => e.stopPropagation()}>
                           <Switch
                             on={o.tagGarments}
-                            disabled={!editor || busy === `switch-${o.id}`}
+                            disabled={!editor || !o.ownBrand || busy === `switch-${o.id}`}
                             onChange={(v) => void switchTags(o, v)}
                             label={`Garment tags for ${o.moNumber}`}
                           />
+                          {!o.ownBrand && (
+                            <div className="mt-0.5 text-xs text-muted-foreground" title={NOT_OURS}>
+                              Customer's stickers
+                            </div>
+                          )}
                         </td>
                         <td className="whitespace-nowrap text-right tabular-nums">{n(o.received)}</td>
                         <td className="whitespace-nowrap text-right font-semibold tabular-nums">{n(o.tagged)}</td>
@@ -334,10 +342,14 @@ function OrderPanel({
           {detail.receipts.filter((r) => !r.cancelled).map((r) => `${r.fgrNumber} (${r.pieces})`).join(' · ')}
         </span>
       </div>
-      {!detail.tagGarments && (
-        <p className="border-t border-border px-4 py-2 text-sm warn-text">
-          Switch <span className="font-semibold">Garment tags</span> on for {order.moNumber} to give its pieces their codes.
-        </p>
+      {!detail.ownBrand ? (
+        <p className="border-t border-border px-4 py-2 text-sm text-muted-foreground">{NOT_OURS}</p>
+      ) : (
+        !detail.tagGarments && (
+          <p className="border-t border-border px-4 py-2 text-sm warn-text">
+            Switch <span className="font-semibold">Garment tags</span> on for {order.moNumber} to give its pieces their codes.
+          </p>
+        )
       )}
       <div className="overflow-x-auto border-t border-border bg-card">
         <table className="data-table table-compact w-full [&>tbody>tr>td]:py-1.5">
@@ -409,6 +421,9 @@ function Figure({ value, label }: { value: number; label: string }) {
 }
 
 /** An on/off switch. */
+/** Why a customer-brand or job-work order's switch stays off (23 Dec 2026, the owner). */
+const NOT_OURS = "Customer's brand or job work: the customer's stickers, not our tags."
+
 function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) {
   return (
     <button

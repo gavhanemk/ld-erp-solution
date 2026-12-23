@@ -6,7 +6,7 @@ import { AppError } from '../middleware/errorHandler'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { washCareOptions } from '../lib/washCare'
-import { generateGarments, normaliseGarmentCode } from '../services/garment.service'
+import { generateGarments, normaliseGarmentCode, ownBrandOrder, setTagGarments } from '../services/garment.service'
 import { addToChallan, dispatchScanned, moveGarments, removeFromChallan, requestScrap, returnGarments } from '../services/garmentMove.service'
 import { barcodesFor, skuKey } from '../services/barcode.service'
 import { piecesWhere } from '../services/trace.service'
@@ -90,6 +90,8 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       moNumber: true,
       status: true,
       tagGarments: true,
+      isJobWork: true,
+      outsideBrandId: true,
       totalPlannedQty: true,
       so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } },
       lines: { select: { color: true, style: { select: { code: true, name: true } } } },
@@ -117,6 +119,8 @@ router.get('/orders', requirePermission(MODULE, 'view'), async (req, res) => {
       moNumber: o.moNumber,
       status: o.status,
       tagGarments: o.tagGarments,
+      // A customer-brand or job-work order: the customer's stickers, never our tags.
+      ownBrand: ownBrandOrder(o),
       planned: o.totalPlannedQty,
       soNumber: o.so?.soNumber ?? null,
       customerPORef: o.so?.customerPORef ?? null,
@@ -138,6 +142,8 @@ router.get('/orders/:moId', requirePermission(MODULE, 'view'), async (req, res) 
       moNumber: true,
       status: true,
       tagGarments: true,
+      isJobWork: true,
+      outsideBrandId: true,
       brand: { select: { name: true } },
       so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } },
       fgReceipts: {
@@ -230,6 +236,7 @@ router.get('/orders/:moId', requirePermission(MODULE, 'view'), async (req, res) 
       moNumber: mo.moNumber,
       status: mo.status,
       tagGarments: mo.tagGarments,
+      ownBrand: ownBrandOrder(mo),
       brand: mo.brand?.name ?? null,
       soNumber: mo.so?.soNumber ?? null,
       customerPORef: mo.so?.customerPORef ?? null,
@@ -251,17 +258,13 @@ router.get('/orders/:moId', requirePermission(MODULE, 'view'), async (req, res) 
   })
 })
 
-/** Switching an order's garment tags on or off. Off only while nothing of it is tagged. */
+/** Switching an order's garment tags on or off: on only for an own-brand order, off only while nothing of it is tagged. */
 router.patch('/orders/:moId', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { tagGarments } = z.object({ tagGarments: z.boolean() }).parse(req.body)
-  const mo = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.moId }, select: { id: true, moNumber: true, tagGarments: true } })
-  if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
-  if (!tagGarments) {
-    const n = await prisma.garment.count({ where: { moId: mo.id, status: { not: 'VOID' } } })
-    if (n) throw new AppError(`${n} pieces of ${mo.moNumber} are already tagged, so its tags cannot be switched off.`, 409, 'ALREADY_TAGGED')
-  }
-  await prisma.manufacturingOrder.update({ where: { id: mo.id }, data: { tagGarments } })
-  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: mo.id, before: { tagGarments: mo.tagGarments }, after: { tagGarments } })
+  const before = await prisma.manufacturingOrder.findUnique({ where: { id: req.params.moId }, select: { id: true, tagGarments: true } })
+  if (!before) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+  const mo = await prisma.$transaction((tx) => setTagGarments(tx, before.id, tagGarments))
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: before.id, before: { tagGarments: before.tagGarments }, after: { tagGarments } })
   res.json({ success: true, message: tagGarments ? `${mo.moNumber}: every finished piece will get its own QR tag.` : `${mo.moNumber}: garment tags switched off.` })
 })
 

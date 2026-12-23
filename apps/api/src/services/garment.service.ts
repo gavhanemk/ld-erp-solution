@@ -104,6 +104,57 @@ export async function lockOrder(tx: Prisma.TransactionClient, moId: string) {
   await tx.$queryRaw`SELECT id FROM ld_erp.manufacturing_orders WHERE id = ${moId} FOR UPDATE`
 }
 
+/**
+ * Our piece tags go only on own-brand orders (23 Dec 2026, the owner): no customer's brand on the order, and not job
+ * work on the customer's material. Those carry the customer's stickers, never our tags. An order's job work already
+ * follows its sales order's (production.routes createMo).
+ */
+export const ownBrandOrder = (mo: { isJobWork: boolean; outsideBrandId: string | null }) => !mo.isJobWork && !mo.outsideBrandId
+
+const notOwnBrand = (moNumber: string) =>
+  new AppError(
+    `${moNumber} is made under a customer's brand or from the customer's material, so its pieces carry the customer's stickers, not our tags.`,
+    400,
+    'NOT_OWN_BRAND',
+  )
+
+/** Pieces of the order that carry our tags (a withdrawn tag does not count). */
+const taggedPieces = (tx: Prisma.TransactionClient, moId: string) => tx.garment.count({ where: { moId, status: { not: 'VOID' } } })
+
+/** Our tags switched on or off for an order: on only for an own-brand order, off only while none of its pieces is tagged. */
+export async function setTagGarments(tx: Prisma.TransactionClient, moId: string, on: boolean): Promise<{ moNumber: string; tagGarments: boolean }> {
+  const mo = await tx.manufacturingOrder.findUnique({ where: { id: moId }, select: { moNumber: true, isJobWork: true, outsideBrandId: true } })
+  if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+  if (on && !ownBrandOrder(mo)) throw notOwnBrand(mo.moNumber)
+  if (!on) {
+    const n = await taggedPieces(tx, moId)
+    if (n) throw new AppError(`${n} pieces of ${mo.moNumber} are already tagged, so its tags cannot be switched off.`, 409, 'ALREADY_TAGGED')
+  }
+  await tx.manufacturingOrder.update({ where: { id: moId }, data: { tagGarments: on } })
+  return { moNumber: mo.moNumber, tagGarments: on }
+}
+
+/**
+ * After an order's brand or job work changes: one no longer own-brand has our tags switched off, refused while any of
+ * its pieces carries one; one that has become own-brand has them switched on, as a new own-brand order does.
+ */
+export async function applyTagRule(tx: Prisma.TransactionClient, moId: string, wasOwn: boolean): Promise<void> {
+  const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moId }, select: { moNumber: true, isJobWork: true, outsideBrandId: true, tagGarments: true } })
+  const own = ownBrandOrder(mo)
+  if (own === wasOwn) return
+  if (!own) {
+    const n = await taggedPieces(tx, moId)
+    if (n) {
+      throw new AppError(
+        `${n} ${n === 1 ? 'piece' : 'pieces'} of ${mo.moNumber} already ${n === 1 ? 'carries' : 'carry'} our tags, so it cannot be made a customer-brand or job-work order.`,
+        409,
+        'ALREADY_TAGGED',
+      )
+    }
+  }
+  if (mo.tagGarments !== own) await tx.manufacturingOrder.update({ where: { id: moId }, data: { tagGarments: own } })
+}
+
 const sameColour = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase()
 
@@ -126,12 +177,15 @@ export async function generateGarments(
       moNumber: true,
       tagGarments: true,
       isJobWork: true,
+      outsideBrandId: true,
       customerId: true,
       so: { select: { customerId: true } },
       lines: { select: { id: true, styleId: true, color: true } },
     },
   })
   if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+  // Customer goods carry the customer's stickers, never our tags.
+  if (!ownBrandOrder(mo)) throw notOwnBrand(mo.moNumber)
   // Made on a job-work MO — job work from its sales order or the MO itself — a
   // garment is the customer's: the order's customer, or the direct MO's.
   const jobWorkFor = mo.isJobWork ? (mo.so?.customerId ?? mo.customerId) : null

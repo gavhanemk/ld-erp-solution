@@ -45,6 +45,7 @@ import { winQuote } from '../services/quotation.service'
 import { workStarted } from '../services/manufacturing.service'
 import { closeMo } from './production.routes'
 import { assertNotCancelling, CANCELLABLE, cancellationImpact, requestCancellation, withdrawCancellation } from '../services/orderCancel.service'
+import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 
 const router = Router()
 const MODULE = 'sales'
@@ -1385,7 +1386,13 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
     // manufacturing orders go with it, so every stage shows the one brand.
     // Its MOs that carried the order's outside brand carry the new one (a reference only).
     if (after.outsideBrandId !== before.outsideBrandId) {
+      const moving = await tx.manufacturingOrder.findMany({
+        where: { soId: before.id, outsideBrandId: before.outsideBrandId },
+        select: { id: true, isJobWork: true, outsideBrandId: true },
+      })
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id, outsideBrandId: before.outsideBrandId }, data: { outsideBrandId: after.outsideBrandId } })
+      // Our tags follow (garment.service applyTagRule): off under a customer's brand, refused once its pieces carry them.
+      for (const mo of moving) await applyTagRule(tx, mo.id, ownBrandOrder(mo))
     }
     if (after.brandId !== before.brandId) {
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { brandId: after.brandId } })
