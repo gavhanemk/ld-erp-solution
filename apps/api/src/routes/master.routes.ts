@@ -136,6 +136,7 @@ import {
   updateWorkstationSchema,
   gstin,
   stateCode,
+  BOM_COLOURS_MAX,
 } from '../schemas/master.schemas'
 
 const ITEM_GROUPS = new Set(['RAW_MATERIALS', 'SEMI_FINISHED', 'FINISHED_GOODS', 'FIXED_ASSETS', 'EXPENSES'])
@@ -4367,13 +4368,14 @@ router.get('/bom', requirePermission(MODULE, 'view'), async (req: AuthRequest, r
 const similaritySchema = z.object({
   styleId: z.string().optional(), color: z.string().nullable().optional(), excludeId: z.string().optional(),
   // Every colour ticked on the new BOM (21 Dec 2026): a style BOM is the same target when it covers any of them.
-  colors: z.array(z.string()).max(60).optional(),
+  colors: z.array(z.string()).max(BOM_COLOURS_MAX).optional(),
   lines: z.array(z.object({ componentItemId: z.string().min(1), departmentId: z.string().nullable().optional(),
     component: z.string().nullable().optional(), qtyPerUnit: z.number().finite().min(0),
     wastagePercent: z.number().finite().min(0).max(100).optional(), unitCost: z.number().finite().min(0).nullable(),
     sizes: z.array(z.object({ sizeId: z.string(), qtyPerUnit: z.number().finite().min(0) })).optional(),
-    colors: z.array(z.string()).max(60).optional(),
-  })).max(200),
+    colors: z.array(z.string()).max(BOM_COLOURS_MAX).optional(),
+    // A colour-wise material has a line a colour: four of them on a 61-colour BOM is already past 200.
+  })).max(2000),
 })
 router.post('/bom/similar', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const input = similaritySchema.parse(req.body)
