@@ -171,6 +171,8 @@ interface MasterTableProps<T> {
    * Unset, every list is as before.
    */
   expand?: ExpandRows<T>
+  /** Rows as tight as the purchase lists' (table-compact), for a list whose cells carry two lines. Unset, as before. */
+  compact?: boolean
 }
 
 export interface ExpandRows<T> {
@@ -227,6 +229,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   onAddColour,
   rowActions,
   expand,
+  compact,
 }: MasterTableProps<T>) {
   const [rows, setRows] = useState<T[]>([])
   const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 })
@@ -583,6 +586,26 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
         data-sub-row={sub || undefined}
         tabIndex={i === 0 ? 0 : -1}
       >
+        {/* Its own first column, as on the purchase lists: the button that opens the row's panel. */}
+        {expand && (
+          <td className="!pr-0">
+            {!sub && expand.can(row) && (
+              <button
+                type="button"
+                className="bg-primary/10 text-primary hover:bg-primary/20 flex h-7 w-7 items-center justify-center rounded-lg transition-colors"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  expand.toggle(row)
+                }}
+                aria-expanded={expand.isOpen(row)}
+                aria-label={expand.label(row, expand.isOpen(row))}
+                title={expand.label(row, expand.isOpen(row))}
+              >
+                {expand.isOpen(row) ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+              </button>
+            )}
+          </td>
+        )}
         {columns.map((col, c) => {
           const cell = col.render ? col.render(row) : (((row as Record<string, unknown>)[col.key] as React.ReactNode) ?? '—')
           return (
@@ -592,25 +615,11 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
                 .filter(Boolean)
                 .join(' ')}
             >
-              {c === 0 && (subRows || expand) ? (
+              {c === 0 && subRows ? (
                 <div className={`flex items-start gap-1 ${sub ? 'pl-7' : ''}`}>
                   {sub ? (
                     <CornerDownRight size={13} className="text-muted-foreground mt-0.5 shrink-0" aria-hidden />
-                  ) : expand && expand.can(row) ? (
-                    <button
-                      type="button"
-                      className="text-muted-foreground hover:text-foreground -ml-1 shrink-0 rounded p-0.5"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        expand.toggle(row)
-                      }}
-                      aria-expanded={expand.isOpen(row)}
-                      aria-label={expand.label(row, expand.isOpen(row))}
-                      title={expand.label(row, expand.isOpen(row))}
-                    >
-                      {expand.isOpen(row) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    </button>
-                  ) : subRows && own > 0 ? (
+                  ) : own > 0 ? (
                     <button
                       type="button"
                       className="text-muted-foreground hover:text-foreground -ml-1 shrink-0 rounded p-0.5"
@@ -858,9 +867,10 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
 
       <div className="glass-card p-6">
         <div className="overflow-x-auto">
-          <table className="data-table">
+          <table className={compact ? 'data-table table-compact' : 'data-table'}>
             <thead>
               <tr>
+                {expand && <th style={{ width: 44 }} aria-label="Open" />}
                 {columns.map((col) => (
                   <th
                     key={col.key}
@@ -895,6 +905,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
               {loading && rows.length === 0 &&
                 Array.from({ length: 5 }).map((_, i) => (
                   <tr key={`skeleton-${i}`}>
+                    {expand && <td />}
                     {columns.map((col) => (
                       <td key={col.key}>
                         <div className="skeleton h-4 w-24" />
@@ -906,7 +917,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
               {!loading && rows.length === 0 && !error && (
                 <tr>
                   <td
-                    colSpan={columns.length + (editable ? 1 : 0)}
+                    colSpan={columns.length + (editable ? 1 : 0) + (expand ? 1 : 0)}
                     className="text-center py-10 text-muted-foreground"
                   >
                     {narrowed
@@ -923,7 +934,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
               {rows.flatMap((row, i) => {
                 const open = openRows.has(row.id)
                 const under = open ? subData[row.id] : undefined
-                const span = columns.length + (editable ? 1 : 0)
+                const span = columns.length + (editable ? 1 : 0) + (expand ? 1 : 0)
                 return [
                   renderRow(row, i, false),
                   ...(expand && expand.can(row) && expand.isOpen(row)
