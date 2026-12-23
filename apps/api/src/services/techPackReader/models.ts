@@ -130,7 +130,8 @@ export async function fetchReadingModels(): Promise<ReaderModel[]> {
   }
 }
 
-type ResolvedModel = { model: ReaderModel; how: 'pinned' | 'auto' | 'kept'; note: string | null }
+/** A pin that could not be checked (the list was down) is known by its id alone: the prices are not needed to read. */
+type ResolvedModel = { model: ReaderModel | Pick<ReaderModel, 'id' | 'name'>; how: 'pinned' | 'auto' | 'kept'; note: string | null }
 
 function withoutStamp({ id, name, promptPrice, completionPrice }: ReaderModel): ReaderModel {
   return { id, name, promptPrice, completionPrice }
@@ -146,15 +147,18 @@ async function companyId(): Promise<string> {
 /**
  * The model to read with, and why.
  *
- * - A pinned model that is still on the reading list is used (`pinned`).
+ * - A pinned model that is still on the reading list is used (`pinned`). If the
+ *   list cannot be reached, the pin is used as it is, because it was checked
+ *   when it was saved: the kept Auto model is not quietly put in its place.
  * - Otherwise Auto: the kept answer if it is under 24 hours old, else the first
  *   model on the list now, kept again (`auto`). `recheck` skips the shortcut,
  *   which is what Check again in Settings does.
  * - If the list cannot be reached, the last kept answer is used (`kept`); with
  *   none kept the reader cannot choose, and says so.
  *
- * `note` is set when a pin could not be honoured, and names it, so the screen
- * never says "pinned" about a model that was not used.
+ * `note` is set when a pin could not be honoured (and names it), or was used
+ * without being checked again, so the screen never says "pinned" about a model
+ * that was not used.
  */
 export async function resolveReaderModel(opts: { recheck?: boolean } = {}): Promise<ResolvedModel> {
   // Fresh, not the 20-second copy: a read is rare and must see the pin just saved.
@@ -167,9 +171,14 @@ export async function resolveReaderModel(opts: { recheck?: boolean } = {}): Prom
     list = await fetchReadingModels().catch(() => null)
     const pinned = list?.find((m) => m.id === config.pinned)
     if (pinned) return { model: pinned, how: 'pinned', note: null }
-    note = list
-      ? `The pinned model ${config.pinned} is no longer on OpenRouter's list of models that can read a tech pack, so Auto was used.`
-      : `Could not reach OpenRouter to check the pinned model ${config.pinned}, so Auto was used.`
+    // With the list down, nothing says the pin is gone, and it was validated when it was saved.
+    if (!list)
+      return {
+        model: { id: config.pinned, name: config.pinned },
+        how: 'pinned',
+        note: "OpenRouter's model list could not be reached, so the pinned model was used without checking it again.",
+      }
+    note = `The pinned model ${config.pinned} is no longer on OpenRouter's list of models that can read a tech pack, so Auto was used.`
   } else {
     const age = kept ? Date.now() - Date.parse(kept.checkedAt) : NaN
     // A stamp in the future is as good as none: it would keep an answer for ever.

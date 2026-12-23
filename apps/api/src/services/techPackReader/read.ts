@@ -3,6 +3,7 @@ import type { Prisma, SampleTechPackRead } from '@prisma/client'
 import { prisma } from '@ld-erp/database'
 import {
   checkReading,
+  emptyReading,
   parseModelText,
   ReadingUnusable,
   TECH_PACK_READING_JSON_SCHEMA,
@@ -142,6 +143,13 @@ function providerError(e: OpenAIError, modelId: string): AppError {
  * any part is cut short. The request and the file are never written.
  */
 export function logFailedRead(e: unknown, modelId: string, key: string): void {
+  // A SyntaxError is the parser rejecting a body that came from upstream, and V8 quotes about ten characters of that
+  // body in its message. If a proxy echoed the key, that is a piece of it, too short to be matched and taken out
+  // below. So nothing of it is logged but its class.
+  if (e instanceof SyntaxError) {
+    logger.error(`Tech pack read failed: model=${modelId} status=none error=${e.constructor.name}`)
+    return
+  }
   // Longest first, so a piece is never replaced inside the whole key and leaves the rest of it behind.
   const secrets = [key, ...key.split(/\s+/).filter((piece) => piece.length >= 6)].filter(Boolean).sort((a, b) => b.length - a.length)
   const plain = (text: unknown, max: number) =>
@@ -149,7 +157,10 @@ export function logFailedRead(e: unknown, modelId: string, key: string): void {
   const status = e instanceof APIError && e.status !== undefined ? e.status : 'none'
   const code = e instanceof APIError && e.code != null ? ` code=${plain(e.code, 100)}` : ''
   const message = e instanceof Error ? e.message : e
-  const cause = e instanceof Error && e.cause instanceof Error ? ` cause=${plain(e.cause.message, 500)}` : ''
+  const cause =
+    e instanceof Error && e.cause instanceof Error
+      ? ` cause=${e.cause instanceof SyntaxError ? e.cause.constructor.name : plain(e.cause.message, 500)}`
+      : ''
   // What OpenRouter answered needs no stack; something that broke on this server does, to be found and fixed.
   const stack = !(e instanceof OpenAIError) && e instanceof Error && e.stack ? ` stack=${plain(e.stack, 2000)}` : ''
   const name = e instanceof Error ? e.constructor.name : typeof e
@@ -214,7 +225,15 @@ function costOf(completion: OpenAI.Chat.ChatCompletion): number | null {
 
 // ── Reading, and the reads kept ─────────────────────────────────────────────
 
-const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+/** The stored answer, checked again; one that is no longer a usable answer shows as a read with nothing in it, not an error. */
+function keptReading(result: unknown): TechPackReading {
+  try {
+    return checkReading(result)
+  } catch (e) {
+    if (e instanceof ReadingUnusable) return emptyReading()
+    throw e
+  }
+}
 
 /** A kept read as the screen gets it. The answer is checked again on the way out, so an old row is safe. */
 export function viewOf(row: SampleTechPackRead): ReadView {
@@ -222,7 +241,7 @@ export function viewOf(row: SampleTechPackRead): ReadView {
     id: row.id,
     attachmentId: row.attachmentId,
     model: row.model,
-    reading: checkReading(isObject(row.result) ? row.result : {}),
+    reading: keptReading(row.result),
     checklistDone: Array.isArray(row.checklistDone) ? row.checklistDone.filter((x): x is string => typeof x === 'string') : [],
     applied: row.applied ?? null,
     costUsd: row.costUsd == null ? null : Number(row.costUsd),

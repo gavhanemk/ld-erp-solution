@@ -269,6 +269,12 @@ export async function fillFromRead(
  * Keeps the checklist's ticks on the read, so the next person sees them. Only
  * the lines the read's checklist has can be ticked. It works whether or not the
  * read was filled; a cancelled or binned request is left alone.
+ *
+ * The checklist is worked out again from what the system holds now, so a line
+ * can leave it once its work is done (a Garment Type added to Dropdown Lists).
+ * A key that was saved on this read and has left the checklist is dropped from
+ * the list, not refused: the person did what it said, and must still be able to
+ * tick the next line. Only a key that is new and not listed is refused.
  */
 export async function saveChecklist(tx: Tx, requestId: string, readId: string, done: string[]): Promise<ReadView> {
   await tx.$queryRaw`SELECT id FROM ld_erp.sample_requests WHERE id = ${requestId} FOR UPDATE`
@@ -277,13 +283,15 @@ export async function saveChecklist(tx: Tx, requestId: string, readId: string, d
   const { row } = await keptRead(tx, requestId, readId)
   // The checklist does not depend on the tech pack form, so no start content is needed.
   const ctx = await contextOf(tx, sample, (await draftContent(tx, requestId)) ?? emptyTechPackContent())
-  const lines = new Set(planFill(viewOf(row).reading, ctx).checklist.map((c) => c.key))
-  const unknown = done.find((key) => !lines.has(key))
-  if (unknown !== undefined)
-    throw new AppError(`"${unknown}" is not on this read's checklist.`, 400, 'UNKNOWN_CHECKLIST_KEY')
+  const view = viewOf(row)
+  const lines = new Set(planFill(view.reading, ctx).checklist.map((c) => c.key))
+  const before = new Set(view.checklistDone)
+  // The sentence never names the key: it is an internal id, and says nothing to the person.
+  if (done.some((key) => !lines.has(key) && !before.has(key)))
+    throw new AppError("That line is no longer on this read's checklist. Open the read again.", 400, 'UNKNOWN_CHECKLIST_KEY')
   const saved = await tx.sampleTechPackRead.update({
     where: { id: row.id },
-    data: { checklistDone: [...new Set(done)] },
+    data: { checklistDone: [...new Set(done.filter((key) => lines.has(key)))] },
   })
   return viewOf(saved)
 }

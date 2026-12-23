@@ -218,9 +218,12 @@ export function cutText(s: string, max: number): string {
   return out.trimEnd()
 }
 
-/** What a model writes for a gap instead of leaving it empty. Compared as words: case, dots, slashes and spaces do not matter. */
+/**
+ * What a model writes for a gap instead of leaving it empty. Compared as words: case, dots, slashes and spaces do not
+ * matter. Digits do: "NA-1234" and "TBD 2026" are values, and only the bare word is a gap.
+ */
 const PLACEHOLDERS = new Set(['n a', 'na', 'not specified', 'not mentioned', 'none', 'nil', 'tbd', 'tba', 'unknown', 'not given', 'not applicable'])
-const isPlaceholder = (s: string): boolean => PLACEHOLDERS.has(s.toLowerCase().replace(/[^a-z]+/g, ' ').trim())
+const isPlaceholder = (s: string): boolean => PLACEHOLDERS.has(s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim())
 
 /** A lone half of a surrogate pair cannot be stored as JSON text; it becomes U+FFFD. A whole pair is left alone. */
 const wellFormed = (s: string): string => (s as unknown as { toWellFormed(): string }).toWellFormed()
@@ -333,14 +336,30 @@ function readFlags(raw: unknown): ReadFlag[] {
   return out
 }
 
+/** The top-level keys of the schema the model is given. */
+const READING_KEYS = Object.keys(TECH_PACK_READING_JSON_SCHEMA.properties as Record<string, unknown>)
+
 /**
  * The model's answer made safe. Throws ReadingUnusable when it is not an
- * object at all; otherwise returns a reading in which every value has a page,
- * every choice is one of ours, every text fits its field, and anything missing
- * is null or an empty list.
+ * object at all, or an object with none of the schema's keys (a model that
+ * ignored the schema, such as `{"tech_pack": {...}}`; it is not unwrapped, a
+ * guess at where the answer went could read the wrong thing). Otherwise
+ * returns a reading in which every value has a page, every choice is one of
+ * ours, every text fits its field, and anything missing is null or an empty list.
  */
 export function checkReading(raw: unknown): TechPackReading {
   if (!isObject(raw)) throw new ReadingUnusable('The answer is not a JSON object.')
+  if (!READING_KEYS.some((key) => Object.prototype.hasOwnProperty.call(raw, key)))
+    throw new ReadingUnusable('The answer has none of the keys the schema asks for.')
+  return shapeReading(raw)
+}
+
+/** A reading with nothing in it: the stand-in for a kept read whose stored answer is unreadable. */
+export function emptyReading(): TechPackReading {
+  return shapeReading({})
+}
+
+function shapeReading(raw: Record<string, unknown>): TechPackReading {
   const m = obj(raw.masters)
   return {
     styleRef: readValue(raw.styleRef, READ_LIMITS.styleRef),

@@ -9,6 +9,7 @@ const {
   TECH_PACK_READING_JSON_SCHEMA,
   TECH_PACK_READING_PROMPT,
   checkReading,
+  emptyReading,
   parseModelText,
 } = require('../packages/shared/src/techPackReading.ts')
 const { planFill, applyFill } = require('../packages/shared/src/techPackFill.ts')
@@ -164,6 +165,18 @@ check('reading: placeholder text counts as empty', () => {
   assert.equal(checkReading({ construction: [{ area: 'Hem', seam: 'N/A', notes: 'None of the trims are fixed', page: 2 }] }).construction[0].notes, 'None of the trims are fixed')
 })
 
+check('reading: a real value that starts with a placeholder word is kept, because digits make it a value', () => {
+  // The style ref "NA-1234" is not the gap "NA": comparing without the digits would drop it and say the PDF had none.
+  assert.deepEqual(checkReading({ styleRef: { value: 'NA-1234', page: 1 } }).styleRef, { value: 'NA-1234', page: 1 })
+  assert.equal(checkReading({ season: { value: 'TBD 2026', page: 1 } }).season.value, 'TBD 2026')
+  assert.equal(checkReading({ styleRef: { value: 'None 2', page: 1 } }).styleRef.value, 'None 2')
+  assert.equal(checkReading({ styleRef: { value: 'NA1234', page: 1 } }).styleRef.value, 'NA1234')
+  // The bare words are still gaps.
+  assert.equal(checkReading({ styleRef: { value: 'N/A', page: 1 } }).styleRef, null)
+  assert.equal(checkReading({ styleRef: { value: ' n.a. ', page: 1 } }).styleRef, null)
+  assert.equal(checkReading({ styleRef: { value: 'TBD', page: 1 } }).styleRef, null)
+})
+
 check('reading: lone surrogates are made well-formed', () => {
   const r = checkReading({
     description: { value: 'ab\ud83dcd', page: 1 },
@@ -244,7 +257,8 @@ check('reading: flags keep their words and only real page numbers', () => {
 })
 
 check('reading: missing lists become empty lists', () => {
-  const r = checkReading({})
+  const r = checkReading({ styleRef: null })
+  assert.deepEqual(r, emptyReading(), 'an answer that names one key is an answer, with the rest missing')
   assert.deepEqual(r.construction, [])
   assert.deepEqual(r.artwork, [])
   assert.deepEqual(r.flags, [])
@@ -260,6 +274,22 @@ check('reading: not an object is unusable', () => {
   for (const raw of ['hello', 42, null, undefined, [], [{ styleRef: null }]])
     assert.throws(() => checkReading(raw), ReadingUnusable, String(JSON.stringify(raw)))
   assert.ok(new ReadingUnusable('x') instanceof Error)
+})
+
+check('reading: an object with none of the schema keys is a model that ignored the schema, and is unusable', () => {
+  // Wrapped, renamed or empty: not unwrapped, because a guess at where the answer went could read the wrong thing.
+  const inner = { styleRef: { value: 'VH-FT26A', page: 1 }, flags: [] }
+  for (const raw of [{ tech_pack: inner }, { result: inner }, { style_ref: 'VH-FT26A', pages: 5 }, {}, { __proto__: inner }])
+    assert.throws(() => checkReading(raw), ReadingUnusable, String(JSON.stringify(raw)))
+  // The text of such an answer is no better: it parses, and then is refused.
+  assert.throws(() => checkReading(parseModelText('```json\n{"tech_pack": {"styleRef": {"value": "A", "page": 1}}}\n```')), ReadingUnusable)
+  // One key of the schema is enough to be an answer, even when it holds nothing.
+  assert.doesNotThrow(() => checkReading({ flags: [] }))
+  assert.doesNotThrow(() => checkReading({ styleRef: null }))
+  // A read kept without any answer in it is shown empty, never thrown on.
+  assert.deepEqual(Object.keys(emptyReading()).sort(), [...TECH_PACK_READING_JSON_SCHEMA.required].sort())
+  assert.equal(emptyReading().styleRef, null)
+  assert.deepEqual(emptyReading().construction, [])
 })
 
 check('reading: the answer is not changed and nothing extra comes through', () => {
@@ -298,7 +328,7 @@ check('model text: anything that is not one JSON object is unusable', () => {
 check('schema: strict and complete', () => {
   const s = TECH_PACK_READING_JSON_SCHEMA
   assert.equal(s.additionalProperties, false)
-  const keys = Object.keys(checkReading({}))
+  const keys = Object.keys(emptyReading())
   assert.deepEqual([...s.required].sort(), [...keys].sort())
   assert.deepEqual(Object.keys(s.properties).sort(), [...keys].sort())
 })
@@ -635,7 +665,7 @@ check('fill: a second detail for an area goes to a new row, and a same row has n
 
 check('fill: stitches per inch only when printed as a whole number above 0, and a read row keeps the typed one when it has none', () => {
   const ctx = baseCtx()
-  const raw = (spi) => ({ ...checkReading({}), construction: [{ area: 'Collar', seam: 'lockstitch', finish: '', notes: '', spi, page: 2 }] })
+  const raw = (spi) => ({ ...emptyReading(), construction: [{ area: 'Collar', seam: 'lockstitch', finish: '', notes: '', spi, page: 2 }] })
   const spiOf = (spi) => applyFill(raw(spi), ctx, ['spec.row.0']).spec.constructionRows[0].spi
   assert.equal(spiOf(12), 12)
   for (const spi of [null, 0, -3, 2.5, '12', NaN]) assert.equal(spiOf(spi), null, String(spi))
@@ -785,7 +815,7 @@ check('fill: quality notes join the quality notes and special instructions', () 
   assert.deepEqual([other.ticked, other.now, other.same], [false, 'Check shade', false])
   assert.equal(at('', checkReading({ specialInstructions: pv('Refer to the PSD file.', 6) })).read, 'Refer to the PSD file.')
   assert.equal(at('', checkReading({ qualityNotes: pv('Only quality.', 6) })).read, 'Only quality.')
-  assert.equal(at('', checkReading({})), undefined)
+  assert.equal(at('', emptyReading()), undefined)
   const done = applyFill(vhagar(), baseCtx(), ['pack.quality.notes']).techPack
   assert.equal(done.quality.notes, joined)
   assert.equal(done.quality.aql, '2.5')
@@ -794,7 +824,7 @@ check('fill: quality notes join the quality notes and special instructions', () 
 check('fill: every written text is cut to its own target', () => {
   // A reading built by hand, as if checkReading had let the larger limits through.
   const reading = {
-    ...checkReading({}),
+    ...emptyReading(),
     description: pv('d'.repeat(4000)),
     washAndFinish: pv('w'.repeat(4000), 5),
     qualityNotes: pv('q'.repeat(500), 5),
@@ -846,7 +876,7 @@ check('fill: the checklist lists Masters work and the garment type, and flags pa
     masters: { sizes: [pv('S-XL', 2)], measurements: [pv('Chest 52', 2)], buyerName: pv('Vhagar Apparel') },
   })
   assert.deepEqual(planFill(all, baseCtx()).checklist.map((c) => c.key), ['masters.buyerName', 'masters.sizes.0', 'masters.measurements.0'])
-  assert.deepEqual(planFill(checkReading({}), baseCtx()), { rows: [], checklist: [], flags: [], frozen: null })
+  assert.deepEqual(planFill(emptyReading(), baseCtx()), { rows: [], checklist: [], flags: [], frozen: null })
   // Checklist keys are ticked on the checklist, never in Fill.
   assert.throws(() => applyFill(vhagar(), baseCtx(), ['masters.colours.0']), /masters\.colours\.0/)
 })

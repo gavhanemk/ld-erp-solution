@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { ApiError } from '@/lib/api'
 import { settingsApi, type ReaderSettings } from '@/lib/settingsApi'
+import { usd } from '@/lib/usd'
 import { cn } from '@/lib/utils'
 import { Notice, SettingsCard, ToggleRow, LoadingRow } from './ui'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -29,8 +30,6 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 type Busy = 'key' | 'model' | 'switch' | 'check' | 'test' | null
 type Say = { kind: 'success' | 'error' | 'info'; text: string }
 
-/** "$0.04"; under a cent it keeps a third place so a cheap model is not shown as free. */
-const usd = (n: number) => `$${n < 0.01 ? n.toFixed(3) : n.toFixed(2)}`
 const aTechPack = (n: number) => `about ${usd(n)} a tech pack`
 const when = (iso: string) =>
   new Date(iso).toLocaleString('en-IN', {

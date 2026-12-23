@@ -213,7 +213,7 @@ The rule: **Sampling reads other modules' masters and writes only through their 
 
 2. **Before every PR, and each morning:**
    - `git fetch origin`, then rebase on `origin/main`;
-   - run all 18 checks;
+   - run all 20 check sets (the 18 in the loop below, and the two tech pack reader checks in §9);
    - for every other open branch, check `git merge-tree --write-tree --name-only --no-messages <yours> <theirs>`, and name any overlap in the PR text.
 3. **Migrations:**
    - Create one by writing the SQL file by hand (additive and nullable where possible). **Never** `prisma migrate dev`, `db push`, `migrate reset` or `prisma format`, and never point a shadow database at the real one.
@@ -320,17 +320,15 @@ These were applied to live on 16 Dec 2026, before the PR. A backup was taken fir
 
 **Settings and env**
 - `app_settings` keys, kept apart from the chat's so the two never mix: `ai.openrouterApiKey` (printable, no spaces, trimmed on save), `ai.techPackModel` (a model id or `auto`), `ai.techPackAutoModel` (what Auto last picked, with its time), `ai.techPackEnabled` (on by default).
-- Auto takes the top-ranked model that reads PDFs and pictures with strict JSON, at no more than $5 per million input tokens, and looks again after 24 hours. Pinning a model overrides it.
+- Auto takes the top-ranked model that reads PDFs and pictures with strict JSON, at no more than $5 per million input tokens, and looks again after 24 hours. Pinning a model overrides it: the pin is used as it is when OpenRouter's list cannot be reached, and Auto is used if the list is reached and no longer holds it.
 - Env, all optional: `OPENROUTER_API_KEY` (used only when no key is saved in Settings), `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`) and `TECH_PACK_READ_TIMEOUT_MS` (default 150000). The last two are read once, at load.
 
-**Checks.** `check-tech-pack-reader-pure.cjs` (no database) and `check-tech-pack-reader.cjs` (local `lderp_sampling` plus a stub OpenRouter it starts itself, pointed at by the two env vars above). **No check calls the real OpenRouter or uses a real key.** Run both with the existing 18.
+**Checks.** `check-tech-pack-reader-pure.cjs` (no database) and `check-tech-pack-reader.cjs` (local `lderp_sampling` plus a stub OpenRouter it starts itself, pointed at by the two env vars above). **No check calls the real OpenRouter or uses a real key.** Run both along with the 18 sets above: 20 sets in all. The reader check accepts only the database on port 55439, not the scratch copy.
 
 **Migration.** `20261222120000_sample_tech_pack_reads` is one new, empty, additive table. Apply it to live **before** the merge, backup first (§6). A local `migrate diff` also shows three older drift items in tables this PR never touched (the `grn_lines.packQtys` default and the foreign keys `purchase_order_lines.shortClosedById` and `supplier_payments.reversedById`): on live, look only at the `sample_tech_pack_reads` lines.
 
 **Small items left for later**
 1. Two presses can make two paid reads: the window disables Read while one runs, the server does not. A 20 MB file also takes about 100 MB of memory while it is sent, and concurrent reads are not capped.
 2. OpenRouter's model list is fetched again on every Settings open, save and Check, and on every read with a pinned model. A short in-memory cache would do.
-3. If the window fails to open its read or plan, it says "not been read yet" and offers Read, which invites a second paid read. A ticked Masters row that has since gone can block later ticks with a raw key in the message.
-4. `/lookups` waits for `getReaderConfig` inside `Promise.all`; if that throws, the Sampling page returns 500. Add `.catch(() => false)`.
-5. A reply that is not valid JSON makes V8 quote about 10 characters of the body in the log, which could be the start of a key echoed back. Log only the error class.
-6. Edges in cleaning the answer: `parseModelText` fails when prose with braces comes before unfenced JSON; "TBD 2026" is dropped as a placeholder; a nearly full brief can gain a few stray characters.
+3. `/lookups` waits for `getReaderConfig` inside `Promise.all`; if that throws, the Sampling page returns 500. Add `.catch(() => false)`.
+4. Edges in cleaning the answer: `parseModelText` fails when prose with braces comes before unfenced JSON; a nearly full brief can gain a few stray characters.

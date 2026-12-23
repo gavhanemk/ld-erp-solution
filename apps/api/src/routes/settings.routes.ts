@@ -1820,7 +1820,7 @@ function readerView(config: ReaderConfig, models: ReaderModel[]) {
     auto: config.auto
       ? { id: config.auto.id, name: config.auto.name, perTechPackUsd: perTechPackUsd(config.auto), checkedAt: config.auto.checkedAt }
       : null,
-    pinNote: pinGone ? `${config.pinned} is no longer on OpenRouter, so Auto is used.` : null,
+    pinNote: pinGone ? `${config.pinned} can no longer read a tech pack, so Auto is used.` : null,
     models: models.map((m) => ({ id: m.id, name: m.name, perTechPackUsd: perTechPackUsd(m) })),
   }
 }

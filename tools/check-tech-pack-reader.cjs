@@ -362,13 +362,19 @@ async function main() {
       assert.match(unfit.note, /yank\/no-files/)
     })
 
-    await check('model choice: a pin that cannot be checked while the list is down uses the kept answer and says so', async () => {
+    await check('model choice: a pin is used as it is while the list is down, never swapped for the kept Auto model', async () => {
       stubReplies((seen, res) => sendJson(res, 503, {}))
       await saveReaderConfig(companyId, { pinned: 'acme/second-reader' })
+      assert.equal((await getReaderConfig(true)).auto.id, 'zeta/best-reader', 'an Auto answer is kept, and is not what is used')
       const r = await resolveReaderModel()
-      assert.equal(r.how, 'kept')
-      assert.equal(r.model.id, 'zeta/best-reader')
-      assert.match(r.note, /acme\/second-reader/)
+      assert.equal(r.how, 'pinned')
+      assert.equal(r.model.id, 'acme/second-reader')
+      assert.equal(r.note, "OpenRouter's model list could not be reached, so the pinned model was used without checking it again.")
+      // Still the pin with nothing kept at all: the list is not needed to use a model that was validated when saved.
+      await saveReaderConfig(companyId, { auto: null })
+      const bare = await resolveReaderModel()
+      assert.equal(bare.how, 'pinned')
+      assert.equal(bare.model.id, 'acme/second-reader')
     })
 
     // ---- the list itself ----
@@ -510,7 +516,7 @@ async function main() {
       const r = await call('GET', '/ai/reader', undefined, 'settings:view')
       assert.equal(r.status, 200, r.text)
       assert.equal(r.body.data.pinned, 'gone/model', 'the pin is still shown, so it can be changed')
-      assert.equal(r.body.data.pinNote, 'gone/model is no longer on OpenRouter, so Auto is used.')
+      assert.equal(r.body.data.pinNote, 'gone/model can no longer read a tech pack, so Auto is used.')
       assert.equal(await savedRow('ai.techPackAutoModel'), null, 'saying so picks nothing')
 
       // With the list out of reach nothing is known about the pin, so nothing is claimed.
@@ -1264,16 +1270,22 @@ async function main() {
       try {
         // A 200 that says it is JSON and is not: here it is the key itself, as a proxy that echoes headers would send it.
         // The parser's SyntaxError quotes the start of the body, and the SDK does not wrap it as one of its own errors.
+        // V8 quotes only about ten characters of a long body, so a whole-key match cannot take that piece out: it is
+        // never logged. A key this long is what makes the check see it (a short one is quoted whole and replaced).
+        const LONG_KEY = 'sk-or-v1-' + 'longkeyabcdefghijklmnopqrstuvwxyz0123456789'.repeat(2)
+        assert.ok(LONG_KEY.length >= 60)
         await readerWith((seen, res) => {
           res.writeHead(200, { 'content-type': 'application/json' })
-          res.end(READ_KEY)
-        })
+          res.end(LONG_KEY)
+        }, { apiKey: LONG_KEY })
         const body = await turnedAway(sample, pdf, 500, 'READ_SERVER_ERROR')
         assert.equal(body.message, SERVER_SENTENCE)
         assert.equal(chatCalls().length, 1, 'not tried again')
         assert.equal(lines.length, 1, lines.join('\n'))
         assert.ok(lines[0].includes('error=SyntaxError'), lines[0])
-        assert.ok(!lines[0].includes(READ_KEY), 'the key is not in the log')
+        // V8 quotes the first ten characters of the body, so those are what a log that kept the message would leak.
+        assert.ok(!lines[0].includes(LONG_KEY.slice(0, 20)) && !lines[0].includes(LONG_KEY.slice(0, 10)), 'no part of the key is in the log: ' + lines[0])
+        assert.ok(!lines[0].includes('message=') && !lines[0].includes('stack='), 'the class alone is logged: ' + lines[0])
 
         // A body that is not JSON at all comes back as text, and is only an answer that cannot be used.
         lines.length = 0
@@ -1377,6 +1389,13 @@ async function main() {
       assert.equal((await turnedAway(sample, pdf, 502, 'READ_UNUSABLE')).message, unusable, 'no choice at all')
       await readerWith((seen, res) => sendJson(res, 200, { error: { message: 'Provider returned error', code: 502 } }))
       assert.equal((await turnedAway(sample, pdf, 502, 'READ_UNUSABLE')).message, unusable, 'an error inside a 200')
+
+      // A model that ignored the schema: an object with none of its keys, such as the whole answer under a name of its own.
+      // It is paid for and not used, and not unwrapped: turnedAway shows that no row was kept for it.
+      for (const content of [JSON.stringify({ tech_pack: ANSWER }), '```json\n' + JSON.stringify({ result: ANSWER }) + '\n```', '{}', '{"style_ref": "VH-FT26A", "pages": 5}']) {
+        await readerWith(chatOk(content))
+        assert.equal((await turnedAway(sample, pdf, 502, 'READ_UNUSABLE')).message, unusable, content.slice(0, 40))
+      }
 
       // A provider that ignores strict mode: fences, or a sentence around the JSON, are stripped.
       const fenced = '```json\n' + JSON.stringify(ANSWER, null, 2) + '\n```'
@@ -1884,6 +1903,8 @@ async function main() {
         const bad = await put(done)
         assert.equal(bad.status, 400, bad.text)
         assert.equal(bad.body.code, 'UNKNOWN_CHECKLIST_KEY')
+        assert.equal(bad.body.message, "That line is no longer on this read's checklist. Open the read again.")
+        assert.ok(!bad.text.includes(done[done.length - 1]), 'the internal key is not in the sentence: ' + bad.text)
       }
       assert.deepEqual((await latestOf(s, file)).body.data.checklistDone, ['masters.materials.1', 'masters.colours.0', 'masters.garmentType'], 'a refused list changes nothing')
 
@@ -1902,6 +1923,49 @@ async function main() {
       assert.deepEqual((await latestOf(s, file)).body.data.checklistDone, [])
       const editor = await put(['masters.colours.0'], 'sampling:view,sampling:edit')
       assert.equal(editor.status, 200, editor.text)
+    })
+
+    await check('checklist: a tick still saves after the garment type is added to Dropdown Lists', async () => {
+      const { s, file, kept } = await readSample('late garment type')
+      const put = (done) => callSampling('PUT', readPath(s, kept, 'checklist'), { done })
+      const savedTicks = async () => (await db.sampleTechPackRead.findUniqueOrThrow({ where: { id: kept.id } })).checklistDone
+      const listed = async () => (await planOf(s, kept)).body.data.checklist.map((c) => c.key)
+      assert.ok((await listed()).includes('masters.garmentType'), 'the Garment Type is not in Dropdown Lists yet')
+
+      // 1. The merchandiser ticks it.
+      const first = await put(['masters.garmentType'])
+      assert.equal(first.status, 200, first.text)
+      assert.deepEqual(first.body.data.checklistDone, ['masters.garmentType'])
+
+      // 2. Then does what it says: adds the type, active, matching what the PDF called the garment.
+      const label = VHAGAR.garmentCategory.value
+      assert.equal(await db.dropdownValue.count({ where: { list: 'GARMENT_TYPE', label } }), 0)
+      const added = await db.dropdownValue.create({ data: { list: 'GARMENT_TYPE', label, isActive: true } })
+      try {
+        assert.ok(!(await listed()).includes('masters.garmentType'), 'the line left the checklist with its work done')
+
+        // 3. The next tick, as a window that still holds the old list sends it.
+        const next = await put(['masters.garmentType', 'masters.colours.0'])
+        // 4. Saved: the new key is there, and the one that left the list is dropped, not refused.
+        assert.equal(next.status, 200, next.text)
+        assert.deepEqual(next.body.data.checklistDone, ['masters.colours.0'])
+        assert.deepEqual(await savedTicks(), ['masters.colours.0'])
+        assert.deepEqual((await latestOf(s, file)).body.data.checklistDone, ['masters.colours.0'])
+
+        // A key that is new and not listed is still refused, in a sentence that does not name it, and nothing changes.
+        for (const key of ['masters.garmentType', 'masters.sizes.9']) {
+          const bad = await put(['masters.colours.0', key])
+          assert.equal(bad.status, 400, bad.text)
+          assert.equal(bad.body.code, 'UNKNOWN_CHECKLIST_KEY')
+          assert.equal(bad.body.message, "That line is no longer on this read's checklist. Open the read again.")
+          assert.ok(!bad.text.includes(key), 'the body does not carry the key: ' + bad.text)
+        }
+        assert.deepEqual(await savedTicks(), ['masters.colours.0'], 'a refused list changes nothing')
+      } finally {
+        await db.dropdownValue.delete({ where: { id: added.id } })
+      }
+      assert.equal(await db.dropdownValue.count({ where: { list: 'GARMENT_TYPE', label } }), 0, 'the Dropdown List is as it was')
+      await tidy(s)
     })
 
     await check('fill: needs sampling edit', async () => {
