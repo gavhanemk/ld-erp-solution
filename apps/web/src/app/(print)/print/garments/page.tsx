@@ -7,7 +7,6 @@ import { PrintToolbar } from '@/components/print/PrintSheet'
 import { QrCode } from '@/components/packages/QrCode'
 import { stickerLink } from '@/lib/stickerLink'
 import { Code128 } from '@/components/packages/Code128'
-import { Ean13 } from '@/components/packages/Ean13'
 import { printWords, type WashLine } from '@ld-erp/shared'
 import { WashCareIcons } from '@/components/packages/WashCare'
 import { BARCODE_STICKER_CSS, BarcodeSticker, addressLines, type StickerFace } from '@/components/print/BarcodeSticker'
@@ -30,7 +29,7 @@ interface Label {
   challan: string | null
   printed: boolean
   /** The retail tag's lines, sent when the retail tag is chosen. */
-  retail?: { logoUrl: string | null; ean: string | null; mrp: number | null; composition: string | null; washCare: WashLine[]; mfd: string }
+  retail?: { logoUrl: string | null; mrp: number | null; composition: string | null; washCare: WashLine[]; mfd: string }
   /** The standard sticker's lines: MRP and month made. */
   standard?: { mrp: number | null; mfd: string }
   /** The full-detail tag's lines: the piece, its order, and how it was made. */
@@ -215,20 +214,15 @@ function RetailTag({ g, maker }: { g: Label; maker: Maker }) {
         <span style={{ fontSize: '12pt', fontWeight: 800 }}>{r?.mrp != null ? money(r.mrp) : '—'}</span>
         <div style={{ fontSize: '4.6pt' }}>(Inclusive of all taxes)</div>
       </div>
-      <div className="rt-ean">
-        {r?.ean ? (
-          <Ean13 code={r.ean} width="38mm" height="13mm" />
-        ) : (
-          // No GS1 prefix (23 Dec 2026): the piece's own code, read at a glance; the QR below carries it to a scanner.
-          <div style={{ fontSize: '6.4pt', fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 800, textAlign: 'center', letterSpacing: '.02em', wordBreak: 'break-all' }}>
-            {g.code}
-          </div>
-        )}
+      {/* Our own codes only (23 Dec 2026): the piece's own code, read at a glance; the QR below carries it to a scanner. */}
+      <div className="rt-code">
+        <div style={{ fontSize: '6.4pt', fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 800, textAlign: 'center', letterSpacing: '.02em', wordBreak: 'break-all' }}>
+          {g.code}
+        </div>
       </div>
       <div className="rt-foot">
         <div style={{ flexShrink: 0, textAlign: 'center' }}>
-          <QrCode text={g.code} size={r?.ean ? '12mm' : '14mm'} />
-          {r?.ean && <div style={{ fontSize: '4.2pt', fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 700, wordBreak: 'break-all' }}>{g.code}</div>}
+          <QrCode text={g.code} size="14mm" />
         </div>
         <div style={{ minWidth: 0, flex: 1 }}>
           {r?.composition && <div style={{ ...tiny, fontWeight: 700, ...clip }}>{r.composition}</div>}
@@ -424,7 +418,7 @@ function standardFace(g: Label, maker: Maker): StickerFace {
  */
 function Labels() {
   const params = useSearchParams()
-  const [data, setData] = useState<{ company: string; gs1?: boolean; maker: Maker | null; linkAddress?: string | null; garments: Label[] } | null>(null)
+  const [data, setData] = useState<{ company: string; maker: Maker | null; linkAddress?: string | null; garments: Label[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [layout, setLayout] = useState<Layout>('standard')
   const [codes, setCodes] = useState<Codes>('both')
@@ -441,7 +435,7 @@ function Labels() {
     }
     // The retail tag also brings each piece's MRP, barcode and care symbols.
     api
-      .get<{ data: { company: string; gs1?: boolean; maker: Maker | null; linkAddress?: string | null; garments: Label[] } }>(`/garments/labels?${qs}${retail ? '&retail=1' : ''}${detail ? '&detail=1' : ''}${standard ? '&standard=1' : ''}`)
+      .get<{ data: { company: string; maker: Maker | null; linkAddress?: string | null; garments: Label[] } }>(`/garments/labels?${qs}${retail ? '&retail=1' : ''}${detail ? '&detail=1' : ''}${standard ? '&standard=1' : ''}`)
       .then((r) => setData(r.data))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the garments.'))
     // The query string, and which tag is chosen, are the whole of what this page shows.
@@ -557,7 +551,7 @@ function Labels() {
         .rt-brand { display: flex; align-items: center; justify-content: center; height: 8mm; border-bottom: 0.3mm solid #000; padding-bottom: 0.5mm; }
         .rt-size { display: flex; align-items: center; justify-content: center; gap: 1.5mm; }
         .rt-size-box { border: 0.4mm solid #000; padding: 0 2.2mm; font-size: 15pt; font-weight: 800; line-height: 1.15; }
-        .rt-ean { display: flex; justify-content: center; }
+        .rt-code { display: flex; justify-content: center; }
         .rt-foot { display: flex; gap: 1.5mm; align-items: center; }
         .rt-legal { border-top: 0.2mm solid #999; padding-top: 0.6mm; margin-top: auto; }
         @media print {
@@ -601,7 +595,7 @@ function Labels() {
           {data.garments.length} {data.garments.length === 1 ? 'label' : 'labels'}, {data.garments[0].code} to {data.garments[data.garments.length - 1].code}
           {reprints ? ` · ${reprints} printed before (same codes)` : ''}
         </span>
-        {retail && <RetailGaps garments={data.garments} gs1={Boolean(data.gs1)} />}
+        {retail && <RetailGaps garments={data.garments} />}
       </div>
       {layout === 'sheet' ? (
         sheets.map((page, i) => (
@@ -651,16 +645,8 @@ export default function PrintGarments() {
 }
 
 /** What a retail tag would print without: said before the print, so it can be put right first. */
-function RetailGaps({ garments, gs1 }: { garments: Label[]; gs1: boolean }) {
+function RetailGaps({ garments }: { garments: Label[] }) {
   const noMrp = garments.filter((g) => g.retail && g.retail.mrp == null).length
-  // Without a GS1 prefix a tag has no EAN-13 by design: it carries the piece's own code.
-  const noEan = gs1 ? garments.filter((g) => g.retail && !g.retail.ean).length : 0
-  if (!noMrp && !noEan) return null
-  return (
-    <span style={{ color: '#b45309', fontSize: 12, fontWeight: 600 }}>
-      {[noMrp ? `${noMrp} without MRP (Masters → Styles & SKUs)` : null, noEan ? `${noEan} without a barcode (Masters → Styles & SKUs → MRP by size)` : null]
-        .filter(Boolean)
-        .join(' · ')}
-    </span>
-  )
+  if (!noMrp) return null
+  return <span style={{ color: '#b45309', fontSize: 12, fontWeight: 600 }}>{`${noMrp} without MRP (Masters → Styles & SKUs)`}</span>
 }

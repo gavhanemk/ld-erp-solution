@@ -8,7 +8,7 @@ import { writeAuditLog } from '../lib/audit'
 import { washCareOptions } from '../lib/washCare'
 import { generateGarments, normaliseGarmentCode, ownBrandOrder, setTagGarments } from '../services/garment.service'
 import { addToChallan, dispatchScanned, moveGarments, removeFromChallan, requestScrap, returnGarments } from '../services/garmentMove.service'
-import { barcodesFor, skuKey } from '../services/barcode.service'
+import { skuKey } from '../services/barcode.service'
 import { piecesWhere } from '../services/trace.service'
 import { buyerLabelsOf, saveBuyerLabels, saveSchema } from '../services/buyerLabels.service'
 import { CONTRACTOR_SELECT, contractorLabel } from '../services/sticker/floorCapture'
@@ -507,7 +507,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   const standard = req.query.standard === '1'
   const [company, rows] = await Promise.all([
     prisma.company.findFirst({
-      select: { name: true, legalName: true, address: true, city: true, state: true, pincode: true, phone: true, email: true, website: true, customerCare: true, countryOfOrigin: true, logoUrl: true, stickerLinkAddress: true, gs1Prefix: true },
+      select: { name: true, legalName: true, address: true, city: true, state: true, pincode: true, phone: true, email: true, website: true, customerCare: true, countryOfOrigin: true, logoUrl: true, stickerLinkAddress: true },
     }),
     prisma.garment.findMany({
       where,
@@ -552,22 +552,18 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
       },
     }),
   ])
-  // The retail label's EAN-13 (23 Dec 2026, the owner: the 2000000000015 numbers "are not understandable"): only for a
-  // company with a GS1 prefix (Settings → Company), for outside shops; given now if a size has none. Without one the
-  // tag carries the piece's own readable code, and each size's MRP is read as it stands — nothing is given.
-  const gs1 = Boolean(company?.gs1Prefix?.trim())
+  // Each size's own MRP for the shop tag, read as it stands. Our own codes only (23 Dec 2026, the owner: "we are not
+  // using gs1"): the tag carries the piece's own code, and no 13-digit number is given or printed.
   const barcodes = retail
-    ? gs1
-      ? await prisma.$transaction((tx) => barcodesFor(tx, rows.map((g) => ({ itemId: g.itemId, sizeId: g.sizeId })), (req as AuthRequest).user?.id ?? null), { timeout: 60_000 })
-      : new Map(
-          (
-            await prisma.retailBarcode.findMany({
-              where: { itemId: { in: [...new Set(rows.map((g) => g.itemId))] } },
-              select: { itemId: true, sizeId: true, mrp: true },
-            })
-          ).map((b) => [skuKey(b.itemId, b.sizeId), { ean: '', mrp: b.mrp == null ? null : Number(b.mrp) }]),
-        )
-    : new Map<string, { ean: string; mrp: number | null }>()
+    ? new Map(
+        (
+          await prisma.retailBarcode.findMany({
+            where: { itemId: { in: [...new Set(rows.map((g) => g.itemId))] } },
+            select: { itemId: true, sizeId: true, mrp: true },
+          })
+        ).map((b) => [skuKey(b.itemId, b.sizeId), { mrp: b.mrp == null ? null : Number(b.mrp) }]),
+      )
+    : new Map<string, { mrp: number | null }>()
   const journeys = detail
     ? await journeysOf(
         [...new Set(rows.map((g) => g.bundle?.id).filter((x): x is string => !!x))],
@@ -593,8 +589,6 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
     success: true,
     data: {
       company: company?.name ?? '',
-      // Whether the retail tag carries an EAN-13 (a GS1 prefix is saved) or the piece's own code.
-      gs1,
       // Where the QR points (docs/16 §9): <address>/s/<code>; empty, the bare code.
       linkAddress: company?.stickerLinkAddress ?? null,
       // Who made and sells it, for the retail label's legal lines.
@@ -616,7 +610,6 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
           ? {
               retail: {
                 logoUrl: g.mo.brand?.logoUrl ?? company?.logoUrl ?? null,
-                ean: barcodes.get(skuKey(g.itemId, g.sizeId))?.ean || null,
                 mrp: barcodes.get(skuKey(g.itemId, g.sizeId))?.mrp ?? (g.item.style?.mrp == null ? null : Number(g.item.style.mrp)),
                 composition: g.item.style?.composition || g.item.style?.fabricType || null,
                 washCare: washOf(g),
