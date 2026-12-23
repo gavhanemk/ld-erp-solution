@@ -1058,6 +1058,9 @@ export async function recut(tx: Tx, d: z.infer<typeof recutSchema>, userId: stri
   }
   if (Number(pkg.qty) + 0.0005 < d.metres) throw new AppError(`${pkg.code} has ${Number(pkg.qty)} ${pkg.item.uom?.symbol ?? ''} left, less than ${d.metres}.`, 409, 'NOT_ENOUGH_FABRIC')
 
+  // A stage done outside (embroidery): the new panel still needs that unit's work, so it waits with the
+  // failed pieces, and "Back to the unit" sends it on a challan (owner, 23 Dec 2026). On our floor it is in hand.
+  const outside = step.execution === 'OUTSOURCED'
   const event = await postEvent(tx, {
     moId: mo.id,
     type: 'RECUT',
@@ -1068,7 +1071,7 @@ export async function recut(tx: Tx, d: z.infer<typeof recutSchema>, userId: stri
     createdById: userId,
     moves: [
       { stepId: step.id, bundleId: bundle.id, bucket: 'DAMAGED', qty: -d.pieces },
-      { stepId: step.id, bundleId: bundle.id, bucket: 'WIP', qty: d.pieces },
+      { stepId: step.id, bundleId: bundle.id, bucket: outside ? 'REJECTED' : 'WIP', qty: d.pieces },
     ],
   })
   const left = r3(Number(pkg.qty) - d.metres)
@@ -1090,7 +1093,7 @@ export async function recut(tx: Tx, d: z.infer<typeof recutSchema>, userId: stri
   await tx.stockPackage.update({ where: { id: pkg.id }, data: left > 0.0005 ? { qty: left } : { qty: 0, status: 'EMPTY', holderKind: null, holderId: null, heldSince: null } })
   await writeLinks(tx, [{ parentKind: 'PACKAGE', parentCode: pkg.code, childKind: 'BUNDLE', childCode: bundle.code, qty: d.metres, uom: pkg.item.uom?.symbol ?? 'm', eventType: 'RECUT', eventId: event.id }])
   await syncProgress(tx, mo.id)
-  return { duplicate: false as const, event, sameRoll, left, code: bundle.code, endBit: pkg.code, step: step.name }
+  return { duplicate: false as const, event, sameRoll, left, code: bundle.code, endBit: pkg.code, step: step.name, outside }
 }
 
 export const undoRecutSchema = z.object({ reason: z.string().trim().min(5, 'Say why the recut is taken back').max(500) })
