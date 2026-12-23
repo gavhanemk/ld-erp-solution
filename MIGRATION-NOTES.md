@@ -7,6 +7,26 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 23 Dec 2026 — Customers' own barcodes saved
+
+**Migration:** `20261223160000_buyer_barcodes` (after `20261223130000_style_in_house_brand_product_code`, below)
+**Branch:** `feat/barcode-customer-barcodes` (on top of `feat/barcode-labelling`)
+
+**What it changes:** a new table only; no existing table or row changes.
+- `buyer_barcodes` (enum `BuyerBarcodeSource`: PRINTED, SENT): a customer's barcode for one of our products — item and
+  size — unique per customer and barcode. Every buyer sticker printed from now on is saved here, and a customer's own
+  ready-printed sticker is linked by one scan per colour and size. Links to customers, items and sizes are deleted with
+  them; the order line and the person are cleared if those go.
+
+**On live:** not applied. It goes on live before the branch's PR is merged, after the Phase 1 migration (backup,
+`migrate status`, `migrate deploy`), only when the owner says so. Safe against the running code. Test copy
+`lderp_restore_thread_test`: applied.
+
+**To do after:** nothing. Buyer stickers printed before this change were never saved; they are saved when next printed,
+or a customer's sticker can be linked by scanning it.
+
+---
+
 ## 23 Dec 2026 — Every style gets its In House Brand and product code
 
 **Migration:** `20261223130000_style_in_house_brand_product_code`

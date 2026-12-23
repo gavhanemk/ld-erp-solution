@@ -11,6 +11,7 @@ import { addToChallan, dispatchScanned, moveGarments, removeFromChallan, request
 import { skuKey } from '../services/barcode.service'
 import { piecesWhere } from '../services/trace.service'
 import { buyerLabelsOf, saveBuyerLabels, saveSchema } from '../services/buyerLabels.service'
+import { linkBuyerBarcodes, printBuyerBarcodes } from '../services/buyerBarcodes.service'
 import { CONTRACTOR_SELECT, contractorLabel } from '../services/sticker/floorCapture'
 
 /*
@@ -678,6 +679,37 @@ router.patch('/buyer-labels/:moId', requirePermission(MODULE, 'edit'), async (re
   const out = await saveBuyerLabels(req.params.moId, data)
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'BuyerLabels', entityId: out.mo.id, after: data })
   res.json({ success: true, message: `Sticker details saved for ${out.customer} and ${out.mo.moNumber}.`, data: await buyerLabelsOf(req.params.moId) })
+})
+
+const buyerPrintSchema = z.object({
+  counts: z.array(z.object({ soLineId: z.string().min(1), sizeId: z.string().min(1), n: z.number().int().min(0).max(100_000) })).max(2000),
+})
+const buyerLinkSchema = z.object({
+  links: z
+    .array(z.object({ soLineId: z.string().min(1), sizeId: z.string().min(1).nullable(), barcode: z.string().trim().min(1, "Scan the sticker's barcode").max(80) }))
+    .min(1, 'Scan at least one sticker')
+    .max(500),
+})
+
+/**
+ * Buyer stickers about to print: their barcodes saved first (buyer_barcodes, 23 Dec 2026), so the scanner knows them.
+ * Refused — nothing saved, nothing printed — when one barcode would stand for two products. Anyone who may print may
+ * save what they print, as printing is allowed today.
+ */
+router.post('/buyer-labels/:moId/print', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  const { counts } = buyerPrintSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => printBuyerBarcodes(tx, req.params.moId, counts, req.user?.id ?? null), { timeout: 60_000 })
+  if (out.made) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'BuyerBarcode', entityId: req.params.moId, after: { source: 'PRINTED', made: out.made, barcodes: out.barcodes } })
+  res.json({ success: true, data: out })
+})
+
+/** A customer's ready-printed stickers linked to our product: one scanned sticker per colour and size. */
+router.post('/buyer-labels/:moId/link', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { links } = buyerLinkSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => linkBuyerBarcodes(tx, req.params.moId, links, req.user?.id ?? null), { timeout: 60_000 })
+  if (out.made) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'BuyerBarcode', entityId: req.params.moId, after: { source: 'SENT', links } })
+  const what = (n: number) => `${n} ${n === 1 ? 'sticker' : 'stickers'}`
+  res.json({ success: true, message: out.made ? `${what(out.made)} linked${out.kept ? `; ${what(out.kept)} already were` : ''}.` : 'Those stickers were already linked.', data: out })
 })
 
 /** Labels sent to the printer: counted, so a reprint is told apart from a first print. */

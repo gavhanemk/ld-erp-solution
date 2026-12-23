@@ -779,6 +779,7 @@ model User {
   reallocationsApproved StockReallocation[] @relation("ReallocationApprovedBy")
   reallocationsRejected StockReallocation[] @relation("ReallocationRejectedBy")
   reallocationsReversed StockReallocation[] @relation("ReallocationReversedBy")
+  buyerBarcodesMade     BuyerBarcode[]      @relation("BuyerBarcodeCreatedBy")
   id           String     @id @default(cuid())
   openingStocks OpeningStock[] @relation("OpeningStockCreatedBy")
   openingStocksReversed OpeningStock[] @relation("OpeningStockReversedBy")
@@ -1496,6 +1497,7 @@ model Item {
   /// The packs it is bought in besides its own unit: 1 Box = 20 pcs, 1 Gross = 144 pcs.
   buyUnits      ItemUnit[]
   barcodes      RetailBarcode[]           @relation("ItemBarcodes")
+  buyerBarcodes BuyerBarcode[]
   bomComponents BOMLine[]                 @relation("ComponentItem")
   stockLedger   StockLedger[]
   openingStockLines OpeningStockLine[]    @relation("OpeningStockItem")
@@ -1912,6 +1914,8 @@ model Customer {
   /// it, the consumer-complaints block, the barcode pattern and the number at
   /// the bottom. Set once, used on every order's buyer stickers.
   labelProfile Json?
+  /// Its barcodes saved against our products (buyer_barcodes, 23 Dec 2026).
+  buyerBarcodes BuyerBarcode[]
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
@@ -2407,6 +2411,8 @@ model SalesOrderLine {
   /// The buyer sticker's lines for this garment: their article and colour
   /// code, the product name, MRP and pieces per pack.
   labelInfo   Json?
+  /// Customer barcodes that first came with this line.
+  buyerBarcodes BuyerBarcode[]
   /// No GST on this line: the rate is 0 whatever the HSN code says.
   taxExempt    Boolean    @default(false)
   totalQty     Decimal    @db.Decimal(10, 2)
@@ -7437,6 +7443,7 @@ model Size {
   @@map("sizes")
   garments Garment[] @relation("GarmentSize")
   barcodes RetailBarcode[] @relation("SizeBarcodes")
+  buyerBarcodes BuyerBarcode[]
   cartonLines FgCartonLine[] @relation("FgCartonLineSize")
   jobWorkFloorProposals JobWorkProposal[] @relation("JobWorkProposalSize")
 }
@@ -9381,6 +9388,39 @@ model RetailBarcode {
 
   @@unique([itemId, sizeId])
   @@map("retail_barcodes")
+}
+
+/// How a customer's barcode came to us: printed by us in their format, or on stickers they sent ready-printed.
+enum BuyerBarcodeSource {
+  PRINTED
+  SENT
+}
+
+/// A customer's own barcode for one of our products, item and size (23 Dec 2026, §7.5): every buyer sticker we print
+/// is saved here, and a sticker the customer sends is linked by one scan per colour and size, so the scanner knows
+/// it. One barcode stands for one product for that customer; a product may have several (a pattern with the year).
+model BuyerBarcode {
+  id          String             @id @default(cuid())
+  customerId  String
+  customer    Customer           @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  /// As the scanner reads it: trimmed, capitals, no spaces.
+  barcode     String
+  itemId      String
+  item        Item               @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  sizeId      String?
+  size        Size?              @relation(fields: [sizeId], references: [id], onDelete: Cascade)
+  source      BuyerBarcodeSource
+  /// The order line it first came with.
+  soLineId    String?
+  soLine      SalesOrderLine?    @relation(fields: [soLineId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?              @relation("BuyerBarcodeCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+  createdAt   DateTime           @default(now())
+
+  @@unique([customerId, barcode])
+  @@index([barcode])
+  @@index([itemId, sizeId])
+  @@map("buyer_barcodes")
 }
 
 // ═══════════════════════════════════════════

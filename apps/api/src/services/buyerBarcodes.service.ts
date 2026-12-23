@@ -1,0 +1,120 @@
+import type { Prisma } from '@ld-erp/database'
+import { buyerBarcode, normaliseBuyerBarcode } from '@ld-erp/shared'
+import { AppError } from '../middleware/errorHandler'
+import { buyerLabelsOf } from './buyerLabels.service'
+
+/*
+ * Customers' own barcodes, saved against our products (23 Dec 2026, docs/superpowers/specs/2026-12-23-barcode-
+ * labelling-packing-design.md §7.5). Every buyer sticker we print is saved here (PRINTED), and a sticker the
+ * customer sends ready-printed is linked by one scan per colour and size (SENT), so the scanner knows them all. A
+ * barcode stands for one product — item and size — for that customer: one that would stand for two is refused.
+ */
+
+type Entry = { barcode: string; itemId: string; sizeId: string | null; soLineId: string | null }
+
+const sameProduct = (a: { itemId: string; sizeId: string | null }, b: { itemId: string; sizeId: string | null }) =>
+  a.itemId === b.itemId && (a.sizeId ?? null) === (b.sizeId ?? null)
+
+/** Saves these barcodes for the customer: new ones get a row, ones it already has for the same product are kept. */
+export async function registerBuyerBarcodes(
+  tx: Prisma.TransactionClient,
+  customerId: string,
+  entries: Entry[],
+  source: 'PRINTED' | 'SENT',
+  userId: string | null,
+): Promise<{ made: number; kept: number }> {
+  const wanted = entries.map((e) => ({ ...e, barcode: normaliseBuyerBarcode(e.barcode) }))
+  if (wanted.some((e) => !e.barcode)) throw new AppError("Scan or type the sticker's barcode first.", 400, 'NO_BARCODE')
+  // One save at a time per customer, so two people printing at once never save one barcode twice.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`buyer-barcodes:${customerId}`}))`
+  const customer = await tx.customer.findUniqueOrThrow({ where: { id: customerId }, select: { name: true } })
+  const saved = new Map(
+    (
+      await tx.buyerBarcode.findMany({
+        where: { customerId, barcode: { in: [...new Set(wanted.map((e) => e.barcode))] } },
+        select: { barcode: true, itemId: true, sizeId: true },
+      })
+    ).map((b) => [b.barcode, b]),
+  )
+
+  // What people read for a product: SHI-002/BL size M.
+  const itemIds = [...new Set([...wanted.map((e) => e.itemId), ...[...saved.values()].map((b) => b.itemId)])]
+  const sizeIds = [...new Set([...wanted.map((e) => e.sizeId), ...[...saved.values()].map((b) => b.sizeId)].filter((x): x is string => !!x))]
+  const [items, sizes] = await Promise.all([
+    tx.item.findMany({ where: { id: { in: itemIds } }, select: { id: true, code: true } }),
+    sizeIds.length ? tx.size.findMany({ where: { id: { in: sizeIds } }, select: { id: true, code: true } }) : [],
+  ])
+  const itemCode = new Map(items.map((i) => [i.id, i.code]))
+  const sizeCode = new Map(sizes.map((z) => [z.id, z.code]))
+  const product = (p: { itemId: string; sizeId: string | null }) => `${itemCode.get(p.itemId) ?? 'an item'}${p.sizeId ? ` size ${sizeCode.get(p.sizeId) ?? ''}` : ''}`
+  const hint = source === 'PRINTED' ? " Add {colour} or {size} to the customer's barcode pattern, or give each line its colour code." : ''
+
+  const fresh = new Map<string, Entry>()
+  const kept = new Set<string>()
+  for (const e of wanted) {
+    const had = saved.get(e.barcode)
+    if (had) {
+      if (!sameProduct(had, e)) {
+        throw new AppError(`${e.barcode} is already ${customer.name}'s barcode for ${product(had)}; it can't also be ${product(e)}.${hint}`, 400, 'BARCODE_CLASH')
+      }
+      kept.add(e.barcode)
+      continue
+    }
+    const first = fresh.get(e.barcode)
+    if (first && !sameProduct(first, e)) {
+      throw new AppError(`${e.barcode} would be ${customer.name}'s barcode for both ${product(first)} and ${product(e)}.${hint}`, 400, 'BARCODE_CLASH')
+    }
+    if (!first) fresh.set(e.barcode, e)
+  }
+  if (fresh.size) {
+    await tx.buyerBarcode.createMany({
+      data: [...fresh.values()].map((e) => ({ customerId, barcode: e.barcode, itemId: e.itemId, sizeId: e.sizeId, soLineId: e.soLineId, source, createdById: userId })),
+    })
+  }
+  return { made: fresh.size, kept: kept.size }
+}
+
+/**
+ * The buyer stickers about to print, saved first: each counted size's barcode built from the saved sticker details
+ * exactly as the sheet prints it. Refused (nothing saved, nothing printed) when one barcode would stand for two products.
+ */
+export async function printBuyerBarcodes(
+  tx: Prisma.TransactionClient,
+  moId: string,
+  counts: Array<{ soLineId: string; sizeId: string; n: number }>,
+  userId: string | null,
+): Promise<{ made: number; kept: number; barcodes: Array<{ soLineId: string; sizeId: string; barcode: string }> }> {
+  const data = await buyerLabelsOf(moId, tx)
+  const entries: Entry[] = []
+  const barcodes: Array<{ soLineId: string; sizeId: string; barcode: string }> = []
+  for (const c of counts.filter((x) => x.n > 0)) {
+    const line = data.lines.find((l) => l.soLineId === c.soLineId)
+    const size = line?.sizes.find((z) => z.sizeId === c.sizeId)
+    if (!line || !size) throw new AppError(`That line or size is not on ${data.mo.moNumber}.`, 400, 'WRONG_LINE')
+    const barcode = normaliseBuyerBarcode(
+      buyerBarcode(data.profile.barcodePattern, { position: size.position, code: size.code, article: line.info.article, colour: line.info.colour, mfd: data.mfd }),
+    )
+    entries.push({ barcode, itemId: line.itemId, sizeId: size.sizeId, soLineId: line.soLineId })
+    barcodes.push({ soLineId: line.soLineId, sizeId: size.sizeId, barcode })
+  }
+  if (!entries.length) return { made: 0, kept: 0, barcodes }
+  return { ...(await registerBuyerBarcodes(tx, data.customer.id, entries, 'PRINTED', userId)), barcodes }
+}
+
+/** A customer's ready-printed stickers linked to our product: one scanned sticker per colour and size. */
+export async function linkBuyerBarcodes(
+  tx: Prisma.TransactionClient,
+  moId: string,
+  links: Array<{ soLineId: string; sizeId: string | null; barcode: string }>,
+  userId: string | null,
+): Promise<{ made: number; kept: number }> {
+  const data = await buyerLabelsOf(moId, tx)
+  const entries = links.map((k): Entry => {
+    const line = data.lines.find((l) => l.soLineId === k.soLineId)
+    if (!line || (k.sizeId && !line.sizes.some((z) => z.sizeId === k.sizeId))) {
+      throw new AppError(`That line or size is not on ${data.mo.moNumber}.`, 400, 'WRONG_LINE')
+    }
+    return { barcode: k.barcode, itemId: line.itemId, sizeId: k.sizeId ?? null, soLineId: line.soLineId }
+  })
+  return registerBuyerBarcodes(tx, data.customer.id, entries, 'SENT', userId)
+}
