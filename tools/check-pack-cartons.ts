@@ -89,7 +89,6 @@ async function database() {
       async (tx) => {
         const storeA = await tx.warehouse.create({ data: { name: `ZZTEST carton store A ${stamp}`, code: `ZZCA-${stamp}`, kind: 'FINISHED_GOODS', companyId: company.companyId }, select: { id: true, name: true } })
         const storeB = await tx.warehouse.create({ data: { name: `ZZTEST carton store B ${stamp}`, code: `ZZCB-${stamp}`, kind: 'FINISHED_GOODS', companyId: company.companyId }, select: { id: true, name: true } })
-        void storeB
 
         const code = await cartons.nextCartonCode(tx)
         check(`nextCartonCode: CT- and six digits (${code})`, /^CT-\d{6,}$/.test(code), code)
@@ -238,6 +237,68 @@ async function database() {
           'code' in undone && tagsAfter.length === 6 && tagsAfter.every((g) => g.status === 'VOID') && !!receiptAfter?.cancelledAt && 'cartonId' in c1 && !(await tx.fgCarton.findUnique({ where: { id: c1.cartonId } })) && (await sizeReady()).a === readyBefore + 6,
           { undone, tagsAfter, receiptAfter },
         )
+
+        // ── Task 4: pieces taken out, cartons moved ──
+        type Out = { code: string; out: number; inside: number; status: string }
+        const takeOut = ((cartons as { takeOut?: unknown }).takeOut ?? missing) as (tx: unknown, id: string, input: unknown, userId: string) => Promise<Out>
+        const moveCarton = ((cartons as { moveCarton?: unknown }).moveCarton ?? missing) as (tx: unknown, id: string, input: unknown, userId: string) => Promise<{ pieces: number }>
+        const c2 = await close(tx, carton([{ grade: 'A', qty: 6 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const tags2 = 'cartonId' in c2 ? await tx.garment.findMany({ where: { cartonId: c2.cartonId }, select: { id: true, code: true }, orderBy: { code: 'asc' } }) : []
+        const sealedA = async () => (await cartons.packedBySpot(tx, [fg.id])).get(`${fg.id}|${storeA.id}|${S1.id}|A`) ?? 0
+        const sealedBefore = await sealedA()
+        const byTag = 'cartonId' in c2 ? await takeOut(tx, c2.cartonId, { garmentCodes: tags2.slice(0, 2).map((t) => t.code.toLowerCase()) }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : { error: 'no carton' }
+        const freed = await tx.garment.findMany({ where: { id: { in: tags2.slice(0, 2).map((t) => t.id) } }, select: { status: true, cartonId: true } })
+        check(
+          'take out by tag: 2 of a 6-tag carton scanned (small letters) → out 2, inside 4, Open; the 2 tags loose in store; 2 fewer sealed',
+          'inside' in byTag && byTag.out === 2 && byTag.inside === 4 && byTag.status === 'OPEN' && freed.every((g) => g.status === 'IN_STOCK' && g.cartonId === null) && (await sealedA()) === sealedBefore - 2,
+          { byTag, freed },
+        )
+        const typed = 'cartonId' in c2 ? await refuses(() => takeOut(tx, c2.cartonId, { lines: [{ itemId: fg.id, sizeId: S1.id, grade: 'A', qty: 1 }] }, user.id)) : { message: 'no carton' }
+        check('typed on a tagged carton → refused SCAN_TAGS', typed.code === 'SCAN_TAGS', typed)
+        const bTag = 'cartonId' in cb ? (await tx.garment.findFirst({ where: { cartonId: cb.cartonId }, select: { code: true } }))?.code : undefined
+        const elsewhere = 'cartonId' in c2 && bTag ? await refuses(() => takeOut(tx, c2.cartonId, { garmentCodes: [bTag] }, user.id)) : { message: 'no tag' }
+        check('tag from elsewhere: a tag of the B carton scanned out of this one → refused NOT_IN_CARTON, naming it', elsewhere.code === 'NOT_IN_CARTON' && !!bTag && elsewhere.message.includes(bTag), elsewhere)
+
+        if (jwCarton) {
+          const byQty = await takeOut(tx, jwCarton.id, { lines: [{ itemId: item.id, sizeId: S1.id, grade: 'A', qty: 2 }] }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          check("take out by quantity: 2 of the customer's 6 → Open, inside 4", 'inside' in byQty && byQty.inside === 4 && byQty.status === 'OPEN', byQty)
+          const bal = async (warehouseId: string) => (await tx.stockLedger.aggregate({ where: { itemId: item.id, warehouseId, sizeId: S1.id, ...owner }, _sum: { inQty: true, outQty: true } }))
+          const qtyAt = async (warehouseId: string) => {
+            const b = await bal(warehouseId)
+            return Number(b._sum.inQty ?? 0) - Number(b._sum.outQty ?? 0)
+          }
+          const aBefore = await qtyAt(storeA.id)
+          const moved = await moveCarton(tx, jwCarton.id, { toWarehouseId: storeB.id, note: 'to the dispatch bay' }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          const there = await tx.fgCarton.findUnique({ where: { id: jwCarton.id }, select: { warehouseId: true, _count: { select: { moves: true } } } })
+          check(
+            "move partly emptied: the customer's carton to store B → its 4 inside move, the 2 taken out stay in A, the carton is in B with a MOVE on file",
+            'pieces' in moved && moved.pieces === 4 && (await qtyAt(storeB.id)) === 4 && (await qtyAt(storeA.id)) === aBefore - 4 && there?.warehouseId === storeB.id && (there?._count.moves ?? 0) >= 2,
+            { moved, there, a: await qtyAt(storeA.id), b: await qtyAt(storeB.id) },
+          )
+          const outAtB = await refuses(() => recordMovement(tx, { itemId: item.id, warehouseId: storeB.id, sizeId: S1.id, grade: 'A', ...owner, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: 1, referenceType: 'ZZTEST', referenceId: `zz2-${stamp}` }))
+          check('move partly emptied: at store B its 4 are still sealed → taking 1 by hand refused PACKED_IN_CARTONS', outAtB.code === 'PACKED_IN_CARTONS', outAtB)
+          const same = await refuses(() => moveCarton(tx, jwCarton.id, { toWarehouseId: storeB.id }, user.id))
+          check('move refused: to the store it is in → SAME_STORE', same.code === 'SAME_STORE', same)
+          const rest = await takeOut(tx, jwCarton.id, { lines: [{ itemId: item.id, sizeId: S1.id, grade: 'A', qty: 4 }] }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          check('empty: the last 4 taken out → Empty', 'status' in rest && rest.status === 'EMPTY' && rest.inside === 0, rest)
+          const emptyMove = await refuses(() => moveCarton(tx, jwCarton.id, { toWarehouseId: storeA.id }, user.id))
+          check('empty: moving an empty carton → refused EMPTY_CARTON', emptyMove.code === 'EMPTY_CARTON', emptyMove)
+          const undoStore = await refuses(() => undo(tx, jwCarton.id, 'mistake', user.id))
+          check('undo refused: a store carton (no receipt) → NOT_FROM_STEP', undoStore.code === 'NOT_FROM_STEP', undoStore)
+        }
+        const undoMoved = 'cartonId' in c2 ? await refuses(() => undo(tx, c2.cartonId, 'mistake', user.id)) : { message: 'no carton' }
+        check('undo refused: the step carton with 2 taken out → CARTON_MOVED_ON', undoMoved.code === 'CARTON_MOVED_ON', undoMoved)
+        // Today's "Open" stays as it is, and now frees the carton's tags too.
+        if ('cartonId' in cb) {
+          await cartons.openCarton(tx, cb.cartonId, 'checking the seconds')
+          const opened = await tx.fgCarton.findUnique({ where: { id: cb.cartonId }, select: { status: true, lines: { select: { qty: true, outQty: true } }, garments: { select: { id: true } } } })
+          const loose = await tx.garment.findMany({ where: { fgReceiptId: { not: undefined }, grade: 'B', moId: mo.id }, select: { status: true, cartonId: true } })
+          check(
+            "Open (today's action): the B carton → Opened, every piece counted out, its 2 tags loose in store",
+            opened?.status === 'OPENED' && opened.lines.every((l) => l.outQty === l.qty) && opened.garments.length === 0 && loose.length === 2 && loose.every((g) => g.status === 'IN_STOCK' && g.cartonId === null),
+            { opened, loose },
+          )
+        }
         throw ROLLBACK
       },
       { timeout: 180_000, maxWait: 20_000 },

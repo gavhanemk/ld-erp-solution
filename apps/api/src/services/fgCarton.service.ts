@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
-import { lockedBalanceOf, balanceOf } from './stock.service'
+import { lockedBalanceOf, balanceOf, transferStock } from './stock.service'
+import { normaliseGarmentCode } from './garment.service'
 import { linkTail } from './package.service'
 import { dispatchChallan, loadOpenOrder, writeChallan } from '../routes/challan.routes'
 
@@ -232,14 +233,200 @@ export async function packCarton(
 }
 
 /** A carton opened: its pieces loose in the store again. Not one loaded on a challan. */
-export async function openCarton(tx: Prisma.TransactionClient, id: string, reason: string) {
+export async function openCarton(tx: Prisma.TransactionClient, id: string, reason: string, userId: string | null = null) {
   await tx.$queryRaw`SELECT id FROM ld_erp.fg_cartons WHERE id = ${id} FOR UPDATE`
   const c = await tx.fgCarton.findUnique({ where: { id }, select: { code: true, status: true, dcId: true, dc: { select: { dcNumber: true } } } })
   if (!c) throw new AppError('That carton does not exist.', 404, 'NOT_FOUND')
-  if (c.status !== 'PACKED') throw new AppError(`${c.code} is ${c.status === 'DISPATCHED' ? 'dispatched' : 'opened'} already.`, 409, 'NOT_PACKED')
+  if (c.status !== 'PACKED' && c.status !== 'OPEN') throw new AppError(`${c.code} is ${c.status === 'DISPATCHED' ? 'dispatched' : 'opened'} already.`, 409, 'NOT_PACKED')
   if (c.dcId) throw new AppError(`${c.code} is loaded on ${c.dc?.dcNumber ?? 'a challan'}: take it off the challan first.`, 409, 'ON_CHALLAN')
+  // Every piece out, as recorded take-outs (barcodes Phase 3): its tags loose again, and scanning it says so.
+  await takeAll(tx, id, reason.trim(), userId)
   return tx.fgCarton.update({ where: { id }, data: { status: 'OPENED', openedAt: new Date(), openReason: reason.trim() }, include: cartonInclude })
 }
+
+type TakeLine = { itemId: string; sizeId: string; grade: 'A' | 'B'; qty: number }
+
+/** Everything still inside a carton counted out, its tags loose: today's Open, recorded as take-outs. */
+async function takeAll(tx: Prisma.TransactionClient, id: string, note: string, userId: string | null) {
+  const c = await tx.fgCarton.findUniqueOrThrow({
+    where: { id },
+    select: { code: true, warehouseId: true, lines: { select: { id: true, itemId: true, sizeId: true, grade: true, qty: true, outQty: true } }, garments: { where: { status: 'PACKED' }, select: { id: true, code: true } } },
+  })
+  const inside = c.lines.filter((l) => l.qty > l.outQty)
+  if (!inside.length) return
+  for (const l of inside) await tx.fgCartonLine.update({ where: { id: l.id }, data: { outQty: l.qty } })
+  await tx.fgCartonMove.create({
+    data: {
+      cartonId: id,
+      kind: 'TAKE_OUT',
+      lines: inside.map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, grade: l.grade, qty: l.qty - l.outQty })),
+      garmentCodes: c.garments.map((g) => g.code),
+      fromWarehouseId: c.warehouseId,
+      note: note || null,
+      createdById: userId,
+    },
+  })
+  await freeTags(tx, c.garments, { id, code: c.code }, note, userId)
+}
+
+/** Tags taken out of a carton: loose in the store again, with the event on each. */
+async function freeTags(tx: Prisma.TransactionClient, tags: Array<{ id: string }>, carton: { id: string; code: string }, note: string | null, userId: string | null) {
+  if (!tags.length) return
+  await tx.garment.updateMany({ where: { id: { in: tags.map((t) => t.id) } }, data: { cartonId: null, status: 'IN_STOCK' } })
+  await tx.garmentEvent.createMany({
+    data: tags.map((t) => ({ garmentId: t.id, type: 'UNPACKED' as const, referenceType: 'FG_CARTON', referenceId: carton.id, referenceNumber: carton.code, notes: note || null, createdById: userId })),
+  })
+}
+
+/**
+ * Pieces taken out of a carton, loose in the same store (barcodes Phase 3, §8.5): a carton of tagged pieces by
+ * their tags, a carton without tags (customers' goods) by how many of each. It is then Open, or Empty when nothing
+ * is left inside. No stock moves: the pieces were in this store all along.
+ */
+export async function takeOut(
+  tx: Prisma.TransactionClient,
+  cartonId: string,
+  input: { garmentCodes?: string[] | null; lines?: TakeLine[] | null; note?: string | null },
+  userId: string | null,
+): Promise<{ code: string; out: number; inside: number; status: 'OPEN' | 'EMPTY' }> {
+  await tx.$queryRaw`SELECT id FROM ld_erp.fg_cartons WHERE id = ${cartonId} FOR UPDATE`
+  const c = await tx.fgCarton.findUnique({
+    where: { id: cartonId },
+    select: {
+      id: true,
+      code: true,
+      status: true,
+      dcId: true,
+      openedAt: true,
+      warehouseId: true,
+      dc: { select: { dcNumber: true } },
+      lines: { select: { id: true, itemId: true, sizeId: true, grade: true, qty: true, outQty: true, item: { select: { code: true } }, size: { select: { code: true } } } },
+      garments: { where: { status: 'PACKED' }, select: { id: true, code: true, itemId: true, sizeId: true, grade: true } },
+    },
+  })
+  if (!c) throw new AppError('That carton does not exist.', 404, 'NOT_FOUND')
+  if (c.status !== 'PACKED' && c.status !== 'OPEN') throw new AppError(`${c.code} is ${STATUS_WORDS[c.status] ?? c.status.toLowerCase()}: nothing can be taken out of it.`, 409, 'NOT_PACKED')
+  if (c.dcId) throw new AppError(`${c.code} is loaded on ${c.dc?.dcNumber ?? 'a challan'}: take it off the challan first.`, 409, 'ON_CHALLAN')
+
+  const codes = [...new Set((input.garmentCodes ?? []).map((x) => normaliseGarmentCode(x)).filter(Boolean))]
+  const typed = (input.lines ?? []).filter((l) => l.qty > 0)
+  const take = new Map<string, TakeLine>()
+  const add = (l: TakeLine) => {
+    const k = `${l.itemId}|${l.sizeId}|${l.grade}`
+    take.set(k, { ...l, qty: (take.get(k)?.qty ?? 0) + l.qty })
+  }
+  let tags: Array<{ id: string }> = []
+  if (c.garments.length) {
+    // Tagged pieces come out by their tags, so every tag says where its piece is.
+    if (typed.length) throw new AppError(`${c.code} holds tagged pieces: scan the tags of the pieces you take out.`, 400, 'SCAN_TAGS')
+    if (!codes.length) throw new AppError('Scan the tags of the pieces you take out.', 400, 'EMPTY')
+    const byCode = new Map(c.garments.map((g) => [g.code, g]))
+    const off = codes.find((x) => !byCode.has(x))
+    if (off) throw new AppError(`${off} is not in ${c.code}.`, 400, 'NOT_IN_CARTON')
+    tags = codes.map((x) => byCode.get(x)!)
+    for (const g of codes.map((x) => byCode.get(x)!)) add({ itemId: g.itemId, sizeId: g.sizeId ?? '', grade: g.grade === 'B' ? 'B' : 'A', qty: 1 })
+  } else {
+    if (codes.length) throw new AppError(`${codes[0]} is not in ${c.code}.`, 400, 'NOT_IN_CARTON')
+    if (!typed.length) throw new AppError('Say how many pieces come out.', 400, 'EMPTY')
+    for (const l of typed) {
+      if (!Number.isInteger(l.qty)) throw new AppError('Pieces are counted whole.', 400, 'BAD_QTY')
+      add({ itemId: l.itemId, sizeId: l.sizeId, grade: l.grade === 'B' ? 'B' : 'A', qty: l.qty })
+    }
+  }
+  for (const t of take.values()) {
+    const line = c.lines.find((l) => l.itemId === t.itemId && l.sizeId === t.sizeId && l.grade === t.grade)
+    const inside = line ? line.qty - line.outQty : 0
+    if (!line || t.qty > inside) {
+      const what = line ? `${line.item.code} size ${line.size.code}` : 'those pieces'
+      throw new AppError(`Only ${inside} pcs of ${what} are inside ${c.code}; ${t.qty} can't come out.`, 400, 'NOT_INSIDE')
+    }
+  }
+  for (const t of take.values()) {
+    const line = c.lines.find((l) => l.itemId === t.itemId && l.sizeId === t.sizeId && l.grade === t.grade)!
+    await tx.fgCartonLine.update({ where: { id: line.id }, data: { outQty: { increment: t.qty } } })
+    line.outQty += t.qty
+  }
+  const note = input.note?.trim() || null
+  await tx.fgCartonMove.create({
+    data: { cartonId: c.id, kind: 'TAKE_OUT', lines: [...take.values()], garmentCodes: codes, fromWarehouseId: c.warehouseId, note, createdById: userId },
+  })
+  await freeTags(tx, tags, c, note, userId)
+  const inside = c.lines.reduce((s, l) => s + l.qty - l.outQty, 0)
+  const status = inside > 0 ? 'OPEN' : 'EMPTY'
+  await tx.fgCarton.update({ where: { id: c.id }, data: { status, openedAt: c.openedAt ?? new Date() } })
+  return { code: c.code, out: [...take.values()].reduce((s, t) => s + t.qty, 0), inside, status }
+}
+
+/**
+ * A carton moved whole to another store, without opening it (barcodes Phase 3, §8.5): what is still inside moves
+ * store with it, on the carton's own share and owner; pieces already taken out stay where they are.
+ */
+export async function moveCarton(
+  tx: Prisma.TransactionClient,
+  cartonId: string,
+  input: { toWarehouseId: string; note?: string | null },
+  userId: string | null,
+): Promise<{ code: string; from: string; to: string; pieces: number }> {
+  await tx.$queryRaw`SELECT id FROM ld_erp.fg_cartons WHERE id = ${cartonId} FOR UPDATE`
+  const c = await tx.fgCarton.findUnique({
+    where: { id: cartonId },
+    select: {
+      id: true,
+      code: true,
+      status: true,
+      dcId: true,
+      brandId: true,
+      ownership: true,
+      ownerCustomerId: true,
+      warehouseId: true,
+      warehouse: { select: { name: true } },
+      dc: { select: { dcNumber: true } },
+      lines: { select: { itemId: true, sizeId: true, grade: true, qty: true, outQty: true } },
+    },
+  })
+  if (!c) throw new AppError('That carton does not exist.', 404, 'NOT_FOUND')
+  if (c.status !== 'PACKED' && c.status !== 'OPEN') {
+    if (c.status === 'EMPTY' || c.status === 'OPENED') throw new AppError(`${c.code} is empty: nothing to move.`, 400, 'EMPTY_CARTON')
+    throw new AppError(`${c.code} is ${STATUS_WORDS[c.status] ?? c.status.toLowerCase()}: it can't be moved.`, 409, 'NOT_PACKED')
+  }
+  if (c.dcId) throw new AppError(`${c.code} is loaded on ${c.dc?.dcNumber ?? 'a challan'}: take it off the challan first.`, 409, 'ON_CHALLAN')
+  const inside = c.lines.filter((l) => l.qty > l.outQty)
+  if (!inside.length) throw new AppError(`${c.code} is empty: nothing to move.`, 400, 'EMPTY_CARTON')
+  const to = await tx.warehouse.findUnique({ where: { id: input.toWarehouseId }, select: { id: true, name: true, isActive: true, departmentId: true } })
+  if (!to) throw new AppError('That store does not exist.', 404, 'NOT_FOUND')
+  if (!to.isActive) throw new AppError(`${to.name} is switched off.`, 400, 'INACTIVE')
+  if (to.departmentId) throw new AppError(`${to.name} is a process floor: cartons go to a finished-goods store.`, 400, 'NOT_A_STORE')
+  if (to.id === c.warehouseId) throw new AppError(`${c.code} is in ${to.name} already.`, 400, 'SAME_STORE')
+
+  const note = input.note?.trim() || null
+  const move = await tx.fgCartonMove.create({
+    data: { cartonId: c.id, kind: 'MOVE', fromWarehouseId: c.warehouseId, toWarehouseId: to.id, note, createdById: userId },
+    select: { id: true },
+  })
+  for (const l of inside) {
+    await transferStock(tx, {
+      itemId: l.itemId,
+      fromWarehouseId: c.warehouseId,
+      toWarehouseId: to.id,
+      qty: l.qty - l.outQty,
+      sizeId: l.sizeId,
+      grade: l.grade,
+      ownership: c.ownership,
+      ownerCustomerId: c.ownerCustomerId,
+      brandId: c.brandId,
+      referenceType: 'FG_CARTON_MOVE',
+      referenceId: move.id,
+      notes: `${c.code} moved to ${to.name}${note ? `: ${note}` : ''}`,
+      movingCarton: c.id,
+    })
+  }
+  // Its tags inside go with it.
+  await tx.garment.updateMany({ where: { cartonId: c.id, status: 'PACKED' }, data: { warehouseId: to.id } })
+  await tx.fgCarton.update({ where: { id: c.id }, data: { warehouseId: to.id } })
+  return { code: c.code, from: c.warehouse.name, to: to.name, pieces: inside.reduce((s, l) => s + l.qty - l.outQty, 0) }
+}
+
+const STATUS_WORDS: Record<string, string> = { DISPATCHED: 'dispatched', OPENED: 'opened', EMPTY: 'empty', OPEN: 'open', PACKED: 'packed' }
 
 /** A carton by its scanned or typed code, locked for the rest of the transaction. */
 async function lockCarton(tx: Prisma.TransactionClient, code: string): Promise<CartonFull> {

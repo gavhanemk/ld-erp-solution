@@ -13,8 +13,10 @@ import {
   cartonCodeCandidates,
   cartonInclude,
   dispatchCartons,
+  moveCarton,
   openCarton,
   OURS,
+  takeOut,
   packCarton,
   packedBySpot,
   removeCartonFromChallan,
@@ -254,6 +256,28 @@ router.post('/close', requirePermission(MODULE, 'create'), async (req: AuthReque
   })
 })
 
+/** Pieces taken out of a carton, loose in its store: by their tags, or how many of each for a carton without tags. */
+router.post('/:id/take-out', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = z
+    .object({
+      garmentCodes: z.array(z.string().trim().min(1).max(80)).max(2000).optional().nullable(),
+      lines: z.array(z.object({ itemId: z.string().min(1), sizeId: z.string().min(1), grade: z.enum(['A', 'B']), qty: z.number().int().min(0) })).max(500).optional().nullable(),
+      note: z.string().trim().max(300).optional().nullable(),
+    })
+    .parse(req.body)
+  const out = await prisma.$transaction((tx) => takeOut(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { takeOut: data, ...out } })
+  res.json({ success: true, message: `${out.out} pcs taken out of ${out.code}; ${out.inside ? `${out.inside} still inside` : 'it is empty now'}.`, data: out })
+})
+
+/** A carton moved whole to another store, without opening it. */
+router.post('/:id/move', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = z.object({ toWarehouseId: z.string().min(1, 'Pick the store it goes to'), note: z.string().trim().max(300).optional().nullable() }).parse(req.body)
+  const out = await prisma.$transaction((tx) => moveCarton(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { move: data, ...out } })
+  res.json({ success: true, message: `${out.code} moved from ${out.from} to ${out.to} with its ${out.pieces} pcs.`, data: out })
+})
+
 /** A carton closed by mistake, undone while nothing in it has moved on. */
 router.post('/:id/undo', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = z.object({ reason: z.string().trim().min(3, 'Say why, in a few words').max(300) }).parse(req.body)
@@ -264,7 +288,7 @@ router.post('/:id/undo', requirePermission(MODULE, 'edit'), async (req: AuthRequ
 
 router.post('/:id/open', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = z.object({ reason: z.string().trim().min(3, 'Say why the carton is opened') }).parse(req.body)
-  const carton = await prisma.$transaction((tx) => openCarton(tx, req.params.id, reason))
+  const carton = await prisma.$transaction((tx) => openCarton(tx, req.params.id, reason, req.user!.id))
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: carton.id, after: { code: carton.code, opened: reason } })
   res.json({ success: true, message: `${carton.code} opened: its pieces are loose in ${carton.warehouse.name} again.`, data: shape(carton) })
 })
