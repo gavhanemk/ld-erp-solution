@@ -301,3 +301,36 @@ These were applied to live on 16 Dec 2026, before the PR. A backup was taken fir
 13. Thumbnails load the full-size picture.
 14. Logo placement with a long address.
 15. Accessibility labels on a few tech pack controls.
+
+---
+
+## 9. Tech pack reader (LD-550)
+
+**What it does.** **Read**, beside a PDF, JPG or PNG in a request's Files, sends the file to an AI model through OpenRouter. A review window lists what the model read, each with its page. The merchandiser ticks what to keep and presses **Fill**. Read only stores the answer (`sample_tech_pack_reads`, every read kept); nothing reaches the sample until Fill.
+- **Fill writes typed fields only**, in one transaction through `UPDATE_REQUEST`, `SAVE_DRAFT` and `saveTechPackDraft`, so each keeps its own checks: the request (style ref, season, garment type on an exact Dropdown Lists match, brief added to), the specification (construction rows merged by area, wash notes) and the tech pack (cover description, artwork, labels, quality notes).
+- **Tick rule:** an empty field starts ticked, the same value is greyed, a different one starts unticked and is replaced only when ticked. Nothing is removed.
+- **Masters values** (colours, sizes, measurements, materials, buyer, brand, a garment type not in Dropdown Lists) are only listed as a checklist, with their ticks kept on the read. They are never written.
+
+**Where the code is**
+- Shared: `techPackReading.ts` (what the model returns, the prompt, `checkReading`, `parseModelText`, `READ_LIMITS`) and `techPackFill.ts` (`planFill`, `applyFill`; the screen and the server use the same plan).
+- API: `lib/aiConfig.ts` (`getReaderConfig`, `saveReaderConfig`); `services/techPackReader/` (`models.ts` the Auto pick, `read.ts` the read, `fill.ts` Fill and the checklist); `routes/settings.routes.ts` (`/settings/ai/reader`); `routes/sampling.routes.ts` (`/:id/attachments/:attachmentId/reads`, `…/reads/latest`, `/:id/tech-pack-reads/:readId/plan|fill|checklist`, and `readerOn` on `/lookups`).
+- Web: `settings/TechPackReaderCard.tsx` (Settings → Assistant); `sampling/techPack/TechPackReadWindow.tsx` and `TechPackReadRows.tsx`; `SampleFiles.tsx` adds Read through a new optional `actions` prop on `purchase/AttachmentsBox.tsx` (a shared file).
+- Permissions: Read, Fill and ticks need `sampling:edit`; the Settings card needs Settings view or edit.
+- Built in: files up to 20 MB, `max_tokens` 8000, 150 s limit, `data_collection: 'deny'`, `maxRetries: 0` (one press, one charge). The OpenRouter key is never returned, logged or audited.
+
+**Settings and env**
+- `app_settings` keys, kept apart from the chat's so the two never mix: `ai.openrouterApiKey` (printable, no spaces, trimmed on save), `ai.techPackModel` (a model id or `auto`), `ai.techPackAutoModel` (what Auto last picked, with its time), `ai.techPackEnabled` (on by default).
+- Auto takes the top-ranked model that reads PDFs and pictures with strict JSON, at no more than $5 per million input tokens, and looks again after 24 hours. Pinning a model overrides it.
+- Env, all optional: `OPENROUTER_API_KEY` (used only when no key is saved in Settings), `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`) and `TECH_PACK_READ_TIMEOUT_MS` (default 150000). The last two are read once, at load.
+
+**Checks.** `check-tech-pack-reader-pure.cjs` (no database) and `check-tech-pack-reader.cjs` (local `lderp_sampling` plus a stub OpenRouter it starts itself, pointed at by the two env vars above). **No check calls the real OpenRouter or uses a real key.** Run both with the existing 18.
+
+**Migration.** `20261222120000_sample_tech_pack_reads` is one new, empty, additive table. Apply it to live **before** the merge, backup first (§6). A local `migrate diff` also shows three older drift items in tables this PR never touched (the `grn_lines.packQtys` default and the foreign keys `purchase_order_lines.shortClosedById` and `supplier_payments.reversedById`): on live, look only at the `sample_tech_pack_reads` lines.
+
+**Small items left for later**
+1. Two presses can make two paid reads: the window disables Read while one runs, the server does not. A 20 MB file also takes about 100 MB of memory while it is sent, and concurrent reads are not capped.
+2. OpenRouter's model list is fetched again on every Settings open, save and Check, and on every read with a pinned model. A short in-memory cache would do.
+3. If the window fails to open its read or plan, it says "not been read yet" and offers Read, which invites a second paid read. A ticked Masters row that has since gone can block later ticks with a raw key in the message.
+4. `/lookups` waits for `getReaderConfig` inside `Promise.all`; if that throws, the Sampling page returns 500. Add `.catch(() => false)`.
+5. A reply that is not valid JSON makes V8 quote about 10 characters of the body in the log, which could be the start of a key echoed back. Log only the error class.
+6. Edges in cleaning the answer: `parseModelText` fails when prose with braces comes before unfenced JSON; "TBD 2026" is dropped as a placeholder; a nearly full brief can gain a few stray characters.
