@@ -32,6 +32,8 @@ interface Props {
   planCopy: (bom: Bom) => Promise<BomCopyPlan>
   /** The BOM being made: its style, garment type and colours, for the window. */
   target: { styleCode: string | null; garment: string | null; colours: string[] }
+  /** Open the style's own BOM in this window instead, to change it there (23 Dec 2026). Unset, the panel says where to find it. */
+  onUseExisting?: (bom: Bom) => void
   itemLabels?: Record<string, { name: string; shade?: string; unit?: string; category?: string }>
   processLabels?: Record<string, string>
   disabled?: boolean
@@ -47,7 +49,7 @@ const nameOf = (b: Bom) => `${b.style?.code ?? 'BOM'} · ${coloursOf(b).join(', 
  * window, so nothing is ever copied without being seen.
  */
 export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReusePanel(
-  { styleId, color, colours = [], lines, source, disabled, planCopy, target },
+  { styleId, color, colours = [], lines, source, disabled, planCopy, target, onUseExisting },
   ref
 ) {
   const panelRef = useRef<HTMLElement>(null)
@@ -127,6 +129,8 @@ export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReuse
       }
     },
   }))
+  // The style's own BOM for these colours, in use: offered first, to use instead of making another.
+  const own = matches.find((m) => m.sameTarget && m.bom.status !== 'OBSOLETE')
   const continueNew = () => {
     reviewed.current = fingerprint
     setDismissed(true)
@@ -174,20 +178,36 @@ export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReuse
             </button>
           </div>
           {error && <p className="text-destructive text-xs">{error}</p>}
-          {(() => {
-            // The style already has a BOM in use for these colours: change that one, rather than make another.
-            const own = matches.find((m) => m.sameTarget && m.bom.status !== 'OBSOLETE')
-            if (!own) return null
-            return (
-              <p className="text-foreground rounded-md bg-amber-500/10 px-2.5 py-1.5 text-[13px]" data-testid="bom-already-for-colours">
+          {own && (
+            /*
+             * The style already has a BOM for these colours (23 Dec 2026, the owner: "give 2 options, use that BOM or
+             * create new anyway"): open that one here to change it, or go on making another, saved as its next version.
+             */
+            <div className="text-foreground space-y-2 rounded-md bg-amber-500/10 px-2.5 py-2 text-[13px]" data-testid="bom-already-for-colours">
+              <p>
                 <b>
                   {own.bom.style?.code} already has a BOM for {coloursOf(own.bom).join(', ')}
                 </b>{' '}
-                (v{own.bom.version}, {own.bom.status === 'APPROVED' ? 'approved' : 'a draft'}). To change it, close this and Edit it in the BOM list
-                {own.bom.status === 'APPROVED' ? ': a change to an approved BOM is saved as a new version' : ''}.
+                (v{own.bom.version}, {own.bom.status === 'APPROVED' ? 'approved' : 'a draft'}).
+                {onUseExisting ? ' Use it, or make a new one anyway.' : ' To change it, close this and Edit it in the BOM list.'}
               </p>
-            )
-          })()}
+              {onUseExisting && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button type="button" className="btn-primary h-8 px-3 text-xs" disabled={disabled || busy} onClick={() => onUseExisting(own.bom)}>
+                    Use that BOM
+                  </button>
+                  <button type="button" className="btn-secondary h-8 px-3 text-xs" disabled={disabled || busy} onClick={continueNew}>
+                    Create new anyway
+                  </button>
+                  <span className="text-muted-foreground text-xs">
+                    {own.bom.status === 'APPROVED'
+                      ? 'Use that BOM opens it here; a change to it is saved as a new version. A new one is saved as a draft.'
+                      : 'Use that BOM opens it here to change it. A new one is saved as its next version, a draft.'}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
           {matches.slice(0, 3).map((m) => (
             <div key={m.bom.id} className="border-border/50 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
               <div className="text-[13px]">
@@ -211,9 +231,11 @@ export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReuse
               </button>
             </div>
           ))}
-          <button type="button" className="btn-ghost text-xs" disabled={busy || disabled} onClick={continueNew}>
-            Carry on with my own BOM
-          </button>
+          {!(own && onUseExisting) && (
+            <button type="button" className="btn-ghost text-xs" disabled={busy || disabled} onClick={continueNew}>
+              Carry on with my own BOM
+            </button>
+          )}
         </div>
       )}
       {browse.open && <BomCopyDialog target={target} initialId={browse.id} excludeId={null} plan={plan} onClose={() => setBrowse({ open: false, id: null })} />}

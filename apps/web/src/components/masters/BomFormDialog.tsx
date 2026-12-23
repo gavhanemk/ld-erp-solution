@@ -323,6 +323,24 @@ interface Props {
   forSample?: boolean
 }
 
+/*
+ * The BOM window, switched to the style's own BOM on its word (23 Dec 2026, the owner: "if a BOM already exists for
+ * that style, give 2 options: use that BOM or create new anyway"). "Use that BOM" opens the existing one in this same
+ * window, to change it, in place of the new one; every place that opens a new BOM gets it. A sample keeps its own flow.
+ */
+export function BomFormDialog(props: Props) {
+  const [instead, setInstead] = useState<Bom | null>(null)
+  useEffect(() => {
+    if (!props.open) setInstead(null)
+  }, [props.open])
+  const useExisting = async (bom: Bom) => {
+    // The BOM in full (its costing, routing and sizes), as the BOM list opens it to edit.
+    const full = await api.get<{ data: Bom }>(`/masters/bom/${bom.id}`).catch(() => null)
+    setInstead(full?.data ?? bom)
+  }
+  return <BomFormWindow {...props} record={instead ?? props.record} onUseExisting={props.forSample || props.record || instead ? undefined : useExisting} />
+}
+
 /** Every BOM save answers with the BOM as it now stands, and sometimes a word about it. */
 interface SaveResponse {
   success: boolean
@@ -580,7 +598,7 @@ const STEPS: Array<{ id: Step; label: string; hint: string }> = [
  * a fact about how the garment is made, price is a commercial call that moves
  * with each buyer.
  */
-export function BomFormDialog({
+function BomFormWindow({
   open,
   onClose,
   onSaved: onSavedMessage,
@@ -592,7 +610,8 @@ export function BomFormDialog({
   presetColours,
   onSavedBom,
   forSample = false,
-}: Props) {
+  onUseExisting,
+}: Props & { onUseExisting?: (bom: Bom) => void }) {
   // Every save tells the caller its message, and a sample the BOM as saved.
   const saved = (res: { message?: string; data: Bom }) => {
     onSavedBom?.(res.data)
@@ -4499,7 +4518,7 @@ export function BomFormDialog({
       )}
 
       {step === 1 && !current && <BomReusePanel key={copyVersion} ref={reuseRef} styleId={styleId} color={color} colours={colours} source={copySource} disabled={saving} onCopy={loadSource}
-        planCopy={planCopy} target={{ styleCode: style?.code ?? null, garment: style?.category ?? null, colours }}
+        planCopy={planCopy} target={{ styleCode: style?.code ?? null, garment: style?.category ?? null, colours }} onUseExisting={onUseExisting}
         itemLabels={Object.fromEntries(items.map(i => [i.id, { name: i.name, shade: itemShade(i), unit: i.uom?.symbol, category: [i.category?.parent?.name, i.category?.name].filter(Boolean).join(' / ') }]))}
         processLabels={Object.fromEntries(departments.map(d => [d.id, d.name]))}
         lines={lines.filter(l => l.componentItemId).map(l => ({ componentItemId: l.componentItemId, departmentId: l.departmentId || null,
