@@ -56,11 +56,22 @@ interface Supplier {
  * typed and approved by someone else before the pieces go (`asked`).
  */
 interface Terms {
-  order: { id: string; orderNumber: string } | null
+  order: { id: string; orderNumber: string; stitchesPerPiece?: number | null } | null
   rate: { rate: number | null; basis: string; source: string | null } | null
+  /** What Send out's e-way check is asked with, beside the value: the unit's store and the goods. */
+  eWay?: { toWarehouseId: string | null; itemIds: string[] } | null
   value: { perPiece: number; source: string } | null
   asked: { id: string; perPiece: number; note: string | null; askedBy: string; mine: boolean; approved: boolean; approvedBy: string | null } | null
 }
+
+/** Whether a consignment needs an e-way bill (R12), as Send out works it out. */
+interface EWayCheck {
+  required: boolean
+  blocks: boolean
+  reason: string
+}
+
+const RATE_WORDS: Record<string, string> = { PER_DOZEN: 'a dozen', PER_KG: 'a kg', PER_1000_STITCHES: 'per 1,000 stitches' }
 
 export function SendOnDialog({
   flow,
@@ -98,6 +109,14 @@ export function SendOnDialog({
   const [expectedBy, setExpectedBy] = useState('')
   const [issuedBy, setIssuedBy] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
+  const [transporter, setTransporter] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [lrDate, setLrDate] = useState('')
+  const [eWayBillNo, setEWayBillNo] = useState('')
+  const [eWayBillDate, setEWayBillDate] = useState('')
+  const [eWay, setEWay] = useState<EWayCheck | null>(null)
+  // Embroidery per 1,000 stitches: the stitches in one piece (one design per order).
+  const [stitches, setStitches] = useState('')
   const [notes, setNotes] = useState('')
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [values, setValues] = useState<QtyValues>({})
@@ -236,6 +255,43 @@ export function SendOnDialog({
   const chosen = rows.map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0 })).filter((l) => l.qty > 0)
   const total = chosen.reduce((s, l) => s + l.qty, 0)
   const over = overRows(rows, values, columns)
+
+  // Charged per 1,000 stitches: the stitches in one piece — the order's own once it has them.
+  const byStitches = outside && terms?.rate?.basis === 'PER_1000_STITCHES'
+  const orderStitches = terms?.order?.stitchesPerPiece ?? null
+  useEffect(() => {
+    if (orderStitches) setStitches(String(orderStitches))
+  }, [orderStitches])
+  const stitchesNo = Number(stitches)
+  const stitchesBad = byStitches && !(Number.isInteger(stitchesNo) && stitchesNo > 0)
+
+  // Whether the consignment needs an e-way bill, asked of Send out's own check a moment after the pieces stop changing.
+  const perPiece = terms?.value?.perPiece ?? (terms?.asked?.approved ? terms.asked.perPiece : null)
+  const consignment = perPiece != null ? Math.round(perPiece * total * 100) / 100 : 0
+  const eWayStore = terms?.eWay?.toWarehouseId ?? ''
+  const eWayItems = terms?.eWay?.itemIds.join(',') ?? ''
+  const eWayKnown = !!terms?.eWay
+  useEffect(() => {
+    if (!outside || !vendorId || !eWayKnown || consignment <= 0) {
+      setEWay(null)
+      return
+    }
+    let live = true
+    const t = setTimeout(() => {
+      const q = new URLSearchParams({ jobWorkerId: vendorId, value: String(consignment), itemIds: eWayItems, ...(eWayStore ? { toWarehouseId: eWayStore } : {}) })
+      api
+        .get<{ data: EWayCheck }>(`/inventory/job-work/e-way-check?${q}`, { fresh: true })
+        .then((r) => live && setEWay(r.data))
+        .catch(() => live && setEWay(null))
+    }, 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [outside, vendorId, eWayKnown, consignment, eWayStore, eWayItems])
+  const eWayNo = eWayBillNo.replace(/\s+/g, '')
+  const eWayNoBad = eWayNo !== '' && !/^\d{12}$/.test(eWayNo)
+  const eWayStops = !!eWay?.required && eWay.blocks && !eWayNo
   const blocker = from.last
     ? `${from.name} is the last step: its pieces go to Finished Goods In.`
     : !dests
@@ -254,7 +310,13 @@ export function SendOnDialog({
               ? terms?.asked
                 ? `The value of ₹${terms.asked.perPiece} a piece waits for approval by someone other than ${terms.asked.mine ? 'you' : terms.asked.askedBy}.`
                 : 'The style has no approved BOM: type the value of one piece and ask for it to be approved.'
-              : fieldProblem(closeFields, fieldValues, true)
+              : stitchesBad
+                ? `${to?.name ?? 'This stage'} is charged per 1,000 stitches: say how many stitches one piece has.`
+                : eWayNoBad
+                  ? 'The e-way bill number is 12 digits.'
+                  : eWayStops
+                    ? `${eWay!.reason}. Type the e-way bill number to send it out.`
+                    : fieldProblem(closeFields, fieldValues, true)
 
   /** The send as the server is sent it: by the preview, and by the save. */
   const bodyOf = () => ({
@@ -266,6 +328,12 @@ export function SendOnDialog({
     lines: chosen,
     issuedBy: issuedBy.trim() || null,
     vehicleNo: outside ? vehicleNo.trim() || null : null,
+    transporter: outside ? transporter.trim() || null : null,
+    lrNumber: outside ? lrNumber.trim() || null : null,
+    lrDate: outside && lrDate ? lrDate : null,
+    eWayBillNo: outside ? eWayNo || null : null,
+    eWayBillDate: outside && eWayBillDate ? eWayBillDate : null,
+    stitchesPerPiece: byStitches ? stitchesNo : null,
     notes: notes.trim() || null,
     dispatchDate: date,
     data: fieldData(closeFields, fieldValues),
@@ -429,9 +497,24 @@ export function SendOnDialog({
                 <div className="block">
                   <span className="form-label">Rate</span>
                   <div className="form-input text-muted-foreground tabular-nums" title={terms?.rate?.source ?? undefined}>
-                    {!vendorId ? '—' : !terms ? 'Reading…' : terms.rate?.rate != null ? `₹${terms.rate.rate} ${terms.rate.basis === 'PER_DOZEN' ? 'a dozen' : 'a piece'}` : 'Not set yet'}
+                    {!vendorId ? '—' : !terms ? 'Reading…' : terms.rate?.rate != null ? `₹${terms.rate.rate} ${RATE_WORDS[terms.rate.basis] ?? 'a piece'}` : 'Not set yet'}
                   </div>
                 </div>
+                {byStitches && (
+                  <label className="block">
+                    <span className="form-label">Stitches per piece</span>
+                    <StepInput
+                      className={`form-input text-right tabular-nums ${stitchesBad ? 'border-destructive/60' : ''}`}
+                      value={stitches}
+                      step={100}
+                      min={0}
+                      placeholder="8000"
+                      onValueChange={setStitches}
+                      aria-label="Stitches per piece"
+                    />
+                    {orderStitches ? <span className="text-muted-foreground mt-1 block text-[11px]">As on {terms?.order?.orderNumber}: one design per order.</span> : null}
+                  </label>
+                )}
                 <label className="block">
                   <span className="form-label">Due back</span>
                   <input type="date" className="form-input" value={expectedBy} min={date} onChange={(e) => setExpectedBy(e.target.value)} />
@@ -439,6 +522,38 @@ export function SendOnDialog({
                 <label className="block">
                   <span className="form-label">Vehicle no.</span>
                   <input className="form-input" value={vehicleNo} maxLength={30} placeholder="MH 04 AB 1234" onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} />
+                </label>
+                <label className="block">
+                  <span className="form-label">Transporter</span>
+                  <input className="form-input" value={transporter} maxLength={120} placeholder="Own vehicle / none" onChange={(e) => setTransporter(e.target.value)} />
+                </label>
+                <label className="block">
+                  <span className="form-label">LR number</span>
+                  <input className="form-input" value={lrNumber} maxLength={60} placeholder="From the transporter's slip" onChange={(e) => setLrNumber(e.target.value)} />
+                </label>
+                <label className="block">
+                  <span className="form-label">LR date</span>
+                  <input type="date" className="form-input" value={lrDate} onChange={(e) => setLrDate(e.target.value)} />
+                </label>
+                {eWay && (
+                  <p className={`text-xs sm:col-span-2 lg:col-span-4 ${eWayStops ? 'text-destructive' : eWay.required ? 'warn-text' : 'text-muted-foreground'}`}>
+                    <span className="font-medium">E-way bill</span> ·{' '}
+                    {eWay.required && eWay.blocks ? `${eWay.reason}. Send out is stopped without the number.` : eWay.required ? `${eWay.reason}. Add the number before the pieces leave.` : eWay.reason}
+                  </p>
+                )}
+                <label className="block">
+                  <span className="form-label">E-way bill no.</span>
+                  <input
+                    className={`form-input ${eWayNoBad || eWayStops ? 'border-destructive/60' : ''}`}
+                    value={eWayBillNo}
+                    maxLength={30}
+                    placeholder="12 digits"
+                    onChange={(e) => setEWayBillNo(e.target.value)}
+                  />
+                </label>
+                <label className="block">
+                  <span className="form-label">E-way bill date</span>
+                  <input type="date" className="form-input" value={eWayBillDate} onChange={(e) => setEWayBillDate(e.target.value)} />
                 </label>
               </>
             )}

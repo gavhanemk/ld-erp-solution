@@ -11,7 +11,7 @@ import { firstChallanOf, unitStoreFor } from './sendOut'
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
 import { ensureScrapStore } from './stores'
-import { chargeFor, chargeTerms, earnsCharge, propose, recordCharge, undoChargesOf, type ChargeTerms } from './charges.service'
+import { chargeFor, chargeTerms, earnsCharge, kgPerPieceOf, propose, recordCharge, undoChargesOf, type ChargeTerms } from './charges.service'
 import { partsForValue } from '../stock.service'
 import { afterChallanRollsSent, rollsSentOn } from '../sticker/custody.service'
 import { REWORK_HOLD_REF, stickersOfReturnLine } from './rollsBack.service'
@@ -176,6 +176,7 @@ async function shiftStickers(
     }
   }
   let left = round3(a.qty)
+  const moved: string[] = []
   for (const p of pkgs) {
     if (left <= 0.0005) break
     const has = round3(Number(p.qty))
@@ -188,6 +189,7 @@ async function shiftStickers(
     const moving = a.toWarehouseId && a.toWarehouseId !== a.warehouseId ? a.toWarehouseId : null
     const part = take < has - 0.0005 ? await cutOffForMove(tx, p, take, { notes: a.notes, userId: a.userId, toWarehouseId: moving ?? a.warehouseId, ...a.ref }) : null
     const id = part?.id ?? p.id
+    moved.push(id)
     await tx.stockPackage.update({ where: { id }, data: { grade: a.toGrade, ...(moving ? { warehouseId: moving, rack: null } : {}) } })
     await recordPackageMove(tx, {
       packageId: id,
@@ -201,6 +203,7 @@ async function shiftStickers(
       ...a.ref,
     })
   }
+  return moved
 }
 
 // ── Reading ──────────────────────────────────────────────────────────────────
@@ -220,15 +223,36 @@ async function inspectedOf(db: Tx, returnLineIds: string[]) {
   return { inspected, rework }
 }
 
-/** What of a receipt line's rework pieces has already gone back to the job worker. */
-async function reworkSentOf(db: Tx, returnId: string) {
+type ReworkKeyed = { id: string; itemId: string; orderLineId: string | null; challanLine: { itemId: string; sizeId: string | null; orderLineId: string | null } }
+
+/** One piece of goods on a receipt: the order line, item and size a rework challan line also carries. */
+const reworkKey = (orderLineId: string | null, itemId: string, sizeId: string | null) => `${orderLineId ?? ''}|${itemId}|${sizeId ?? ''}`
+const keyOfReturnLine = (l: ReworkKeyed) => reworkKey(l.orderLineId ?? l.challanLine.orderLineId, l.itemId, l.itemId === l.challanLine.itemId ? l.challanLine.sizeId : null)
+
+/**
+ * What of each receipt line's rework pieces is still held: rework recorded less
+ * what went back, matched by order line, item and size (two sizes of one style
+ * never share), and shared between lines of the same kind in line order.
+ */
+async function reworkHeldByLine(db: Tx, returnId: string, lines: ReworkKeyed[], rework: Map<string, number>) {
   const rows = await db.jobWorkChallanLine.findMany({
     where: { challan: { reworkOfReturnId: returnId, status: { not: 'CANCELLED' } } },
-    select: { itemId: true, qty: true },
+    select: { itemId: true, sizeId: true, orderLineId: true, qty: true },
   })
   const sent = new Map<string, number>()
-  for (const r of rows) sent.set(r.itemId, round3((sent.get(r.itemId) ?? 0) + Number(r.qty)))
-  return sent
+  for (const r of rows) {
+    const k = reworkKey(r.orderLineId, r.itemId, r.sizeId)
+    sent.set(k, round3((sent.get(k) ?? 0) + Number(r.qty)))
+  }
+  const held = new Map<string, number>()
+  for (const l of lines) {
+    const k = keyOfReturnLine(l)
+    const own = rework.get(l.id) ?? 0
+    const taken = Math.min(own, sent.get(k) ?? 0)
+    sent.set(k, round3((sent.get(k) ?? 0) - taken))
+    held.set(l.id, round3(own - taken))
+  }
+  return held
 }
 
 /**
@@ -298,11 +322,12 @@ export async function reworkHeld(db: Tx, q: { jobWorkerId?: string | null }) {
         select: {
           id: true,
           itemId: true,
+          orderLineId: true,
           returnId: true,
           item: { select: { code: true, name: true, uom: { select: { symbol: true } } } },
           warehouse: { select: { id: true, name: true } },
           jobWorkReturn: { select: { returnNumber: true, jobWorker: { select: { id: true, name: true } } } },
-          challanLine: { select: { reworkRound: true } },
+          challanLine: { select: { reworkRound: true, itemId: true, sizeId: true, orderLineId: true } },
           orderLine: { select: { order: { select: { id: true, orderNumber: true } } } },
         },
       },
@@ -311,10 +336,14 @@ export async function reworkHeld(db: Tx, q: { jobWorkerId?: string | null }) {
   const byLine = new Map<string, (typeof rows)[number]['returnLine']>()
   for (const r of rows) byLine.set(r.returnLine.id, r.returnLine)
   const { rework } = await inspectedOf(db, [...byLine.keys()])
+  const heldOf = new Map<string, number>()
+  for (const returnId of new Set([...byLine.values()].map((l) => l.returnId))) {
+    const held = await reworkHeldByLine(db, returnId, [...byLine.values()].filter((l) => l.returnId === returnId), rework)
+    for (const [id, n] of held) heldOf.set(id, n)
+  }
   const out = []
   for (const l of byLine.values()) {
-    const sent = (await reworkSentOf(db, l.returnId)).get(l.itemId) ?? 0
-    const held = round3((rework.get(l.id) ?? 0) - sent)
+    const held = heldOf.get(l.id) ?? 0
     if (held > 0.0005) {
       // The stickers held for rework on it: what Send back for rework sends (docs/15 §24 B5).
       const stickers = (await reworkHeldStickers(db, l.returnId, l.id, l.warehouse.id)).map((p) => ({ id: p.id, code: p.code, qty: round3(Number(p.qty)) }))
@@ -344,6 +373,7 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     select: {
       id: true,
       returnNumber: true,
+      returnDate: true,
       cancelledAt: true,
       jobWorker: { select: { name: true } },
       lines: {
@@ -352,6 +382,8 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
           itemId: true,
           warehouseId: true,
           receivedQty: true,
+          rejectedQty: true,
+          weightKg: true,
           valuePerUnit: true,
           inspectionStatus: true,
           orderLineId: true,
@@ -444,6 +476,9 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
   const scrap = data.lines.some((l) => l.damagedQty > 0) ? await ensureScrapStore(tx, { userId, why: 'the first damaged pieces at inspection' }) : null
 
   const when = data.inspectionDate ?? new Date()
+  if (when.getTime() < r.returnDate.getTime() - 24 * 3600 * 1000) {
+    throw new AppError(`${r.returnNumber} came back on ${r.returnDate.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}: it cannot be inspected before that.`, 400, 'BEFORE_RECEIPT')
+  }
   const inspectionNumber = await nextDocumentNumber(tx, 'JWQ', when)
   const made = await tx.jobWorkInspection.create({
     data: { inspectionNumber, returnId: r.id, inspectionDate: when, inspectorId: userId, notes: data.notes ?? null },
@@ -487,7 +522,9 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
   for (const [k, l] of data.lines.entries()) {
     const line = r.lines.find((x) => x.id === l.returnLineId)!
     const inspectionLineId = madeLines[k]
-    const terms = line.orderLineId ? termsOf.get(line.orderLineId) : undefined
+    const orderTerms = line.orderLineId ? termsOf.get(line.orderLineId) : undefined
+    // Washed by the kg: the pieces are charged at what this receipt line weighed.
+    const terms = orderTerms ? { ...orderTerms, kgPerPiece: kgPerPieceOf(line) } : undefined
     const ours = line.challanLine.ownership === 'OWNED'
     const key = {
       itemId: line.itemId,
@@ -541,14 +578,15 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
     if (l.reworkQty > 0) {
       await shiftStickers(tx, { itemId: line.itemId, warehouseId: line.warehouseId, qty: l.reworkQty, fromGrade: 'Q', toGrade: 'Q', toWarehouseId: null, notes: `${inspectionNumber}: held for rework`, ref: { referenceType: REWORK_HOLD_REF, referenceId: made.id, referenceNumber: inspectionNumber }, userId, ...stickersFor('REWORK') })
     }
-    // What the job worker pays for: a debit-note proposal at the value frozen on the receipt line (D1).
-    // A customer's goods carry none of our value, so there is nothing of ours to charge.
-    if (terms && frozen !== undefined) {
+    // What the job worker pays for: a debit-note proposal at the value frozen on the receipt line (D1) —
+    // for a customer's goods, the value their challan carried, though none of it is ours in stock.
+    const claim = line.valuePerUnit != null && Number(line.valuePerUnit) > 0 ? Number(line.valuePerUnit) : undefined
+    if (terms && claim !== undefined) {
       if (l.damagedQty > 0 && !earnsCharge(damagedPaidBy)) {
-        await propose(tx, { terms, kind: 'DAMAGED', qty: l.damagedQty, valuePerUnit: frozen, returnLineId: line.id, inspectionLineId, reasonId: l.damagedReasonId, warehouseId: scrap?.id ?? null, grade: 'R' })
+        await propose(tx, { terms, kind: 'DAMAGED', qty: l.damagedQty, valuePerUnit: claim, returnLineId: line.id, inspectionLineId, reasonId: l.damagedReasonId, warehouseId: scrap?.id ?? null, grade: 'R' })
       }
       if (l.rejectedQty > 0 && !earnsCharge(rejectPaidBy)) {
-        await propose(tx, { terms, kind: 'REJECTED', qty: l.rejectedQty, valuePerUnit: frozen, returnLineId: line.id, inspectionLineId, reasonId: l.rejectReasonId, warehouseId: line.warehouseId, grade: 'R' })
+        await propose(tx, { terms, kind: 'REJECTED', qty: l.rejectedQty, valuePerUnit: claim, returnLineId: line.id, inspectionLineId, reasonId: l.rejectReasonId, warehouseId: line.warehouseId, grade: 'R' })
       }
     }
   }
@@ -571,6 +609,9 @@ export async function inspect(tx: Tx, data: z.infer<typeof inspectSchema>, userI
  * billed. Its stock goes back into the hold.
  */
 export async function cancelInspection(tx: Tx, id: string, reason: string, userId: string) {
+  // The receipt first, as inspecting and Send back for rework lock it: a cancel and an inspection of the rest wait for each other.
+  const head = await tx.jobWorkInspection.findUnique({ where: { id }, select: { returnId: true } })
+  if (head) await lockRow(tx, 'jobWorkReturn', head.returnId)
   await lockRow(tx, 'jobWorkInspection', id)
   const q = await tx.jobWorkInspection.findUnique({
     where: { id },
@@ -615,6 +656,9 @@ export async function cancelInspection(tx: Tx, id: string, reason: string, userI
   // Passed into another store, or damaged into the scrap store: their stickers came back with them above.
   await tx.jobWorkInspection.update({ where: { id: q.id }, data: { cancelledAt: new Date(), cancelledById: userId, cancelReason: reason } })
   await tx.jobWorkReturnLine.updateMany({ where: { id: { in: q.lines.map((l) => l.returnLineId) }, inspectionStatus: 'INSPECTED' }, data: { inspectionStatus: 'TO_INSPECT' } })
+  // Pieces waiting for inspection again: a lump-sum order charged when it completed is not complete any more.
+  const orderId = (await tx.jobWorkReturn.findUnique({ where: { id: q.returnId }, select: { challan: { select: { orderId: true } } } }))?.challan.orderId
+  if (orderId) await (await import('./settle.service')).undoLumpSumIfReopened(tx, orderId)
   return { id: q.id, inspectionNumber: q.inspectionNumber }
 }
 
@@ -676,13 +720,16 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
   if (!r.challan.jobWorker.isActive) throw new AppError(`${r.challan.jobWorker.name} is no longer active, so nothing can be sent to them.`, 400, 'SUPPLIER_INACTIVE')
   const limit = await getNumericPreference('jobWorkReworkRounds', 2)
   const { rework } = await inspectedOf(tx, r.lines.map((l) => l.id))
-  const sent = await reworkSentOf(tx, r.id)
+  const heldOf = await reworkHeldByLine(tx, r.id, r.lines, rework)
+  const asked = new Map<string, number>()
+  for (const x of data.lines) asked.set(x.returnLineId, round3((asked.get(x.returnLineId) ?? 0) + x.qty))
 
   const picked = data.lines.map((x) => {
     const line = r.lines.find((l) => l.id === x.returnLineId)
     if (!line) throw new AppError(`That line is not on ${r.returnNumber}.`, 400, 'NOT_ON_RECEIPT')
-    const held = round3((rework.get(line.id) ?? 0) - (sent.get(line.itemId) ?? 0))
-    if (x.qty > held + 1e-9) throw new AppError(`${line.item.name}: ${held} from ${r.returnNumber} is held for rework, and ${x.qty} is being sent.`, 400, 'OVER_REWORK')
+    const held = heldOf.get(line.id) ?? 0
+    const sending = asked.get(line.id) ?? x.qty
+    if (sending > held + 1e-9) throw new AppError(`${line.item.name}: ${held} from ${r.returnNumber} is held for rework, and ${sending} is being sent.`, 400, 'OVER_REWORK')
     const round = line.challanLine.reworkRound + 1
     if (round > limit) {
       throw new AppError(`${line.item.name} has been back for rework ${line.challanLine.reworkRound} times, the most allowed. Reject these pieces or accept them as B-grade at inspection.`, 400, 'REWORK_LIMIT')
@@ -697,6 +744,8 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
   // Until the CA answers (docs/15 §9 E), rework keeps the first challan's GST dates and is named after it.
   const first = await firstChallanOf(tx, r.challan.id)
   const valueOf = (p: (typeof picked)[number]) => Number(p.line.valuePerUnit ?? p.line.challanLine.declaredUnitValue ?? 0)
+  const noValue = picked.find((p) => !(valueOf(p) > 0))
+  if (noValue) throw new AppError(`${noValue.line.item.name} has no value on record, so it cannot go on a challan: every challan line needs one, never ₹0. Reject it or accept it as B-grade at inspection instead.`, 400, 'VALUE_MISSING')
   const consignment = Math.round(picked.reduce((t, p) => t + valueOf(p) * p.qty, 0) * 100) / 100
   const eWay = await eWayFor(tx, { jobWorkerId: r.challan.jobWorkerId, toWarehouseId, value: consignment, itemIds: picked.map((p) => p.line.itemId) })
   const eWayNo = cleanEWayNo(data.eWayBillNo)
@@ -749,9 +798,19 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
     },
     include: { lines: true },
   })
+  // Each pick's own challan line: two sizes of one style, or two picks of the same quantity, never share one.
+  const used = new Set<string>()
+  const lineOf = (p: (typeof picked)[number]) => {
+    const sizeId = p.line.itemId === p.line.challanLine.itemId ? p.line.challanLine.sizeId : null
+    const orderLineId = p.line.orderLineId ?? p.line.challanLine.orderLineId
+    const l = challan.lines.find((c) => !used.has(c.id) && c.itemId === p.line.itemId && (c.sizeId ?? null) === (sizeId ?? null) && (c.orderLineId ?? null) === (orderLineId ?? null) && Math.abs(Number(c.qty) - p.qty) < 0.0005)
+    if (l) used.add(l.id)
+    return l
+  }
+  const rollsOf = new Map<string, string[]>()
   // From the hold to the job worker's floor: grade Q out, and there it is simply stock out for work.
   for (const p of picked) {
-    const key = { ownership: p.line.challanLine.ownership, ownerCustomerId: p.line.challanLine.ownerCustomerId, sizeId: p.line.itemId === p.line.challanLine.itemId ? p.line.challanLine.sizeId : null }
+    const key ={ ownership: p.line.challanLine.ownership, ownerCustomerId: p.line.challanLine.ownerCustomerId, sizeId: p.line.itemId === p.line.challanLine.itemId ? p.line.challanLine.sizeId : null }
     const t = await transferStock(tx, {
       itemId: p.line.itemId,
       fromWarehouseId: from[0],
@@ -781,7 +840,7 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
       const sum = round3(exact.reduce((t, e) => t + e.qty, 0))
       if (Math.abs(sum - p.qty) > 0.0005) throw new AppError(`The stickers named hold ${sum}, and ${p.qty} is being sent.`, 400, 'STICKERS_NOT_ACCOUNTED')
     }
-    await shiftStickers(tx, {
+    const moved = await shiftStickers(tx, {
       itemId: p.line.itemId,
       warehouseId: from[0],
       qty: p.qty,
@@ -794,18 +853,19 @@ export async function sendForRework(tx: Tx, returnId: string, data: z.infer<type
       owner,
       ...(exact ? { exact } : { pool: heldForRework.map((h) => h.id) }),
     })
-    const line = challan.lines.find((l) => l.itemId === p.line.itemId && Number(l.qty) === p.qty)
-    if (line) await tx.jobWorkChallanLine.update({ where: { id: line.id }, data: { unitRate: t.unitRate } })
-  }
-  // The stickers that went back are on the rework challan, so they come back by sticker too (docs/15 §24 B5).
-  const wentBack = await rollsSentOn(tx, challan.id)
-  if (wentBack.length) {
-    const pkgs = await tx.stockPackage.findMany({ where: { id: { in: wentBack } }, select: { id: true, code: true, qty: true, itemId: true, lotNo: true, grade: true } })
-    for (const [n, pkg] of pkgs.entries()) {
-      const onLine = challan.lines.find((l) => l.itemId === pkg.itemId)
-      if (!onLine) continue
-      await tx.jobWorkChallanRoll.create({ data: { lineId: onLine.id, packageId: pkg.id, barcode: pkg.code, qty: pkg.qty, lotNo: pkg.lotNo, grade: pkg.grade, sortOrder: n } })
+    const line = lineOf(p)
+    if (line) {
+      await tx.jobWorkChallanLine.update({ where: { id: line.id }, data: { unitRate: t.unitRate } })
+      rollsOf.set(line.id, [...(rollsOf.get(line.id) ?? []), ...moved])
     }
+  }
+  // The stickers that went back are on the rework challan, each on its own line, so they come back by sticker too (docs/15 §24 B5).
+  const wentBack = await rollsSentOn(tx, challan.id)
+  let n = 0
+  for (const [lineId, ids] of rollsOf) {
+    if (!ids.length) continue
+    const pkgs = await tx.stockPackage.findMany({ where: { id: { in: ids } }, select: { id: true, code: true, qty: true, lotNo: true, grade: true } })
+    for (const pkg of pkgs) await tx.jobWorkChallanRoll.create({ data: { lineId, packageId: pkg.id, barcode: pkg.code, qty: pkg.qty, lotNo: pkg.lotNo, grade: pkg.grade, sortOrder: n++ } })
   }
   // Sticker tracking (docs/16 §7 rule 8, E35): the tracked rolls that went back are the job worker's again.
   await afterChallanRollsSent(tx, { challanId: challan.id, challanNumber, jobWorkerId: r.challan.jobWorkerId, packageIds: wentBack, userId: user.id })

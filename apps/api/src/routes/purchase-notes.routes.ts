@@ -1210,8 +1210,10 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
     await postWithin(tx, 'PURCHASE_NOTE', before.id, req.user!.id)
     // Lines this note closed are waited for again.
     const reopened = await reopenLinesClosedBy(tx, { noteId: before.id })
+    // A job worker's note: what it charged is back on the Settle list, and the pieces' value back in stock.
+    const settleAgain = await (await import('../services/jobWork/settle.service')).afterJobWorkNoteCancelled(tx, before.id)
 
-    return { note, moved, wasPosted, reopened }
+    return { note, moved, wasPosted, reopened, settleAgain }
   })
 
   await writeAuditLog(req, {
@@ -1231,7 +1233,8 @@ router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRe
       (result.moved
         ? ` ${result.moved} line${result.moved === 1 ? '' : 's'} put back into stock.`
         : '') +
-      reopenedInWords(result.reopened),
+      reopenedInWords(result.reopened) +
+      (result.settleAgain ? ` ${result.settleAgain} ${result.settleAgain === 1 ? 'item is' : 'items are'} back on the job work Settle list.` : ''),
   })
 })
 
@@ -1273,6 +1276,8 @@ router.delete('/:id', requirePermission(MODULE, 'delete'), async (req: AuthReque
     if (before.raisedForShortfall) await refuseWhileShortfallStands(tx, before.id, before.noteNumber)
     // Lines it closed are waited for again (the link would only be blanked by the delete).
     await reopenLinesClosedBy(tx, { noteId: before.id })
+    // A job worker's note: back on the Settle list, value back in the pieces — and nothing left pointing at it.
+    await (await import('../services/jobWork/settle.service')).afterJobWorkNoteCancelled(tx, before.id)
     await tx.purchaseNote.delete({ where: { id: before.id } })
     // The newest draft gives its number back (27 Nov 2026; lib/numberSeries).
     await releaseDocumentNumber(tx, DOC_RULES[before.docType].series, before.noteNumber)

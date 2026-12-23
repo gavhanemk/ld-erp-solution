@@ -2,7 +2,7 @@ import type { Prisma, PrismaClient, WipBucket } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { balancesOf, keyOf, sizeBalancesOf } from './wip.service'
 import { isLastStep, nextStepAfter } from './route.service'
-import { isFloorLive } from './jobWork/floorOrders'
+import { heldByOrder, isFloorLive } from './jobWork/floorOrders'
 import { stepFigures } from './floor.service'
 import { netSizeChanges } from './sizeChanges.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
@@ -283,6 +283,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
     })
     .filter((b) => (!b.cancelled && !b.undone) || b.places.length)
 
+  const heldOf = only ? new Map<string, number>() : await heldByOrder(db, jobWorkOrders.map((j) => ({ id: j.id, stepId: j.stepId, vendorId: j.vendor.id })))
   const jwos = jobWorkOrders.map((j) => {
     // On a job card, only what moved of its own bundles.
     const live = j.wipEvents.filter((e) => !e.reversedAt && e.entries.length)
@@ -292,7 +293,11 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         .flatMap((e) => e.entries)
         .filter((x) => x.bucket === bucket && (vendor ? !!x.vendorId : !x.vendorId) && Math.sign(x.qty) === sign)
         .reduce((t, x) => t + Math.abs(x.qty), 0)
-    const heldNow = held.filter((r) => r.stepId === j.stepId && r.vendorId === j.vendor.id).reduce((t, r) => t + r.qty, 0)
+    // By the order, not by stage and unit: a closed order does not show the next one's pieces. On a job
+    // card, what its own bundles' challans sent less what came back of them on this order.
+    const heldNow = only
+      ? Math.max(0, live.flatMap((e) => e.entries).filter((x) => !!x.vendorId).reduce((t, x) => t + x.qty, 0))
+      : (heldOf.get(j.id) ?? 0)
     const returns = live
       .filter((e) => e.type === 'VENDOR_RETURN')
       .map((e) => ({
@@ -304,7 +309,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         damaged: e.entries.filter((x) => x.bucket === 'DAMAGED' && x.qty > 0).reduce((t, x) => t + x.qty, 0),
         chargeQty: e.chargeQty ?? 0,
         chargeRate: Number(e.chargeRate ?? 0),
-        amount: Math.round((e.chargeQty ?? 0) * Number(e.chargeRate ?? 0) * 100) / 100,
+        // The charge as made: by the dozen, the kg or 1,000 stitches it is not pieces × rate.
+        amount: Math.round(e.jobWorkCharges.reduce((t, c) => t + Number(c.amount ?? 0), 0) * 100) / 100,
         // Billed through Job Work Out's bills since Phase 5: the share of the charge a bill has taken.
         billedAmount:
           Math.round(

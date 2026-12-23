@@ -6,7 +6,8 @@ import { lockRow } from '../../lib/lockRow'
 import { lockChallans } from './locks'
 import { getNumericPreference } from '../../lib/preferences'
 import { lineForColour } from '../../lib/bomColours'
-import { assertQtyFitsUnits } from '../unitQuantity.service'
+import { isFabricCategory } from '../../lib/fabric'
+import { assertQtyFitsUnits, placesOfItems } from '../unitQuantity.service'
 import { assertOwnersFitOrder } from '../ownership.service'
 import { rateWords, resolveRate, type RateCardLine } from './rates'
 
@@ -240,12 +241,13 @@ async function orderFor(tx: Tx, data: { moId?: string | null; soId?: string | nu
   if (data.moId) {
     const mo = await tx.manufacturingOrder.findUnique({
       where: { id: data.moId },
-      select: { id: true, moNumber: true, status: true, soId: true, lines: { select: { styleId: true } } },
+      select: { id: true, moNumber: true, status: true, soId: true, heldAt: true, holdReason: true, deletedAt: true, cancelledFromStatus: true, lines: { select: { styleId: true } } },
     })
-    if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+    if (!mo || mo.deletedAt) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
     if (mo.status === 'COMPLETED' || mo.status === 'CLOSED') {
-      throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}. Job work goes out for an open order.`, 400, 'MO_NOT_OPEN')
+      throw new AppError(`${mo.moNumber} is ${mo.cancelledFromStatus ? 'cancelled' : mo.status.toLowerCase()}. Job work goes out for an open order.`, 400, 'MO_NOT_OPEN')
     }
+    if (mo.heldAt) throw new AppError(`${mo.moNumber} is on hold${mo.holdReason ? ` (${mo.holdReason})` : ''}. Resume it before sending its work out.`, 409, 'MO_ON_HOLD')
     if (soId && mo.soId && soId !== mo.soId) throw new AppError(`${mo.moNumber} is for another sales order. Pick one or the other.`, 400, 'WRONG_ORDER')
     soId = mo.soId ?? soId
     styleIds = [...new Set(mo.lines.map((l) => l.styleId))]
@@ -258,6 +260,11 @@ async function orderFor(tx: Tx, data: { moId?: string | null; soId?: string | nu
     }
   }
   return { moId: data.moId ?? null, soId, styleId: styleIds.length === 1 ? styleIds[0] : null }
+}
+
+/** Goods going out on an order made earlier: its MO and sales order must still be open, not on hold. */
+export async function assertOrderTargetOpen(tx: Tx, o: { moId: string | null; soId: string | null }) {
+  if (o.moId || o.soId) await orderFor(tx, o)
 }
 
 /** An item's category and every one above it, for rate-card lines by category. */
@@ -304,8 +311,12 @@ export async function rateFor(tx: Tx, q: { jobWorkerId: string; operationId: str
     jobWorkRate: process.jobWorkRate == null ? null : Number(process.jobWorkRate),
     defaultRateBasis: process.defaultRateBasis,
   })
+  // Pieces counted whole (embroidery, washing) come back one for one: with no allowance set on the rate
+  // card or the process, none is assumed, so a missing piece is shown as excess loss, never absorbed.
+  const places = await placesOfItems(tx, q.itemIds)
+  const allPieces = q.itemIds.length > 0 && q.itemIds.every((id) => (places.get(id)?.places ?? 3) === 0)
   const lossNormPct =
-    resolved.lossNormPct ?? (process.defaultLossNormPct != null ? Number(process.defaultLossNormPct) : await getNumericPreference('jobWorkLossNormPct', 1))
+    resolved.lossNormPct ?? (process.defaultLossNormPct != null ? Number(process.defaultLossNormPct) : allPieces ? 0 : await getNumericPreference('jobWorkLossNormPct', 1))
   return { process, resolved, lossNormPct }
 }
 
@@ -392,6 +403,16 @@ async function shapeLines(tx: Tx, data: OrderInput, mode: 'SAME_ITEM' | 'CONVERT
 async function prepare(tx: Tx, data: OrderInput) {
   await jobWorkerOf(tx, data.jobWorkerId)
   const target = await orderFor(tx, data)
+  // Pieces of an MO whose route sends this process out from the Production Floor go from there, or
+  // the same work would be counted twice (two pending rows, two ITC-04 rows). Its fabric may still go from a store.
+  if (target.moId) {
+    const stage = await tx.mOStep.findFirst({ where: { moId: target.moId, operationId: data.operationId, execution: 'OUTSOURCED', skippedAt: null }, select: { name: true, mo: { select: { moNumber: true } } } })
+    if (stage) {
+      const items = await tx.item.findMany({ where: { id: { in: data.lines.map((l) => l.inputItemId) } }, select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } })
+      const pieces = items.find((i) => !isFabricCategory(i.category))
+      if (pieces) throw new AppError(`${stage.mo.moNumber} sends ${stage.name} out from the Production Floor. Send ${pieces.name} from that stage, so the work is counted once.`, 409, 'MO_STAGE_ON_FLOOR')
+    }
+  }
   // A customer's material goes out only for a job-work order of that customer's (R53).
   await assertOwnersFitOrder(tx, { soId: target.soId, moId: target.moId, doc: 'job work order' }, data.lines.map((l) => ({ itemId: l.inputItemId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId })))
   const on = data.orderDate ?? new Date()

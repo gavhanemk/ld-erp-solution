@@ -21,6 +21,8 @@ import {
   destinationsOf,
   dispatch,
   dispatchSchema,
+  eWayInputsFor,
+  firstChallanOf,
   holdMo,
   receive,
   receiveSchema,
@@ -32,9 +34,11 @@ import {
   sendBack,
   sendBackSchema,
   setReturnBill,
+  setTransport,
   settleSchema,
   settleShort,
   sizeChangeSchema,
+  transportSchema,
   undoEvent,
   undoSizeChange,
   vendorReturn,
@@ -50,7 +54,7 @@ import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cu
 import { rollsToGive } from '../services/sticker/cuttingRolls.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, orderColourSizes, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
-import { FLOOR_LIVE, FLOOR_ORDERS, stepIdsOf } from '../services/jobWork/floorOrders'
+import { FLOOR_LIVE, FLOOR_ORDERS, heldByOrder } from '../services/jobWork/floorOrders'
 import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, challanValueFor, floorTerms, rejectChallanValue } from '../services/jobWork/floorOrder.service'
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import { reasonsRequired } from '../services/sticker/floorReasons'
@@ -259,7 +263,7 @@ const transferInclude = {
   vendor: { select: { id: true, name: true, gstin: true, address: true, city: true, state: true, stateCode: true } },
   /** On our floor: who the bundles were given to (docs/16 §22.3). */
   contractor: { select: { id: true, code: true, name: true } },
-  jobWorkOrder: { select: { id: true, orderNumber: true, rate: true } },
+  jobWorkOrder: { select: { id: true, orderNumber: true, rate: true, rateBasis: true, stitchesPerPiece: true } },
   jobCard: {
     select: {
       id: true,
@@ -292,6 +296,10 @@ const transferInclude = {
           parentId: true,
           size: { select: { code: true, sequence: true } },
           moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
+          // The challan's list of bundles: plies across the lay, and the lay's lot (shade).
+          plyFrom: true,
+          plyTo: true,
+          cuttingOrder: { select: { lotNo: true } },
         },
       },
     },
@@ -489,7 +497,35 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
     }
   })
   const value = { perPiece: frozen, source: t.valueSource, awaitingApproval: !!t.valueTypedById && !t.valueApprovedById }
-  return { ...header, brand: await orderBrand(db, { moId: t.moId }), transfer: t, goods, value }
+  // Each bundle's pieces in the sizes they are as they left (a bundle can hold two since a size change
+  // at stitching), from the send's own entries rather than the size it was cut in.
+  const sent = await db.wipEntry.findMany({ where: { event: { transferId: t.id, type: 'DISPATCH' }, qty: { gt: 0 } }, select: { bundleId: true, sizeId: true, qty: true } })
+  const sizeRows = await db.size.findMany({ where: { id: { in: [...new Set(sent.map((e) => e.sizeId).filter((x): x is string => !!x))] } }, select: { id: true, code: true, sequence: true } })
+  const sizeById = new Map(sizeRows.map((z) => [z.id, z]))
+  const sizesOf = (bundleId: string) => {
+    const by = new Map<string, { code: string; sequence: number; qty: number }>()
+    for (const e of sent.filter((x) => x.bundleId === bundleId && x.sizeId)) {
+      const z = sizeById.get(e.sizeId!)
+      if (!z) continue
+      const had = by.get(z.id) ?? { code: z.code, sequence: z.sequence, qty: 0 }
+      had.qty += e.qty
+      by.set(z.id, had)
+    }
+    return [...by.values()].sort((a, b) => a.sequence - b.sequence).map(({ code, qty }) => ({ code, qty }))
+  }
+  // A rework challan's GST year runs from the first challan those pieces went to the unit on.
+  const first =
+    t.isRework && t.vendorId
+      ? await firstChallanOf(db as Prisma.TransactionClient, { id: t.id, moId: t.moId, toStepId: t.toStepId, vendorId: t.vendorId, dispatchDate: t.dispatchDate, bundleIds: t.lines.map((l) => l.bundle.id) })
+      : null
+  return {
+    ...header,
+    brand: await orderBrand(db, { moId: t.moId }),
+    transfer: { ...t, lines: t.lines.map((l) => ({ ...l, sizesNow: sizesOf(l.bundle.id) })) },
+    goods,
+    value,
+    gstFrom: first ? { challan: first.transferNumber, date: first.dispatchDate } : null,
+  }
 }
 
 router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
@@ -535,23 +571,26 @@ router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), asyn
     where: { id: req.params.id },
     select: {
       id: true,
-      steps: { orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, name: true, departmentId: true, skippedAt: true, operationId: true, ratePerPiece: true, workstationId: true } },
+      steps: {
+        orderBy: { sequence: 'asc' },
+        select: { id: true, sequence: true, name: true, kind: true, departmentId: true, skippedAt: true, operationId: true, ratePerPiece: true, workstationId: true },
+      },
       lines: { select: { id: true }, take: 1 },
     },
   })
   if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
   const to = mo.steps.find((s) => s.id === toStepId)
   if (!to) throw new AppError('That step is not on this order’s route.', 404, 'NOT_FOUND')
-  let order: { id: string; orderNumber: string } | null = null
+  let order: { id: string; orderNumber: string; stitchesPerPiece: number | null } | null = null
   let rate: { rate: number | null; basis: string; source: string | null } | null = null
   if (vendorId) {
     const live = await prisma.jobWorkOrder.findFirst({
       where: { moId: mo.id, stepId: to.id, vendorId, source: 'FLOOR', status: { in: [...FLOOR_LIVE] } },
       orderBy: { createdAt: 'asc' },
-      select: { id: true, orderNumber: true, rate: true, rateBasis: true, rateSource: true },
+      select: { id: true, orderNumber: true, rate: true, rateBasis: true, rateSource: true, stitchesPerPiece: true },
     })
     if (live) {
-      order = { id: live.id, orderNumber: live.orderNumber }
+      order = { id: live.id, orderNumber: live.orderNumber, stitchesPerPiece: live.stitchesPerPiece }
       rate = { rate: live.rate == null ? null : Number(live.rate), basis: live.rateBasis, source: live.rateSource }
     } else {
       const t = await floorTerms(prisma, { moId: mo.id, step: to, vendorId, on: new Date() })
@@ -562,11 +601,14 @@ router.get('/orders/:id/transfer-terms', requirePermission(MODULE, 'view'), asyn
   const value = moLineId ? await bomValueUpTo(prisma, { moLineId, route: mo.steps.filter((s) => !s.skippedAt), fromStepId }) : null
   // No approved BOM: the value asked for, and whether it is approved yet (before the pieces go).
   const asked = !value && moLineId ? await challanValueFor(prisma, moLineId, fromStepId) : null
+  // What the window asks Send out's e-way check with, beside the value: the unit's store and the goods.
+  const eWay = vendorId ? await eWayInputsFor(prisma, { steps: mo.steps, fromStepId, vendorId, bundleId: bundleId ?? null }) : null
   res.json({
     success: true,
     data: {
       order,
       rate,
+      eWay,
       value: value ? { perPiece: value.value, source: value.source } : null,
       asked: asked
         ? {
@@ -691,6 +733,14 @@ router.post('/transfers/:id/cancel', requirePermission(MODULE, 'edit'), async (r
   const t = await prisma.$transaction((tx) => cancelTransfer(tx, req.params.id, reason, req.user!.id), T)
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: t.id, after: t })
   res.json({ success: true, message: `${t.transferNumber} taken back: the pieces are back where they were sent from.`, data: t })
+})
+
+/** PATCH /transfers/:id/transport — a challan to a unit's vehicle, transporter, lorry receipt and e-way bill, added or put right after it went. */
+router.patch('/transfers/:id/transport', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = transportSchema.parse(req.body)
+  const { before, after } = await prisma.$transaction((tx) => setTransport(tx, req.params.id, data), T)
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: after.id, before, after })
+  res.json({ success: true, message: `${after.transferNumber}: transport${after.eWayBillNo ? ' and e-way bill' : ''} saved.`, data: after })
 })
 
 // ─── Work at a step ───────────────────────────────────────────
@@ -820,7 +870,15 @@ const jwoInclude = {
   vendor: { select: { id: true, name: true } },
   wipEvents: {
     where: { type: { in: ['DISPATCH', 'VENDOR_RETURN'] }, reversedAt: null },
-    select: { type: true, chargeQty: true, chargeRate: true, billNo: true, entries: { select: { bucket: true, qty: true, vendorId: true } } },
+    select: {
+      type: true,
+      chargeQty: true,
+      chargeRate: true,
+      billNo: true,
+      entries: { select: { bucket: true, qty: true, vendorId: true } },
+      // The charge as made: by the kg or per 1,000 stitches it is not pieces × rate.
+      jobWorkCharges: { select: { amount: true } },
+    },
   },
 } satisfies Prisma.JobWorkOrderInclude
 
@@ -853,20 +911,15 @@ router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, re
     prisma.jobWorkOrder.findMany({ where, include: jwoInclude, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit }),
     prisma.jobWorkOrder.count({ where }),
   ])
-  // What each unit holds now, read off the ledger for these orders' steps.
-  const held = rows.length
-    ? await prisma.wipEntry.groupBy({
-        by: ['stepId', 'vendorId'],
-        where: { stepId: { in: stepIdsOf(rows) }, vendorId: { in: rows.map((r) => r.vendorId) } },
-        _sum: { qty: true },
-      })
-    : []
+  // What each unit holds of each order now, read off the ledger by order.
+  const held = await heldByOrder(prisma, rows)
+  const amountOf = (e: (typeof rows)[number]['wipEvents'][number]) => e.jobWorkCharges.reduce((s, c) => s + Number(c.amount ?? 0), 0)
   res.json({
     success: true,
     data: rows.map((j) => {
       const entries = j.wipEvents.flatMap((e) => e.entries.map((x) => ({ ...x, type: e.type })))
       const returns = j.wipEvents.filter((e) => e.type === 'VENDOR_RETURN')
-      const charged = returns.reduce((s, e) => s + (e.chargeQty ?? 0) * Number(e.chargeRate ?? 0), 0)
+      const charged = returns.reduce((s, e) => s + amountOf(e), 0)
       return {
         id: j.id,
         orderNumber: j.orderNumber,
@@ -881,15 +934,29 @@ router.get('/job-work-orders', requirePermission(MODULE, 'view'), async (req, re
         accepted: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'DONE' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
         rejected: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'REJECTED' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
         damaged: entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === 'DAMAGED' && x.qty > 0).reduce((s, x) => s + x.qty, 0),
-        held: held.find((h) => h.stepId === j.stepId && h.vendorId === j.vendorId)?._sum.qty ?? 0,
+        held: held.get(j.id) ?? 0,
         charged: Math.round(charged * 100) / 100,
-        unbilled: Math.round(returns.filter((e) => !e.billNo).reduce((s, e) => s + (e.chargeQty ?? 0) * Number(e.chargeRate ?? 0), 0) * 100) / 100,
+        unbilled: Math.round(returns.filter((e) => !e.billNo).reduce((s, e) => s + amountOf(e), 0) * 100) / 100,
       }
     }),
     pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
   })
 })
 
+/**
+ * GET /job-work-orders/:id/terms?bundleId= — how a floor order charges (rate, basis, stitches a piece), for
+ * the Back from the unit and wash-lot windows; and what Send out's e-way check is asked with for pieces
+ * going back to it (the unit's store and the goods), for the Back to the unit window.
+ */
+router.get('/job-work-orders/:id/terms', requirePermission(MODULE, 'view'), async (req, res) => {
+  const j = await prisma.jobWorkOrder.findFirst({
+    where: { id: req.params.id, ...FLOOR_ORDERS },
+    select: { rate: true, rateBasis: true, stitchesPerPiece: true, vendorId: true, stepId: true, mo: { select: { steps: { select: { id: true, sequence: true, kind: true, skippedAt: true } } } } },
+  })
+  if (!j) throw new AppError('Job work order not found', 404, 'NOT_FOUND')
+  const eWay = j.stepId && j.mo ? await eWayInputsFor(prisma, { steps: j.mo.steps, fromStepId: j.stepId, vendorId: j.vendorId, bundleId: text(req.query.bundleId) ?? null }) : null
+  res.json({ success: true, data: { rate: j.rate == null ? null : Number(j.rate), basis: j.rateBasis, stitchesPerPiece: j.stitchesPerPiece, eWay } })
+})
 router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = vendorReturnSchema.parse(req.body)
   const out = await prisma.$transaction((tx) => vendorReturn(tx, req.params.id, data, req.user!.id), T)
@@ -897,9 +964,17 @@ router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), 
   const ev = out.event
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: ev.id, after: data })
   const t = (k: 'accepted' | 'rejected' | 'damaged') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
+  const charged = ev.chargeQty ?? 0
+  const charge = !charged
+    ? ' Nothing charged.'
+    : ev.chargeRate == null
+      ? ` Charged: ${pcs(charged)} pcs — the order has no rate yet, so the charge waits for one.`
+      : ` Charged: ${pcs(charged)} pcs${out.chargeAmount != null ? `, ₹${out.chargeAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : ''}.`
   res.status(201).json({
     success: true,
-    message: `Back from the unit: ${pcs(t('accepted'))} accepted${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged (a debit note to them is proposed under Job Work Out → Settle & bills)` : ''}. Charged: ${pcs(ev.chargeQty ?? 0)}${ev.chargeRate != null ? ` × ₹${Number(ev.chargeRate)}` : ' — the order has no rate yet, so the charge waits for one'}.${out.warning ? ` ${out.warning}` : ''}`,
+    message: `Back from the unit: ${pcs(t('accepted'))} accepted${t('rejected') ? `, ${pcs(t('rejected'))} failed` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}.${charge}${
+      out.proposed ? ` ${pcs(out.proposed)} they pay for: a debit note to them is proposed under Job Work Out → Settle & bills.` : ''
+    }${out.warning ? ` ${out.warning}` : ''}`,
   })
 })
 
@@ -1040,9 +1115,10 @@ router.get('/bundles/scan', requirePermission(MODULE, 'view'), async (req, res) 
 router.get(
   '/loss-reasons',
   (req: AuthRequest, res: Response, next: NextFunction) => (req.user?.contractorId ? next() : requirePermission(MODULE, 'view')(req, res, next)),
-  async (_req, res) => {
+  async (req: AuthRequest, res) => {
     const [reasons, required] = await Promise.all([lossReasonsFor(prisma as unknown as Prisma.TransactionClient, 'PIECES'), reasonsRequired(prisma as unknown as Prisma.TransactionClient)])
-    res.json({ success: true, data: reasons.map((r) => ({ id: r.id, name: r.name })), required })
+    // Who pays, for the desks' Back from the unit window (what is charged and what goes on a debit note); a contractor's login gets names only.
+    res.json({ success: true, data: reasons.map((r) => ({ id: r.id, name: r.name, ...(req.user?.contractorId ? {} : { paidBy: r.paidBy }) })), required })
   },
 )
 

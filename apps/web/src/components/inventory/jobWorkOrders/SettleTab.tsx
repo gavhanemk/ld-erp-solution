@@ -107,8 +107,8 @@ const KIND_CLASS: Record<Proposal['kind'], string> = {
   LOST: 'badge-danger',
   EXCESS_LOSS: 'badge-info',
 }
-export const BASIS_UNIT: Record<string, string> = { PER_PIECE: 'pcs', PER_DOZEN: 'dozen', PER_METRE: 'm', PER_KG: 'kg', LUMP_SUM: 'lump sum' }
-const BASIS_EACH: Record<string, string> = { PER_PIECE: 'a piece', PER_DOZEN: 'a dozen', PER_METRE: 'a metre', PER_KG: 'a kg', LUMP_SUM: 'lump sum' }
+export const BASIS_UNIT: Record<string, string> = { PER_PIECE: 'pcs', PER_DOZEN: 'dozen', PER_METRE: 'm', PER_KG: 'kg', PER_1000_STITCHES: 'thousand stitches', LUMP_SUM: 'lump sum' }
+const BASIS_EACH: Record<string, string> = { PER_PIECE: 'a piece', PER_DOZEN: 'a dozen', PER_METRE: 'a metre', PER_KG: 'a kg', PER_1000_STITCHES: 'per 1,000 stitches', LUMP_SUM: 'lump sum' }
 
 type View = 'pays' | 'bill' | 'approve' | 'settled'
 const PAGE = 50
@@ -915,7 +915,15 @@ export function SettleTab({ orderId, jobWorkerId, onChanged }: { orderId?: strin
                       </td>
                       <td className="whitespace-nowrap text-right tabular-nums">{rupees(p.amount)}</td>
                       <td className="text-sm">
-                        {p.status === 'RAISED' ? <span className="badge-success">Debit note {p.note?.noteNumber}</span> : <span title={p.dismissReason ?? undefined}>Dismissed: {p.dismissReason}</span>}
+                        {p.status === 'RAISED' ? (
+                          p.note && p.note.status !== 'POSTED' ? (
+                            <span className="badge-warning" title="Raised; accounts post it">Debit note {p.note.noteNumber}: not posted yet</span>
+                          ) : (
+                            <span className="badge-success">Debit note {p.note?.noteNumber}</span>
+                          )
+                        ) : (
+                          <span title={p.dismissReason ?? undefined}>Dismissed: {p.dismissReason}</span>
+                        )}
                       </td>
                       <td className="whitespace-nowrap text-sm">{p.decidedBy ?? '—'}</td>
                       <td className="whitespace-nowrap text-xs">{p.decidedAt ? formatDate(p.decidedAt) : '—'}</td>

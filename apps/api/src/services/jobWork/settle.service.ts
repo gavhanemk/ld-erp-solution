@@ -3,10 +3,10 @@ import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { lockRow } from '../../lib/lockRow'
 import { getPreference } from '../../lib/preferences'
-import { partsForValue, recordMovement, sharesOf } from '../stock.service'
+import { lockedBalanceOf, partsForValue, recordMovement, sharesOf } from '../stock.service'
 import { createPurchaseNoteIn } from '../../routes/purchase-notes.routes'
 import { createNoteSchema } from '../../schemas/purchase-note.schemas'
-import { addLateValue, chargeFor, chargeTerms, orderChargeTerms, recordCharge } from './charges.service'
+import { addLateValue, chargeFor, chargeTerms, dropCharges, orderChargeTerms, recordCharge } from './charges.service'
 import { lockChallans } from './locks'
 import { stickersOfReturnLine } from './rollsBack.service'
 import { moveStickersTo } from '../sticker/putBack.service'
@@ -95,7 +95,7 @@ const proposalSelect = {
       id: true,
       itemId: true,
       item: { select: { name: true, hsnCode: true } },
-      challanLine: { select: { itemId: true, sizeId: true, hsnCode: true, item: { select: { name: true, hsnCode: true } } } },
+      challanLine: { select: { itemId: true, sizeId: true, hsnCode: true, ownership: true, ownerCustomerId: true, item: { select: { name: true, hsnCode: true } } } },
       jobWorkReturn: { select: { returnNumber: true, theirChallanNo: true, challan: { select: { challanNumber: true } } } },
     },
   },
@@ -115,7 +115,8 @@ async function lockedProposals(tx: Tx, ids: string[]) {
  * are at ₹0 (owner, 12 Dec 2026).
  */
 async function recoverValue(tx: Tx, p: Awaited<ReturnType<typeof lockedProposals>>[number], noteNumber: string, noteId: string) {
-  if (!p.warehouseId || !p.returnLine) return
+  // A customer's goods carry none of our value: the note charges their declared value, and stock is not touched.
+  if (!p.warehouseId || !p.returnLine || p.returnLine.challanLine.ownership !== 'OWNED') return
   const key = {
     itemId: p.returnLine.itemId,
     warehouseId: p.warehouseId,
@@ -222,6 +223,56 @@ export async function raiseDebitNote(tx: Tx, data: z.infer<typeof raiseSchema>, 
   return note
 }
 
+/**
+ * A job worker's debit note cancelled or deleted: what it was raised from goes
+ * back on the Settle list, and the value it took out of the pieces still here
+ * (recoverValue) goes back into them, the ₹0 pieces out and the same pieces in
+ * at the value they left at — only what recoverValue wrote, so a customer's
+ * goods (never touched) stay as they are. Refused when those pieces are no longer there.
+ * Returns how many proposals are open again.
+ */
+export async function afterJobWorkNoteCancelled(tx: Tx, noteId: string) {
+  const raised = (await tx.jobWorkProposal.findMany({ where: { noteId, status: 'RAISED' }, select: { id: true } })).map((p) => p.id).sort()
+  if (!raised.length) return 0
+  for (const id of raised) await lockRow(tx, 'jobWorkProposal', id)
+  const note = await tx.purchaseNote.findUniqueOrThrow({ where: { id: noteId }, select: { noteNumber: true } })
+  const rows = await tx.stockLedger.findMany({
+    where: { referenceType: 'JOB_WORK_RECOVERY', referenceId: noteId },
+    orderBy: { createdAt: 'asc' },
+    select: { itemId: true, warehouseId: true, ownership: true, ownerCustomerId: true, sizeId: true, grade: true, brandId: true, inQty: true, outQty: true, unitRate: true },
+  })
+  type Spot = { key: { itemId: string; warehouseId: string; ownership: (typeof rows)[number]['ownership']; ownerCustomerId: string | null; sizeId: string | null; grade: string }; brandId: string | null; atNil: number; outs: Array<{ qty: number; unitRate: number }> }
+  const spots = new Map<string, Spot>()
+  for (const r of rows) {
+    const k = [r.itemId, r.warehouseId, r.ownership, r.ownerCustomerId ?? '', r.sizeId ?? '', r.grade, r.brandId ?? ''].join('|')
+    const s = spots.get(k) ?? { key: { itemId: r.itemId, warehouseId: r.warehouseId, ownership: r.ownership, ownerCustomerId: r.ownerCustomerId, sizeId: r.sizeId, grade: r.grade }, brandId: r.brandId, atNil: 0, outs: [] }
+    if (Number(r.inQty) > 0) s.atNil = round3(s.atNil + Number(r.inQty))
+    if (Number(r.outQty) > 0) s.outs.push({ qty: Number(r.outQty), unitRate: Number(r.unitRate ?? 0) })
+    spots.set(k, s)
+  }
+  const ref = { referenceType: 'JOB_WORK_RECOVERY', referenceId: noteId }
+  const words = `${note.noteNumber} cancelled: the value recovered from the job worker goes back into the pieces`
+  for (const s of spots.values()) {
+    if (!(s.atNil > 0.0005)) continue
+    const here = await lockedBalanceOf(tx, { ...s.key, brandId: s.brandId })
+    if (here.qty < s.atNil - 0.0005) {
+      const [item, wh] = await Promise.all([
+        tx.item.findUnique({ where: { id: s.key.itemId }, select: { name: true } }),
+        tx.warehouse.findUnique({ where: { id: s.key.warehouseId }, select: { name: true } }),
+      ])
+      throw new AppError(
+        `Only ${here.qty} of the ${s.atNil} ${item?.name ?? 'pieces'} charged on ${note.noteNumber} are still in ${wh?.name ?? 'their store'}, so their value cannot be put back. Bring them back there first.`,
+        409,
+        'PIECES_GONE',
+      )
+    }
+    await recordMovement(tx, { ...s.key, brandId: s.brandId, transactionType: 'ADJUSTMENT', direction: 'OUT', qty: s.atNil, atRate: 0, ...ref, notes: words, stickers: 'caller', ignoreReservations: true, earlierDate: 'move-up' })
+    await recordMovement(tx, { ...s.key, brandId: s.brandId, transactionType: 'ADJUSTMENT', direction: 'IN', qty: s.atNil, parts: s.outs, ...ref, notes: words, earlierDate: 'move-up' })
+  }
+  await tx.jobWorkProposal.updateMany({ where: { id: { in: raised } }, data: { status: 'OPEN', noteId: null, decidedById: null, decidedAt: null } })
+  return raised.length
+}
+
 /** Dismiss a proposal, with a reason (R37): nothing is charged; the pieces keep their value. */
 export async function dismissProposal(tx: Tx, id: string, reason: string, userId: string) {
   const [p] = await lockedProposals(tx, [id])
@@ -244,15 +295,18 @@ export async function acceptAsBGrade(tx: Tx, id: string, userId: string) {
     throw new AppError('Only a rejected batch still waiting for a decision can be accepted as B-grade.', 400, 'NOT_REJECTED')
   }
   const q = Number(p.qty)
+  const ours = p.returnLine.challanLine.ownership === 'OWNED'
   const key = {
     itemId: p.returnLine.itemId,
     warehouseId: p.warehouseId,
-    ownership: 'OWNED' as const,
+    ownership: p.returnLine.challanLine.ownership,
+    ownerCustomerId: p.returnLine.challanLine.ownerCustomerId,
     sizeId: p.returnLine.itemId === p.returnLine.challanLine.itemId ? p.returnLine.challanLine.sizeId : null,
   }
   const terms = await chargeTerms(tx, p.orderLineId)
   const charge = chargeFor(terms, q)
-  const add = charge?.amount ?? 0
+  // Earned either way; only our own goods carry it in their stock value (a customer's stay at ₹0).
+  const add = ours ? (charge?.amount ?? 0) : 0
   const ref = { referenceType: 'JOB_WORK_SETTLE', referenceId: p.id }
   const words = `${p.order.orderNumber}: rejected at ${p.jobWorker.name}, accepted as B-grade${add > 0 ? ` + ₹${add.toFixed(2)} job work charge` : ''}`
   const shares = (await sharesOf(tx, { ...key, grade: 'R' })).filter((s) => s.qty > 0)
@@ -282,7 +336,8 @@ export async function scrapRejected(tx: Tx, id: string, userId?: string | null) 
   const q = Number(p.qty)
   const key = {
     itemId: p.returnLine.itemId,
-    ownership: 'OWNED' as const,
+    ownership: p.returnLine.challanLine.ownership,
+    ownerCustomerId: p.returnLine.challanLine.ownerCustomerId,
     sizeId: p.returnLine.itemId === p.returnLine.challanLine.itemId ? p.returnLine.challanLine.sizeId : null,
     grade: 'R',
   }
@@ -345,23 +400,32 @@ export async function waiveCharge(tx: Tx, id: string, reason: string, userId: st
  * The order's rate set or changed (R3, E22; owner, 12 Dec 2026). Charges that
  * waited as "rate missing" take the rate, and their value goes into the
  * pieces still in stock (the rest is expense only). Charges with a rate that no
- * bill has touched take the new rate; stock value already booked stays, as a
- * bill's rate difference does. Billed or waived charges are left alone.
+ * bill has touched take the new rate from `from` on (the day the change starts):
+ * pieces passed before it keep the rate they were passed at. Stock value
+ * already booked stays, as a bill's rate difference does. Billed or waived
+ * charges are left alone.
  */
-export async function rerateOrder(tx: Tx, orderId: string, byWhom: string) {
+export async function rerateOrder(tx: Tx, orderId: string, byWhom: string, opts: { from?: Date | null } = {}) {
   const charges = await tx.jobWorkCharge.findMany({
     where: { orderId, waived: false, source: { not: 'LUMP_SUM' }, basis: { not: 'LUMP_SUM' } },
-    select: { id: true, rate: true, qty: true, orderLineId: true, billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { id: true }, take: 1 } },
+    select: { id: true, rate: true, qty: true, basis: true, chargeDate: true, orderLineId: true, billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { id: true }, take: 1 } },
   })
   let filled = 0
   let moved = 0
+  let kept = 0
   for (const c of charges) {
     if (c.billings.length) continue
     // A floor order's charges have no line: the order's own rate (Phase 5).
     const terms = c.orderLineId ? await chargeTerms(tx, c.orderLineId) : await orderChargeTerms(tx, orderId)
     if (terms.rate == null) continue
     if (c.rate != null && Number(c.rate) === terms.rate) continue
-    await tx.jobWorkCharge.update({ where: { id: c.id }, data: { rate: terms.rate, amount: round2(Number(c.qty) * terms.rate) } })
+    if (c.rate != null && opts.from && c.chargeDate < opts.from) {
+      kept++
+      continue
+    }
+    // Priced on the quantity it was charged at; stitches never recorded leave it without an amount.
+    const amount = c.basis === 'PER_1000_STITCHES' && !(Number(c.qty) > 0) ? null : round2(Number(c.qty) * terms.rate)
+    await tx.jobWorkCharge.update({ where: { id: c.id }, data: { rate: terms.rate, amount } })
     if (c.rate == null) {
       filled++
       await addLateValue(tx, c.id, `${terms.orderNumber}: rate set by ${byWhom} — the job work charge goes into what is still in stock`)
@@ -375,7 +439,7 @@ export async function rerateOrder(tx: Tx, orderId: string, byWhom: string) {
     await spreadLumpSum(tx, lump.id)
     filled++
   }
-  return { filled, moved }
+  return { filled, moved, kept }
 }
 
 /**
@@ -402,18 +466,28 @@ async function spreadLumpSum(tx: Tx, lumpId: string) {
   return added
 }
 
-/** What is still out on an order's challans, and what of it waits for inspection. */
+/**
+ * What is still out on an order's challans, what of it waits for inspection,
+ * and what inspection held for rework that has not gone back yet.
+ */
 async function openOn(tx: Tx, orderId: string) {
   const challans = await tx.jobWorkChallan.findMany({ where: { orderId, status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } }, select: { id: true } })
   let out = 0
   for (const c of challans) out += (await stillOut(tx, c.id)).reduce((t, o) => t + Math.max(0, o.outstanding), 0)
   const toInspect = await tx.jobWorkReturnLine.count({ where: { inspectionStatus: 'TO_INSPECT', orderLine: { orderId }, jobWorkReturn: { cancelledAt: null } } })
-  return { out: round3(out), toInspect }
+  let reworkHeld = 0
+  const anyRework = await tx.jobWorkInspectionLine.findFirst({ where: { reworkQty: { gt: 0 }, inspection: { cancelledAt: null }, returnLine: { orderLine: { orderId }, jobWorkReturn: { cancelledAt: null } } }, select: { returnLine: { select: { jobWorkReturn: { select: { jobWorkerId: true } } } } } })
+  if (anyRework) {
+    const { reworkHeld: heldList } = await import('./inspect.service')
+    reworkHeld = round3((await heldList(tx, { jobWorkerId: anyRework.returnLine.jobWorkReturn.jobWorkerId })).filter((h) => h.order?.id === orderId).reduce((t, h) => t + h.held, 0))
+  }
+  return { out: round3(out), toInspect, reworkHeld }
 }
 
 /**
- * A lump-sum order charges once, when nothing is out and nothing waits for
- * inspection (R30), and the lump is spread over its pieces as a late rate is.
+ * A lump-sum order charges once, when nothing is out, nothing waits for
+ * inspection and nothing is held for rework (R30), and the lump is spread over
+ * its pieces as a late rate is.
  */
 export async function chargeLumpSumIfDone(tx: Tx, orderId: string) {
   const o = await tx.jobWorkOrder.findUnique({ where: { id: orderId }, select: { id: true, rateBasis: true, rate: true, vendorId: true, source: true, lines: { select: { id: true }, take: 1 } } })
@@ -422,7 +496,7 @@ export async function chargeLumpSumIfDone(tx: Tx, orderId: string) {
   const sent = await tx.jobWorkChallan.count({ where: { orderId, status: { notIn: ['CANCELLED', 'PENDING_APPROVAL'] } } })
   if (!sent) return null
   const open = await openOn(tx, orderId)
-  if (open.out > 0 || open.toInspect > 0) return null
+  if (open.out > 0 || open.toInspect > 0 || open.reworkHeld > 0) return null
   const lump = await tx.jobWorkCharge.create({
     data: {
       orderId,
@@ -443,9 +517,37 @@ export async function chargeLumpSumIfDone(tx: Tx, orderId: string) {
 }
 
 /**
+ * A lump-sum order that is no longer done — a receipt or an inspection undone,
+ * goods out again — loses its lump: it is charged again when the order is done
+ * again. Its pieces' shares go back to nothing; value already put into stock
+ * stays there, and the next spread adds only what is above it. Refused once
+ * the lump is billed; a waived lump stays waived.
+ */
+export async function undoLumpSumIfReopened(tx: Tx, orderId: string) {
+  const lump = await tx.jobWorkCharge.findFirst({
+    where: { orderId, source: 'LUMP_SUM', waived: false },
+    select: { id: true, order: { select: { orderNumber: true } }, billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { purchaseInvoice: { select: { billNumber: true, supplierInvoiceNo: true } } }, take: 1 } },
+  })
+  if (!lump) return false
+  const open = await openOn(tx, orderId)
+  if (!(open.out > 0 || open.toInspect > 0 || open.reworkHeld > 0)) return false
+  const bill = lump.billings[0]?.purchaseInvoice
+  if (bill) {
+    throw new AppError(
+      `The lump sum on ${lump.order.orderNumber} is billed on ${bill.billNumber}${bill.supplierInvoiceNo ? ` (their ${bill.supplierInvoiceNo})` : ''}, and this would open the order again. Cancel that bill first.`,
+      409,
+      'LUMP_SUM_BILLED',
+    )
+  }
+  await tx.jobWorkCharge.updateMany({ where: { orderId, basis: 'LUMP_SUM', source: { not: 'LUMP_SUM' } }, data: { amount: 0 } })
+  await dropCharges(tx, { id: lump.id })
+  return true
+}
+
+/**
  * Close the order (R38): nothing still out (write it off as lost first —
- * close by hand), nothing waiting for inspection, every charge billed or
- * waived, every proposal decided. Short-closed when less went out than
+ * close by hand), nothing waiting for inspection or held for rework, every
+ * charge billed or waived, every proposal decided. Short-closed when less went out than
  * planned or anything was written off as lost; closed otherwise.
  */
 export async function closeOrder(tx: Tx, orderId: string, userId: string) {
@@ -458,6 +560,7 @@ export async function closeOrder(tx: Tx, orderId: string, userId: string) {
   const open = await openOn(tx, orderId)
   if (open.out > 0) throw new AppError(`${open.out} is still out at the job worker on ${o.orderNumber}. Receive it, or close its challan by hand (written off as lost), first.`, 409, 'STILL_OUT')
   if (open.toInspect > 0) throw new AppError(`${open.toInspect} ${open.toInspect === 1 ? 'line waits' : 'lines wait'} for inspection on ${o.orderNumber}. Inspect first.`, 409, 'TO_INSPECT')
+  if (open.reworkHeld > 0) throw new AppError(`${open.reworkHeld} held for rework on ${o.orderNumber} ${open.reworkHeld === 1 ? 'has' : 'have'} not gone back to the job worker. Send ${open.reworkHeld === 1 ? 'it' : 'them'} back for rework first.`, 409, 'REWORK_HELD')
   await chargeLumpSumIfDone(tx, orderId)
   const charges = await tx.jobWorkCharge.findMany({ where: { orderId, waived: false }, select: { id: true, qty: true, rate: true } })
   const billed = await unbilledOf(tx, charges.map((c) => c.id))
