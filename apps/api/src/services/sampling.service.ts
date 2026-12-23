@@ -26,7 +26,8 @@ export const storeLineStores: Prisma.WarehouseWhereInput = {
   kind: { notIn: [...NOT_OFFERED_KINDS, ...STORE_LINE_REFUSED_KINDS] },
 }
 import { checkRouteSteps, routingsFor } from './route.service'
-import { nextBomVersion } from './bom.service'
+import { assertVersionFree, costBom, materialByColour, nextVersionAfter, priceBomLines, toLineCreate } from './bom.service'
+import { bomColoursOf, bomForAnyColour } from '../lib/bomColours'
 import { assertContractorsFit } from './routing.service'
 import { liveSampleOrders, sampleOrderLine, sampleOrderSelect } from './sampleSourcing.service'
 import { MAKING_COST_ACTIONS, actOnMaking, makingSteps, syncMaking } from './sampleMaking.service'
@@ -90,6 +91,8 @@ function fail(message: string, code = 'SAMPLE_RULE'): never {
   throw new AppError(message, 409, code)
 }
 const json = (value: unknown) => JSON.parse(JSON.stringify(value)) as Prisma.InputJsonValue
+const joinAnd = (list: string[]) =>
+  list.length < 2 ? (list[0] ?? '') : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
 const n = (v: unknown) => Number(v)
 const round3 = (v: number) => Math.round(v * 1000) / 1000
 const round2 = (v: number) => Math.round(v * 100) / 100
@@ -283,6 +286,8 @@ export async function sampleDetail(
           sizes: l.sizes.map((z) => ({ sizeId: z.sizeId, qtyPerUnit: n(z.qtyPerUnit) })),
           // The colours it is for: none = every colour (a colour-wise BOM, 21 Dec 2026).
           colors: l.colors,
+          // Whether it has a rate, which the sample's row then follows (LD-547); not the rate itself.
+          rated: n(l.unitCost) > 0,
         })),
       },
     ])
@@ -1569,19 +1574,60 @@ export async function actOnSample(
       if (!userCan(actor, 'masters.bom', 'create')) fail('Making a BOM needs Masters → BOM rights.', 'FORBIDDEN')
       const styleId = request.styleId
       if (!styleId) fail('Make or link the style first: the BOM is the style’s.', 'NO_STYLE')
-      const typed = currentLines(round).filter((l) => l.itemId)
+      const listed = currentLines(round)
+      const typed = listed.filter((l) => l.itemId)
       if (!typed.length) fail('This round has no material lines to make a BOM from.', 'NO_LINES')
+      // A BOM line takes how much one piece needs, as Masters asks (LD-547): name the lines without it.
+      const unsized = listed.flatMap((l, i) => (l.itemId && !(Number(l.qtyPerPiece) > 0) ? [`Line ${i + 1}`] : []))
+      if (unsized.length)
+        fail(
+          `${joinAnd(unsized)} ${unsized.length === 1 ? 'says' : 'say'} nothing about how much one piece takes. Enter it, or remove ${unsized.length === 1 ? 'the line' : 'those lines'}, then make the BOM.`,
+          'NO_QTY'
+        )
       const made = spec.colours
         .filter((c) => c.colour.trim() && c.sizes.some((z) => Number(z.qty) > 0))
         .map((c) => c.colour)
+      const isMade = (c: string) => made.some((m) => m.toLowerCase() === c.toLowerCase())
+      // A colour with no pieces is not made in this round, so its lines go into no BOM: said, not lost quietly.
+      const unmade = typed.filter((l) => l.colour && !isMade(l.colour))
+      if (unmade.length) {
+        const colours = [...new Set(unmade.map((l) => l.colour!))]
+        after.warnings = [
+          ...(after.warnings ?? []),
+          `${joinAnd(colours)} ${colours.length === 1 ? 'has' : 'have'} no pieces in this round, so ${unmade.length === 1 ? 'its line was' : `${unmade.length} lines for ${colours.length === 1 ? 'it' : 'them'} were`} left out of the BOM: ${joinAnd(unmade.map((l) => `${l.component.trim() || 'a material'} (${l.colour})`))}.`,
+        ]
+      }
       const groups = typed.every((l) => !l.colour)
         ? [{ colours: made, lines: typed }]
         : made
             .map((c) => ({ colours: [c], lines: typed.filter((l) => !l.colour || l.colour.toLowerCase() === c.toLowerCase()) }))
             .filter((g) => g.lines.length)
+      const styleCode = request.style?.code ?? 'This style'
       const refs: SampleRoundBom[] = []
       for (const g of groups) {
-        const version = await nextBomVersion(tx, styleId!, g.colours[0] ?? null)
+        // Priced, costed, versioned and audited as Masters makes a BOM (LD-547): the same arithmetic,
+        // the same lock, and a version no other BOM for any of its colours has.
+        const { priced } = await priceBomLines(
+          tx,
+          g.lines.map((l, i) => ({
+            componentItemId: l.itemId,
+            component: l.component.trim() || null,
+            departmentId: l.departmentId,
+            qtyPerUnit: l.qtyPerPiece,
+            wastagePercent: l.wastagePct,
+            unitCost: l.estRate,
+            sortOrder: i,
+          }))
+        )
+        const { header } = materialByColour(priced, g.colours)
+        const costing = costBom(header, [])
+        await tx.$queryRaw`SELECT 1 AS locked FROM pg_advisory_xact_lock(hashtextextended(${styleId + ':' + (g.colours[0] ?? '')}, 0))`
+        const taken = await tx.bOM.findMany({
+          where: { styleId: styleId!, ...(g.colours.length ? bomForAnyColour(g.colours) : { color: null }) },
+          select: { version: true },
+        })
+        const version = nextVersionAfter(taken.map((b) => b.version))
+        await assertVersionFree(tx, styleId!, g.colours, version, styleCode)
         const bom = await tx.bOM.create({
           data: {
             styleId: styleId!,
@@ -1590,31 +1636,48 @@ export async function actOnSample(
             colors: g.colours,
             status: 'DRAFT',
             notes: `Made from sample ${request.number} round ${round.revision}'s material lines.`,
-            lines: {
-              create: g.lines.map((l, i) => {
-                const effective = Math.round(l.qtyPerPiece * (1 + l.wastagePct / 100) * 10000) / 10000
-                return {
-                  componentItemId: l.itemId,
-                  component: l.component.trim() || null,
-                  departmentId: l.departmentId,
-                  qtyPerUnit: l.qtyPerPiece,
-                  wastagePercent: l.wastagePct,
-                  effectiveQty: effective,
-                  unitCost: l.estRate,
-                  totalCost: l.estRate === null ? null : Math.round(effective * l.estRate * 10000) / 10000,
-                  sortOrder: i,
-                }
-              }),
-            },
+            createdById: actor.id,
+            updatedById: actor.id,
+            totalCost: header,
+            labourCost: costing.labourCost,
+            jobWorkCost: costing.jobWorkCost,
+            overheadCost: costing.overheadCost,
+            costPerPiece: costing.costPerPiece,
+            lines: { create: priced.map(toLineCreate) },
           },
         })
-        refs.push({ bomId: bom.id, version, colours: g.colours })
+        after.mastersAudit = [...(after.mastersAudit ?? []), { action: 'CREATE', entityType: 'BOM', entityId: bom.id, after: bom }]
+        refs.push({ bomId: bom.id, version, colours: bomColoursOf(bom) })
       }
-      // What was set for this sample stays where a line is found again in its BOM.
-      const previous = typed.map((l) => ({
-        ...l,
-        bomId: (refs.find((r) => !l.colour || r.colours.some((c) => c.toLowerCase() === l.colour!.toLowerCase())) ?? refs[0]).bomId,
-      }))
+      // What was set on each typed line stays on every row its BOM gives (LD-547): the row's
+      // colour and part as the BOM gives them, the line's own row kept for the first.
+      const parts = new Map(
+        (
+          await tx.item.findMany({
+            where: { id: { in: [...new Set(typed.map((l) => l.itemId))] } },
+            select: { id: true, category: { select: { name: true } } },
+          })
+        ).map((i) => [i.id, i.category?.name?.trim() || 'Material'])
+      )
+      const claimed = new Set<string>()
+      const previous = groups.flatMap((g, at) => {
+        const rowColours: Array<string | null> = made.every((c) => g.colours.some((x) => x.toLowerCase() === c.toLowerCase()))
+          ? [null]
+          : g.colours
+        return g.lines.flatMap((l) =>
+          rowColours.map((colour) => {
+            const id = l.id && !claimed.has(l.id) ? l.id : undefined
+            if (id) claimed.add(id)
+            return {
+              ...l,
+              id,
+              bomId: refs[at].bomId,
+              colour,
+              component: l.component.trim() || parts.get(l.itemId) || 'Material',
+            }
+          })
+        )
+      })
       const nextSpec = { ...spec, boms: refs }
       const built = await fromRoundBoms(tx, nextSpec, styleId, previous, undefined)
       const materials = await syncBomRows(tx, round, nextSpec, built!.materials, {
@@ -2473,6 +2536,19 @@ export async function actOnSample(
             `${style.code} has been sampled in its current size run, so the run stays. Make another style for a new run.`,
             'STYLE_SIZE_RUN_IN_USE'
           )
+        // A draft BOM giving quantities by size keeps the run too, by the Masters rule (LD-547).
+        const sized = await tx.bOM.count({
+          where: {
+            styleId: style.id,
+            status: { not: 'OBSOLETE' },
+            OR: [{ baseSizeId: { not: null } }, { lines: { some: { sizes: { some: {} } } } }],
+          },
+        })
+        if (sized)
+          fail(
+            `${sized} ${sized === 1 ? 'BOM' : 'BOMs'} for ${style.code} ${sized === 1 ? 'gives' : 'give'} quantities by size in the current size run. Changing the run would leave ${sized === 1 ? 'it' : 'them'} pointing at sizes the style no longer has. Clear the per-size quantities first, or make a new style for the new run.`,
+            'STYLE_SIZE_RUN_IN_USE'
+          )
         await assertSizeRun(tx, d.sizeGroupId)
       }
       if (d.colors) {
@@ -2494,6 +2570,21 @@ export async function actOnSample(
             `${lost.join(', ')} ${lost.length === 1 ? 'has' : 'have'} been sampled in a released round, so ${lost.length === 1 ? 'it stays' : 'they stay'} on the style. Colours can still be added.`,
             'STYLE_COLOUR_IN_USE'
           )
+        // A colour a BOM is for stays on the style, by the Masters rule (LD-547).
+        const removed = style.colors.filter((c) => !kept.has(c.toLowerCase()))
+        if (removed.length) {
+          const boms = await tx.bOM.findMany({
+            where: { styleId: style.id, status: { not: 'OBSOLETE' }, ...bomForAnyColour(removed) },
+            select: { color: true, colors: true },
+          })
+          const gone = new Set(removed.map((c) => c.toLowerCase()))
+          const named = [...new Set(boms.flatMap((b) => bomColoursOf(b)).filter((c) => gone.has(c.toLowerCase())))]
+          if (named.length)
+            fail(
+              `${style.code} has a BOM for ${joinAnd(named)}. Take ${named.length === 1 ? 'that colour' : 'those colours'} off the BOM, or make it obsolete, before taking ${named.length === 1 ? 'it' : 'them'} off the style.`,
+              'STYLE_COLOUR_IN_USE'
+            )
+        }
       }
       // By the Masters rules, as the Masters style form saves (14 Dec 2026): a colour or
       // list word the style already had may stay as it was.

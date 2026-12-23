@@ -2178,12 +2178,28 @@ function BomFormWindow({
     }
   }
 
-  /** A copy of the approved BOM as the next version, a draft: what the change is saved into. */
-  const reviseFrom = async (b: Bom) => {
-    const res = await api.post<SaveResponse>(`/masters/bom/${b.id}/copy`, { version: await nextBomVersion(b) })
+  /**
+   * The next version of a BOM kept as it is (approved, or a released sample round's record),
+   * made with its changes in one save (LD-547): Masters makes it from this one, or refuses it
+   * whole, so a refused change leaves no unused version behind. What the form holds is saved;
+   * `costLines` replaces the costing, else the costing of the one it comes from is kept.
+   */
+  const saveNextVersion = async (b: Bom, costLines?: Array<Record<string, unknown>>) => {
+    const res = await api.post<SaveResponse>('/masters/bom', {
+      styleId: b.styleId,
+      copiedFromId: b.id,
+      version: await nextBomVersion(b),
+      color: colours[0] ?? b.color,
+      colors: colours,
+      notes,
+      lines: payloadOf(lines),
+      baseSizeId: baseSizeId || null,
+      routingId: routingId || null,
+      ...(costLines ? { costLines } : {}),
+    })
     setCurrent(res.data)
     setRevisedFrom(b.version)
-    return { draft: res.data, from: b.version }
+    return { res, from: b.version }
   }
 
   /*
@@ -2362,9 +2378,7 @@ function BomFormWindow({
         return
       }
       void run(async () => {
-        const { draft, from } = await reviseFrom(current!)
-        const res = await api.patch<SaveResponse>(`/masters/bom/${draft.id}`, { notes, lines: payloadLines, colors: colours, baseSizeId: baseSizeId || null, routingId: routingId || null })
-        setCurrent(res.data)
+        const { res, from } = await saveNextVersion(current!)
         saved(res)
         if (then === 'close') {
           draftSaved(res.data)
@@ -2452,9 +2466,7 @@ function BomFormWindow({
         return
       }
       void run(async () => {
-        const { draft, from } = await reviseFrom(current!)
-        const res = await api.patch<SaveResponse>(`/masters/bom/${draft.id}`, { costLines: payload })
-        setCurrent(res.data)
+        const { res, from } = await saveNextVersion(current!, payload)
         saved(res)
         takePrices(res.data)
         setNotice(`Saved as v${res.data.version}, a new draft. v${from} stays in use until v${res.data.version} is approved.`)

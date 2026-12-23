@@ -4478,8 +4478,9 @@ router.post('/bom', requirePermission(MODULE, 'create'), async (req: AuthRequest
   const source = copiedFromId ? await prisma.bOM.findUnique({ where: { id: copiedFromId }, include: bomInclude }) : null
   if (copiedFromId && !source) throw new AppError('Source BOM not found', 404, 'NOT_FOUND')
   assertMayCost(req, costLines)
-  let copyBaseSize = baseSizeId ?? (source?.baseSizeId ?? null)
-  const copyRouting = routingId ?? (source?.styleId === styleId ? source.routingId : null)
+  // Left out, the source's; sent as null, none: a new version saved in one call may clear them (LD-547).
+  let copyBaseSize = baseSizeId !== undefined ? baseSizeId : (source?.baseSizeId ?? null)
+  const copyRouting = routingId !== undefined ? routingId : (source?.styleId === styleId ? source.routingId : null)
   if (source && source.styleId !== styleId) {
     const target = await prisma.style.findUnique({ where: { id: styleId }, select: { sizeGroupId: true } })
     const sourceSizes = new Map(source.lines.flatMap(l => l.sizes.map(s => [s.sizeId, s.size.code] as const)))
