@@ -16,13 +16,18 @@ function round2(n: number): number {
 
 /**
  * One line of an advance's rewritten voucher — the same shape as posting's
- * own `PlanRef`, so `posting.service.ts` can push these straight into a
- * line's `refs` without translating them.
+ * own `PlanRef` in `accounts/posting.service.ts`: `billDate` is an India day
+ * as a `'YYYY-MM-DD'` string (what `istDay(...)` returns there), not a
+ * `Date`, because every real `PlanRef` is built that way and a `Date` is not
+ * assignable where `PlanLine.refs: PlanRef[]` expects one. This file stays
+ * import-free, so callers (the advance service, then `posting.service.ts` in
+ * Task 4) are the ones who call `istDay` before passing dates in here.
  */
 export type AdvanceRef = {
   kind: 'AGAINST_REF' | 'ADVANCE'
   billNo: string
-  billDate: Date
+  /** An India day, 'YYYY-MM-DD' — already converted by the caller. */
+  billDate: string
   dueDate: null
   /** Signed like a voucher line: debit positive. */
   amount: number
@@ -39,8 +44,8 @@ export type AdvanceRef = {
  * stray ADVANCE line from floating-point noise.
  */
 export function advanceRefs(
-  a: { paymentNumber: string; date: Date; gross: number },
-  setOffs: Array<{ billNo: string; billDate: Date; amount: number }>
+  a: { paymentNumber: string; date: string; gross: number },
+  setOffs: Array<{ billNo: string; billDate: string; amount: number }>
 ): AdvanceRef[] {
   const refs: AdvanceRef[] = setOffs.map((s) => ({
     kind: 'AGAINST_REF',
