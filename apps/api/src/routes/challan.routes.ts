@@ -155,16 +155,17 @@ async function defaultStore(itemIds: string[], owner: ReturnType<typeof ownerFor
  * stock check refuses them on a typed challan — so the form counts them apart
  * from the loose pieces rather than offering what cannot go.
  */
-async function sealedInCartons(itemIds: string[], warehouseId: string) {
+async function sealedInCartons(itemIds: string[], warehouseId: string, owner: { ownership: 'OWNED' | 'CUSTOMER_OWNED'; ownerCustomerId: string | null }) {
   const lines = await prisma.fgCartonLine.findMany({
-    where: { itemId: { in: itemIds }, carton: { status: 'PACKED', warehouseId } },
-    select: { itemId: true, sizeId: true, grade: true, qty: true, carton: { select: { code: true } } },
+    where: { itemId: { in: itemIds }, carton: { status: { in: ['PACKED', 'OPEN'] }, warehouseId, ownership: owner.ownership, ownerCustomerId: owner.ownerCustomerId } },
+    select: { itemId: true, sizeId: true, grade: true, qty: true, outQty: true, carton: { select: { code: true } } },
   })
   const held = new Map<string, { qty: number; codes: string[] }>()
   for (const l of lines) {
+    if (l.qty <= l.outQty) continue
     const key = `${l.itemId}|${l.sizeId}|${l.grade}`
     const hit = held.get(key) ?? { qty: 0, codes: [] }
-    hit.qty += l.qty
+    hit.qty += l.qty - l.outQty
     if (!hit.codes.includes(l.carton.code)) hit.codes.push(l.carton.code)
     held.set(key, hit)
   }
@@ -239,11 +240,8 @@ router.get('/prepare', requirePermission(MODULE, 'view'), async (req, res) => {
   const moLines = await prisma.mOLine.findMany({ where: { soLineId: { in: order.lines.map((l) => l.id) } }, select: { id: true, soLineId: true } })
   const net = moLines.length ? await netSizeChanges(prisma, { moLineId: { in: moLines.map((m) => m.id) } }) : () => 0
   const gainedOf = (soLineId: string, sizeId: string) => Math.max(0, moLines.filter((m) => m.soLineId === soLineId).reduce((t, m) => t + net(m.id, sizeId), 0))
-  // Only our own pieces are held by a carton, as in the stock check.
-  const sealed =
-    warehouseId && owner.ownership === 'OWNED'
-      ? await sealedInCartons(order.lines.map((l) => l.itemId), warehouseId)
-      : () => ({ qty: 0, codes: [] as string[] })
+  // Pieces held by a carton, ours or the customer's, as in the stock check.
+  const sealed = warehouseId ? await sealedInCartons(order.lines.map((l) => l.itemId), warehouseId, owner) : () => ({ qty: 0, codes: [] as string[] })
   const held = warehouseId ? await heldOnDrafts(order.lines.map((l) => l.itemId), warehouseId, owner, dcId) : () => ({ qty: 0, on: [] as string[] })
 
   // Job work: which of the customer's rolls each garment was made from, from production.
@@ -447,7 +445,7 @@ async function draftReady(dc: {
   if (!dc.warehouseId || !dc.lines.length) return false
   const owner = ownerFor({ isJobWork: dc.so.isJobWork, customerId: dc.customerId ?? '' })
   const itemIds = dc.lines.map((l) => l.itemId).filter((x): x is string => !!x)
-  const sealed = owner.ownership === 'OWNED' ? await sealedInCartons(itemIds, dc.warehouseId) : () => ({ qty: 0, codes: [] as string[] })
+  const sealed = await sealedInCartons(itemIds, dc.warehouseId, owner)
   for (const l of dc.lines) {
     if (!l.itemId) continue
     const grade = l.grade === 'B' ? 'B' : 'A'

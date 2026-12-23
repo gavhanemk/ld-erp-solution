@@ -53,16 +53,23 @@ export type CartonFull = Prisma.FgCartonGetPayload<{ include: typeof cartonInclu
 
 const spotKey = (itemId: string, warehouseId: string, sizeId: string, grade: string) => `${itemId}|${warehouseId}|${sizeId}|${grade}`
 
+/** Whose goods a carton holds: ours, or one customer's (job work). */
+export type CartonOwner = { ownership: 'OWNED' | 'CUSTOMER_OWNED'; ownerCustomerId: string | null }
+export const OURS: CartonOwner = { ownership: 'OWNED', ownerCustomerId: null }
+
 /**
  * Pieces sealed in cartons still in their store, by item, store, size and
- * grade. Cartons loaded on `exceptDcId` are left out: they leave on it.
+ * grade: what is still inside cartons packed or open (packed less taken out),
+ * of one owner — ours unless said. Cartons loaded on `exceptDcId` are left
+ * out: they leave on it.
  */
-export async function packedBySpot(tx: Prisma.TransactionClient, itemIds: string[], exceptDcId?: string | null) {
+export async function packedBySpot(tx: Prisma.TransactionClient, itemIds: string[], exceptDcId?: string | null, owner: CartonOwner = OURS) {
   if (!itemIds.length) return new Map<string, number>()
   const rows = await tx.$queryRaw<Array<{ itemId: string; warehouseId: string; sizeId: string; grade: string; brandId: string | null; qty: number }>>`
-    SELECT l."itemId", c."warehouseId", l."sizeId", l.grade, c."brandId", SUM(l.qty)::float8 AS qty
+    SELECT l."itemId", c."warehouseId", l."sizeId", l.grade, c."brandId", SUM(l.qty - l."outQty")::float8 AS qty
     FROM ld_erp.fg_carton_lines l JOIN ld_erp.fg_cartons c ON c.id = l."cartonId"
-    WHERE c.status::text = 'PACKED' AND l."itemId" = ANY(${itemIds}::text[])
+    WHERE c.status::text IN ('PACKED', 'OPEN') AND l."itemId" = ANY(${itemIds}::text[])
+      AND c.ownership::text = ${owner.ownership} AND c."ownerCustomerId" IS NOT DISTINCT FROM ${owner.ownerCustomerId}::text
       AND (c."dcId" IS NULL OR c."dcId" <> ${exceptDcId ?? ''})
     GROUP BY 1, 2, 3, 4, 5`
   // By spot, every share together; and by spot and share, as `${spotKey(...)}#${brandId}` (multi-brand phase 5).
@@ -132,10 +139,11 @@ export async function packCarton(
   // Packed for an order: an order still open, with every item in the carton on it.
   let soNumber: string | null = null
   let orderBrand: string | null = null
+  let owner: CartonOwner = OURS
   if (input.soId) {
     const order = await tx.salesOrder.findUnique({
       where: { id: input.soId },
-      select: { soNumber: true, status: true, isJobWork: true, brand: { select: { id: true, type: true } }, lines: { select: { itemId: true } } },
+      select: { soNumber: true, status: true, isJobWork: true, customerId: true, brand: { select: { id: true, type: true } }, lines: { select: { itemId: true } } },
     })
     if (!order) throw new AppError('That sales order does not exist.', 404, 'NOT_FOUND')
     if (!['CONFIRMED', 'IN_PRODUCTION', 'PARTIALLY_DISPATCHED'].includes(order.status)) {
@@ -145,13 +153,15 @@ export async function packCarton(
     if (off) throw new AppError(`${itemOf.get(off.itemId)!.code} is not on ${order.soNumber}.`, 400, 'NOT_ON_ORDER')
     soNumber = order.soNumber
     if (!order.isJobWork && order.brand && order.brand.type !== 'CUSTOM') orderBrand = order.brand.id
+    // Job work (23 Dec 2026): the carton holds the customer's own goods, booked in as theirs.
+    if (order.isJobWork) owner = { ownership: 'CUSTOMER_OWNED', ownerCustomerId: order.customerId }
   }
 
   // What is free to pack: the store's pieces under their stock lock, less those already sealed.
   for (const l of lines) {
-    await lockedBalanceOf(tx, { itemId: l.itemId, warehouseId: input.warehouseId, sizeId: l.sizeId, grade: l.grade, ownership: 'OWNED', ownerCustomerId: null })
+    await lockedBalanceOf(tx, { itemId: l.itemId, warehouseId: input.warehouseId, sizeId: l.sizeId, grade: l.grade, ...owner })
   }
-  const packed = await packedBySpot(tx, [...new Set(lines.map((l) => l.itemId))])
+  const packed = await packedBySpot(tx, [...new Set(lines.map((l) => l.itemId))], undefined, owner)
   /*
    * Multi-brand phase 5: a carton seals one share's pieces. For an order, its
    * brand's own when they cover every line, else central stock's; for no
@@ -159,7 +169,7 @@ export async function packCarton(
    * brand's earmark is never sealed for an order.
    */
   const freeIn = async (brandId: string | null, l: (typeof lines)[number]) => {
-    const b = await balanceOf(tx, { itemId: l.itemId, warehouseId: input.warehouseId, sizeId: l.sizeId, grade: l.grade, ownership: 'OWNED', ownerCustomerId: null, brandId })
+    const b = await balanceOf(tx, { itemId: l.itemId, warehouseId: input.warehouseId, sizeId: l.sizeId, grade: l.grade, ...owner, brandId })
     return Math.max(0, b.qty - (packed.get(`${spotKey(l.itemId, input.warehouseId, l.sizeId, l.grade)}#${brandId ?? ''}`) ?? 0))
   }
   const covers = async (brandId: string | null) => {
@@ -167,7 +177,9 @@ export async function packCarton(
     return true
   }
   let share: string | null | undefined
-  if (orderBrand && (await covers(orderBrand))) share = orderBrand
+  // A customer's goods are on no brand's share.
+  if (owner.ownership === 'CUSTOMER_OWNED') share = null
+  else if (orderBrand && (await covers(orderBrand))) share = orderBrand
   else if (await covers(null)) share = null
   else if (!input.soId) {
     for (const b of await tx.brand.findMany({ where: { type: { not: 'CUSTOM' } }, select: { id: true } })) {
@@ -179,7 +191,7 @@ export async function packCarton(
   }
   for (const l of lines) {
     const k = spotKey(l.itemId, input.warehouseId, l.sizeId, l.grade)
-    const have = (await balanceOf(tx, { itemId: l.itemId, warehouseId: input.warehouseId, sizeId: l.sizeId, grade: l.grade, ownership: 'OWNED', ownerCustomerId: null })).qty
+    const have = (await balanceOf(tx, { itemId: l.itemId, warehouseId: input.warehouseId, sizeId: l.sizeId, grade: l.grade, ...owner })).qty
     const sealed = packed.get(k) ?? 0
     const free = share === undefined ? Math.max(0, have - sealed) : await freeIn(share, l)
     if (share === undefined && l.qty <= free + 1e-9) {
@@ -208,6 +220,8 @@ export async function packCarton(
       warehouseId: input.warehouseId,
       soId: input.soId ?? null,
       brandId: share ?? null,
+      ownership: owner.ownership,
+      ownerCustomerId: owner.ownerCustomerId,
       notes: input.notes?.trim() || null,
       createdById: userId,
       lines: { create: lines.map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, grade: l.grade, qty: l.qty })) },

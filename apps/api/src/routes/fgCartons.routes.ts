@@ -10,10 +10,12 @@ import {
   cartonInclude,
   dispatchCartons,
   openCarton,
+  OURS,
   packCarton,
   packedBySpot,
   removeCartonFromChallan,
   type CartonFull,
+  type CartonOwner,
 } from '../services/fgCarton.service'
 
 /*
@@ -103,10 +105,15 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
 router.get('/stock', requirePermission(MODULE, 'view'), async (req, res) => {
   const warehouseId = typeof req.query.warehouseId === 'string' ? req.query.warehouseId : ''
   if (!warehouseId) throw new AppError('Pick the store.', 400, 'NO_STORE')
+  // For a job-work order, the customer's own goods (23 Dec 2026); otherwise ours.
+  const soId = typeof req.query.soId === 'string' ? req.query.soId : ''
+  const jobWork = soId ? await prisma.salesOrder.findUnique({ where: { id: soId }, select: { isJobWork: true, customerId: true } }) : null
+  const owner: CartonOwner = jobWork?.isJobWork ? { ownership: 'CUSTOMER_OWNED', ownerCustomerId: jobWork.customerId } : OURS
   const rows = await prisma.$queryRaw<Array<{ itemId: string; sizeId: string; grade: string; qty: number }>>`
     SELECT l."itemId", l."sizeId", l.grade, SUM(l."inQty" - l."outQty")::float8 AS qty
     FROM ld_erp.stock_ledger l JOIN ld_erp.items i ON i.id = l."itemId"
-    WHERE l."warehouseId" = ${warehouseId} AND l.ownership::text = 'OWNED' AND l."sizeId" IS NOT NULL AND i.type::text = 'FINISHED_GOOD'
+    WHERE l."warehouseId" = ${warehouseId} AND l.ownership::text = ${owner.ownership} AND l."ownerCustomerId" IS NOT DISTINCT FROM ${owner.ownerCustomerId}::text
+      AND l."sizeId" IS NOT NULL AND i.type::text = 'FINISHED_GOOD'
     GROUP BY 1, 2, 3
     HAVING SUM(l."inQty" - l."outQty") > 0`
   const itemIds = [...new Set(rows.map((r) => r.itemId))]
@@ -116,7 +123,7 @@ router.get('/stock', requirePermission(MODULE, 'view'), async (req, res) => {
       select: { id: true, code: true, name: true, description: true, color: true, style: { select: { id: true, code: true, name: true } } },
     }),
     prisma.size.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.sizeId))] } }, select: { id: true, code: true, sequence: true } }),
-    packedBySpot(prisma, itemIds),
+    packedBySpot(prisma, itemIds, undefined, owner),
   ])
   const sizeOf = new Map(sizes.map((z) => [z.id, z]))
   const out = items
