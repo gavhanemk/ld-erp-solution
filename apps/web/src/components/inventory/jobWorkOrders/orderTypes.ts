@@ -4,7 +4,7 @@
  */
 
 export type OrderStatus = 'DRAFT' | 'RELEASED' | 'IN_PROGRESS' | 'OPEN' | 'COMPLETED' | 'SHORT_CLOSED' | 'CLOSED' | 'CANCELLED'
-export type RateBasis = 'PER_PIECE' | 'PER_DOZEN' | 'PER_METRE' | 'PER_KG' | 'LUMP_SUM'
+export type RateBasis = 'PER_PIECE' | 'PER_DOZEN' | 'PER_METRE' | 'PER_KG' | 'LUMP_SUM' | 'PER_1000_STITCHES'
 export type JobWorkMode = 'SAME_ITEM' | 'CONVERTS'
 
 export interface OrderItem {
@@ -172,7 +172,7 @@ export interface BackItem {
 /** One order line still out with a job worker (GET /inventory/job-work/receipts/pending). */
 export interface PendingLine {
   orderLineId: string
-  order: { id: string; orderNumber: string; process: string | null; mode: JobWorkMode; inspectionRequired: boolean; lossNormPct: number }
+  order: { id: string; orderNumber: string; process: string | null; mode: JobWorkMode; inspectionRequired: boolean; lossNormPct: number; rateBasis?: string }
   inputItem: BackItem
   outputItem: BackItem
   /** What comes back is fabric or pieces: which loss reasons apply to damage on it. */
@@ -287,6 +287,7 @@ export const BASIS_WORDS: Record<RateBasis, string> = {
   PER_METRE: 'a metre',
   PER_KG: 'a kg',
   LUMP_SUM: 'lump sum',
+  PER_1000_STITCHES: 'per 1,000 stitches',
 }
 
 /** "₹4.50 a piece", or null when there is no rate (or it is not shown). */

@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import type { LossPaidBy, Prisma } from '@prisma/client'
 import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { nextDocumentNumber } from '../../lib/docNumber'
@@ -9,6 +9,7 @@ import { placesOfItems } from '../unitQuantity.service'
 import { lossAgainstNorm, settleFigures, splitByWeight, spreadOverChallans } from './figures'
 import { kindOf, namedReasons } from './lossReasons'
 import { assertOurStore } from './ourStore'
+import { assertTheirChallanNew } from './theirChallan'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
 import { assertBalanceKept, lineLabel, makeNewRolls, planStickersBack, stickerLines, stickersBackSchema } from './rollsBack.service'
 
@@ -61,6 +62,11 @@ export const receiveBackSchema = z
           damagedNotReturnedQty: qty.optional(),
           /** Why damaged there and not returned: a reason from Masters → Loss Reasons; who pays comes with it. */
           damagedReasonId: z.string().min(1).optional().nullable(),
+          /** Came back but not good, on an order with no inspection: held apart (grade R), with why and so who pays. */
+          rejectedQty: qty.optional(),
+          rejectedReasonId: z.string().min(1).optional().nullable(),
+          /** What the pieces that came back weighed, on an order priced per kg of pieces. */
+          weightKg: z.number({ invalid_type_error: 'The weight has to be a number' }).positive('The weight is more than nothing').max(9_999_999).optional().nullable(),
           /** Input used, typed instead of worked out from the yield — with a reason. */
           actualUseQty: z.number().positive('Input used is more than nothing').max(9_999_999).optional().nullable(),
           actualUseReason: z.string().trim().max(300).optional().nullable(),
@@ -84,7 +90,7 @@ export const receiveBackSchema = z
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'actualUseReason'], message: 'Say why the input used differs from the yield — one line is enough.' })
       }
       const byRolls = l.stickers && (l.stickers.rolls.length || l.stickers.byCount || l.stickers.shorts.length)
-      if (!byRolls && ![l.receivedQty, l.unworkedQty ?? 0, l.processLossQty ?? 0, l.damagedNotReturnedQty ?? 0].some((n) => n > 0)) {
+      if (!byRolls && ![l.receivedQty, l.rejectedQty ?? 0, l.unworkedQty ?? 0, l.processLossQty ?? 0, l.damagedNotReturnedQty ?? 0].some((n) => n > 0)) {
         ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['lines', i, 'receivedQty'], message: 'Nothing on this line: type what came back.' })
       }
     })
@@ -113,7 +119,7 @@ export async function pendingFor(db: Tx, jobWorkerId: string) {
           outputItem: item,
           ownership: true,
           ownerCustomer: { select: { name: true } },
-          order: { select: { id: true, orderNumber: true, mode: true, inspectionRequired: true, lossNormPct: true, operation: { select: { name: true } } } },
+          order: { select: { id: true, orderNumber: true, mode: true, inspectionRequired: true, lossNormPct: true, rateBasis: true, operation: { select: { name: true } } } },
         },
       },
     },
@@ -155,7 +161,7 @@ export async function pendingFor(db: Tx, jobWorkerId: string) {
     const y = Number(ol.yieldPerInput)
     return {
       orderLineId: ol.id,
-      order: { id: ol.order.id, orderNumber: ol.order.orderNumber, process: ol.order.operation?.name ?? null, mode: ol.order.mode, inspectionRequired: ol.order.inspectionRequired, lossNormPct: Number(ol.order.lossNormPct) },
+      order: { id: ol.order.id, orderNumber: ol.order.orderNumber, process: ol.order.operation?.name ?? null, mode: ol.order.mode, inspectionRequired: ol.order.inspectionRequired, lossNormPct: Number(ol.order.lossNormPct), rateBasis: ol.order.rateBasis },
       inputItem: { id: ol.inputItem.id, code: ol.inputItem.code, name: ol.inputItem.name, color: ol.inputItem.color, uom: ol.inputItem.uom },
       outputItem: { id: ol.outputItem.id, code: ol.outputItem.code, name: ol.outputItem.name, color: ol.outputItem.color, uom: ol.outputItem.uom },
       /** What comes back is fabric or pieces: which loss reasons apply to damage on it. */
@@ -190,9 +196,9 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         yieldPerInput: true,
         inputItemId: true,
         outputItemId: true,
-        inputItem: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
-        outputItem: { select: { name: true, category: { select: { name: true, parent: { select: { name: true } } } } } },
-        order: { select: { id: true, orderNumber: true, vendorId: true, source: true, status: true, mode: true, lossNormPct: true, vendor: { select: { name: true } } } },
+        inputItem: { select: { name: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } },
+        outputItem: { select: { name: true, uom: { select: { symbol: true } }, category: { select: { name: true, parent: { select: { name: true } } } } } },
+        order: { select: { id: true, orderNumber: true, vendorId: true, source: true, status: true, mode: true, lossNormPct: true, inspectionRequired: true, rateBasis: true, vendor: { select: { name: true } } } },
       },
     })
     if (!ol) throw new AppError('That order line does not exist', 404, 'NOT_FOUND')
@@ -210,6 +216,8 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     if (l.challanLineId && !challanLines.length) throw new AppError(`That challan line is not out on ${ol.order.orderNumber}.`, 400, 'NOT_ON_ORDER')
     read.push({ l, ol, challanLines })
   }
+  // Their challan entered once against each order it settles.
+  await assertTheirChallanNew(tx, { jobWorkerId: worker.id, theirChallanNo: data.theirChallanNo, on: data.returnDate ?? new Date(), orderIds: read.map((r) => r.ol.order.id) })
   // One receipt at a time against what is out (E27): every challan this receipt may settle, then
   // their lines, each in id order (one lock order for every challan path), so two receipts — or a
   // receipt and a cancel — on the same challans queue rather than deadlock, and each counts what
@@ -224,6 +232,7 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   // Damaged there and not returned says why, and so who pays (Loss Reasons), as at inspection.
   const { reasons, check: reasonFor } = await namedReasons(tx, [
     ...read.map((r) => ((r.l.damagedNotReturnedQty ?? 0) > 0 ? r.l.damagedReasonId : null)),
+    ...read.map((r) => ((r.l.rejectedQty ?? 0) > 0 ? r.l.rejectedReasonId : null)),
     // By sticker: each roll's loss and damage, by count's loss, and each short cleared.
     ...read.flatMap((r) => [
       ...(r.l.stickers?.rolls ?? []).flatMap((x) => [x.lossReasonId, x.damagedReasonId]),
@@ -238,6 +247,25 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
   const before = await stickerLines(tx, read.flatMap((r) => r.challanLines.map((c) => c.id)))
   for (const { l, ol, challanLines } of read) {
     const name = ol.order.mode === 'CONVERTS' ? ol.outputItem.name : ol.inputItem.name
+    const backItem = ol.order.mode === 'CONVERTS' ? ol.outputItem : ol.inputItem
+    // Rejected as it came back: only where no inspection follows (an inspected order rejects at inspection).
+    const rejectedIn = l.rejectedQty ?? 0
+    if (rejectedIn > 0 && ol.order.inspectionRequired) throw new AppError(`${name} on ${ol.order.orderNumber} is inspected: reject pieces at inspection, not on Receive back.`, 400, 'REJECT_AT_INSPECTION')
+    if (rejectedIn > 0 && l.stickers) throw new AppError(`${name} on ${ol.order.orderNumber} came back on stickers: note a faulty roll on its own row instead.`, 400, 'REJECT_ON_STICKERS')
+    const rejectReason =
+      rejectedIn > 0
+        ? l.rejectedReasonId
+          ? reasonFor(l.rejectedReasonId, `${name} on ${ol.order.orderNumber}`, kindOf(backItem), 'rejected pieces')
+          : (() => {
+              throw new AppError(`${name} on ${ol.order.orderNumber}: say why ${rejectedIn} were rejected — pick a loss reason.`, 400, 'REJECT_REASON')
+            })()
+        : null
+    // Washed by the kg: what came back is charged at what it weighed, so the weight is needed (pieces aren't kg).
+    const byWeight = ol.order.rateBasis === 'PER_KG' && !/^kgs?$/i.test(backItem.uom?.symbol ?? '')
+    if (byWeight && l.receivedQty + rejectedIn > 0 && !(l.weightKg && l.weightKg > 0)) {
+      throw new AppError(`${name} on ${ol.order.orderNumber} is charged per kg: type what the pieces that came back weighed.`, 400, 'WEIGHT_NEEDED')
+    }
+    const weightKg = byWeight ? (l.weightKg ?? null) : null
     const openOnStickers = challanLines.filter((c) => before.get(c.id)?.withStickers && (before.get(c.id)?.open.length ?? 0) > 0)
     if (!l.stickers && openOnStickers.length) {
       const codes = openOnStickers.flatMap((c) => before.get(c.id)!.open.map((s) => s.code))
@@ -281,11 +309,21 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         const loss = lossAgainstNorm({ processLoss: p.processLoss, processed: p.used + p.processLoss + p.damaged, normPct: Number(ol.order.lossNormPct), places: inPlaces })
         if (loss.excess > 0) flags.push(`Excess loss on ${ol.inputItem.name} (${ol.order.orderNumber}): ${loss.excess} above the ${Number(ol.order.lossNormPct)}% allowed (${loss.allowed}), marked for the job worker's bill`)
         const rows = byChallan.get(challanId) ?? []
-        // Damage there needs its reason on the line: the first roll's.
+        // Damage there needs its reason on the line: the first roll's, for what the receipt shows. Who pays
+        // goes roll by roll, though: each roll's damage, and each short cleared as lost, is charged by its own reason.
         const damagedRoll = p.plan.rolls.find((r) => r.damaged)
         const reason = damagedRoll?.damaged ? reasons.get(damagedRoll.damaged.reasonId) ?? null : null
         const lostClear = p.plan.shortCleared.find((x) => x.as === 'LOST')
         const lostReason = lostClear?.reasonId ? reasons.get(lostClear.reasonId) ?? null : null
+        const claims: Array<{ kind: 'DAMAGED' | 'LOST'; qty: number; reasonId: string; paidBy: LossPaidBy }> = []
+        for (const r of p.plan.rolls) {
+          const x = r.damaged && r.damaged.qty > 0 ? reasons.get(r.damaged.reasonId) : undefined
+          if (x && r.damaged) claims.push({ kind: 'DAMAGED', qty: r.damaged.qty, reasonId: x.id, paidBy: x.paidBy })
+        }
+        for (const s of p.plan.shortCleared) {
+          const x = s.as === 'LOST' && s.reasonId && s.qty > 0 ? reasons.get(s.reasonId) : undefined
+          if (x) claims.push({ kind: 'LOST', qty: s.qty, reasonId: x.id, paidBy: x.paidBy })
+        }
         rows.push({
           challanLineId: p.challanLineId,
           orderLineId: p.orderLineId ?? ol.id,
@@ -301,6 +339,7 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
           lostReasonId: p.lost > 0 ? (lostReason?.id ?? null) : null,
           lostPaidBy: p.lost > 0 ? (lostReason?.paidBy ?? null) : null,
           rejectedQty: 0,
+          weightKg: weightKg && receivedAll > 0 ? round3((weightKg * p.received) / receivedAll) : null,
           unworkedQty: p.unworked,
           theirQty: l.theirQty == null ? null : k === 0 ? round3(l.theirQty - (receivedAll - p.received)) : p.received,
           actualUseReason: l.actualUseReason ?? null,
@@ -309,6 +348,7 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
           byCountQty: p.byCountQty,
           byCountReason: p.plan.byCount?.reason ?? null,
           stickerPlan: { plan: p.plan, line },
+          claims,
         })
         byChallan.set(challanId, rows)
       })
@@ -340,7 +380,8 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
         'ITEM_DIFFERS',
       )
     }
-    const received = l.receivedQty
+    // Everything counted in, good and rejected: it settles what went out the same way.
+    const received = round3(l.receivedQty + rejectedIn)
     const unworked = l.unworkedQty ?? 0
     const processLoss = l.processLossQty ?? 0
     const damagedNotReturned = l.damagedNotReturnedQty ?? 0
@@ -368,22 +409,29 @@ export async function receiveBack(tx: Tx, data: z.infer<typeof receiveBackSchema
     const whole = Number.isInteger(received) && Number.isInteger(damagedNotReturned)
     const parts = spreadOverChallans(rooms, { inputUsed: f.inputUsed, unworked, processLoss, damagedInput: f.damagedInput, received, damagedNotReturned }, whole)
     const excessOf = splitByWeight(loss.excess, parts.map((p) => p.processLoss), inPlaces === 0)
+    // The rejected pieces sit on the oldest challans first, as the good ones are spread.
+    let rejectLeft = rejectedIn
     parts.forEach((p, k) => {
       taken.set(p.id, round3((taken.get(p.id) ?? 0) + p.settled))
       const challanId = challanOf.get(p.id)!
       const lines = byChallan.get(challanId) ?? []
+      const rejectedHere = round3(Math.min(rejectLeft, p.received))
+      rejectLeft = round3(rejectLeft - rejectedHere)
       lines.push({
         challanLineId: p.id,
         orderLineId: ol.id,
         consumedQty: p.settled,
         itemId: cameBack,
-        receivedQty: p.received,
+        receivedQty: round3(p.received - rejectedHere),
         wastedQty: p.processLoss,
         excessLossQty: excessOf[k],
         damagedQty: p.damagedNotReturned,
         damagedReasonId: p.damagedNotReturned > 0 && damageReason ? damageReason.id : null,
         damagedPaidBy: p.damagedNotReturned > 0 && damageReason ? damageReason.paidBy : null,
-        rejectedQty: 0,
+        rejectedQty: rejectedHere,
+        rejectReasonId: rejectedHere > 0 && rejectReason ? rejectReason.id : null,
+        rejectPaidBy: rejectedHere > 0 && rejectReason ? rejectReason.paidBy : null,
+        weightKg: weightKg && received > 0 ? round3((weightKg * p.received) / received) : null,
         unworkedQty: p.unworked,
         // Their count on the first part carries the whole difference; the others match.
         theirQty: l.theirQty == null ? null : k === 0 ? round3(l.theirQty - (received - p.received)) : p.received,

@@ -1616,3 +1616,62 @@ Branch `feat/job-work-stickers-back`, stacked on `fix/job-work-out-readable` (A 
 **Changed behaviour to know.** A rework challan carries the stickers held for rework, so it comes back by sticker too: Receive back refuses it by quantity alone (`STICKERS_EXPECTED`). Phase 4 of `check-job-work-out.ts` was changed to match.
 
 **Left for later.** A process that makes something else has one case in the checks (6, a box partly made into panels); by count on such an order has none yet. The screens are type-checked and compile; the owner has not yet clicked through them (try-out on the demo: JW-2627-5011, rolls PK-7821, PK-7822, PK-7823 with ZZTEST JW Unit A).
+
+
+## 25. Audit fixes (owner, 23 Dec 2026)
+
+The owner asked for Job Work Out to be checked against how garment job work is usually run — embroidery and washing, piece-wise, with roll-wise and bundle-wise sends — and then: "fix all, but don't make the process and the UI complex". Every fix below is a rule on the server or one box that shows only when it is needed. No new screen, no new step.
+
+**Migrations** (additive only): `20261223100000_job_work_audit_fixes` (rate basis `PER_1000_STITCHES`; `job_work_order_lines.stitchesPerPiece`; `job_work_return_lines.rejectReasonId`, `rejectPaidBy`, `weightKg`; `process_transfers` transporter, LR, e-way bill and its check, `expectedBackOn`) and `20261223100100_job_work_order_stitches` (`job_work_orders.stitchesPerPiece`).
+
+### 25.1 Counts and money
+
+- **Rework is held per receipt line**, matched by order line, item and size: two sizes of one style on one receipt each go back on their own (it was matched by item, so the second size read "0 held"). Rework stickers and stock rates go on the challan line of their own size.
+- **Rejected on Receive back**: on an order with no inspection, a Rejected box (under More) with a loss reason. Rejected pieces come in apart (grade R); where the job worker pays, a REJECTED proposal and no charge; where we pay, they earn the charge, as at inspection. An inspected order still rejects at inspection.
+- **Pieces have no loss allowance unless one is set**: with none on the rate card or the process, an order of whole-number items takes 0%, not the 1% default — a missing piece shows as excess loss and goes on the Settle list.
+- **Washing by the kg**: on a per-kg order whose pieces are not counted in kg, Receive back (and the floor's return and wash-lot close) asks one Weight box; the charge is pieces × what one piece weighed.
+- **Embroidery per 1,000 stitches**: a new rate basis. Send out (and the floor's send) asks one "Stitches per piece" box when the rate is per 1,000 stitches; the charge is pieces × stitches ÷ 1,000. Kept on the order (a store order line's own count wins). Rate card and process forms offer it.
+- **A customer's goods** damaged, rejected, lost or lost in excess at a job worker are charged to the job worker at the value their challan carried (rule 55); their stock stays at ₹0 and a debit note never touches it. Close by hand counts that value against the write-off limit.
+- **Rolls back with different damage reasons** charge each roll's damage (and each short lost) by its own reason's "who pays".
+- **Cancelling or deleting a job worker's debit note** puts its proposals back on the Settle list and the value it took back into the pieces (`afterJobWorkNoteCancelled`); refused when those pieces are gone.
+- **Damage not charged** (pending report, challans list) is the damage the job worker pays for that is not on a live debit note.
+- **A rate change takes a "From" date** in the amend window when the order had a rate: earlier unbilled charges keep the old rate. A rate set late still prices every waiting charge. Charges are re-priced on the quantity they were charged at.
+- **TDS catch-up** counts only bills of the job worker's own section (or expense bills), never their goods bills.
+- **A lump sum** charged when the order completed goes when a receipt or inspection is cancelled and the order is open again (refused once billed).
+- **Closing an order** also waits for pieces held for rework.
+
+### 25.2 Checks at Send out and Receive back
+
+- The job worker must be marked as one; the store goods leave from must be in use; the MO must not be closed, cancelled or on hold (also for an order made earlier); the due-back date is not before the challan date (the date box has a minimum).
+- Every Send out makes its own order, so the order's plan never stops anything: **the MO is the ceiling** — garments (semi-finished and finished) sent for one process across all its orders, beyond the MO's pieces and the over-send allowance, wait for a manager.
+- A store job work order may not send an MO's pieces for a process its route sends out from the Production Floor (counted twice otherwise); its fabric may still go from a store.
+- **Challans waiting for approval hold their stock**: what is free is what is there less what they will send. A roll picked on one is checked again for grade at approval.
+- A customer's fabric in stickered rolls goes out roll by roll — the server refuses it by count, as the screen did.
+- Approving across a year end is refused (its number would be last year's): cancel and send again.
+- **A job worker's challan is entered once per order**: the same number from the same job worker within a year, already on a receipt or floor return for the same order (or MO), is refused. One challan of theirs may still cover several orders.
+- An inspection is never dated before its receipt; cancelling an inspection locks the receipt first, as inspecting does.
+- The old one-challan receive keeps Receive back's rules on a challan that went out on an order: the order open, their challan or why none, our own stores, the item that went out, stickered goods by sticker, their challan once.
+- A rework challan never goes out at ₹0.
+- **Cancelling a challan** is refused while the job worker's bill is booked on it, and when any of its rolls has left the job worker's store (it would take another challan's stickers). An ordinary stock transfer can no longer move goods in or out of a job worker's store.
+- Tools and dies have no GST return-by date anywhere (lists, alerts, reports).
+
+### 25.3 Paper
+
+- **Transport after saving**: "Transport & e-way bill" on a challan's row (store and floor) adds or corrects the vehicle, transporter, LR and e-way bill, in the history.
+- The store challan prints a **size-wise grid** when it carries more than one size.
+- The **floor challan** runs the same e-way check (inter-state refused without a number), carries transporter, LR and due back, prints a bundle annexure (bundle, size now, colour, lot, plies, pieces) and current sizes, names the pieces by stage, and a rework send-back keeps the first challan's GST date.
+
+### 25.4 Production Floor (bundles)
+
+- Rejected and damaged lots follow their loss reason's "who pays", as the store path does.
+- Returns of bundles re-made at the unit (a mixed wash lot re-bundled, a split) settle the challans their source bundles went out on, at their value.
+- What a unit holds is counted by job work order; charges shown are the recorded amounts.
+- Noting their bill on a return takes the order's lock and never charges more than came back.
+
+### 25.5 Left for the owner
+
+- **A recut panel at an outside stage** (put back in hand there) has no way back out to the unit. Two ways: leave it among the failed so "Back to the unit" sends it (one small change, but the sheet calls it failed), or add "In hand here" to Send back (a new choice on the sheet, and whether recut panels are paid for).
+- A receipt still cannot be dated before a later movement of the same item at that job worker (E25) — kept as designed.
+- A converting process (fabric in, cut sets out) still keeps no size on what comes back; Send out does not take converting processes, so it does not arise.
+
+**Checks.** `tools/check-job-work-out.ts` gains a phase "Audit" (rework by size, rejected on Receive back, no allowance for pieces, washing by the kg, embroidery per 1,000 stitches, their challan once per order, transport after saving, a job worker's store on a transfer, a waiting challan holding stock, inspection before its receipt); its washing receipts send a weight (1 kg a piece, so every earlier figure reads the same), and its fixed job-worker challan numbers are unique per run. `tools/check-production-floor.ts` gains five floor cases.

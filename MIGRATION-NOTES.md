@@ -7,6 +7,25 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 23 Dec 2026 — Job Work Out audit fixes
+
+**Migrations:** `20261223100000_job_work_audit_fixes`, then `20261223100100_job_work_order_stitches`
+**Branch:** `fix/job-work-audit`
+
+**What they change:** additive only; no existing row changes.
+- Rate basis `PER_1000_STITCHES` (a new enum value), and `stitchesPerPiece` (nullable) on `job_work_order_lines` and
+  `job_work_orders`: embroidery priced per 1,000 stitches.
+- `job_work_return_lines` gets `weightKg` (washing by the kg), `rejectReasonId` (link to `loss_reasons`, restrict)
+  and `rejectPaidBy`: pieces rejected on Receive back.
+- `process_transfers` gets `transporter`, `lrNumber`, `lrDate`, `eWayBillNo`, `eWayBillDate`, `eWayRequired`,
+  `eWayReason` and `expectedBackOn`: a floor challan to an outside unit, as a store challan has them.
+
+**On live:** not applied. Both go on live before the branch's PR is merged (backup, `migrate status`, `migrate
+deploy`), only when the owner says so. Safe against the running code. Demo: applied only on the test copy
+`lderp_demo_jwo`, not on `lderp_demo`.
+
+---
+
 ## 16 Dec 2026 — Cancelled MO: undo cancel, recycle bin
 
 **Migration:** `20261216130000_mo_cancel_bin`

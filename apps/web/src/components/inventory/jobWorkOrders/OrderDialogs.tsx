@@ -16,12 +16,16 @@ import { BASIS_WORDS, itemLabel, qty, rateText, type JobWorkOrder } from './orde
  */
 
 const day = (d: string | null | undefined) => (d ? d.slice(0, 10) : '')
+const todayIst = () => new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
 
 export function AmendOrderDialog({ order, onClose, onSaved }: { order: JobWorkOrder; onClose: () => void; onSaved: (o: JobWorkOrder, message: string) => void }) {
   const [planned, setPlanned] = useState<Record<string, string>>(Object.fromEntries(order.lines.map((l) => [l.id, String(l.plannedQty)])))
   const [expectedBy, setExpectedBy] = useState(day(order.expectedBy))
   const [rate, setRate] = useState('')
   const [rateReason, setRateReason] = useState('')
+  const [rateFrom, setRateFrom] = useState(todayIst())
+  // Only an order that already had a rate asks from when: one without takes it on everything.
+  const asksFrom = rate !== '' && !order.needsRate
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const mayChangeRate = can('purchase', 'approve')
@@ -36,8 +40,11 @@ export function AmendOrderDialog({ order, onClose, onSaved }: { order: JobWorkOr
     if (rate !== '') {
       if (!(Number(rate) > 0)) return setError('A rate is more than zero.')
       if (rateReason.trim().length < 5) return setError('Say why the rate is changing — one line is enough.')
+      if (asksFrom && !rateFrom) return setError('Pick the day the new rate starts.')
+      if (asksFrom && rateFrom > todayIst()) return setError('A new rate starts today at the latest.')
       body.rate = Number(rate)
       body.rateReason = rateReason.trim()
+      if (asksFrom) body.rateFrom = rateFrom
     }
     if (!Object.keys(body).length) return setError('Nothing has been changed.')
     setSaving(true)
@@ -114,6 +121,13 @@ export function AmendOrderDialog({ order, onClose, onSaved }: { order: JobWorkOr
               <span className="form-label">Why it changes</span>
               <input className="form-input" value={rateReason} maxLength={300} onChange={(e) => setRateReason(e.target.value)} placeholder="New rate agreed for the festive run" />
             </label>
+            {asksFrom ? (
+              <label className="space-y-1">
+                <span className="form-label">New rate from</span>
+                <input type="date" className="form-input" value={rateFrom} max={todayIst()} onChange={(e) => setRateFrom(e.target.value)} />
+                <span className="text-muted-foreground block text-xs">Pieces passed before this day keep the old rate.</span>
+              </label>
+            ) : null}
             <p className="text-muted-foreground text-xs md:col-span-3">Only someone who may approve purchases changes a rate, and never on an order they made.</p>
           </div>
         ) : (

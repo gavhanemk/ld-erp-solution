@@ -13,8 +13,8 @@ import { PAID_BY, type LossReason } from './orderTypes'
  * Close by hand (D2; owner, 12 Dec 2026): what is still out at the job worker
  * is written off as LOST — never as process loss — with a loss reason, and so
  * who pays. Someone who approves stock other than the person who sent the
- * challan; above the value limit (Settings → Preferences → Job work) only an
- * Admin or Super Admin. When the job worker pays, a debit-note proposal goes
+ * challan; above the value limit (Settings → Preferences → Job work) only
+ * someone given that right by name. When the job worker pays, a debit-note proposal goes
  * on the Settle list.
  */
 export function CloseByHandDialog({
@@ -109,7 +109,7 @@ export function CloseByHandDialog({
           </label>
         </div>
         <p className="text-muted-foreground mt-3 text-xs">
-          Someone who approves stock does this{challan.sentByName ? `, not ${challan.sentByName} who sent it` : ', not the person who sent it'}. Above the value limit in Settings → Preferences → Job work, only an Admin or Super Admin can.
+          Someone who approves stock does this{challan.sentByName ? `, not ${challan.sentByName} who sent it` : ', not the person who sent it'}. Above the value limit in Settings → Preferences → Job work, only someone given &quot;Write off large job work losses&quot; can.
         </p>
       </Section>
     </FormFrame>

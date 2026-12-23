@@ -31,10 +31,14 @@ export const earnsCharge = (paidBy: LossPaidBy | null | undefined) => paidBy !==
  * The quantity a charge is counted in (docs/15 §15.2): pieces; dozens; or, per
  * metre or kg, the input the pieces used (pieces ÷ the line's yield), so cutting
  * at ₹/m charges the 976 m behind 610 sets and dyeing at ₹/m the metres dyed.
+ * Pieces washed by the kg are counted at what they weighed when they came back;
+ * embroidery per 1,000 stitches at the stitches in one piece.
  */
-export function chargeQty(basis: RateBasis, pieces: number, yieldPerInput: number) {
+export function chargeQty(basis: RateBasis, pieces: number, yieldPerInput: number, per?: { kgPerPiece?: number | null; stitchesPerPiece?: number | null }) {
   if (basis === 'PER_DOZEN') return round3(pieces / 12)
+  if (basis === 'PER_KG' && per?.kgPerPiece && per.kgPerPiece > 0) return round3(pieces * per.kgPerPiece)
   if (basis === 'PER_METRE' || basis === 'PER_KG') return round3(yieldPerInput > 0 ? pieces / yieldPerInput : pieces)
+  if (basis === 'PER_1000_STITCHES') return round3(per?.stitchesPerPiece && per.stitchesPerPiece > 0 ? (pieces * per.stitchesPerPiece) / 1000 : 0)
   return round3(pieces)
 }
 
@@ -46,7 +50,8 @@ export async function chargeTerms(tx: Tx, orderLineId: string) {
       id: true,
       rateOverride: true,
       yieldPerInput: true,
-      order: { select: { id: true, orderNumber: true, vendorId: true, rate: true, rateBasis: true, inspectionRequired: true } },
+      stitchesPerPiece: true,
+      order: { select: { id: true, orderNumber: true, vendorId: true, rate: true, rateBasis: true, inspectionRequired: true, stitchesPerPiece: true } },
     },
   })
   const rate = ol.rateOverride != null ? Number(ol.rateOverride) : ol.order.rate != null ? Number(ol.order.rate) : null
@@ -58,14 +63,23 @@ export async function chargeTerms(tx: Tx, orderLineId: string) {
     basis: ol.order.rateBasis,
     rate,
     yieldPerInput: Number(ol.yieldPerInput),
+    stitchesPerPiece: ol.stitchesPerPiece ?? ol.order.stitchesPerPiece ?? null,
+    /** Washed by the kg: what one piece weighed as it came back, set by the caller from the receipt. */
+    kgPerPiece: null as number | null,
   }
+}
+
+/** The weight one piece of a receipt line came back at, for an order priced per kg of pieces. */
+export const kgPerPieceOf = (l: { weightKg: Prisma.Decimal | number | null; receivedQty: Prisma.Decimal | number; rejectedQty?: Prisma.Decimal | number | null }) => {
+  const pieces = Number(l.receivedQty) + Number(l.rejectedQty ?? 0)
+  return l.weightKg != null && Number(l.weightKg) > 0 && pieces > 0 ? Number(l.weightKg) / pieces : null
 }
 /**
  * A Production Floor order's terms (Phase 5): the floor's orders have no lines —
  * their challans carry bundles — so the order's own rate, counted in pieces.
  */
 export async function orderChargeTerms(tx: Tx, orderId: string) {
-  const o = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: orderId }, select: { id: true, orderNumber: true, vendorId: true, rate: true, rateBasis: true } })
+  const o = await tx.jobWorkOrder.findUniqueOrThrow({ where: { id: orderId }, select: { id: true, orderNumber: true, vendorId: true, rate: true, rateBasis: true, stitchesPerPiece: true } })
   return {
     orderId: o.id,
     orderNumber: o.orderNumber,
@@ -74,6 +88,8 @@ export async function orderChargeTerms(tx: Tx, orderId: string) {
     basis: o.rateBasis,
     rate: o.rate != null ? Number(o.rate) : null,
     yieldPerInput: 1,
+    stitchesPerPiece: o.stitchesPerPiece ?? null,
+    kgPerPiece: null as number | null,
   }
 }
 
@@ -89,8 +105,10 @@ export function chargeFor(terms: ChargeTerms, pieces: number) {
   // A lump-sum order: a row that only records the pieces and where they went (nothing to bill on its own);
   // the lump is charged once when the order is done and spread over these, as a late rate is.
   if (terms.basis === 'LUMP_SUM') return { pieces: round3(pieces), qty: 0, amount: 0 }
-  const qty = chargeQty(terms.basis, pieces, terms.yieldPerInput)
-  return { pieces: round3(pieces), qty, amount: terms.rate == null ? null : round2(qty * terms.rate) }
+  const qty = chargeQty(terms.basis, pieces, terms.yieldPerInput, terms)
+  // Per 1,000 stitches with no stitch count is a charge with no amount yet, as a missing rate is.
+  const counted = terms.basis !== 'PER_1000_STITCHES' || qty > 0
+  return { pieces: round3(pieces), qty, amount: terms.rate == null || !counted ? null : round2(qty * terms.rate) }
 }
 
 /**

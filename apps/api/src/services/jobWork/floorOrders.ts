@@ -1,4 +1,4 @@
-import type { JobWorkOrderStatus, Prisma } from '@prisma/client'
+import type { JobWorkOrderStatus, Prisma, PrismaClient } from '@prisma/client'
 
 /**
  * The Production Floor's own job work orders: one MO step at one outside
@@ -27,3 +27,30 @@ export const stepIdsOf = (orders: Array<{ stepId: string | null }>) => orders.ma
  */
 export const FLOOR_LIVE = ['IN_PROGRESS', 'OPEN'] as const satisfies JobWorkOrderStatus[]
 export const isFloorLive = (status: JobWorkOrderStatus) => (FLOOR_LIVE as readonly JobWorkOrderStatus[]).includes(status)
+
+/**
+ * What the unit holds of each floor order now: what the order's own challans
+ * sent less what came back on it, read off the ledger by order. Not by stage
+ * and unit alone, where a closed order would show the next order's pieces.
+ * Re-bundling or splitting at the unit moves pieces within the same place, so
+ * it changes nothing here.
+ */
+export async function heldByOrder(db: PrismaClient | Prisma.TransactionClient, orders: Array<{ id: string; stepId: string | null; vendorId: string }>) {
+  const out = new Map<string, number>(orders.map((o) => [o.id, 0]))
+  if (!orders.length) return out
+  const rows = await db.wipEntry.groupBy({
+    by: ['eventId', 'stepId', 'vendorId'],
+    where: { vendorId: { not: null }, event: { jobWorkOrderId: { in: orders.map((o) => o.id) } } },
+    _sum: { qty: true },
+  })
+  const events = rows.length ? await db.wipEvent.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.eventId))] } }, select: { id: true, jobWorkOrderId: true } }) : []
+  const orderOf = new Map(events.map((e) => [e.id, e.jobWorkOrderId]))
+  const byId = new Map(orders.map((o) => [o.id, o]))
+  for (const r of rows) {
+    const o = byId.get(orderOf.get(r.eventId) ?? '')
+    if (!o || r.stepId !== o.stepId || r.vendorId !== o.vendorId) continue
+    out.set(o.id, (out.get(o.id) ?? 0) + (r._sum.qty ?? 0))
+  }
+  for (const [id, n] of out) out.set(id, Math.max(0, n))
+  return out
+}

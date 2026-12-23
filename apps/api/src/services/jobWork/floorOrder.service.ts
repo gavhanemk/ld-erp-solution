@@ -19,8 +19,12 @@ type Tx = Prisma.TransactionClient
 
 const round4 = (n: number) => Math.round(n * 10000) / 10000
 
-/** The floor counts pieces, so a rate by the piece or the dozen is one it can use. */
-const FLOOR_BASES: RateBasis[] = ['PER_PIECE', 'PER_DOZEN']
+/**
+ * The floor counts pieces: a rate by the piece or the dozen, by the kg of pieces
+ * (weighed when they come back) or per 1,000 stitches (the stitches in one piece
+ * said when they go) is one it can use.
+ */
+const FLOOR_BASES: RateBasis[] = ['PER_PIECE', 'PER_DOZEN', 'PER_KG', 'PER_1000_STITCHES']
 
 export type FloorStep = { id: string; name: string; operationId: string; ratePerPiece: Prisma.Decimal | number | null; workstationId: string | null }
 
@@ -28,9 +32,9 @@ export type FloorStep = { id: string; name: string; operationId: string; ratePer
  * What a floor order for this step at this unit is agreed at (R55): the rate
  * card first (a line for the unit, the style, or any order of the process);
  * else the MO step's own rate, from its routing; else the process's job-work
- * rate. A card line by the metre or the kilo is passed over — the floor counts
- * pieces. Nothing found: no rate, and billing waits until one is set, as on a
- * store order.
+ * rate. A card line by the metre is passed over — the floor counts pieces.
+ * Nothing found: no rate, and billing waits until one is set, as on a store
+ * order.
  */
 export async function floorTerms(tx: Tx, a: { moId: string; step: FloorStep; vendorId: string; on: Date }) {
   const [op, lines] = await Promise.all([
@@ -57,21 +61,50 @@ export async function floorTerms(tx: Tx, a: { moId: string; step: FloorStep; ven
 }
 
 /**
+ * The stitches in one piece an order charged per 1,000 stitches goes at: the
+ * order's own once set, else the one said now. One order is one design, so a
+ * different count is refused. Other bases keep what the order has.
+ */
+function stitchesFor(a: { basis: RateBasis; orderNumber: string | null; has: number | null; asked: number | null | undefined; step: string }) {
+  if (a.basis !== 'PER_1000_STITCHES') return a.has
+  if (a.has && a.asked && a.asked !== a.has) {
+    throw new AppError(
+      `${a.orderNumber} is for ${a.has.toLocaleString('en-IN')} stitches a piece, and one order is one design. Check the count, or send these once ${a.orderNumber} is closed.`,
+      409,
+      'OTHER_DESIGN',
+    )
+  }
+  const n = a.has ?? a.asked ?? null
+  if (!n) throw new AppError(`${a.step} is charged per 1,000 stitches: say how many stitches one piece has.`, 400, 'NO_STITCHES')
+  return n
+}
+
+/**
  * The floor's order for one MO step at one outside unit (R55): the one still
  * taking pieces, or a new one — released as it is made, since the pieces are
  * leaving now. Numbered on its MO (MO-2627-0001-JW1), as the floor's always were.
+ * A lot due back later than the order moves the order's due date out to it.
  */
 export async function floorOrderFor(
   tx: Tx,
-  a: { mo: { id: string; moNumber: string; soId: string | null }; step: FloorStep; vendorId: string; expectedBy: Date | null; on: Date; userId: string },
+  a: { mo: { id: string; moNumber: string; soId: string | null }; step: FloorStep; vendorId: string; expectedBy: Date | null; stitchesPerPiece?: number | null; on: Date; userId: string },
 ) {
   const live = await tx.jobWorkOrder.findFirst({
     where: { moId: a.mo.id, stepId: a.step.id, vendorId: a.vendorId, source: 'FLOOR', status: { in: [...FLOOR_LIVE] } },
     orderBy: { createdAt: 'asc' },
   })
-  if (live) return live
+  if (live) {
+    const stitches = stitchesFor({ basis: live.rateBasis, orderNumber: live.orderNumber, has: live.stitchesPerPiece, asked: a.stitchesPerPiece, step: a.step.name })
+    const later = !!a.expectedBy && (!live.expectedBy || a.expectedBy.getTime() > live.expectedBy.getTime())
+    if (!later && stitches === live.stitchesPerPiece) return live
+    return tx.jobWorkOrder.update({
+      where: { id: live.id },
+      data: { ...(later ? { expectedBy: a.expectedBy } : {}), ...(stitches !== live.stitchesPerPiece ? { stitchesPerPiece: stitches } : {}) },
+    })
+  }
   await jobWorkerOf(tx, a.vendorId)
   const terms = await floorTerms(tx, { moId: a.mo.id, step: a.step, vendorId: a.vendorId, on: a.on })
+  const stitches = stitchesFor({ basis: terms.basis, orderNumber: null, has: null, asked: a.stitchesPerPiece, step: a.step.name })
   const [count, unit] = await Promise.all([
     // JW1, JW2… count the floor's own; a store order for this MO takes none of them.
     tx.jobWorkOrder.count({ where: { moId: a.mo.id, source: 'FLOOR' } }),
@@ -94,6 +127,7 @@ export async function floorOrderFor(
       rateBasis: terms.basis,
       rateCardId: terms.rateCardId,
       rateSource: terms.rateSource,
+      stitchesPerPiece: stitches,
       lossNormPct: terms.lossNormPct,
       // The floor's own count of what comes back is its inspection.
       inspectionRequired: false,
