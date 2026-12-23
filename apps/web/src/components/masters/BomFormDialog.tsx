@@ -54,6 +54,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { BomStyleEdit } from '@/components/masters/BomStyleEdit'
+import { BomColourChooser } from '@/components/masters/BomColourChooser'
 import { itemFormFields, ITEM_TYPE_LABEL } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
 import { processFormFields } from '@/components/masters/processFormFields'
@@ -450,6 +451,13 @@ const emptyLine = (): EditLine => ({
 
 /** Colours compared the way the server does: trimmed, any case. */
 const colourKey = (c: string) => c.trim().toLowerCase()
+/**
+ * Above this many colours (23 Dec 2026, the owner: a style with 61), the BOM's colours are chosen from a list rather
+ * than one chip each, and a colour-wise material's collapsed line counts its ready colours rather than naming each.
+ */
+const MANY_COLOURS = 12
+/** Above this many colour lines in a material, its table can be searched and narrowed to what is missing. */
+const MANY_ROWS = 8
 /** Whether a line is for this colour: a common line, or one naming it (the server's lineForColour). */
 const lineIsFor = (line: { colors: string[] }, colour: string) =>
   line.colors.length === 0 || line.colors.some((c) => colourKey(c) === colourKey(colour))
@@ -1205,6 +1213,8 @@ function BomFormWindow({
   // A BOM whose colour has since been taken off the style still shows it,
   // rather than rendering as an empty choice.
   const colourOptions = [...styleColours, ...colours.filter((c) => !styleColours.includes(c))]
+  // Colours taken off with lines kept aside for them, until they are ticked again.
+  const setAsideList = Object.values(aside).filter((a) => a.lines.length + a.joined.length > 0 && !colours.some((c) => colourKey(c) === colourKey(a.colour)))
 
   // A new BOM starts with every colour of its style ticked; untick one that needs a BOM of its own.
   useEffect(() => {
@@ -1724,88 +1734,126 @@ function BomFormWindow({
   }
 
   /**
-   * A colour taken off this BOM (the owner: nothing lost unnecessarily): a
-   * colour-wise material's line that was only its own is set aside, and a line
-   * it shared just loses it. Set aside is kept until the form closes and never
-   * saved; ticking the colour again brings it back.
+   * Colours ticked and taken off this BOM, in one go (23 Dec 2026, Choose colours; a chip is one of either).
+   *
+   * Taken off (the owner: nothing lost unnecessarily): a colour-wise material's line that was only its own is set
+   * aside, and a line it shared just loses it. Set aside is kept until the form closes and never saved; ticking the
+   * colour again brings it back.
+   *
+   * Ticked: its lines set aside come back, and every colour-wise material lacking it gets a line, mapped by colour.
+   *
+   * Several at once do what one at a time, in order, would; the variants are looked up in one go.
    */
-  const dropColour = (c: string) => {
-    if (colours.length <= 1 && styleColours.length > 0) {
+  const changeColours = (add: string[], drop: string[]) => {
+    const has = (k: string) => colours.some((x) => colourKey(x) === k)
+    const dropKeys = [...new Set(drop.map(colourKey))].filter(has)
+    const addKeys = [...new Set(add.map(colourKey))].filter((k) => !has(k) && !dropKeys.includes(k))
+    if (!dropKeys.length && !addKeys.length) return
+    if (colours.length - dropKeys.length + addKeys.length < 1 && styleColours.length > 0) {
       flash('A BOM keeps at least one colour.')
       return
     }
-    const k = colourKey(c)
-    const moved: EditLine[] = []
-    const joined: number[] = []
-    const next = lines.flatMap((l) => {
-      if (l.colors.length === 0 || !l.colors.some((x) => colourKey(x) === k)) return [l]
-      if (l.colors.length === 1) {
-        moved.push(l)
-        return []
-      }
-      joined.push(l.rowKey)
-      return [{ ...l, colors: l.colors.filter((x) => colourKey(x) !== k) }]
-    })
-    setLines(next.length ? next : [blankLine()])
-    setAside((a) => ({ ...a, [k]: { colour: c, lines: moved, joined } }))
-    setColours(colours.filter((x) => colourKey(x) !== k))
-    setPicked(new Set())
-    flash(moved.length + joined.length ? `${c} taken off. Its lines are set aside until you save: tick ${c} again to bring them back.` : `${c} taken off.`)
-  }
+    const nameOf = (k: string) => colourOptions.find((x) => colourKey(x) === k) ?? [...add, ...drop].find((x) => colourKey(x) === k) ?? k
 
-  /** A colour ticked: its lines set aside come back, and every colour-wise material lacking it gets a line, mapped by colour. */
-  const addColour = (c: string) => {
-    const k = colourKey(c)
-    const nextColours = colourOptions.filter((x) => colourKey(x) === k || colours.some((y) => colourKey(y) === colourKey(x)))
-    const kept = aside[k]
+    // Off first: each colour's own lines set aside, shared lines lose it.
     let ls = lines
+    const setAsideNow: typeof aside = {}
+    for (const k of dropKeys) {
+      const moved: EditLine[] = []
+      const joined: number[] = []
+      ls = ls.flatMap((l) => {
+        if (l.colors.length === 0 || !l.colors.some((x) => colourKey(x) === k)) return [l]
+        if (l.colors.length === 1) {
+          moved.push(l)
+          return []
+        }
+        joined.push(l.rowKey)
+        return [{ ...l, colors: l.colors.filter((x) => colourKey(x) !== k) }]
+      })
+      setAsideNow[k] = { colour: colours.find((x) => colourKey(x) === k) ?? nameOf(k), lines: moved, joined }
+    }
+    const anyKept = Object.values(setAsideNow).some((s) => s.lines.length + s.joined.length > 0)
+
+    // Then on: what each had set aside comes back.
     let restored = 0
-    for (const l of kept?.lines ?? []) {
-      const group = linesOf(l.group, ls)
-      // A material made common since: its colour line is not wanted back. One that was only this colour's comes back whole.
-      if (group.length > 0 && !isColourWise(group)) continue
-      ls = intoGroup(ls, l)
-      restored++
+    for (const k of addKeys) {
+      const c = nameOf(k)
+      const kept = aside[k]
+      for (const l of kept?.lines ?? []) {
+        const group = linesOf(l.group, ls)
+        // A material made common since: its colour line is not wanted back. One that was only this colour's comes back whole.
+        if (group.length > 0 && !isColourWise(group)) continue
+        ls = intoGroup(ls, l)
+        restored++
+      }
+      for (const rk of kept?.joined ?? []) {
+        const l = ls.find((x) => x.rowKey === rk)
+        if (!l || l.colors.length === 0) continue
+        if (linesOf(l.group, ls).some((y) => y !== l && y.colors.some((z) => colourKey(z) === k))) continue
+        ls = ls.map((x) => (x === l ? { ...x, colors: [...x.colors, c] } : x))
+        restored++
+      }
     }
-    for (const rk of kept?.joined ?? []) {
-      const l = ls.find((x) => x.rowKey === rk)
-      if (!l || l.colors.length === 0) continue
-      if (linesOf(l.group, ls).some((y) => y !== l && y.colors.some((z) => colourKey(z) === k))) continue
-      ls = ls.map((x) => (x === l ? { ...x, colors: [...x.colors, c] } : x))
-      restored++
-    }
-    setLines(ls)
-    setColours(nextColours)
-    setAside((a) => {
-      const { [k]: _gone, ...rest } = a
-      return rest
-    })
-    // Every colour-wise material still without a line for it: one, its colour's variant.
-    const lacking = [...new Set(ls.map((l) => l.group))].filter((g) => {
-      const group = linesOf(g, ls)
-      return isColourWise(group) && !group.some((l) => l.colors.some((x) => colourKey(x) === k))
-    })
+
+    setLines(ls.length ? ls : [blankLine()])
+    setColours(colourOptions.filter((x) => addKeys.includes(colourKey(x)) || (has(colourKey(x)) && !dropKeys.includes(colourKey(x)))))
+    setAside((a) => ({ ...Object.fromEntries(Object.entries(a).filter(([k]) => !addKeys.includes(k))), ...setAsideNow }))
+    if (dropKeys.length) setPicked(new Set())
+
+    // Every colour-wise material still without a line for a ticked colour: a line, its colour's variant.
+    const groups = [...new Set(ls.map((l) => l.group))]
+    const lacking = addKeys.flatMap((k) =>
+      groups
+        .filter((g) => {
+          const group = linesOf(g, ls)
+          return isColourWise(group) && !group.some((l) => l.colors.some((x) => colourKey(x) === k))
+        })
+        .map((g) => ({ g, k, c: nameOf(k) })),
+    )
+
+    // The words: one colour as before; several summed up.
+    const offWords =
+      dropKeys.length === 1
+        ? (() => {
+            const c = setAsideNow[dropKeys[0]].colour
+            return anyKept ? `${c} taken off. Its lines are set aside until you save: tick ${c} again to bring them back.` : `${c} taken off.`
+          })()
+        : dropKeys.length > 1
+          ? anyKept
+            ? `${dropKeys.length} colours taken off. Their lines are set aside until you save: tick them again to bring them back.`
+            : `${dropKeys.length} colours taken off.`
+          : ''
+    const one = addKeys.length === 1 ? nameOf(addKeys[0]) : null
+    const back = restored ? `, and ${restored} set-aside line${restored === 1 ? '' : 's'} back` : ''
+    const say = (onWords: string) => flash([onWords, offWords].filter(Boolean).join(' '))
     if (lacking.length === 0) {
-      flash(restored ? `${c} back: ${restored} line${restored === 1 ? '' : 's'} restored.` : `${c} added.`)
+      if (!addKeys.length) say('')
+      else if (one) say(restored ? `${one} back: ${restored} line${restored === 1 ? '' : 's'} restored.` : `${one} added.`)
+      else say(restored ? `${addKeys.length} colours back: ${restored} line${restored === 1 ? '' : 's'} restored.` : `${addKeys.length} colours added.`)
       return
     }
     void busy('*', async () => {
-      const made: EditLine[] = []
-      for (const g of lacking) {
+      const made: Array<{ line: EditLine; k: string }> = []
+      for (const { g, k, c } of lacking) {
         const group = linesOf(g, ls)
-        made.push(await lineFor(group.find((l) => l.componentItemId) ?? group[0], c))
+        made.push({ line: await lineFor(group.find((l) => l.componentItemId) ?? group[0], c), k })
       }
       setLines((cur) => {
         let next = cur
-        for (const m of made) if (cur.some((l) => l.group === m.group) && !linesOf(m.group, next).some((l) => l.colors.some((x) => colourKey(x) === k))) next = intoGroup(next, m)
+        for (const { line: m, k } of made)
+          if (cur.some((l) => l.group === m.group) && !linesOf(m.group, next).some((l) => l.colors.some((x) => colourKey(x) === k))) next = intoGroup(next, m)
         return next
       })
-      const waiting = made.filter((m) => m.pending).length
-      flash(
-        `${c} added: ${made.length} colour-wise material${made.length === 1 ? '' : 's'} given a ${c} line, mapped by colour${restored ? `, and ${restored} set-aside line${restored === 1 ? '' : 's'} back` : ''}.${waiting ? ` ${waiting} ${waiting === 1 ? 'has' : 'have'} no ${c} variant yet: see the amber lines.` : ''}`,
+      const waiting = made.filter((m) => m.line.pending).length
+      say(
+        one
+          ? `${one} added: ${made.length} colour-wise material${made.length === 1 ? '' : 's'} given a ${one} line, mapped by colour${back}.${waiting ? ` ${waiting} ${waiting === 1 ? 'has' : 'have'} no ${one} variant yet: see the amber lines.` : ''}`
+          : `${addKeys.length} colours added: ${made.length} colour line${made.length === 1 ? '' : 's'} made, mapped by colour${back}.${waiting ? ` ${waiting} ${waiting === 1 ? 'has' : 'have'} no variant in its colour yet: see the amber lines.` : ''}`,
       )
     })
   }
+  const dropColour = (c: string) => changeColours([], [c])
+  const addColour = (c: string) => changeColours([c], [])
 
   /** After that item's Variants window saves: each of its waiting lines takes its colour's new variant. */
   const fillPending = async (parentId: string) => {
@@ -3603,6 +3651,14 @@ function BomFormWindow({
               <p className="form-readout text-muted-foreground mt-1.5 min-h-[2.625rem] text-sm">
                 {!styleId ? 'Pick a style first' : 'No colours on this style'}
               </p>
+            ) : colourOptions.length > MANY_COLOURS ? (
+              <BomColourChooser
+                options={colourOptions}
+                ticked={colours}
+                frozen={frozen}
+                busy={busyGroup === '*'}
+                onApply={(add, drop) => changeColours(add, drop)}
+              />
             ) : (
               /*
                * The style's colours as chips (21 Dec 2026, the owner's style
@@ -3649,9 +3705,22 @@ function BomFormWindow({
                   : 'One BOM for every colour ticked. Untick one and its lines are set aside, not lost.'}
               </p>
             )}
-            {Object.values(aside)
-              .filter((a) => a.lines.length + a.joined.length > 0 && !colours.some((c) => colourKey(c) === colourKey(a.colour)))
-              .map((a) => (
+            {/* Many set aside at once (Choose colours): one line for them all, not a line each. */}
+            {setAsideList.length > 3 && (
+              <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs text-muted-foreground">
+                <span title={setAsideList.map((a) => a.colour).join(', ')}>
+                  <b className="text-foreground">{setAsideList.length} colours</b> set aside:{' '}
+                  {setAsideList.reduce((n, a) => n + a.lines.length + a.joined.length, 0)} lines kept, not saved.
+                </span>
+                {!frozen && (
+                  <button type="button" className="font-semibold text-primary hover:underline" onClick={() => changeColours(setAsideList.map((a) => a.colour), [])}>
+                    Tick them all again to restore
+                  </button>
+                )}
+              </p>
+            )}
+            {setAsideList.length <= 3 &&
+              setAsideList.map((a) => (
                 <p key={a.colour} className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs text-muted-foreground">
                   <Dot name={a.colour} />
                   <span>
