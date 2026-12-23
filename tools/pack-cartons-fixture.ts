@@ -1,8 +1,10 @@
 /**
  * Orders on the floor, ready to pack, for the Pack cartons browser check (barcodes Phase 3). Kept, not rolled back:
- * it refuses any database but the throwaway copy lderp_restore_cartons_test, which is dropped after the check.
+ * it refuses any database but the throwaway copy lderp_restore_cartons_test, which is dropped after the check — or,
+ * with --owner-copy, the owner's local copy lderp_restore_live (asked for by the owner, 23 Dec 2026), and only on
+ * this machine. Everything it makes is named ZZ… so it can be found and removed.
  *
- *   npx tsx ../../tools/pack-cartons-fixture.ts make <file.json>      (from apps/api, DATABASE_URL on that copy)
+ *   npx tsx ../../tools/pack-cartons-fixture.ts make <file.json> [--owner-copy]   (from apps/api)
  *
  * Two orders of a TE-TS-2601 colour of its own, each routed Cut → Final QC → Packing and released:
  *   own:     20 cut, 18 passed Final QC and in hand at Packing, 2 set aside as B-grade (our tags on);
@@ -11,13 +13,20 @@
 import { writeFileSync } from 'node:fs'
 
 const DB = 'lderp_restore_cartons_test'
+const OWNER_COPY = 'lderp_restore_live'
 
 async function main() {
   const [mode, file] = process.argv.slice(2)
-  if (mode !== 'make' || !file) throw new Error('Usage: pack-cartons-fixture.ts make <file.json>')
+  if (mode !== 'make' || !file) throw new Error('Usage: pack-cartons-fixture.ts make <file.json> [--owner-copy]')
+  // Only a database on this machine.
+  for (const n of ['DATABASE_URL', 'DIRECT_URL']) {
+    const u = process.env[n]
+    if (u && !['localhost', '127.0.0.1'].includes(new URL(u).hostname)) throw new Error(`Refusing to run: ${n} is not on this machine.`)
+  }
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
-  if (db !== DB) throw new Error(`Refusing to run: ${db} is not ${DB}.`)
+  const allowed = process.argv.includes('--owner-copy') ? [DB, OWNER_COPY] : [DB]
+  if (!allowed.includes(db)) throw new Error(`Refusing to run: ${db} is not ${allowed.join(' or ')}.`)
   const { createMo, createMoSchema, releaseMo } = await import('../apps/api/src/routes/production.routes')
   const { createSalesOrderSchema, prepareOrder } = await import('../apps/api/src/routes/sales.routes')
   const floor = await import('../apps/api/src/services/floor.service')
@@ -39,7 +48,8 @@ async function main() {
 
   const out = await prisma.$transaction(
     async (tx) => {
-      await tx.lossReason.updateMany({ data: { isActive: false } })
+      // Loss reasons are left as they are: the 2 rejected pieces take one when the copy has them.
+      const reason = await tx.lossReason.findFirst({ where: { isActive: true, appliesTo: { in: ['PIECES', 'BOTH'] } }, select: { id: true } })
       const ops = new Map((await tx.operation.findMany({ select: { id: true, code: true, kind: true, departmentId: true } })).map((o) => [o.code, o]))
       const op = (c: string) => ops.get(c)!
       const routing = await tx.routing.create({
@@ -83,7 +93,16 @@ async function main() {
         }
         await send(CUT, await at(CUT, 'DONE'))
         const fqcIn = await at(FQC, 'WIP')
-        await floor.recordWork(tx, mo.id, FQC, floor.workSchema.parse({ lines: fqcIn.map((r, i) => ({ bundleId: r.bundleId, done: r.qty - (i === 0 ? rejected : 0), rejected: i === 0 ? rejected : 0 })), reason: 'shade' }), user.id)
+        await floor.recordWork(
+          tx,
+          mo.id,
+          FQC,
+          floor.workSchema.parse({
+            lines: fqcIn.map((r, i) => ({ bundleId: r.bundleId, done: r.qty - (i === 0 ? rejected : 0), rejected: i === 0 ? rejected : 0, ...(i === 0 && rejected && reason ? { rejectedReasonId: reason.id } : {}) })),
+            reason: 'shade',
+          }),
+          user.id,
+        )
         if (rejected) await floor.decide(tx, mo.id, FQC, floor.decideSchema.parse({ from: 'REJECTED', to: 'B_GRADE', lines: [{ bundleId: fqcIn[0].bundleId, qty: rejected }], reason: 'shade, sell as seconds' }), { userId: user.id, mayApprove: true })
         await send(FQC, await at(FQC, 'DONE'))
         if (outsideBrandId) await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { outsideBrandId, tagGarments: false } })
