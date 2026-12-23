@@ -8,6 +8,7 @@ import { api, ApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
+import { NO_SWATCH, swatchOf } from '@/lib/swatch'
 import { cellKey, money, num, styleRows, type FormOptions, type StyleOption } from './kinds'
 
 /**
@@ -346,7 +347,7 @@ export function StyleGrid({
                     <div className="flex items-start gap-2.5">
                       <span
                         className="border-border mt-0.5 h-4 w-4 shrink-0 rounded-full border"
-                        style={tint ? { background: tint } : { background: 'repeating-linear-gradient(45deg, hsl(var(--muted)), hsl(var(--muted)) 2px, transparent 2px, transparent 4px)' }}
+                        style={{ background: tint ?? NO_SWATCH }}
                         aria-hidden
                       />
                       <div className="min-w-0">
@@ -461,13 +462,6 @@ export function StyleGrid({
       )}
     </div>
   )
-}
-
-/** A colour's swatch, when its name is one a browser knows: "Sky Blue" → skyblue. */
-function swatchOf(colour: string): string | null {
-  const c = colour.trim().toLowerCase().replace(/\s+/g, '')
-  if (!c || typeof CSS === 'undefined') return null
-  return CSS.supports('color', c) ? c : null
 }
 
 interface ItemPreview {

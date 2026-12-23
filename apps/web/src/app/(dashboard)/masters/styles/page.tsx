@@ -1,14 +1,39 @@
 'use client'
 
-import { useState } from 'react'
-import { FileSpreadsheet, IndianRupee } from 'lucide-react'
+import { useMemo, useState } from 'react'
+import { FileSpreadsheet, IndianRupee, Route } from 'lucide-react'
 import { StyleBarcodesDialog } from '@/components/masters/StyleBarcodesDialog'
 import { ActiveBadge, MasterTable, type Column, type FilterDef } from '@/components/masters/MasterTable'
 import { BRAND_LABEL, styleFormFields } from '@/components/masters/styleFormFields'
 import { ImportStylesDialog } from '@/components/masters/ImportStylesDialog'
 import { StyleColourCheck } from '@/components/masters/StyleColourCheck'
 import { STYLE_STAGES, STYLE_STAGE_LABEL, type StyleStage } from '@ld-erp/shared'
-import { cn } from '@/lib/utils'
+import { can } from '@/lib/api'
+import { NO_SWATCH, swatchOf } from '@/lib/swatch'
+import { cn, formatRupees } from '@/lib/utils'
+
+interface Range {
+  min: number
+  max: number
+}
+
+/** What the list sends beside a style's own fields (lib/styleSummary on the server). */
+interface StyleSummary {
+  sizes: { first: string; last: string; count: number } | null
+  bom: {
+    id: string
+    version: string
+    status: string
+    others: number
+    coloursOn: number
+    colours: number
+    /** Left out for someone who may not see costs; null when not costed or priced yet. */
+    cost?: Range | null
+    price?: Range | null
+  } | null
+  routing: { code: string; applies: 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY' } | null
+  mrp: Range | null
+}
 
 interface Style {
   id: string
@@ -32,106 +57,206 @@ interface Style {
   /** Set by sampling, never on this form: in sampling until the sample is handed over. */
   stage: StyleStage
   isActive: boolean
+  summary?: StyleSummary
 }
 
-/*
- * The list's columns, tidied (22 Dec 2026, the owner: "tables structured and readable"): the style's code and
- * name together, the code on one line; season under the garment type; GSM and construction under the fabric;
- * the colours by name; stage and status in one. All of it fits a laptop screen without scrolling sideways.
- */
 const none = <span className="text-muted-foreground">—</span>
-const baseColumns: Column<Style>[] = [
-  {
-    key: 'code',
-    header: 'Style',
-    sortable: true,
-    render: (s) => (
-      <div className="min-w-[10rem]">
-        <div className="text-primary whitespace-nowrap font-mono text-[13px] font-semibold">{s.code}</div>
-        <div className="text-foreground max-w-[11rem] truncate text-[13px]" title={s.name}>
-          {s.name}
-        </div>
-      </div>
-    ),
-  },
-  {
-    key: 'brandType',
-    header: 'Brand',
-    render: (s) => (
-      <span className={cn('whitespace-nowrap text-[13px]', s.brandType === 'VHAGAR' && 'vhagar-accent font-bold')}>
-        {s.brand?.name ?? BRAND_LABEL[s.brandType] ?? s.brandType}
-      </span>
-    ),
-  },
-  {
-    key: 'category',
-    header: 'Garment · Season',
-    render: (s) =>
-      s.category || s.season ? (
-        <div className="text-[13px]">
-          <div className="whitespace-nowrap font-medium">{s.category ?? '—'}</div>
-          {s.season && <div className="text-muted-foreground whitespace-nowrap">{s.season}</div>}
-        </div>
-      ) : (
-        none
-      ),
-  },
-  {
-    key: 'fabric',
-    header: 'Fabric',
-    render: (s) => {
-      const fabric = s.fabricItem?.name ?? s.fabricType
-      const detail = [s.gsm ? `${s.gsm} GSM` : null, s.collarType, s.sleeveType, s.fit].filter(Boolean)
-      if (!fabric && !detail.length) return none
-      return (
-        <div className="max-w-[10rem] text-[13px]">
-          <div className="truncate" title={s.fabricItem ? s.fabricItem.code : s.fabricType ? 'Typed — not linked to a fabric item' : undefined}>
-            {fabric ?? '—'}
-          </div>
-          {detail.length > 0 && (
-            <div className="text-muted-foreground truncate" title={detail.join(' · ')}>
-              {detail.join(' · ')}
+const rupee = (n: number) => (Number.isInteger(n) ? `₹${n.toLocaleString('en-IN')}` : formatRupees(n))
+const rangeText = (r: Range) => (r.min === r.max ? rupee(r.min) : `${rupee(r.min)}–${rupee(r.max)}`)
+const FOLLOWS: Record<string, string> = {
+  STYLE: 'its own routing',
+  ASSIGNED: 'the routing chosen on the style',
+  CATEGORY: "its garment type's routing",
+  ANY: 'the routing for any style',
+}
+/** Colour chips shown before "+N more", so a style in many colours keeps a row of a sensible height. */
+const CHIPS = 6
+
+/*
+ * The list's columns, laid out again (23 Dec 2026, the owner: the table must show what matters, as the other
+ * masters' tables do). One fact to a column, nothing cut short: the style's full name under its code, and its stage
+ * only when it is still in sampling (Production on every row said nothing); collar, sleeve and fit under the
+ * garment, its season as a tag; the fabric's code and GSM under it; the run's sizes; every colour by name; the BOM,
+ * how many colours it covers and the routing; then cost, price and MRP — cost and price only for those who may see
+ * costs, as on the BOM screens.
+ */
+function styleColumns(seesCosts: boolean): Column<Style>[] {
+  return [
+    {
+      key: 'code',
+      header: 'Style',
+      sortable: true,
+      render: (s) => (
+        <div className="min-w-[8rem] max-w-[13rem]">
+          <div className="text-primary whitespace-nowrap font-mono text-[13px] font-semibold">{s.code}</div>
+          <div className="text-foreground break-words text-[13px] leading-snug">{s.name}</div>
+          {/* Its stage only when it is not the usual one: a style still in sampling, or switched off. */}
+          {(s.stage === 'DEVELOPMENT' || !s.isActive) && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {s.stage === 'DEVELOPMENT' && (
+                <span className="badge-warning" title="Being sampled. Kept off orders, BOMs and production until its sample is handed over.">
+                  {STYLE_STAGE_LABEL[s.stage]}
+                </span>
+              )}
+              {!s.isActive && <ActiveBadge isActive={false} />}
             </div>
           )}
         </div>
-      )
-    },
-  },
-  {
-    key: 'colors',
-    header: 'Sizes · Colours',
-    render: (s) =>
-      s.sizeGroup || s.colors?.length ? (
-        <div className="max-w-[11rem] text-[13px]">
-          <div className="truncate" title={s.sizeGroup?.name}>
-            {s.sizeGroup?.name ?? <span className="text-muted-foreground">No size run</span>}
-          </div>
-          {s.colors?.length ? (
-            <div className="text-muted-foreground truncate" title={s.colors.join(', ')}>
-              {s.colors.length} · {s.colors.join(', ')}
-            </div>
-          ) : null}
-        </div>
-      ) : (
-        none
       ),
-  },
-  {
-    key: 'stage',
-    header: 'Stage',
-    render: (s) => (
-      <div className="flex flex-wrap items-center gap-1">
-        <span
-          className={s.stage === 'DEVELOPMENT' ? 'badge-warning' : 'badge-success'}
-          title={s.stage === 'DEVELOPMENT' ? 'Being sampled. Kept off orders, BOMs and production until its sample is handed over.' : undefined}
-        >
-          {STYLE_STAGE_LABEL[s.stage] ?? s.stage}
-        </span>
-        {!s.isActive && <ActiveBadge isActive={false} />}
-      </div>
-    ),
-  },
-]
+    },
+    {
+      key: 'brandType',
+      header: 'Brand',
+      render: (s) => (
+        <div className={cn('min-w-[5rem] max-w-[8rem] text-[13px] leading-snug', s.brandType === 'VHAGAR' && 'vhagar-accent font-bold')}>
+          {s.brand?.name ?? BRAND_LABEL[s.brandType] ?? s.brandType}
+        </div>
+      ),
+    },
+    {
+      key: 'category',
+      header: 'Garment',
+      render: (s) => {
+        const make = [s.collarType, s.sleeveType, s.fit].filter(Boolean)
+        if (!s.category && !s.season && !make.length) return none
+        return (
+          <div className="min-w-[6.5rem] max-w-[12rem] text-[13px]">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-medium">{s.category ?? '—'}</span>
+              {s.season && (
+                <span className="badge-neutral whitespace-nowrap" title="Season">
+                  {s.season}
+                </span>
+              )}
+            </div>
+            {make.length > 0 && <div className="text-muted-foreground leading-snug">{make.join(' · ')}</div>}
+          </div>
+        )
+      },
+    },
+    {
+      key: 'fabric',
+      header: 'Fabric',
+      render: (s) => {
+        const fabric = s.fabricItem?.name ?? s.fabricType
+        const detail = [s.fabricItem?.code, s.gsm ? `${s.gsm} GSM` : null].filter(Boolean)
+        if (!fabric && !detail.length) return none
+        return (
+          <div className="min-w-[6.5rem] max-w-[12rem] text-[13px]">
+            <div className="break-words leading-snug" title={!s.fabricItem && s.fabricType ? 'Typed — not linked to a fabric item' : undefined}>
+              {fabric ?? '—'}
+            </div>
+            {detail.length > 0 && <div className="text-muted-foreground whitespace-nowrap">{detail.join(' · ')}</div>}
+          </div>
+        )
+      },
+    },
+    {
+      key: 'sizeGroupId',
+      header: 'Sizes',
+      render: (s) => {
+        if (!s.sizeGroup) return <span className="text-[13px] text-amber-600">No size run</span>
+        const z = s.summary?.sizes
+        // The sizes themselves; the run's name ("Men's Shirt (Collar)") is on hover and in the Size Run filter.
+        return z ? (
+          <div className="whitespace-nowrap text-[13px]" title={`Size run: ${s.sizeGroup.name}`}>
+            <div className="font-medium">{z.count === 1 ? z.first : `${z.first}–${z.last}`}</div>
+            <div className="text-muted-foreground">{z.count === 1 ? '1 size' : `${z.count} sizes`}</div>
+          </div>
+        ) : (
+          <div className="text-[13px] text-amber-600" title={`Size run: ${s.sizeGroup.name}`}>
+            No sizes in the run
+          </div>
+        )
+      },
+    },
+    {
+      key: 'colors',
+      header: 'Colours',
+      render: (s) => {
+        const colours = (s.colors ?? []).filter((c) => c.trim())
+        if (!colours.length) return <span className="text-[13px] text-amber-600">No colours</span>
+        const shown = colours.length > CHIPS ? colours.slice(0, CHIPS - 1) : colours
+        const more = colours.length - shown.length
+        return (
+          <div className="flex min-w-[6.5rem] max-w-[11rem] flex-wrap gap-x-2.5 gap-y-0.5 text-[13px] leading-snug">
+            {shown.map((c) => (
+              <span key={c} className="inline-flex items-center gap-1 whitespace-nowrap">
+                <span className="border-border h-2.5 w-2.5 shrink-0 rounded-full border" style={{ background: swatchOf(c) ?? NO_SWATCH }} aria-hidden />
+                {c}
+              </span>
+            ))}
+            {more > 0 && (
+              <span className="text-muted-foreground whitespace-nowrap" title={colours.slice(shown.length).join(', ')}>
+                +{more} more
+              </span>
+            )}
+          </div>
+        )
+      },
+    },
+    {
+      key: 'bom',
+      header: 'BOM',
+      render: (s) => {
+        const b = s.summary?.bom
+        const r = s.summary?.routing
+        return (
+          <div className="min-w-[9rem] space-y-0.5 text-[13px]">
+            {b ? (
+              <span className={b.status === 'APPROVED' ? 'badge-success' : 'badge-warning'}>
+                v{b.version} {b.status === 'APPROVED' ? 'Approved' : 'Draft'}
+              </span>
+            ) : (
+              <span className="badge-warning">No BOM</span>
+            )}
+            {b && b.colours > 0 && (
+              <div
+                className={cn('whitespace-nowrap', b.coloursOn < b.colours ? 'text-amber-600' : 'text-muted-foreground')}
+                title={b.others > 0 ? `${b.others + 1} BOMs of this style are in use; the newest is shown` : undefined}
+              >
+                {b.coloursOn === b.colours ? (b.colours === 1 ? 'Its colour' : `All ${b.colours} colours`) : `${b.coloursOn} of ${b.colours} colours`}
+                {b.others > 0 && ` · ${b.others + 1} BOMs`}
+              </div>
+            )}
+            {r ? (
+              <div className="text-muted-foreground flex items-center gap-1 whitespace-nowrap" title={`Routing: follows ${FOLLOWS[r.applies] ?? 'a routing'}`}>
+                <Route size={13} className="shrink-0" aria-label="Routing" />
+                <span className="text-foreground font-mono text-[12px]">{r.code}</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1 text-amber-600">
+                <Route size={13} className="shrink-0" aria-hidden />
+                No routing
+              </div>
+            )}
+          </div>
+        )
+      },
+    },
+    {
+      key: 'price',
+      header: 'Price',
+      render: (s) => {
+        const b = s.summary?.bom
+        const mrp = s.summary?.mrp
+        const line = (label: string, value: string | null, missing: string) => (
+          <div className="whitespace-nowrap">
+            <span className="text-muted-foreground">{label} </span>
+            {value ? <span className="tabular-nums">{value}</span> : <span className="text-muted-foreground">{missing}</span>}
+          </div>
+        )
+        return (
+          <div className="min-w-[8rem] text-[13px]">
+            {seesCosts && line('Cost', b?.cost ? rangeText(b.cost) : null, b ? 'not costed' : '—')}
+            {seesCosts && line('Price', b?.price ? rangeText(b.price) : null, b ? 'not priced' : '—')}
+            {line('MRP', mrp ? rangeText(mrp) : null, 'not set')}
+          </div>
+        )
+      },
+    },
+  ]
+}
 
 /*
  * A dropdown for each thing a style is picked out by. Garment, season,
@@ -173,6 +298,8 @@ export default function StylesPage() {
   const [barcodesFor, setBarcodesFor] = useState<string | null>(null)
   // Bumped when a style is saved, so the colour check reads the styles again.
   const [checkKey, setCheckKey] = useState(0)
+  const seesCosts = can('masters.costing', 'view')
+  const columns = useMemo(() => styleColumns(seesCosts), [seesCosts])
 
   // A style's MRP by size (23 Dec 2026), one press from its row: first among its actions.
   const barcodesButton = (s: Style) => (
@@ -196,7 +323,7 @@ export default function StylesPage() {
         title="Styles & SKUs"
         entityName="Style"
         resource="styles"
-        columns={baseColumns}
+        columns={columns}
         rowActions={barcodesButton}
         formFields={styleFormFields}
         formColumns={4}

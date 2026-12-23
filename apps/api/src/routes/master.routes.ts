@@ -38,6 +38,7 @@ import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave,
 import { assertNoVariantParents, canBecomeParent, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { isFabricCategory, ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { bomNotYetApprovable } from '../lib/styleStage'
+import { withStyleSummary } from '../lib/styleSummary'
 import { colourCheck, colourMaster, useMasterSpelling } from '../lib/styleColours'
 import {
   addUsedOnStyles,
@@ -1566,6 +1567,8 @@ router.use(
     sortableFields: ['name', 'code', 'createdAt', 'season'],
     defaultSort: { field: 'code', order: 'asc' },
     include: styleInclude,
+    // The list's style-level figures: sizes, BOM, routing, MRP, and cost and price for those who may see costs.
+    afterRead: (rows, req) => withStyleSummary(prisma, rows, maySeeCosts(req.user)),
     // A new style, its code and (when made on its form) its routing, in one
     // transaction: the code is taken from its run's counter there (LDCM-SH-2701,
     // 12 Dec 2026), so a save that fails gives the number back. A code given
