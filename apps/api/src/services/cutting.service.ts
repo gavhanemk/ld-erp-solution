@@ -88,6 +88,12 @@ export const cuttingSchema = z.object({
   panelWarehouseId: z.string().optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
   clientKey: z.string().trim().min(8).max(80).optional().nullable(),
+  /**
+   * Received against an issue, and more is still to come from the contractor (23 Dec 2026): this batch is
+   * saved as a cutting of its own, linked to the issue, and the issue stays open with the rest. Left out or
+   * false, or when the batch brings all the rest, the issue is completed as before.
+   */
+  moreToCome: z.boolean().optional(),
 })
 
 type Breakup = Record<string, number>
@@ -903,7 +909,35 @@ export async function createCutting(
   const plannedBreakup: Breakup = {}
   for (const z of data.planned ?? []) if (z.qty > 0) plannedBreakup[z.sizeId] = z.qty
 
-  const cutOrderNumber = issue?.cutOrderNumber ?? (await nextChallanNo(tx, { id: moId, moNumber: mo.moNumber }, { kind: 'CUTTING' }))
+  /*
+   * A batch, more to come (23 Dec 2026, the owner: "users enter quantities one by one as they are received
+   * against the quantity sent"): a cutting of its own, numbered on from the issue (CUT/…/01-1) and linked to
+   * it, while the issue stays with the contractor holding what is still to come. A batch that brings all the
+   * rest is the last, and completes the issue as before. A batch gives each size at most what the issue
+   * still has of it; the last batch may differ by size, as a receipt in one go may.
+   */
+  const issueLeft = issue ? Number(issue.plannedPieces) : 0
+  const batch = !!(issue && data.moreToCome && pieces < issueLeft)
+  if (batch) {
+    const owed = breakupOf(issue!.plannedBreakup)
+    if (Object.keys(owed).length) {
+      for (const [sizeId, q] of Object.entries(breakup)) {
+        const has = Number(owed[sizeId] ?? 0)
+        if (q > has) {
+          const code = (line?.sizes.find((x) => x.sizeId === sizeId) ?? prep.sizes.find((x) => x.sizeId === sizeId))?.code ?? 'this size'
+          throw new AppError(
+            `Size ${code}: ${has} still with the contractor on ${issue!.cutOrderNumber}, so ${q} is more than this issue has. If this is the last batch, say so.`,
+            400,
+            'MORE_THAN_WITH_CUTTER',
+          )
+        }
+      }
+    }
+  }
+
+  const cutOrderNumber = batch
+    ? `${issue!.cutOrderNumber}-${(await tx.cuttingOrder.count({ where: { receiptOfId: issue!.id } })) + 1}`
+    : issue?.cutOrderNumber ?? (await nextChallanNo(tx, { id: moId, moNumber: mo.moNumber }, { kind: 'CUTTING' }))
   const bundleSize = mo.routed ? (data.bundleSize ?? DEFAULT_BUNDLE_SIZE) : null
   const fields = {
       moLineId: line?.id ?? null,
@@ -928,9 +962,42 @@ export async function createCutting(
       panelItemId: panelsIn ? data.panelItemId : null,
       panelWarehouseId: panelsIn ? data.panelWarehouseId : null,
   }
-  const created = issue
-    ? await tx.cuttingOrder.update({ where: { id: issue.id }, data: fields })
-    : await tx.cuttingOrder.create({ data: { ...fields, cutOrderNumber, moId, createdById: userId } })
+  const created = batch
+    ? await tx.cuttingOrder.create({
+        data: {
+          ...fields,
+          // What this batch brought and used: a lay with rolls, the rolls' metres (their end-bits stay theirs);
+          // else what it used and wasted, the rest of the fabric staying on the issue.
+          fabricIssued: opts.bundlePlan ? (data.fabricGiven ?? null) : round3(data.fabricUsed + wastage),
+          plannedBreakup: Object.keys(breakup).length ? breakup : undefined,
+          plannedPieces: pieces,
+          notes: data.notes || null,
+          receiptOfId: issue!.id,
+          cutOrderNumber,
+          moId,
+          createdById: userId,
+        },
+      })
+    : issue
+      ? await tx.cuttingOrder.update({ where: { id: issue.id }, data: fields })
+      : await tx.cuttingOrder.create({ data: { ...fields, cutOrderNumber, moId, createdById: userId } })
+  if (batch) {
+    // The issue keeps what is still to come: its sizes less this batch's, its fabric less what this batch used and wasted.
+    const left: Breakup = { ...breakupOf(issue!.plannedBreakup) }
+    for (const [sizeId, q] of Object.entries(breakup)) {
+      const now = Number(left[sizeId] ?? 0) - q
+      if (now > 0) left[sizeId] = now
+      else delete left[sizeId]
+    }
+    await tx.cuttingOrder.update({
+      where: { id: issue!.id },
+      data: {
+        ...(Object.keys(breakup).length ? { plannedBreakup: left } : {}),
+        plannedPieces: issueLeft - pieces,
+        fabricIssued: issue!.fabricIssued == null ? null : Math.max(0, round3(Number(issue!.fabricIssued) - data.fabricUsed - wastage)),
+      },
+    })
+  }
   await tx.manufacturingOrder.update({ where: { id: moId }, data: { totalCutQty: { increment: pieces } } })
 
   if (mo.routed) {
@@ -1026,6 +1093,14 @@ export async function createCutting(
 }
 
 /** Takes a cutting back: its pieces off the order, its bundles or panels with them. */
+/** A batch of an issue: what is still with the contractor on it, said after a save's message (23 Dec 2026). */
+export async function stillWithCutter(db: Db, cut: { receiptOfId: string | null; cutterName: string | null }) {
+  if (!cut.receiptOfId) return ''
+  const issue = await db.cuttingOrder.findUnique({ where: { id: cut.receiptOfId }, select: { cutOrderNumber: true, plannedPieces: true, status: true } })
+  if (!issue || issue.status !== 'IN_PROGRESS') return ''
+  return ` ${issue.plannedPieces.toLocaleString('en-IN')} pieces are still with ${cut.cutterName ?? 'the contractor'} on ${issue.cutOrderNumber}.`
+}
+
 export async function cancelCutting(tx: Db, id: string, reason: string, userId: string) {
   const head = await tx.cuttingOrder.findUnique({ where: { id }, select: { moId: true } })
   if (!head) throw new AppError('Cutting not found', 404, 'NOT_FOUND')
@@ -1075,6 +1150,23 @@ export async function cancelCutting(tx: Db, id: string, reason: string, userId: 
     where: { id },
     data: { status: 'CANCELLED', notes: [before.notes, `Cancelled: ${reason}`].filter(Boolean).join(' · ') },
   })
+  // A batch taken back while its issue is still open (23 Dec 2026): its pieces and the fabric it used are the
+  // contractor's again, on the issue. Once the issue is complete or closed, they are left to issue, as any cut taken back.
+  if (before.receiptOfId && before.status === 'COMPLETED') {
+    const parent = await tx.cuttingOrder.findUnique({ where: { id: before.receiptOfId } })
+    if (parent?.status === 'IN_PROGRESS') {
+      const back: Breakup = { ...breakupOf(parent.plannedBreakup) }
+      for (const [sizeId, q] of Object.entries(breakupOf(before.plannedBreakup))) back[sizeId] = Number(back[sizeId] ?? 0) + Number(q)
+      await tx.cuttingOrder.update({
+        where: { id: parent.id },
+        data: {
+          ...(Object.keys(back).length ? { plannedBreakup: back } : {}),
+          plannedPieces: parent.plannedPieces + before.plannedPieces,
+          fabricIssued: parent.fabricIssued == null ? null : round3(Number(parent.fabricIssued) + Number(before.fabricUsed ?? 0) + Number(before.wastage ?? 0)),
+        },
+      })
+    }
+  }
   if (cut) await syncProgress(tx, before.moId)
   return after
 }

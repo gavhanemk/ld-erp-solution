@@ -1,17 +1,16 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Ban, Boxes, CalendarDays, FileSpreadsheet, Layers, PackageOpen, Palette, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
+import { AlertTriangle, Ban, Boxes, CalendarDays, FileSpreadsheet, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { SheetFigures, SheetHeader, SizeTable } from './SheetHeader'
+import { cardFabrics } from './workCardFacts'
 import { NextSteps, type NextStep } from './NextSteps'
 import { CutterIssueDialog } from './CutterIssueDialog'
-import { CutterReceiveDialog } from './CutterReceiveDialog'
-import { RollLayDialog } from './RollLayDialog'
-import { MultiColourLayDialog } from './MultiColourLayDialog'
+import { ReceiveCutDialog } from './ReceiveCutDialog'
 import { LayFabricDialog } from './LayFabricDialog'
 import { SendOnDialog } from './SendOnDialog'
 import { MoDetailsDialog } from '../MoDetailsDialog'
@@ -31,10 +30,8 @@ import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobC
 
 type Open =
   | { kind: 'issue' }
+  /** Its one Receive cut window: by roll, in total, or with other colours cut together (ReceiveCutDialog). */
   | { kind: 'receive'; issue: JobCardCutting }
-  | { kind: 'rolls'; issue: JobCardCutting }
-  /** Laid together with other colours of the order on one table (docs/16 §23). */
-  | { kind: 'colours'; issue: JobCardCutting }
   | { kind: 'send' }
   | { kind: 'cancel'; issue: JobCardCutting }
   /** A lay still with its contractor, its details put right: lot no., fabric given, layers… */
@@ -92,16 +89,11 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
     }
   }, [d])
   const prepLine = prep?.lines.find((l) => l.id === d.card.moLineId)
-  const ownFabric = prepLine?.ownFabrics ?? null
   const colour = d.line?.color ?? ''
-  /**
-   * This colour's fabric: its own on a colour-wise BOM; else the order's fabrics, narrowed to those in this colour
-   * when the store issued some (a BOM still "all colours" with each colour's fabric issued).
-   */
-  const fabricsAll = prep ? prep.fabrics.filter((x) => (ownFabric ? ownFabric.includes(x.itemId) : x.fabric)) : []
-  const inColour = fabricsAll.filter((x) => x.color && colour && colourKey(x.color) === colourKey(colour))
-  const fabricsHere = !ownFabric && inColour.length ? inColour : fabricsAll
-  const fabricCodes = fabricsHere.length ? fabricsHere.map((x) => x.code).join(', ') : prepLine?.ownFabricCodes.join(', ') || undefined
+  // This colour's fabric, read the same way the printed sheet reads it (workCardFacts).
+  const cardFabric = cardFabrics(prep, d)
+  const fabricsHere = cardFabric.here
+  const fabricCodes = cardFabric.codes
   const givenHere = d.cuttings.filter((c) => c.status !== 'CANCELLED').reduce((s, c) => s + Number(c.fabricIssued ?? 0), 0)
   const stillNeeded = d.card.meters != null ? Math.max(0, d.card.meters - givenHere) : null
 
@@ -193,14 +185,24 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       actions: mayCreate ? [{ label: 'Issue to cutting contractor', icon: Scissors, primary: true, disabled: !d.materials.issued, onClick: () => setOpen({ kind: 'issue' }) }] : [],
     })
   }
+  /** The batches received against an issue so far (not those taken back). */
+  const batchesOf = (issueId: string) => d.cuttings.filter((x) => x.receiptOfId === issueId && x.status === 'COMPLETED')
   for (const c of out) {
+    const got = batchesOf(c.id)
+    const gotPieces = got.reduce((s, x) => s + x.actualPieces, 0)
     steps.push({
       key: c.id,
       tone: 'info',
       // What the Edit beside it changes shows here too: its lot no. and the fabric given.
       text: (
         <>
-          {pcs(c.plannedPieces)} pcs with <span className="text-foreground font-medium">{c.cutterName ?? 'a contractor'}</span> on {c.cutOrderNumber}, issued {formatDate(c.cutDate)}
+          {pcs(c.plannedPieces)} pcs {got.length ? 'still ' : ''}with <span className="text-foreground font-medium">{c.cutterName ?? 'a contractor'}</span> on {c.cutOrderNumber}, issued {formatDate(c.cutDate)}
+          {got.length ? (
+            <>
+              {' '}
+              · <span className="text-foreground font-medium">{pcs(gotPieces)} received</span> so far in {got.length} {got.length === 1 ? 'batch' : 'batches'}
+            </>
+          ) : null}
           {c.lotNo ? (
             <>
               {' '}
@@ -214,20 +216,12 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
             </>
           ) : null}{' '}
           — receive them when cut
-          {/* Two ways to receive one lay: said, so nobody wonders which is right. */}
-          {mayCreate && (
-            <span className="text-muted-foreground mt-0.5 block text-xs">
-              Use one: <b className="text-foreground font-medium">Receive cut</b> to type the fabric used in total, or <b className="text-foreground font-medium">Receive with rolls</b> to scan each roll and its layers.
-            </span>
-          )}
         </>
       ),
       actions: [
+        // One way to receive (23 Dec 2026, the owner): the window lists the rolls handed over, or asks the fabric
+        // used in total when none were; several colours cut together are added from inside it.
         ...(mayCreate ? [{ label: 'Receive cut', icon: PackageOpen, primary: true, onClick: () => setOpen({ kind: 'receive', issue: c }) }] : []),
-        // Roll by roll (docs/16 Phase 2): rolls scanned in the order laid, bundles by ply range.
-        ...(mayCreate ? [{ label: 'Receive with rolls', icon: Layers, onClick: () => setOpen({ kind: 'rolls', issue: c }) }] : []),
-        // Several colours of the order laid together on one table (docs/16 §23).
-        ...(mayCreate ? [{ label: 'With other colours', icon: Palette, onClick: () => setOpen({ kind: 'colours', issue: c }) }] : []),
         // Until it comes back cut: a lot no. or fabric given left off at issue is added here.
         ...(can('production', 'edit') ? [{ label: 'Edit', icon: Pencil, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
       ],
@@ -253,7 +247,12 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       .map((z) => (c.status === 'COMPLETED' ? `${z.code} ${actual[z.id] ?? 0}/${planned[z.id] ?? 0}` : `${z.code} ${planned[z.id] ?? 0}`))
       .join(' · ')
   }
-  const layPieces = (c: JobCardCutting) => (c.status === 'COMPLETED' ? `Cut ${pcs(c.actualPieces)} of ${pcs(c.plannedPieces)} issued` : `${pcs(c.plannedPieces)} pcs issued`)
+  const layPieces = (c: JobCardCutting) => {
+    if (c.receiptOfId) return `Batch of ${pcs(c.actualPieces)} pcs`
+    const got = batchesOf(c.id).reduce((s, x) => s + x.actualPieces, 0)
+    if (c.status === 'IN_PROGRESS' && got) return `${pcs(c.plannedPieces)} pcs still with cutter · ${pcs(got)} received`
+    return c.status === 'COMPLETED' ? `Cut ${pcs(c.actualPieces)} of ${pcs(c.plannedPieces)} issued` : `${pcs(c.plannedPieces)} pcs issued`
+  }
   /** Lot, ratio, layers, bundles, a lay with other colours. */
   const layNotes = (c: JobCardCutting) =>
     [
@@ -262,6 +261,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       Number(c.noOfLayers) > 0 ? `${Number(c.noOfLayers)} layers` : null,
       c._count.bundles ? `${c._count.bundles} bundles` : null,
       c.layGroup ? `laid with other colours, lay ${c.layGroup}` : null,
+      c.receiptOfId ? `received against ${d.cuttings.find((x) => x.id === c.receiptOfId)?.cutOrderNumber ?? 'its issue'}` : null,
     ]
       .filter(Boolean)
       .join(' · ')
@@ -296,12 +296,8 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
   const layButtons = (c: JobCardCutting) => {
     const withThem = c.status === 'IN_PROGRESS'
     const menu: RowAction[] = [
-      // Roll by roll (docs/16 Phase 2): rolls scanned in the order laid, bundles by ply range.
-      ...(mayCreate && withThem ? [{ key: 'rolls', label: 'Receive with rolls', icon: <Layers size={14} />, onClick: () => setOpen({ kind: 'rolls', issue: c }) }] : []),
-      // Several colours of the order laid together on one table (docs/16 §23).
-      ...(mayCreate && withThem ? [{ key: 'colours', label: 'Receive with other colours', icon: <Palette size={14} />, onClick: () => setOpen({ kind: 'colours', issue: c }) }] : []),
       // Until it comes back cut: its lot no., fabric given, layers, contractor… put right.
-      ...(can('production', 'edit') && withThem ? [{ key: 'edit', label: 'Edit lay details', icon: <Pencil size={14} />, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
+      ...(can('production', 'edit') && withThem ? [{ key: 'edit', label: 'Edit issue details', icon: <Pencil size={14} />, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
       ...(can('production', 'edit') && d.mo.status !== 'CLOSED' && c.status === 'COMPLETED'
         ? [{ key: 'fabric', label: 'Fabric given, used, waste', icon: <Ruler size={14} />, onClick: () => setOpen({ kind: 'fabric', issue: c }) }]
         : []),
@@ -310,7 +306,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       ...(c._count.bundles > 0 ? [{ key: 'stickers', label: 'Print bundle stickers', icon: <Boxes size={14} />, onClick: () => openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${c.id}`) }] : []),
       ...(c.status === 'COMPLETED' ? [{ key: 'print', label: 'Print the lay', icon: <Printer size={14} />, onClick: () => openWindow(`/print/cutting/${c.id}`) }] : []),
       ...(can('production', 'edit') && live && c.status !== 'CANCELLED'
-        ? [{ key: 'cancel', label: c.layGroup ? 'Undo the lay, every colour' : 'Cancel the lay', icon: <Ban size={14} />, danger: true, onClick: () => setOpen({ kind: 'cancel', issue: c }) }]
+        ? [{ key: 'cancel', label: c.layGroup ? 'Undo the lay, every colour' : withThem && batchesOf(c.id).length ? 'Close: nothing more to come' : c.receiptOfId ? 'Take this batch back' : 'Cancel the issue', icon: <Ban size={14} />, danger: true, onClick: () => setOpen({ kind: 'cancel', issue: c }) }]
         : []),
     ]
     return (
@@ -338,7 +334,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
 
       <NextSteps items={steps} idle={idle} />
 
-      <SheetHeader d={d} step={step} fabricCodes={fabricCodes} fabricUnit={fabricsHere[0]?.uom ?? undefined} fabricColours={[...new Set(fabricsHere.map((x) => x.color).filter(Boolean))].join(', ') || undefined} onSetDue={can('production', 'edit') && live ? () => setOpen({ kind: 'details' }) : undefined}
+      <SheetHeader d={d} step={step} fabricCodes={fabricCodes} fabricUnit={cardFabric.unit} fabricColours={cardFabric.colours} onSetDue={can('production', 'edit') && live ? () => setOpen({ kind: 'details' }) : undefined}
         onEdit={can('production', 'edit') && live ? () => setOpen({ kind: 'details' }) : undefined}
       />
 
@@ -551,31 +547,9 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       {open?.kind === 'details' && <MoDetailsDialog moId={d.mo.id} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'fabric' && <LayFabricDialog lay={open.issue} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'receive' && (
-        <CutterReceiveDialog
+        <ReceiveCutDialog
           d={d}
           issue={open.issue}
-          onClose={() => setOpen(null)}
-          onSaved={(message, cuttingId) => {
-            done(message)
-            openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${cuttingId}`)
-          }}
-        />
-      )}
-      {open?.kind === 'rolls' && (
-        <RollLayDialog
-          d={d}
-          issue={open.issue}
-          onClose={() => setOpen(null)}
-          onSaved={(message, cuttingId) => {
-            done(message)
-            openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${cuttingId}`)
-          }}
-        />
-      )}
-      {open?.kind === 'colours' && (
-        <MultiColourLayDialog
-          moId={d.mo.id}
-          startIssueId={open.issue.id}
           onClose={() => setOpen(null)}
           onSaved={(message, cuttingIds) => {
             done(message)
@@ -596,15 +570,27 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       )}
       {open?.kind === 'cancel' && (
         <ReasonDialog
-          title={open.issue.layGroup ? `Undo lay ${open.issue.layGroup}, every colour?` : `Cancel ${open.issue.cutOrderNumber}?`}
+          title={
+            open.issue.layGroup
+              ? `Undo lay ${open.issue.layGroup}, every colour?`
+              : open.issue.status === 'IN_PROGRESS' && batchesOf(open.issue.id).length
+                ? `Close ${open.issue.cutOrderNumber}: nothing more to come?`
+                : open.issue.receiptOfId
+                  ? `Take back batch ${open.issue.cutOrderNumber}?`
+                  : `Cancel ${open.issue.cutOrderNumber}?`
+          }
           description={
             open.issue.layGroup
               ? 'It was laid with other colours of the order: every colour of it is undone together, its bundles cancelled and every roll given back what it held — refused once any has moved on.'
-              : open.issue.status === 'IN_PROGRESS'
-                ? 'The pieces issued to the contractor are no longer to be cut by them.'
-                : 'Its pieces come off the cut count and its bundles go with them — refused once any has been sent on.'
+              : open.issue.status === 'IN_PROGRESS' && batchesOf(open.issue.id).length
+                ? `The ${pcs(open.issue.plannedPieces)} pcs still with ${open.issue.cutterName ?? 'the contractor'} are not coming: they go back to be issued again, and any rolls still with them go back to the cutting department. The batches already received stay as they are.`
+                : open.issue.status === 'IN_PROGRESS'
+                  ? 'The pieces issued to the contractor are no longer to be cut by them.'
+                  : open.issue.receiptOfId
+                    ? 'Its pieces come off the cut count and its bundles go with them — refused once any has been sent on. While its issue is still open, the pieces are with the contractor again on it.'
+                    : 'Its pieces come off the cut count and its bundles go with them — refused once any has been sent on.'
           }
-          confirmLabel="Cancel it"
+          confirmLabel={open.issue.status === 'IN_PROGRESS' && batchesOf(open.issue.id).length ? 'Close it' : 'Cancel it'}
           danger
           busy={busy}
           onCancel={() => setOpen(null)}

@@ -263,6 +263,8 @@ export interface JobCardCutting {
   /** Laid with other colours of the order (docs/16 §23): the lay's number. */
   layGroup?: string | null
   rollsRecorded?: boolean
+  /** A batch of cut pieces received against an issue to a cutting contractor: the issue (23 Dec 2026). */
+  receiptOfId?: string | null
   cutDate: string
   updatedAt: string
   status: 'PENDING' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'

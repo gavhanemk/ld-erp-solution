@@ -190,7 +190,7 @@ export function MoDetailsDialog({
     return (current: string): KnownContractor[] => {
       const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
       return [
-        ...(current ? [{ value: current, label: 'has this lay now' }] : []),
+        ...(current ? [{ value: current, label: 'has this issue now' }] : []),
         ...everyone.filter((c) => !(current && same(c.name, current))).map((c) => ({ value: c.name, label: before(c) })),
       ]
     }
@@ -234,13 +234,13 @@ export function MoDetailsDialog({
     const excess = allowExcess[i.id] && manager
     if (i.sizes.length) {
       const total = i.sizes.reduce((s, z) => s + n(q[z.sizeId]), 0)
-      if (!total) return 'Enter the pieces of each size on this lay.'
+      if (!total) return 'Enter the pieces of each size on this issue.'
       const over = i.sizes.find((z) => n(q[z.sizeId]) > leftOf(i, z.sizeId, z))
       if (over && !excess) return `Size ${over.code}: only ${leftOf(i, over.sizeId, over)} left to cut.`
       return null
     }
     const pieces = n(q[''])
-    if (!pieces) return 'Enter the pieces on this lay.'
+    if (!pieces) return 'Enter the pieces on this issue.'
     const left = i.line ? leftOf(i, '', i.line) : Infinity
     if (pieces > left && !excess) return `Only ${left} left to cut.`
     return null
@@ -251,7 +251,7 @@ export function MoDetailsDialog({
   const oneLay = issueId ? (lays[0] ?? null) : null
 
   /** Why nothing here can be saved at all — not something a box can put right. */
-  const locked = !d ? null : issueId && !oneLay ? 'This lay has come back cut or been cancelled, so it can no longer be changed.' : d.detailsBlock
+  const locked = !d ? null : issueId && !oneLay ? 'This issue has come back cut or been cancelled, so it can no longer be changed.' : d.detailsBlock
 
   /**
    * What is wrong with the boxes as filled, each shown under its own box. Save
@@ -453,7 +453,7 @@ export function MoDetailsDialog({
     const excess = !!(allowExcess[i.id] && manager)
     return (
       <div id={`lay-${i.id}-pieces`}>
-        <span className="form-label">Pieces on this lay</span>
+        <span className="form-label">Pieces on this issue</span>
         {i.sizes.length ? (
           <div className="border-border overflow-x-auto rounded-lg border">
             <table className="data-table table-totals w-full">
@@ -462,9 +462,9 @@ export function MoDetailsDialog({
                   <th>Size</th>
                   <th style={{ textAlign: 'right' }}>To make</th>
                   <th style={{ textAlign: 'right' }}>Cut</th>
-                  <th style={{ textAlign: 'right' }}>On other lays</th>
-                  <th style={{ textAlign: 'right' }}>Left for this lay</th>
-                  <th style={{ textAlign: 'right' }}>This lay</th>
+                  <th style={{ textAlign: 'right' }}>On other issues</th>
+                  <th style={{ textAlign: 'right' }}>Left for this issue</th>
+                  <th style={{ textAlign: 'right' }}>This issue</th>
                 </tr>
               </thead>
               <tbody>
@@ -515,7 +515,7 @@ export function MoDetailsDialog({
             />
             {i.line && (
               <span className="text-muted-foreground text-xs">
-                {pcs(i.line.toMake)} to make · {pcs(i.line.cut)} cut · {pcs(othersOf(i, ''))} on other lays · {pcs(leftOf(i, '', i.line))} left for this lay
+                {pcs(i.line.toMake)} to make · {pcs(i.line.cut)} cut · {pcs(othersOf(i, ''))} on other issues · {pcs(leftOf(i, '', i.line))} left for this issue
               </span>
             )}
           </div>
@@ -534,7 +534,7 @@ export function MoDetailsDialog({
   return (
     <FormFrame
       icon={issueId ? Scissors : Pencil}
-      title={issueId ? `Edit ${oneLay?.cutOrderNumber ?? 'the lay'}` : 'Edit details'}
+      title={issueId ? `Edit ${oneLay?.cutOrderNumber ?? 'the issue'}` : 'Edit details'}
       subtitle={
         !d
           ? 'Loading…'
@@ -561,9 +561,9 @@ export function MoDetailsDialog({
             {problems.length === 1 ? 'One box needs putting right before saving — see the note under it.' : `${problems.length} boxes need putting right before saving — see the notes under them.`}
           </span>
         ) : issueId ? (
-          'Changes this lay only — its pieces too, until it comes back cut.'
+          'Changes this issue only — its pieces too, until it comes back cut.'
         ) : (
-          'Saved all together: the order, its work cards and the lays with contractors.'
+          'Saved all together: the order, its work cards and the issues with cutting contractors.'
         )
       }
       error={error}
@@ -576,7 +576,7 @@ export function MoDetailsDialog({
         </div>
       ) : issueId ? (
         oneLay ? (
-          <Section icon={Scissors} title="The lay">
+          <Section icon={Scissors} title="Issue details">
             {layFields(oneLay)}
           </Section>
         ) : (
@@ -592,7 +592,7 @@ export function MoDetailsDialog({
               <Lock size={13} className="mt-0.5 shrink-0" />
               <span>
                 The order&rsquo;s pieces, sizes and routing are fixed: {d.planBlock.replace(/, so its plan can no longer be changed\.$/, '.')} Everything below —
-                the pieces on each lay still with a contractor too — can still be changed until cutting is complete.
+                the pieces on each issue still with a cutting contractor too — can still be changed until cutting is complete.
               </span>
             </p>
           )}

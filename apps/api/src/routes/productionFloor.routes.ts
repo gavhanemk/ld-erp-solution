@@ -50,8 +50,8 @@ import { orderSizes, sizeChangeHistory } from '../services/sizeChanges.service'
 import { processCode } from '../services/challanNo'
 import { stageReport } from '../services/stageReport.service'
 import { balancesOf } from '../services/wip.service'
-import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema } from '../services/cutting.service'
-import { rollsToGive } from '../services/sticker/cuttingRolls.service'
+import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema, stillWithCutter } from '../services/cutting.service'
+import { rollsOnIssue, rollsToGive } from '../services/sticker/cuttingRolls.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, orderColourSizes, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
 import { FLOOR_LIVE, FLOOR_ORDERS, heldByOrder } from '../services/jobWork/floorOrders'
@@ -1145,6 +1145,15 @@ router.get('/orders/:id/cutting-rolls', requirePermission(MODULE, 'view'), async
   res.json({ success: true, data })
 })
 
+/**
+ * GET /cutting-issues/:id/rolls — the rolls handed over with an issue to a cutting contractor and still with
+ * them, in the order given: the Receive cut window lists them without a second scan (23 Dec 2026). Read only.
+ */
+router.get('/cutting-issues/:id/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await prisma.$transaction((tx) => rollsOnIssue(tx, req.params.id))
+  res.json({ success: true, data })
+})
+
 /** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet, with the rolls handed over. */
 router.post('/orders/:id/cutting-issues', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = cutterIssueSchema.parse(req.body)
@@ -1161,10 +1170,10 @@ router.post('/cutting/:id/receive', requirePermission(MODULE, 'create'), async (
   const data = cuttingSchema.parse({ ...req.body, fabricItemId: req.body?.fabricItemId || issue.fabricItemId || '' })
   const cut = await prisma.$transaction((tx) => createCutting(tx, issue.moId, data, req.user!.id, { mayApprove: mayApprove(req), issueId: req.params.id }), T)
   const bundles = await prisma.productionBundle.count({ where: { cuttingOrderId: cut.id } })
-  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'CuttingOrder', entityId: cut.id, after: cut })
+  await writeAuditLog(req, { module: MODULE, action: cut.receiptOfId ? 'CREATE' : 'UPDATE', entityType: 'CuttingOrder', entityId: cut.id, after: cut })
   res.json({
     success: true,
-    message: `${cut.cutOrderNumber}: ${pcs(cut.actualPieces)} pieces received from ${cut.cutterName ?? 'the contractor'}, tied into ${bundles} ${bundles === 1 ? 'bundle' : 'bundles'}. Print the stickers.`,
+    message: `${cut.cutOrderNumber}: ${pcs(cut.actualPieces)} pieces received from ${cut.cutterName ?? 'the contractor'}, tied into ${bundles} ${bundles === 1 ? 'bundle' : 'bundles'}. Print the stickers.${await stillWithCutter(prisma, cut)}`,
     data: { ...cut, bundles },
   })
 })
