@@ -55,6 +55,7 @@ import { ensureJobWorkerStore } from '../services/jobWork/stores'
 import { bomHistory } from '../services/bomHistory.service'
 import { createStyleRecord, newStyleRoutingSchema, prepareStyleInput, styleInclude, type NewStyleRouting } from '../lib/styleSave'
 import { parameterValueClash } from '../lib/parameterValues'
+import { trackedRoutings } from '../services/styleTrack.service'
 import {
   assertVersionFree,
   bomName,
@@ -3540,6 +3541,32 @@ router.use(
 // ─────────────────────────────────────────────────────────────
 
 router.get('/routings', requirePermission(MODULE, 'view'), async (req, res) => {
+  /*
+   * For one style's BOM (23 Dec 2026, the owner: a routing set on the style
+   * should come filled in on its BOM): the style's own active routings, and the
+   * shared one it follows (made for its garment type or any style, or chosen
+   * on the style) — with `follows` saying which it follows, in the order the
+   * rest of the system works it out (trackedRoutings): own, chosen, garment
+   * type, any style.
+   */
+  const forStyle = typeof req.query.forStyle === 'string' ? req.query.forStyle.trim() : ''
+  if (forStyle) {
+    const style = await prisma.style.findUnique({ where: { id: forStyle }, select: { id: true, category: true } })
+    if (!style) throw new AppError('That style does not exist', 404, 'NOT_FOUND')
+    const tracked = (await trackedRoutings(prisma, [style])).get(style.id) ?? null
+    const rows = await prisma.routing.findMany({
+      where: { isActive: true, OR: [{ styleId: style.id }, ...(tracked ? [{ id: tracked.routing.id }] : [])] },
+      include: routingInclude,
+      orderBy: { code: 'asc' },
+    })
+    res.json({
+      success: true,
+      data: rows,
+      follows: tracked ? { id: tracked.routing.id, applies: tracked.applies } : null,
+      pagination: { page: 1, limit: rows.length, total: rows.length, pages: 1 },
+    })
+    return
+  }
   const page = Math.max(1, Number(req.query.page) || 1)
   const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 25))
   const q = typeof req.query.q === 'string' ? req.query.q.trim() : ''
@@ -4197,9 +4224,10 @@ async function assertBomRefsExist(
       select: { id: true, styleId: true },
     })
     if (!routing) throw new AppError('That routing no longer exists', 400, 'INVALID_ROUTING')
-    if (routing.styleId !== styleId) {
+    // Made for this style, or shared (a garment type's, or any style's) — the kinds a style follows (23 Dec 2026).
+    if (routing.styleId && routing.styleId !== styleId) {
       throw new AppError(
-        `That routing is for a different style. Pick one made for ${style.code}, or leave it blank.`,
+        `That routing is for a different style. Pick one made for ${style.code} or a shared one, or leave it blank.`,
         400,
         'BOM_ROUTING_STYLE_MISMATCH',
       )
