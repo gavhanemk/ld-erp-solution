@@ -106,7 +106,7 @@ A was chosen (owner, 23 Dec 2026). Approach B's store packing stays available fo
 - **The "Tag garments" switch** follows this rule: on by default for an own-brand order, and it can't be turned on for a customer-brand or job-work order, so our tags never go on customer goods.
 - **No month in the code.** The month made prints on the tag as MFD.
 - **Fixed for life:** once printed, the code never changes. A reprint prints the same code.
-- **Shape check** (for scanning and search): a brand code (2–6 letters or digits), then the product code, then six or more digits at the end.
+- **Shape check** (for scanning and search): a brand code (1–8 letters or digits, as the Brands master allows), then the product code, then six or more digits at the end.
   - It must not catch carton, package, bundle, lot or document numbers. The scanner test `tools/check-sticker-resolve.ts` gets cases for each.
 - **Replaces** today's `LDCM-<style code>-<colour>-<size>-<YYMM>-<serial>`. That format is not in use on live, so no conversion is needed.
 
@@ -118,6 +118,7 @@ A was chosen (owner, 23 Dec 2026). Approach B's store packing stays available fo
 ### 7.4 In House Brand on the style
 - **New field** on the style form: **In House Brand**. It offers only in-house brands (type not CUSTOM). It is required for a production style, and defaults to the default in-house brand (LD Cotton Mills).
 - It sits beside the style's existing Brand, which may be an outside brand such as RAYMOND.
+- It shows only when that Brand is an outside brand. A style under one of our own brands takes that brand as its In House Brand, so the two can never disagree.
 - **Migration** (additive): a nullable `Style.inHouseBrandId`, with a foreign key to brands.
   - Existing styles are backfilled: the style's own brand where that is in-house, else the default in-house brand.
   - The backfill writes the new column on live style rows, so the go-ahead question must say so.
