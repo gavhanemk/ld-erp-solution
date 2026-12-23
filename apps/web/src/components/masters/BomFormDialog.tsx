@@ -283,6 +283,20 @@ interface RoutingOption {
   }>
 }
 
+/** GET /masters/routings?forStyle=: the style's own routings and the shared one it follows, and which it follows. */
+interface StyleRoutings {
+  data: RoutingOption[]
+  follows: { id: string; applies: 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY' } | null
+}
+
+/** Why a shared routing is the style's, in words: "chosen on the style". */
+const FOLLOWS_WORDS: Record<'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY', string> = {
+  STYLE: "the style's own",
+  ASSIGNED: 'chosen on the style',
+  CATEGORY: "its garment type's",
+  ANY: 'the routing for any style',
+}
+
 interface Props {
   open: boolean
   onClose: () => void
@@ -657,6 +671,14 @@ function BomFormWindow({
   const [routingId, setRoutingId] = useState('')
   const [styleSizes, setStyleSizes] = useState<SizeOption[]>([])
   const [styleRoutings, setStyleRoutings] = useState<RoutingOption[]>([])
+  /**
+   * The routing the style follows (23 Dec 2026, the owner: "if we created
+   * routing at style then it should come pre fill in bom"): its own, else the
+   * shared one chosen on the style, else its garment type's, else any style's.
+   * A new BOM starts on it until the box is changed by hand.
+   */
+  const [follows, setFollows] = useState<{ id: string; applies: 'STYLE' | 'ASSIGNED' | 'CATEGORY' | 'ANY' } | null>(null)
+  const routingTouched = useRef(false)
   const [routingReload, setRoutingReload] = useState(0)
   const [makingRouting, setMakingRouting] = useState(false)
   /** The lines whose size-wise quantities are open, by row key. */
@@ -851,6 +873,7 @@ function BomFormWindow({
     setCostRows(startRows)
     setBaseSizeId(record?.baseSizeId ?? '')
     setRoutingId(record?.routingId ?? '')
+    routingTouched.current = false
     setSizesOpen(new Set())
     setMakingRouting(false)
     setBaseline({
@@ -918,6 +941,7 @@ function BomFormWindow({
     if (!open || !styleId) {
       setStyleSizes([])
       setStyleRoutings([])
+      setFollows(null)
       return
     }
     let cancelled = false
@@ -928,12 +952,24 @@ function BomFormWindow({
         .catch(() => !cancelled && setStyleSizes([]))
     } else setStyleSizes([])
     void api
-      .get<Paginated<RoutingOption>>(`/masters/routings?styleId=${styleId}&active=true&limit=50`)
-      .then((r) => !cancelled && setStyleRoutings(r.data))
-      .catch(() => !cancelled && setStyleRoutings([]))
+      .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
+      .then((r) => {
+        if (cancelled) return
+        setStyleRoutings(r.data)
+        setFollows(r.follows ?? null)
+        // A new BOM starts on the style's routing; one being edited keeps what it has.
+        if (!record && !routingTouched.current && r.follows) setRoutingId(r.follows.id)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setStyleRoutings([])
+        setFollows(null)
+      })
     return () => {
       cancelled = true
     }
+    // record is fixed while the window is open
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, styleId, styleSizeGroup, routingReload])
 
   // The style's routings, fetched when costing is reached, for "Fill from routing".
@@ -941,11 +977,12 @@ function BomFormWindow({
     if (!open || step !== 2 || !styleId || frozen) return
     let cancelled = false
     void api
-      .get<Paginated<RoutingOption>>(`/masters/routings?styleId=${styleId}&active=true&limit=50`)
+      .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
       .then((res) => {
         if (cancelled) return
         setRoutings(res.data)
-        setRoutingPick((picked) => picked || res.data[0]?.id || '')
+        const has = (id?: string | null) => (id && res.data.some((r) => r.id === id) ? id : '')
+        setRoutingPick((picked) => picked || has(routingId) || has(res.follows?.id) || res.data[0]?.id || '')
       })
       .catch(() => {
         if (!cancelled) setRoutings([])
@@ -3504,6 +3541,7 @@ function BomFormWindow({
                 setColor('')
                 setBaseSizeId('')
                 setRoutingId('')
+                routingTouched.current = false
               }}
               // A BOM belongs to the style it was created against; moving it
               // would silently rewrite another style's costing.
@@ -3651,7 +3689,16 @@ function BomFormWindow({
                 </button>
               )}
             </div>
-            <SmartSelect id="bom-routing" className={field} value={routingId} disabled={frozen || !styleId} onChange={(e) => setRoutingId(e.target.value)}>
+            <SmartSelect
+              id="bom-routing"
+              className={field}
+              value={routingId}
+              disabled={frozen || !styleId}
+              onChange={(e) => {
+                routingTouched.current = true
+                setRoutingId(e.target.value)
+              }}
+            >
               <option value="">{!styleId ? 'Pick a style first' : styleRoutings.length === 0 ? 'No routing for this style yet' : 'No routing'}</option>
               {[
                 ...styleRoutings,
@@ -3663,7 +3710,13 @@ function BomFormWindow({
                 </option>
               ))}
             </SmartSelect>
-            <p className="form-help">The order of work for this style.</p>
+            <p className="form-help">
+              {routingId && routingId === follows?.id
+                ? follows.applies === 'STYLE'
+                  ? "The style's own routing, filled in from the style."
+                  : `Filled in from the style: it follows ${styleRoutings.find((r) => r.id === routingId)?.code ?? 'this routing'}, ${FOLLOWS_WORDS[follows.applies]}.`
+                : 'The order of work for this style.'}
+            </p>
           </div>
         </div>
 
@@ -3727,11 +3780,15 @@ function BomFormWindow({
         setMakingRouting(false)
         const before = new Set(styleRoutings.map((r) => r.id))
         void api
-          .get<Paginated<RoutingOption>>(`/masters/routings?styleId=${styleId}&active=true&limit=50`)
+          .get<StyleRoutings>(`/masters/routings?forStyle=${styleId}&active=true`)
           .then((r) => {
             setStyleRoutings(r.data)
+            setFollows(r.follows ?? null)
             const made = r.data.find((x) => !before.has(x.id))
-            if (made) setRoutingId(made.id)
+            if (made) {
+              routingTouched.current = true
+              setRoutingId(made.id)
+            }
           })
           .catch(() => setRoutingReload((n) => n + 1))
       }}
