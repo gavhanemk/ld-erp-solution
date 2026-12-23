@@ -1572,8 +1572,9 @@ router.use(
     sortableFields: ['name', 'code', 'createdAt', 'season'],
     defaultSort: { field: 'code', order: 'asc' },
     include: styleInclude,
-    // The list's style-level figures: sizes, BOM, routing, MRP, and cost and price for those who may see costs.
-    afterRead: (rows, req) => withStyleSummary(prisma, rows, maySeeCosts(req.user)),
+    // The Styles list's figures (sizes, BOM, routing, MRP; cost and price for those who may see costs), worked out
+    // only when the list asks (`summary=true`): the style pickers on orders and BOMs read this list too, and need none.
+    afterRead: async (rows, req) => (req.query.summary === 'true' ? withStyleSummary(prisma, rows, maySeeCosts(req.user)) : rows),
     // A new style, its code and (when made on its form) its routing, in one
     // transaction: the code is taken from its run's counter there (LDCM-SH-2701,
     // 12 Dec 2026), so a save that fails gives the number back. A code given

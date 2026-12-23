@@ -274,6 +274,9 @@ function styleColumns(seesCosts: boolean, toggleColours: (s: Style) => void): Co
   ]
 }
 
+/** Asks the list for each style's sizes, BOM, routing and prices, which only this page shows (not the style pickers). */
+const WITH_SUMMARY = { summary: 'true' }
+
 /*
  * A dropdown for each thing a style is picked out by. Garment, season,
  * fabric, fit and colour are typed on the style, so their choices are the
@@ -363,6 +366,7 @@ export default function StylesPage() {
         columns={columns}
         expand={expand}
         compact
+        listOnlyFilters={WITH_SUMMARY}
         rowActions={barcodesButton}
         formFields={styleFormFields}
         formColumns={4}
