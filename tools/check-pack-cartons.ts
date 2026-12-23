@@ -54,6 +54,20 @@ async function database() {
   const { createFgReceipt, createSchema: fgSchema } = await import('../apps/api/src/routes/finishedGoods.routes')
   const cartons = await import('../apps/api/src/services/fgCarton.service')
   const { recordMovement } = await import('../apps/api/src/services/stock.service')
+  const { releaseMo } = await import('../apps/api/src/routes/production.routes')
+  const floor = await import('../apps/api/src/services/floor.service')
+  const { createCutting, cuttingSchema } = await import('../apps/api/src/services/cutting.service')
+  const { applyRouting } = await import('../apps/api/src/services/route.service')
+  const { balancesOf } = await import('../apps/api/src/services/wip.service')
+  const { approvedBom } = await import('./testBom')
+  // Loaded here, so the checks that need it fail one by one while it is missing.
+  const pack = await import('../apps/api/src/services/fgCartonPack.service').catch((e: Error) => {
+    console.log(`(fgCartonPack.service not loaded: ${e.message.split('\n')[0]})`)
+    return null
+  })
+  const missing = async (..._args: unknown[]): Promise<never> => {
+    throw Object.assign(new Error('not written yet'), { code: 'MISSING' })
+  }
 
   const style = await prisma.style.findUnique({ where: { code: STYLE }, include: { sizeGroup: { include: { sizes: { orderBy: { sequence: 'asc' } } } } } })
   const item = await prisma.item.findFirst({
@@ -111,6 +125,119 @@ async function database() {
           check('inside only: 6 packed, 2 taken out → 4 counted as sealed', inside === 4, Object.fromEntries(spots))
           await tx.fgCartonLine.update({ where: { id: jwCarton.lines[0].id }, data: { outQty: 0 } })
         }
+
+        // ── Task 3: an own-brand order on the floor, Cut → Final QC → Packing: 20 cut, 18 passed, 2 set aside as B ──
+        // A refused call runs inside a savepoint and is rolled back to it, as its own request's transaction would be.
+        const refuses = async (run: () => Promise<unknown>) => {
+          await tx.$executeRawUnsafe('SAVEPOINT refused')
+          try {
+            await run()
+            await tx.$executeRawUnsafe('RELEASE SAVEPOINT refused')
+            return { message: 'not refused' } as { code?: string; message: string }
+          } catch (e) {
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT refused')
+            return { code: (e as { code?: string }).code, message: (e as Error).message }
+          }
+        }
+        await tx.lossReason.updateMany({ data: { isActive: false } })
+        const ops = new Map((await tx.operation.findMany({ select: { id: true, code: true, kind: true, departmentId: true } })).map((o) => [o.code, o]))
+        const op = (c: string) => ops.get(c)!
+        const template = await tx.item.findUniqueOrThrow({ where: { id: item.id }, select: { categoryId: true, uomId: true, hsnCode: true, taxRateId: true } })
+        const colour = `ZZ Carton ${stamp}`
+        await tx.style.update({ where: { id: style.id }, data: { colors: { push: colour } } })
+        await approvedBom(tx, style.id, colour)
+        const fg = await tx.item.create({
+          data: { code: `ZZ-FGC-${stamp}`, name: 'Carton test shirt', type: 'FINISHED_GOOD', categoryId: template.categoryId, uomId: template.uomId, styleId: style.id, color: colour, standardRate: 250, hsnCode: template.hsnCode ?? '6205', taxRateId: template.taxRateId },
+          select: { id: true, code: true },
+        })
+        const own = await prepareOrder(
+          tx,
+          createSalesOrderSchema.parse({ customerId: customer.id, brandId: brand.id, customerPORef: `ZZPC2-${stamp}`, lines: [{ itemId: fg.id, color: colour, totalQty: 20, unitPrice: 300, sizes: [{ sizeId: S1.id, qty: 20 }] }] }),
+        )
+        const so = await tx.salesOrder.create({ data: { ...own.header, soNumber: `ZZ-PCSO2-${stamp}`, status: 'CONFIRMED', createdById: user.id, lines: { create: own.lines } }, include: { lines: true } })
+        const routing = await tx.routing.create({
+          data: {
+            code: `ZZ-RPC-${stamp}`,
+            name: `ZZ-RPC-${stamp}`,
+            styleId: style.id,
+            steps: { create: ['OP-CUT', 'OP-FINQC', 'OP-PKG'].map((c, i) => ({ sequence: i + 1, operationId: op(c).id, departmentId: op(c).departmentId, execution: 'IN_HOUSE', skip: 'WITH_APPROVAL', isQcStep: op(c).kind === 'QC' })) },
+          },
+        })
+        const draft = await createMo(tx, createMoSchema.parse({ soId: so.id, lines: [{ soLineId: so.lines[0].id, sizes: [{ sizeId: S1.id, qty: 20 }] }] }), user.id)
+        await applyRouting(tx, draft.id, routing.id)
+        const mo = await releaseMo(tx, draft.id)
+        const [CUT, FQC] = (await tx.mOStep.findMany({ where: { moId: mo.id }, orderBy: { sequence: 'asc' } })).map((x) => x.id)
+        const fabric = await tx.item.findFirstOrThrow({ where: { isActive: true, type: 'RAW_MATERIAL' }, orderBy: { code: 'asc' }, select: { id: true } })
+        await tx.materialRequisition.create({
+          data: { mrNumber: `ZZ-MRC-${stamp}`, moId: mo.id, departmentId: op('OP-CUT').departmentId!, status: 'APPROVED', lines: { create: [{ itemId: fabric.id, requestedQty: 50, issuedQty: 50, warehouseId: storeA.id }] } },
+        })
+        await createCutting(tx, mo.id, cuttingSchema.parse({ fabricItemId: fabric.id, fabricUsed: 10, sizes: [{ sizeId: S1.id, qty: 20 }], bundleSize: 10 }), user.id)
+        const at = async (stepId: string, bucket: string) =>
+          (await balancesOf(tx, mo.id)).filter((r) => r.stepId === stepId && r.bucket === bucket && !r.vendorId && r.qty > 0).map((r) => ({ bundleId: r.bundleId, qty: r.qty }))
+        const send = async (fromStepId: string, lines: Array<{ bundleId: string; qty: number }>) => {
+          const { transfer } = await floor.dispatch(tx, mo.id, floor.dispatchSchema.parse({ fromStepId, lines }), user.id)
+          if (transfer.status !== 'RECEIVED') {
+            const tl = await tx.processTransferLine.findMany({ where: { transferId: transfer.id } })
+            await floor.receive(tx, transfer.id, floor.receiveSchema.parse({ lines: tl.map((l) => ({ lineId: l.id, qty: l.dispatchedQty })) }), user.id)
+          }
+        }
+        await send(CUT, await at(CUT, 'DONE'))
+        const fqcIn = await at(FQC, 'WIP')
+        await floor.recordWork(tx, mo.id, FQC, floor.workSchema.parse({ lines: fqcIn.map((r, i) => ({ bundleId: r.bundleId, done: r.qty - (i === 0 ? 2 : 0), rejected: i === 0 ? 2 : 0 })), reason: 'shade' }), user.id)
+        await floor.decide(tx, mo.id, FQC, floor.decideSchema.parse({ from: 'REJECTED', to: 'B_GRADE', lines: [{ bundleId: fqcIn[0].bundleId, qty: 2 }], reason: 'shade, sell as seconds' }), { userId: user.id, mayApprove: true })
+        await send(FQC, await at(FQC, 'DONE'))
+
+        const readyToPack = ((floor as { readyToPack?: unknown }).readyToPack ?? missing) as (db: unknown, moId: string) => Promise<Array<{ sizes: Array<{ sizeId: string; a: number; b: number }> }>>
+        const sizeReady = async () => {
+          const r = await readyToPack(tx, mo.id).catch(() => [])
+          return r.flatMap((l) => l.sizes).find((z) => z.sizeId === S1.id) ?? { a: -1, b: -1 }
+        }
+        const r0 = await sizeReady()
+        check(`ready: ${fg.code} size ${S1.code} has 18 grade A and 2 grade B ready to pack`, r0.a === 18 && r0.b === 2, r0)
+
+        type Closed = { cartonId: string; code: string; fgrNumber: string; tagIds: string[]; position: number }
+        const close = ((pack as { closeCarton?: unknown } | null)?.closeCarton ?? missing) as (tx: unknown, input: unknown, userId: string) => Promise<Closed>
+        const undo = ((pack as { undoCarton?: unknown } | null)?.undoCarton ?? missing) as (tx: unknown, cartonId: string, reason: string, userId: string) => Promise<{ code: string; fgrNumber: string }>
+        const carton = (lines: Array<{ grade: 'A' | 'B'; qty: number }>) => ({ moId: mo.id, warehouseId: storeA.id, lines: lines.map((l) => ({ itemId: fg.id, sizeId: S1.id, ...l })) })
+        const counts = async () => ({ cartons: await tx.fgCarton.count({ where: { moId: mo.id } }), receipts: await tx.finishedGoodsReceipt.count({ where: { moId: mo.id, cancelledAt: null } }) })
+
+        const c1 = await close(tx, carton([{ grade: 'A', qty: 6 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const made = 'cartonId' in c1 ? await tx.fgCarton.findUnique({ where: { id: c1.cartonId }, select: { packedAtStep: true, fgReceiptId: true, moId: true, garments: { select: { status: true, grade: true } } } }) : null
+        check(
+          'close: 6 grade A → carton CT-+6 digits, packed at the step, its receipt made, 6 tags sealed in it, carton 1 of the order',
+          'cartonId' in c1 && /^CT-\d{6,}$/.test(c1.code) && !!made?.packedAtStep && !!made.fgReceiptId && made.moId === mo.id && made.garments.length === 6 && made.garments.every((g) => g.status === 'PACKED') && c1.tagIds.length === 6 && c1.position === 1,
+          { c1, made },
+        )
+        check('close: ready grade A down to 12', (await sizeReady()).a === 12, await sizeReady())
+        const before13 = await counts()
+        const tooMany = await refuses(() => close(tx, carton([{ grade: 'A', qty: 13 }]), user.id))
+        check('more than ready: 13 grade A → refused NOT_READY, naming the item and size; no carton or receipt made', tooMany.code === 'NOT_READY' && tooMany.message.includes(fg.code) && tooMany.message.includes(S1.code) && JSON.stringify(await counts()) === JSON.stringify(before13), tooMany)
+        const mixed = await refuses(() => close(tx, carton([{ grade: 'A', qty: 1 }, { grade: 'B', qty: 1 }]), user.id))
+        check('mixed grades: 1 A + 1 B in one carton → refused MIXED_GRADES', mixed.code === 'MIXED_GRADES', mixed)
+        const cb = await close(tx, carton([{ grade: 'B', qty: 2 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const bCarton = 'cartonId' in cb ? await tx.fgCarton.findUnique({ where: { id: cb.cartonId }, select: { lines: { select: { grade: true } }, garments: { select: { grade: true } } } }) : null
+        check('grade B carton: 2 B → its line is grade B and its 2 tags are marked B', !!bCarton && bCarton.lines.every((l) => l.grade === 'B') && bCarton.garments.length === 2 && bCarton.garments.every((g) => g.grade === 'B'), cb)
+
+        const outside = await tx.brand.findFirst({ where: { isActive: true, type: 'CUSTOM' }, select: { id: true, name: true } })
+        if (outside) {
+          await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { outsideBrandId: outside.id, tagGarments: false } })
+          const cc = await close(tx, carton([{ grade: 'A', qty: 1 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          check(`customer-brand order (${outside.name}): a carton closes with no tags and nothing asked`, 'cartonId' in cc && cc.tagIds.length === 0, cc)
+        } else console.log('  (skipped: no outside brand on this copy)')
+        await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { outsideBrandId: null, tagGarments: false } })
+        const ct = await close(tx, carton([{ grade: 'A', qty: 1 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        check('tags off: an own-brand order with "Tag garments" off → a carton closes with no tags', 'cartonId' in ct && ct.tagIds.length === 0, ct)
+        await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { tagGarments: true } })
+
+        const readyBefore = (await sizeReady()).a
+        const undone = 'cartonId' in c1 ? await undo(tx, c1.cartonId, 'packed in the wrong carton', user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : { error: 'no carton' }
+        const tagsAfter = 'cartonId' in c1 ? await tx.garment.findMany({ where: { id: { in: c1.tagIds } }, select: { status: true } }) : []
+        const receiptAfter = 'cartonId' in c1 ? await tx.finishedGoodsReceipt.findFirst({ where: { fgrNumber: c1.fgrNumber }, select: { cancelledAt: true } }) : null
+        check(
+          'undo: the first carton → its 6 tags withdrawn, its receipt cancelled, the carton gone, 6 back ready to pack',
+          'code' in undone && tagsAfter.length === 6 && tagsAfter.every((g) => g.status === 'VOID') && !!receiptAfter?.cancelledAt && 'cartonId' in c1 && !(await tx.fgCarton.findUnique({ where: { id: c1.cartonId } })) && (await sizeReady()).a === readyBefore + 6,
+          { undone, tagsAfter, receiptAfter },
+        )
         throw ROLLBACK
       },
       { timeout: 180_000, maxWait: 20_000 },

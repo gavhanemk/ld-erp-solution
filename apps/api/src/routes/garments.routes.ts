@@ -322,6 +322,8 @@ function labelWhere(query: Record<string, unknown>): Prisma.GarmentWhereInput {
     ...(ids.length ? { id: { in: ids } } : {}),
     ...(bundles.length ? { bundleId: { in: bundles } } : {}),
     ...(str('moId') ? { moId: str('moId') } : {}),
+    // A carton's tags, printed with its label (Pack cartons, barcodes Phase 3).
+    ...(str('cartonId') ? { cartonId: str('cartonId') } : {}),
     ...(str('itemId') ? { itemId: str('itemId') } : {}),
     ...(query.sizeId !== undefined && str('sizeId') !== 'all' ? { sizeId: str('sizeId') || null } : {}),
     ...(str('grade') ? { grade: str('grade') } : {}),

@@ -169,7 +169,8 @@ const sameColour = (a: string | null | undefined, b: string | null | undefined) 
 export async function generateGarments(
   tx: Prisma.TransactionClient,
   moId: string,
-  filter: { itemId?: string; sizeId?: string | null; grade?: string },
+  /** receiptId: only one receipt's pieces (a carton closed at the Packing step, barcodes Phase 3). */
+  filter: { itemId?: string; sizeId?: string | null; grade?: string; receiptId?: string },
   userId: string | null,
 ) {
   await lockOrder(tx, moId)
@@ -198,7 +199,7 @@ export async function generateGarments(
   await assertStylesInProduction(tx, mo.lines.map((l) => l.styleId))
 
   const receipts = await tx.finishedGoodsReceipt.findMany({
-    where: { moId, cancelledAt: null },
+    where: { moId, cancelledAt: null, ...(filter.receiptId ? { id: filter.receiptId } : {}) },
     select: {
       id: true,
       fgrNumber: true,

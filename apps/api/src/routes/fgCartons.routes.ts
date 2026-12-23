@@ -4,6 +4,10 @@ import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
+import { createOnce, requestIdOf } from '../lib/onceFor'
+import { closeCarton, closeCartonSchema, closedCarton, positionInOrder, undoCarton } from '../services/fgCartonPack.service'
+import { readyToPack } from '../services/floor.service'
+import { ownBrandOrder } from '../services/garment.service'
 import {
   addCartonToChallan,
   cartonCodeCandidates,
@@ -162,6 +166,100 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
   const out = shape(carton)
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FgCarton', entityId: carton.id, after: { code: carton.code, store: carton.warehouse.name, order: soNumber, pieces: out.pieces } })
   res.status(201).json({ success: true, message: `${carton.code} packed: ${out.pieces} pcs${soNumber ? ` for ${soNumber}` : ''}, ready to print its sticker.`, data: out })
+})
+
+/** Pack cartons at the Packing step (barcodes Phase 3): what the order has ready to pack, and its cartons so far. */
+router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) => {
+  const mo = await prisma.manufacturingOrder.findUnique({
+    where: { id: req.params.moId },
+    select: {
+      id: true,
+      moNumber: true,
+      isJobWork: true,
+      outsideBrandId: true,
+      tagGarments: true,
+      brand: { select: { name: true } },
+      outsideBrand: { select: { name: true } },
+      customer: { select: { name: true } },
+      so: { select: { id: true, soNumber: true, customerPORef: true, customer: { select: { name: true } } } },
+    },
+  })
+  if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+  const [lines, packed] = await Promise.all([
+    prisma.$transaction((tx) => readyToPack(tx, mo.id)),
+    prisma.fgCarton.findMany({
+      where: { moId: mo.id },
+      orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+      select: { id: true, code: true, status: true, packedAtStep: true, dcId: true, createdAt: true, lines: { select: { qty: true, outQty: true, grade: true } }, _count: { select: { garments: true, moves: true } } },
+    }),
+  ])
+  const cartons = await Promise.all(
+    packed.map(async (c) => ({
+      id: c.id,
+      code: c.code,
+      status: c.status,
+      packedAtStep: c.packedAtStep,
+      grade: c.lines[0]?.grade ?? 'A',
+      pieces: c.lines.reduce((s, l) => s + l.qty, 0),
+      tags: c._count.garments,
+      // Undo only while nothing in it has moved on.
+      canUndo: c.packedAtStep && c.status === 'PACKED' && !c.dcId && !c._count.moves && c.lines.every((l) => l.outQty === 0),
+      position: await positionInOrder(prisma, c.id),
+      createdAt: c.createdAt,
+    })),
+  )
+  res.json({
+    success: true,
+    data: {
+      mo: {
+        id: mo.id,
+        moNumber: mo.moNumber,
+        soId: mo.so?.id ?? null,
+        soNumber: mo.so?.soNumber ?? null,
+        poRef: mo.so?.customerPORef ?? null,
+        customer: mo.so?.customer.name ?? mo.customer?.name ?? null,
+        brand: mo.outsideBrand?.name ?? mo.brand.name,
+        // Our tags only on our own goods with tags on; customers' goods get nothing (spec §16).
+        ownBrand: ownBrandOrder(mo),
+        tags: ownBrandOrder(mo) && mo.tagGarments,
+        isJobWork: mo.isJobWork,
+      },
+      lines,
+      cartons,
+    },
+  })
+})
+
+/** A carton closed at the Packing step: its pieces into finished goods, tagged (own brand), sealed. Sent once. */
+router.post('/close', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const data = closeCartonSchema.parse(req.body)
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'FG_CARTON_CLOSE',
+    userId: req.user!.id,
+    make: async (tx) => {
+      const out = await closeCarton(tx, data, req.user!.id)
+      return { id: out.cartonId, ...out }
+    },
+    load: async (id) => ({ id, ...(await closedCarton(prisma, id)) }),
+    timeout: 60_000,
+  })
+  const pieces = data.lines.reduce((s, l) => s + l.qty, 0)
+  if (!repeat) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FgCarton', entityId: doc.id, after: { ...doc, lines: data.lines } })
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message: `${doc.code} closed: carton ${doc.position} of the order, ${pieces} pcs into finished goods (${doc.fgrNumber})${doc.tagIds.length ? `, ${doc.tagIds.length} tags made` : ''}.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`,
+    data: doc,
+    repeat,
+  })
+})
+
+/** A carton closed by mistake, undone while nothing in it has moved on. */
+router.post('/:id/undo', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { reason } = z.object({ reason: z.string().trim().min(3, 'Say why, in a few words').max(300) }).parse(req.body)
+  const out = await prisma.$transaction((tx) => undoCarton(tx, req.params.id, reason, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'FgCarton', entityId: req.params.id, before: { ...out, reason } })
+  res.json({ success: true, message: `${out.code} undone: ${out.fgrNumber} cancelled, its tags withdrawn and its pieces back at the Packing step.`, data: out })
 })
 
 router.post('/:id/open', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
