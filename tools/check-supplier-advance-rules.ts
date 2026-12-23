@@ -22,40 +22,46 @@ const check = (name: string, ok: boolean, extra?: unknown) => {
 }
 
 // ── advanceRefs ─────────────────────────────────────────────────────────
-const paymentDate = new Date('2026-12-20')
+// billDate is an India day as a plain 'YYYY-MM-DD' string — what istDay(...)
+// in posting.service.ts hands in for real, and what PlanRef itself declares
+// (never a Date; see supplierAdvanceMath.ts's own comment on AdvanceRef).
+const paymentDate = '2026-12-20'
 
 const noSetOffs = advanceRefs({ paymentNumber: 'SP-2627-0007', date: paymentDate, gross: 10000 }, [])
 check(
-  'advanceRefs, no set-offs: one ADVANCE for the whole amount',
+  'advanceRefs, no set-offs: one ADVANCE for the whole amount, dated like the advance',
   noSetOffs.length === 1 &&
     noSetOffs[0].kind === 'ADVANCE' &&
     noSetOffs[0].billNo === 'SP-2627-0007' &&
     noSetOffs[0].amount === 10000 &&
+    noSetOffs[0].billDate === paymentDate &&
     noSetOffs[0].dueDate === null,
   noSetOffs
 )
 
 const fullyCleared = advanceRefs({ paymentNumber: 'SP-2627-0007', date: paymentDate, gross: 10000 }, [
-  { billNo: 'INV-15', billDate: new Date('2026-12-01'), amount: 4000 },
-  { billNo: 'INV-16', billDate: new Date('2026-12-05'), amount: 6000 },
+  { billNo: 'INV-15', billDate: '2026-12-01', amount: 4000 },
+  { billNo: 'INV-16', billDate: '2026-12-05', amount: 6000 },
 ])
 check(
-  'advanceRefs, fully cleared: two AGAINST_REF rows, no ADVANCE row',
+  'advanceRefs, fully cleared: two AGAINST_REF rows, each dated like its own bill, no ADVANCE row',
   fullyCleared.length === 2 &&
     fullyCleared.every((r) => r.kind === 'AGAINST_REF') &&
-    fullyCleared[0].billNo === 'INV-15' && fullyCleared[0].amount === 4000 &&
-    fullyCleared[1].billNo === 'INV-16' && fullyCleared[1].amount === 6000,
+    fullyCleared[0].billNo === 'INV-15' && fullyCleared[0].amount === 4000 && fullyCleared[0].billDate === '2026-12-01' &&
+    fullyCleared[1].billNo === 'INV-16' && fullyCleared[1].amount === 6000 && fullyCleared[1].billDate === '2026-12-05',
   fullyCleared
 )
 
 const partlyCleared = advanceRefs({ paymentNumber: 'SP-2627-0007', date: paymentDate, gross: 10000 }, [
-  { billNo: 'INV-15', billDate: new Date('2026-12-01'), amount: 2500 },
+  { billNo: 'INV-15', billDate: '2026-12-01', amount: 2500 },
 ])
 check(
-  'advanceRefs, partly cleared: AGAINST_REF 2500 then ADVANCE 7500',
+  'advanceRefs, partly cleared: AGAINST_REF 2500 (bill\'s own date) then ADVANCE 7500 (advance\'s own date)',
   partlyCleared.length === 2 &&
     partlyCleared[0].kind === 'AGAINST_REF' && partlyCleared[0].billNo === 'INV-15' && partlyCleared[0].amount === 2500 &&
-    partlyCleared[1].kind === 'ADVANCE' && partlyCleared[1].billNo === 'SP-2627-0007' && partlyCleared[1].amount === 7500,
+    partlyCleared[0].billDate === '2026-12-01' &&
+    partlyCleared[1].kind === 'ADVANCE' && partlyCleared[1].billNo === 'SP-2627-0007' && partlyCleared[1].amount === 7500 &&
+    partlyCleared[1].billDate === paymentDate,
   partlyCleared
 )
 
