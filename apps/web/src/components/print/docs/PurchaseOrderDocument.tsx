@@ -117,6 +117,8 @@ export interface PurchaseOrderPrint {
     deliveryCustomer: { name: string; code: string; gstin: string | null } | null
     deliveryAddress: string | null
     brand?: { name: string } | null
+    /** The customer's brand it is bought for (Masters → Outside Brands), a reference only. */
+    outsideBrand?: { name: string } | null
     createdBy: { name: string } | null
     lines: PurchaseOrderPrintLine[]
   }
@@ -401,7 +403,8 @@ export function PurchaseOrderDocument({
           !!sheetOrder.enquiryNo && ['Enquiry No', sheetOrder.enquiryNo, true],
           !!sheetOrder.enquiryDate && ['Enquiry Date', shortDate(sheetOrder.enquiryDate), true],
           !!sheetOrder.reference && ['Your reference', sheetOrder.reference],
-          !!order.brand?.name && ['Brand', order.brand.name],
+          !!order.brand?.name && ['In House Brand', order.brand.name],
+          !!order.outsideBrand?.name && ['Outside Brand', order.outsideBrand.name],
         ]}
       >
         <PartyLine label="Address-" value={supplierAddress || null} />
