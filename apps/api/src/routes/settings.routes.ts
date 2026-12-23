@@ -1890,7 +1890,7 @@ router.patch('/ai/reader', requirePermission(SETTINGS, 'edit'), async (req: Auth
   res.json({ success: true, data: readerView(after, models ?? (await readerModelsOrNone())) })
 })
 
-/** Check again: picks the best reading model now, whatever the 24 hours say, and keeps it. */
+/** Check again: makes Auto's pick now (low cost and fast, see autoModel), whatever the 24 hours say, and keeps it. */
 router.post('/ai/reader/check', requirePermission(SETTINGS, 'edit'), async (_req, res) => {
   await resolveReaderModel({ recheck: true })
   const [config, models] = await Promise.all([getReaderConfig(true), readerModelsOrNone()])

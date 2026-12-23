@@ -275,8 +275,8 @@ export function TechPackReaderCard() {
                       </>
                     ) : (
                       <span className="text-muted-foreground block text-xs">
-                        The best reading model OpenRouter lists, chosen on the first read or when
-                        you press Check again.
+                        A low-cost, fast reading model from OpenRouter, chosen on the first read or
+                        when you press Check again.
                       </span>
                     )}
                   </span>

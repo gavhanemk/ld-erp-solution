@@ -96,7 +96,8 @@ const stub = http.createServer((req, res) => {
 const listed = (id, over = {}) => ({
   id,
   name: 'Name of ' + id,
-  pricing: { prompt: '0.000003', completion: '0.000012' },
+  // $0.30 and $1.20 per million: under Auto's ceiling, so Auto may take any of them.
+  pricing: { prompt: '0.0000003', completion: '0.0000012' },
   architecture: { input_modalities: ['text', 'image', 'file'] },
   supported_parameters: ['max_tokens', 'structured_outputs'],
   expiration_date: null,
@@ -139,6 +140,13 @@ async function main() {
   })
   const { id: companyId } = await db.company.findFirst({ select: { id: true } })
   const clean = () => db.appSetting.deleteMany({ where: { key: { in: KEYS } } })
+  // The reader's settings as they were before the checks (a key someone typed into the
+  // pilot, say), put back as they were at the end, whatever the checks did meanwhile.
+  const settingsBefore = await db.appSetting.findMany({ where: { key: { in: KEYS } } })
+  const putSettingsBack = async () => {
+    await clean()
+    for (const row of settingsBefore) await db.appSetting.create({ data: row })
+  }
   const savedRow = (key) => db.appSetting.findUnique({ where: { companyId_key: { companyId, key } } })
   /** Pretend the kept answer was made `hours` ago. */
   const ageKept = async (hours) => {
@@ -279,15 +287,68 @@ async function main() {
       const r = await resolveReaderModel()
       assert.equal(r.how, 'auto')
       assert.equal(r.note, null)
-      assert.deepEqual(r.model, { id: 'zeta/best-reader', name: 'Name of zeta/best-reader', promptPrice: 0.000003, completionPrice: 0.000012 })
+      assert.deepEqual(r.model, { id: 'zeta/best-reader', name: 'Name of zeta/best-reader', promptPrice: 0.0000003, completionPrice: 0.0000012 })
       const row = await savedRow('ai.techPackAutoModel')
       assert.equal(row.value.id, 'zeta/best-reader')
       assert.ok(Number.isFinite(Date.parse(row.value.checkedAt)), 'checkedAt is a date')
       assert.ok(Date.now() - Date.parse(row.value.checkedAt) < 60_000, 'checkedAt is now')
       const calls = asked('/models')
-      assert.equal(calls.length, 1)
+      assert.equal(calls.length, 2, 'the list best reader first, then the same list fastest first')
       assert.equal(calls[0].query.sort, 'intelligence-high-to-low')
+      assert.equal(calls[1].query.sort, 'throughput-high-to-low')
       assert.equal(calls[0].headers.authorization, undefined, 'the list needs no key, so none is sent')
+      assert.equal(calls[1].headers.authorization, undefined)
+    })
+
+    await check('model choice: auto takes a cheap, fast reader over a dearer or slower one', async () => {
+      const dear = listed('dear/top-reader', { pricing: { prompt: '0.000004', completion: '0.00002' } })
+      const slow = listed('slow/clever-reader')
+      const fast = listed('fast/good-reader')
+      const quickest = listed('quick/plain-reader')
+      stubReplies((seen, res) =>
+        sendJson(res, 200, {
+          data: seen.query.sort === 'throughput-high-to-low' ? [quickest, dear, fast, slow] : [dear, slow, fast, quickest],
+        }),
+      )
+      requests.length = 0
+      const r = await resolveReaderModel({ recheck: true })
+      assert.equal(r.how, 'auto')
+      assert.equal(r.model.id, 'fast/good-reader')
+      assert.equal((await savedRow('ai.techPackAutoModel')).value.id, 'fast/good-reader')
+
+      // Without the speed order Auto still reads: with the best cheap reader.
+      stubReplies((seen, res) =>
+        seen.query.sort === 'throughput-high-to-low' ? sendJson(res, 400, { error: { message: 'unknown sort' } }) : sendJson(res, 200, { data: [dear, slow, fast] }),
+      )
+      const noSpeed = await resolveReaderModel({ recheck: true })
+      assert.equal(noSpeed.model.id, 'slow/clever-reader')
+
+      // Nothing cheap enough is said in the reader's words, and nothing is kept.
+      stubReplies(modelsReply([dear]))
+      await assert.rejects(resolveReaderModel({ recheck: true }), (e) => {
+        assert.equal(e.name, 'AppError')
+        assert.equal(e.message, 'OpenRouter lists no model that can read a tech pack for $0.50 or less per million tokens')
+        return true
+      })
+      assert.equal((await savedRow('ai.techPackAutoModel')).value.id, 'slow/clever-reader')
+    })
+
+    await check('model choice: a kept answer Auto would no longer take is picked again within 24 h', async () => {
+      await saveReaderConfig(companyId, {
+        auto: { id: 'dear/top-reader', name: 'Dear', promptPrice: 0.000004, completionPrice: 0.00002, checkedAt: new Date().toISOString() },
+      })
+      stubReplies(modelsReply([listed('zeta/best-reader')]))
+      requests.length = 0
+      const r = await resolveReaderModel()
+      assert.equal(r.how, 'auto')
+      assert.equal(r.model.id, 'zeta/best-reader')
+      assert.ok(asked('/models').length > 0, 'the list was asked again')
+
+      await saveReaderConfig(companyId, {
+        auto: { id: 'zeta/best-reader:batch', name: 'Queued', promptPrice: 0.0000001, completionPrice: 0.0000004, checkedAt: new Date().toISOString() },
+      })
+      const again = await resolveReaderModel()
+      assert.equal(again.model.id, 'zeta/best-reader')
     })
 
     await check('model choice: kept answer used within 24 h', async () => {
@@ -307,7 +368,7 @@ async function main() {
       const r = await resolveReaderModel()
       assert.equal(r.how, 'auto')
       assert.equal(r.model.id, 'newer/best-reader')
-      assert.equal(asked('/models').length, 1)
+      assert.equal(asked('/models').length, 2)
       const row = await savedRow('ai.techPackAutoModel')
       assert.equal(row.value.id, 'newer/best-reader')
       assert.ok(Date.now() - Date.parse(row.value.checkedAt) < 60_000, 'the kept answer is stamped again')
@@ -319,7 +380,7 @@ async function main() {
       const r = await resolveReaderModel({ recheck: true })
       assert.equal(r.how, 'auto')
       assert.equal(r.model.id, 'latest/best-reader')
-      assert.equal(asked('/models').length, 1)
+      assert.equal(asked('/models').length, 2)
     })
 
     await check('model choice: list down uses the kept answer', async () => {
@@ -353,7 +414,7 @@ async function main() {
       const pinned = await resolveReaderModel()
       assert.equal(pinned.how, 'pinned')
       assert.equal(pinned.note, null)
-      assert.deepEqual(pinned.model, { id: 'acme/second-reader', name: 'Name of acme/second-reader', promptPrice: 0.000003, completionPrice: 0.000012 })
+      assert.deepEqual(pinned.model, { id: 'acme/second-reader', name: 'Name of acme/second-reader', promptPrice: 0.0000003, completionPrice: 0.0000012 })
 
       // A pin the reader may not use (cannot read files) is no pin at all.
       await saveReaderConfig(companyId, { pinned: 'yank/no-files' })
@@ -404,7 +465,7 @@ async function main() {
 
     // ---- the Settings card: /settings/ai/reader ----
     const KEY = 'sk-or-v1-abcd1234'
-    const price = 0.108 // 20,000 tokens in at $3 per million + 4,000 out at $12 per million
+    const price = 0.0108 // 20,000 tokens in at $0.30 per million + 4,000 out at $1.20 per million
     const rows = () => db.appSetting.findMany({ where: { key: { in: KEYS } }, orderBy: { key: 'asc' } })
     const newestAudit = () =>
       db.auditLog.findFirst({ where: { entityType: 'TechPackReaderSettings', userId: CHECK_USER }, orderBy: { createdAt: 'desc' } })
@@ -1984,7 +2045,7 @@ async function main() {
     await tidy(filled.s)
     await tidy(sample)
   } finally {
-    await clean()
+    await putSettingsBack()
     server.close()
     server.closeAllConnections?.()
   }

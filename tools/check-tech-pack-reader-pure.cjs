@@ -15,7 +15,7 @@ const {
 const { planFill, applyFill } = require('../packages/shared/src/techPackFill.ts')
 const { startingConstruction } = require('../packages/shared/src/sampling.ts')
 const { CONSTRUCTION_AREAS, ARTWORK_TECHNIQUES, TECH_PACK_MAX_ARTWORK, emptyTechPackContent } = require('../packages/shared/src/techPack.ts')
-const { READER_MAX_PROMPT_USD_PER_M, READER_RECHECK_MS, readingModels } = require('../apps/api/src/services/techPackReader/models.ts')
+const { AUTO_MAX_PROMPT_USD_PER_M, AUTO_TRIED_MODELS, READER_MAX_PROMPT_USD_PER_M, READER_RECHECK_MS, autoModel, readingModels } = require('../apps/api/src/services/techPackReader/models.ts')
 
 let passed = 0
 const check = (label, fn) => {
@@ -984,6 +984,56 @@ check("models: keeps the list's order, whatever the scores say", () => {
 check('models: an entry with fields missing is dropped, not thrown on', () => {
   const list = [{ id: 'm/bare' }, { id: 'm/no-price', architecture: { input_modalities: ['file', 'image'] }, supported_parameters: ['structured_outputs'] }, null, openRouterModel('m/fine')]
   assert.deepEqual(readingModels(list).map((m) => m.id), ['m/fine'])
+})
+
+check('models: queued :batch variants and moving ~latest names are dropped', () => {
+  const list = [
+    openRouterModel('g/neon:batch'),
+    openRouterModel('~a/haiku-latest'),
+    openRouterModel('g/neon'),
+  ]
+  assert.deepEqual(readingModels(list).map((m) => m.id), ['g/neon'])
+})
+
+// Auto: low cost and fast first, then the best reader of those.
+const readerModel = (id, promptUsdPerM) => ({ id, name: id, promptPrice: promptUsdPerM / 1e6, completionPrice: (promptUsdPerM * 5) / 1e6 })
+
+check('auto: only models at most $0.50 per million input tokens', () => {
+  assert.equal(AUTO_MAX_PROMPT_USD_PER_M, 0.5)
+  const list = [readerModel('a/clever-dear', 4), readerModel('b/edge', 0.5), readerModel('c/cheap', 0.1)]
+  assert.equal(autoModel(list, null).id, 'b/edge')
+  assert.equal(autoModel([readerModel('a/clever-dear', 4), readerModel('d/just-over', 0.51)], null), undefined)
+  assert.equal(autoModel([], null), undefined)
+})
+
+check('auto: the best reader of the faster half of the cheap ones', () => {
+  // Best reader first, as the list comes.
+  const list = [readerModel('a/dear', 3), readerModel('b/clever-slow', 0.3), readerModel('c/good-fast', 0.1), readerModel('d/fastest', 0.05), readerModel('e/slow', 0.2)]
+  // Fastest first, as OpenRouter's throughput order comes; ids it lists that are not reading models are ignored.
+  const fastestFirst = ['x/not-a-reader', 'd/fastest', 'a/dear', 'c/good-fast', 'e/slow', 'b/clever-slow']
+  assert.equal(autoModel(list, fastestFirst).id, 'c/good-fast')
+  // With no speed order to go on, the best cheap reader.
+  assert.equal(autoModel(list, null).id, 'b/clever-slow')
+  // A speed order that names none of the cheap ones is no speed order.
+  assert.equal(autoModel(list, ['x/other']).id, 'b/clever-slow')
+  // One cheap model is its own faster half.
+  assert.equal(autoModel([readerModel('a/dear', 3), readerModel('e/only', 0.2)], ['a/dear', 'e/only']).id, 'e/only')
+})
+
+check('auto: a model tried on a real tech pack comes first, in the order tried', () => {
+  assert.deepEqual(AUTO_TRIED_MODELS, ['google/gemini-3.1-flash-lite', 'google/gemini-3.5-flash-lite', 'openai/gpt-6-luna'])
+  const others = [readerModel('a/clever', 0.3), readerModel('d/fastest', 0.05)]
+  const fastestFirst = ['d/fastest', 'openai/gpt-6-luna', 'google/gemini-3.5-flash-lite', 'google/gemini-3.1-flash-lite', 'a/clever']
+  const all = [...others, readerModel('openai/gpt-6-luna', 0.1), readerModel('google/gemini-3.5-flash-lite', 0.3), readerModel('google/gemini-3.1-flash-lite', 0.25)]
+  // Whatever the speed order or the ranking says.
+  assert.equal(autoModel(all, fastestFirst).id, 'google/gemini-3.1-flash-lite')
+  assert.equal(autoModel(all, null).id, 'google/gemini-3.1-flash-lite')
+  // Gone from the list, the next one tried.
+  assert.equal(autoModel(all.filter((m) => m.id !== 'google/gemini-3.1-flash-lite'), fastestFirst).id, 'google/gemini-3.5-flash-lite')
+  // A tried model that has become dearer than Auto takes is passed over like any other.
+  assert.equal(autoModel([...others, readerModel('google/gemini-3.1-flash-lite', 0.6), readerModel('openai/gpt-6-luna', 0.1)], fastestFirst).id, 'openai/gpt-6-luna')
+  // None of them listed: the rule.
+  assert.equal(autoModel(others, fastestFirst).id, 'd/fastest')
 })
 
 console.log(`\n${passed} tech pack reader checks passed.`)
