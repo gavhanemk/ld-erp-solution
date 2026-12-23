@@ -384,7 +384,7 @@ function TraceScreen() {
         <div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-3">
             {[
-              { icon: ScanLine, title: 'Scan a tag', text: 'Every garment’s own code — G-00000001 — from its QR or barcode. See where that piece is and everything it went through, from cutting to the customer.' },
+              { icon: ScanLine, title: 'Scan a tag', text: 'Every garment’s own code — LDCM-SH-2701-BL-M-2612-000457 — from its QR or barcode. See where that piece is and everything it went through, from cutting to the customer.' },
               { icon: ClipboardList, title: 'Look up an order', text: 'Our order or MO number, the buyer’s PO, a challan or a finished-goods receipt. See every step’s progress, every piece, and every date.' },
               { icon: User, title: 'A customer or a style', text: 'All their orders and how far each has got, or every order a style was made on and where its pieces are.' },
             ].map((t) => (

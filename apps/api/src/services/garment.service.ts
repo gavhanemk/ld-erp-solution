@@ -13,23 +13,87 @@ import { linkTail } from './package.service'
  * which piece is which and where it came from. Nothing here moves stock.
  */
 
-/** G-00001234: what the QR carries and what is printed under it. */
-export async function nextGarmentCodes(tx: Prisma.TransactionClient, n: number): Promise<string[]> {
-  if (n <= 0) return []
-  const rows = await tx.$queryRaw<Array<{ n: bigint }>>`SELECT nextval('ld_erp.garment_code_seq') AS n FROM generate_series(1, ${n}::int)`
-  return rows.map((r) => `G-${String(Number(r.n)).padStart(8, '0')}`)
+/*
+ * A piece's own code, readable (23 Dec 2026, the owner: "a human-readable, meaningful and unique code so users can
+ * identify the exact product simply by looking at the code", made "when the finished goods are created"):
+ *
+ *   LDCM-SH-2701-BL-M-2612-000457
+ *   └─ style ─┘ │  │  │    └ the piece's serial: one running number for every piece of every style
+ *               │  │  └ year and month made (YYMM, the receipt's date, India time)
+ *               │  └ size (the size run's code)
+ *               └ colour (its code in the Colours master)
+ *
+ * The style code already says LDCM, the garment and the style (LDCM-SH-2701); a style coded before without LDCM gets
+ * it in front (LDCM-TE-TS-2601-…). Everything before the serial is the product, so the code is read without looking
+ * anything up. The serial (23 Dec 2026, the owner: "globally sequential across all styles and garment types", "each
+ * unit must have its own unique serial number") is the database's own counter (garment_code_seq): taken one at a
+ * time even when two people tag at once, never handed out again (a withdrawn tag keeps its). A save that fails can
+ * leave a gap; a number is never given twice. Six digits, growing to seven past 999,999. The only piece code there
+ * is (the G-00001234 codes before it were never used for real: no piece had been tagged when it came in).
+ */
+export const GARMENT_CODE_PREFIX = 'LDCM'
+/** A readable piece code: LDCM-…-YYMM-000457. */
+export const READABLE_GARMENT = /^LDCM-[A-Z0-9][A-Z0-9-]*-\d{4}-\d{4,}$/
+const clean = (s: string | null | undefined) => (s ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+
+/** What comes before the serial: the product and the month made. */
+function codeStem(p: { styleCode: string | null; itemCode: string; colour: string | null; colourCode: string | null; size: string | null; madeOn: Date }) {
+  const style = (p.styleCode ?? p.itemCode).toUpperCase().replace(/\s+/g, '').replace(/[^A-Z0-9-]/g, '').replace(/-+/g, '-').replace(/^-|-$/g, '')
+  const head = style.startsWith(GARMENT_CODE_PREFIX) ? style : `${GARMENT_CODE_PREFIX}-${style}`
+  // Its colour's code in the Colours master, else the one its item code ends with (SHI-001/BL), else its first letters.
+  const colour = p.colour ? clean(p.colourCode) || clean(p.itemCode.includes('/') ? p.itemCode.split('/').pop() : '') || clean(p.colour).slice(0, 3) : ''
+  const ist = new Date(p.madeOn.getTime() + 5.5 * 3600 * 1000)
+  const yymm = `${String(ist.getUTCFullYear()).slice(-2)}${String(ist.getUTCMonth() + 1).padStart(2, '0')}`
+  return [head, colour, clean(p.size), yymm].filter(Boolean).join('-')
 }
 
-/** A scanned or typed garment code, tidied: "g 1234", a link, or the code itself. */
+/** The codes of these pieces, in order, each with the next serial of the one counter for every piece. */
+export async function readableGarmentCodes(
+  tx: Prisma.TransactionClient,
+  pieces: Array<{ itemId: string; sizeId: string | null | undefined; madeOn: Date }>,
+): Promise<string[]> {
+  const items = new Map(
+    (
+      await tx.item.findMany({
+        where: { id: { in: [...new Set(pieces.map((p) => p.itemId))] } },
+        select: { id: true, code: true, color: true, style: { select: { code: true } } },
+      })
+    ).map((i) => [i.id, i]),
+  )
+  const sizeIds = [...new Set(pieces.map((p) => p.sizeId).filter((s): s is string => !!s))]
+  const sizes = new Map((sizeIds.length ? await tx.size.findMany({ where: { id: { in: sizeIds } }, select: { id: true, code: true } }) : []).map((s) => [s.id, s.code]))
+  const colourValues = (await tx.parameter.findUnique({ where: { code: 'COLOUR' }, select: { values: { select: { name: true, code: true } } } }))?.values ?? []
+  const colourCode = (name: string | null) => colourValues.find((v) => v.name.trim().toLowerCase() === (name ?? '').trim().toLowerCase())?.code ?? null
+
+  const stems = pieces.map((p) => {
+    const item = items.get(p.itemId)
+    return codeStem({
+      styleCode: item?.style?.code ?? null,
+      itemCode: item?.code ?? 'ITEM',
+      colour: item?.color ?? null,
+      colourCode: colourCode(item?.color ?? null),
+      size: p.sizeId ? (sizes.get(p.sizeId) ?? null) : null,
+      madeOn: p.madeOn,
+    })
+  })
+  if (!stems.length) return []
+  // One serial a piece, from the one counter, in the order the pieces come.
+  const serials = (
+    await tx.$queryRaw<Array<{ n: bigint }>>`SELECT nextval('ld_erp.garment_code_seq') AS n FROM generate_series(1, ${stems.length}::int)`
+  )
+    .map((r) => Number(r.n))
+    .sort((a, b) => a - b)
+  return stems.map((stem, i) => `${stem}-${String(serials[i]).padStart(6, '0')}`)
+}
+
+/** A scanned or typed piece code, tidied: small letters, spaces, or the QR's link, read as the code itself. */
 export function normaliseGarmentCode(raw: string): string {
   // Only a link is cut down to its code: a challan number keeps its slashes (package.service linkTail).
-  let s = linkTail(raw)
-  s = s.toUpperCase().replace(/\s+/g, '')
-  const digits = s.match(/^G-?(\d{1,10})$/)
-  return digits ? `G-${digits[1].padStart(8, '0')}` : s
+  return linkTail(raw).toUpperCase().replace(/\s+/g, '')
 }
 
-export const isGarmentCode = (raw: string) => /^G-\d{8}$/.test(normaliseGarmentCode(raw))
+/** A piece's code: LDCM-SH-2701-BL-M-2612-000457. */
+export const isGarmentCode = (raw: string) => READABLE_GARMENT.test(normaliseGarmentCode(raw))
 
 /** Held for the rest of the transaction, so two people cannot tag the same pieces twice. */
 export async function lockOrder(tx: Prisma.TransactionClient, moId: string) {
@@ -78,6 +142,7 @@ export async function generateGarments(
     select: {
       id: true,
       fgrNumber: true,
+      receiptDate: true,
       warehouseId: true,
       soId: true,
       brandId: true,
@@ -157,7 +222,12 @@ export async function generateGarments(
   if (!toCreate.length) return { created: 0, first: null as string | null, last: null as string | null }
   if (toCreate.length > 20_000) throw new AppError('More than 20,000 pieces at once. Tag one size or item at a time.', 400, 'TOO_MANY')
 
-  const codes = await nextGarmentCodes(tx, toCreate.length)
+  // Each piece's own readable code, made from its product and the month its receipt brought it in.
+  const madeOn = new Map(receipts.map((r) => [r.id, r.receiptDate]))
+  const codes = await readableGarmentCodes(
+    tx,
+    toCreate.map((g) => ({ itemId: g.itemId, sizeId: g.sizeId, madeOn: madeOn.get(g.fgReceiptId) ?? new Date() })),
+  )
   toCreate.forEach((g, i) => (g.code = codes[i]))
   const made = await tx.garment.createManyAndReturn({ data: toCreate, select: { id: true, code: true, bundleId: true } })
   await tx.garmentEvent.createMany({

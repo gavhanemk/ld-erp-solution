@@ -331,6 +331,7 @@ export async function moveShare(tx: Tx, a: MoveArgs): Promise<{ unitRate: number
       packType: pkg.packType,
       qtys: [take],
       lotNo: pkg.lotNo,
+      supplierLot: pkg.supplierLot,
       rack: pkg.rack,
       notes: `${take} ${unit} of ${pkg.code}, ${toName}: it rides on that roll until the roll is cut (${a.number})`,
       sourceType: 'SPLIT',

@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Loader2, PackageOpen, Receipt, Truck } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -12,16 +12,37 @@ import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { newClientKey, pcs, type Flow } from './types'
 import { fieldData, fieldProblem, fieldsAt, type FieldValues } from '@/lib/processFields'
 
+/** How the order charges: its rate, by what, and the stitches in a piece when per 1,000 stitches. */
+interface OrderTerms {
+  rate: number | null
+  basis: string
+  stitchesPerPiece: number | null
+}
+
 /**
  * Pieces back from an outside unit on a job work order, counted by bundle.
  * Accepted ones are done at the step and can go on; failed and damaged ones
- * wait for a decision — damaged or lost at the unit is chargeable to it.
- * The charge is the agreed rate on what came back good from fresh work:
- * pieces it had to put right are not paid for twice.
+ * wait for a decision, and their loss reason says who pays: the unit earns its
+ * charge on ones we pay for, and ones it pays for go on a debit note. Pieces it
+ * had to put right are not paid for twice.
  */
 export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flow: Flow; jobWorkOrderId: string; onClose: () => void; onSaved: (message: string) => void }) {
   const jwo = flow.jobWorkOrders.find((j) => j.id === jobWorkOrderId)!
   const step = flow.steps.find((s) => s.id === jwo.step.id)!
+  const [terms, setTerms] = useState<OrderTerms | null>(null)
+  useEffect(() => {
+    let alive = true
+    api
+      .get<{ data: OrderTerms }>(`/production/job-work-orders/${jwo.id}/terms`)
+      .then((r) => alive && setTerms(r.data))
+      .catch(() => {
+        // Read as by the piece; the save still checks.
+      })
+    return () => {
+      alive = false
+    }
+  }, [jwo.id])
+  const byKg = terms?.basis === 'PER_KG'
   const rows = useMemo(
     () =>
       flow.bundles
@@ -54,6 +75,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   const [chargeQty, setChargeQty] = useState<string | null>(null)
   const [billNo, setBillNo] = useState('')
   const [billDate, setBillDate] = useState('')
+  const [weightKg, setWeightKg] = useState('')
   const [reason, setReason] = useState('')
   const [personName, setPersonName] = useState('')
   const [saving, setSaving] = useState(false)
@@ -79,10 +101,33 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
       damagedReasonId: why[r.id]?.damaged || null,
     }))
     .filter((l) => l.accepted + l.rejected + l.damaged > 0)
-  // Fresh work comes off first; good pieces from it are what is paid for.
-  const freshGood = rows.reduce((s, r) => s + Math.min(v(r.id, 'accepted'), r.work), 0)
+  // Who pays for failed or damaged pieces, by their loss reason (as the save works it out): ones we pay
+  // for earn the unit its charge, ones it pays for go on a debit note. With no reason, damaged is theirs.
+  const paidByOf = new Map(loss.reasons.map((r) => [r.id, (r as { paidBy?: string }).paidBy ?? null]))
+  const payer = (id: string | null, what: 'rejected' | 'damaged') => {
+    const by = id ? paidByOf.get(id) : null
+    return { earns: by ? by !== 'VENDOR' : false, theyPay: by ? by === 'VENDOR' : what === 'damaged' }
+  }
+  // Fresh work comes off first: the accepted pieces from it, then failed or damaged ones we pay for, are what is paid for.
+  let freshGood = 0
+  let earnable = 0
+  let theyPay = 0
+  for (const l of lines) {
+    const work = rows.find((r) => r.id === l.bundleId)?.work ?? 0
+    const fromWork = Math.min(l.accepted + l.rejected + l.damaged, work)
+    const rej = payer(l.rejectedReasonId, 'rejected')
+    const dmg = payer(l.damagedReasonId, 'damaged')
+    const earned = (rej.earns ? l.rejected : 0) + (dmg.earns ? l.damaged : 0)
+    const freshAccepted = Math.min(l.accepted, fromWork)
+    freshGood += freshAccepted + Math.min(fromWork - freshAccepted, earned)
+    earnable += l.accepted + earned
+    theyPay += (rej.theyPay ? l.rejected : 0) + (dmg.theyPay ? l.damaged : 0)
+  }
   const charge = chargeQty === null ? freshGood : Number(chargeQty) || 0
   const bad = lines.reduce((s, l) => s + l.rejected + l.damaged, 0)
+  // Charged by the kg: the accepted and failed pieces are weighed as they come back.
+  const weighed = lines.reduce((s, l) => s + l.accepted + l.rejected, 0)
+  const kg = Number(weightKg) || 0
   const over = overRows(rows, values, columns)
   const unexplained = loss.required ? lines.find((l) => (l.rejected && !l.rejectedReasonId) || (l.damaged && !l.damagedReasonId)) : undefined
   const blocker = !lines.length
@@ -97,7 +142,33 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           }.`
         : bad && !loss.required && reason.trim().length < 3
           ? 'Say what was wrong with the failed or damaged pieces.'
-          : fieldProblem(backFields, fieldValues, lines.some((l) => l.accepted > 0))
+          : byKg && weighed > 0 && !(kg > 0)
+            ? `${jwo.orderNumber} is charged by the kg: enter what the ${pcs(weighed)} pieces back weigh.`
+            : charge > earnable
+              ? `Pieces charged can be at most ${pcs(earnable)}: what came back${theyPay ? `, less the ${pcs(theyPay)} ${jwo.vendor.name} pays for` : ''}.`
+              : fieldProblem(backFields, fieldValues, lines.some((l) => l.accepted > 0))
+  // The charge in the order's own terms: by the dozen, the kg of pieces or 1,000 stitches, else by the piece.
+  const rate = terms?.rate ?? jwo.rate
+  const chargedQty =
+    terms?.basis === 'PER_DOZEN'
+      ? charge / 12
+      : byKg && weighed > 0 && kg > 0
+        ? (charge * kg) / weighed
+        : terms?.basis === 'PER_1000_STITCHES'
+          ? (charge * (terms.stitchesPerPiece ?? 0)) / 1000
+          : charge
+  const chargeWords =
+    rate == null
+      ? `Charge ${pcs(charge)} — ${jwo.orderNumber} has no rate yet, so the charge waits for one`
+      : `Charge ${pcs(charge)} pcs${
+          terms?.basis === 'PER_DOZEN'
+            ? ` (${chargedQty.toFixed(2)} doz)`
+            : byKg
+              ? ` (${chargedQty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} kg)`
+              : terms?.basis === 'PER_1000_STITCHES'
+                ? ` (${chargedQty.toLocaleString('en-IN', { maximumFractionDigits: 3 })} thousand stitches)`
+                : ''
+        } × ₹${rate} = ₹${(chargedQty * rate).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`
 
   const save = async () => {
     if (blocker) return
@@ -109,6 +180,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
         theirChallanNo: theirChallanNo.trim() || null,
         eventDate: date,
         chargeQty: charge,
+        weightKg: byKg && kg > 0 ? kg : null,
         billNo: billNo.trim() || null,
         billDate: billDate || null,
         reason: reason.trim() || null,
@@ -144,7 +216,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : jwo.rate == null ? `Charge ${pcs(charge)} — ${jwo.orderNumber} has no rate yet, so the charge waits for one` : `Charge ${pcs(charge)} × ₹${jwo.rate} = ₹${(charge * jwo.rate).toLocaleString('en-IN', { maximumFractionDigits: 2 })}`}
+      footerNote={blocker ? <span className="warn-text">{blocker}</span> : chargeWords}
       error={error}
       onClose={onClose}
       busy={saving}
@@ -237,8 +309,27 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           </label>
           <div className="block">
             <span className="form-label">Rate (the order&apos;s)</span>
-            <div className="form-input text-muted-foreground tabular-nums">{jwo.rate == null ? 'Not set yet' : `₹${jwo.rate} a piece`}</div>
+            <div className="form-input text-muted-foreground tabular-nums">
+              {rate == null
+                ? 'Not set yet'
+                : `₹${rate} ${terms?.basis === 'PER_DOZEN' ? 'a dozen' : byKg ? 'a kg' : terms?.basis === 'PER_1000_STITCHES' ? 'per 1,000 stitches' : 'a piece'}`}
+            </div>
           </div>
+          {byKg && (
+            <label className="block">
+              <span className="form-label">Weight (kg)</span>
+              <StepInput
+                decimals
+                className={`form-input text-right tabular-nums ${weighed > 0 && !(kg > 0) ? 'border-destructive/60' : ''}`}
+                value={weightKg}
+                step={0.5}
+                placeholder="0"
+                onValueChange={setWeightKg}
+                aria-label="Weight in kg"
+              />
+              <span className="text-muted-foreground mt-1 block text-[11px]">The accepted and failed pieces, as they came back.</span>
+            </label>
+          )}
           <label className="block">
             <span className="form-label">Their bill no.</span>
             <input className="form-input" value={billNo} maxLength={60} placeholder="When it comes" onChange={(e) => setBillNo(e.target.value)} />
@@ -248,7 +339,11 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
             <input type="date" className="form-input" value={billDate} onChange={(e) => setBillDate(e.target.value)} />
           </label>
         </div>
-        <p className="text-muted-foreground mt-2 text-xs">Pieces charged starts at the good ones from fresh work; pieces sent back to put right are not paid for again. Their bill is booked from this charge under Inventory → Job Work Out → Settle &amp; bills; damaged pieces are proposed there as a debit note to them.</p>
+        <p className="text-muted-foreground mt-2 text-xs">
+          Pieces charged starts at the good ones from fresh work, with failed or damaged ones whose reason says we pay; pieces sent back to put right are not paid for again. Their bill is booked
+          from this charge under Inventory → Job Work Out → Settle &amp; bills; pieces whose reason says they pay are proposed there as a debit note to them
+          {theyPay ? ` (${pcs(theyPay)} on this return)` : ''}.
+        </p>
       </Section>
     </FormFrame>
   )

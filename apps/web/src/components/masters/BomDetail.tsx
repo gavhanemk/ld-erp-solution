@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { Archive, Calculator, CheckCircle2, Equal, FileText, GitBranch, History as HistoryIcon, Package, PencilLine, Plus, Wrench } from 'lucide-react'
 import { api, can } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
@@ -52,15 +52,46 @@ const percent = (v: unknown) =>
   `${Number(v ?? 0).toLocaleString('en-IN', { maximumFractionDigits: 2 })}%`
 
 /*
- * Cells for the tables. The same header type and row dividers as .data-table,
- * with tighter cells: its reading-table padding does not leave ten columns
- * room to line up.
+ * The tables wear the ledger grid every list in the ERP has (11 Dec 2026): a line between every
+ * column and every row, alternate rows shaded, figures in even-width digits, rows a little tighter.
+ * Every cell at the body size and the column names dark enough to read (22 Dec 2026, the owner:
+ * "tables structured, well aligned, and the text readable").
  */
-const th = 'px-3 py-2.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground'
-const td = 'px-3 py-2.5 align-middle'
+const grid = 'data-table table-compact w-full'
+const th = '!text-foreground/80'
+/** A column as wide as what is in it, on one line: every column but the one that names the row. */
+const tight = 'w-px whitespace-nowrap'
+const foot = 'border-t border-border bg-secondary/60'
+const footCell = 'px-3 py-2'
+
+/**
+ * A table's box. In a window, while the table fits, the box clips rather than scrolls, so the
+ * table's header band stays in view as the window scrolls (no second scroll bar inside the window);
+ * when it does not fit (a narrow screen), it scrolls sideways. In the list, as before.
+ */
+function TableBox({ inSheet, children }: { inSheet: boolean; children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [fits, setFits] = useState(true)
+  useEffect(() => {
+    const box = ref.current
+    const table = box?.querySelector('table')
+    if (!inSheet || !box || !table) return
+    const check = () => setFits(table.offsetWidth <= box.clientWidth + 1)
+    check()
+    const watch = new ResizeObserver(check)
+    watch.observe(box)
+    watch.observe(table)
+    return () => watch.disconnect()
+  }, [inSheet])
+  return (
+    <div ref={ref} className={cn('rounded-lg border border-border', !inSheet ? 'overflow-x-auto' : fits ? 'overflow-clip' : '[overflow-x:auto]')}>
+      {children}
+    </div>
+  )
+}
 
 /** Everything about one BOM: what its status means, the cost sum, its components and costing, its notes. */
-export function BomDetail({ bom }: { bom: Bom }) {
+export function BomDetail({ bom, inSheet = false }: { bom: Bom; /** In a window: its panels straight on it, no padding of its own. */ inSheet?: boolean }) {
   // Labour, overhead, cost and price reach only those who may approve masters;
   // the API leaves them out for everyone else, who see material alone.
   const canCost = can('masters', 'approve')
@@ -94,10 +125,19 @@ export function BomDetail({ bom }: { bom: Bom }) {
   const price = bom.sellingPrice != null ? num(bom.sellingPrice) : null
   const lines = bom.lines ?? []
   const costLines = bom.costLines ?? []
+  // The Part column only when a component names one: a column of dashes is wasted width (22 Dec 2026).
+  const hasPart = lines.some((l) => !!l.component?.trim())
+  // Waste and the quantity with it only when some line has waste: otherwise they repeat the quantity.
+  const wasteful = lines.some((l) => num(l.wastagePercent) > 0)
+  const materialCols = 7 + (hasPart ? 1 : 0) + (colourCosts.length > 0 ? 1 : 0) + (wasteful ? 2 : 0)
+  // On a BOM whose lines differ by colour, the material of one piece is each colour's: the column's sum is every colour's at once.
+  const sameMaterial = colourCosts.length > 0 && colourCosts.every((c) => num(c.materialCost) === num(colourCosts[0].materialCost))
 
   // What the status means for this BOM, in words. A badge saying "Approved"
   // does not tell anyone what approving did, or what to do next.
-  const who = `${bom.style?.code ?? 'this style'}${bom.color ? ` in ${bom.color}` : ''}`
+  // Every colour it is for, not only the first (22 Dec 2026).
+  const coloursOfBom = [...new Set([bom.color ?? '', ...(bom.colors ?? [])].map((c) => c.trim()).filter(Boolean))]
+  const who = `${bom.style?.code ?? 'this style'}${coloursOfBom.length ? ` in ${coloursOfBom.join(', ')}` : ''}`
   const note =
     bom.status === 'APPROVED'
       ? {
@@ -148,7 +188,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
   }, [bom.lines])
 
   return (
-    <div className="space-y-6 px-4 py-4">
+    <div className={inSheet ? 'space-y-4' : 'space-y-6 px-4 py-4'}>
 
           {/* What this BOM's status means, said once, in words, before any numbers. */}
           <div className="flex items-start gap-3 rounded-lg border border-border bg-secondary/40 px-4 py-3">
@@ -162,7 +202,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
                   Brand: <span className="text-foreground">{bom.style.brand.name}</span>, from the style
                 </p>
               )}
-              <p className="text-xs text-muted-foreground">{note.body}</p>
+              {!(inSheet && bom.status === 'DRAFT') && <p className="text-xs text-muted-foreground">{note.body}</p>}
               {bom.createdBy && (
                 <p className="text-xs text-muted-foreground">
                   Made by <span className="text-foreground">{bom.createdBy.name}</span>
@@ -270,11 +310,17 @@ export function BomDetail({ bom }: { bom: Bom }) {
 
             {colourCosts.length > 0 && (
               // Lines that differ by colour (21 Dec 2026): each colour's own material and cost, as saved.
-              <div className="overflow-x-auto rounded-lg border border-border">
-                <table className="w-full text-sm">
-                  <thead className="bg-secondary/60">
-                    <tr className="border-b border-border">
-                      <th className={cn(th, 'text-left')}>{canCost ? 'Cost per colour' : 'Material per colour'}</th>
+              <TableBox inSheet={inSheet}>
+                <table className={cn(grid, 'table-fixed')}>
+                  <colgroup>
+                    <col />
+                    <col className="w-40" />
+                    {canCost && <col className="w-40" />}
+                    {colourCosts.some((c) => c.sellingPrice != null) && <col className="w-40" />}
+                  </colgroup>
+                  <thead>
+                    <tr>
+                      <th className={th}>{canCost ? 'Cost per colour' : 'Material per colour'}</th>
                       <th className={cn(th, 'text-right')}>Material</th>
                       {canCost && <th className={cn(th, 'text-right')}>Cost per piece</th>}
                       {colourCosts.some((c) => c.sellingPrice != null) && <th className={cn(th, 'text-right')}>Selling price</th>}
@@ -282,26 +328,26 @@ export function BomDetail({ bom }: { bom: Bom }) {
                   </thead>
                   <tbody>
                     {colourCosts.map((c) => (
-                      <tr key={c.colour} className="border-b border-border/50 last:border-b-0">
-                        <td className={cn(td, 'text-foreground')}>{c.colour}</td>
-                        <td className={cn(td, 'text-right font-mono')}>{formatRupees(c.materialCost)}</td>
-                        {canCost && <td className={cn(td, 'text-right font-mono font-semibold text-foreground')}>{formatRupees(c.costPerPiece)}</td>}
+                      <tr key={c.colour}>
+                        <td className="font-medium">{c.colour}</td>
+                        <td className="text-right">{formatRupees(c.materialCost)}</td>
+                        {canCost && <td className="text-right font-semibold">{formatRupees(c.costPerPiece)}</td>}
                         {colourCosts.some((x) => x.sellingPrice != null) && (
-                          <td className={cn(td, 'text-right font-mono')}>{c.sellingPrice != null ? formatRupees(c.sellingPrice) : 'Style price'}</td>
+                          <td className="text-right">{c.sellingPrice != null ? formatRupees(c.sellingPrice) : <span className="text-muted-foreground">Style price</span>}</td>
                         )}
                       </tr>
                     ))}
                   </tbody>
                 </table>
-              </div>
+              </TableBox>
             )}
 
             {sizeTotals.length > 0 && (
               <div className="overflow-x-auto rounded-lg border border-border">
-                <table className="w-full text-sm">
-                  <thead className="bg-secondary/60">
-                    <tr className="border-b border-border">
-                      <th className={cn(th, 'text-left')}>Total by size</th>
+                <table className={grid}>
+                  <thead>
+                    <tr>
+                      <th className={th}>Total by size</th>
                       {sizeTotals.map((s) => (
                         <th key={s.label} className={cn(th, 'text-right')}>
                           {s.label}
@@ -313,9 +359,9 @@ export function BomDetail({ bom }: { bom: Bom }) {
                     <tr>
                       {/* Material only: a percentage overhead would need working
                           out again for every size, and these rows are older data. */}
-                      <td className={cn(td, 'text-xs text-muted-foreground')}>Material</td>
+                      <td className="text-muted-foreground">Material</td>
                       {sizeTotals.map((s) => (
-                        <td key={s.label} className={cn(td, 'text-right font-mono text-foreground')}>
+                        <td key={s.label} className="text-right">
                           {formatRupees(s.cost)}
                         </td>
                       ))}
@@ -329,114 +375,93 @@ export function BomDetail({ bom }: { bom: Bom }) {
 
           <Section icon={Package} title={`Material — Components (${lines.length})`}>
             <div className="space-y-2">
-            <p className="text-xs text-muted-foreground">
+            <p className="text-[13px] text-muted-foreground">
               {colourCosts.length > 0
-                ? "What goes into one piece. Each colour's material is the lines for all colours plus its own — see Cost per colour."
+                ? "What goes into one piece. Each colour's material is the lines for all colours plus its own; the foot gives each colour's."
                 : 'What goes into one piece. The material cost is the total of the Cost column.'}
             </p>
 
-            <div className="overflow-x-auto rounded-lg border border-border">
-              <table className="w-full min-w-[980px] table-fixed text-sm">
-                <colgroup>
-                  <col className="w-10" />
-                  <col />
-                  <col className="w-24" />
-                  <col className="w-32" />
-                  <col className="w-24" />
-                  <col className="w-24" />
-                  <col className="w-24" />
-                  <col className="w-16" />
-                  <col className="w-24" />
-                  <col className="w-28" />
-                </colgroup>
-                <thead className="bg-secondary/60">
-                  <tr className="border-b border-border">
-                    <th className={cn(th, 'text-center')}>#</th>
-                    <th className={cn(th, 'text-left')}>Component</th>
-                    <th className={cn(th, 'text-left')}>Part</th>
-                    <th className={cn(th, 'text-left')} title="The department that draws it from the store">
+            <TableBox inSheet={inSheet}>
+              {/* Every column as wide as what is in it; the spare width goes to the component's name. */}
+              <table className={grid}>
+                <thead className={inSheet ? '![top:-1rem]' : undefined}>
+                  <tr>
+                    <th className={cn(th, tight, 'text-center')}>#</th>
+                    <th className={cn(th, 'min-w-[12rem]')}>Component</th>
+                    {hasPart && <th className={cn(th, tight)}>Part</th>}
+                    {colourCosts.length > 0 && <th className={cn(th, tight)}>For colour</th>}
+                    <th className={cn(th, tight)} title="The department that draws it from the store">
                       Used by
                     </th>
-                    <th className={cn(th, 'text-right')}>Qty / pc</th>
-                    <th className={cn(th, 'text-right')}>Wastage</th>
-                    <th className={cn(th, 'text-right')} title="Quantity with the wastage added">
-                      Effective
-                    </th>
-                    <th className={cn(th, 'text-left')}>Unit</th>
-                    <th className={cn(th, 'text-right')}>Rate</th>
-                    <th className={cn(th, 'text-right')}>Cost</th>
+                    <th className={cn(th, tight, 'text-right')}>Qty / pc</th>
+                    <th className={cn(th, tight)}>Unit</th>
+                    {wasteful && <th className={cn(th, tight, 'text-right')}>Waste</th>}
+                    {wasteful && (
+                      <th className={cn(th, tight, 'text-right')} title="The quantity with the waste added: what the store issues for one piece">
+                        With waste
+                      </th>
+                    )}
+                    <th className={cn(th, tight, 'text-right')}>Rate</th>
+                    <th className={cn(th, tight, 'text-right')}>Cost</th>
                   </tr>
                 </thead>
 
                 <tbody>
                   {lines.map((line, index) => {
                     const bySize = line.sizes ?? []
+                    // A fabric's design and colour: same-name fabrics differ by them.
+                    const shade = itemShade(line.componentItem)
+                    const forColours = line.colors?.length ? line.colors.join(', ') : null
                     return (
                       <Fragment key={line.id ?? index}>
-                        {/* A line with size quantities keeps its divider below the size row instead. */}
-                        <tr className={cn(bySize.length === 0 && 'border-b border-border/50')}>
-                          <td className={cn(td, 'text-center font-mono text-xs text-muted-foreground')}>
-                            {index + 1}
-                          </td>
-                          <td className={td}>
-                            <div className="flex min-w-0 items-baseline gap-2">
-                              <span className="shrink-0 font-mono text-xs text-muted-foreground">
-                                {line.componentItem?.code}
-                              </span>
-                              <span className="truncate text-foreground" title={line.componentItem?.name}>
-                                {line.componentItem?.name}
-                              </span>
+                        <tr>
+                          <td className="text-center text-muted-foreground">{index + 1}</td>
+                          {/* The name to read, its code and shade under it: two lines, every row the same. */}
+                          <td>
+                            <div className="font-medium">{line.componentItem?.name}</div>
+                            <div className="text-[13px] text-muted-foreground">
+                              <span className="font-mono">{line.componentItem?.code}</span>
+                              {shade && ` · ${shade}`}
                             </div>
-                            {/* A fabric's design and colour: same-name fabrics differ by them. */}
-                            {itemShade(line.componentItem) && (
-                              <div className="truncate text-xs text-muted-foreground" title={itemShade(line.componentItem)}>
-                                {itemShade(line.componentItem)}
+                          </td>
+                          {hasPart && (
+                            <td className="whitespace-nowrap">
+                              <div className="max-w-[8rem] truncate" title={line.component ?? undefined}>
+                                {line.component || <span className="text-muted-foreground">—</span>}
                               </div>
-                            )}
-                            {/* Which colours it is for, on a BOM whose lines differ by colour. */}
-                            {colourCosts.length > 0 && (
-                              <div className="truncate text-xs">
-                                <span className="text-muted-foreground">For </span>
-                                <span className="font-medium text-primary">{line.colors?.length ? line.colors.join(', ') : 'All colours'}</span>
+                            </td>
+                          )}
+                          {/* Which colours it is for, on a BOM whose lines differ by colour. */}
+                          {colourCosts.length > 0 && (
+                            <td className="whitespace-nowrap">
+                              <div className="max-w-[11rem] truncate" title={forColours ?? 'All colours'}>
+                                {forColours ? <span className="font-semibold">{forColours}</span> : <span className="text-muted-foreground">All colours</span>}
                               </div>
-                            )}
+                            </td>
+                          )}
+                          <td className="whitespace-nowrap">
+                            <div className="max-w-[10rem] truncate" title={line.department?.name}>
+                              {line.department ? line.department.name : <span className="warn-text">Not set</span>}
+                            </div>
                           </td>
-                          <td className={cn(td, 'truncate text-xs text-muted-foreground')}>
-                            {line.component || '—'}
-                          </td>
-                          <td className={cn(td, 'truncate text-xs')}>
-                            {line.department ? (
-                              <span className="text-foreground">{line.department.name}</span>
-                            ) : (
-                              <span className="text-accent">Not set</span>
-                            )}
-                          </td>
-                          <td className={cn(td, 'text-right font-mono')}>{qty(line.qtyPerUnit)}</td>
-                          <td className={cn(td, 'text-right font-mono text-muted-foreground')}>
-                            {percent(line.wastagePercent)}
-                          </td>
-                          <td className={cn(td, 'text-right font-mono font-medium')}>{qty(line.effectiveQty)}</td>
-                          <td className={cn(td, 'text-xs text-muted-foreground')}>
-                            {line.componentItem?.uom?.symbol ?? '—'}
-                          </td>
-                          <td className={cn(td, 'text-right font-mono text-muted-foreground')}>
-                            {formatRupees(line.unitCost)}
-                          </td>
-                          <td className={cn(td, 'text-right font-mono font-semibold text-foreground')}>
-                            {formatRupees(line.totalCost)}
-                          </td>
+                          <td className="whitespace-nowrap text-right">{qty(line.qtyPerUnit)}</td>
+                          <td className="whitespace-nowrap">{line.componentItem?.uom?.symbol ?? <span className="text-muted-foreground">—</span>}</td>
+                          {wasteful && <td className="whitespace-nowrap text-right">{percent(line.wastagePercent)}</td>}
+                          {wasteful && <td className="whitespace-nowrap text-right font-medium">{qty(line.effectiveQty)}</td>}
+                          <td className="whitespace-nowrap text-right">{formatRupees(line.unitCost)}</td>
+                          <td className="whitespace-nowrap text-right font-semibold">{formatRupees(line.totalCost)}</td>
                         </tr>
 
                         {bySize.length > 0 && (
-                          <tr className="border-b border-border/50">
+                          <tr>
                             <td />
-                            <td colSpan={9} className="px-3 pb-2.5">
-                              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                                <span>Effective by size:</span>
+                            <td colSpan={materialCols - 1}>
+                              <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[13px] text-muted-foreground">
+                                <span>By size, with waste:</span>
                                 {bySize.map((s) => (
-                                  <span key={s.id ?? s.sizeId} className="font-mono">
+                                  <span key={s.id ?? s.sizeId}>
                                     {s.size?.label ?? s.size?.code}{' '}
-                                    <span className="text-foreground">{qty(s.effectiveQty)}</span>
+                                    <span className="font-medium text-foreground">{qty(s.effectiveQty)}</span>
                                   </span>
                                 ))}
                               </div>
@@ -449,88 +474,85 @@ export function BomDetail({ bom }: { bom: Bom }) {
                 </tbody>
 
                 <tfoot>
-                  <tr className="bg-secondary/40">
-                    <td colSpan={9} className={cn(td, 'text-right font-semibold text-foreground')}>
-                      Material for one piece
-                    </td>
-                    <td className={cn(td, 'text-right font-mono font-bold text-foreground')}>
-                      {formatRupees(material)}
-                    </td>
-                  </tr>
+                  {/* Lines that differ by colour: one piece's material is each colour's, so each colour's is given. */}
+                  {colourCosts.length > 0 && !sameMaterial ? (
+                    colourCosts.map((c) => (
+                      <tr key={c.colour} className={foot}>
+                        <td colSpan={materialCols - 1} className={cn(footCell, 'text-right font-semibold')}>
+                          Material for one {c.colour} piece
+                        </td>
+                        <td className={cn(footCell, 'whitespace-nowrap text-right font-bold')}>{formatRupees(c.materialCost)}</td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr className={foot}>
+                      <td colSpan={materialCols - 1} className={cn(footCell, 'text-right font-semibold')}>
+                        Material for one piece{colourCosts.length > 0 ? ', in any of its colours' : ''}
+                      </td>
+                      <td className={cn(footCell, 'whitespace-nowrap text-right font-bold')}>
+                        {formatRupees(colourCosts.length > 0 ? colourCosts[0].materialCost : material)}
+                      </td>
+                    </tr>
+                  )}
                 </tfoot>
               </table>
-            </div>
+            </TableBox>
             </div>
           </Section>
 
           {canCost && (
             <Section icon={Wrench} title={`Labour, Job Work and Overheads (${costLines.length})`}>
               <div className="space-y-2">
-              <p className="text-xs text-muted-foreground">
+              <p className="text-[13px] text-muted-foreground">
                 What one piece costs beyond its material. A percentage overhead is worked out on
                 material and labour together.
               </p>
 
               {costLines.length === 0 ? (
-                <p className="rounded-lg border border-border px-4 py-3 text-xs text-muted-foreground">
+                <p className="rounded-lg border border-border px-4 py-3 text-sm text-muted-foreground">
                   {bom.status === 'DRAFT'
                     ? 'No labour or overheads entered yet. Edit this BOM to add them on its costing step.'
                     : 'No labour or overheads were entered before this BOM was approved.'}
                 </p>
               ) : (
-                <div className="overflow-x-auto rounded-lg border border-border">
-                  <table className="w-full min-w-[640px] table-fixed text-sm">
-                    <colgroup>
-                      <col />
-                      <col className="w-28" />
-                      <col className="w-48" />
-                      <col className="w-48" />
-                      <col className="w-28" />
-                    </colgroup>
-                    <thead className="bg-secondary/60">
-                      <tr className="border-b border-border">
-                        <th className={cn(th, 'text-left')}>Cost</th>
-                        <th className={cn(th, 'text-left')}>Type</th>
-                        <th className={cn(th, 'text-left')}>Department</th>
-                        <th className={cn(th, 'text-right')}>Charged as</th>
-                        <th className={cn(th, 'text-right')}>Per piece</th>
+                <TableBox inSheet={inSheet}>
+                  <table className={grid}>
+                    <thead className={inSheet ? '![top:-1rem]' : undefined}>
+                      <tr>
+                        <th className={cn(th, 'min-w-[10rem]')}>Cost</th>
+                        <th className={cn(th, tight)}>Type</th>
+                        <th className={cn(th, tight)}>Department</th>
+                        <th className={cn(th, tight)}>Charged as</th>
+                        <th className={cn(th, tight, 'text-right')}>Per piece</th>
                       </tr>
                     </thead>
                     <tbody>
                       {costLines.map((c, i) => (
-                        <tr key={c.id ?? i} className="border-b border-border/50">
-                          <td className={cn(td, 'truncate text-foreground')} title={c.name}>
-                            {c.name}
+                        <tr key={c.id ?? i}>
+                          <td className="font-medium">{c.name}</td>
+                          <td className="whitespace-nowrap">{c.kind === 'LABOUR' ? 'Labour' : c.kind === 'JOB_WORK' ? 'Job work' : 'Overhead'}</td>
+                          <td className="whitespace-nowrap">
+                            <div className="max-w-[12rem] truncate" title={c.department?.name}>
+                              {c.department?.name ?? <span className="text-muted-foreground">—</span>}
+                            </div>
                           </td>
-                          <td className={cn(td, 'text-xs text-muted-foreground')}>
-                            {c.kind === 'LABOUR' ? 'Labour' : c.kind === 'JOB_WORK' ? 'Job work' : 'Overhead'}
+                          <td className="whitespace-nowrap">
+                            {c.basis === 'PERCENT' ? `${percent(c.value)} of material + labour + job work` : '₹ per piece'}
                           </td>
-                          <td className={cn(td, 'truncate text-xs text-muted-foreground')}>
-                            {c.department?.name ?? '—'}
-                          </td>
-                          <td className={cn(td, 'text-right text-xs text-muted-foreground')}>
-                            {c.basis === 'PERCENT'
-                              ? `${percent(c.value)} of material + labour + job work`
-                              : 'Rupees per piece'}
-                          </td>
-                          <td className={cn(td, 'text-right font-mono font-semibold text-foreground')}>
-                            {formatRupees(c.amount)}
-                          </td>
+                          <td className="whitespace-nowrap text-right font-semibold">{formatRupees(c.amount)}</td>
                         </tr>
                       ))}
                     </tbody>
                     <tfoot>
-                      <tr className="bg-secondary/40">
-                        <td colSpan={4} className={cn(td, 'text-right font-semibold text-foreground')}>
+                      <tr className={foot}>
+                        <td colSpan={4} className={cn(footCell, 'text-right font-semibold')}>
                           Labour, job work and overheads for one piece
                         </td>
-                        <td className={cn(td, 'text-right font-mono font-bold text-foreground')}>
-                          {formatRupees(labour + jobWork + overhead)}
-                        </td>
+                        <td className={cn(footCell, 'whitespace-nowrap text-right font-bold')}>{formatRupees(labour + jobWork + overhead)}</td>
                       </tr>
                     </tfoot>
                   </table>
-                </div>
+                </TableBox>
               )}
               </div>
             </Section>
@@ -548,29 +570,29 @@ export function BomDetail({ bom }: { bom: Bom }) {
               {versions === null ? (
                 <div className="skeleton h-16 w-full rounded-lg" />
               ) : (
-                <div className="overflow-x-auto rounded-lg border border-border">
-                  <table className="w-full text-sm">
-                    <thead className="bg-secondary/60">
-                      <tr className="border-b border-border">
-                        <th className={cn(th, 'text-left')}>Version</th>
-                        <th className={cn(th, 'text-left')}>Status</th>
-                        <th className={cn(th, 'text-left')}>Made by</th>
-                        <th className={cn(th, 'text-left')}>Approved by</th>
+                <TableBox inSheet={inSheet}>
+                  <table className={grid}>
+                    <thead>
+                      <tr>
+                        <th className={th}>Version</th>
+                        <th className={th}>Status</th>
+                        <th className={th}>Made by</th>
+                        <th className={th}>Approved by</th>
                       </tr>
                     </thead>
                     <tbody>
                       {versions.map((v) => (
-                        <tr key={v.id} className={cn('border-b border-border/50 last:border-0', v.isThis && 'bg-primary/5')}>
-                          <td className={cn(td, 'font-mono')}>
+                        <tr key={v.id} className={cn(v.isThis && '!bg-primary/5')}>
+                          <td className="font-medium">
                             v{v.version}
-                            {v.isThis && <span className="text-primary ml-1.5 text-xs font-semibold">(this one)</span>}
+                            {v.isThis && <span className="text-primary ml-1.5 text-[13px] font-semibold">(this one)</span>}
                           </td>
-                          <td className={cn(td, 'text-xs text-muted-foreground')}>{v.status === 'DRAFT' ? 'Draft' : v.status === 'APPROVED' ? 'Approved' : 'Obsolete'}</td>
-                          <td className={cn(td, 'text-xs text-muted-foreground')}>
+                          <td>{v.status === 'DRAFT' ? 'Draft' : v.status === 'APPROVED' ? 'Approved' : 'Obsolete'}</td>
+                          <td className="text-muted-foreground">
                             {v.createdBy ? <span className="text-foreground">{v.createdBy.name}</span> : '—'}
                             {v.createdAt && ` · ${formatDate(v.createdAt)}`}
                           </td>
-                          <td className={cn(td, 'text-xs text-muted-foreground')}>
+                          <td className="text-muted-foreground">
                             {v.approvedBy ? (
                               <>
                                 <span className="text-foreground">{v.approvedBy.name}</span>
@@ -584,7 +606,7 @@ export function BomDetail({ bom }: { bom: Bom }) {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                </TableBox>
               )}
             </Section>
           )}

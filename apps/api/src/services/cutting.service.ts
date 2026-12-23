@@ -10,6 +10,7 @@ import { syncProgress } from './floor.service'
 import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
 import { captureFields, captureOf } from './sticker/floorCapture'
 import { bomByColour, linesForColour } from '../lib/bomColours'
+import { giveRolls, rollsGivenOn, rollsToGive, takeRollsBack } from './sticker/cuttingRolls.service'
 
 /**
  * Cutting, recorded against a manufacturing order — the cutting document.
@@ -350,6 +351,8 @@ export const cutterIssueSchema = z.object({
   /** A colour given a fabric not its own on a colour-wise BOM: a production manager's reason, kept on the lay. */
   fabricOverrideReason: z.string().trim().max(300).optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
+  /** The rolls handed to the contractor with the lay, ticked (22 Dec 2026): whole rolls, their metres the fabric given. */
+  packageIds: z.array(z.string().min(1)).max(200).optional(),
 })
 
 /**
@@ -518,13 +521,31 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
   }
   const fabric = prep.fabrics.find((f) => f.itemId === d.fabricItemId)
   const override = colourFabricNote(line, fabric, d.fabricOverrideReason, !!opts.mayApprove)
-  checkFabricGiven(line, fabric, d.fabricGiven, mo.moNumber)
+  /*
+   * The rolls handed over with the lay (22 Dec 2026, the owner): ticked — scanned once already, at the store's
+   * issue, not again — whenever the order has stickered rolls
+   * of the fabric with the cutting department or this contractor, so each roll's holder is always known. Whole
+   * rolls: the metres given are theirs. Typed metres stay for fabric with no stickers on the floor.
+   */
+  const rollIds = [...new Set(d.packageIds ?? [])]
+  const canGive = await rollsToGive(tx, moId, { fabricItemId: d.fabricItemId, cutterName: d.cutterName })
+  if (!rollIds.length && canGive.length) {
+    const codes = [...new Set(canGive.map((r) => r.itemCode))].join(', ')
+    throw new AppError(
+      `Tick the rolls given to ${d.cutterName.trim()}: ${canGive.length} ${canGive.length === 1 ? 'roll' : 'rolls'} of ${codes} ${canGive.length === 1 ? 'is' : 'are'} on the floor for ${mo.moNumber}.`,
+      400,
+      'PICK_ROLLS',
+    )
+  }
+  if (rollIds.length && !d.fabricItemId) throw new AppError('Pick the fabric the rolls are of.', 400, 'NO_FABRIC')
+  const given = rollIds.length ? round3(canGive.filter((r) => rollIds.includes(r.id)).reduce((s, r) => s + r.qty, 0)) : d.fabricGiven
+  checkFabricGiven(line, fabric, given, mo.moNumber)
 
   // With the contractors still: issued and not yet received back.
   const open = prep.cuttings.filter((c) => c.moLineId === line.id && c.status === 'IN_PROGRESS')
   const { planned, pieces } = layPieces(line, open, d, excessOk)
 
-  return tx.cuttingOrder.create({
+  const created = await tx.cuttingOrder.create({
     data: {
       // The cutting department's challan on this order, e.g. CUT/2627-0002/01.
       cutOrderNumber: await nextChallanNo(tx, { id: moId, moNumber: mo.moNumber }, { kind: 'CUTTING' }),
@@ -532,7 +553,7 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
       moLineId: line.id,
       cutDate: d.issuedOn ?? new Date(),
       fabricItemId: d.fabricItemId || null,
-      fabricIssued: d.fabricGiven ?? null,
+      fabricIssued: given ?? null,
       noOfLayers: d.noOfLayers ?? null,
       lotNo: d.lotNo || null,
       ratio: d.ratio || null,
@@ -545,6 +566,14 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
       createdById: userId,
     },
   })
+  if (!rollIds.length) return { ...created, rollsGiven: 0 }
+  // Each roll to the contractor, counted in at once; the lay holds what they hold, and the rolls' lot.
+  const rolls = await giveRolls(tx, { id: created.id, moId, cutOrderNumber: created.cutOrderNumber, fabricItemId: created.fabricItemId, cutterName: created.cutterName }, rollIds, userId)
+  const after = await tx.cuttingOrder.update({
+    where: { id: created.id },
+    data: { fabricIssued: rolls.total, ...(!created.lotNo && rolls.lots.length ? { lotNo: rolls.lots.join(', ').slice(0, 60) } : {}) },
+  })
+  return { ...after, rollsGiven: rolls.count }
 }
 
 /**
@@ -599,10 +628,23 @@ export async function updateCutterIssue(
   d: z.infer<typeof cutterIssueDetailsSchema>,
   opts: { mayApprove?: boolean; saving?: Map<string, LayHolding> } = {},
 ) {
-  const issue = await tx.cuttingOrder.findUnique({ where: { id: d.id }, select: { id: true, moId: true, moLineId: true, status: true, cutOrderNumber: true, fabricItemId: true, fabricIssued: true } })
+  const issue = await tx.cuttingOrder.findUnique({ where: { id: d.id }, select: { id: true, moId: true, moLineId: true, status: true, cutOrderNumber: true, fabricItemId: true, fabricIssued: true, cutterName: true } })
   if (!issue || issue.moId !== moId) throw new AppError('That issue to a cutting contractor is not on this order', 404, 'NOT_FOUND')
   if (issue.status !== 'IN_PROGRESS') {
     throw new AppError(`${issue.cutOrderNumber} is ${issue.status === 'CANCELLED' ? 'cancelled' : 'already received'}, so it can no longer be changed.`, 409, 'NOT_WITH_CUTTER')
+  }
+  // Its rolls were handed over with it (22 Dec 2026): who has them, which fabric and how much stay as given.
+  if (await rollsGivenOn(tx, issue.id)) {
+    const cutter = await canonicalCutter(tx, d.cutterName)
+    if (cutter.toLowerCase() !== (issue.cutterName ?? '').toLowerCase()) {
+      throw new AppError(`${issue.cutOrderNumber}'s rolls are with ${issue.cutterName}: to give it to someone else, cancel the lay (its rolls come back) and issue it again.`, 409, 'ROLLS_WITH_CUTTER')
+    }
+    if (d.fabricItemId && d.fabricItemId !== issue.fabricItemId) {
+      throw new AppError(`${issue.cutOrderNumber}'s rolls were handed over with it: its fabric stays theirs. Cancel the lay and issue it again to change it.`, 409, 'ROLLS_WITH_CUTTER')
+    }
+    if (d.fabricGiven != null && Math.abs(d.fabricGiven - Number(issue.fabricIssued ?? 0)) > 0.0005) {
+      throw new AppError(`${issue.cutOrderNumber}'s fabric given is its rolls' metres, ${Number(issue.fabricIssued ?? 0)}. It is not typed.`, 409, 'ROLLS_WITH_CUTTER')
+    }
   }
   const changingPieces = d.planned !== undefined || d.pieces !== undefined
   // Pieces are checked against the other lays, so the order is locked first, as an issue does.
@@ -1027,6 +1069,8 @@ export async function cancelCutting(tx: Db, id: string, reason: string, userId: 
   // Its bundles hold nothing now: their links to the lay are kept, marked undone (R41).
   const bundleIds = (await tx.productionBundle.findMany({ where: { cuttingOrderId: id }, select: { id: true } })).map((b) => b.id)
   await reverseLinks(tx, 'BUNDLE', bundleIds)
+  // Cancelled before it came back cut: the rolls handed over with it go back to the cutting department.
+  if (before.status === 'IN_PROGRESS') await takeRollsBack(tx, before, reason, userId)
   const after = await tx.cuttingOrder.update({
     where: { id },
     data: { status: 'CANCELLED', notes: [before.notes, `Cancelled: ${reason}`].filter(Boolean).join(' · ') },

@@ -7,6 +7,92 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 23 Dec 2026 — Job Work Out audit fixes
+
+**Migrations:** `20261223100000_job_work_audit_fixes`, then `20261223100100_job_work_order_stitches`
+**Branch:** `fix/job-work-audit`
+
+**What they change:** additive only; no existing row changes.
+- Rate basis `PER_1000_STITCHES` (a new enum value), and `stitchesPerPiece` (nullable) on `job_work_order_lines` and
+  `job_work_orders`: embroidery priced per 1,000 stitches.
+- `job_work_return_lines` gets `weightKg` (washing by the kg), `rejectReasonId` (link to `loss_reasons`, restrict)
+  and `rejectPaidBy`: pieces rejected on Receive back.
+- `process_transfers` gets `transporter`, `lrNumber`, `lrDate`, `eWayBillNo`, `eWayBillDate`, `eWayRequired`,
+  `eWayReason` and `expectedBackOn`: a floor challan to an outside unit, as a store challan has them.
+
+**On live:** not applied. Both go on live before the branch's PR is merged (backup, `migrate status`, `migrate
+deploy`), only when the owner says so. Safe against the running code. Demo: applied only on the test copy
+`lderp_demo_jwo`, not on `lderp_demo`.
+
+---
+
+## 23 Dec 2026 — Piece serials start at 000001
+
+**Migration:** `20261223100000_garment_serial_from_one` (after `20261222140000_stock_in_and_replacement_lots`, below)
+**Branch:** `fix/production-progress-readable`
+
+**What it changes:** only the counter `garment_code_seq`, and only where no piece has been tagged at all (the
+`garments` table is empty): it starts again at 1. Where any piece is tagged, nothing changes. No table, column or row
+changes.
+
+**Behaviour that follows:** each finished piece's code is LDCM-<style>-<colour>-<size>-<YYMM>-<serial>, the serial
+one counter for every piece of every style (LDCM-SH-2701-BL-M-2612-000001 for the first). The old G-00001234 form
+is gone from the code: no piece had been tagged in it (the copy of live as at 21 Dec has none).
+
+**To do:** `prisma migrate status`, then `prisma migrate deploy`. Applied on `lderp_restore_live` and
+`lderp_restore_thread_test` (both local); NOT on live.
+
+---
+
+## 22 Dec 2026 — Stock In and supplier replacement goods get their own lots
+
+**Migration:** `20261222140000_stock_in_and_replacement_lots` (after `20261222110000_opening_stock_lots`, below)
+**Branch:** `fix/production-progress-readable`
+
+**What it changes:** additive only; no existing row changes.
+- `stock_adjustments` gets `lotNo` (nullable, unique) and `lotSeq` (default 0): a stock-in's own lot, given when it
+  is approved, from the new SILOT series (SILOT-2627-00001); its materials' lots under it (SILOT-2627-00001-01) in `lots`.
+- `purchase_notes` gets `lotNo` (nullable, unique) and `lotSeq` (default 0): a supplier's debit note that brings
+  replacement goods in takes its own lot from the new RPLOT series (RPLOT-2627-00001); its materials' lots under it.
+- Number series `SILOT` and `RPLOT` for every company (like JWLOT and OPLOT).
+
+**Behaviour that follows:** every way new stock comes in (purchase, Job Work In, opening stock, stock in, a
+supplier's replacement goods) gives each material its own unique lot, on its stock and its stickers. Replacement goods
+get stickers when the note is posted; cancelling the note withdraws them. SILOT-… and RPLOT-… join the lot forms that
+cannot be typed; a lot typed when labelling by hand is checked too (a system lot only on its own material, a GRN
+line's stickers only on its own lot). Code only, no migration: the old "Opening stock" button on Inventory → Stock
+and the item sheet's stock columns are retired; opening stock goes in only under Inventory → Opening Stock.
+
+**On live:** NOT applied yet. Before the merge: backup, `migrate status` (target + both 22 Dec migrations pending),
+`migrate deploy`. Local copies `lderp_restore_live` and `lderp_restore_thread_test` have it since 22 Dec 2026.
+
+---
+
+## 22 Dec 2026 — Opening stock lots; one register for every lot; supplier lot
+
+**Migration:** `20261222110000_opening_stock_lots`
+**Branch:** `fix/production-progress-readable`
+
+**What it changes:**
+- `opening_stocks` gets `lotNo` (nullable, indexed) and `lotSeq` (default 0): an entry's own lot from the new
+  OPLOT series (OPLOT-2627-00001), its materials' lots under it (OPLOT-2627-00001-01) in `lots`.
+- `opening_stock_lines` and `stock_packages` get `supplierLot` (nullable): the lot typed on opening stock (an old
+  ERP's, the supplier's), kept beside the system lot. Existing typed opening lots are copied into it; nothing is
+  renumbered and no stock, ledger row or sticker lot changes.
+- A number series `OPLOT` for every company (like JWLOT).
+- Purchase lots from before the lots register (10 Dec 2026) are added to `lots` (sourceType GRN), and their
+  receipt lines linked (`grn_lines.lotId`). A lot number shared by two materials would be left out (none exists).
+
+**Behaviour that follows:** every lot the system gives (purchase, Job Work In, opening stock) is in `lots`, whose
+`lotNumber` is unique; a lot in the register is fixed on its stickers, and a lot in a system form
+(P…-G…-L…, JWLOT-…, OPLOT-…) cannot be typed onto a sticker. Purchase stickers' lots, editable before when their
+receipt predated the register, are now fixed too.
+
+**On live:** NOT applied yet. Before the merge: backup, `migrate status` (target + this one pending),
+`migrate deploy`. Local copies `lderp_restore_live` and `lderp_restore_thread_test` have it since 22 Dec 2026.
+
+---
+
 ## 16 Dec 2026 — Cancelled MO: undo cancel, recycle bin
 
 **Migration:** `20261216130000_mo_cancel_bin`

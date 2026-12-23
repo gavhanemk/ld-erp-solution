@@ -13,6 +13,7 @@ import { SendJobWorkDialog, ReceiveJobWorkDialog } from '@/components/inventory/
 import { JobWorkOrdersTab } from '@/components/inventory/jobWorkOrders/JobWorkOrdersTab'
 import { ToInspectTab } from '@/components/inventory/jobWorkOrders/ToInspectTab'
 import { CloseByHandDialog } from '@/components/inventory/jobWorkOrders/CloseByHandDialog'
+import { TransportDialog } from '@/components/inventory/jobWorkOrders/TransportDialog'
 import { SampleChallans } from '@/components/inventory/SampleChallans'
 import type { ToInspect } from '@/components/inventory/jobWorkOrders/orderTypes'
 import { SettleTab } from '@/components/inventory/jobWorkOrders/SettleTab'
@@ -109,7 +110,12 @@ interface LineRow extends ShadeFields {
   damagedUncharged?: number
   stillOutQty: number
   /** Section 143's date, from the principal's own challan (29 Nov 2026). */
-  gstReturnBy: string
+  gstReturnBy: string | null
+  eWayBillNo: string | null
+  eWayBillDate: string | null
+  eWayRequired: boolean | null
+  eWayReason: string | null
+  lrDate: string | null
   declaredUnitValue: number | null
   rejectedQty: number
   closeReason: string | null
@@ -345,9 +351,9 @@ function JobWorkScreen() {
                 : daysLate >= -7
                   ? 'soon'
                   : 'ontime'
-      // Section 143, as stored when sent — from the principal's own challan, never reset.
-      const gstLeft = daysBetween(today, dayKey(r.gstReturnBy))
-      const gst = !out ? 'na' : gstLeft < 0 ? 'past' : gstLeft <= thr.gstWarnDays ? 'near' : 'ok'
+      // Section 143, as stored when sent — from the principal's own challan, never reset. Tools and dies have no date.
+      const gstLeft = r.gstReturnBy ? daysBetween(today, dayKey(r.gstReturnBy)) : Number.POSITIVE_INFINITY
+      const gst = !out || !r.gstReturnBy ? 'na' : gstLeft < 0 ? 'past' : gstLeft <= thr.gstWarnDays ? 'near' : 'ok'
       m.set(r.id, { due, gst, daysOut, daysLate, gstLeft, valueOut: r.stillOutQty * r.unitRate })
     }
     return m
@@ -548,6 +554,8 @@ function JobWorkScreen() {
 
   /** The job worker will not return the rest: written off as lost there, with a loss reason (D2). */
   const [closing, setClosing] = useState<{ id: string; challanNumber: string; jobWorkerName: string; stillOut: string; sentByName: string | null } | null>(null)
+  // Transport and the e-way bill, added after the challan was saved.
+  const [transport, setTransport] = useState<LineRow | null>(null)
 
   /** A receipt entered by mistake: what it brought in goes out again, and the challan is open again. */
   const cancelReceipt = async (r: LineRow, ret: { id: string; returnNumber: string }) => {
@@ -619,7 +627,7 @@ function JobWorkScreen() {
             'Due Back': r.expectedBackOn ? dayKey(r.expectedBackOn) : '',
             'Due State': DUE_LABEL[f.due],
             'Days Out': r.status === 'CANCELLED' ? '' : f.daysOut,
-            'GST Days Left': r.stillOutQty > 0 ? f.gstLeft : '',
+            'GST Days Left': r.stillOutQty > 0 && Number.isFinite(f.gstLeft) ? f.gstLeft : '',
             Status: STATUS_LABEL[r.status],
             Returns: r.returnNumbers.join(', '),
             'Vehicle No': r.vehicleNo ?? '',
@@ -1287,6 +1295,9 @@ function JobWorkScreen() {
                         { key: 'print', label: 'View / print', icon: <Printer size={14} />, href: `/print/job-work/${r.challanId}`, newTab: true },
                       ]
                       if (r.orderId) actions.push({ key: 'order', label: `Open ${r.orderNumber}`, icon: <ClipboardList size={14} />, href: `/inventory/job-work/orders/${r.orderId}` })
+                      // The e-way bill number often comes after the lorry is booked.
+                      if (r.status !== 'CANCELLED' && can('inventory', 'edit'))
+                        actions.push({ key: 'transport', label: r.eWayRequired && !r.eWayBillNo ? 'Add e-way bill (needed)' : 'Transport & e-way bill', icon: <Truck size={14} />, onClick: () => setTransport(r) })
                       // Their bill and what they pay for are settled from their charges (Phase 4, D8): the Settle tab, for this job worker.
                       if (r.orderId && r.status !== 'CANCELLED' && r.status !== 'PENDING_APPROVAL' && can('purchase', 'view'))
                         actions.push({
@@ -1450,7 +1461,7 @@ function JobWorkScreen() {
                             <td className="whitespace-nowrap text-xs tabular-nums" title="Section 143: back within a year of first going out, or tax falls due">
                               {f.out ? (
                                 <span className={f.gst === 'past' ? 'font-semibold text-rose-500' : f.gst === 'near' ? 'warn-text font-semibold' : 'text-foreground'}>
-                                  {f.gstLeft < 0 ? `${-f.gstLeft} days past` : `${f.gstLeft} days left`}
+                                  {!Number.isFinite(f.gstLeft) ? 'No deadline' : f.gstLeft < 0 ? `${-f.gstLeft} days past` : `${f.gstLeft} days left`}
                                 </span>
                               ) : (
                                 <span className="text-muted-foreground">—</span>
@@ -1787,7 +1798,7 @@ function JobWorkScreen() {
                           {c.due === 'soon' && <div className="text-[10px] text-amber-500">{c.daysLate === 0 ? 'due today' : `due in ${-c.daysLate} days`}</div>}
                         </td>
                         <td className={`whitespace-nowrap text-xs tabular-nums ${c.gstLeft < 0 ? 'font-semibold text-rose-500' : c.gstLeft <= thr.gstWarnDays ? 'font-semibold text-amber-500' : 'text-muted-foreground'}`}>
-                          {c.gstLeft < 0 ? `${-c.gstLeft} days past` : `${c.gstLeft} days left`}
+                          {!Number.isFinite(c.gstLeft) ? 'No deadline' : c.gstLeft < 0 ? `${-c.gstLeft} days past` : `${c.gstLeft} days left`}
                         </td>
                         <td className="whitespace-nowrap text-right">
                           <div className="flex justify-end gap-1.5">
@@ -1826,6 +1837,28 @@ function JobWorkScreen() {
           onClose={() => setClosing(null)}
           onSaved={(msg) => {
             setClosing(null)
+            setMessage(msg)
+            void load()
+          }}
+        />
+      )}
+
+      {transport && (
+        <TransportDialog
+          challanNumber={transport.challanNumber}
+          eWayNote={transport.eWayReason}
+          initial={{
+            vehicleNo: transport.vehicleNo,
+            transporter: transport.transporter,
+            lrNumber: transport.lrNumber,
+            lrDate: transport.lrDate,
+            eWayBillNo: transport.eWayBillNo,
+            eWayBillDate: transport.eWayBillDate,
+          }}
+          saveUrl={`/inventory/job-work/${transport.challanId}/transport`}
+          onClose={() => setTransport(null)}
+          onSaved={(msg) => {
+            setTransport(null)
             setMessage(msg)
             void load()
           }}

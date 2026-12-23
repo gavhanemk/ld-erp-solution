@@ -18,7 +18,7 @@ export function NextSteps({ items, idle }: { items: NextStep[]; idle: string }) 
   // One bar with a coloured edge (19 Dec 2026, the owner): each thing to do on its own row, its button at the right.
   return (
     <div className="border-border border-l-primary bg-card rounded-lg border border-l-4 px-3 py-2.5">
-      <p className="text-primary mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide">
+      <p className="text-primary mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide">
         <ListChecks size={14} /> Next action
       </p>
       {!items.length ? (

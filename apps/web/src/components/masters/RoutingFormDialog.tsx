@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, ArrowUp, ChevronDown, Copy, GripVertical, Info, ListOrdered, Loader2, Lock, Plus, Route, Save, Scissors, StickyNote, Trash2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, Copy, GripVertical, Info, ListOrdered, Loader2, Lock, Palette, Plus, Route, Save, Scissors, Sparkles, StickyNote, Trash2 } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -14,8 +14,9 @@ import { styleFormFields } from '@/components/masters/styleFormFields'
 import { processFormFields } from '@/components/masters/processFormFields'
 import { lineFormFields } from '@/components/masters/lineFormFields'
 import { contractorFormFields } from '@/components/masters/contractorFormFields'
-import { NewItemDialog, type NewItem } from '@/components/purchase/NewItemDialog'
 import { RoutingReusePanel, type RoutingReuseHandle } from './RoutingReusePanel'
+import type { RoutingCopyPlan } from './RoutingCopyDialog'
+import type { CopyNote } from './BomCopyDialog'
 import { fetchEveryPage } from '@/lib/export'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { garmentKey } from '@ld-erp/shared'
@@ -24,11 +25,13 @@ import { garmentKey } from '@ld-erp/shared'
  * A routing: the ordered path a garment takes through the factory.
  *
  * For one style, for every style of a category (all formal shirts), or for
- * any style, and cut from one fabric — picked from the fabric items in stock,
- * with how much is on hand beside each. Nobody types a code; the system makes
- * one from the style. Each step is a process done by its department — on our
- * floor or at an outside unit — and says who may leave it out, and whether it
- * is a check.
+ * any style. Nobody types a code; the system makes one from the style, and
+ * the name is filled in too: the style and its garment type, and the steps
+ * done outside (22 Dec 2026). The fabric is not picked here: each colour is
+ * cut from the fabric its BOM names, shown colour by colour. Each step is a
+ * process done by its department — on our floor or at an outside unit — and
+ * says who may leave it out, and whether it is a check. A new routing starts
+ * with the usual steps and those its style's BOM names, job work outside.
  *
  * Laid out for reading as much as for filling in: the route in one line at
  * the top with its totals, then one row a step under plain column headings —
@@ -86,7 +89,7 @@ export interface Routing {
   updatedAt?: string
   createdBy?: Person
   updatedBy?: Person
-  style?: { id: string; code: string; name: string } | null
+  style?: { id: string; code: string; name: string; category?: string | null } | null
   steps?: RoutingStep[]
   _count?: { mos: number; boms?: number }
 }
@@ -102,15 +105,6 @@ interface Fabric extends ShadeFields {
   /** Not among the fabrics with stock any more, but this routing has it. */
   missing?: boolean
 }
-
-const qty = (n: number, uom: string) => `${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })} ${uom}`
-/** What the fabric picker says under a fabric's name: how much is in the godown. */
-const stockLine = (f: Fabric) =>
-  f.missing
-    ? 'Not in the stock records now'
-    : f.onHand + f.customers <= 0
-      ? 'None in stock now'
-      : [f.onHand > 0 ? `${qty(f.onHand, f.uom)} in stock` : null, f.customers > 0 ? `${qty(f.customers, f.uom)} customers'` : null].filter(Boolean).join(' · ')
 
 interface Operation {
   id: string
@@ -145,6 +139,28 @@ interface StyleOption {
   code: string
   name: string
   category: string | null
+  colors?: string[]
+}
+/** A style's BOM as this form reads it: the departments its materials, labour and job work name. */
+interface BomLite {
+  status: string
+  isActive?: boolean
+  lines?: Array<{ departmentId?: string | null }>
+  costLines?: Array<{ kind: 'LABOUR' | 'JOB_WORK' | 'OVERHEAD'; departmentId?: string | null }>
+}
+type BomSteps = { styleId: string; boms: number; departments: string[]; outside: string[] }
+/** A style's BOMs (drafts and approved): which processes they name, and which are job work. */
+async function bomStepsOf(styleId: string): Promise<BomSteps> {
+  const r = await api.get<Paginated<BomLite>>(`/masters/bom?styleId=${encodeURIComponent(styleId)}&limit=50`)
+  const boms = r.data.filter((b) => b.status !== 'OBSOLETE' && b.isActive !== false)
+  const departments = new Set<string>()
+  const outside = new Set<string>()
+  for (const b of boms) {
+    for (const l of b.lines ?? []) if (l.departmentId) departments.add(l.departmentId)
+    // Labour is a step on our floor; job work one done outside. Overheads name no step.
+    for (const c of b.costLines ?? []) if (c.departmentId && c.kind !== 'OVERHEAD') (c.kind === 'JOB_WORK' ? outside : departments).add(c.departmentId)
+  }
+  return { styleId, boms: boms.length, departments: [...departments], outside: [...outside] }
 }
 /** Which fabrics each style's BOMs use (draft and approved), and those fabrics' names. */
 interface BomFabrics {
@@ -185,8 +201,14 @@ const APPLIES: Array<{ value: Applies; label: string }> = [
   { value: 'ANY', label: 'Any style' },
 ]
 
-/** The step columns, the same on the heading and every row of a wide screen. */
-const COLS = 'lg:grid-cols-[2.75rem_minmax(9rem,1fr)_8rem_minmax(10rem,1.3fr)_minmax(10rem,1.2fr)_6rem_10rem_6.5rem]'
+/**
+ * The step columns, the same on the band of names and on every row: laid out by the stylesheet
+ * (.route-cols in globals.css) once the steps' box is wide enough for them, whatever the screen.
+ */
+const COLS = 'route-cols'
+
+/** Every routing name starts with it (23 Dec 2026, the owner: "add LDCM in starting"), as the style codes do. */
+const ROUTE_PREFIX = 'LDCM'
 
 let seq = 0
 const blank = (): Row => ({ key: `n${++seq}`, operationId: '', workstationId: '', contractorId: '', execution: 'IN_HOUSE', skip: 'NEVER', isQcStep: false, smv: '', ratePerPiece: '', instructions: '' })
@@ -270,19 +292,20 @@ export function RoutingFormDialog({
    * for. `rowKey` is the step it was asked for on.
    */
   const [adding, setAdding] = useState<null | { kind: 'style' | 'process' | 'line' | 'contractor'; rowKey?: string; typed: string }>(null)
-  // A fabric being added: the new-item window, with the fabric category picked.
-  const [newFabric, setNewFabric] = useState(false)
-  const [itemCategories, setItemCategories] = useState<Array<{ id: string; name: string; parentId: string | null }>>([])
   const mayAdd = can('masters', 'create')
   const [styles, setStyles] = useState<StyleOption[]>([])
   const [fabrics, setFabrics] = useState<Fabric[]>([])
   const [bomFab, setBomFab] = useState<BomFabrics>({ pairs: [], fabrics: [] })
-  /** Every style or every fabric, past what the BOMs narrow the list to. */
-  const [allStyles, setAllStyles] = useState(false)
-  const [allFabrics, setAllFabrics] = useState(false)
-  /** Which of the two the form filled in itself, from the other's BOM: it does not narrow the other back. */
-  const [filled, setFilled] = useState<'style' | 'fabric' | null>(null)
   const [name, setName] = useState('')
+  /** The name is the one the form suggests, kept in step with the style and the steps, until it is typed over. */
+  const [autoName, setAutoName] = useState(true)
+  /** The other routings: their names, so a suggested name is never one in use, and who each is for, to number a target's routes. */
+  const [others, setOthers] = useState<Array<{ name: string; styleId: string | null; category: string | null }>>([])
+  const takenNames = useMemo(() => new Set(others.map((x) => x.name.trim().toLowerCase())), [others])
+  /** What the picked style's BOMs name: the departments of its materials and labour, and of its job work (done outside). */
+  const [bomSteps, setBomSteps] = useState<BomSteps | null>(null)
+  /** The steps as the form last filled them in: while they are left as they are, a newly picked style's BOM fills them again. */
+  const autoRows = useRef<Row[] | null>(null)
   const [fabricItemId, setFabricItemId] = useState('')
   const [applies, setApplies] = useState<Applies>('STYLE')
   const [styleId, setStyleId] = useState('')
@@ -324,7 +347,9 @@ export function RoutingFormDialog({
     setSource(record ? null : preset?.from ?? null)
     creationKey.current = crypto.randomUUID()
     const from = record ?? preset?.from ?? null
-    setName(record?.name ?? (preset?.from ? preset.from.name : ''))
+    // A new routing takes the suggested name; one being changed keeps its own.
+    setName(record?.name ?? '')
+    setAutoName(!record)
     setFabricItemId(from?.fabricItemId ?? '')
     setApplies(
       draft
@@ -335,12 +360,13 @@ export function RoutingFormDialog({
     setCategory(from?.category ?? '')
     setNotes(from?.notes ?? '')
     setIsActive(from?.isActive ?? true)
-    setRows(rowsOf(from?.steps, !record))
+    const start = rowsOf(from?.steps, !record)
+    // Nothing to start from: the usual steps are filled in once the processes are read.
+    autoRows.current = from?.steps?.length ? null : start
+    setRows(start)
+    setBomSteps(null)
     setOpenKey(null)
     setError(null)
-    setAllStyles(false)
-    setAllFabrics(false)
-    setFilled(null)
   }, [open, record, preset])
 
   useEffect(() => {
@@ -371,6 +397,30 @@ export function RoutingFormDialog({
       alive = false
     }
   }, [open])
+
+  // Every other routing's name, quietly: without them a suggested name is simply not checked.
+  useEffect(() => {
+    if (!open) return
+    let alive = true
+    fetchEveryPage<{ id: string; name: string; styleId: string | null; category: string | null }>((page) => `/masters/routings?limit=200&page=${page}`)
+      .then((r) => alive && setOthers(r.rows.filter((x) => x.id !== record?.id).map((x) => ({ name: x.name, styleId: x.styleId, category: x.category }))))
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [open, record])
+
+  // The picked style's BOMs (drafts and approved): which processes they name, and which are job work.
+  useEffect(() => {
+    if (!open || draft || applies !== 'STYLE' || !styleId) return
+    let alive = true
+    bomStepsOf(styleId)
+      .then((b) => alive && setBomSteps(b))
+      .catch(() => alive && setBomSteps({ styleId, boms: 0, departments: [], outside: [] }))
+    return () => {
+      alive = false
+    }
+  }, [open, draft, applies, styleId])
 
   // Back on this tab after adding contractors or lines under Routing Masters in
   // another: the step lists take them in, and nothing typed here is lost.
@@ -442,11 +492,6 @@ export function RoutingFormDialog({
     for (const p of bomFab.pairs) m.set(p.styleId, (m.get(p.styleId) ?? new Map<string, string[]>()).set(p.fabricItemId, p.colors))
     return m
   }, [bomFab])
-  const stylesOfFabric = useMemo(() => {
-    const m = new Map<string, Set<string>>()
-    for (const p of bomFab.pairs) m.set(p.fabricItemId, (m.get(p.fabricItemId) ?? new Set<string>()).add(p.styleId))
-    return m
-  }, [bomFab])
   // One entry per garment type ("Shirt" and "Shirts" are one), with one typed in here for a type no style has yet.
   const categories = useMemo(() => {
     const byKey = new Map<string, string>()
@@ -456,49 +501,6 @@ export function RoutingFormDialog({
     }
     return [...byKey.values()].sort((a, b) => a.localeCompare(b))
   }, [garmentNames, styles, category])
-  // Every hook above the early return below: a window kept mounted while shut (Routing
-  // Masters) must call the same hooks shut and open, or React stops it (8 Dec 2026).
-  const [marking, setMarking] = useState(false)
-
-  if (!open) return null
-
-  // What each list offers now: a picked style with a BOM narrows Fabric to that BOM's fabrics,
-  // a picked fabric that a BOM uses narrows Style to those styles. The one already picked stays.
-  // A value the form filled in itself does not narrow the list it came from: the person is still choosing that one.
-  const styleBom = applies === 'STYLE' && styleId && filled !== 'style' ? fabricsOfStyle.get(styleId) : undefined
-  const fabricBom = applies === 'STYLE' && fabricItemId && filled !== 'fabric' ? stylesOfFabric.get(fabricItemId) : undefined
-  const shownFabrics = styleBom && !allFabrics ? fabricOptions.filter((f) => styleBom.has(f.id) || f.id === fabricItemId) : fabricOptions
-  const shownStyles = fabricBom && !allStyles ? styles.filter((st) => fabricBom.has(st.id) || st.id === styleId) : styles
-  // Picking one fills in the other when its BOM leaves just one, and the other is empty or was
-  // only filled in from the last pick: a changed style brings its own fabric, not the last one's.
-  const pickStyle = (id: string) => {
-    setStyleId(id)
-    setAllFabrics(false)
-    const fs = id ? fabricsOfStyle.get(id) : undefined
-    const one = fs?.size === 1 ? [...fs.keys()][0] : null
-    if (!fabricItemId || filled === 'fabric') {
-      setFabricItemId(one ?? '')
-      setFilled(one ? 'fabric' : null)
-    } else setFilled(null)
-  }
-  const pickFabric = (id: string) => {
-    setFabricItemId(id)
-    setAllStyles(false)
-    const ss = id && applies === 'STYLE' ? stylesOfFabric.get(id) : undefined
-    const one = ss?.size === 1 ? [...ss][0] : null
-    // A draft for a new style is for that style: a fabric never picks another one.
-    if (!draft && applies === 'STYLE' && (!styleId || filled === 'style')) {
-      setStyleId(one ?? '')
-      setFilled(one ? 'style' : null)
-    } else setFilled(null)
-  }
-  const swap = (label: string, on: () => void) => (
-    <button type="button" className="text-primary font-medium hover:underline" onClick={on}>
-      {label}
-    </button>
-  )
-
-  const set = (key: string, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)))
   /** What a process usually is: outside or not, a check or not, its rate, minutes and instructions. */
   const defaultsOf = (operationId: string, given?: Operation): Omit<Row, 'key'> => {
     const o = given ?? opById.get(operationId)
@@ -516,6 +518,129 @@ export function RoutingFormDialog({
       instructions: o?.instructions ?? '',
     }
   }
+
+  /*
+   * The steps a new routing starts with (22 Dec 2026, the owner: "make data entry extremely easy"):
+   * cutting, stitching, finishing, the final check and packing, and every process the style's BOMs
+   * name — the departments its materials go to and its labour — with its job work done outside.
+   * In the Routing Masters' order, cutting first. Left as they are, a style picked next fills them again.
+   */
+  const startingSteps = (): Row[] => {
+    const firstOf = (kind: Kind) => ops.find((o) => o.kind === kind)
+    const finalCheck = [...ops].reverse().find((o) => o.kind === 'QC')
+    const picked = new Map<string, Execution>()
+    for (const o of [firstOf('CUTTING'), firstOf('STITCHING'), firstOf('FINISHING'), finalCheck, firstOf('PACKING')]) if (o) picked.set(o.id, o.defaultExecution)
+    const bom = applies === 'STYLE' && bomSteps?.styleId === styleId ? bomSteps : null
+    for (const dept of [...(bom?.departments ?? []), ...(bom?.outside ?? [])]) {
+      const inDept = ops.filter((o) => o.departmentId === dept)
+      const o = inDept.find((x) => x.kind !== 'QC') ?? inDept[0]
+      if (!o) continue
+      if (!picked.has(o.id)) picked.set(o.id, o.defaultExecution)
+      if (bom?.outside.includes(dept) && o.kind !== 'CUTTING') picked.set(o.id, 'OUTSOURCED')
+    }
+    const order = (id: string) => (opById.get(id)?.kind === 'CUTTING' ? -1 : (rank.get(id) ?? Infinity))
+    return [...picked.entries()]
+      .sort((a, b) => order(a[0]) - order(b[0]))
+      .map(([id, execution]) => ({ key: `n${++seq}`, ...defaultsOf(id), execution, ratePerPiece: execution === 'OUTSOURCED' ? num(opById.get(id)?.jobWorkRate) : '' }))
+  }
+  useEffect(() => {
+    if (!open || !ops.length || !autoRows.current || rows !== autoRows.current) return
+    // A style picked: wait for its BOMs, so the steps are filled in once, not twice.
+    if (applies === 'STYLE' && styleId && !draft && bomSteps?.styleId !== styleId) return
+    const next = startingSteps()
+    if (!next.length) return
+    autoRows.current = next
+    setRows(next)
+    // Filled in again only when the processes, the style or its BOMs change; never over steps changed by hand.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, ops, applies, styleId, bomSteps])
+  /** The steps are still the ones the form filled in. */
+  const stepsAuto = !!autoRows.current && rows === autoRows.current
+
+  /*
+   * The name, filled in (22 Dec 2026, the owner: "routing name will contain unique style plus some
+   * combination"; 23 Dec: no steps in the name, it follows Used for, and "add LDCM in starting" for
+   * One style, A garment type and Any style alike): LDCM, who it is for, and its number among that
+   * style's, garment type's or any-style routes — "LDCM-SHT-2601 Route 1" (a code already starting LDCM
+   * is not given it twice), "LDCM TE-TS-2601 Route 1", "LDCM SHIRTS Route 2", "LDCM Standard Route 1".
+   * Before the style or garment type is picked it is "LDCM Route n", filled in again once one is.
+   * A routing being changed keeps its own number. Kept in step until typed over.
+   */
+  const suggestedName = useMemo(() => {
+    const withPrefix = (x: string) => (x.toUpperCase().startsWith(ROUTE_PREFIX) ? x : `${ROUTE_PREFIX} ${x}`)
+    let head = ROUTE_PREFIX
+    let mine: typeof others = []
+    if (applies === 'STYLE') {
+      const base = draft ? draft.styleName.trim() : (styles.find((s) => s.id === styleId)?.code ?? '')
+      if (base) {
+        head = withPrefix(base)
+        mine = draft ? [] : others.filter((x) => x.styleId === styleId)
+      }
+    } else if (applies === 'CATEGORY') {
+      if (category.trim()) {
+        head = `${ROUTE_PREFIX} ${category.trim()}`
+        mine = others.filter((x) => !x.styleId && garmentKey(x.category ?? '') === garmentKey(category))
+      }
+    } else {
+      head = `${ROUTE_PREFIX} Standard`
+      mine = others.filter((x) => !x.styleId && !x.category)
+    }
+    const lead = `${head} Route `
+    const nameFor = (n: number) => `${lead}${n}`.slice(0, 190)
+    // Its own number, for a routing being changed that has one already (an older "… Route 1 — …" too).
+    const rest = isEdit && record && record.name.toLowerCase().startsWith(lead.toLowerCase()) ? record.name.slice(lead.length) : ''
+    const own = Number(/^(\d+)(\s|$)/.exec(rest)?.[1] ?? 0)
+    if (own) return nameFor(own)
+    const taken = [...takenNames]
+    const used = (n: number) => {
+      const it = nameFor(n).toLowerCase()
+      return taken.some((t) => t === it || t.startsWith(`${it} `))
+    }
+    let n = mine.length + 1
+    while (used(n)) n++
+    return nameFor(n)
+  }, [applies, styles, styleId, draft, category, others, takenNames, isEdit, record])
+  // Kept in step with Used for, the style and the garment type: emptied while there is nothing to name it by.
+  useEffect(() => {
+    if (open && autoName) setName(suggestedName)
+  }, [open, autoName, suggestedName])
+
+  // Every hook above the early return below: a window kept mounted while shut (Routing
+  // Masters) must call the same hooks shut and open, or React stops it (8 Dec 2026).
+  const [marking, setMarking] = useState(false)
+
+  if (!open) return null
+
+  /*
+   * The style picked. Its fabric is not picked here any more (22 Dec 2026): each colour is cut from
+   * the fabric its BOM names, shown below. The routing keeps the one fabric only where the BOM has
+   * just one, as a label on the routing lists.
+   */
+  const pickStyle = (id: string) => {
+    setStyleId(id)
+    const fs = id ? fabricsOfStyle.get(id) : undefined
+    setFabricItemId(fs?.size === 1 ? [...fs.keys()][0] : '')
+  }
+  const picked = styles.find((s) => s.id === styleId)
+  /** Each colour of the picked style and the fabric (or fabrics) its BOMs cut it from, in the style's colour order. */
+  const fabricByColour = (() => {
+    if (applies !== 'STYLE' || draft || !styleId) return null
+    const k = (c: string) => c.trim().toLowerCase()
+    const byColour = new Map<string, { colour: string; fabrics: string[] }>()
+    for (const c of picked?.colors ?? []) if (c.trim() && !byColour.has(k(c))) byColour.set(k(c), { colour: c.trim(), fabrics: [] })
+    for (const p of bomFab.pairs) {
+      if (p.styleId !== styleId) continue
+      for (const c of p.colors) {
+        const row = byColour.get(k(c)) ?? { colour: c.trim(), fabrics: [] }
+        if (!row.fabrics.includes(p.fabricItemId)) row.fabrics.push(p.fabricItemId)
+        byColour.set(k(c), row)
+      }
+    }
+    return [...byColour.values()]
+  })()
+  const fabricOf = (id: string) => bomFab.fabrics.find((f) => f.id === id)
+
+  const set = (key: string, patch: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)))
   const pick = (key: string, operationId: string) => set(key, defaultsOf(operationId))
   const move = (i: number, d: -1 | 1) =>
     setRows((rs) => {
@@ -722,25 +847,124 @@ export function RoutingFormDialog({
     }
   }
 
-  const copyRouting = (from: Routing) => {
+  /** A copy takes the routing's own style or garment type only where this one has none yet (a style being made has one). */
+  const takesTarget = !draft?.forSample && !(draft && applies === 'STYLE') && !(applies === 'STYLE' && styleId) && !(applies === 'CATEGORY' && category)
+  const copyRouting = (from: Routing, planned?: Row[]) => {
     setCreatingCopy(true)
     setSource(from)
-    setName(`${from.name} - copy`)
-    if (!draft?.forSample && !(applies === 'STYLE' && styleId) && !(applies === 'CATEGORY' && category)) {
+    // A copy is a new routing: it takes the suggested name, for the style it is now for. Not emptied first: a
+    // suggestion the copy leaves the same would never fill an empty box again.
+    setAutoName(true)
+    if (takesTarget) {
       setApplies(from.styleId ? 'STYLE' : from.category ? 'CATEGORY' : 'ANY')
       setStyleId(from.styleId ?? '')
       setCategory(from.category ?? '')
+      setFabricItemId(from.fabricItemId ?? '')
     }
-    setFabricItemId(from.fabricItemId ?? '')
+    // For this routing's own style, its fabric stays the one that style's BOM names, not the other style's.
     setNotes(from.notes ?? '')
     setIsActive(from.isActive)
-    setRows(rowsOf(from.steps, true))
-    setFilled(null)
-    setAllStyles(true)
-    setAllFabrics(true)
+    // Its steps are the copy's: never filled in again over them.
+    autoRows.current = null
+    setRows(planned?.length ? planned : rowsOf(from.steps, true))
     setOpenKey(null)
     setError(null)
     setTried(false)
+  }
+
+  /*
+   * A routing to copy from, matched to this one (22 Dec 2026, the owner: "routing should be copied intelligently
+   * rather than blindly"). Worked out before anything is copied, for the window to show, and copied only on its word:
+   *  - its steps in its order, with their minutes, rates, checks and skipping rules;
+   *  - a line or contractor no longer in use, or a line not for that step, left for the step to be given again;
+   *  - checked against the style's BOM: a process its job work names is put outside, or added where the copy lacks
+   *    it; a step the BOM does not name is pointed out and kept;
+   *  - for this routing's own style or garment type, with the name suggested again.
+   */
+  const planCopy = async (from: Routing): Promise<RoutingCopyPlan> => {
+    const notes: CopyNote[] = []
+    const active = new Map(ops.map((o) => [o.id, o]))
+    const steps = [...(from.steps ?? [])].sort((a, b) => a.sequence - b.sequence)
+    const nameOf = (id: string) => active.get(id)?.name ?? steps.find((x) => x.operationId === id)?.operation?.name ?? 'A step'
+    // Who it will be for: this routing's own target, or the copied one's where this has none yet.
+    const targetStyleId = draft ? '' : takesTarget ? (from.styleId ?? '') : applies === 'STYLE' ? styleId : ''
+    const targetStyle = styles.find((x) => x.id === targetStyleId)
+    const label = draft
+      ? draft.styleName.trim() || 'the new style'
+      : targetStyleId
+        ? (targetStyle?.code ?? from.style?.code ?? 'the style')
+        : takesTarget
+          ? from.category ? `every ${from.category} style` : 'any style'
+          : applies === 'CATEGORY' ? `every ${category} style` : 'any style'
+    const fromFor = from.style ? from.style.code : from.category ? `every ${from.category} style` : 'any style'
+    if (takesTarget) notes.push({ tone: 'info', text: `No style picked yet, so it stays for ${fromFor}. Pick a style first to check it against that style's BOM.` })
+    else if (fromFor !== label) notes.push({ tone: 'ok', text: `It will be for ${label}` })
+    const bom = targetStyleId ? (bomSteps?.styleId === targetStyleId ? bomSteps : await bomStepsOf(targetStyleId).catch(() => null)) : null
+    const bomOn = !!bom && bom.boms > 0
+
+    const off: string[] = []
+    const lines: string[] = []
+    const hands: string[] = []
+    const putOut: string[] = []
+    const notOnBom: string[] = []
+    const planned: Row[] = (steps.length ? rowsOf(steps, true) : []).map((r) => {
+      const o = active.get(r.operationId)
+      const dept = r.departmentId || o?.departmentId || ''
+      if (!o) off.push(nameOf(r.operationId))
+      let next = r
+      if (bomOn && bom!.outside.includes(dept) && r.execution !== 'OUTSOURCED' && o?.kind !== 'CUTTING') {
+        next = { ...next, execution: 'OUTSOURCED', ratePerPiece: next.ratePerPiece || num(o?.jobWorkRate) }
+        putOut.push(nameOf(r.operationId))
+      }
+      if (bomOn && o && !['CUTTING', 'STITCHING', 'FINISHING', 'QC', 'PACKING'].includes(o.kind) && !bom!.departments.includes(dept) && !bom!.outside.includes(dept))
+        notOnBom.push(nameOf(r.operationId))
+      if (next.workstationId) {
+        const u = units.find((x) => x.id === next.workstationId)
+        const fits = !!u && (u.operationId ? u.operationId === next.operationId : u.departmentId === dept) && (next.execution === 'OUTSOURCED' ? u.type === 'JOB_WORK' : u.type === 'IN_HOUSE')
+        if (!fits) {
+          lines.push(`${nameOf(r.operationId)} (${steps.find((x) => x.workstationId === next.workstationId)?.workstation?.name ?? 'its line'})`)
+          next = { ...next, workstationId: '' }
+        }
+      }
+      if (next.contractorId && !contractors.some((c) => c.id === next.contractorId)) {
+        hands.push(`${nameOf(r.operationId)} (${steps.find((x) => x.contractorId === next.contractorId)?.contractor?.name ?? 'its contractor'})`)
+        next = { ...next, contractorId: '' }
+      }
+      return next
+    })
+    notes.unshift({ tone: 'ok', text: `Copies its ${steps.length} ${steps.length === 1 ? 'step' : 'steps'} in the same order, with their minutes and rates` })
+
+    // The processes the style's BOM names that the copy has not: added where they come in the Process Master.
+    const added: string[] = []
+    if (bomOn) {
+      const order = (id: string) => (active.get(id)?.kind === 'CUTTING' ? -1 : (rank.get(id) ?? Infinity))
+      const deptOf = (r: Row) => r.departmentId || active.get(r.operationId)?.departmentId || ''
+      for (const dept of [...new Set([...bom!.departments, ...bom!.outside])]) {
+        if (planned.some((r) => deptOf(r) === dept)) continue
+        const inDept = ops.filter((o) => o.departmentId === dept)
+        const o = inDept.find((x) => x.kind !== 'QC') ?? inDept[0]
+        if (!o) continue
+        const execution: Execution = bom!.outside.includes(dept) && o.kind !== 'CUTTING' ? 'OUTSOURCED' : o.defaultExecution
+        const row: Row = { key: `n${++seq}`, ...defaultsOf(o.id, o), execution, ratePerPiece: execution === 'OUTSOURCED' ? num(o.jobWorkRate) : '' }
+        const at = planned.findIndex((r) => order(r.operationId) > order(o.id))
+        planned.splice(at < 0 ? planned.length : at, 0, row)
+        added.push(execution === 'OUTSOURCED' ? `${o.name} (outside)` : o.name)
+      }
+    }
+    if (bomOn) {
+      const one = (xs: string[]) => xs.length === 1
+      if (!putOut.length && !added.length && !notOnBom.length) notes.push({ tone: 'ok', text: `Matches ${label}'s BOM: every process the BOM needs is there` })
+      if (putOut.length) notes.push({ tone: 'warn', text: `${andList(putOut)} will be done outside, because the BOM sends ${one(putOut) ? 'it' : 'them'} for job work` })
+      if (added.length) notes.push({ tone: 'warn', text: `${andList(added)} ${one(added) ? 'is' : 'are'} added, because the BOM needs ${one(added) ? 'it' : 'them'}` })
+      if (notOnBom.length) notes.push({ tone: 'info', text: `${andList(notOnBom)} ${one(notOnBom) ? 'is' : 'are'} kept, but the BOM does not use ${one(notOnBom) ? 'it' : 'them'}. Remove ${one(notOnBom) ? 'it' : 'them'} if not needed.` })
+    } else if (targetStyleId) notes.push({ tone: 'info', text: `${label} has no BOM yet, so the steps are copied as they are` })
+    else if (draft) notes.push({ tone: 'info', text: 'The style is new and has no BOM yet, so the steps are copied as they are' })
+    else if (!takesTarget) notes.push({ tone: 'info', text: `It is for ${label}, so the steps are copied as they are` })
+    if (off.length) notes.push({ tone: 'warn', text: `${andList(off)} ${off.length === 1 ? 'is' : 'are'} switched off in Routing Masters. Change or remove ${off.length === 1 ? 'that step' : 'those steps'}.` })
+    if (lines.length) notes.push({ tone: 'drop', text: `Pick the line again for ${lines.join(', ')}: the old one is no longer in use` })
+    if (hands.length) notes.push({ tone: 'drop', text: `Pick the contractor again for ${hands.join(', ')}: the old one is no longer in use` })
+    notes.push({ tone: 'info', text: 'A new name is filled in. You can change it.' })
+    return { notes, apply: () => copyRouting(from, planned) }
   }
 
   const unitsFor = (r: Row) => {
@@ -762,6 +986,14 @@ export function RoutingFormDialog({
     const available = own && !contractors.some((c) => c.id === own.id) ? [...contractors, { ...own, operationIds: [r.operationId] }] : contractors
     return available.filter((c) => c.operationIds?.includes(r.operationId) || c.id === r.contractorId)
   }
+
+  // Where the filled-in steps came from: the style's BOM, and the steps its job work put outside.
+  const bomNow = applies === 'STYLE' && bomSteps?.styleId === styleId ? bomSteps : null
+  const bomUsed = !!bomNow && bomNow.boms > 0
+  const outsideFromBom = rows
+    .filter((r) => r.execution === 'OUTSOURCED' && bomNow?.outside.includes(r.departmentId || opById.get(r.operationId)?.departmentId || ''))
+    .map((r) => opById.get(r.operationId)?.name ?? '')
+  const andList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : xs[0] ?? '')
 
   // The route's totals, for the line above the steps.
   const minutes = rows.reduce((t, r) => t + (Number(r.smv) || 0), 0)
@@ -793,6 +1025,8 @@ export function RoutingFormDialog({
       }
       width="max-w-7xl"
       layer={layer}
+      // The purchase windows' look (22 Dec 2026, the owner: "as good as our other models").
+      sheet
       // One place to save: the footer (8 Dec 2026).
       primaryInHeader={false}
       primary={
@@ -843,8 +1077,11 @@ export function RoutingFormDialog({
         revision={JSON.stringify({ name, notes, isActive })}
         excludeId={isEdit ? record?.id : source?.id}
         source={source} editing={isEdit} disabled={saving} allowCopy={mayAdd}
-        onCopy={copyRouting}
-        bar={false}
+        planCopy={planCopy}
+        target={{
+          label: draft ? draft.styleName.trim() || null : applies === 'STYLE' ? (picked?.code ?? null) : applies === 'CATEGORY' ? category.trim() || null : null,
+          garment: applies === 'STYLE' ? (picked?.category?.trim() || null) : applies === 'CATEGORY' ? category.trim() || null : null,
+        }}
       />
       {isEdit && record?.copiedFrom && <p className="text-muted-foreground text-xs">Created from {record.copiedFrom.code} · v{record.copiedFrom.version} · {record.copiedFrom.name}</p>}
       {isEdit && record?.isLocked && (
@@ -870,25 +1107,14 @@ export function RoutingFormDialog({
           </div>
         }
       >
-        {/* Name, what it is for and the fabric on one row on a wide screen, two by two on a narrow one. */}
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="block" data-routing-missing={missing.name}>
-            <span className="form-label">
-              Name <Req />
-            </span>
-            <input
-              className={cn('form-input', bad(missing.name))}
-              value={name}
-              placeholder="e.g. Shirt with washing"
-              onChange={(e) => setName(e.target.value)}
-              aria-invalid={missing.name || undefined}
-              aria-required
-            />
-            {missing.name && <Missing>Give the routing a name.</Missing>}
-          </label>
-          <div className={draft?.forSample ? 'hidden' : undefined}>
+        {/*
+          What it is for on one line, the name under it (22 Dec 2026): Used for, the style (or the garment type), and
+          what follows from it; then the name, filled in from them, across the whole width.
+        */}
+        <div className="grid grid-cols-1 gap-x-4 gap-y-4 sm:grid-cols-2 xl:grid-cols-12">
+          <div className={cn('sm:col-span-2 xl:col-span-4', draft?.forSample && 'hidden')}>
             <span className="form-label">Used for</span>
-            <div className="border-border bg-field flex h-[2.625rem] rounded-lg border p-0.5" role="radiogroup" aria-label="Which styles it is for">
+            <div className="border-border bg-field flex h-9 rounded-lg border p-0.5" role="radiogroup" aria-label="Which styles it is for">
               {APPLIES.map((a) => (
                 <button
                   key={a.value}
@@ -896,14 +1122,14 @@ export function RoutingFormDialog({
                   role="radio"
                   aria-checked={applies === a.value}
                   onClick={() => setApplies(a.value)}
-                  className={cn('flex-1 whitespace-nowrap rounded-md px-1.5 py-1.5 text-xs font-medium transition-colors', applies === a.value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
+                  className={cn('flex-1 whitespace-nowrap rounded-md px-1.5 text-[13px] font-medium transition-colors', applies === a.value ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground')}
                 >
                   {a.label}
                 </button>
               ))}
             </div>
           </div>
-          <div>
+          <div className={draft?.forSample ? 'sm:col-span-2 xl:col-span-12' : applies === 'ANY' ? 'sm:col-span-2 xl:col-span-8' : 'xl:col-span-5'}>
             {applies === 'STYLE' && draft && (
               // The style being made on the form underneath: it has no id until it is saved.
               <div className="block">
@@ -927,31 +1153,14 @@ export function RoutingFormDialog({
                   createNoun="style"
                 >
                   <option value="">Pick the style…</option>
-                  {shownStyles.map((s) => (
-                    <option
-                      key={s.id}
-                      value={s.id}
-                      data-sub={[s.category, fabricBom?.has(s.id) ? 'its BOM uses this fabric' : null].filter(Boolean).join(' · ') || undefined}
-                    >
+                  {styles.map((s) => (
+                    <option key={s.id} value={s.id} data-sub={s.category || undefined}>
                       {s.code} — {s.name}
                     </option>
                   ))}
                 </SmartSelect>
                 {missing.style && <Missing>Pick the style it is for.</Missing>}
               </label>
-            )}
-            {applies === 'STYLE' && !draft && fabricItemId && filled !== 'fabric' && (
-              <p className="text-muted-foreground mt-1 text-[11px]">
-                {!fabricBom ? (
-                  'No BOM uses this fabric yet, so every style is offered.'
-                ) : allStyles ? (
-                  <>Every style. {swap(`Only the ${fabricBom.size} whose BOM uses this fabric`, () => setAllStyles(false))}</>
-                ) : (
-                  <>
-                    {fabricBom.size === 1 ? 'The style' : `The ${fabricBom.size} styles`} whose BOM uses this fabric. {swap('Show all styles', () => setAllStyles(true))}
-                  </>
-                )}
-              </p>
             )}
             {applies === 'CATEGORY' && (
               <label className="block" data-routing-missing={missing.category}>
@@ -975,67 +1184,136 @@ export function RoutingFormDialog({
                 {missing.category && <Missing>Pick the garment type it is the routing for (Shirt, Trouser…).</Missing>}
               </label>
             )}
-            {applies === 'ANY' && <p className="text-muted-foreground pt-6 text-xs">Followed by any style that has no routing of its own and none for its garment type.</p>}
+            {applies === 'ANY' && (
+              <div>
+                <span className="form-label">Followed by</span>
+                <p className="form-input text-muted-foreground flex items-center truncate">Any style with no routing of its own and none for its garment type</p>
+              </div>
+            )}
           </div>
-          <div>
-          <label className="block">
-            <span className="form-label">Fabric (optional)</span>
-            <SmartSelect
-              className="form-input"
-              value={fabricItemId}
-              onChange={(e) => pickFabric(e.target.value)}
-              aria-label="Fabric"
-              onCreate={
-                mayAdd
-                  ? () => {
-                      setNewFabric(true)
-                      if (!itemCategories.length)
-                        void api
-                          .get<{ data: Array<{ id: string; name: string; parentId: string | null }> }>('/masters/item-categories?limit=500')
-                          .then((r) => setItemCategories(r.data))
-                          .catch(() => {})
-                    }
-                  : undefined
-              }
-              createNoun="fabric"
-            >
-              <option value="">{fabricOptions.length ? 'Any fabric' : 'No fabric in stock records'}</option>
-              {shownFabrics.map((f) => {
-                const colors = styleBom?.get(f.id)
-                return (
-                  <option
-                    key={f.id}
-                    value={f.id}
-                    // Its design and colour too, searched as well: same-name fabrics differ by them.
-                    data-sub={[colors ? `On its BOM${colors.length ? ` · ${colors.join(', ')}` : ''}` : null, stockLine(f), itemShade(f) || null].filter(Boolean).join(' · ')}
-                  >
-                    {f.name}
-                  </option>
-                )
-              })}
-            </SmartSelect>
-          </label>
-          {(() => {
-            const picked = fabricOptions.find((f) => f.id === fabricItemId)
-            return picked && itemShade(picked) ? <p className="text-muted-foreground mt-1 text-[11px]">{itemShade(picked)}</p> : null
-          })()}
-          {applies === 'STYLE' && styleId && filled !== 'style' && (
-            <p className="text-muted-foreground mt-1 text-[11px]">
-              {!styleBom ? (
-                'This style has no BOM yet, so every fabric is offered.'
-              ) : allFabrics ? (
-                <>Every fabric. {swap("Only this style's BOM fabrics", () => setAllFabrics(false))}</>
+          {!draft?.forSample && applies !== 'ANY' && (
+            <div className="xl:col-span-3">
+              {applies === 'STYLE' ? (
+                <>
+                  <span className="form-label">Garment type</span>
+                  <p className="form-input flex items-center truncate" title="From the style, in Masters → Styles">
+                    {draft ? (
+                      <span className="text-muted-foreground">From the new style</span>
+                    ) : picked ? (
+                      picked.category?.trim() || <span className="warn-text">Not set on the style</span>
+                    ) : (
+                      <span className="text-muted-foreground">Comes from the style</span>
+                    )}
+                  </p>
+                </>
               ) : (
                 <>
-                  {styleBom.size === 1 ? "The fabric on this style's BOM." : `The ${styleBom.size} fabrics on this style's BOMs.`} {swap('Show all fabrics', () => setAllFabrics(true))}
+                  <span className="form-label">Followed by</span>
+                  <p className="form-input text-muted-foreground flex items-center truncate" title="A style's own routing comes first, then one for its garment type">
+                    {category.trim() ? `Every ${category.trim()} style with no routing of its own` : 'Every style of that garment type'}
+                  </p>
                 </>
               )}
-              {fabricItemId && styleBom && !styleBom.has(fabricItemId) && <span className="warn-text"> The fabric picked is not on its BOM.</span>}
-            </p>
+            </div>
           )}
+          <div className="sm:col-span-2 xl:col-span-12" data-routing-missing={missing.name}>
+            <label className="form-label" htmlFor="routing-name">
+              Name <Req />
+            </label>
+            <input
+              id="routing-name"
+              className={cn('form-input', bad(missing.name))}
+              value={name}
+              placeholder={applies === 'STYLE' ? 'Filled in once the style is picked' : applies === 'CATEGORY' ? 'Filled in once the garment type is picked' : 'Standard Route 1'}
+              onChange={(e) => {
+                setName(e.target.value)
+                setAutoName(false)
+              }}
+              aria-invalid={missing.name || undefined}
+              aria-required
+            />
+            {missing.name ? (
+              <Missing>Give the routing a name.</Missing>
+            ) : autoName && name ? (
+              <p className="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
+                <Sparkles size={12} className="text-primary shrink-0" />
+                Filled in: LDCM, {applies === 'STYLE' ? 'the style' : applies === 'CATEGORY' ? 'the garment type' : '"Standard" (any style)'} and its route number. Type over it to change it.
+              </p>
+            ) : !autoName && suggestedName && suggestedName !== name.trim() ? (
+              <p className="text-muted-foreground mt-1 text-xs">
+                Suggested: <span className="text-foreground font-medium">{suggestedName}</span>{' '}
+                <button type="button" className="text-primary font-medium hover:underline" onClick={() => setAutoName(true)}>
+                  Use it
+                </button>
+              </p>
+            ) : null}
           </div>
         </div>
       </Section>
+
+      {/*
+        The fabric of each colour, from the style's BOM: nothing to pick (22 Dec 2026, the owner: "each colour will use
+        different fabric colour wise, then how can user select fabric"). Cutting takes each colour's fabric from the BOM.
+      */}
+      {applies === 'STYLE' && !draft?.forSample && (
+        <Section icon={Palette} title="Fabric by colour" actions={<span className="badge-neutral">From the style’s BOM</span>}>
+          {draft ? (
+            <p className="text-muted-foreground text-sm">Each colour is cut from the fabric its BOM names. The BOM is made once the style is saved.</p>
+          ) : !styleId ? (
+            <p className="text-muted-foreground text-sm">Pick the style to see the fabric each of its colours is cut from.</p>
+          ) : !fabricByColour?.some((c) => c.fabrics.length) && bomSteps?.styleId === styleId && bomSteps.boms === 0 ? (
+            <p className="warn-text text-sm">
+              This style has no BOM yet. Each colour is cut from the fabric its BOM names: make the BOM under Masters → Bill of Materials.
+            </p>
+          ) : !fabricByColour?.length ? (
+            <p className="text-muted-foreground text-sm">No colours on this style, and no fabric on its BOM yet.</p>
+          ) : (
+            <div className="space-y-2">
+              <div className="border-border rounded-lg border">
+                <table className="data-table table-compact w-full">
+                  <thead>
+                    <tr>
+                      <th className="w-px whitespace-nowrap !text-foreground/80">Colour</th>
+                      <th className="!text-foreground/80">Fabric</th>
+                      <th className="w-px whitespace-nowrap !text-foreground/80">Code</th>
+                      <th className="!text-foreground/80">Design and colour</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {fabricByColour.map((c) =>
+                      c.fabrics.length === 0 ? (
+                        <tr key={c.colour}>
+                          <td className="whitespace-nowrap font-semibold">{c.colour}</td>
+                          <td colSpan={3}>
+                            <span className="warn-text">No fabric for this colour on the style’s BOM: add it there before it is cut.</span>
+                          </td>
+                        </tr>
+                      ) : (
+                        c.fabrics.map((id, j) => {
+                          const f = fabricOf(id)
+                          return (
+                            <tr key={`${c.colour}|${id}`}>
+                              {j === 0 && (
+                                <td rowSpan={c.fabrics.length} className="whitespace-nowrap font-semibold">
+                                  {c.colour}
+                                </td>
+                              )}
+                              <td className="font-medium">{f?.name ?? 'A fabric no longer in use'}</td>
+                              <td className="whitespace-nowrap font-mono text-[13px]">{f?.code ?? '—'}</td>
+                              <td className="text-muted-foreground">{(f && itemShade(f)) || '—'}</td>
+                            </tr>
+                          )
+                        })
+                      ),
+                    )}
+                  </tbody>
+                </table>
+              </div>
+              <p className="text-muted-foreground text-xs">Cutting takes each colour’s fabric from the BOM, so there is nothing to pick here. To change one, change the style’s BOM.</p>
+            </div>
+          )}
+        </Section>
+      )}
 
       <Section
         icon={ListOrdered}
@@ -1043,282 +1321,298 @@ export function RoutingFormDialog({
         // How many steps and what they add up to, in the header (8 Dec 2026): "3 steps · 18 min/pc".
         actions={
           <div className="flex items-center gap-3">
-            <span className="text-muted-foreground text-xs tabular-nums">
+            <span className="text-muted-foreground text-[13px] tabular-nums">
               {rows.length} {rows.length === 1 ? 'step' : 'steps'}
               {minutes > 0 ? ` · ${figure(minutes)} min/pc` : ''}
               {outside ? ` · ${outside} outside` : ''}
             </span>
-            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={addStep}>
+            <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={addStep} data-grid-add title="A step to pick the process on (Alt+A)">
               <Plus size={13} /> Blank step
             </button>
           </div>
         }
       >
+        {/* Said while the steps are the ones the form filled in: where they came from, and why some are outside. */}
+        {stepsAuto && rows.some((r) => r.operationId) && (
+          <p className="border-primary/25 bg-primary/5 text-foreground mb-3 flex items-start gap-2 rounded-lg border px-3 py-2 text-[13px]">
+            <Sparkles size={14} className="text-primary mt-0.5 shrink-0" />
+            <span>
+              Filled in from the Routing Masters’ order{bomUsed ? ' and this style’s BOM' : ''}.
+              {outsideFromBom.length > 0 &&
+                ` ${andList(outsideFromBom)} ${outsideFromBom.length === 1 ? 'is job work on its BOM, so it is' : 'are job work on its BOM, so they are'} done outside.`}{' '}
+              Change, add or take off any step.
+            </span>
+          </p>
+        )}
 
-        {/* The headings, on a wide screen; on a narrow one each box carries its own. */}
-        <div className={cn('text-muted-foreground hidden gap-2 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wide lg:grid', COLS)}>
-          <span>Step</span>
-          <span>
-            Process <Req />
-          </span>
-          <span>Done at</span>
-          <span>Line or unit</span>
-          <span>Contractor</span>
-          <span className="text-right">Minutes / pc</span>
-          <span>Skipping</span>
-          <span className="sr-only">Move, details, remove</span>
-        </div>
+        {/* One box: the column names in a band over the steps, a line between them (22 Dec 2026). */}
+        <div className="route-steps border-border rounded-lg border" data-grid data-grid-enter="next">
+          <div className={cn('route-head border-border bg-secondary text-foreground/80 gap-2 rounded-t-lg border-b px-3 py-2 text-xs font-semibold uppercase tracking-wide', COLS)}>
+            <span>Step</span>
+            <span>
+              Process <Req />
+            </span>
+            <span>Done at</span>
+            <span>Line or unit</span>
+            <span>Contractor</span>
+            <span className="text-right">Min / pc</span>
+            <span>Skipping</span>
+            <span className="sr-only">Move, details, remove</span>
+          </div>
 
-        <ol className="space-y-1.5" aria-label="Steps">
-          {rows.map((r, i) => {
-            const o = opById.get(r.operationId)
-            const isCut = o?.kind === 'CUTTING'
-            const isOpen = openKey === r.key
-            const wrong = stepProblem(r, i)
-            const extras = (r.isQcStep || o?.kind === 'QC' ? 1 : 0) + (r.instructions.trim() ? 1 : 0)
-            return (
-              <li
-                key={r.key}
-                draggable={armed === r.key}
-                onDragStart={(e) => {
-                  setDragKey(r.key)
-                  e.dataTransfer.effectAllowed = 'move'
-                }}
-                onDragOver={(e) => {
-                  if (!dragKey) return
-                  e.preventDefault()
-                  if (overKey !== r.key) setOverKey(r.key)
-                }}
-                onDrop={(e) => {
-                  e.preventDefault()
-                  if (dragKey) moveTo(dragKey, r.key)
-                  endDrag()
-                }}
-                onDragEnd={endDrag}
-                className={cn(
-                  'bg-card rounded-lg border transition-colors',
-                  !r.operationId ? 'border-amber-500/50' : o?.inactive ? 'border-red-500/40' : isOpen ? 'border-primary/60' : 'border-border',
-                  overKey === r.key && dragKey && dragKey !== r.key && 'border-primary border-dashed',
-                  dragKey === r.key && 'opacity-50',
-                )}
-              >
-                <div className={cn('grid grid-cols-2 items-center gap-2 px-2 py-1.5 sm:grid-cols-4', COLS)}>
-                  <div className="col-span-2 flex items-center gap-1 sm:col-span-4 lg:col-span-1">
-                    <button
-                      type="button"
-                      className="text-muted-foreground hover:text-foreground cursor-grab active:cursor-grabbing"
-                      onMouseDown={() => setArmed(r.key)}
-                      onMouseUp={() => setArmed(null)}
-                      aria-label={`Drag step ${i + 1} to move it`}
-                      title="Drag to move"
-                    >
-                      <GripVertical size={15} />
-                    </button>
-                    <span className="text-primary font-mono text-sm font-semibold">{i + 1}</span>
-                  </div>
-                  <label className="col-span-2 block min-w-0 sm:col-span-4 lg:col-span-1" data-routing-missing={!!wrong}>
-                    <span className="form-label lg:sr-only">
-                      Process <Req />
-                    </span>
-                    <SmartSelect
-                      className={cn('form-input h-9', bad(wrong))}
-                      value={r.operationId}
-                      onChange={(e) => pick(r.key, e.target.value)}
-                      aria-label={`Step ${i + 1} process`}
-                      onCreate={mayAdd ? (typed) => setAdding({ kind: 'process', rowKey: r.key, typed }) : undefined}
-                      createNoun="process"
-                    >
-                      <option value="">Pick a process…</option>
-                      {processOptions.map((op) => (
-                        <option key={op.id} value={op.id} data-sub={op.department?.name ?? undefined}>
-                          {op.inactive ? `${op.name} (switched off in the Routing Masters)` : op.name}
-                        </option>
-                      ))}
-                    </SmartSelect>
-                    {wrong && <Missing>{wrong}</Missing>}
-                  </label>
-                  <label className="block min-w-0">
-                    <span className="form-label lg:sr-only">Done at</span>
-                    <SmartSelect
-                      className="form-input h-9"
-                      value={r.execution}
-                      disabled={isCut}
-                      onChange={(e) => set(r.key, { execution: e.target.value as Execution, workstationId: '', contractorId: '' })}
-                      aria-label={`Step ${i + 1} where it is done`}
-                    >
-                      <option value="IN_HOUSE">Our floor</option>
-                      <option value="OUTSOURCED">Outside unit</option>
-                    </SmartSelect>
-                  </label>
-                  <label className="block min-w-0">
-                    <span className="form-label lg:sr-only">Line or unit</span>
-                    <SmartSelect
-                      className="form-input h-9"
-                      value={r.workstationId}
-                      onChange={(e) => set(r.key, { workstationId: e.target.value })}
-                      aria-label={`Step ${i + 1} line or unit`}
-                      onCreate={mayAdd && r.operationId ? (typed) => setAdding({ kind: 'line', rowKey: r.key, typed }) : undefined}
-                      createNoun={r.execution === 'OUTSOURCED' ? 'outside unit' : 'line or table'}
-                    >
-                      <option value="">{r.execution === 'OUTSOURCED' ? 'Picked when sent' : 'Any line'}</option>
-                      {unitsFor(r).map((u) => (
-                        <option key={u.id} value={u.id}>
-                          {u.name}
-                        </option>
-                      ))}
-                    </SmartSelect>
-                  </label>
-                  <label className="block min-w-0">
-                    <span className="form-label lg:sr-only">Contractor</span>
-                    <SmartSelect
-                      className="form-input h-9"
-                      value={r.contractorId}
-                      disabled={r.execution === 'OUTSOURCED'}
-                      onChange={(e) => set(r.key, { contractorId: e.target.value })}
-                      aria-label={`Step ${i + 1} contractor`}
-                      onCreate={mayAdd && r.operationId && r.execution !== 'OUTSOURCED' ? (typed) => setAdding({ kind: 'contractor', rowKey: r.key, typed }) : undefined}
-                      createNoun="contractor"
-                      title={r.execution === 'OUTSOURCED' ? 'An outside unit is paid as the unit, not through a contractor' : 'Who does this step; add them under Routing Masters, Contractors'}
-                    >
-                      <option value="">{r.execution === 'OUTSOURCED' ? '—' : contractorsFor(r).length ? 'Any contractor' : 'None added yet'}</option>
-                      {contractorsFor(r).map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.name}
-                        </option>
-                      ))}
-                    </SmartSelect>
-                  </label>
-                  <label className="block min-w-0">
-                    <span className="form-label lg:sr-only">Minutes / pc</span>
-                    <StepInput
-                      decimals
-                      className="form-input h-9 text-right tabular-nums"
-                      value={r.smv}
-                      placeholder="—"
-                      onValueChange={(v) => set(r.key, { smv: v })}
-                      aria-label={`Step ${i + 1} standard minutes a piece`}
-                      title="Standard minutes for one piece (SMV)"
-                    />
-                  </label>
-                  <label className="col-span-2 block min-w-0 sm:col-span-2 lg:col-span-1">
-                    <span className="form-label lg:sr-only">Skipping</span>
-                    <SmartSelect
-                      className="form-input h-9"
-                      value={r.skip}
-                      disabled={isCut}
-                      onChange={(e) => set(r.key, { skip: e.target.value as Skip })}
-                      aria-label={`Step ${i + 1} who may skip it`}
-                      title={isCut ? 'Cutting makes the pieces, so it is never skipped' : SKIPS.find((s) => s.value === r.skip)?.help}
-                    >
-                      {r.skip === 'OPTIONAL' && <option value="OPTIONAL">Optional (legacy)</option>}
-                      {SKIPS.map((s) => (
-                        <option key={s.value} value={s.value}>
-                          {s.label}
-                        </option>
-                      ))}
-                    </SmartSelect>
-                  </label>
-                  <div className="col-span-2 flex items-center justify-end gap-0.5 sm:col-span-2 lg:col-span-1">
-                    <button
-                      type="button"
-                      className={cn('btn-ghost relative p-1.5', isOpen && 'text-primary')}
-                      onClick={() => setOpenKey(isOpen ? null : r.key)}
-                      aria-expanded={isOpen}
-                      aria-label={`Step ${i + 1} instructions and check`}
-                      title="Instructions and check"
-                    >
-                      <ChevronDown size={15} className={cn('transition-transform', isOpen && 'rotate-180')} />
-                      {extras > 0 && !isOpen && <span className="bg-primary absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full" aria-hidden />}
-                    </button>
-                    <button type="button" className="btn-ghost p-1" onClick={() => move(i, -1)} disabled={i === 0} aria-label={`Move step ${i + 1} earlier`} title="Earlier">
-                      <ArrowUp size={14} />
-                    </button>
-                    <button type="button" className="btn-ghost p-1" onClick={() => move(i, 1)} disabled={i === rows.length - 1} aria-label={`Move step ${i + 1} later`} title="Later">
-                      <ArrowDown size={14} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-ghost text-muted-foreground hover:text-destructive p-1"
-                      onClick={() => remove(r.key)}
-                      disabled={rows.length === 1}
-                      aria-label={`Remove step ${i + 1}`}
-                      title="Take this step off"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                </div>
-
-                {i === 0 && cutNote && (
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-2 pb-2 lg:pl-[3.75rem]">
-                    <p className="min-w-0 flex-1 basis-72 text-xs font-medium text-red-500">{cutNote}</p>
-                    {markable && (
-                      <button type="button" className="btn-secondary h-8 shrink-0 whitespace-nowrap px-3 text-xs" disabled={marking || saving} onClick={() => void markCutting(markable)}>
-                        {marking ? <Loader2 size={13} className="animate-spin" /> : <Scissors size={13} />} Mark “{markable.name}” as cutting
+          <ol className="route-rows divide-border divide-y" aria-label="Steps">
+            {rows.map((r, i) => {
+              const o = opById.get(r.operationId)
+              const isCut = o?.kind === 'CUTTING'
+              const isOpen = openKey === r.key
+              const wrong = stepProblem(r, i)
+              const extras = (r.isQcStep || o?.kind === 'QC' ? 1 : 0) + (r.instructions.trim() ? 1 : 0)
+              return (
+                <li
+                  key={r.key}
+                  data-grid-row
+                  draggable={armed === r.key}
+                  onDragStart={(e) => {
+                    setDragKey(r.key)
+                    e.dataTransfer.effectAllowed = 'move'
+                  }}
+                  onDragOver={(e) => {
+                    if (!dragKey) return
+                    e.preventDefault()
+                    if (overKey !== r.key) setOverKey(r.key)
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault()
+                    if (dragKey) moveTo(dragKey, r.key)
+                    endDrag()
+                  }}
+                  onDragEnd={endDrag}
+                  className={cn(
+                    'transition-colors first:rounded-t-lg last:rounded-b-lg',
+                    !r.operationId ? 'bg-amber-500/5' : o?.inactive ? 'bg-red-500/5' : isOpen ? 'bg-primary/5' : 'hover:bg-secondary/40',
+                    overKey === r.key && dragKey && dragKey !== r.key && 'outline-primary outline-dashed outline-2 -outline-offset-2',
+                    dragKey === r.key && 'opacity-50',
+                  )}
+                >
+                  <div className={cn('grid grid-cols-2 items-center gap-2 px-3 py-2 sm:grid-cols-4', COLS)}>
+                    <div className="route-cell col-span-2 flex items-center gap-1.5 sm:col-span-4" data-grid-skip>
+                      <button
+                        type="button"
+                        className="text-muted-foreground hover:text-foreground cursor-grab active:cursor-grabbing"
+                        onMouseDown={() => setArmed(r.key)}
+                        onMouseUp={() => setArmed(null)}
+                        aria-label={`Drag step ${i + 1} to move it`}
+                        title="Drag to move"
+                      >
+                        <GripVertical size={15} />
                       </button>
-                    )}
-                  </div>
-                )}
-
-                {/* What the row does not show, in a line — only when there is something: a
-                    department other than the process's own name, a check, instructions. */}
-                {o &&
-                  !isOpen &&
-                  (() => {
-                    const dept = o.department?.name
-                    const said = [
-                      dept && dept.toLowerCase() !== o.name.toLowerCase() ? `Done by ${dept}` : null,
-                      r.isQcStep || o.kind === 'QC' ? 'a check: pieces pass or fail here' : null,
-                      r.instructions.trim() || null,
-                      o.inactive ? 'switched off in the Routing Masters: change it or take the step off' : null,
-                    ].filter(Boolean)
-                    return said.length ? <p className="text-muted-foreground -mt-0.5 truncate px-2 pb-1.5 text-[11px] lg:pl-[3.75rem]">{said.join(' · ')}</p> : null
-                  })()}
-
-                {isOpen && (
-                  <div className="border-border bg-secondary/30 grid gap-3 border-t px-3 py-3 md:grid-cols-[16rem_1fr] lg:pl-[3.75rem]">
-                    <div className="space-y-2">
-                      <p className="text-muted-foreground text-xs">
-                        {o ? (
-                          <>
-                            Done by {o.department?.name ?? 'its department'}
-                            {isCut ? ': makes the pieces and the bundles.' : '.'}
-                            {r.execution === 'OUTSOURCED' ? ' Goes out on a job-work challan.' : ''}
-                          </>
-                        ) : (
-                          'Pick the process for this step first.'
-                        )}
-                      </p>
-                      <label className="border-border bg-card flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 text-xs">
-                        <input type="checkbox" className="accent-primary mt-0.5" checked={r.isQcStep} onChange={(e) => set(r.key, { isQcStep: e.target.checked })} />
-                        <span>
-                          <span className="text-foreground block font-medium">A check</span>
-                          <span className="text-muted-foreground">Pieces are passed or failed here, not made</span>
-                        </span>
-                      </label>
+                      <span className="bg-primary/10 text-primary inline-flex h-6 min-w-[1.5rem] items-center justify-center rounded-full px-1.5 text-xs font-bold tabular-nums">{i + 1}</span>
                     </div>
-                    <label className="block">
-                      <span className="form-label">Instructions for the floor</span>
-                      <textarea
-                        className="form-input text-xs"
-                        rows={3}
-                        value={r.instructions}
-                        maxLength={500}
-                        placeholder={isCut ? 'Lay face up; check shade lot before cutting' : 'What the department must know for this style'}
-                        onChange={(e) => set(r.key, { instructions: e.target.value })}
+                    <label className="route-cell col-span-2 block min-w-0 sm:col-span-4" data-routing-missing={!!wrong}>
+                      <span className="route-label form-label">
+                        Process <Req />
+                      </span>
+                      <SmartSelect
+                        className={cn('form-input h-9 font-medium', bad(wrong))}
+                        value={r.operationId}
+                        onChange={(e) => pick(r.key, e.target.value)}
+                        aria-label={`Step ${i + 1} process`}
+                        onCreate={mayAdd ? (typed) => setAdding({ kind: 'process', rowKey: r.key, typed }) : undefined}
+                        createNoun="process"
+                      >
+                        <option value="">Pick a process…</option>
+                        {processOptions.map((op) => (
+                          <option key={op.id} value={op.id} data-sub={op.department?.name ?? undefined}>
+                            {op.inactive ? `${op.name} (switched off in the Routing Masters)` : op.name}
+                          </option>
+                        ))}
+                      </SmartSelect>
+                      {wrong && <Missing>{wrong}</Missing>}
+                    </label>
+                    <label className="block min-w-0">
+                      <span className="route-label form-label">Done at</span>
+                      <SmartSelect
+                        className={cn('form-input h-9', r.execution === 'OUTSOURCED' && 'text-primary font-medium')}
+                        value={r.execution}
+                        disabled={isCut}
+                        onChange={(e) => set(r.key, { execution: e.target.value as Execution, workstationId: '', contractorId: '' })}
+                        aria-label={`Step ${i + 1} where it is done`}
+                      >
+                        <option value="IN_HOUSE">Our floor</option>
+                        <option value="OUTSOURCED">Outside unit</option>
+                      </SmartSelect>
+                    </label>
+                    <label className="block min-w-0">
+                      <span className="route-label form-label">Line or unit</span>
+                      <SmartSelect
+                        className="form-input h-9"
+                        value={r.workstationId}
+                        onChange={(e) => set(r.key, { workstationId: e.target.value })}
+                        aria-label={`Step ${i + 1} line or unit`}
+                        onCreate={mayAdd && r.operationId ? (typed) => setAdding({ kind: 'line', rowKey: r.key, typed }) : undefined}
+                        createNoun={r.execution === 'OUTSOURCED' ? 'outside unit' : 'line or table'}
+                      >
+                        <option value="">{r.execution === 'OUTSOURCED' ? 'Picked when sent' : 'Any line'}</option>
+                        {unitsFor(r).map((u) => (
+                          <option key={u.id} value={u.id}>
+                            {u.name}
+                          </option>
+                        ))}
+                      </SmartSelect>
+                    </label>
+                    <label className="block min-w-0">
+                      <span className="route-label form-label">Contractor</span>
+                      <SmartSelect
+                        className="form-input h-9"
+                        value={r.contractorId}
+                        disabled={r.execution === 'OUTSOURCED'}
+                        onChange={(e) => set(r.key, { contractorId: e.target.value })}
+                        aria-label={`Step ${i + 1} contractor`}
+                        onCreate={mayAdd && r.operationId && r.execution !== 'OUTSOURCED' ? (typed) => setAdding({ kind: 'contractor', rowKey: r.key, typed }) : undefined}
+                        createNoun="contractor"
+                        title={r.execution === 'OUTSOURCED' ? 'An outside unit is paid as the unit, not through a contractor' : 'Who does this step; add them under Routing Masters, Contractors'}
+                      >
+                        <option value="">{r.execution === 'OUTSOURCED' ? '—' : contractorsFor(r).length ? 'Any contractor' : 'None added yet'}</option>
+                        {contractorsFor(r).map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.name}
+                          </option>
+                        ))}
+                      </SmartSelect>
+                    </label>
+                    <label className="block min-w-0">
+                      <span className="route-label form-label">Min / pc</span>
+                      <StepInput
+                        decimals
+                        className="form-input h-9 text-right tabular-nums"
+                        value={r.smv}
+                        placeholder="—"
+                        onValueChange={(v) => set(r.key, { smv: v })}
+                        aria-label={`Step ${i + 1} standard minutes a piece`}
+                        title="Standard minutes for one piece (SMV)"
                       />
                     </label>
+                    <label className="route-cell col-span-2 block min-w-0 sm:col-span-2">
+                      <span className="route-label form-label">Skipping</span>
+                      <SmartSelect
+                        className="form-input h-9"
+                        value={r.skip}
+                        disabled={isCut}
+                        onChange={(e) => set(r.key, { skip: e.target.value as Skip })}
+                        aria-label={`Step ${i + 1} who may skip it`}
+                        title={isCut ? 'Cutting makes the pieces, so it is never skipped' : SKIPS.find((s) => s.value === r.skip)?.help}
+                      >
+                        {r.skip === 'OPTIONAL' && <option value="OPTIONAL">Optional (legacy)</option>}
+                        {SKIPS.map((s) => (
+                          <option key={s.value} value={s.value}>
+                            {s.label}
+                          </option>
+                        ))}
+                      </SmartSelect>
+                    </label>
+                    <div className="route-cell col-span-2 flex items-center justify-end gap-0.5 sm:col-span-2" data-grid-skip>
+                      <button
+                        type="button"
+                        className={cn('btn-ghost relative p-1.5', isOpen && 'text-primary')}
+                        onClick={() => setOpenKey(isOpen ? null : r.key)}
+                        aria-expanded={isOpen}
+                        aria-label={`Step ${i + 1} instructions and check`}
+                        title="Instructions and check"
+                      >
+                        <ChevronDown size={15} className={cn('transition-transform', isOpen && 'rotate-180')} />
+                        {extras > 0 && !isOpen && <span className="bg-primary absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full" aria-hidden />}
+                      </button>
+                      <button type="button" className="btn-ghost p-1" onClick={() => move(i, -1)} disabled={i === 0} aria-label={`Move step ${i + 1} earlier`} title="Earlier">
+                        <ArrowUp size={14} />
+                      </button>
+                      <button type="button" className="btn-ghost p-1" onClick={() => move(i, 1)} disabled={i === rows.length - 1} aria-label={`Move step ${i + 1} later`} title="Later">
+                        <ArrowDown size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost text-muted-foreground hover:text-destructive p-1"
+                        onClick={() => remove(r.key)}
+                        disabled={rows.length === 1}
+                        aria-label={`Remove step ${i + 1}`}
+                        title="Take this step off (Alt+Delete)"
+                        data-grid-remove
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
                   </div>
-                )}
-              </li>
-            )
-          })}
-        </ol>
+
+                  {i === 0 && cutNote && (
+                    <div className="route-indent flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 pb-2">
+                      <p className="min-w-0 flex-1 basis-72 text-xs font-medium text-red-500">{cutNote}</p>
+                      {markable && (
+                        <button type="button" className="btn-secondary h-8 shrink-0 whitespace-nowrap px-3 text-xs" disabled={marking || saving} onClick={() => void markCutting(markable)}>
+                          {marking ? <Loader2 size={13} className="animate-spin" /> : <Scissors size={13} />} Mark “{markable.name}” as cutting
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* What the row does not show, in a line — only when there is something: a
+                      department other than the process's own name, a check, instructions. */}
+                  {o &&
+                    !isOpen &&
+                    (() => {
+                      const dept = o.department?.name
+                      const said = [
+                        dept && dept.toLowerCase() !== o.name.toLowerCase() ? `Done by ${dept}` : null,
+                        r.isQcStep || o.kind === 'QC' ? 'a check: pieces pass or fail here' : null,
+                        r.instructions.trim() || null,
+                        o.inactive ? 'switched off in the Routing Masters: change it or take the step off' : null,
+                      ].filter(Boolean)
+                      return said.length ? <p className="route-indent text-muted-foreground -mt-1 truncate px-3 pb-2 text-xs">{said.join(' · ')}</p> : null
+                    })()}
+
+                  {isOpen && (
+                    <div className="route-indent border-border bg-secondary/30 grid gap-3 border-t px-3 py-3 md:grid-cols-[16rem_1fr]">
+                      <div className="space-y-2">
+                        <p className="text-muted-foreground text-xs">
+                          {o ? (
+                            <>
+                              Done by {o.department?.name ?? 'its department'}
+                              {isCut ? ': makes the pieces and the bundles.' : '.'}
+                              {r.execution === 'OUTSOURCED' ? ' Goes out on a job-work challan.' : ''}
+                            </>
+                          ) : (
+                            'Pick the process for this step first.'
+                          )}
+                        </p>
+                        <label className="border-border bg-card flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-2 text-xs">
+                          <input type="checkbox" className="accent-primary mt-0.5" checked={r.isQcStep} onChange={(e) => set(r.key, { isQcStep: e.target.checked })} />
+                          <span>
+                            <span className="text-foreground block font-medium">A check</span>
+                            <span className="text-muted-foreground">Pieces are passed or failed here, not made</span>
+                          </span>
+                        </label>
+                      </div>
+                      <label className="block">
+                        <span className="form-label">Instructions for the floor</span>
+                        <textarea
+                          className="form-input text-sm"
+                          rows={3}
+                          value={r.instructions}
+                          maxLength={500}
+                          placeholder={isCut ? 'Lay face up; check shade lot before cutting' : 'What the department must know for this style'}
+                          onChange={(e) => set(r.key, { instructions: e.target.value })}
+                        />
+                      </label>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
+          </ol>
+        </div>
 
         {/* Processes not yet on the route, one press each. */}
         {notOnRoute.length > 0 && (
-          <div className="border-border mt-3 border-t pt-3">
-            <p className="mb-1.5 text-xs">
+          <div className="mt-3">
+            <p className="mb-1.5 text-[13px]">
               <span className="text-foreground font-semibold">Add a process</span>
               <span className="text-muted-foreground"> · it goes where the Routing Masters&apos; order puts it; move it if this style differs</span>
             </p>
@@ -1328,8 +1622,8 @@ export function RoutingFormDialog({
                   key={op.id}
                   type="button"
                   onClick={() => addProcess(op.id)}
-                  className="border-border bg-card text-foreground hover:border-primary/60 hover:text-primary flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
-                  title={op.department?.name ?? undefined}
+                  className="border-border bg-card text-foreground hover:border-primary/60 hover:text-primary flex items-center gap-1 rounded-full border px-2.5 py-1 text-[13px] font-medium transition-colors"
+                  title={[op.department?.name, op.defaultExecution === 'OUTSOURCED' ? 'usually done outside' : null].filter(Boolean).join(' · ') || undefined}
                 >
                   <Plus size={12} /> {op.name}
                 </button>
@@ -1450,23 +1744,6 @@ export function RoutingFormDialog({
             />
           )
         })()}
-      {newFabric && (
-        <NewItemDialog
-          categories={itemCategories}
-          categoryId={itemCategories.find((c) => !c.parentId && /fabric/i.test(c.name))?.id}
-          onClose={() => setNewFabric(false)}
-          onCreated={(item: NewItem) => {
-            setNewFabric(false)
-            // The saved item as the master sends it back, with the design and colour typed for it.
-            const shade = item as NewItem & ShadeFields
-            setFabrics((fs) => [
-              ...fs,
-              { id: item.id, code: item.code, name: item.name, designNo: shade.designNo ?? null, color: shade.color ?? null, styleId: shade.styleId ?? null, uom: item.uom?.symbol ?? '', onHand: 0, customers: 0 },
-            ])
-            setFabricItemId(item.id)
-          }}
-        />
-      )}
     </FormFrame>
   )
 }
@@ -1482,5 +1759,5 @@ function Req() {
 
 /** What is missing in a box, under it, once Save has been pressed. */
 function Missing({ children }: { children: React.ReactNode }) {
-  return <span className="mt-1 block text-[11px] font-medium text-red-500">{children}</span>
+  return <span className="mt-1 block text-xs font-medium text-red-500">{children}</span>
 }

@@ -4,6 +4,7 @@ import { ITEM_SHADE } from '../../lib/fabric'
 import { dateRangeFilters, istDayEnd, istDayStart, periodLabel, round2, shadeColumns, shadeOf } from './shared'
 import { daysBetween, pctOf, rupees } from './inventory-shared'
 import { hasMoAndStep, stepIdsOf } from '../../services/jobWork/floorOrders'
+import { gstReturnByOf } from '../../services/jobWork/figures'
 import { ageingBands, jobWorkThresholds } from '../../services/jobWork/thresholds'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
@@ -12,7 +13,7 @@ const r3 = (n: number) => Math.round(n * 1000) / 1000
  * The GST limit. Inputs and part-made goods sent for job work have to come
  * back within a year of leaving (section 143), or they are treated as supplied
  * on the day they left and the tax falls due. Capital goods get three years;
- * nothing sent out here is capital goods. How long before it to warn, and the
+ * moulds, dies, screens and frames have no limit (R11). How long before it to warn, and the
  * ageing bands, are settings (Settings → Preferences → Job work; D13).
  */
 
@@ -107,16 +108,16 @@ export const jobWorkPending: ReportDefinition = {
     const t = await jobWorkThresholds()
     // Late from the day after it was due, on the Indian calendar.
     const day = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
-    // Section 143: the day it must be back by, as stored when it was sent
-    // (from the principal's own challan); a year from sending before that.
-    const gstOf = (dueBy: Date, open: boolean) => {
-      if (!open) return { gst: null, gstDaysLeft: null }
+    // Section 143: the day it must be back by (gstReturnByOf) — none for moulds and dies.
+    const gstOf = (dueBy: Date | null, open: boolean) => {
+      if (!open || !dueBy) return { gst: null, gstDaysLeft: null }
       // Negative once it is late: daysBetween stops at nought.
       const left = Math.floor((new Date(dueBy).getTime() - now.getTime()) / 86_400_000)
       return { gst: left < 0 ? 'PAST' : left <= t.gstWarnDays ? 'NEAR' : 'OK', gstDaysLeft: left }
     }
     const yearOn = (d: Date) => new Date(new Date(d).setFullYear(new Date(d).getFullYear() + 1))
-    const liveNote = { status: { notIn: ['CANCELLED', 'REJECTED'] as Array<'CANCELLED' | 'REJECTED'> } }
+    // Damage the job worker pays for (it has a proposal) and no live debit note charges yet.
+    const unchargedDamage: Prisma.JobWorkProposalWhereInput = { kind: 'DAMAGED', OR: [{ status: 'OPEN' }, { status: 'RAISED', note: { status: { in: ['CANCELLED', 'REJECTED'] } } }] }
 
     // ── The store's challans ──
     const where: Prisma.JobWorkChallanLineWhereInput = {
@@ -135,7 +136,7 @@ export const jobWorkPending: ReportDefinition = {
         ownership: true,
         ownerCustomer: { select: { name: true } },
         gstReturnBy: true,
-        item: { select: { code: true, name: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
+        item: { select: { code: true, name: true, isToolOrDie: true, type: true, ...ITEM_SHADE, uom: { select: { symbol: true } } } },
         challan: {
           select: { challanNumber: true, challanDate: true, process: true, expectedBackOn: true, jobWorker: { select: { name: true } }, order: { select: { orderNumber: true } } },
         },
@@ -149,7 +150,8 @@ export const jobWorkPending: ReportDefinition = {
             excessLossValue: true,
             damagedQty: true,
             lostQty: true,
-            jobWorkReturn: { select: { returnDate: true, _count: { select: { debitNotes: { where: liveNote } } } } },
+            jobWorkReturn: { select: { returnDate: true } },
+            proposals: { where: unchargedDamage, select: { qty: true } },
           },
         },
       },
@@ -163,7 +165,7 @@ export const jobWorkPending: ReportDefinition = {
       const excessLoss = l.returnLines.reduce((s, r) => s + Number(r.excessLossQty), 0)
       const excessLossValue = l.returnLines.reduce((s, r) => s + Number(r.excessLossValue), 0)
       const damaged = l.returnLines.reduce((s, r) => s + Number(r.damagedQty), 0)
-      const damageNotCharged = l.returnLines.filter((r) => r.jobWorkReturn._count.debitNotes === 0).reduce((s, r) => s + Number(r.damagedQty), 0)
+      const damageNotCharged = l.returnLines.reduce((s, r) => s + r.proposals.reduce((t, p) => t + Number(p.qty), 0), 0)
       const lost = l.returnLines.reduce((s, r) => s + Number(r.lostQty), 0)
       const pending = Math.max(0, sent - settled)
       const lastBack = l.returnLines.reduce<Date | null>((m, r) => (!m || r.jobWorkReturn.returnDate > m ? r.jobWorkReturn.returnDate : m), null)
@@ -171,7 +173,7 @@ export const jobWorkPending: ReportDefinition = {
       const overdue = open && l.challan.expectedBackOn != null && day(l.challan.expectedBackOn) < day(now)
       return {
         status: overdue ? 'OVERDUE' : open ? 'OUT' : 'DONE',
-        ...gstOf(l.gstReturnBy ?? yearOn(l.challan.challanDate), open),
+        ...gstOf(gstReturnByOf(l, l.challan.challanDate), open),
         source: 'Store',
         challanNumber: l.challan.challanNumber,
         challanDate: l.challan.challanDate,
@@ -222,11 +224,12 @@ export const jobWorkPending: ReportDefinition = {
             lines: { select: { style: { select: { code: true, name: true } } } },
           },
         },
-        transfers: { where: { cancelledAt: null }, select: { transferNumber: true, dispatchDate: true, valuePerPiece: true }, orderBy: { dispatchDate: 'asc' } },
+        transfers: { where: { cancelledAt: null }, select: { transferNumber: true, dispatchDate: true, valuePerPiece: true, expectedBackOn: true, status: true }, orderBy: { dispatchDate: 'asc' } },
         wipEvents: {
           where: { type: { in: ['DISPATCH', 'VENDOR_RETURN'] }, reversedAt: null },
           select: { type: true, eventDate: true, entries: { select: { bucket: true, qty: true, vendorId: true } } },
         },
+        proposals: { where: { ...unchargedDamage, wipEventId: { not: null } }, select: { qty: true } },
       },
       })
     ).filter(hasMoAndStep)
@@ -244,12 +247,17 @@ export const jobWorkPending: ReportDefinition = {
       const entries = o.wipEvents.flatMap((e) => e.entries.map((x) => ({ ...x, type: e.type })))
       const back = (bucket: string) => entries.filter((x) => x.type === 'VENDOR_RETURN' && x.bucket === bucket && x.qty > 0).reduce((s, x) => s + x.qty, 0)
       const sent = entries.filter((x) => x.type === 'DISPATCH' && x.bucket === 'WIP' && x.vendorId && x.qty > 0).reduce((s, x) => s + x.qty, 0)
+      // Pieces sent back for rework come back again: what came back counts them once.
+      const sentForRework = entries.filter((x) => x.type === 'DISPATCH' && x.bucket === 'REWORK' && x.vendorId && x.qty > 0).reduce((s, x) => s + x.qty, 0)
       const damaged = back('DAMAGED')
-      const settled = back('DONE') + back('REJECTED') + damaged
+      const settled = Math.max(0, back('DONE') + back('REJECTED') + damaged - sentForRework)
       const pending = Math.max(0, Number(heldAt.find((h) => h.stepId === o.stepId && h.vendorId === o.vendorId)?._sum.qty ?? 0))
       const lastBack = o.wipEvents.filter((e) => e.type === 'VENDOR_RETURN').reduce<Date | null>((m, e) => (!m || e.eventDate > m ? e.eventDate : m), null)
       const open = pending > 0
-      const overdue = open && o.expectedBy != null && day(o.expectedBy) < day(now)
+      // Due back: the earliest lot still out that has its own date; else the order's.
+      const lotDue = o.transfers.filter((x) => x.status !== 'RECEIVED' && x.expectedBackOn).reduce<Date | null>((m, x) => (!m || x.expectedBackOn! < m ? x.expectedBackOn : m), null)
+      const dueBack = lotDue ?? o.expectedBy
+      const overdue = open && dueBack != null && day(dueBack) < day(now)
       const styles = [...new Map(o.mo.lines.map((l) => [l.style.code, l.style])).values()]
       // Since Phase 5 (R56) a floor challan carries a value per piece: the latest one prices what is still out.
       const valued = [...o.transfers].reverse().find((x) => x.valuePerPiece != null)
@@ -277,14 +285,14 @@ export const jobWorkPending: ReportDefinition = {
           excessLoss: null as number | null,
           excessLossValue: null as number | null,
           damaged,
-          // Production's damage is settled with the unit's bill, not a debit note here.
-          damageNotCharged: null as number | null,
+          // Damage the unit pays for is raised from Settle as a debit note, as a store line's is (Phase 5).
+          damageNotCharged: o.proposals.reduce((s, p) => s + Number(p.qty), 0) as number | null,
           lost: null as number | null,
           pending,
           wastage: null as number | null,
           // Pieces in production carry no stock value; their challans carry one (R56) since Phase 5.
           pendingValue: valued ? round2(pending * Number(valued.valuePerPiece)) : (null as number | null),
-          expectedBack: o.expectedBy,
+          expectedBack: dueBack,
           daysOut: daysBetween(first.dispatchDate, open ? now : (lastBack ?? now)),
           wastedValue: 0,
         },
@@ -305,7 +313,7 @@ export const jobWorkPending: ReportDefinition = {
     const settledAll = storeLines.reduce((s, r) => s + r.settled, 0)
     const wastedAll = storeLines.reduce((s, r) => s + r.wasted, 0)
     const wastedValue = round2(storeLines.reduce((s, r) => s + r.wastedValue, 0))
-    const uncharged = storeLines.filter((r) => r.damageNotCharged > 0.0005)
+    const uncharged = all.filter((r) => (r.damageNotCharged ?? 0) > 0.0005)
 
     const workers = [...new Set(all.map((r) => r.jobWorker))]
     const perWorker = workers.map((w) => {
@@ -327,7 +335,7 @@ export const jobWorkPending: ReportDefinition = {
     if (overdue.length) insights.push(`${overdue.length} lines are past their expected return date.`)
     if (gstPast.length || gstNear.length)
       insights.push(`${gstPast.length ? `${gstPast.length} past the GST one-year limit` : ''}${gstPast.length && gstNear.length ? ' and ' : ''}${gstNear.length ? `${gstNear.length} within ${t.gstWarnDays} days of it` : ''}: bring them back, or the tax falls due.`)
-    if (uncharged.length) insights.push(`${uncharged.length} ${uncharged.length === 1 ? 'line has' : 'lines have'} damage not yet charged to the job worker.`)
+    if (uncharged.length) insights.push(`${uncharged.length} ${uncharged.length === 1 ? 'line has' : 'lines have'} damage the job worker pays for that is not on a debit note yet: raise it from Settle.`)
     if (settledAll > 0) insights.push(`Wastage on store challans is ${pctOf(wastedAll, settledAll)} of material accounted for, worth ${rupees(wastedValue)}.`)
     if (excessAll > 0) {
       const owing = perWorker.filter((p) => p.excessValue > 0).sort((a, b) => b.excessValue - a.excessValue)
@@ -340,7 +348,7 @@ export const jobWorkPending: ReportDefinition = {
       ...(gstPast.length ? [{ label: 'Past the GST one-year limit', value: gstPast.length, format: 'integer' as const, basis: 'tax falls due on these as if supplied the day they left', tone: 'bad' as const }] : []),
       ...(gstNear.length ? [{ label: 'Near the GST one-year limit', value: gstNear.length, format: 'integer' as const, basis: `lines within ${t.gstWarnDays} days of their GST date`, tone: 'warn' as const }] : []),
       ...(overdue.length ? [{ label: 'Overdue with job workers', value: overdue.length, format: 'integer' as const, basis: 'lines past the expected date — chase them', tone: 'bad' as const }] : []),
-      ...(uncharged.length ? [{ label: 'Damage not charged', value: uncharged.length, format: 'integer' as const, basis: 'lines with damage and no debit note yet', tone: 'warn' as const }] : []),
+      ...(uncharged.length ? [{ label: 'Damage not charged', value: uncharged.length, format: 'integer' as const, basis: 'damage the job worker pays for, not on a debit note yet', tone: 'warn' as const }] : []),
     ]
 
     return {
@@ -380,9 +388,10 @@ export const jobWorkPending: ReportDefinition = {
         caveats: [
           'Sent By: Store is a job-work challan from Inventory → Job Work; Production is an outside stage on Production Floor, in pieces, one row per order, stage and unit across its challans.',
           'Accounted for is what the unit settled on a return — back as itself, as a new item, wasted or damaged. For production, accepted, rejected and damaged pieces back.',
-          'Damaged is spoiled at the unit and chargeable to it. Damage not charged is damage on a receipt with no debit note yet.',
+          'Damaged is spoiled at the unit. Damage not charged is what the job worker pays for (its loss reason says so) — at the unit or found at inspection — that no debit note charges yet; damage that was our fault is not in it.',
+          "Production rows count pieces sent back for rework once: Accounted For is what came back less what went back again. Expected Back is the earliest lot still out with its own due date, else the order's.",
           "Excess loss is process loss above the order's allowed % (the process's own), at what it was worth when it came back: the job worker's to pay, on the debit note (Phase 4).",
-          `GST year (section 143): material sent for job work must come back within a year of the principal first sending it (three for capital goods), or tax falls due as if it was supplied that day. A customer's material counts from their own challan; production rows from the first challan.`,
+          `GST year (section 143): material sent for job work must come back within a year of the principal first sending it (three for capital goods; moulds and dies have no limit), or tax falls due as if it was supplied that day. A customer's material counts from their own challan; production rows from the first challan.`,
           'Wastage % is wasted ÷ accounted for on store challans, so a challan still out does not dilute it.',
           "Values are at the rate the material was carried at when it left; production's pieces at the value per piece on their latest challan (since Phase 5), none before. Cancelled challans are left out.",
           `Ageing bands and the GST warning (${t.ageing.join(' / ')} days; ${t.gstWarnDays} days) come from Settings → Preferences → Job work.`,

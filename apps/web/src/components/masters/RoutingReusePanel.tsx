@@ -1,10 +1,10 @@
 'use client'
 
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
-import { Copy, X, Loader2, ChevronRight } from 'lucide-react'
-import { RoutingPickerDialog } from './RoutingPickerDialog'
+import { X, Loader2 } from 'lucide-react'
+import { RoutingCopyDialog, type RoutingCopyPlan } from './RoutingCopyDialog'
 import { compareRoutings, type ComparableRouting } from '@ld-erp/shared'
-import { api, type Paginated } from '@/lib/api'
+import { api } from '@/lib/api'
 import type { Routing, RoutingStep } from './RoutingFormDialog'
 
 type Comparison = ReturnType<typeof compareRoutings>
@@ -26,26 +26,40 @@ interface Props {
   editing: boolean
   disabled: boolean
   allowCopy: boolean
-  onCopy: (routing: Routing) => void
-  /** Its own "Reuse a routing" strip; left out where the form puts the button in a section header. */
-  bar?: boolean
+  /** What copying a routing would do to this one, and the copy: the form's own (smart copy, 22 Dec 2026). */
+  planCopy: (routing: Routing) => Promise<RoutingCopyPlan>
+  /** The routing being made, for the window: who it is for, and its garment type. */
+  target: { label: string | null; garment: string | null }
 }
+/** How like this one a routing found on save is, in words. */
+const likeness = (m: Match) =>
+  m.kind === 'EXACT'
+    ? 'exactly the same steps'
+    : m.kind === 'SIMILAR'
+      ? 'the same processes, set up differently'
+      : m.kind === 'PARTIAL' && m.comparison
+        ? `${m.comparison.matched} of ${m.comparison.total} steps the same`
+        : m.routing.style
+          ? `for ${m.routing.style.code}`
+          : m.routing.category
+            ? `for every ${m.routing.category} style`
+            : 'for any style'
+
+/*
+ * Starting a routing from an existing one (22 Dec 2026, the owner: "Use Existing, Steps & Details and Compare are
+ * confusing"). The form's "Create from Existing Routing" opens one window: routings on the left, the one picked in
+ * full on the right, with what copying it would do to this routing. Saving still asks first when a routing like
+ * this one exists, and those matches open the same window, so nothing is copied without being seen.
+ */
 export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function RoutingReusePanel(
-  { current, revision, excludeId, source, editing, disabled, allowCopy, onCopy, bar = true },
+  { current, revision, excludeId, editing, disabled, allowCopy, planCopy, target },
   ref
 ) {
   const panel = useRef<HTMLElement>(null)
-  const [browse, setBrowse] = useState(false)
-  const [browseMode, setBrowseMode] = useState<'all' | 'matches'>('all')
-  const [query, setQuery] = useState('')
-  const [page, setPage] = useState(1)
-  const [pages, setPages] = useState(1)
-  const [results, setResults] = useState<Routing[]>([])
-  const [selected, setSelected] = useState<Routing | null>(null)
-  const [compare, setCompare] = useState(false)
+  /** The window, and the routing it opens on (a match), or none (the list). */
+  const [browse, setBrowse] = useState<{ open: boolean; id: string | null }>({ open: false, id: null })
   const [matches, setMatches] = useState<Match[]>([])
   const [dismissed, setDismissed] = useState(false)
-  const [searching, setSearching] = useState(false)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState('')
   const inFlight = useRef(false)
@@ -94,45 +108,8 @@ export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function 
       clearTimeout(timer)
     }
   }, [fingerprint]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (!browse || browseMode === 'matches') {
-      setSearching(false)
-      return
-    }
-    let live = true
-    setSearching(true)
-    const timer = setTimeout(() => {
-      void api
-        .get<Paginated<Routing>>(
-          `/masters/routings?q=${encodeURIComponent(query)}&page=${page}&limit=6`
-        )
-        .then((r) => {
-          if (live) {
-            setResults(r.data)
-            setSelected(r.data[0] ?? null)
-            setCompare(false)
-            setPages(r.pagination.pages)
-            setError('')
-          }
-        })
-        .catch(() => {
-          if (live) {
-            setError('Could not load routings. Try searching again.')
-            setResults([])
-            setSelected(null)
-          }
-        })
-        .finally(() => {
-          if (live) setSearching(false)
-        })
-    }, 250)
-    return () => {
-      live = false
-      clearTimeout(timer)
-    }
-  }, [browse, browseMode, query, page])
   useImperativeHandle(ref, () => ({
-    browse: () => openBrowser(),
+    browse: () => setBrowse({ open: true, id: null }),
     checkBeforeSave: async (proceed) => {
       if (inFlight.current) return
       if (reviewed.current === saveFingerprint) {
@@ -166,7 +143,7 @@ export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function 
     },
   }))
   const continueNew = () => {
-    setBrowse(false)
+    setBrowse({ open: false, id: null })
     reviewed.current = saveFingerprint
     setDismissed(true)
     setError('')
@@ -174,52 +151,23 @@ export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function 
     pending.current = null
     proceed?.()
   }
-  const useRouting = (r: Routing) => {
-    pending.current = null
-    reviewed.current = ''
-    setSelected(null)
-    setBrowse(false)
-    setDismissed(true)
-    setError('')
-    onCopy(r)
-  }
-  const openBrowser = () => {
-    setBrowseMode('all')
-    setBrowse(true)
-    setCompare(false)
-    setSelected(null)
-  }
-  const reviewMatches = () => {
-    setBrowseMode('matches')
-    setSelected(matches[0]?.routing ?? null)
-    setCompare(true)
-    setBrowse(true)
+  // The copy, then the window closed and the suggestions put away: what was copied is now this routing's.
+  const plan = async (r: Routing): Promise<RoutingCopyPlan> => {
+    const p = await planCopy(r)
+    return {
+      ...p,
+      apply: () => {
+        p.apply()
+        pending.current = null
+        reviewed.current = ''
+        setBrowse({ open: false, id: null })
+        setDismissed(true)
+        setError('')
+      },
+    }
   }
   return (
     <section ref={panel} className="space-y-2">
-      {bar && (
-      <div className="border-border bg-card flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2.5">
-        <div className="flex min-w-0 items-center gap-2 text-xs">
-          <Copy size={14} className="text-primary shrink-0" />
-          {source ? (
-            <span className="truncate">
-              Copied from <span className="font-medium">{source.code}</span> · v{source.version}
-            </span>
-          ) : (
-            <span className="text-muted-foreground">Reuse a routing to save time.</span>
-          )}
-        </div>
-        <button
-          type="button"
-          className="btn-secondary h-8 text-xs"
-          disabled={disabled || !allowCopy}
-          onClick={openBrowser}
-        >
-          {source ? 'Choose another routing' : 'Create from Existing Routing'}
-          <ChevronRight size={14} />
-        </button>
-      </div>
-      )}
       {checking && (
         <p role="status" className="text-muted-foreground flex items-center gap-2 px-1 text-xs">
           <Loader2 size={13} className="animate-spin" />
@@ -227,75 +175,43 @@ export const RoutingReusePanel = forwardRef<RoutingReuseHandle, Props>(function 
         </p>
       )}
       {!dismissed && (matches.length > 0 || error) && (
-        <div
-          role="status"
-          className="border-primary/20 bg-primary/5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-3 py-2"
-        >
-          <div className="min-w-0 flex-1 text-xs">
-            <p className="font-medium">
-              {error ||
-                (matches.some((m) => m.kind !== 'SUGGESTED')
-                  ? 'An existing or similar routing was found!'
-                  : `${matches.length} routings suit this target`)}
+        <div role="status" className="border-primary/20 bg-primary/5 space-y-2 rounded-lg border p-3">
+          <div className="flex justify-between gap-2">
+            <p className="text-sm font-semibold">
+              {error || (matches.some((m) => m.kind !== 'SUGGESTED') ? 'A routing like this one exists already' : 'Routings you could start from')}
             </p>
-          </div>
-          {matches.length > 0 && (
             <button
               type="button"
-              className="text-primary text-xs font-semibold hover:underline"
-              onClick={reviewMatches}
+              className="text-muted-foreground p-1"
+              aria-label="Dismiss routing suggestions"
+              onClick={() => {
+                pending.current = null
+                setDismissed(true)
+              }}
             >
-              Review {matches.length} {matches.length === 1 ? 'match' : 'matches'}
+              <X size={14} />
             </button>
-          )}
-          <button
-            type="button"
-            className="btn-ghost h-7 px-2 text-xs"
-            disabled={disabled || checking}
-            onClick={continueNew}
-          >
-            {editing ? 'Continue with My Changes' : 'Create New Routing'}
-          </button>
-          <button
-            type="button"
-            className="text-muted-foreground p-1"
-            aria-label="Dismiss routing suggestions"
-            onClick={() => {
-              pending.current = null
-              setDismissed(true)
-            }}
-          >
-            <X size={13} />
+          </div>
+          {matches.slice(0, 3).map((m) => (
+            <div key={m.routing.id} className="border-border/50 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+              <div className="min-w-0 text-[13px]">
+                <p className="truncate font-medium">{m.routing.name}</p>
+                <p className="text-muted-foreground">
+                  {m.routing.code} · v{m.routing.version} · {likeness(m)}
+                </p>
+              </div>
+              <button type="button" className="btn-secondary h-8 text-xs" disabled={disabled || checking || !allowCopy} onClick={() => setBrowse({ open: true, id: m.routing.id })}>
+                See it and copy
+              </button>
+            </div>
+          ))}
+          <button type="button" className="btn-ghost h-8 text-xs" disabled={disabled || checking} onClick={continueNew}>
+            {editing ? 'Carry on with my changes' : 'Carry on with my own routing'}
           </button>
         </div>
       )}
-      {browse && (
-        <RoutingPickerDialog
-          current={current}
-          results={browseMode === 'matches' ? matches.map((m) => m.routing) : results}
-          selected={selected}
-          onSelect={(r) => {
-            setSelected(r)
-            setCompare(false)
-          }}
-          query={query}
-          onQuery={(q) => {
-            setQuery(q)
-            setPage(1)
-          }}
-          page={page}
-          pages={pages}
-          onPage={setPage}
-          searching={searching}
-          error={error}
-          compare={compare}
-          onCompare={setCompare}
-          suggestions={browseMode === 'matches'}
-          onBrowse={openBrowser}
-          onClose={() => setBrowse(false)}
-          onCopy={useRouting}
-          disabled={disabled || checking || !allowCopy}
-        />
+      {browse.open && (
+        <RoutingCopyDialog target={target} initialId={browse.id} excludeId={editing ? (excludeId ?? null) : null} plan={plan} onClose={() => setBrowse({ open: false, id: null })} />
       )}
     </section>
   )

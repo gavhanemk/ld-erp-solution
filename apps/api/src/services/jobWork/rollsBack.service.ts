@@ -869,6 +869,7 @@ async function cutAtUnit(tx: Tx, ctx: ApplyCtx, pkgId: string, take: number, why
     packUnit: pkg.packUnit ?? null,
     qtys: [t],
     lotNo: pkg.lotNo,
+    supplierLot: pkg.supplierLot,
     rack: null,
     notes: `${t} ${ctx.unit} of ${pkg.code}: ${why}`,
     sourceType: 'SPLIT',

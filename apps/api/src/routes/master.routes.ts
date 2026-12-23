@@ -58,6 +58,7 @@ import { parameterValueClash } from '../lib/parameterValues'
 import {
   assertVersionFree,
   bomName,
+  bomColoursName,
   colourCostRows,
   costBom,
   materialByColour,
@@ -3552,6 +3553,12 @@ router.get('/routings', requirePermission(MODULE, 'view'), async (req, res) => {
   if (req.query.applies === 'STYLE') and.push({ styleId: { not: null } })
   else if (req.query.applies === 'CATEGORY') and.push({ styleId: null, category: { not: null } })
   else if (req.query.applies === 'ANY') and.push({ styleId: null, category: null })
+  // A garment type's routings (22 Dec 2026): its own, its styles', and those for any style — the ones to copy from first.
+  const garment = typeof req.query.garment === 'string' ? req.query.garment.trim() : ''
+  if (garment)
+    and.push({
+      OR: [{ category: { equals: garment, mode: 'insensitive' } }, { style: { category: { equals: garment, mode: 'insensitive' } } }, { styleId: null, category: null }],
+    })
   if (q) {
     and.push({
       OR: [
@@ -3806,6 +3813,8 @@ const bomInclude = {
       brandType: true,
       sizeGroupId: true,
       colors: true,
+      // Its garment type: a BOM to copy from is offered first among the same garment's (22 Dec 2026).
+      category: true,
       // In sampling or production: a sample's BOM is marked (16 Dec 2026, part 2).
       stage: true,
       brand: { select: { id: true, name: true } },
@@ -3846,7 +3855,8 @@ const bomInclude = {
     include: {
       componentItem: {
         // With its design and colour: several fabric items share a name.
-        select: { id: true, code: true, name: true, standardRate: true, uom: true, category: { include: { parent: true } }, ...ITEM_SHADE },
+        // Its parent (a colour variant's): copying a BOM matches a fabric to the new style's colours by it (22 Dec 2026).
+        select: { id: true, code: true, name: true, standardRate: true, uom: true, parentItemId: true, category: { include: { parent: true } }, ...ITEM_SHADE },
       },
       department: { select: { id: true, code: true, name: true } },
       sizes: {
@@ -4918,7 +4928,7 @@ router.patch(
       message: [
         mine.length
           ? `${after.style.code} v${after.version} is now the approved BOM for ${mine.join(', ')}.`
-          : `${bomName(after.style.code, after.color)} v${after.version} is now the approved BOM.`,
+          : `${bomColoursName(after.style.code, after)} v${after.version} is now the approved BOM.`,
         ...madeObsolete.map((o) => `v${o.version}${o.colours.length ? ` (${o.colours.join(', ')})` : ''} is obsolete now.`),
         ...split.map((o) => `v${o.version} stays approved for ${o.left.join(', ')}.`),
       ].join(' '),
@@ -5035,7 +5045,7 @@ router.patch(
           include: bomInclude,
         })
       })
-      message = `${bomName(after.style.code, after.color)} is priced at ₹${price.toLocaleString('en-IN')} a piece, a ${margin}% margin${before.colourCosts.length ? ', for every colour' : ''}.`
+      message = `${bomColoursName(after.style.code, after)} is priced at ₹${price.toLocaleString('en-IN')} a piece, a ${margin}% margin${before.colourCosts.length ? ', for every colour' : ''}.`
     }
 
     await writeAuditLog(req, {
@@ -5255,7 +5265,7 @@ router.delete('/bom/:id', requirePermission(MODULE, 'delete'), async (req: AuthR
 
   res.json({
     success: true,
-    message: `${bomName(before.style.code, before.color)} v${before.version} is obsolete now: it is not offered on new orders.`,
+    message: `${bomColoursName(before.style.code, before)} v${before.version} is obsolete now: it is not offered on new orders.`,
   })
 })
 

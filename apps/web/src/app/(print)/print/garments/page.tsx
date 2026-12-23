@@ -122,7 +122,7 @@ function GarmentLabel({ g, layout, codes, linkAddress }: { g: Label; layout: Tra
   return (
     <div className="sticker gm">
       <div className="gm-head">
-        <span className="gm-id" style={{ fontSize: d.id }}>{g.code}</span>
+        <span className="gm-id" style={{ fontSize: g.code.length > 12 ? `calc(${d.id} * 0.62)` : d.id }}>{g.code}</span>
         <span style={{ fontSize: d.brand, fontWeight: 600, ...clip }}>{g.brand}</span>
       </div>
       <div className="gm-body" style={{ gap: d.gap }}>
@@ -219,13 +219,16 @@ function RetailTag({ g, maker }: { g: Label; maker: Maker }) {
         {r?.ean ? (
           <Ean13 code={r.ean} width="38mm" height="13mm" />
         ) : (
-          <div style={{ ...tiny, border: '0.2mm dashed #999', padding: '1.5mm', textAlign: 'center' }}>No barcode yet</div>
+          // No GS1 prefix (23 Dec 2026): the piece's own code, read at a glance; the QR below carries it to a scanner.
+          <div style={{ fontSize: '6.4pt', fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 800, textAlign: 'center', letterSpacing: '.02em', wordBreak: 'break-all' }}>
+            {g.code}
+          </div>
         )}
       </div>
       <div className="rt-foot">
         <div style={{ flexShrink: 0, textAlign: 'center' }}>
-          <QrCode text={g.code} size="12mm" />
-          <div style={{ fontSize: '4.2pt', fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 700 }}>{g.code}</div>
+          <QrCode text={g.code} size={r?.ean ? '12mm' : '14mm'} />
+          {r?.ean && <div style={{ fontSize: '4.2pt', fontFamily: 'ui-monospace, Consolas, monospace', fontWeight: 700, wordBreak: 'break-all' }}>{g.code}</div>}
         </div>
         <div style={{ minWidth: 0, flex: 1 }}>
           {r?.composition && <div style={{ ...tiny, fontWeight: 700, ...clip }}>{r.composition}</div>}
@@ -421,7 +424,7 @@ function standardFace(g: Label, maker: Maker): StickerFace {
  */
 function Labels() {
   const params = useSearchParams()
-  const [data, setData] = useState<{ company: string; maker: Maker | null; linkAddress?: string | null; garments: Label[] } | null>(null)
+  const [data, setData] = useState<{ company: string; gs1?: boolean; maker: Maker | null; linkAddress?: string | null; garments: Label[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [layout, setLayout] = useState<Layout>('standard')
   const [codes, setCodes] = useState<Codes>('both')
@@ -438,7 +441,7 @@ function Labels() {
     }
     // The retail tag also brings each piece's MRP, barcode and care symbols.
     api
-      .get<{ data: { company: string; maker: Maker | null; linkAddress?: string | null; garments: Label[] } }>(`/garments/labels?${qs}${retail ? '&retail=1' : ''}${detail ? '&detail=1' : ''}${standard ? '&standard=1' : ''}`)
+      .get<{ data: { company: string; gs1?: boolean; maker: Maker | null; linkAddress?: string | null; garments: Label[] } }>(`/garments/labels?${qs}${retail ? '&retail=1' : ''}${detail ? '&detail=1' : ''}${standard ? '&standard=1' : ''}`)
       .then((r) => setData(r.data))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the garments.'))
     // The query string, and which tag is chosen, are the whole of what this page shows.
@@ -598,7 +601,7 @@ function Labels() {
           {data.garments.length} {data.garments.length === 1 ? 'label' : 'labels'}, {data.garments[0].code} to {data.garments[data.garments.length - 1].code}
           {reprints ? ` · ${reprints} printed before (same codes)` : ''}
         </span>
-        {retail && <RetailGaps garments={data.garments} />}
+        {retail && <RetailGaps garments={data.garments} gs1={Boolean(data.gs1)} />}
       </div>
       {layout === 'sheet' ? (
         sheets.map((page, i) => (
@@ -648,13 +651,14 @@ export default function PrintGarments() {
 }
 
 /** What a retail tag would print without: said before the print, so it can be put right first. */
-function RetailGaps({ garments }: { garments: Label[] }) {
+function RetailGaps({ garments, gs1 }: { garments: Label[]; gs1: boolean }) {
   const noMrp = garments.filter((g) => g.retail && g.retail.mrp == null).length
-  const noEan = garments.filter((g) => g.retail && !g.retail.ean).length
+  // Without a GS1 prefix a tag has no EAN-13 by design: it carries the piece's own code.
+  const noEan = gs1 ? garments.filter((g) => g.retail && !g.retail.ean).length : 0
   if (!noMrp && !noEan) return null
   return (
     <span style={{ color: '#b45309', fontSize: 12, fontWeight: 600 }}>
-      {[noMrp ? `${noMrp} without MRP (Masters → Styles)` : null, noEan ? `${noEan} without a barcode (Masters → Styles → Barcodes)` : null]
+      {[noMrp ? `${noMrp} without MRP (Masters → Styles & SKUs)` : null, noEan ? `${noEan} without a barcode (Masters → Styles & SKUs → MRP by size)` : null]
         .filter(Boolean)
         .join(' · ')}
     </span>

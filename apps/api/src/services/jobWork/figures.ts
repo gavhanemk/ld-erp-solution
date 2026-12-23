@@ -206,8 +206,10 @@ export function spreadOverChallans(
 export interface FigureChallan {
   qty: number
   challanDate: Date
-  /** Its GST return-by date (section 143); a year from sending when empty. */
+  /** Its GST return-by date (section 143); see gstReturnByOf when empty. */
   gstReturnBy: Date | null
+  /** Moulds, dies, screens and frames: no return-by date (R11). */
+  toolOrDie?: boolean
   /** Settled by receipts (used, unworked, process loss, damaged, lost) — in input units. */
   consumed: number
   /** Sent on to another job worker from it. */
@@ -301,6 +303,19 @@ const yearAfter = (d: Date) => {
 }
 
 /**
+ * A challan line's section 143 return-by date: none for moulds, dies, screens
+ * and frames (R11); else as saved when it was sent; on a line saved before the
+ * date was, a year from the challan (three for capital goods).
+ */
+export function gstReturnByOf(line: { gstReturnBy: Date | null; item?: { isToolOrDie?: boolean | null; type?: string | null } | null }, challanDate: Date): Date | null {
+  if (line.item?.isToolOrDie) return null
+  if (line.gstReturnBy) return line.gstReturnBy
+  const by = yearAfter(challanDate)
+  if (line.item?.type === 'FIXED_ASSET') by.setFullYear(by.getFullYear() + 2)
+  return by
+}
+
+/**
  * R17: an order line's (or a challan line's) figures, from its challan lines,
  * receipts and charges. Every report and screen counts from here, so they agree.
  */
@@ -311,8 +326,8 @@ export function lineFigures(i: { challans: FigureChallan[]; receipts: FigureRece
   const open = i.challans.filter((c) => c.qty - c.consumed - c.sentOnward > 0.0005)
   const oldest = open.reduce<Date | null>((m, c) => (!m || c.challanDate < m ? c.challanDate : m), null)
   const returnBy = open.reduce<Date | null>((m, c) => {
-    const by = c.gstReturnBy ?? yearAfter(c.challanDate)
-    return !m || by < m ? by : m
+    const by = gstReturnByOf({ gstReturnBy: c.gstReturnBy, item: { isToolOrDie: c.toolOrDie } }, c.challanDate)
+    return by && (!m || by < m) ? by : m
   }, null)
   const charges = i.charges.filter((c) => !c.waived)
   const pending = round3(Math.max(0, sent - settled))

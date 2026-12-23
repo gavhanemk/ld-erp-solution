@@ -1146,6 +1146,61 @@
     border-left: 0;
   }
 
+  /* The BOM window's finish (23 Dec 2026, the owner: "sharper, more premium and visually attractive … keep
+     the existing layout, structure, fields and workflow exactly the same", the navy, white, grey and teal as
+     they are). Only inside `.bom-sheet`, on top of the purchase windows' look: crisper panel edges and a
+     softer lift, a hairline under each panel's head, figures in the body typeface lined up by their digits,
+     the step you are on and a ticked colour lifted a little in teal, a crisper All colours / By colour switch. */
+  .bom-sheet .form-section {
+    box-shadow:
+      0 1px 2px hsl(215 30% 18% / 0.06),
+      0 8px 24px -12px hsl(215 30% 18% / 0.12);
+  }
+  .light .bom-sheet .form-section {
+    border-color: hsl(214 22% 86%);
+  }
+  .bom-sheet .form-section-head {
+    border-bottom-color: hsl(var(--border) / 0.75);
+  }
+  .bom-sheet .form-section-title {
+    letter-spacing: -0.01em;
+  }
+  .bom-sheet .form-section-icon {
+    box-shadow: inset 0 0 0 1px hsl(var(--primary) / 0.2);
+  }
+  .bom-sheet .bom-figure {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
+  }
+  .bom-sheet .bom-step {
+    box-shadow: 0 1px 2px hsl(215 30% 18% / 0.05);
+  }
+  .bom-sheet .bom-step-on {
+    background: hsl(var(--primary) / 0.05);
+    box-shadow: 0 4px 14px -6px hsl(var(--primary) / 0.35);
+  }
+  .bom-sheet .bom-step-dot {
+    box-shadow: 0 0 0 3px hsl(var(--primary) / 0.18);
+  }
+  .bom-sheet .bom-chip-on {
+    background: hsl(var(--primary) / 0.08);
+    box-shadow: 0 1px 2px hsl(var(--primary) / 0.18);
+  }
+  .bom-sheet .bom-seg {
+    background: hsl(var(--secondary));
+  }
+  .bom-sheet .bom-seg-on {
+    box-shadow:
+      0 1px 2px hsl(215 30% 18% / 0.1),
+      0 0 0 1px hsl(var(--border));
+  }
+  .bom-sheet .bom-tile {
+    box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.5);
+  }
+  .bom-sheet .bom-add {
+    box-shadow: 0 1px 2px hsl(var(--primary) / 0.15);
+  }
+
   /* Divider */
   .divider {
     @apply border-t border-border my-4;
@@ -1263,4 +1318,47 @@
   font-family: inherit;
   font-size: 11px;
   line-height: 1.3;
+}
+
+/* The routing window's steps (22 Dec 2026): one row of columns under a band of their names once the
+   box has room for them, labelled boxes two or four to a line below that. Asked of the box, not the
+   screen: the sidebar takes 260px of a laptop's width, and a breakpoint on the screen pushed a step's
+   last buttons out of the window. The lists open in a portal, so the box being a container moves none. */
+.route-steps {
+  container-type: inline-size;
+}
+.route-head {
+  display: none;
+}
+@container (min-width: 900px) {
+  .route-steps .route-cols {
+    grid-template-columns: 2.5rem minmax(7rem, 1fr) 8rem minmax(7rem, 1.2fr) minmax(7rem, 1.1fr) 4.75rem 9rem 6rem;
+  }
+  .route-steps .route-head {
+    display: grid;
+  }
+  .route-steps .route-cell {
+    grid-column: auto / span 1;
+  }
+  /* The column's name is in the band: each box keeps its label for a screen reader only. */
+  .route-steps .route-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+  /* A step's notes start under its process, past the step number. */
+  .route-steps .route-indent {
+    padding-left: 3.75rem;
+  }
+  /* The band is the box's top: the first step keeps square corners under it. */
+  .route-steps .route-rows > li:first-child {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
 }

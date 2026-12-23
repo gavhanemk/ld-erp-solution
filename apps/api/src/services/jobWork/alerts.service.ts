@@ -67,7 +67,10 @@ export async function jobWorkAlerts(db: Db, now = new Date()): Promise<JobWorkAl
     const n = lines.filter((l) => (l.figures.daysOut ?? 0) > band && (next == null || (l.figures.daysOut ?? 0) <= next)).length
     if (n) out.push({ key: `ageing-${band}`, tone: band === a1 ? 'warn' : 'bad', title: `Job work out over ${band} days`, message: `${plural(n, 'challan line')} out at job workers for over ${band} days${next ? ` (up to ${next})` : ''}.`, count: n, href: `${REPORT}job-workers` })
   }
-  const gstNear = lines.filter((l) => l.figures.returnBy && Math.floor((l.figures.returnBy.getTime() - now.getTime()) / 86_400_000) <= t.gstWarnDays)
+  // Moulds, dies, screens and frames have no return-by date (R11), whatever an old line says.
+  const near = lines.filter((l) => l.figures.returnBy && Math.floor((l.figures.returnBy.getTime() - now.getTime()) / 86_400_000) <= t.gstWarnDays)
+  const tools = near.length ? new Set((await db.jobWorkChallanLine.findMany({ where: { id: { in: near.map((l) => l.id) }, item: { isToolOrDie: true } }, select: { id: true } })).map((l) => l.id)) : new Set<string>()
+  const gstNear = near.filter((l) => !tools.has(l.id))
   if (gstNear.length) {
     const past = gstNear.filter((l) => l.figures.returnBy! < now).length
     out.push({ key: 'gst-near', tone: past ? 'bad' : 'warn', title: 'Job work near the GST return-by date', message: `${plural(gstNear.length, 'challan line')} within ${t.gstWarnDays} days of the GST return-by date${past ? `, ${past} already past it (deemed supply)` : ''}.`, count: gstNear.length, href: `${REPORT}gst` })
