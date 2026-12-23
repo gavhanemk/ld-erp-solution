@@ -38,7 +38,7 @@ import { auditExtended, auditSwitched, coloursOf, fgColourValues, itemAfterSave,
 import { assertNoVariantParents, canBecomeParent, changeVariants, deleteVariant, ensureStandardParameters, followValueName, nextValueCode, parametersOfCategory, variantsOf } from '../lib/variants'
 import { isFabricCategory, ITEM_SHADE, itemShadeText } from '../lib/fabric'
 import { bomNotYetApprovable } from '../lib/styleStage'
-import { withStyleSummary } from '../lib/styleSummary'
+import { styleColourRows, withStyleSummary } from '../lib/styleSummary'
 import { colourCheck, colourMaster, useMasterSpelling } from '../lib/styleColours'
 import {
   addUsedOnStyles,
@@ -1551,6 +1551,11 @@ router.get('/styles/routing-choices', readStyleForm, async (req, res) => {
     prisma.routing.findMany({ where: { styleId: null }, select: routingChoice, orderBy: [{ category: 'asc' }, { updatedAt: 'desc' }] }),
   ])
   res.json({ success: true, data: { own: own.map(choiceOf), shared: shared.map(choiceOf) } })
+})
+
+/** A style's colours, each with what its BOM gives it, its item and barcodes: the table opened under it on the list. */
+router.get('/styles/:id/colours', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
+  res.json({ success: true, data: await styleColourRows(prisma, req.params.id, maySeeCosts(req.user)) })
 })
 
 // How a style is saved lives in lib/styleSave, which a sample's style uses too (14 Dec 2026).

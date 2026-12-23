@@ -165,6 +165,22 @@ interface MasterTableProps<T> {
   onAddColour?: (row: Record<string, unknown>, colour: string) => void
   /** A page's own buttons for a row, first in its Actions (a style's Barcodes, 22 Dec 2026). Unset, every list is as before. */
   rowActions?: (row: T) => React.ReactNode
+  /**
+   * A panel of the page's own that opens under a row, across the whole list (a style's colours, 23 Dec 2026).
+   * Unlike subRows it has columns of its own. Which rows are open is the page's, so a cell can open one too.
+   * Unset, every list is as before.
+   */
+  expand?: ExpandRows<T>
+}
+
+export interface ExpandRows<T> {
+  /** Whether the row has anything to open: a row without has no arrow. */
+  can: (row: T) => boolean
+  isOpen: (row: T) => boolean
+  toggle: (row: T) => void
+  /** The arrow's words for a screen reader: "Show the colours of LD-SH-2601". */
+  label: (row: T, open: boolean) => string
+  render: (row: T) => React.ReactNode
 }
 
 export interface SubRows<T> {
@@ -210,6 +226,7 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
   subRows,
   onAddColour,
   rowActions,
+  expand,
 }: MasterTableProps<T>) {
   const [rows, setRows] = useState<T[]>([])
   const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 })
@@ -575,11 +592,25 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
                 .filter(Boolean)
                 .join(' ')}
             >
-              {c === 0 && subRows ? (
+              {c === 0 && (subRows || expand) ? (
                 <div className={`flex items-start gap-1 ${sub ? 'pl-7' : ''}`}>
                   {sub ? (
                     <CornerDownRight size={13} className="text-muted-foreground mt-0.5 shrink-0" aria-hidden />
-                  ) : own > 0 ? (
+                  ) : expand && expand.can(row) ? (
+                    <button
+                      type="button"
+                      className="text-muted-foreground hover:text-foreground -ml-1 shrink-0 rounded p-0.5"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        expand.toggle(row)
+                      }}
+                      aria-expanded={expand.isOpen(row)}
+                      aria-label={expand.label(row, expand.isOpen(row))}
+                      title={expand.label(row, expand.isOpen(row))}
+                    >
+                      {expand.isOpen(row) ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    </button>
+                  ) : subRows && own > 0 ? (
                     <button
                       type="button"
                       className="text-muted-foreground hover:text-foreground -ml-1 shrink-0 rounded p-0.5"
@@ -895,6 +926,15 @@ export function MasterTable<T extends { id: string; isActive?: boolean }>({
                 const span = columns.length + (editable ? 1 : 0)
                 return [
                   renderRow(row, i, false),
+                  ...(expand && expand.can(row) && expand.isOpen(row)
+                    ? [
+                        <tr key={`${row.id}-panel`} data-panel-row>
+                          <td colSpan={span} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                            {expand.render(row)}
+                          </td>
+                        </tr>,
+                      ]
+                    : []),
                   ...(open && !under
                     ? [
                         <tr key={`${row.id}-loading`}>

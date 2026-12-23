@@ -1,9 +1,10 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { FileSpreadsheet, IndianRupee, Route } from 'lucide-react'
 import { StyleBarcodesDialog } from '@/components/masters/StyleBarcodesDialog'
-import { ActiveBadge, MasterTable, type Column, type FilterDef } from '@/components/masters/MasterTable'
+import { ActiveBadge, MasterTable, type Column, type ExpandRows, type FilterDef } from '@/components/masters/MasterTable'
+import { StyleColoursPanel } from '@/components/masters/StyleColoursPanel'
 import { BRAND_LABEL, styleFormFields } from '@/components/masters/styleFormFields'
 import { ImportStylesDialog } from '@/components/masters/ImportStylesDialog'
 import { StyleColourCheck } from '@/components/masters/StyleColourCheck'
@@ -69,8 +70,8 @@ const FOLLOWS: Record<string, string> = {
   CATEGORY: "its garment type's routing",
   ANY: 'the routing for any style',
 }
-/** Colour chips shown before "+N more", so a style in many colours keeps a row of a sensible height. */
-const CHIPS = 6
+/** Colours named in the row before "+N more", so a style in many colours keeps a row of a sensible height. */
+const NAMED_COLOURS = 4
 
 /*
  * The list's columns, laid out again (23 Dec 2026, the owner: the table must show what matters, as the other
@@ -78,9 +79,9 @@ const CHIPS = 6
  * only when it is still in sampling (Production on every row said nothing); collar, sleeve and fit under the
  * garment, its season as a tag; the fabric's code and GSM under it; the run's sizes; every colour by name; the BOM,
  * how many colours it covers and the routing; then cost, price and MRP — cost and price only for those who may see
- * costs, as on the BOM screens.
+ * costs, as on the BOM screens. Each colour's own details are in the table that opens under the row.
  */
-function styleColumns(seesCosts: boolean): Column<Style>[] {
+function styleColumns(seesCosts: boolean, openColours: (s: Style) => void): Column<Style>[] {
   return [
     {
       key: 'code',
@@ -176,21 +177,33 @@ function styleColumns(seesCosts: boolean): Column<Style>[] {
       render: (s) => {
         const colours = (s.colors ?? []).filter((c) => c.trim())
         if (!colours.length) return <span className="text-[13px] text-amber-600">No colours</span>
-        const shown = colours.length > CHIPS ? colours.slice(0, CHIPS - 1) : colours
+        // A few by name; the rest — fifty or more on some styles — in the colour table under the row.
+        const shown = colours.length > NAMED_COLOURS ? colours.slice(0, NAMED_COLOURS - 1) : colours
         const more = colours.length - shown.length
         return (
-          <div className="flex min-w-[6.5rem] max-w-[11rem] flex-wrap gap-x-2.5 gap-y-0.5 text-[13px] leading-snug">
-            {shown.map((c) => (
-              <span key={c} className="inline-flex items-center gap-1 whitespace-nowrap">
-                <span className="border-border h-2.5 w-2.5 shrink-0 rounded-full border" style={{ background: swatchOf(c) ?? NO_SWATCH }} aria-hidden />
-                {c}
-              </span>
-            ))}
-            {more > 0 && (
-              <span className="text-muted-foreground whitespace-nowrap" title={colours.slice(shown.length).join(', ')}>
-                +{more} more
-              </span>
-            )}
+          <div className="min-w-[6.5rem] max-w-[11rem] text-[13px] leading-snug">
+            {more > 0 && <div className="text-muted-foreground">{colours.length} colours</div>}
+            <div className="flex flex-wrap gap-x-2.5 gap-y-0.5">
+              {shown.map((c) => (
+                <span key={c} className="inline-flex items-center gap-1 whitespace-nowrap">
+                  <span className="border-border h-2.5 w-2.5 shrink-0 rounded-full border" style={{ background: swatchOf(c) ?? NO_SWATCH }} aria-hidden />
+                  {c}
+                </span>
+              ))}
+              {more > 0 && (
+                <button
+                  type="button"
+                  className="text-primary whitespace-nowrap hover:underline"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    openColours(s)
+                  }}
+                  title="Show every colour in a table under the style"
+                >
+                  +{more} more
+                </button>
+              )}
+            </div>
           </div>
         )
       },
@@ -299,7 +312,29 @@ export default function StylesPage() {
   // Bumped when a style is saved, so the colour check reads the styles again.
   const [checkKey, setCheckKey] = useState(0)
   const seesCosts = can('masters.costing', 'view')
-  const columns = useMemo(() => styleColumns(seesCosts), [seesCosts])
+  // The styles whose colour table is open under their row: the arrow opens and closes one, "+N more" opens it.
+  const [openIds, setOpenIds] = useState<ReadonlySet<string>>(new Set())
+  const setOpen = useCallback((s: Style, open: boolean) => {
+    setOpenIds((prev) => {
+      if (prev.has(s.id) === open) return prev
+      const next = new Set(prev)
+      if (open) next.add(s.id)
+      else next.delete(s.id)
+      return next
+    })
+  }, [])
+  const columns = useMemo(() => styleColumns(seesCosts, (s) => setOpen(s, true)), [seesCosts, setOpen])
+  const expand = useMemo<ExpandRows<Style>>(
+    () => ({
+      can: (s) => (s.colors ?? []).some((c) => c.trim()),
+      isOpen: (s) => openIds.has(s.id),
+      toggle: (s) => setOpen(s, !openIds.has(s.id)),
+      label: (s, open) => `${open ? 'Hide' : 'Show'} the colours of ${s.code}`,
+      // Read again when its colours change on the form.
+      render: (s) => <StyleColoursPanel key={`${s.id}|${s.colors.join('|')}`} styleId={s.id} />,
+    }),
+    [openIds, setOpen],
+  )
 
   // A style's MRP by size (23 Dec 2026), one press from its row: first among its actions.
   const barcodesButton = (s: Style) => (
@@ -324,6 +359,7 @@ export default function StylesPage() {
         entityName="Style"
         resource="styles"
         columns={columns}
+        expand={expand}
         rowActions={barcodesButton}
         formFields={styleFormFields}
         formColumns={4}
