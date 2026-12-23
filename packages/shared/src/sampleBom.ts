@@ -42,7 +42,8 @@ export function bomColours(b: Pick<BomForSample, 'colors' | 'color'>): string[] 
  * round makes gives a row for every colour; otherwise a row for each of its
  * colours the round makes. A row found again (same BOM, material, colour and
  * part) keeps its id and what was set for this sample: where it comes from,
- * a quantity typed by hand and why, the rate expected and remarks.
+ * a quantity typed by hand and why, and remarks. Its expected rate is the BOM
+ * line's, unless the line has none (LD-547).
  */
 export function materialsFromBoms(
   spec: Pick<SampleSpecification, 'colours'>,
@@ -65,16 +66,24 @@ export function materialsFromBoms(
       for (const colour of lineColours) {
         const component = line.component?.trim() || line.categoryName?.trim() || 'Material'
         const sizeQty = line.sizes.length ? Object.fromEntries(line.sizes.map((z) => [z.sizeId, Number(z.qtyPerUnit)])) : null
-        const at = previous.findIndex(
-          (p, i) =>
-            !taken.has(i) &&
-            (p.bomId ?? null) === bom.id &&
-            p.itemId === line.componentItemId &&
-            (p.colour ?? '').toLowerCase() === (colour ?? '').toLowerCase() &&
-            p.component.trim().toLowerCase() === component.toLowerCase()
+        const same = (p: SampleBomLine) =>
+          (p.bomId ?? null) === bom.id &&
+          p.itemId === line.componentItemId &&
+          p.component.trim().toLowerCase() === component.toLowerCase()
+        let at = previous.findIndex(
+          (p, i) => !taken.has(i) && same(p) && (p.colour ?? '').toLowerCase() === (colour ?? '').toLowerCase()
         )
+        // A round that gains or loses colours turns its "every colour" rows into one-colour
+        // rows, or back: still the same rows (LD-547). The first keeps the row; a row it
+        // splits into keeps what was set on it, but not a quantity typed for the whole.
+        if (at < 0) at = previous.findIndex((p, i) => !taken.has(i) && same(p) && (!p.colour || !colour))
+        const split = at < 0 ? previous.find((p) => same(p) && (!p.colour || !colour)) ?? null : null
         const was = at >= 0 ? previous[at] : null
         if (at >= 0) taken.add(at)
+        const kept = was ?? split
+        // The rate is the BOM line's, so it follows the BOM; one typed here stands only
+        // where the BOM line has none (Masters saves a missing rate as 0) (LD-547).
+        const bomRate = line.unitCost !== null && Number(line.unitCost) > 0 ? Number(line.unitCost) : null
         out.push({
           ...(was?.id ? { id: was.id } : {}),
           component,
@@ -86,9 +95,9 @@ export function materialsFromBoms(
           requiredQty: was?.requiredOverride ? was.requiredQty : 0,
           requiredOverride: was?.requiredOverride ?? false,
           overrideReason: was?.requiredOverride ? was.overrideReason : '',
-          source: was?.source ?? 'PURCHASE',
-          estRate: was?.estRate ?? (line.unitCost === null ? null : Number(line.unitCost)),
-          remarks: was?.remarks ?? '',
+          source: kept?.source ?? 'PURCHASE',
+          estRate: bomRate ?? kept?.estRate ?? null,
+          remarks: kept?.remarks ?? '',
           bomId: bom.id,
           sizeQty,
         })

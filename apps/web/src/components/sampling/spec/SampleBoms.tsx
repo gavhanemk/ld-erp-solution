@@ -1,9 +1,10 @@
 'use client'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Layers, Pencil, Plus, X } from 'lucide-react'
 import { bomColours, type SampleRequestStyle, type SampleRoundBom } from '@ld-erp/shared'
-import { api, apiErrorMessage, can } from '@/lib/api'
+import { api, apiErrorMessage, can, type Paginated } from '@/lib/api'
 import { Section } from '@/components/purchase/Section'
+import { SmartSelect } from '@/components/ui/SmartSelect'
 import { BomFormDialog, type Bom } from '@/components/masters/BomFormDialog'
 import type { SampleBomInfo } from '../types'
 import type { SpecDraft } from '../specRules'
@@ -15,17 +16,22 @@ import type { SpecDraft } from '../specRules'
  * its rows ("For this sample", below) are built from their lines by the
  * server. Making or changing a BOM needs Masters → BOM rights; anyone else
  * sees them read only.
+ *
+ * The BOM list is saved on its own (LD-547, 22 Dec 2026): a BOM made here joins
+ * the round however unfinished the rest of the draft is, and a BOM of the
+ * style that is on no round yet (made in Masters, or left by a save that
+ * failed) can be added from the list.
  */
 export function SampleBoms({
   draft,
-  saveWith,
+  changeBoms,
   requestStyle,
   bomsById,
   madeColours,
 }: {
   draft: SpecDraft
-  /** Saves the draft with these BOMs, so the rows are rebuilt from them. */
-  saveWith: (d: SpecDraft) => Promise<void>
+  /** Saves the round's BOM list on its own; its rows are rebuilt from them. Throws the refusal. */
+  changeBoms: (boms: SampleRoundBom[]) => Promise<void>
   requestStyle: SampleRequestStyle | null
   bomsById: Record<string, SampleBomInfo>
   /** The colours this round makes: with pieces. */
@@ -38,15 +44,47 @@ export function SampleBoms({
     draft.boms.some((b) => !b.colours.length || b.colours.some((x) => x.toLowerCase() === c.toLowerCase()))
   const uncovered = madeColours.filter((c) => !covered(c))
 
-  const refOf = (bom: Bom): SampleRoundBom => ({
+  // The style's BOMs on no round yet, offered to add: in use, not retired.
+  const [spare, setSpare] = useState<Bom[]>([])
+  const [picked, setPicked] = useState('')
+  const onRound = draft.boms.map((b) => b.bomId).join(',')
+  const styleId = requestStyle?.id ?? ''
+  const [listed, setListed] = useState(0)
+  useEffect(() => {
+    if (!canBom || !styleId) return setSpare([])
+    let live = true
+    api
+      .get<Paginated<Bom>>(`/masters/bom?styleId=${encodeURIComponent(styleId)}&active=true&status=DRAFT,APPROVED&limit=200`, { fresh: true })
+      .then((res) => {
+        if (!live) return
+        const taken = new Set(onRound.split(','))
+        setSpare(res.data.filter((b) => !taken.has(b.id)))
+      })
+      .catch(() => live && setSpare([]))
+    return () => {
+      live = false
+    }
+  }, [canBom, styleId, onRound, listed])
+
+  const refOf = (bom: Pick<Bom, 'id' | 'version' | 'colors' | 'color'>): SampleRoundBom => ({
     bomId: bom.id,
     version: bom.version,
     colours: bomColours({ colors: bom.colors ?? [], color: bom.color }),
   })
+  const change = async (boms: SampleRoundBom[], failed: string) => {
+    setError('')
+    try {
+      await changeBoms(boms)
+    } catch (e) {
+      setError(apiErrorMessage(e, failed))
+    } finally {
+      setListed((n) => n + 1)
+    }
+  }
   // A BOM saved from here joins the round, in place of the one it was made from (a new version).
-  const useBom = async (bom: Bom, from: string | null) => {
+  const useBom = (bom: Bom, from: string | null) => {
     const kept = draft.boms.filter((b) => b.bomId !== bom.id && b.bomId !== from)
-    await saveWith({ ...draft, boms: [...kept, refOf(bom)] })
+    return change([...kept, refOf(bom)], `v${bom.version} is saved in Masters, but could not join this round. Add it from the list below.`)
   }
   const edit = async (bomId: string) => {
     setError('')
@@ -56,6 +94,10 @@ export function SampleBoms({
     } catch (e) {
       setError(apiErrorMessage(e, 'The BOM could not be opened. Try again.'))
     }
+  }
+  const coloursOf = (b: Pick<Bom, 'colors' | 'color'>) => {
+    const list = bomColours({ colors: b.colors ?? [], color: b.color })
+    return list.length ? list.join(', ') : 'Every colour'
   }
 
   return (
@@ -97,7 +139,8 @@ export function SampleBoms({
                   type="button"
                   className="btn-ghost h-8 px-2 text-xs"
                   title="Take this BOM off the round"
-                  onClick={() => void saveWith({ ...draft, boms: draft.boms.filter((x) => x.bomId !== ref.bomId) })}
+                  aria-label={`Take BOM v${b?.version ?? ref.version} off the round`}
+                  onClick={() => void change(draft.boms.filter((x) => x.bomId !== ref.bomId), 'The BOM could not be taken off. Try again.')}
                 >
                   <X size={13} />
                 </button>
@@ -111,6 +154,37 @@ export function SampleBoms({
             {canBom ? ' Make a BOM for them, or add them to one.' : ''}
           </p>
         )}
+        {canBom && spare.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 text-sm" data-sample-bom-spare>
+            <span className="text-muted-foreground">Already in Masters for this style:</span>
+            <SmartSelect
+              className="form-input h-8 w-auto min-w-[14rem] text-sm"
+              value={picked}
+              aria-label="A BOM of this style that is on no round yet"
+              onChange={(e) => setPicked(e.target.value)}
+            >
+              <option value="">Pick a BOM…</option>
+              {spare.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {`v${b.version} · ${coloursOf(b)} · ${b.status === 'APPROVED' ? 'Approved' : 'Draft'}`}
+                </option>
+              ))}
+            </SmartSelect>
+            <button
+              type="button"
+              className="btn-secondary h-8 px-3 text-xs"
+              disabled={!picked}
+              onClick={() => {
+                const bom = spare.find((b) => b.id === picked)
+                if (!bom) return
+                setPicked('')
+                void change([...draft.boms, refOf(bom)], 'The BOM could not be added. Try again.')
+              }}
+            >
+              Add to this round
+            </button>
+          </div>
+        )}
         {!canBom && <p className="text-muted-foreground text-xs">Making or changing the BOM needs Masters → BOM rights.</p>}
         {error && <p className="text-sm text-red-500">{error}</p>}
       </div>
@@ -121,10 +195,15 @@ export function SampleBoms({
           presetStyle={{ id: requestStyle.id, code: requestStyle.code, name: requestStyle.name, colors: requestStyle.colors, sizeGroupId: requestStyle.sizeGroupId }}
           lockStyle
           forSample
-          presetColours={uncovered.length ? uncovered : madeColours}
+          // Only the colours with no BOM yet (LD-547): with every colour covered, the colours
+          // are picked, so a new BOM does not put a colour in two BOMs without anyone choosing it.
+          presetColours={uncovered}
           onSavedBom={(bom) => void useBom(bom, form.from)}
           onSaved={() => undefined}
-          onClose={() => setForm(null)}
+          onClose={() => {
+            setForm(null)
+            setListed((n) => n + 1)
+          }}
         />
       )}
     </Section>

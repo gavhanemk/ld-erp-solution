@@ -18,7 +18,7 @@ import { NewItemDialog } from '@/components/purchase/NewItemDialog'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { ITEM_TYPE_LABEL } from '@/components/masters/itemFormFields'
-import type { Lookups } from '../types'
+import type { Lookups, SampleBomInfo } from '../types'
 import {
   duplicateLines,
   itemNamed,
@@ -63,6 +63,7 @@ export function MaterialsTab({
   hasBuyer,
   gaps,
   fromBom = false,
+  bomsById = {},
 }: {
   /**
    * The rows come from the round's Masters BOMs (16 Dec 2026, part 2): what a
@@ -70,6 +71,8 @@ export function MaterialsTab({
    * here — a quantity by hand, where it comes from, the rate expected, remarks.
    */
   fromBom?: boolean
+  /** The round's BOMs: a row whose BOM line has a rate shows that rate, changed on the BOM (LD-547). */
+  bomsById?: Record<string, SampleBomInfo>
   draft: SpecDraft
   update: Update
   /** The specification as it would be saved: what the quantities are worked out from. */
@@ -95,6 +98,10 @@ export function MaterialsTab({
   // Each repeated line, by its place in the saved list, with why.
   const twice = duplicateLines(spec.materials)
   const cost = materialCost(spec)
+
+  // A row from a BOM line with a rate shows that rate: the BOM is where it is changed (LD-547).
+  const bomRated = (l: EditLine) =>
+    !!l.bomId && !!bomsById[l.bomId]?.lines.some((x) => x.componentItemId === l.itemId && x.rated)
 
   const setLine = (key: string, patch: Partial<EditLine>) =>
     update((d) => ({ ...d, lines: d.lines.map((l) => (l.key === key ? { ...l, ...patch } : l)) }))
@@ -481,10 +488,13 @@ export function MaterialsTab({
                           !buyerSends && item?.standardRate != null ? `std ${item.standardRate}` : '—'
                         }
                         value={l.estRate}
+                        disabled={bomRated(l)}
                         title={
                           buyerSends
                             ? 'The buyer sends it, so it is not in the estimated cost'
-                            : line && lineCost(line, spec) !== null
+                            : bomRated(l)
+                              ? 'The BOM line’s rate. Change it on the BOM.'
+                              : line && lineCost(line, spec) !== null
                               ? `${formatRupees(lineCost(line, spec))} for this line`
                               : 'What we expect to pay for one unit, before anything is bought'
                         }

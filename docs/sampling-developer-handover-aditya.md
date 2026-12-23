@@ -275,20 +275,20 @@ These were applied to live on 16 Dec 2026, before the PR. A backup was taken fir
 
 **Deferred small issues (safe to pick up)**
 
-*Sample BOM*
-1. Two BOMs covering the same colour with the same item fail the draft save with "Line N" (`DUPLICATE_MATERIAL`) before the plainer "in two BOMs" message. "Make a BOM" presets every colour once all are covered.
-2. A row's expected rate stops following the BOM's rate after the first build.
-3. In a one-colour round, rows are "every colour"; adding a second colour re-keys them and loses their settings.
-4. `MAKE_SAMPLE_BOM`:
-   - can write zero-quantity lines;
-   - sets no header `totalCost`;
-   - doesn't check for a version clash;
-   - writes no Masters audit row;
-   - some typed settings don't carry over;
-   - lines for a 0-piece colour are dropped silently.
-5. A size-run change doesn't check draft BOMs' per-size quantities.
-6. If the form's copy-then-save fails, an unused next version is left behind. A new BOM joins the round only through a draft save.
-7. The handover message for an inactive own BOM says "Pick an approved BOM".
+*Sample BOM* — items 1–7 fixed in LD-547 (22 Dec 2026). Each has a check in `tools/check-sample-bom.cjs`.
+1. ~~Two BOMs covering the same colour fail the draft save with "Line N".~~ The draft saves; release names the colour ("White is in two BOMs"). Rows built from BOMs are left out of `repeatedBomLines`. "Make a BOM" presets only the colours with no BOM yet, so with every colour covered the colours are picked.
+2. ~~A row's expected rate stops following the BOM's rate.~~ A row's expected rate is its BOM line's rate whenever the line has one (Masters saves a missing rate as 0). A typed rate stands only where the line has none. The rate box is read only for such rows, and `bomsById` lines carry `rated` (not the rate).
+3. ~~Adding a second colour loses the row settings.~~ A row whose colour scope changes ("every colour" ↔ one colour) is found again and keeps its id and settings. A row it splits into keeps source and remarks, but not a quantity typed for the whole.
+4. ~~`MAKE_SAMPLE_BOM` gaps.~~ It now:
+   - refuses lines with no quantity, naming them;
+   - prices and costs the BOM with `bom.service` (header total and cost per piece);
+   - picks a version no BOM of any of its colours has, under Masters' lock;
+   - writes the Masters audit rows;
+   - keeps every typed setting on every row its BOMs give;
+   - warns, naming them, when lines for a 0-piece colour are left out.
+5. ~~A size-run change ignores draft BOMs.~~ `UPDATE_STYLE` follows the Masters rules: the run stays while a live BOM gives quantities by size (`STYLE_SIZE_RUN_IN_USE`), and a colour stays while a live BOM is for it (`STYLE_COLOUR_IN_USE`).
+6. ~~Copy-then-save leaves a version behind; a BOM joins only through a draft save.~~ The BOM form saves a new version in one call: create with `copiedFromId`, which either makes it or refuses it whole. Masters' create now treats an explicit `null` routing or base size as "none". A BOM joins the round by saving the BOM list alone (`SAVE_DRAFT {boms}`), so the rest of the draft stays as typed. The BOM panel offers the style's BOMs that are on no round ("Already in Masters for this style").
+7. ~~"Pick an approved BOM" for an obsolete own BOM.~~ Handover now says "White was made from v1.0, which is obsolete in Masters now…", or that it was deleted.
 
 *Part 1*
 8. Linking style B straight over style A leaves the grid empty.

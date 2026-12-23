@@ -353,7 +353,15 @@ export interface SampleBomInfo {
   colors: string[]
   color: string | null
   sampleRecord: boolean
-  lines: Array<{ componentItemId: string; itemName: string; component: string | null; qtyPerUnit: number; wastagePercent: number }>
+  lines: Array<{
+    componentItemId: string
+    itemName: string
+    component: string | null
+    qtyPerUnit: number
+    wastagePercent: number
+    /** Whether the line has a rate: a sample row from it then shows that rate (LD-547). */
+    rated?: boolean
+  }>
 }
 export interface SampleRequest {
   /** The Masters BOMs its rounds are made from, by id (16 Dec 2026, part 2). */

@@ -337,7 +337,190 @@ async function main() {
     assert.equal(row.style.stage, 'DEVELOPMENT')
   })
 
-  // ── Later checks (tasks 3, 6, 7) ────────────────────────────────────────────
+  // ── LD-547: the sample BOM gaps (handover of 16 Dec 2026, §8 items 1–7) ─────
+  // 1. A colour in two BOMs: the draft saves, and release names the colour, not a line.
+  const twice = await styled()
+  const twiceAll = (await bomFor(twice.styleId, ['White', 'Navy'], [bomLine('sample-fabric', 1.5)])).body.data
+  const twiceWhite = (await bomFor(twice.styleId, ['White'], [bomLine('sample-fabric', 1.4)])).body.data
+  const twiceRefs = [ref(twiceAll, ['White', 'Navy']), ref(twiceWhite, ['White'])]
+  const twiceSaved = await act(twice.id, 'SAVE_DRAFT', { colours: twoColours, boms: twiceRefs })
+  const twiceRelease = await act(twice.id, 'RELEASE', fullSpec(twice.styleId, { boms: twiceRefs }))
+  check('a colour in two BOMs saves as a draft, and release names the colour', () => {
+    assert.equal(twiceSaved.status, 200, JSON.stringify(twiceSaved.body))
+    assert.notEqual(twiceRelease.status, 200, JSON.stringify(twiceRelease.body))
+    assert.match(twiceRelease.body.message, /White is in two BOMs/)
+  })
+
+  // 2. A row's expected rate is its BOM line's rate, however often the BOM changes.
+  const rated = await styled()
+  const ratedBom = (await bomFor(rated.styleId, ['White', 'Navy'], [bomLine('sample-fabric', 1.5, 100)])).body.data
+  const ratedSaved = await act(rated.id, 'SAVE_DRAFT', { colours: twoColours, boms: [ref(ratedBom, ['White', 'Navy'])] })
+  const ratedFirst = newest(ratedSaved.body.data).materials[0]
+  await call('PATCH', `/masters/bom/${ratedBom.id}`, { lines: [{ ...bomLine('sample-fabric', 1.5, 125), sortOrder: 0 }] })
+  const ratedFollowed = await act(rated.id, 'SAVE_DRAFT', {})
+  const ratedTyped = await act(rated.id, 'SAVE_DRAFT', {
+    materials: [{ ...newest(ratedFollowed.body.data).specification.materials[0], estRate: 90 }],
+  })
+  check('a row’s expected rate follows its BOM line’s rate', () => {
+    assert.equal(Number(ratedFirst.estRate), 100)
+    assert.equal(Number(newest(ratedFollowed.body.data).materials[0].estRate), 125)
+    assert.equal(ratedTyped.status, 200, JSON.stringify(ratedTyped.body))
+    assert.equal(Number(newest(ratedTyped.body.data).materials[0].estRate), 125)
+  })
+
+  // 3. A one-colour round's rows are for every colour; a second colour keeps what was set on them.
+  const grown = await styled()
+  const grownBom = (await bomFor(grown.styleId, ['White'], [bomLine('sample-fabric', 1.5)])).body.data
+  const whiteMade = [
+    { colour: 'White', sizes: [{ sizeId: M, qty: 2 }] },
+    { colour: 'Navy', sizes: [{ sizeId: M, qty: 0 }] },
+  ]
+  const grownSaved = await act(grown.id, 'SAVE_DRAFT', { colours: whiteMade, boms: [ref(grownBom, ['White'])] })
+  const grownRow = newest(grownSaved.body.data).specification.materials[0]
+  await act(grown.id, 'SAVE_DRAFT', { materials: [{ ...grownRow, source: 'STORE', remarks: 'Roll 9' }] })
+  const grownTwo = await act(grown.id, 'SAVE_DRAFT', { colours: twoColours })
+  check('a second colour added to a one-colour round keeps its rows’ settings', () => {
+    assert.equal(grownRow.colour, null)
+    assert.equal(grownTwo.status, 200, JSON.stringify(grownTwo.body))
+    const rows = newest(grownTwo.body.data).materials
+    assert.deepEqual(rows.map((r) => [r.id, r.colour, r.source, r.remarks]), [[grownRow.id, 'White', 'STORE', 'Roll 9']])
+  })
+
+  // 4. Making the BOM from typed lines, as Masters makes one.
+  const zeroed = await styled()
+  await act(zeroed.id, 'SAVE_DRAFT', {
+    colours: twoColours,
+    materials: [typedLine('sample-fabric', 'Body', 1.5), typedLine('sample-button', 'Front', 0)],
+  })
+  const zeroMade = await act(zeroed.id, 'MAKE_SAMPLE_BOM', {})
+  const zeroBoms = await db.bOM.count({ where: { styleId: zeroed.styleId } })
+  check('a typed line with no quantity is named, and no BOM is made', () => {
+    assert.notEqual(zeroMade.status, 200, JSON.stringify(zeroMade.body))
+    assert.match(zeroMade.body.message, /Line 2/)
+    assert.equal(zeroBoms, 0)
+  })
+  const clashing = await styled()
+  const navyOwn = (await bomFor(clashing.styleId, ['Navy'], [bomLine('sample-fabric', 1.2)])).body.data
+  await act(clashing.id, 'SAVE_DRAFT', { colours: twoColours, materials: [typedLine('sample-fabric', 'Body', 1.5)] })
+  const clashMade = await act(clashing.id, 'MAKE_SAMPLE_BOM', {})
+  const madeBom =
+    clashMade.status === 200
+      ? await db.bOM.findUnique({ where: { id: newest(clashMade.body.data).specification.boms[0].bomId } })
+      : null
+  check('a BOM made from typed lines takes a version no other BOM of its colours has', () => {
+    assert.equal(clashMade.status, 200, JSON.stringify(clashMade.body))
+    assert.notEqual(madeBom.version, navyOwn.version)
+  })
+  check('a BOM made from typed lines carries its cost, as Masters works it out', () => {
+    assert.equal(Number(madeBom.totalCost), 120)
+    assert.equal(Number(madeBom.costPerPiece), 120)
+  })
+  const madeAudit = madeBom ? await db.auditLog.count({ where: { entityType: 'BOM', entityId: madeBom.id } }) : 0
+  check('a BOM made from typed lines is in the Masters audit', () => assert.ok(madeAudit > 0))
+  const carried = await styled()
+  await act(carried.id, 'SAVE_DRAFT', {
+    colours: twoColours,
+    materials: [
+      { ...typedLine('sample-fabric', '', 1.5), source: 'STORE', remarks: 'Roll 4' },
+      { ...typedLine('sample-button', 'Front', 6, 'Navy'), remarks: 'Horn' },
+    ],
+  })
+  const carriedMade = await act(carried.id, 'MAKE_SAMPLE_BOM', {})
+  check('what was set on typed lines stays on every row their BOMs give', () => {
+    assert.equal(carriedMade.status, 200, JSON.stringify(carriedMade.body))
+    const rows = newest(carriedMade.body.data).materials
+      .map((r) => [r.itemId, r.colour, r.source, r.remarks])
+      .sort((a, b) => `${a[0]}${a[1]}`.localeCompare(`${b[0]}${b[1]}`))
+    assert.deepEqual(rows, [
+      ['sample-button', 'Navy', 'PURCHASE', 'Horn'],
+      ['sample-fabric', 'Navy', 'STORE', 'Roll 4'],
+      ['sample-fabric', 'White', 'STORE', 'Roll 4'],
+    ])
+  })
+  const unmade = await styled()
+  await act(unmade.id, 'SAVE_DRAFT', {
+    colours: whiteMade,
+    materials: [typedLine('sample-fabric', 'Body', 1.5), typedLine('sample-button', 'Front', 6, 'Navy')],
+  })
+  const unmadeMade = await act(unmade.id, 'MAKE_SAMPLE_BOM', {})
+  check('lines for a colour with no pieces are named when they are left out', () => {
+    assert.equal(unmadeMade.status, 200, JSON.stringify(unmadeMade.body))
+    assert.match((unmadeMade.body.warnings ?? []).join(' '), /Navy/)
+  })
+
+  // 5. A style change from the sample keeps its draft BOMs true, by the Masters rules.
+  const sized = await styled()
+  const sizedBom = await bomFor(sized.styleId, ['White', 'Navy'], [bomLine('sample-fabric', 1.5, 100, { sizes: [{ sizeId: M, qtyPerUnit: 1.6 }] })])
+  const runMoved = await act(sized.id, 'UPDATE_STYLE', { sizeGroupId: 'sample-chest-sizes' })
+  check('a size run is not changed under a BOM with quantities by size', () => {
+    assert.equal(sizedBom.status, 201, JSON.stringify(sizedBom.body))
+    assert.notEqual(runMoved.status, 200, JSON.stringify(runMoved.body))
+    assert.equal(runMoved.body.code, 'STYLE_SIZE_RUN_IN_USE')
+  })
+  const coloured = await styled()
+  await bomFor(coloured.styleId, ['Navy'], [bomLine('sample-fabric', 1.5)])
+  const navyOff = await act(coloured.id, 'UPDATE_STYLE', { colors: ['White'] })
+  check('a colour is not taken off the style while a BOM is for it', () => {
+    assert.notEqual(navyOff.status, 200, JSON.stringify(navyOff.body))
+    assert.equal(navyOff.body.code, 'STYLE_COLOUR_IN_USE')
+  })
+
+  // 6. The BOM form's new version is saved in one call (create from the version it revises),
+  // so a refused save leaves no version behind; a BOM joins the round by saving the BOM list alone.
+  const revised = await styled()
+  const revBase = (await bomFor(revised.styleId, ['White', 'Navy'], [bomLine('sample-fabric', 1.5)])).body.data
+  const revise = (lines) =>
+    call('POST', '/masters/bom', { styleId: revised.styleId, copiedFromId: revBase.id, version: '1.1', color: 'White', colors: ['White', 'Navy'], notes: '', lines })
+  const badRevise = await revise([{ ...bomLine('sample-fabric', 0), sortOrder: 0 }])
+  const afterBad = await db.bOM.count({ where: { styleId: revised.styleId } })
+  const goodRevise = await revise([{ ...bomLine('sample-fabric', 1.6), sortOrder: 0 }])
+  check('a refused new version leaves no BOM behind; an accepted one names its source', () => {
+    assert.notEqual(badRevise.status, 201, JSON.stringify(badRevise.body))
+    assert.equal(afterBad, 1)
+    assert.equal(goodRevise.status, 201, JSON.stringify(goodRevise.body))
+    assert.deepEqual([goodRevise.body.data.version, goodRevise.body.data.copiedFromId], ['1.1', revBase.id])
+  })
+  const sizedSource = await call('POST', '/masters/bom', { styleId: revised.styleId, baseSizeId: M, color: 'White', colors: ['White'], notes: '', lines: [{ ...bomLine('sample-fabric', 1.5), sortOrder: 0 }] })
+  const clearedCopy =
+    sizedSource.status === 201
+      ? await call('POST', '/masters/bom', { styleId: revised.styleId, copiedFromId: sizedSource.body.data.id, baseSizeId: null, routingId: null, color: 'White', colors: ['White'], notes: '', lines: [{ ...bomLine('sample-fabric', 1.5), sortOrder: 0 }] })
+      : sizedSource
+  const keptCopy =
+    sizedSource.status === 201
+      ? await call('POST', '/masters/bom', { styleId: revised.styleId, copiedFromId: sizedSource.body.data.id, color: 'White', colors: ['White'], notes: '', lines: [{ ...bomLine('sample-fabric', 1.5), sortOrder: 0 }] })
+      : sizedSource
+  check('a new version takes its source’s base size unless it is cleared', () => {
+    assert.equal(clearedCopy.status, 201, JSON.stringify(clearedCopy.body))
+    assert.equal(clearedCopy.body.data.baseSizeId, null)
+    assert.equal(keptCopy.status, 201, JSON.stringify(keptCopy.body))
+    assert.equal(keptCopy.body.data.baseSizeId, M)
+  })
+  await act(revised.id, 'SAVE_DRAFT', { colours: twoColours })
+  const joined = goodRevise.status === 201 ? await act(revised.id, 'SAVE_DRAFT', { boms: [ref(goodRevise.body.data, ['White', 'Navy'])] }) : goodRevise
+  check('a BOM joins the round by saving the BOM list alone', () => {
+    assert.equal(joined.status, 200, JSON.stringify(joined.body))
+    const rows = newest(joined.body.data).materials
+    assert.ok(rows.length && rows.every((r) => r.bomId === goodRevise.body.data.id))
+  })
+
+  // 7. Handover says so when the BOM a colour was made from is obsolete in Masters.
+  const retiredOwn = await styled(['White'])
+  const retiredBom = (await bomFor(retiredOwn.styleId, ['White'], [bomLine('sample-fabric', 1.5)])).body.data
+  const retRel = await act(retiredOwn.id, 'RELEASE', fullSpec(retiredOwn.styleId, { colours: white, boms: [ref(retiredBom, ['White'])] }))
+  assert.equal(retRel.status, 200, JSON.stringify(retRel.body))
+  await db.sampleRound.update({
+    where: { id: newest(retRel.body.data).id },
+    data: { state: 'APPROVED', decision: { colours: { white: { colour: 'White', result: 'APPROVED', conditions: '', buyerName: 'Buyer', evidence: 'mail' } } } },
+  })
+  await db.sampleRequest.update({ where: { id: retiredOwn.id }, data: { costFinalisedAt: new Date(), costSheet: { total: 0, perPiece: 0, pieces: 2, rounds: [] } } })
+  const retire = await call('DELETE', `/masters/bom/${retiredBom.id}`)
+  const retHand = await act(retiredOwn.id, 'HANDOVER', { boms: [{ colour: 'White', bomId: null }], routingId: null, notes: 'Handover with a retired BOM' })
+  check('handover names the obsolete BOM a colour was made from', () => {
+    assert.equal(retire.status, 200, JSON.stringify(retire.body))
+    assert.notEqual(retHand.status, 200, JSON.stringify(retHand.body))
+    assert.match(retHand.body.message, /White was made from v1\.0/)
+    assert.match(retHand.body.message, /obsolete/)
+  })
 
   console.log(`\n${passed} sample BOM checks passed on local lderp_sampling.`)
 

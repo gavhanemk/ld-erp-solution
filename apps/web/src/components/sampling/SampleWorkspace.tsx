@@ -806,6 +806,12 @@ export function SampleWorkspace({
                       const updated = await act('MAKE_SAMPLE_BOM', {})
                       return updated?.rounds.find((r) => r.id === round.id)?.specification ?? null
                     }}
+                    // The BOM list on its own (LD-547): the rest of the draft, typed and
+                    // not saved, stays as it is and still shows as not saved.
+                    saveBoms={async (boms) => {
+                      const updated = await post('SAVE_DRAFT', { boms })
+                      return updated.rounds.find((r) => r.id === round.id)?.specification ?? null
+                    }}
                     requestStyle={request.style}
                     onChooseStyle={() => setTab('Brief')}
                     requestId={request.id}
