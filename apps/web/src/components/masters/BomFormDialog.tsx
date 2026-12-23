@@ -43,6 +43,7 @@ import {
   MoreHorizontal,
   AlertTriangle,
   Pencil,
+  Search,
   type LucideIcon,
 } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
@@ -737,6 +738,8 @@ function BomFormWindow({
   const [openGroups, setOpenGroups] = useState<Set<string>>(new Set())
   const [picked, setPicked] = useState<Set<number>>(new Set())
   const [aside, setAside] = useState<Record<string, { colour: string; lines: EditLine[]; joined: number[] }>>({})
+  // A colour-wise material with many colour lines: what its table is searched for, and whether only missing ones show.
+  const [rowView, setRowView] = useState<Record<string, { find: string; missing: boolean }>>({})
   const [menu, setMenu] = useState<{ kind: 'material' | 'line' | 'copy'; key: string } | null>(null)
   const [busyGroup, setBusyGroup] = useState<string | null>(null)
   const variantCache = useRef(new Map<string, Map<string, ItemOption>>())
@@ -3168,6 +3171,21 @@ function BomFormWindow({
     const chosen = ls.filter((l) => picked.has(l.rowKey))
     const chosenColours = colours.filter((c) => chosen.some((l) => lineIsFor(l, c)))
     const uncovered = colours.filter((c) => !ls.some((l) => lineIsFor(l, c)))
+    // Many colour lines (23 Dec 2026, the owner's 61-colour style): searched by colour, or narrowed to what still
+    // needs an item or a quantity, in a box that scrolls under its own heading. A few lines show as they always did.
+    const many = ls.length > MANY_ROWS
+    const view = rowView[g] ?? { find: '', missing: false }
+    const lineMissing = (l: EditLine) => !(l.componentItemId && l.qtyPerUnit.trim() !== '' && (l.contrast || wrongFor(l).length === 0))
+    const missingCount = ls.filter(lineMissing).length
+    const shownLs = many
+      ? ls.filter((l) => {
+          const names = coversOf(l).length ? coversOf(l) : l.colors
+          if (view.find.trim() && !names.some((c) => colourKey(c).includes(colourKey(view.find)))) return false
+          return !view.missing || lineMissing(l)
+        })
+      : ls
+    const chosenShown = shownLs.filter((l) => picked.has(l.rowKey))
+    const setView = (next: Partial<{ find: string; missing: boolean }>) => setRowView((v) => ({ ...v, [g]: { ...view, ...next } }))
     return (
       <>
         <div data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
@@ -3229,7 +3247,37 @@ function BomFormWindow({
             </button>
           </div>
         )}
-        <div className="overflow-x-auto rounded-lg border border-border">
+        {many && (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="relative">
+              <span className="sr-only">Find a colour in {name}</span>
+              <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
+              <input
+                type="search"
+                className={cn(field, '!h-8 w-48 !pl-7 !text-xs')}
+                placeholder="Find a colour"
+                value={view.find}
+                onChange={(e) => setView({ find: e.target.value })}
+              />
+            </label>
+            <button
+              type="button"
+              aria-pressed={view.missing}
+              disabled={!missingCount && !view.missing}
+              onClick={() => setView({ missing: !view.missing })}
+              className={cn(
+                'rounded-full border px-2.5 py-1 disabled:opacity-40',
+                view.missing ? 'border-accent/60 bg-accent/10 font-semibold text-accent' : 'border-border text-muted-foreground hover:text-foreground',
+              )}
+            >
+              Show only missing <span className="tabular-nums">{missingCount}</span>
+            </button>
+            <span className="ml-auto tabular-nums text-muted-foreground">
+              Showing {shownLs.length} of {ls.length} colour lines
+            </span>
+          </div>
+        )}
+        <div className={cn('overflow-x-auto rounded-lg border border-border', many && 'max-h-[26rem] overflow-y-auto')}>
           {/* Narrow columns kept narrow, so the item's name has the room (22 Dec 2026). */}
           <table className="sheet-table quiet-cells w-full min-w-[760px] table-fixed text-sm">
             <colgroup>
@@ -3242,16 +3290,22 @@ function BomFormWindow({
               <col className="w-[96px]" />
               <col className="w-10" />
             </colgroup>
-            <thead className="bg-secondary/60">
+            {/* Solid while it stays at the top of a scrolling box, so the lines pass under it. */}
+            <thead className={many ? 'sticky top-0 z-10 bg-secondary' : 'bg-secondary/60'}>
               <tr className="border-b border-border">
                 <th className={cn(th, 'pl-3 text-left')}>
+                  {/* Searched or narrowed, it ticks the lines shown, not the ones hidden. */}
                   <input
                     type="checkbox"
                     className="h-4 w-4"
-                    aria-label={`Tick every line of ${name}`}
-                    disabled={frozen}
-                    checked={chosen.length > 0 && chosen.length === ls.length}
-                    onChange={() => (chosen.length === ls.length ? unpick(g) : setPicked((s) => new Set([...s, ...ls.map((l) => l.rowKey)])))}
+                    aria-label={shownLs.length === ls.length ? `Tick every line of ${name}` : `Tick the ${shownLs.length} lines of ${name} shown`}
+                    disabled={frozen || shownLs.length === 0}
+                    checked={chosenShown.length > 0 && chosenShown.length === shownLs.length}
+                    onChange={() =>
+                      chosenShown.length === shownLs.length
+                        ? setPicked((s) => new Set([...s].filter((k) => !shownLs.some((l) => l.rowKey === k))))
+                        : setPicked((s) => new Set([...s, ...shownLs.map((l) => l.rowKey)]))
+                    }
                   />
                 </th>
                 <th className={cn(th, 'text-left')}>Colours</th>
@@ -3267,7 +3321,16 @@ function BomFormWindow({
                 </th>
               </tr>
             </thead>
-            <tbody data-grid data-grid-arrows data-grid-end="next">{ls.map((l) => colourRow(g, l, name))}</tbody>
+            <tbody data-grid data-grid-arrows data-grid-end="next">
+              {shownLs.length === 0 && (
+                <tr>
+                  <td colSpan={8} className="px-3 py-3 text-center text-xs text-muted-foreground">
+                    {view.missing && !view.find.trim() ? 'Nothing missing: every colour line has its item and quantity.' : 'No colour matches.'}
+                  </td>
+                </tr>
+              )}
+              {shownLs.map((l) => colourRow(g, l, name))}
+            </tbody>
           </table>
         </div>
         {uncovered.length > 0 && (
@@ -3374,11 +3437,24 @@ function BomFormWindow({
               </button>
             </div>
             <div className="min-w-0 text-xs text-muted-foreground">
-              {wise && isOpen ? (
-                // Open, the table below lists the colours: the header says only how many are done (22 Dec 2026).
-                <span className={colours.every((c) => colourDone(c)) ? 'text-foreground' : 'text-accent'}>
-                  {colours.filter((c) => colourDone(c)).length} of {colours.length} colours ready
-                </span>
+              {wise && (isOpen || colours.length > MANY_COLOURS) ? (
+                // Open, the table below lists the colours: the header says only how many are done (22 Dec 2026). With
+                // many colours (23 Dec 2026) it says so closed too, naming a few still needing something, not a chip each.
+                (() => {
+                  const notDone = colours.filter((c) => !colourDone(c))
+                  return (
+                    <span className={notDone.length ? 'text-accent' : 'text-foreground'} title={notDone.length ? `Still need something: ${notDone.join(', ')}` : undefined}>
+                      {colours.length - notDone.length} of {colours.length} colours ready
+                      {!isOpen && notDone.length > 0 && (
+                        <span className="text-muted-foreground">
+                          {' '}
+                          · {notDone.slice(0, 3).join(', ')}
+                          {notDone.length > 3 ? ` +${notDone.length - 3}` : ''} to finish
+                        </span>
+                      )}
+                    </span>
+                  )
+                })()
               ) : wise ? (
                 <span className="flex flex-wrap gap-1">
                   {colours.map((c) => (
