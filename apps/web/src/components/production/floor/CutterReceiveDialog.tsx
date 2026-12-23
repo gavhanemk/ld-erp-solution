@@ -187,7 +187,7 @@ export function CutterReceiveDialog({
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
           <label className="block">
-            <span className="form-label">Pieces to a bundle</span>
+            <span className="form-label">Pieces per bundle</span>
             <StepInput className="form-input text-right tabular-nums" value={bundleSize} placeholder="0 = one per size" onValueChange={setBundleSize} aria-label="Pieces to a bundle" />
           </label>
           <label className="block sm:col-span-2" id="receive-fabric">
@@ -231,7 +231,7 @@ export function CutterReceiveDialog({
           </div>
           <p className={`text-xs sm:col-span-2 lg:col-span-4 ${leftNote.warn ? 'warn-text' : 'text-muted-foreground'}`}>{leftNote.text}</p>
           <label className="block sm:col-span-2 lg:col-span-4">
-            <span className="form-label">Note</span>
+            <span className="form-label">Note (optional)</span>
             <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} aria-label="Note" />
           </label>
         </div>
@@ -239,22 +239,27 @@ export function CutterReceiveDialog({
       <Section icon={Boxes} title="Pieces received, by size">
         <div id="receive-pieces">
           <div className="border-border overflow-x-auto rounded-lg border">
-            <table className="data-table w-full">
+            <table className="data-table w-full table-fixed text-sm">
+              <colgroup>
+                <col style={{ width: '30%' }} />
+                <col />
+                <col style={{ width: '10rem' }} />
+              </colgroup>
               <thead>
                 <tr className="bg-secondary">
                   <th>Size</th>
-                  <th style={{ textAlign: 'right' }}>Issued to cut</th>
-                  <th style={{ textAlign: 'right' }}>Received cut</th>
+                  <th style={{ textAlign: 'right' }}>Sent</th>
+                  <th style={{ textAlign: 'right' }}>Received</th>
                 </tr>
               </thead>
               <tbody>
                 {sizes.map((z) => (
                   <tr key={z.id}>
-                    <td className="text-xs font-medium">{z.code}</td>
-                    <td className="text-right text-xs tabular-nums">{pcs(Number(planned[z.id] ?? 0))}</td>
-                    <td className="w-32">
+                    <td className="font-semibold">{z.code}</td>
+                    <td className="text-right tabular-nums">{pcs(Number(planned[z.id] ?? 0))}</td>
+                    <td>
                       <StepInput
-                        className="form-input h-8 text-right text-xs tabular-nums"
+                        className="form-input h-9 w-full text-right text-sm tabular-nums"
                         value={qty[z.id] ?? ''}
                         placeholder="0"
                         onValueChange={(v) => setQty((q) => ({ ...q, [z.id]: v }))}
@@ -269,9 +274,9 @@ export function CutterReceiveDialog({
           {problemAt('receive-pieces')}
         </div>
         {manager && (
-          <label className="mt-2 flex items-center gap-2 text-xs">
+          <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" className="accent-primary" checked={allowExcess} onChange={(e) => setAllowExcess(e.target.checked)} />
-            More was cut than the order needs: allow it
+            Allow more than the order (production manager)
           </label>
         )}
       </Section>

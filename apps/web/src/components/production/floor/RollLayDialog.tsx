@@ -225,13 +225,13 @@ export function RollLayDialog({
       return next
     })
 
-  /** What the lay still needs before it can be worked out, in the order it is filled in. */
+  /** What it still needs before it can be worked out, in the order it is filled in. */
   const noPlies = rows.filter((r) => !(n(r.plies) > 0)).map((r) => r.code)
   const missing = [
-    !(n(marker) > 0) && 'the marker length',
+    !(n(marker) > 0) && 'the length of one layer',
     !rows.length && 'a roll',
-    noPlies.length > 0 && `the plies on ${noPlies.join(', ')}`,
-    !body.sizes.some((z) => z.perPly > 0) && 'how many of each size the marker holds',
+    noPlies.length > 0 && `the layers on ${noPlies.join(', ')}`,
+    !body.sizes.some((z) => z.perPly > 0) && 'the pieces per layer of each size',
   ].filter((x): x is string => !!x)
 
   const save = async () => {
@@ -252,7 +252,28 @@ export function RollLayDialog({
   }
 
   const figure = (code: string) => preview?.rolls.find((r) => r.code === code)
-  const unit = preview?.rolls[0]?.unit ?? 'm'
+  const unit = preview?.rolls[0]?.unit ?? rows[0]?.unit ?? 'm'
+  // The reason column only while a roll has damage on it: one column less to read the rest of the time.
+  const anyDamage = rows.some((r) => n(r.damage) > 0)
+  const unbalanced = preview?.rolls.filter((r) => !r.balanced) ?? []
+  /** A roll's fabric, without its code again: "DREAM COTTON". */
+  const fabricOf = (r: Row) => r.item.split(' · ').slice(1).join(' · ') || r.item
+  const sizeTotals = sizes.reduce(
+    (t, z) => {
+      const f = preview?.sizes.find((s) => s.sizeId === z.id)
+      const r = perSize[z.id]
+      return {
+        perLayer: t.perLayer + n(r?.perPly ?? ''),
+        expected: t.expected + (f?.planned ?? 0),
+        received: t.received + (f?.cut ?? 0),
+        rejected: t.rejected + (f?.rejected ?? 0),
+        good: t.good + (f?.good ?? 0),
+      }
+    },
+    { perLayer: 0, expected: 0, received: 0, rejected: 0, good: 0 },
+  )
+  const numberBox = 'form-input h-9 w-full text-right text-sm tabular-nums'
+  const dash = <span className="text-muted-foreground">—</span>
 
   return (
     <FormFrame
@@ -272,13 +293,13 @@ export function RollLayDialog({
       }
       footerNote={
         missing.length ? (
-          <span className={tried ? 'warn-text font-medium' : 'text-muted-foreground'}>Still needed: {missing.join(' · ')}.</span>
+          <span className={tried ? 'warn-text font-medium' : 'text-muted-foreground'}>To save, enter {missing.join(', ')}.</span>
         ) : checking ? (
           <span className="text-muted-foreground">Working it out…</span>
         ) : preview?.problems.length ? (
-          <span className="warn-text">{preview.problems.length === 1 ? 'One thing stops the save — see above.' : `${preview.problems.length} things stop the save — see above.`}</span>
+          <span className="warn-text">{preview.problems.length === 1 ? 'One thing stops the save: see above.' : `${preview.problems.length} things stop the save: see above.`}</span>
         ) : preview ? (
-          `${preview.bundles.length} ${preview.bundles.length === 1 ? 'bundle' : 'bundles'}; the stickers open to print.`
+          `${pcs(preview.totals.pieces)} pcs in ${preview.bundles.length} ${preview.bundles.length === 1 ? 'bundle' : 'bundles'}; their stickers open to print.`
         ) : null
       }
       error={error}
@@ -288,7 +309,7 @@ export function RollLayDialog({
       <Section icon={Layers} title="Issue details">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
-            <span className="form-label">Cut on</span>
+            <span className="form-label">Received on</span>
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
           <label className="block">
@@ -303,62 +324,52 @@ export function RollLayDialog({
             </SmartSelect>
           </label>
           <label className="block">
-            <span className="form-label">Marker length ({unit} a ply)</span>
-            <StepInput decimals className="form-input text-right tabular-nums" value={marker} onValueChange={setMarker} aria-label="Marker length" />
+            <span className="form-label">Length of one layer ({unit})</span>
+            <StepInput decimals className="form-input text-right tabular-nums" value={marker} placeholder="0.00" onValueChange={setMarker} aria-label="Marker length" />
           </label>
           <label className="block">
-            <span className="form-label">Pieces to a bundle</span>
+            <span className="form-label">Pieces per bundle</span>
             <StepInput className="form-input text-right tabular-nums" value={bundleSize} onValueChange={setBundleSize} aria-label="Pieces to a bundle" />
           </label>
         </div>
-        {preview && (
-          <p className="text-muted-foreground mt-2 text-xs">
-            {preview.oneRoll ? 'Bundles keep to one roll: every bundle is from a single roll, so one shade.' : 'Bundles may span rolls: each is linked to every roll it took plies from.'} (Settings → Preferences → Stickers and floor.)
-          </p>
-        )}
       </Section>
 
-      <Section icon={ScanLine} title="Rolls, in the order laid">
-        {givenRolls?.length ? (
-          <p className="text-muted-foreground mb-2 text-xs">
-            The {givenRolls.length === 1 ? 'roll' : `${givenRolls.length} rolls`} handed over with {issue.cutOrderNumber} {givenRolls.length === 1 ? 'is' : 'are'} listed: give each its plies, end-bit, damage and short. Scan another only if one more roll was laid.
-          </p>
-        ) : null}
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            ref={scanBox}
-            className="form-input h-11 w-64 font-mono"
-            value={scan}
-            onChange={(e) => setScan(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault()
-                void addRoll()
-              }
-            }}
-            placeholder={givenRolls?.length ? 'One more roll? Scan it: PK-0812' : 'Scan or type a roll: PK-0812'}
-            aria-label="Scan a roll"
-            autoFocus={!givenRolls?.length}
-          />
-          <button type="button" className="btn-secondary h-11" onClick={() => void addRoll()} disabled={!scan.trim()}>
-            <ScanLine size={15} /> Add roll
-          </button>
-          {scanError && <span className="warn-text text-sm">{scanError}</span>}
-        </div>
+      <Section icon={ScanLine} title="Fabric rolls">
+        <p className="text-muted-foreground mb-3 text-sm">
+          {givenRolls?.length
+            ? `${givenRolls.length === 1 ? 'The roll' : `The ${givenRolls.length} rolls`} given with ${issue.cutOrderNumber}, in the order laid. For each roll, enter the layers cut from it and the fabric left over.`
+            : 'Scan each roll in the order it was laid on the table, then enter the layers cut from it and the fabric left over.'}
+        </p>
         {rows.length > 0 && (
-          <div className="border-border mt-3 overflow-x-auto rounded-lg border">
-            <table className="data-table w-full">
+          <div className="border-border overflow-x-auto rounded-lg border">
+            <table className="data-table w-full table-fixed text-sm" style={{ minWidth: anyDamage ? '56rem' : '48rem' }}>
+              <colgroup>
+                <col style={{ width: '2.25rem' }} />
+                <col />
+                <col style={{ width: '6rem' }} />
+                <col style={{ width: '5.5rem' }} />
+                <col style={{ width: '6.5rem' }} />
+                <col style={{ width: '6.5rem' }} />
+                <col style={{ width: '6.5rem' }} />
+                {anyDamage && <col style={{ width: '10rem' }} />}
+                <col style={{ width: '6rem' }} />
+                <col style={{ width: '4.75rem' }} />
+              </colgroup>
               <thead>
                 <tr className="bg-secondary">
                   <th>#</th>
                   <th>Roll</th>
-                  <th style={{ textAlign: 'right' }}>Held</th>
-                  <th style={{ textAlign: 'right' }}>Plies</th>
-                  <th style={{ textAlign: 'right' }}>Used</th>
-                  <th style={{ textAlign: 'right' }}>End-bit</th>
-                  <th style={{ textAlign: 'right' }}>Damaged</th>
-                  <th>Why damaged</th>
-                  <th style={{ textAlign: 'right' }}>Short</th>
+                  <th style={{ textAlign: 'right' }}>Given ({unit})</th>
+                  <th style={{ textAlign: 'right' }}>Layers</th>
+                  <th style={{ textAlign: 'right' }}>Used ({unit})</th>
+                  <th style={{ textAlign: 'right' }} title="The end-bit: what is left of the roll after the layers">
+                    Left over ({unit})
+                  </th>
+                  <th style={{ textAlign: 'right' }}>Damaged ({unit})</th>
+                  {anyDamage && <th>Reason</th>}
+                  <th style={{ textAlign: 'right' }} title="Less on the roll than its sticker says">
+                    Short ({unit})
+                  </th>
                   <th />
                 </tr>
               </thead>
@@ -367,54 +378,67 @@ export function RollLayDialog({
                   const f = figure(r.code)
                   return (
                     <tr key={r.packageId}>
-                      <td className="text-xs tabular-nums">{i + 1}</td>
-                      <td className="text-xs">
-                        <span className="font-mono font-semibold">{r.code}</span>
+                      <td className="text-muted-foreground tabular-nums">{i + 1}</td>
+                      <td className="min-w-0">
+                        <span className="block truncate font-mono text-xs font-semibold" title={r.code}>
+                          {r.code}
+                        </span>
+                        <span className="text-muted-foreground block truncate text-xs" title={[fabricOf(r), f ? `layers ${f.plyFrom}–${f.plyTo}` : null, f?.lotNo ? `lot ${f.lotNo}` : null].filter(Boolean).join(' · ')}>
+                          {fabricOf(r)}
+                          {f ? ` · layers ${f.plyFrom}–${f.plyTo}` : ''}
+                        </span>
+                      </td>
+                      <td className="text-right tabular-nums">{r.held != null ? m(r.held) : f ? m(f.received) : dash}</td>
+                      <td>
+                        <StepInput className={numberBox} value={r.plies} placeholder="0" onValueChange={(v) => setRow(i, { plies: v })} aria-label={`${r.code} plies`} />
+                      </td>
+                      <td className="text-right tabular-nums">
                         {f ? (
-                          <span className="text-muted-foreground block">
-                            plies {f.plyFrom}–{f.plyTo} · {f.held}
-                            {f.lotNo ? ` · lot ${f.lotNo}` : ''}
+                          <span className={`inline-flex items-center gap-1 ${f.balanced ? '' : 'text-red-400'}`} title={f.sum}>
+                            {m(f.used)}
+                            {f.balanced ? <CheckCircle2 size={13} className="text-emerald-500" /> : <XCircle size={13} />}
                           </span>
                         ) : (
-                          <span className="text-muted-foreground block max-w-56 truncate">{[r.item, r.holder].filter(Boolean).join(' · ')}</span>
+                          dash
                         )}
                       </td>
-                      <td className="text-right text-xs tabular-nums">{f ? m(f.received) : r.held != null ? `${m(r.held)} ${r.unit}` : '—'}</td>
-                      <td className="w-20">
-                        <StepInput className="form-input h-8 text-right text-xs tabular-nums" value={r.plies} placeholder="0" onValueChange={(v) => setRow(i, { plies: v })} aria-label={`${r.code} plies`} />
+                      <td>
+                        <StepInput decimals className={numberBox} value={r.endBit} placeholder="0.00" onValueChange={(v) => setRow(i, { endBit: v })} aria-label={`${r.code} end-bit`} />
                       </td>
-                      <td className="text-right text-xs tabular-nums">{f ? m(f.used) : '—'}</td>
-                      <td className="w-24">
-                        <StepInput decimals className="form-input h-8 text-right text-xs tabular-nums" value={r.endBit} placeholder="0" onValueChange={(v) => setRow(i, { endBit: v })} aria-label={`${r.code} end-bit`} />
+                      <td>
+                        <StepInput decimals className={numberBox} value={r.damage} placeholder="0.00" onValueChange={(v) => setRow(i, { damage: v })} aria-label={`${r.code} damaged`} />
                       </td>
-                      <td className="w-24">
-                        <StepInput decimals className="form-input h-8 text-right text-xs tabular-nums" value={r.damage} placeholder="0" onValueChange={(v) => setRow(i, { damage: v })} aria-label={`${r.code} damaged`} />
+                      {anyDamage && (
+                        <td>
+                          {n(r.damage) > 0 ? (
+                            <SmartSelect className="form-input h-9 w-full text-sm" value={r.damageReasonId} onChange={(e) => setRow(i, { damageReasonId: e.target.value })} aria-label={`${r.code} why damaged`}>
+                              <option value="">Pick…</option>
+                              {reasons.map((x) => (
+                                <option key={x.id} value={x.id}>
+                                  {x.name} ({PAID_BY[x.paidBy] ?? x.paidBy})
+                                </option>
+                              ))}
+                            </SmartSelect>
+                          ) : (
+                            dash
+                          )}
+                        </td>
+                      )}
+                      <td>
+                        <StepInput decimals className={numberBox} value={r.short} placeholder="0.00" onValueChange={(v) => setRow(i, { short: v })} aria-label={`${r.code} short`} />
                       </td>
-                      <td className="min-w-40">
-                        {n(r.damage) > 0 ? (
-                          <SmartSelect className="form-input h-8 text-xs" value={r.damageReasonId} onChange={(e) => setRow(i, { damageReasonId: e.target.value })} aria-label={`${r.code} why damaged`}>
-                            <option value="">Pick…</option>
-                            {reasons.map((x) => (
-                              <option key={x.id} value={x.id}>
-                                {x.name} ({PAID_BY[x.paidBy] ?? x.paidBy})
-                              </option>
-                            ))}
-                          </SmartSelect>
-                        ) : (
-                          <span className="text-muted-foreground text-xs">—</span>
+                      <td className="whitespace-nowrap text-right">
+                        {rows.length > 1 && (
+                          <>
+                            <button type="button" className="btn-ghost h-7 px-1" title="Laid earlier" onClick={() => move(i, -1)} disabled={i === 0}>
+                              <ArrowUp size={13} />
+                            </button>
+                            <button type="button" className="btn-ghost h-7 px-1" title="Laid later" onClick={() => move(i, 1)} disabled={i === rows.length - 1}>
+                              <ArrowDown size={13} />
+                            </button>
+                          </>
                         )}
-                      </td>
-                      <td className="w-24">
-                        <StepInput decimals className="form-input h-8 text-right text-xs tabular-nums" value={r.short} placeholder="0" onValueChange={(v) => setRow(i, { short: v })} aria-label={`${r.code} short`} />
-                      </td>
-                      <td className="whitespace-nowrap">
-                        <button type="button" className="btn-ghost h-7 px-1.5" title="Laid earlier" onClick={() => move(i, -1)} disabled={i === 0}>
-                          <ArrowUp size={13} />
-                        </button>
-                        <button type="button" className="btn-ghost h-7 px-1.5" title="Laid later" onClick={() => move(i, 1)} disabled={i === rows.length - 1}>
-                          <ArrowDown size={13} />
-                        </button>
-                        <button type="button" className="btn-ghost h-7 px-1.5" title="Take it off" onClick={() => setRows((rs) => rs.filter((_, k) => k !== i))}>
+                        <button type="button" className="btn-ghost h-7 px-1" title="Take it off" onClick={() => setRows((rs) => rs.filter((_, k) => k !== i))}>
                           <Trash2 size={13} />
                         </button>
                       </td>
@@ -425,37 +449,76 @@ export function RollLayDialog({
             </table>
           </div>
         )}
-        {/* Each roll's sum (R11): green when it balances, red with what is out. */}
-        {preview && (
-          <ul className="mt-2 space-y-1 text-sm">
-            {preview.rolls.map((r) => (
-              <li key={r.code} className={`flex items-start gap-1.5 ${r.balanced ? 'text-emerald-500' : 'text-red-400'}`}>
-                {r.balanced ? <CheckCircle2 size={15} className="mt-0.5 shrink-0" /> : <XCircle size={15} className="mt-0.5 shrink-0" />} {r.sum}
-              </li>
-            ))}
-          </ul>
+        {/* Each roll's sum (R11): one line when every roll adds up; each one that does not, said in red. */}
+        {preview && rows.length > 0 && (
+          <div className="mt-2 space-y-1 text-sm">
+            {unbalanced.length === 0 ? (
+              <p className="flex items-center gap-1.5 text-emerald-500">
+                <CheckCircle2 size={15} className="shrink-0" /> Every roll adds up: used + left over + damaged + short = given.
+              </p>
+            ) : (
+              unbalanced.map((r) => (
+                <p key={r.code} className="flex items-start gap-1.5 text-red-400">
+                  <XCircle size={15} className="mt-0.5 shrink-0" /> {r.sum}
+                </p>
+              ))
+            )}
+          </div>
         )}
-        {onOtherColours && (
-          <p className="text-muted-foreground mt-3 text-xs">
-            Cut on the same table with other colours of this order?{' '}
-            <button type="button" className="text-primary font-semibold hover:underline" onClick={onOtherColours}>
-              Add other colours
-            </button>
-          </p>
-        )}
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <input
+            ref={scanBox}
+            className="form-input h-9 w-72 font-mono text-sm"
+            value={scan}
+            onChange={(e) => setScan(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void addRoll()
+              }
+            }}
+            placeholder={givenRolls?.length ? 'Scan another roll' : 'Scan or type a roll'}
+            aria-label="Scan a roll"
+            autoFocus={!givenRolls?.length}
+          />
+          <button type="button" className="btn-secondary h-9 text-sm" onClick={() => void addRoll()} disabled={!scan.trim()}>
+            <ScanLine size={14} /> Add roll
+          </button>
+          {scanError && <span className="warn-text text-sm">{scanError}</span>}
+          {onOtherColours && (
+            <span className="text-muted-foreground ml-auto text-sm">
+              Cut on the same table with other colours?{' '}
+              <button type="button" className="text-primary font-semibold hover:underline" onClick={onOtherColours}>
+                Add other colours
+              </button>
+            </span>
+          )}
+        </div>
       </Section>
 
-      <Section icon={Boxes} title="Pieces, by size">
+      <Section icon={Boxes} title="Pieces received, by size">
         <div className="border-border overflow-x-auto rounded-lg border">
-          <table className="data-table w-full">
+          <table className="data-table table-totals w-full table-fixed text-sm" style={{ minWidth: '40rem' }}>
+            <colgroup>
+              <col style={{ width: '16%' }} />
+              <col />
+              <col />
+              <col />
+              <col />
+              <col />
+            </colgroup>
             <thead>
               <tr className="bg-secondary">
                 <th>Size</th>
-                <th style={{ textAlign: 'right' }}>In the marker</th>
-                <th style={{ textAlign: 'right' }}>From the plies</th>
-                <th style={{ textAlign: 'right' }}>Actually cut</th>
+                <th style={{ textAlign: 'right' }} title="How many of this size one layer gives (the marker's ratio)">
+                  Per layer
+                </th>
+                <th style={{ textAlign: 'right' }} title="Layers × per layer">
+                  Expected
+                </th>
+                <th style={{ textAlign: 'right' }}>Received</th>
                 <th style={{ textAlign: 'right' }}>Rejected</th>
-                <th style={{ textAlign: 'right' }}>Into bundles</th>
+                <th style={{ textAlign: 'right' }}>Good pieces</th>
               </tr>
             </thead>
             <tbody>
@@ -465,32 +528,43 @@ export function RollLayDialog({
                 const set = (patch: Partial<SizeRow>) => setPerSize((p) => ({ ...p, [z.id]: { ...r, ...patch } }))
                 return (
                   <tr key={z.id}>
-                    <td className="text-xs font-medium">{z.code}</td>
-                    <td className="w-24">
-                      <StepInput className="form-input h-8 text-right text-xs tabular-nums" value={r.perPly} placeholder="0" onValueChange={(v) => set({ perPly: v })} aria-label={`Size ${z.code} in the marker`} />
+                    <td className="font-semibold">{z.code}</td>
+                    <td>
+                      <StepInput className={numberBox} value={r.perPly} placeholder="0" onValueChange={(v) => set({ perPly: v })} aria-label={`Size ${z.code} in the marker`} />
                     </td>
-                    <td className="text-right text-xs tabular-nums">{f ? pcs(f.planned) : '—'}</td>
-                    <td className="w-24">
-                      <StepInput className="form-input h-8 text-right text-xs tabular-nums" value={r.cut} placeholder={f ? String(f.planned) : '0'} onValueChange={(v) => set({ cut: v })} aria-label={`Size ${z.code} actually cut`} />
+                    <td className="text-right tabular-nums">{f ? pcs(f.planned) : dash}</td>
+                    <td>
+                      <StepInput className={numberBox} value={r.cut} placeholder={f ? String(f.planned) : '0'} onValueChange={(v) => set({ cut: v })} aria-label={`Size ${z.code} actually cut`} />
                     </td>
-                    <td className="w-24">
-                      <StepInput className="form-input h-8 text-right text-xs tabular-nums" value={r.rejected} placeholder="0" onValueChange={(v) => set({ rejected: v })} aria-label={`Size ${z.code} rejected`} />
+                    <td>
+                      <StepInput className={numberBox} value={r.rejected} placeholder="0" onValueChange={(v) => set({ rejected: v })} aria-label={`Size ${z.code} rejected`} />
                     </td>
-                    <td className="text-right text-xs font-semibold tabular-nums">{f ? pcs(f.good) : '—'}</td>
+                    <td className="text-right font-semibold tabular-nums">{f ? pcs(f.good) : dash}</td>
                   </tr>
                 )
               })}
             </tbody>
+            <tfoot>
+              <tr>
+                <td>Total</td>
+                <td className="text-right tabular-nums">{pcs(sizeTotals.perLayer)}</td>
+                <td className="text-right tabular-nums">{preview ? pcs(sizeTotals.expected) : dash}</td>
+                <td className="text-right tabular-nums">{preview ? pcs(sizeTotals.received) : dash}</td>
+                <td className="text-right tabular-nums">{preview ? pcs(sizeTotals.rejected) : dash}</td>
+                <td className="text-right tabular-nums">{preview ? pcs(sizeTotals.good) : dash}</td>
+              </tr>
+            </tfoot>
           </table>
         </div>
+        <p className="text-muted-foreground mt-2 text-xs">Expected is the layers × per layer. Leave Received empty when it is the same as expected.</p>
         {manager && (
-          <label className="mt-2 flex items-center gap-2 text-xs">
+          <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" className="accent-primary" checked={allowExcess} onChange={(e) => setAllowExcess(e.target.checked)} />
-            More was cut than the order needs: allow it
+            Allow more than the order (production manager)
           </label>
         )}
         <label className="mt-3 block">
-          <span className="form-label">Note</span>
+          <span className="form-label">Note (optional)</span>
           <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} aria-label="Note" />
         </label>
       </Section>
@@ -523,6 +597,9 @@ export function RollLayDialog({
 
       {preview && preview.bundles.length > 0 && (
         <Section icon={Boxes} title={`Bundles to tie · ${preview.bundles.length}`}>
+          <p className="text-muted-foreground mb-2 text-xs">
+            {preview.oneRoll ? 'Each bundle is from one roll, so one shade.' : 'A bundle may take layers from more than one roll; each is linked to every roll it took layers from.'} (Settings → Preferences → Stickers and floor.)
+          </p>
           <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
             {preview.bundles.map((b, i) => (
               <div key={i} className="border-border rounded-lg border px-3 py-2 text-xs">
@@ -531,7 +608,7 @@ export function RollLayDialog({
                 </span>
                 <span className="text-muted-foreground">
                   {' '}
-                  · plies {b.plyFrom}–{b.plyTo} · {b.rolls.map((r) => `${r.code}${b.rolls.length > 1 ? ` (${r.plies})` : ''}`).join(', ')}
+                  · layers {b.plyFrom}–{b.plyTo} · {b.rolls.map((r) => `${r.code}${b.rolls.length > 1 ? ` (${r.plies})` : ''}`).join(', ')}
                 </span>
               </div>
             ))}
