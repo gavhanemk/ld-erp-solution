@@ -51,7 +51,7 @@ import { processCode } from '../services/challanNo'
 import { stageReport } from '../services/stageReport.service'
 import { balancesOf } from '../services/wip.service'
 import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema } from '../services/cutting.service'
-import { rollsToGive } from '../services/sticker/cuttingRolls.service'
+import { rollsOnIssue, rollsToGive } from '../services/sticker/cuttingRolls.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, orderColourSizes, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
 import { FLOOR_LIVE, FLOOR_ORDERS, heldByOrder } from '../services/jobWork/floorOrders'
@@ -1142,6 +1142,15 @@ router.get('/contractors', requirePermission(MODULE, 'view'), async (req, res) =
  */
 router.get('/orders/:id/cutting-rolls', requirePermission(MODULE, 'view'), async (req, res) => {
   const data = await prisma.$transaction((tx) => rollsToGive(tx, req.params.id, { fabricItemId: text(req.query.fabricItemId), cutterName: text(req.query.cutter) }))
+  res.json({ success: true, data })
+})
+
+/**
+ * GET /cutting-issues/:id/rolls — the rolls handed over with an issue to a cutting contractor and still with
+ * them, in the order given: the Receive cut window lists them without a second scan (23 Dec 2026). Read only.
+ */
+router.get('/cutting-issues/:id/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await prisma.$transaction((tx) => rollsOnIssue(tx, req.params.id))
   res.json({ success: true, data })
 })
 

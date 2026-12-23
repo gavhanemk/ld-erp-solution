@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { AlertTriangle, Ban, Boxes, CalendarDays, FileSpreadsheet, Layers, PackageOpen, Palette, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
+import { AlertTriangle, Ban, Boxes, CalendarDays, FileSpreadsheet, PackageOpen, Pencil, Printer, Ruler, Scissors, Send, Users } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
@@ -10,9 +10,7 @@ import { SheetFigures, SheetHeader, SizeTable } from './SheetHeader'
 import { cardFabrics } from './workCardFacts'
 import { NextSteps, type NextStep } from './NextSteps'
 import { CutterIssueDialog } from './CutterIssueDialog'
-import { CutterReceiveDialog } from './CutterReceiveDialog'
-import { RollLayDialog } from './RollLayDialog'
-import { MultiColourLayDialog } from './MultiColourLayDialog'
+import { ReceiveCutDialog } from './ReceiveCutDialog'
 import { LayFabricDialog } from './LayFabricDialog'
 import { SendOnDialog } from './SendOnDialog'
 import { MoDetailsDialog } from '../MoDetailsDialog'
@@ -32,10 +30,8 @@ import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobC
 
 type Open =
   | { kind: 'issue' }
+  /** Its one Receive cut window: by roll, in total, or with other colours cut together (ReceiveCutDialog). */
   | { kind: 'receive'; issue: JobCardCutting }
-  | { kind: 'rolls'; issue: JobCardCutting }
-  /** Laid together with other colours of the order on one table (docs/16 §23). */
-  | { kind: 'colours'; issue: JobCardCutting }
   | { kind: 'send' }
   | { kind: 'cancel'; issue: JobCardCutting }
   /** A lay still with its contractor, its details put right: lot no., fabric given, layers… */
@@ -210,20 +206,12 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
             </>
           ) : null}{' '}
           — receive them when cut
-          {/* Two ways to receive one lay: said, so nobody wonders which is right. */}
-          {mayCreate && (
-            <span className="text-muted-foreground mt-0.5 block text-xs">
-              Use one: <b className="text-foreground font-medium">Receive cut</b> to type the fabric used in total, or <b className="text-foreground font-medium">Receive with rolls</b> to scan each roll and its layers.
-            </span>
-          )}
         </>
       ),
       actions: [
+        // One way to receive (23 Dec 2026, the owner): the window lists the rolls handed over, or asks the fabric
+        // used in total when none were; several colours cut together are added from inside it.
         ...(mayCreate ? [{ label: 'Receive cut', icon: PackageOpen, primary: true, onClick: () => setOpen({ kind: 'receive', issue: c }) }] : []),
-        // Roll by roll (docs/16 Phase 2): rolls scanned in the order laid, bundles by ply range.
-        ...(mayCreate ? [{ label: 'Receive with rolls', icon: Layers, onClick: () => setOpen({ kind: 'rolls', issue: c }) }] : []),
-        // Several colours of the order laid together on one table (docs/16 §23).
-        ...(mayCreate ? [{ label: 'With other colours', icon: Palette, onClick: () => setOpen({ kind: 'colours', issue: c }) }] : []),
         // Until it comes back cut: a lot no. or fabric given left off at issue is added here.
         ...(can('production', 'edit') ? [{ label: 'Edit', icon: Pencil, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
       ],
@@ -292,12 +280,8 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
   const layButtons = (c: JobCardCutting) => {
     const withThem = c.status === 'IN_PROGRESS'
     const menu: RowAction[] = [
-      // Roll by roll (docs/16 Phase 2): rolls scanned in the order laid, bundles by ply range.
-      ...(mayCreate && withThem ? [{ key: 'rolls', label: 'Receive with rolls', icon: <Layers size={14} />, onClick: () => setOpen({ kind: 'rolls', issue: c }) }] : []),
-      // Several colours of the order laid together on one table (docs/16 §23).
-      ...(mayCreate && withThem ? [{ key: 'colours', label: 'Receive with other colours', icon: <Palette size={14} />, onClick: () => setOpen({ kind: 'colours', issue: c }) }] : []),
       // Until it comes back cut: its lot no., fabric given, layers, contractor… put right.
-      ...(can('production', 'edit') && withThem ? [{ key: 'edit', label: 'Edit lay details', icon: <Pencil size={14} />, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
+      ...(can('production', 'edit') && withThem ? [{ key: 'edit', label: 'Edit issue details', icon: <Pencil size={14} />, onClick: () => setOpen({ kind: 'edit', issue: c }) }] : []),
       ...(can('production', 'edit') && d.mo.status !== 'CLOSED' && c.status === 'COMPLETED'
         ? [{ key: 'fabric', label: 'Fabric given, used, waste', icon: <Ruler size={14} />, onClick: () => setOpen({ kind: 'fabric', issue: c }) }]
         : []),
@@ -306,7 +290,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       ...(c._count.bundles > 0 ? [{ key: 'stickers', label: 'Print bundle stickers', icon: <Boxes size={14} />, onClick: () => openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${c.id}`) }] : []),
       ...(c.status === 'COMPLETED' ? [{ key: 'print', label: 'Print the lay', icon: <Printer size={14} />, onClick: () => openWindow(`/print/cutting/${c.id}`) }] : []),
       ...(can('production', 'edit') && live && c.status !== 'CANCELLED'
-        ? [{ key: 'cancel', label: c.layGroup ? 'Undo the lay, every colour' : 'Cancel the lay', icon: <Ban size={14} />, danger: true, onClick: () => setOpen({ kind: 'cancel', issue: c }) }]
+        ? [{ key: 'cancel', label: c.layGroup ? 'Undo the lay, every colour' : 'Cancel the issue', icon: <Ban size={14} />, danger: true, onClick: () => setOpen({ kind: 'cancel', issue: c }) }]
         : []),
     ]
     return (
@@ -547,31 +531,9 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       {open?.kind === 'details' && <MoDetailsDialog moId={d.mo.id} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'fabric' && <LayFabricDialog lay={open.issue} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'receive' && (
-        <CutterReceiveDialog
+        <ReceiveCutDialog
           d={d}
           issue={open.issue}
-          onClose={() => setOpen(null)}
-          onSaved={(message, cuttingId) => {
-            done(message)
-            openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${cuttingId}`)
-          }}
-        />
-      )}
-      {open?.kind === 'rolls' && (
-        <RollLayDialog
-          d={d}
-          issue={open.issue}
-          onClose={() => setOpen(null)}
-          onSaved={(message, cuttingId) => {
-            done(message)
-            openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${cuttingId}`)
-          }}
-        />
-      )}
-      {open?.kind === 'colours' && (
-        <MultiColourLayDialog
-          moId={d.mo.id}
-          startIssueId={open.issue.id}
           onClose={() => setOpen(null)}
           onSaved={(message, cuttingIds) => {
             done(message)

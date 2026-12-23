@@ -175,6 +175,29 @@ export async function giveRolls(
   return { total: round3(total), unit, lots: [...lots], count: ids.length }
 }
 
+/**
+ * The rolls handed over with a lay and still with its contractor, in the order they were given (23 Dec 2026,
+ * the owner: one Receive cut window, its rolls already listed — they were scanned once, at the store's issue,
+ * and not again). A roll used up, moved on or in transit since is left out. Read only.
+ */
+export async function rollsOnIssue(db: Db, cutId: string) {
+  const moves = await db.stockPackageMove.findMany({
+    where: { referenceType: CUT_ISSUE_REF, referenceId: cutId, type: 'HANDED_OVER' },
+    orderBy: { createdAt: 'asc' },
+    select: { packageId: true },
+  })
+  const ids = [...new Set(moves.map((m) => m.packageId))]
+  if (!ids.length) return []
+  const rows = await db.stockPackage.findMany({
+    where: { id: { in: ids }, status: 'ON_FLOOR', openHandoverId: null },
+    select: { id: true, code: true, qty: true, holderKind: true, holderId: true, item: { select: { code: true, name: true, uom: { select: { symbol: true } } } } },
+  })
+  const byId = new Map(rows.map((r) => [r.id, r]))
+  const kept = ids.map((id) => byId.get(id)).filter((r): r is (typeof rows)[number] => !!r)
+  const names = await Promise.all(kept.map((r) => holderName(db, r.holderKind, r.holderId)))
+  return kept.map((r, i) => ({ id: r.id, code: r.code, qty: round3(Number(r.qty)), unit: r.item.uom?.symbol ?? '', item: `${r.item.code} · ${r.item.name}`, holder: names[i] }))
+}
+
 /** The rolls handed over with a lay, for a lay that is changed while it is out: none moves with an edit. */
 export async function rollsGivenOn(db: Db, cutId: string) {
   return db.stockPackageMove.count({ where: { referenceType: CUT_ISSUE_REF, referenceId: cutId, type: 'HANDED_OVER' } })

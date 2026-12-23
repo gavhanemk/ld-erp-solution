@@ -155,7 +155,7 @@ export function CutterReceiveDialog({
   return (
     <FormFrame
       icon={PackageOpen}
-      title={`Receive cut pieces · ${issue.cutOrderNumber}`}
+      title={`Receive cut · ${issue.cutOrderNumber}`}
       subtitle={`From ${who} · ${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
       width="max-w-3xl"
       primary={
@@ -179,8 +179,8 @@ export function CutterReceiveDialog({
       onClose={onClose}
       busy={saving}
     >
-      {/* When it came back, its bundles and its fabric — first, as the issuing window has the lay first. */}
-      <Section icon={PackageOpen} title="The lay, back cut">
+      {/* When it came back, its bundles and its fabric — first, as the issuing window has its issue details first. */}
+      <Section icon={PackageOpen} title="Issue details">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
             <span className="form-label">Received on</span>

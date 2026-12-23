@@ -64,16 +64,32 @@ function ratioOf(text: string | null | undefined): Record<string, number> {
   return out
 }
 
+/** A roll handed over with the issue and still with its contractor (GET /production/cutting-issues/:id/rolls). */
+export interface GivenRoll {
+  id: string
+  code: string
+  qty: number
+  unit: string
+  item: string
+  holder: string | null
+}
+
 export function RollLayDialog({
   d,
   issue,
+  givenRolls,
   onClose,
   onSaved,
+  onOtherColours,
 }: {
   d: JobCardDetail
   issue: JobCardCutting
+  /** The rolls handed over with the issue: listed to start with, in the order given (23 Dec 2026). */
+  givenRolls?: GivenRoll[]
   onClose: () => void
   onSaved: (message: string, cuttingId: string) => void
+  /** Cut on one table with other colours of the order: the same window turns into the several-colours form. */
+  onOtherColours?: () => void
 }) {
   // Kept the same between renders: the preview runs again only when something typed changes.
   const sizes = useMemo(() => {
@@ -89,7 +105,9 @@ export function RollLayDialog({
   const [perSize, setPerSize] = useState<Record<string, SizeRow>>(
     Object.fromEntries(sizes.map((z) => [z.id, { perPly: fromRatio[z.code.toUpperCase()] ? String(fromRatio[z.code.toUpperCase()]) : '', cut: '', rejected: '' }])),
   )
-  const [rows, setRows] = useState<Row[]>([])
+  const [rows, setRows] = useState<Row[]>(() =>
+    (givenRolls ?? []).map((r) => ({ packageId: r.id, code: r.code, held: r.qty, unit: r.unit, item: r.item, holder: r.holder, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' })),
+  )
   const [scan, setScan] = useState('')
   const [scanError, setScanError] = useState<string | null>(null)
   const [reasons, setReasons] = useState<Reason[]>([])
@@ -117,6 +135,13 @@ export function RollLayDialog({
       .then((r) => setReasons(r.data.filter((x) => x.appliesTo !== 'PIECES')))
       .catch(() => setReasons([]))
   }, [])
+  // Rolls handed over with the issue are with its contractor: picked to start with, as the several-colours form does.
+  useEffect(() => {
+    if (!givenRolls?.length) return
+    const name = issue.cutterName?.trim().toLowerCase()
+    const c = name ? contractors.find((x) => x.name.trim().toLowerCase() === name) : null
+    if (c) setContractorId((now) => now || c.id)
+  }, [contractors, givenRolls, issue.cutterName])
 
   const body = useMemo(
     () => ({
@@ -153,7 +178,7 @@ export function RollLayDialog({
       api
         .post<{ data: Preview }>(`/production/cutting/${d.mo.id}/lays/preview`, body)
         .then((r) => alive && setPreview(r.data))
-        .catch((err) => alive && setError(err instanceof ApiError ? err.message : 'Could not work the lay out.'))
+        .catch((err) => alive && setError(err instanceof ApiError ? err.message : 'Could not work it out.'))
         .finally(() => alive && setChecking(false))
     }, 400)
     return () => {
@@ -175,7 +200,7 @@ export function RollLayDialog({
         return
       }
       if (rows.some((r) => r.packageId === res.data.id)) {
-        setScanError(`${res.data.code} is already on this lay.`)
+        setScanError(`${res.data.code} is already listed.`)
       } else {
         const r = res.data
         setRows((rs) => [
@@ -204,7 +229,7 @@ export function RollLayDialog({
   const noPlies = rows.filter((r) => !(n(r.plies) > 0)).map((r) => r.code)
   const missing = [
     !(n(marker) > 0) && 'the marker length',
-    !rows.length && 'a roll scanned',
+    !rows.length && 'a roll',
     noPlies.length > 0 && `the plies on ${noPlies.join(', ')}`,
     !body.sizes.some((z) => z.perPly > 0) && 'how many of each size the marker holds',
   ].filter((x): x is string => !!x)
@@ -220,7 +245,7 @@ export function RollLayDialog({
       const res = await api.post<{ message?: string; data: { id: string } }>(`/production/cutting/${d.mo.id}/lays`, body)
       onSaved(res.message ?? 'Saved.', res.data.id)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save the lay.')
+      setError(err instanceof ApiError ? err.message : 'Could not save it.')
     } finally {
       setSaving(false)
     }
@@ -232,12 +257,12 @@ export function RollLayDialog({
   return (
     <FormFrame
       icon={Layers}
-      title={`Lay with rolls · ${issue.cutOrderNumber}`}
+      title={`Receive cut · ${issue.cutOrderNumber}`}
       subtitle={`${issue.cutterName ?? 'Cutting'} · ${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
       width="max-w-5xl"
       primary={
         <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save the lay{preview?.totals.pieces ? ` · ${pcs(preview.totals.pieces)} pcs` : ''}
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save{preview?.totals.pieces ? ` · ${pcs(preview.totals.pieces)} pcs` : ''}
         </button>
       }
       footer={
@@ -260,7 +285,7 @@ export function RollLayDialog({
       onClose={onClose}
       busy={saving}
     >
-      <Section icon={Layers} title="The lay">
+      <Section icon={Layers} title="Issue details">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
             <span className="form-label">Cut on</span>
@@ -294,6 +319,11 @@ export function RollLayDialog({
       </Section>
 
       <Section icon={ScanLine} title="Rolls, in the order laid">
+        {givenRolls?.length ? (
+          <p className="text-muted-foreground mb-2 text-xs">
+            The {givenRolls.length === 1 ? 'roll' : `${givenRolls.length} rolls`} handed over with {issue.cutOrderNumber} {givenRolls.length === 1 ? 'is' : 'are'} listed: give each its plies, end-bit, damage and short. Scan another only if one more roll was laid.
+          </p>
+        ) : null}
         <div className="flex flex-wrap items-center gap-2">
           <input
             ref={scanBox}
@@ -306,9 +336,9 @@ export function RollLayDialog({
                 void addRoll()
               }
             }}
-            placeholder="Scan or type a roll: PK-0812"
+            placeholder={givenRolls?.length ? 'One more roll? Scan it: PK-0812' : 'Scan or type a roll: PK-0812'}
             aria-label="Scan a roll"
-            autoFocus
+            autoFocus={!givenRolls?.length}
           />
           <button type="button" className="btn-secondary h-11" onClick={() => void addRoll()} disabled={!scan.trim()}>
             <ScanLine size={15} /> Add roll
@@ -384,7 +414,7 @@ export function RollLayDialog({
                         <button type="button" className="btn-ghost h-7 px-1.5" title="Laid later" onClick={() => move(i, 1)} disabled={i === rows.length - 1}>
                           <ArrowDown size={13} />
                         </button>
-                        <button type="button" className="btn-ghost h-7 px-1.5" title="Take off this lay" onClick={() => setRows((rs) => rs.filter((_, k) => k !== i))}>
+                        <button type="button" className="btn-ghost h-7 px-1.5" title="Take it off" onClick={() => setRows((rs) => rs.filter((_, k) => k !== i))}>
                           <Trash2 size={13} />
                         </button>
                       </td>
@@ -404,6 +434,14 @@ export function RollLayDialog({
               </li>
             ))}
           </ul>
+        )}
+        {onOtherColours && (
+          <p className="text-muted-foreground mt-3 text-xs">
+            Cut on the same table with other colours of this order?{' '}
+            <button type="button" className="text-primary font-semibold hover:underline" onClick={onOtherColours}>
+              Add other colours
+            </button>
+          </p>
         )}
       </Section>
 
