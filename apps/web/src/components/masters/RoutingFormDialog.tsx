@@ -556,14 +556,12 @@ export function RoutingFormDialog({
 
   /*
    * The name, filled in (22 Dec 2026, the owner: "routing name will contain unique style plus some
-   * combination", "meaningful"): who it is for, its number among that style's (or garment type's) routes,
-   * and what is done outside — "LDCM-SHT-2601 Route 1 — Embroidery & Washing outside", "SHIRTS Route 2 —
-   * all in-house", "Standard Route 1 — …" for any style. A routing being changed keeps its own number.
-   * Kept in step until it is typed over.
+   * combination"; 23 Dec: no steps in the name, "for garment type the routing name is as per garment type",
+   * and it follows Used for): who it is for and its number among that style's, garment type's or any-style
+   * routes — "LDCM-SHT-2601 Route 1", "SHIRTS Route 2", "Standard Route 1". Empty until the style or the
+   * garment type is picked. A routing being changed keeps its own number. Kept in step until typed over.
    */
   const suggestedName = useMemo(() => {
-    const outside = [...new Set(rows.filter((r) => r.operationId && r.execution === 'OUTSOURCED').map((r) => opById.get(r.operationId)?.name ?? ''))].filter(Boolean)
-    const how = outside.length ? `${outside.length > 1 ? `${outside.slice(0, -1).join(', ')} & ${outside[outside.length - 1]}` : outside[0]} outside` : 'all in-house'
     let head = ''
     let mine: typeof others = []
     if (applies === 'STYLE') {
@@ -577,18 +575,24 @@ export function RoutingFormDialog({
       mine = others.filter((x) => !x.styleId && !x.category)
     }
     if (!head) return ''
-    const lead = (n: number) => `${head} Route ${n} — `
-    const nameFor = (n: number) => `${lead(n)}${how}`.slice(0, 190)
-    // Its own number, for a routing being changed that has one already.
-    const own = isEdit && record?.name.toLowerCase().startsWith(`${head} Route `.toLowerCase()) ? Number(/ Route (\d+) — /.exec(record.name)?.[1] ?? 0) : 0
+    const lead = `${head} Route `
+    const nameFor = (n: number) => `${lead}${n}`.slice(0, 190)
+    // Its own number, for a routing being changed that has one already (an older "… Route 1 — …" too).
+    const rest = isEdit && record && record.name.toLowerCase().startsWith(lead.toLowerCase()) ? record.name.slice(lead.length) : ''
+    const own = Number(/^(\d+)(\s|$)/.exec(rest)?.[1] ?? 0)
     if (own) return nameFor(own)
     const taken = [...takenNames]
+    const used = (n: number) => {
+      const it = nameFor(n).toLowerCase()
+      return taken.some((t) => t === it || t.startsWith(`${it} `))
+    }
     let n = mine.length + 1
-    while (taken.some((t) => t === nameFor(n).toLowerCase() || t.startsWith(lead(n).toLowerCase()))) n++
+    while (used(n)) n++
     return nameFor(n)
-  }, [rows, opById, applies, styles, styleId, draft, category, others, takenNames, isEdit, record])
+  }, [applies, styles, styleId, draft, category, others, takenNames, isEdit, record])
+  // Kept in step with Used for, the style and the garment type: emptied while there is nothing to name it by.
   useEffect(() => {
-    if (open && autoName && suggestedName) setName(suggestedName)
+    if (open && autoName) setName(suggestedName)
   }, [open, autoName, suggestedName])
 
   // Every hook above the early return below: a window kept mounted while shut (Routing
@@ -1210,7 +1214,7 @@ export function RoutingFormDialog({
               id="routing-name"
               className={cn('form-input', bad(missing.name))}
               value={name}
-              placeholder={applies === 'STYLE' ? 'Filled in once the style is picked' : 'e.g. SHIRTS Route 1 — all in-house'}
+              placeholder={applies === 'STYLE' ? 'Filled in once the style is picked' : applies === 'CATEGORY' ? 'Filled in once the garment type is picked' : 'Standard Route 1'}
               onChange={(e) => {
                 setName(e.target.value)
                 setAutoName(false)
@@ -1223,7 +1227,7 @@ export function RoutingFormDialog({
             ) : autoName && name ? (
               <p className="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
                 <Sparkles size={12} className="text-primary shrink-0" />
-                Filled in from {applies === 'STYLE' ? 'the style' : applies === 'CATEGORY' ? 'the garment type' : 'what it is for'}, its route number and the steps done outside. Type over it to change it.
+                Filled in from {applies === 'STYLE' ? 'the style' : applies === 'CATEGORY' ? 'the garment type' : '"any style"'} and its route number. Type over it to change it.
               </p>
             ) : !autoName && suggestedName && suggestedName !== name.trim() ? (
               <p className="text-muted-foreground mt-1 text-xs">
