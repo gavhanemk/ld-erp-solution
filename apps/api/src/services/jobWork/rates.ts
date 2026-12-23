@@ -75,6 +75,7 @@ export const BASIS_WORDS: Record<RateBasis, string> = {
   PER_METRE: 'a metre',
   PER_KG: 'a kg',
   LUMP_SUM: 'lump sum',
+  PER_1000_STITCHES: '1,000 stitches',
 }
 
 /** The day in India, as YYYY-MM-DD, so a rate taking effect "from 1 Dec" is in force all of 1 Dec. */

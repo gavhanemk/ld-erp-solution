@@ -723,23 +723,29 @@ router.post('/:id/release', requirePermission(MODULE, 'edit'), async (req: AuthR
   })
 })
 
-/** POST /:id/amend — quantities, due date, rate (with approval). */
+/** POST /:id/amend — quantities, due date, rate (with approval), and the day a changed rate starts. */
 router.post('/:id/amend', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const data = amendJobWorkOrderSchema.parse(req.body)
+  const { rateFrom } = z.object({ rateFrom: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick the day the new rate starts').optional() }).parse(req.body ?? {})
   const before = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, include: orderInclude })
   if (!before) throw new AppError('That job work order does not exist', 404, 'NOT_FOUND')
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+  const fromDay = rateFrom ?? today
+  if (data.rate !== undefined && fromDay > today) throw new AppError('A new rate starts today at the latest: pieces passed from then on take it anyway.', 400, 'RATE_FROM_FUTURE')
   const me = await prisma.user.findUniqueOrThrow({ where: { id: req.user!.id }, select: { id: true, name: true } })
-  let rerated = { filled: 0, moved: 0 }
+  let rerated = { filled: 0, moved: 0, kept: 0 }
   const after = await run(async (tx) => {
     const a = await amendOrder(tx, req.params.id, data, { ...me, mayApproveRates: userCan(req.user, 'purchase', 'approve') })
-    // Phase 4 (R3, E22): charges not yet billed take the new rate; ones that waited for a rate add their value to stock.
-    if (data.rate !== undefined) rerated = await rerateOrder(tx, req.params.id, me.name)
+    // Charges not yet billed from that day on take the new rate (earlier ones keep theirs); ones that waited for a rate take it whatever their day.
+    if (data.rate !== undefined) rerated = await rerateOrder(tx, req.params.id, me.name, { from: before.rate != null ? new Date(`${fromDay}T00:00:00+05:30`) : null })
     return a
   })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'JobWorkOrder', entityId: after.id, before, after })
+  const fromWords = new Date(`${fromDay}T00:00:00+05:30`).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })
   const said = [
     rerated.filled ? `${rerated.filled} ${rerated.filled === 1 ? 'charge that waited for a rate has' : 'charges that waited for a rate have'} it now, and can be billed` : '',
     rerated.moved ? `${rerated.moved} unbilled ${rerated.moved === 1 ? 'charge takes' : 'charges take'} the new rate` : '',
+    rerated.kept ? `${rerated.kept} unbilled ${rerated.kept === 1 ? 'charge' : 'charges'} from before ${fromWords} ${rerated.kept === 1 ? 'keeps' : 'keep'} the old rate` : '',
   ].filter(Boolean)
   res.json({ success: true, message: `${after.orderNumber} amended.${said.length ? ` ${said.join('; ')}.` : ''}`, data: await shaped(after, req) })
 })

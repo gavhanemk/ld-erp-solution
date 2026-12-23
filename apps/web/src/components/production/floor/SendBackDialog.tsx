@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Loader2, Truck, Undo2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -10,10 +10,18 @@ import { BundleQtyTable, overRows, type QtyValues } from './BundleQtyTable'
 import { bundleRows } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
 
+/** Whether a consignment needs an e-way bill (R12), as Send out works it out. */
+interface EWayCheck {
+  required: boolean
+  blocks: boolean
+  reason: string
+}
+
 /**
  * Failed or damaged pieces sent back to the unit that worked on them, to put
  * right, on a job-work challan of their own. They are held by the unit for
- * rework, and what comes back from it is not charged again.
+ * rework, and what comes back from it is not charged again. The challan takes
+ * the e-way bill check and transport as any challan to a unit.
  */
 export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flow: Flow; jobWorkOrderId: string; onClose: () => void; onSaved: (message: string, transferId: string) => void }) {
   const jwo = flow.jobWorkOrders.find((j) => j.id === jobWorkOrderId)!
@@ -26,6 +34,13 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
   const [reason, setReason] = useState('')
   const [issuedBy, setIssuedBy] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
+  const [transporter, setTransporter] = useState('')
+  const [lrNumber, setLrNumber] = useState('')
+  const [lrDate, setLrDate] = useState('')
+  const [eWayBillNo, setEWayBillNo] = useState('')
+  const [eWayBillDate, setEWayBillDate] = useState('')
+  const [eWay, setEWay] = useState<EWayCheck | null>(null)
+  const [eWayInputs, setEWayInputs] = useState<{ toWarehouseId: string | null; itemIds: string[] } | null>(null)
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -34,7 +49,58 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
   const lines = rows.map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0 })).filter((l) => l.qty > 0)
   const total = lines.reduce((s, l) => s + l.qty, 0)
   const over = overRows(rows, values, columns)
-  const blocker = !lines.length ? 'Enter how many go back.' : over.length ? `${over[0].code} has only ${over[0].available}.` : reason.trim().length < 5 ? 'Say what they are to put right.' : null
+
+  // What Send out's e-way check is asked with for these pieces: the unit's store and the goods.
+  const firstBundle = lines[0]?.bundleId ?? rows[0]?.id ?? ''
+  useEffect(() => {
+    let alive = true
+    api
+      .get<{ data: { eWay: { toWarehouseId: string | null; itemIds: string[] } | null } }>(`/production/job-work-orders/${jwo.id}/terms${firstBundle ? `?bundleId=${firstBundle}` : ''}`)
+      .then((r) => alive && setEWayInputs(r.data.eWay))
+      .catch(() => alive && setEWayInputs(null))
+    return () => {
+      alive = false
+    }
+  }, [jwo.id, firstBundle])
+  // The value they went out at: the order's latest challan's, as the save takes it.
+  const perPiece = [...jwo.challans].filter((c) => !c.cancelled && c.valuePerPiece != null).sort((a, b) => b.date.localeCompare(a.date))[0]?.valuePerPiece ?? null
+  const consignment = perPiece != null ? Math.round(perPiece * total * 100) / 100 : 0
+  const eWayStore = eWayInputs?.toWarehouseId ?? ''
+  const eWayItems = eWayInputs?.itemIds.join(',') ?? ''
+  const eWayKnown = !!eWayInputs
+  useEffect(() => {
+    if (!eWayKnown || consignment <= 0) {
+      setEWay(null)
+      return
+    }
+    let live = true
+    const t = setTimeout(() => {
+      const q = new URLSearchParams({ jobWorkerId: jwo.vendor.id, value: String(consignment), itemIds: eWayItems, ...(eWayStore ? { toWarehouseId: eWayStore } : {}) })
+      api
+        .get<{ data: EWayCheck }>(`/inventory/job-work/e-way-check?${q}`, { fresh: true })
+        .then((r) => live && setEWay(r.data))
+        .catch(() => live && setEWay(null))
+    }, 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [jwo.vendor.id, eWayKnown, consignment, eWayStore, eWayItems])
+  const eWayNo = eWayBillNo.replace(/\s+/g, '')
+  const eWayNoBad = eWayNo !== '' && !/^\d{12}$/.test(eWayNo)
+  const eWayStops = !!eWay?.required && eWay.blocks && !eWayNo
+
+  const blocker = !lines.length
+    ? 'Enter how many go back.'
+    : over.length
+      ? `${over[0].code} has only ${over[0].available}.`
+      : reason.trim().length < 5
+        ? 'Say what they are to put right.'
+        : eWayNoBad
+          ? 'The e-way bill number is 12 digits.'
+          : eWayStops
+            ? `${eWay!.reason}. Type the e-way bill number to send them back.`
+            : null
 
   const save = async () => {
     if (blocker) return
@@ -47,6 +113,11 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
         reason: reason.trim(),
         issuedBy: issuedBy.trim() || null,
         vehicleNo: vehicleNo.trim() || null,
+        transporter: transporter.trim() || null,
+        lrNumber: lrNumber.trim() || null,
+        lrDate: lrDate || null,
+        eWayBillNo: eWayNo || null,
+        eWayBillDate: eWayBillDate || null,
         dispatchDate: date,
         clientKey,
       })
@@ -115,6 +186,38 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
           <label className="block sm:col-span-2">
             <span className="form-label">Issued by</span>
             <input className="form-input" value={issuedBy} maxLength={120} onChange={(e) => setIssuedBy(e.target.value)} />
+          </label>
+          <label className="block">
+            <span className="form-label">Transporter</span>
+            <input className="form-input" value={transporter} maxLength={120} placeholder="Own vehicle / none" onChange={(e) => setTransporter(e.target.value)} />
+          </label>
+          <label className="block">
+            <span className="form-label">LR number</span>
+            <input className="form-input" value={lrNumber} maxLength={60} placeholder="From the transporter's slip" onChange={(e) => setLrNumber(e.target.value)} />
+          </label>
+          <label className="block">
+            <span className="form-label">LR date</span>
+            <input type="date" className="form-input" value={lrDate} onChange={(e) => setLrDate(e.target.value)} />
+          </label>
+          {eWay && (
+            <p className={`text-xs sm:col-span-2 lg:col-span-4 ${eWayStops ? 'text-destructive' : eWay.required ? 'warn-text' : 'text-muted-foreground'}`}>
+              <span className="font-medium">E-way bill</span> ·{' '}
+              {eWay.required && eWay.blocks ? `${eWay.reason}. They do not go back without the number.` : eWay.required ? `${eWay.reason}. Add the number before the pieces leave.` : eWay.reason}
+            </p>
+          )}
+          <label className="block">
+            <span className="form-label">E-way bill no.</span>
+            <input
+              className={`form-input ${eWayNoBad || eWayStops ? 'border-destructive/60' : ''}`}
+              value={eWayBillNo}
+              maxLength={30}
+              placeholder="12 digits"
+              onChange={(e) => setEWayBillNo(e.target.value)}
+            />
+          </label>
+          <label className="block">
+            <span className="form-label">E-way bill date</span>
+            <input type="date" className="form-input" value={eWayBillDate} onChange={(e) => setEWayBillDate(e.target.value)} />
           </label>
         </div>
       </Section>

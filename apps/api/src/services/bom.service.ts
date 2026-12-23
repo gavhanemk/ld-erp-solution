@@ -269,6 +269,12 @@ export function toLineCreate(line: PricedLine) {
 export const bomName = (styleCode: string, color: string | null | undefined) =>
   color ? `${styleCode} in ${color}` : styleCode
 
+/** A BOM by its style and every colour it is for: "LDCM-SHT-2601 in WHITE, YELLOW, BLUE" (22 Dec 2026). */
+export const bomColoursName = (styleCode: string, bom: { color?: string | null; colors?: string[] | null }) => {
+  const colours = [...new Set([bom.color ?? '', ...(bom.colors ?? [])].map((c) => c.trim()).filter(Boolean))]
+  return colours.length ? `${styleCode} in ${colours.join(', ')}` : styleCode
+}
+
 /**
  * `typed` is false when no version was sent and 1.0 was assumed. The BOM form
  * no longer asks for a version, so "give this one a different version" would be

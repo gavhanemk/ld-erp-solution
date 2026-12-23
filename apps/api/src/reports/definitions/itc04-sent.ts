@@ -81,7 +81,7 @@ export const itc04Sent: ReportDefinition = {
         unitRate: true,
         hsnCode: true,
         ownership: true,
-        item: { select: { name: true, ...ITEM_SHADE, hsnCode: true, uom: { select: { symbol: true } }, taxRate: { select: { rate: true } } } },
+        item: { select: { name: true, type: true, ...ITEM_SHADE, hsnCode: true, uom: { select: { symbol: true } }, taxRate: { select: { rate: true } } } },
         challan: {
           select: { challanNumber: true, challanDate: true, process: true, jobWorker: { select: { name: true, gstin: true, state: true, stateCode: true } } },
         },
@@ -113,7 +113,8 @@ export const itc04Sent: ReportDefinition = {
           jobWorker: p.name,
           challanNumber: l.challan.challanNumber,
           challanDate: l.challan.challanDate,
-          goodsType: 'Inputs',
+          // A fixed asset (the 3-year limit) goes as capital goods.
+          goodsType: l.item.type === 'FIXED_ASSET' ? 'Capital Goods' : 'Inputs',
           // The form's own column, so a fabric's design and colour ride in
           // it rather than in columns of their own that would break the
           // form's order: two designs of one fabric are two goods.
@@ -141,7 +142,19 @@ export const itc04Sent: ReportDefinition = {
         dispatchDate: true,
         vendor: { select: { name: true, gstin: true, state: true, stateCode: true } },
         toStep: { select: { name: true } },
-        mo: { select: { moNumber: true, isJobWork: true, lines: { select: { style: { select: { name: true } } } } } },
+        mo: {
+          select: {
+            moNumber: true,
+            isJobWork: true,
+            lines: {
+              select: {
+                // The garment's HSN and rate: its sales order item's, else the style's finished good.
+                soLine: { select: { item: { select: { hsnCode: true, taxRate: { select: { rate: true } } } } } },
+                style: { select: { name: true, items: { where: { type: 'FINISHED_GOOD' }, orderBy: { createdAt: 'asc' }, take: 1, select: { hsnCode: true, taxRate: { select: { rate: true } } } } } },
+              },
+            },
+          },
+        },
         lines: { select: { dispatchedQty: true } },
         valuePerPiece: true,
       },
@@ -154,6 +167,14 @@ export const itc04Sent: ReportDefinition = {
         const styles = [...new Set(t.mo.lines.map((l) => l.style.name))].join(', ')
         const qty = t.lines.reduce((s, l) => s + l.dispatchedQty, 0)
         const value = t.valuePerPiece == null ? null : round2(qty * Number(t.valuePerPiece))
+        const garments = t.mo.lines.map((l) => l.soLine?.item ?? l.style.items[0] ?? null).filter((x): x is NonNullable<typeof x> => !!x)
+        const hsnCodes = [...new Set(garments.map((g) => g.hsnCode).filter((h): h is string => !!h))]
+        const hsnCode = hsnCodes[0] ?? null
+        const hsn = findHsn(hsnIndex, hsnCode)
+        const own = garments.find((g) => g.hsnCode === hsnCode) ?? garments[0]
+        const gst = hsn ? gstRateFor(hsn, t.valuePerPiece == null ? null : Number(t.valuePerPiece)) : own?.taxRate ? Number(own.taxRate.rate) : null
+        const intra = ourState && p.stateCode ? ourState === p.stateCode : null
+        const split = gst != null && intra != null ? splitGstRate(gst, intra) : null
         return {
           jwGstin: p.gstin ?? '',
           jwState: p.stateLabel,
@@ -166,17 +187,19 @@ export const itc04Sent: ReportDefinition = {
           uqc: 'PCS',
           qty,
           taxableValue: value,
-          igstRate: null,
-          cgstRate: null,
-          sgstRate: null,
+          igstRate: split ? split.igst : null,
+          cgstRate: split ? split.cgst : null,
+          sgstRate: split ? split.sgst : null,
           cess: 0,
-          hsn: '',
+          hsn: hsnCode ?? '',
           process: t.toStep.name,
           source: 'Production',
           check: [
             !p.gstin && !p.stateLabel ? 'Job worker has no GSTIN or state' : '',
             value == null ? 'Value to fill: sent before challans carried a value' : '',
-            'Tax rate to fill: the garment’s',
+            gst == null ? 'No GST rate: give the garment its HSN, and the HSN to the HSN master' : '',
+            gst != null && intra == null ? 'State unknown: cannot split the tax' : '',
+            hsnCodes.length > 1 ? `Styles of ${hsnCodes.length} HSN codes on one challan: check the tax rate` : '',
           ]
             .filter(Boolean)
             .join('; '),
@@ -224,7 +247,8 @@ export const itc04Sent: ReportDefinition = {
           'A registered job worker is named by GSTIN; an unregistered one by state code and name.',
           "A fabric's or thread's Design No. and Colour follow its name in the description of goods.",
           'Tax rates come from the HSN master (else the item’s own rate), split into Central and State tax when the job worker is in our state, Integrated tax when not. Cess is nil.',
-          "Production's pieces are valued at their challan's value per piece (the BOM's material up to the step, or typed and approved); their tax rate is the garment's, to fill.",
+          "Production's pieces are valued at their challan's value per piece (the BOM's material up to the step, or typed and approved); their HSN and tax rate are the garment's — its sales order item, else the style's finished good.",
+          'Type of goods: fixed assets go as capital goods; everything else as inputs.',
           'This is the form’s content, not the GST offline tool’s file: copy it into ITC_04_Offline.xls and let the tool check it.',
         ],
       },

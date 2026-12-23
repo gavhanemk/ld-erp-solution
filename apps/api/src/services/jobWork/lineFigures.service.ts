@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { lineFigures, type FigureChallan, type FigureReceipt, type LineFigures } from './figures'
+import { heldByOrder } from './floorOrders'
 
 /**
  * R17 from the database (docs/15 §17): the facts of each store challan line —
@@ -124,13 +125,8 @@ export async function floorOrderFigures(db: Db, where: Prisma.JobWorkOrderWhereI
       charges: { select: { pieces: true, qty: true, waived: true, billings: { where: { purchaseInvoice: { status: { not: 'CANCELLED' } } }, select: { qty: true } } } },
     },
   })
-  const held = orders.length
-    ? await db.wipEntry.groupBy({
-        by: ['stepId', 'vendorId'],
-        where: { stepId: { in: orders.map((o) => o.stepId!) }, vendorId: { in: orders.map((o) => o.vendorId) } },
-        _sum: { qty: true },
-      })
-    : []
+  // By order, not by stage and unit: a closed order does not show the next one's pieces.
+  const held = await heldByOrder(db, orders)
   const out = new Map<string, LineFigures>()
   for (const o of orders) {
     const entries = o.wipEvents.flatMap((e) => e.entries.map((x) => ({ ...x, type: e.type })))
@@ -138,7 +134,7 @@ export async function floorOrderFigures(db: Db, where: Prisma.JobWorkOrderWhereI
       entries.filter((x) => x.type === type && x.bucket === bucket && (vendor ? !!x.vendorId : !x.vendorId) && x.qty > 0).reduce((t, x) => t + x.qty, 0)
     const fresh = pos('DISPATCH', 'WIP', true)
     const rework = pos('DISPATCH', 'REWORK', true)
-    const pending = Math.max(0, Number(held.find((h) => h.stepId === o.stepId && h.vendorId === o.vendorId)?._sum.qty ?? 0))
+    const pending = held.get(o.id) ?? 0
     const first = o.transfers[0]?.dispatchDate ?? null
     const passed = pos('VENDOR_RETURN', 'DONE', false)
     const rejected = pos('VENDOR_RETURN', 'REJECTED', false)

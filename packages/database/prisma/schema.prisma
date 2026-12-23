@@ -4116,6 +4116,11 @@ model OpeningStock {
   createdAt   DateTime @default(now())
   /// Taken back as a whole by an approved reversal: its stock went out again, its stickers were voided.
   reversedAt   DateTime?
+  /// Its own lot (22 Dec 2026), OPLOT-2627-00001 from the OPLOT series; each material on it a lot under that
+  /// (OPLOT-2627-00001-01), in the lots register. Null on entries made before.
+  lotNo        String?
+  /// The last material number given under its lot: only goes up.
+  lotSeq       Int       @default(0)
   reversedById String?
   reversedBy   User?    @relation("OpeningStockReversedBy", fields: [reversedById], references: [id])
 
@@ -4125,6 +4130,7 @@ model OpeningStock {
   /// 2026-12-15-opening-wip-on-floor-design.md §6): one per old reference, brand and customer.
   mos     ManufacturingOrder[] @relation("OpeningEntryMO")
 
+  @@index([lotNo])
   @@map("opening_stocks")
 }
 
@@ -4188,6 +4194,9 @@ model OpeningStockLine {
   size           Size?        @relation("OpeningStockSize", fields: [sizeId], references: [id])
   sizeText       String?
   lotNo          String?
+  /// The lot as typed on the sheet or the entry (an old ERP's, the supplier's), since 22 Dec 2026 kept beside
+  /// the system lot in lotNo (OPLOT-2627-00001-01).
+  supplierLot    String?
   bundleNo       String?
   uomText        String?
   qty            Decimal      @db.Decimal(12, 3)
@@ -4410,6 +4419,10 @@ model StockAdjustment {
   source       String?
   /// The scanned stock count this adjustment settles, when it came from one.
   stockCount   StockCount?
+  /// A stock-in's own lot, given on approval from the SILOT series (SILOT-2627-00001, 22 Dec 2026); each
+  /// material on it is a lot under it in the lots register (SILOT-2627-00001-01), `lotSeq` the last one given.
+  lotNo        String?   @unique
+  lotSeq       Int       @default(0)
   @@index([adjustmentDate])
   @@map("stock_adjustments")
 }
@@ -5283,6 +5296,12 @@ model JobWorkReturnLine {
   /// Came back, but not passed: booked into the store held (grade R), apart
   /// from the good, until someone decides what becomes of it.
   rejectedQty   Decimal            @default(0) @db.Decimal(10, 3)
+  /// Rejected at Receive back (orders with no inspection): why, and who pays — copied from the reason.
+  rejectReasonId String?
+  rejectReason   LossReason?       @relation("JobWorkReturnRejectReason", fields: [rejectReasonId], references: [id], onDelete: Restrict)
+  rejectPaidBy   LossPaidBy?
+  /// What the pieces on this line weighed, for an order priced per kg of pieces.
+  weightKg       Decimal?          @db.Decimal(12, 3)
 
   /// The order line it settles (docs/15, Phase 3); empty on receipts from before.
   orderLineId      String?
@@ -5826,6 +5845,8 @@ enum RateBasis {
   PER_METRE
   PER_KG
   LUMP_SUM
+  /// Embroidery: the rate is for 1,000 stitches; the order line says how many stitches one piece has.
+  PER_1000_STITCHES
 }
 
 /// Which path made a job work order: Job Work Out (from a store) or the
@@ -6171,6 +6192,17 @@ model ProcessTransfer {
   receivedBy     String?
   receivedAt     DateTime?
   vehicleNo      String?
+  /// To an outside unit: transport and the e-way bill, as on a store challan. The check
+  /// (needed or not, and why) is worked out and frozen when it is sent.
+  transporter    String?
+  lrNumber       String?
+  lrDate         DateTime?
+  eWayBillNo     String?
+  eWayBillDate   DateTime?
+  eWayRequired   Boolean?
+  eWayReason     String?
+  /// When this lot is due back from the unit.
+  expectedBackOn DateTime?
   notes          String?
   status         TransferStatus     @default(DISPATCHED)
   /// Out to a unit (Phase 5, R56): the value of one piece as it leaves — the BOM's
@@ -6272,6 +6304,8 @@ model JobWorkOrder {
   soId               String?
   so                 SalesOrder?   @relation("JobWorkOrderSO", fields: [soId], references: [id], onDelete: Restrict)
   rateBasis          RateBasis     @default(PER_PIECE)
+  /// Stitches in one piece's design, on an order priced per 1,000 stitches (a line's own count wins).
+  stitchesPerPiece   Int?
   /// The rate-card line the rate came from, when one matched.
   rateCardId         String?
   rateCard           JobWorkRate?  @relation(fields: [rateCardId], references: [id], onDelete: Restrict)
@@ -6336,6 +6370,8 @@ model JobWorkOrderLine {
   /// planned × yield, kept with the line.
   expectedOutputQty Decimal        @db.Decimal(12, 3)
   rateOverride      Decimal?       @db.Decimal(10, 2)
+  /// Stitches in one piece's design, when the order is priced per 1,000 stitches.
+  stitchesPerPiece  Int?
   notes             String?
 
   /// What went out on this line, challan by challan.
@@ -8278,6 +8314,11 @@ model PurchaseNote {
   @@index([billId])
   @@index([docType, status])
   @@index([issuedBy, status])
+  /// A supplier's replacement goods' own lot, given when the note brings them in, from the RPLOT series
+  /// (RPLOT-2627-00001, 22 Dec 2026); each material is a lot under it in the lots register (RPLOT-2627-00001-01).
+  lotNo      String?            @unique
+  lotSeq     Int                @default(0)
+
   @@index([returnId])
   @@map("purchase_notes")
 }
@@ -8898,6 +8939,9 @@ model StockPackage {
   qty             Decimal        @db.Decimal(10, 3)
   /// The supplier's lot or batch, from the GRN, or as typed.
   lotNo           String?
+  /// The supplier's own lot (or an old ERP's), kept beside the system lot (22 Dec 2026): typed on opening
+  /// stock, where the lot itself is now the system's (OPLOT-…). Copied to every sticker made from this one.
+  supplierLot     String?
   /// Where in its store it sits: B-3. Set by scanning it onto a rack, or in a
   /// stock count; cleared when it moves to another store.
   rack            String?
@@ -9050,7 +9094,7 @@ enum TraceKind {
   BUNDLE
   /// Bundles washed together (Phase 5).
   WASH_LOT
-  /// A tagged garment, G-00001234.
+  /// A tagged garment, LDCM-SH-2701-BL-M-2612-000457.
   GARMENT
   /// A carton of finished garments, CT-0001.
   CARTON
@@ -9065,7 +9109,7 @@ enum TraceKind {
 model TraceLink {
   id         String    @id @default(cuid())
   parentKind TraceKind
-  /// GRN-2627-0031, PK-0812, CUT/2627-0001/01, LDC-2627-0192-B004, G-00004501, CT-0042
+  /// GRN-2627-0031, PK-0812, CUT/2627-0001/01, LDC-2627-0192-B004, LDCM-SH-2701-BL-M-2612-004501, CT-0042
   parentCode String
   childKind  TraceKind
   childCode  String
@@ -9165,6 +9209,7 @@ model LossReason {
   wipEntries           WipEntry[]
 
   jobWorkLostLines JobWorkReturnLine[] @relation("JobWorkReturnLostReason")
+  jobWorkReturnRejects JobWorkReturnLine[] @relation("JobWorkReturnRejectReason")
   jobWorkProposals JobWorkProposal[]   @relation("JobWorkProposalReason")
   @@map("loss_reasons")
 }
@@ -9266,7 +9311,7 @@ enum GarmentEventType {
 /// never re-numbered.
 model Garment {
   id              String             @id @default(cuid())
-  /// What the QR carries and what is printed under it: G-00001234.
+  /// What the QR carries and what is printed under it: LDCM-SH-2701-BL-M-2612-000457 (style, colour, size, month made, serial).
   code            String             @unique
   moId            String
   mo              ManufacturingOrder @relation("GarmentMO", fields: [moId], references: [id])

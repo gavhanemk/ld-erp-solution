@@ -26,11 +26,12 @@ export const JOB_WORK_MODES: Array<{ value: 'SAME_ITEM' | 'CONVERTS'; label: str
  * How a job worker is paid, shared by the process form and the job work rate
  * card. `each` is how a rate reads in a list: ₹12.00 a piece.
  */
-export const RATE_BASES: Array<{ value: 'PER_PIECE' | 'PER_DOZEN' | 'PER_METRE' | 'PER_KG' | 'LUMP_SUM'; label: string; each: string }> = [
+export const RATE_BASES: Array<{ value: 'PER_PIECE' | 'PER_DOZEN' | 'PER_METRE' | 'PER_KG' | 'LUMP_SUM' | 'PER_1000_STITCHES'; label: string; each: string }> = [
   { value: 'PER_PIECE', label: 'Per piece', each: 'a piece' },
   { value: 'PER_DOZEN', label: 'Per dozen', each: 'a dozen' },
   { value: 'PER_METRE', label: 'Per metre', each: 'a metre' },
   { value: 'PER_KG', label: 'Per kg', each: 'a kg' },
+  { value: 'PER_1000_STITCHES', label: 'Per 1,000 stitches', each: 'per 1,000 stitches' },
   { value: 'LUMP_SUM', label: 'Lump sum', each: 'lump sum' },
 ]
 

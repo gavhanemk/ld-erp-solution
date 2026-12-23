@@ -181,6 +181,8 @@ export const closeSchema = z.object({
   /** Words on what was wrong, when the master has no loss reasons yet. */
   reason: z.string().trim().max(500).optional().nullable(),
   theirChallanNo: z.string().trim().max(60).optional().nullable(),
+  /** At a unit charged by the kg: what the pieces out and rejected weighed as they came back. */
+  weightKg: z.number().positive('The weight is more than nothing').max(1_000_000).optional().nullable(),
   personName: z.string().trim().max(120).optional().nullable(),
   eventDate: z.coerce.date().optional(),
   notes: note,
@@ -233,6 +235,7 @@ export async function closeWashLot(tx: Tx, lotId: string, d: CloseInput, userId:
         vendorReturnSchema.parse({
           ...common,
           theirChallanNo: d.theirChallanNo ?? null,
+          weightKg: d.weightKg ?? null,
           lines: workLines.flatMap((l) => [
             {
               bundleId: l.bundleId,

@@ -6,6 +6,7 @@ import { logger } from '../utils/logger'
 import { lockedBalanceOf } from './stock.service'
 import { replaceRollsAfterRestick, rollNote } from './purchaseRolls.service'
 import { customerRollStickerNote } from './customerRolls.service'
+import { PUT_BACK_REF } from './sticker/putBack.service'
 import {
   createPackages,
   packageRule,
@@ -17,6 +18,7 @@ import {
   suggestQtys,
   packTypeOfUnit,
   unitOfPackType,
+  looksLikeSystemLot,
   type PackageSource,
 } from './package.service'
 
@@ -31,7 +33,8 @@ import {
  */
 
 /** The inward documents stickers are made for. */
-export const INWARD_SOURCES = ['GRN', 'STOCK_IN', 'OPENING', 'CUSTOMER_GRN', 'JOB_WORK_RETURN', 'MR_RETURN'] as const
+// A supplier's replacement goods, on their debit note, since 22 Dec 2026.
+export const INWARD_SOURCES = ['GRN', 'STOCK_IN', 'OPENING', 'CUSTOMER_GRN', 'JOB_WORK_RETURN', 'MR_RETURN', 'SUPPLIER_REPLACEMENT'] as const
 export type InwardSource = (typeof INWARD_SOURCES)[number]
 /** What each one writes on the stock ledger. */
 const LEDGER_REF: Record<InwardSource, string> = {
@@ -41,6 +44,7 @@ const LEDGER_REF: Record<InwardSource, string> = {
   CUSTOMER_GRN: 'CUSTOMER_GRN',
   JOB_WORK_RETURN: 'JOB_WORK_RETURN',
   MR_RETURN: 'MR_RETURN',
+  SUPPLIER_REPLACEMENT: 'PurchaseNote',
 }
 
 /** One item's stickers in one store. */
@@ -146,13 +150,35 @@ export async function labelGroup(
   let sourceId = source.id
   let sourceRef = source.ref
   let packUnit: string | null = null
+  /*
+   * The lot a sticker made by hand carries (22 Dec 2026, the owner: no two inwards share a lot). A lot the system
+   * gave goes only onto its own material; one in the system's form that it never gave cannot be typed at all.
+   */
+  let lotNo = (g.lotNo ?? '').trim() || null
+  if (lotNo && !g.grnLineId) {
+    const given = await tx.lot.findFirst({ where: { lotNumber: { equals: lotNo, mode: 'insensitive' } }, select: { lotNumber: true, itemId: true } })
+    if (given && given.itemId !== g.itemId) {
+      throw new AppError(`${given.lotNumber} is a lot the system gave to other material when it came in, so it cannot go on ${item.name}.`, 400, 'LOT_LOCKED')
+    }
+    if (!given && looksLikeSystemLot(lotNo)) {
+      throw new AppError(`${lotNo} is in the form of a lot the system gives, but it never gave it, so it cannot be typed. Leave the lot to the system.`, 400, 'LOT_LOCKED')
+    }
+    if (given) lotNo = given.lotNumber
+  }
   if (g.grnLineId) {
     const line = await tx.gRNLine.findUnique({
       where: { id: g.grnLineId },
-      select: { grnId: true, itemId: true, warehouseId: true, acceptedQty: true, packType: true, packUnit: true, grn: { select: { grnNumber: true } } },
+      select: { grnId: true, itemId: true, warehouseId: true, acceptedQty: true, batchNumber: true, packType: true, packUnit: true, grn: { select: { grnNumber: true } } },
     })
     if (!line || line.itemId !== g.itemId || line.warehouseId !== g.warehouseId) {
       throw new AppError('That GRN line is not for this item in this store.', 400, 'WRONG_LINE')
+    }
+    // A receipt line's stickers carry its own lot, whatever was typed (22 Dec 2026).
+    if (line.batchNumber) {
+      if (lotNo && lotNo.toLowerCase() !== line.batchNumber.toLowerCase()) {
+        throw new AppError(`${line.grn.grnNumber}'s ${item.name} is lot ${line.batchNumber}, given when it came in, so its stickers carry that lot, not ${lotNo}.`, 400, 'LOT_LOCKED')
+      }
+      lotNo = line.batchNumber
     }
     // Each roll once: not the parts split off it, nor one made by putting rolls together.
     const done = await tx.stockPackage.aggregate({ where: { grnLineId: g.grnLineId, parentId: null, status: { not: 'VOID' }, mergedFrom: { none: {} } }, _sum: { initialQty: true } })
@@ -180,7 +206,7 @@ export async function labelGroup(
     notesEach: g.notesEach,
     barcodesEach: g.barcodesEach,
     rollIdsEach: g.rollIdsEach,
-    lotNo: g.lotNo,
+    lotNo,
     notes: g.notes,
     sourceType,
     sourceId,
@@ -233,6 +259,8 @@ export async function sourceRefOf(type: InwardSource, id: string): Promise<strin
       return (await prisma.jobWorkReturn.findUnique({ where: { id }, select: { returnNumber: true } }))?.returnNumber ?? null
     case 'MR_RETURN':
       return (await prisma.materialRequisition.findUnique({ where: { id }, select: { mrNumber: true } }))?.mrNumber ?? null
+    case 'SUPPLIER_REPLACEMENT':
+      return (await prisma.purchaseNote.findUnique({ where: { id }, select: { noteNumber: true } }))?.noteNumber ?? null
   }
 }
 
@@ -426,6 +454,15 @@ export async function planStickers(data: InwardQuery) {
   const spotKey = (x: { itemId: string; warehouseId: string; ownership: string; ownerCustomerId: string | null; grade?: string; brandId?: string | null }) =>
     [x.itemId, x.warehouseId, x.ownership, x.ownerCustomerId ?? '', x.grade ?? 'A', x.brandId ?? ''].join('|')
   const doneBySpot = new Map(bySpot.map((r) => [spotKey(r), Number(r._sum.initialQty ?? 0)]))
+  // What this document put back on the stickers it went out on (22 Dec 2026) is labelled already: not stickered again.
+  const putBackRef = (PUT_BACK_REF as Record<string, string>)[data.sourceType]
+  if (putBackRef) {
+    const back = await prisma.stockPackageMove.findMany({
+      where: { type: 'RETURNED', referenceType: putBackRef, referenceId: data.sourceId },
+      select: { qty: true, package: { select: { itemId: true, warehouseId: true, ownership: true, ownerCustomerId: true, grade: true, brandId: true } } },
+    })
+    for (const m of back) doneBySpot.set(spotKey(m.package), round3((doneBySpot.get(spotKey(m.package)) ?? 0) + Number(m.qty)))
+  }
 
   // Lots Job Work In receiving gave: shown, not edited (5 Dec 2026).
   const wanted = [...new Set(came.map((c) => c.lotNo).filter((x): x is string => !!x))]
@@ -606,10 +643,13 @@ export async function withdrawStickers(
   if (family.size) await tx.$queryRaw`SELECT id FROM ld_erp.stock_packages WHERE id = ANY(${[...family]}::text[]) FOR UPDATE`
   const live = await tx.stockPackage.findMany({
     where: { id: { in: [...family] }, status: 'IN_STOCK', warehouseId: { in: stores } },
-    select: { id: true, qty: true, warehouseId: true },
+    select: { id: true, qty: true, warehouseId: true, barcode: true },
   })
+  // A customer's receipt cancelled (22 Dec 2026): the barcodes on their rolls are freed with it, so the receipt that
+  // puts it right labels the same rolls under the same barcodes, and a scan finds the live sticker, not this one.
+  const freeBarcodes = source.type === 'CUSTOMER_GRN'
   for (const p of live) {
-    await tx.stockPackage.update({ where: { id: p.id }, data: { status: 'VOID', qty: 0 } })
+    await tx.stockPackage.update({ where: { id: p.id }, data: { status: 'VOID', qty: 0, ...(freeBarcodes && p.barcode ? { barcode: null } : {}) } })
     await tx.stockPackageMove.create({
       data: {
         packageId: p.id,
@@ -620,7 +660,7 @@ export async function withdrawStickers(
         referenceType: source.type,
         referenceId: source.id,
         referenceNumber: source.ref,
-        notes: reason,
+        notes: freeBarcodes && p.barcode ? `${reason} (its barcode ${p.barcode} freed for the receipt that puts it right)` : reason,
         createdById: userId,
       },
     })
@@ -731,6 +771,7 @@ export async function restickStickers(
       packType: true,
       packUnit: true,
       lotNo: true,
+      supplierLot: true,
       rack: true,
       notes: true,
       sourceType: true,
@@ -798,6 +839,7 @@ export async function restickStickers(
     qtys: wanted,
     notesEach: notes,
     lotNo: first.lotNo,
+    supplierLot: list.every((p) => p.supplierLot === first.supplierLot) ? first.supplierLot : null,
     // Still on the rack the old stickers were on, when they were all on one.
     rack: list.every((p) => p.rack === first.rack) ? first.rack : null,
     notes: first.notes,

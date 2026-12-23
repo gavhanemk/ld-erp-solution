@@ -124,7 +124,7 @@ router.post('/store-barcodes/to-gs1', requirePermission(MODULE, 'edit'), async (
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'RetailBarcode', entityId: 'store-to-gs1', after: { changed } })
   res.json({
     success: true,
-    message: changed ? `${changed} store barcodes changed to GS1 ones. Print their retail tags again.` : 'There were no store barcodes to change.',
+    message: changed ? `${changed} internal barcodes changed to GS1 ones. Print their retail tags again.` : 'There were no internal barcodes to change.',
   })
 })
 

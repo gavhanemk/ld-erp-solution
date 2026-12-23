@@ -296,6 +296,32 @@ export function JobWorkChallanDocument({
   }))
   const rollMetres = rolls.reduce((t, r) => t + Number(r.qty), 0)
 
+  // Garments in more than one size: a size grid, one row per item and colour, so the unit can count at the gate.
+  const sizeCodes = [...new Set(challan.lines.filter((l) => l.size?.code).map((l) => l.size!.code))]
+  const gridRows = new Map<string, { name: string; uom: string; bySize: Map<string, number> }>()
+  if (sizeCodes.length > 1) {
+    for (const l of challan.lines) {
+      if (!l.size?.code) continue
+      const key = `${l.item.code}|${l.ownership ?? ''}`
+      const row = gridRows.get(key) ?? { name: [l.item.name, itemShade(l.item)].filter(Boolean).join(' · '), uom: l.item.uom?.symbol ?? '', bySize: new Map() }
+      row.bySize.set(l.size.code, (row.bySize.get(l.size.code) ?? 0) + Number(l.qty))
+      gridRows.set(key, row)
+    }
+  }
+  const GRID_COLS: DocColumn[] = [
+    { key: 'item', head: 'Item · colour', width: '30%' },
+    ...sizeCodes.map((s) => ({ key: `s:${s}`, head: s, align: 'right' as const })),
+    { key: 'total', head: 'Total', width: '10%', align: 'right' },
+  ]
+  const gridDocRows: DocRow[] = [...gridRows.entries()].map(([key, r]) => ({
+    key,
+    cells: {
+      item: r.name,
+      ...Object.fromEntries(sizeCodes.map((s) => [`s:${s}`, r.bySize.get(s) ? qty(r.bySize.get(s)!) : <Dash />])),
+      total: <strong>{`${qty([...r.bySize.values()].reduce((t, n) => t + n, 0))} ${r.uom}`.trim()}</strong>,
+    },
+  }))
+
   // Sent on from another job worker: the unit it left, and the challans it first went out on.
   const prev = challan.fromJobWorker
   const originals = [
@@ -472,6 +498,12 @@ export function JobWorkChallanDocument({
       rows={rows}
       after={
         <>
+          {gridDocRows.length > 0 && (
+            <div style={{ marginTop: '7px' }}>
+              <div style={{ fontSize: '8.5px', fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase' }}>Size-wise</div>
+              <DocTable dense columns={GRID_COLS} rows={gridDocRows} fontSize={9.5} style={{ marginTop: '2px' }} />
+            </div>
+          )}
           {rollRows.length > 0 && (
             <div style={{ marginTop: '7px' }}>
               <div style={{ fontSize: '8.5px', fontWeight: 700, letterSpacing: '.08em', textTransform: 'uppercase' }}>

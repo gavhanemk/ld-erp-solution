@@ -64,6 +64,8 @@ interface Line {
   size: { code: string } | null
   sizeText: string | null
   lotNo: string | null
+  /** The lot as typed (an old ERP's, the supplier's), kept beside the system's lot since 22 Dec 2026. */
+  supplierLot?: string | null
   bundleNo: string | null
   uomText: string | null
   qty: string | number
@@ -247,7 +249,9 @@ const COLUMNS: Array<{ head: string; right?: boolean; pin?: 'style' | 'code' | '
   { head: 'Category', cell: (l) => mainCategory(l) ?? muted, out: mainCategory },
   { head: 'Sub-category', cell: (l) => subCategory(l) ?? muted, out: subCategory },
   { head: 'Fabric / Material', cell: (l) => l.fabricText ?? muted, out: (l) => l.fabricText },
-  { head: 'Lot / Batch / Roll No.', cell: (l) => l.lotNo ?? muted, out: (l) => l.lotNo },
+  // The system's lot (OPLOT-2627-00001-01 since 22 Dec 2026), and the one typed, kept as the supplier lot.
+  { head: 'Lot No.', cell: (l) => l.lotNo ?? muted, out: (l) => l.lotNo },
+  { head: 'Supplier Lot', cell: (l) => l.supplierLot ?? muted, out: (l) => l.supplierLot ?? null },
   { head: 'Bundle / Barcode No.', cell: (l) => l.bundleNo ?? muted, out: (l) => l.bundleNo },
   { head: 'Opening Date', cell: (l) => day(l.openingDate), out: (l) => asDate(l.openingDate) },
   {

@@ -33,23 +33,22 @@ interface Summary {
   problems: number
 }
 
-const n = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
 const count = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`
 
-/** Items, and the stock of them, from a spreadsheet. */
+/** Items from a spreadsheet. Their stock goes in under Inventory → Opening Stock (22 Dec 2026), numbered and with its own lot. */
 const config: SheetImportConfig<RowPlan, Summary> = {
-  title: 'Import items and stock',
-  subtitle: 'From a spreadsheet: new items, and the stock of any item on hand today.',
+  title: 'Import items',
+  subtitle: 'From a spreadsheet: new items, and how each comes packed. Stock on hand goes in under Inventory → Opening Stock.',
   importPath: '/masters/items/import',
   templatePath: (current) => `/masters/items/import-template?withItems=${current}`,
   templates: {
     blank: {
       title: 'Blank template',
-      text: 'For new items. Dropdowns for type, category, sub-category, department, unit and store. Where a category comes in colours and sizes, one row for each colour and size, from the Parameter Master: rows with the same name become one item and its variants. Fabric or thread with no colours set up: one row for each design and colour.',
+      text: 'For new items. Dropdowns for type, category, sub-category, department and unit. Where a category comes in colours and sizes, one row for each colour and size, from the Parameter Master: rows with the same name become one item and its variants. Fabric or thread with no colours set up: one row for each design and colour.',
     },
     current: {
       title: 'With your current items',
-      text: 'Every item already listed, each colour and size of an item on a row of its own with its code. Type the store, quantity and rate against the ones you have in stock, or how each comes packed; rows left as they are are skipped. New items can be added at the bottom.',
+      text: 'Every item already listed, each colour and size of an item on a row of its own with its code. Type how each comes packed; rows left as they are are skipped. New items can be added at the bottom.',
     },
   },
   columns: [
@@ -77,14 +76,6 @@ const config: SheetImportConfig<RowPlan, Summary> = {
       ),
     },
     {
-      head: 'Stock',
-      cell: (r) => (
-        <span className="text-xs tabular-nums">
-          {r.stock ? `${n(r.stock.qty)} @ ₹${n(r.stock.rate)} in ${r.stock.store}` : '—'}
-        </span>
-      ),
-    },
-    {
       head: 'Packed as',
       width: 130,
       cell: (r) => <span className="text-xs">{r.pack || '—'}</span>,
@@ -94,7 +85,6 @@ const config: SheetImportConfig<RowPlan, Summary> = {
     <>
       <span className="badge-success">{count(s.newItems, 'new item', 'new items')}</span>
       {(s.newVariants ?? 0) > 0 && <span className="badge-success">{count(s.newVariants ?? 0, 'new variant', 'new variants')}</span>}
-      <span className="badge-info">{count(s.stockLines, 'stock line', 'stock lines')}</span>
       {s.existingItems > 0 && (
         <span className="badge-neutral">{count(s.existingItems, 'item', 'items')} already there</span>
       )}
@@ -105,7 +95,6 @@ const config: SheetImportConfig<RowPlan, Summary> = {
     [
       s.newItems ? count(s.newItems, 'new item', 'new items') : '',
       s.newVariants ? count(s.newVariants, 'new variant', 'new variants') : '',
-      s.stockLines ? count(s.stockLines, 'stock line', 'stock lines') : '',
       s.packsSet ? `packing on ${count(s.packsSet, 'item', 'items')}` : '',
     ].filter(Boolean),
   // "Cotton Twill · Design No: 1164 · Colour: Navy", "Shirt Button · Colour: Black · Size: 18L": several new items can share a name.

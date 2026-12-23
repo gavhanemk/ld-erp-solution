@@ -35,6 +35,9 @@ import {
   sendBack,
   sendBackSchema,
   setReturnBill,
+  setTransport,
+  transportSchema,
+  firstChallanOf,
   billSchema,
   settleSchema,
   settleShort,
@@ -51,6 +54,7 @@ import { stageSheets } from '../apps/api/src/services/jobCard.service'
 import { balancesOf } from '../apps/api/src/services/wip.service'
 import { balanceOf } from '../apps/api/src/services/stock.service'
 import { approveChallanValue, askChallanValue, askValueSchema } from '../apps/api/src/services/jobWork/floorOrder.service'
+import { heldByOrder } from '../apps/api/src/services/jobWork/floorOrders'
 import { bookJobWorkBill, jobWorkBillSchema } from '../apps/api/src/services/jobWork/bill.service'
 import { moCostSheet } from '../apps/api/src/services/moCostSheet.service'
 import type { Prisma } from '@prisma/client'
@@ -537,6 +541,13 @@ async function main() {
         check('washing: 190 done, 6 rejected, 4 damaged, nothing left with the unit', FB('Washing').completed === 190 && FB('Washing').rejected === 6 && FB('Washing').damaged === 4 && FB('Washing').atVendor === 0)
         const { transfer: back } = await sendBack(tx, jwo.id, sendBackSchema.parse({ from: 'REJECTED', lines: [{ bundleId: bB[0].id, qty: 6 }], reason: 'rewash these' }), user.id)
         check('back for rework at the value they first went out at', Number(back.valuePerPiece) === 150)
+        // ── Job Work Out audit fixes (23 Dec 2026): the e-way check kept on the challan, transport after it went, the GST year of a rework challan ──
+        check('the e-way check is kept on the challan to the unit', wash.eWayRequired !== null && !!wash.eWayReason, JSON.stringify({ r: wash.eWayRequired, why: wash.eWayReason }))
+        await refuses('an e-way bill number is 12 digits', () => setTransport(tx, wash.id, transportSchema.parse({ eWayBillNo: '12345' })), 'EWAY_NO_BAD')
+        const tr = await setTransport(tx, wash.id, transportSchema.parse({ transporter: 'ZZ Roadways', lrNumber: 'LR-1', eWayBillNo: '1234 5678 9012' }))
+        check('transport and the e-way bill added after the challan went', tr.after.transporter === 'ZZ Roadways' && tr.after.eWayBillNo === '123456789012' && tr.before.eWayBillNo === null, JSON.stringify(tr))
+        const firstOf = await firstChallanOf(tx, { id: back.id, moId: moB.id, toStepId: back.toStepId, vendorId: washer, dispatchDate: back.dispatchDate, bundleIds: [bB[0].id] })
+        check("the rework challan's GST year runs from the first challan of those pieces", firstOf?.transferNumber === wash.transferNumber, firstOf?.transferNumber ?? 'none')
         FB = await figures(moB.id)
         check('6 back with the washer for rework', FB('Washing').atVendor === 6)
         await refuses('a unit holding pieces cannot be closed', () => closeJobWorkOrder(tx, jwo.id), 'STILL_HELD')
@@ -545,6 +556,8 @@ async function main() {
         check('rework is not charged again', ret2.chargeQty === 0 && (await tx.jobWorkCharge.count({ where: { wipEventId: ret2.id } })) === 0)
         await decide(tx, moB.id, bWSH, decideSchema.parse({ from: 'DAMAGED', to: 'SCRAPPED', lines: [{ bundleId: bB[0].id, qty: 4 }], reason: 'torn, charged to the washer' }), { userId: user.id, mayApprove: true })
         await closeJobWorkOrder(tx, jwo.id)
+        check('a closed order holds nothing, read by its own challans and returns', (await heldByOrder(tx, [jwo])).get(jwo.id) === 0)
+        await refuses('their bill cannot charge more pieces than the return earned (190 accepted)', () => setReturnBill(tx, ret1.id, billSchema.parse({ billNo: 'CW/B/91', chargeQty: 191 })), 'CHARGE_OVER')
         // Fewer pieces on their bill: the charge follows, while no bill has it; the rate stays the order's.
         await setReturnBill(tx, ret1.id, billSchema.parse({ billNo: 'CW/B/91', chargeQty: 188 }))
         check('their bill notes 188: the charge follows', Number((await tx.jobWorkCharge.findFirstOrThrow({ where: { wipEventId: ret1.id } })).amount) === 1128)

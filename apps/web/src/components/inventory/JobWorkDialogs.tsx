@@ -466,6 +466,9 @@ export function SendJobWorkDialog({
   const [soId, setSoId] = useState('')
   const [fromWarehouseId, setFromWarehouseId] = useState('')
   const [expectedBackOn, setExpectedBackOn] = useState('')
+  // How the new order will be priced (the rate card's basis), and the stitches in one piece when it is per 1,000 stitches.
+  const [basisNow, setBasisNow] = useState<string | null>(null)
+  const [stitches, setStitches] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
   const [transporter, setTransporter] = useState('')
   // Masters → Transporters (owner, 15 Dec 2026), as on Job Work In: picked, added there from
@@ -809,6 +812,24 @@ export function SendJobWorkDialog({
     }
   }, [jobWorkerId, toWarehouseId, consignment, eWayItems])
 
+  // The rate the new order takes, asked only for its basis: embroidery per 1,000 stitches needs the stitch count.
+  useEffect(() => {
+    if (!quick || !jobWorkerId || !operationId) {
+      setBasisNow(null)
+      return
+    }
+    let live = true
+    const q = new URLSearchParams({ jobWorkerId, operationId, ...(moId ? { moId } : {}), ...(eWayItems ? { itemIds: eWayItems } : {}) })
+    api
+      .get<{ data: { basis: string } }>(`/inventory/job-work/orders/rate-preview?${q}`, { fresh: true })
+      .then((r) => live && setBasisNow(r.data.basis))
+      .catch(() => live && setBasisNow(null))
+    return () => {
+      live = false
+    }
+  }, [quick, jobWorkerId, operationId, moId, eWayItems])
+  const perStitches = quick && basisNow === 'PER_1000_STITCHES'
+
   /** Main categories that have at least one item. */
   const mainCategories = useMemo(() => {
     const m = new Map<string, string>()
@@ -905,6 +926,7 @@ export function SendJobWorkDialog({
     if (noValue) return `No value is known for ${nameOf(noValue)}. Type its material unit value — a manager approves it before the goods leave.`
     if (eWayNoBad) return `${eWayNo} is not an e-way bill number: it is 12 digits.`
     if (eWay?.required && eWay.blocks && !eWayNo) return `${eWay.reason}. Type the e-way bill number to send it out.`
+    if (perStitches && !(Number.isInteger(num(stitches)) && num(stitches) > 0)) return 'This process is priced per 1,000 stitches: type the stitches in one piece, as a whole number.'
 
     return null
   }
@@ -929,6 +951,7 @@ export function SendJobWorkDialog({
     eWayBillNo: eWayNo || null,
     eWayBillDate: eWayBillDate || null,
     notes: notes || null,
+    ...(perStitches && num(stitches) > 0 ? { stitchesPerPiece: num(stitches) } : {}),
     lines: filled.map((l) => {
       const known = knownValue(l).value
       const typed = num(l.value)
@@ -1369,9 +1392,16 @@ export function SendJobWorkDialog({
               )}
               <label className="block min-w-0">
                 <span className="form-label">Due back</span>
-                <input type="date" className="form-input" value={expectedBackOn} onChange={(e) => setExpectedBackOn(e.target.value)} />
+                <input type="date" className="form-input" value={expectedBackOn} min={localDay()} onChange={(e) => setExpectedBackOn(e.target.value)} />
                 <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">As agreed with the job worker. The GST date is worked out by itself.</span>
               </label>
+              {perStitches && (
+                <label className="block min-w-0">
+                  <Req>Stitches per piece</Req>
+                  <StepInput className={`form-input text-right ${num(stitches) > 0 ? '' : 'border-amber-500/60'}`} value={stitches} onValueChange={setStitches} placeholder="0" aria-label="Stitches per piece" />
+                  <span className="mt-1 block text-[11px] leading-snug text-muted-foreground">Priced per 1,000 stitches: the stitches in one piece&apos;s design</span>
+                </label>
+              )}
             </div>
             {converts && operation && (
               <p className="mt-2 text-xs text-amber-600">
@@ -1803,6 +1833,11 @@ interface BackRow {
   damaged: string
   /** Why damaged: a loss reason's id (Masters → Loss Reasons). */
   damagedReason: string
+  /** Came back but not good, on an order with no inspection: held apart, with a loss reason. */
+  rejected: string
+  rejectedReason: string
+  /** What the pieces weighed, on an order priced per kg of pieces. */
+  weight: string
   /** '' is the store it went out from, else the first general store. */
   warehouseId: string
   more: boolean
@@ -1818,7 +1853,7 @@ interface BackRow {
 /** Out on more than one round (first time, rework 1, rework 2…): each line names its challan (R32). */
 const mixedRounds = (p: PendingLine) => new Set(p.challanLines.map((c) => c.reworkRound)).size > 1
 
-const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '', st: emptyStickers() })
+const emptyBack = (): BackRow => ({ received: '', their: null, loss: '', unworked: '', damaged: '', damagedReason: '', rejected: '', rejectedReason: '', weight: '', warehouseId: '', more: false, actualUse: '', actualUseReason: '', challanLineId: '', st: emptyStickers() })
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
 /** What Receive back saved: the receipts (one per challan settled), and how much waits for inspection. */
@@ -1998,7 +2033,11 @@ export function ReceiveJobWorkDialog({
   const inUom = (p: PendingLine) => p.inputItem.uom?.symbol ?? ''
   const outUom = (p: PendingLine) => (converts(p) ? p.outputItem : p.inputItem).uom?.symbol ?? ''
   const backName = (p: PendingLine) => (converts(p) ? p.outputItem : p.inputItem).name
-  const filledRow = (r: BackRow) => [r.received, r.unworked, r.loss, r.damaged].some((v) => num(v) > 0) || r.st.rolls.length > 0 || r.st.byCount.on || r.st.shorts.length > 0
+  const filledRow = (r: BackRow) => [r.received, r.rejected, r.unworked, r.loss, r.damaged].some((v) => num(v) > 0) || r.st.rolls.length > 0 || r.st.byCount.on || r.st.shorts.length > 0
+  /** Counted in at the gate: good and rejected together. */
+  const countedIn = (r: BackRow) => round3(num(r.received) + num(r.rejected))
+  /** Charged by the kg, and the pieces aren't counted in kg: what they weighed is needed. */
+  const byWeight = (p: PendingLine) => p.order.rateBasis === 'PER_KG' && !/^kgs?$/i.test(outUom(p))
   /** Each code to the line it is on: still there, or closed by count earlier. */
   const scanIn = () => {
     const code = scan.trim()
@@ -2028,7 +2067,7 @@ export function ReceiveJobWorkDialog({
       mode: p.order.mode,
       yieldPerInput: p.yieldPerInput,
       pending: outOf(p, r),
-      received: num(r.received),
+      received: countedIn(r),
       unworked: converts(p) ? num(r.unworked) : 0,
       processLoss: num(r.loss),
       damagedNotReturned: num(r.damaged),
@@ -2069,6 +2108,8 @@ export function ReceiveJobWorkDialog({
       if (f.problem && (f.problem.code !== 'OVER_YIELD' || overPct.known)) return `${name}: ${f.problem.message}`
       if (converts(p) && num(r.actualUse) > 0 && r.actualUseReason.trim().length < 5) return `${name}: say why the input used differs from the yield — one line is enough.`
       if (num(r.damaged) > 0 && !r.damagedReason) return `${name}: say why ${fmt(num(r.damaged))} were damaged and not returned — pick a loss reason.`
+      if (num(r.rejected) > 0 && !r.rejectedReason) return `${name}: say why ${fmt(num(r.rejected))} were rejected — pick a loss reason.`
+      if (byWeight(p) && countedIn(r) > 0 && !(num(r.weight) > 0)) return `${name}: this order is charged per kg — type what the pieces that came back weighed.`
       if (mixedRounds(p) && !r.challanLineId) return `${name}: it is out on a rework challan and another one. Pick which challan these came back on, under Against challan.`
     }
 
@@ -2105,11 +2146,13 @@ export function ReceiveJobWorkDialog({
         ...(r.challanLineId ? { challanLineId: r.challanLineId } : {}),
         receivedQty: num(r.received),
         // Their count, kept as it is: a difference is held against the job worker, never written over.
-        ...(r.their != null || num(r.received) > 0 ? { theirQty: num(r.their ?? r.received) } : {}),
+        ...(r.their != null || countedIn(r) > 0 ? { theirQty: r.their != null ? num(r.their) : countedIn(r) } : {}),
         ...(converts(p) ? { unworkedQty: num(r.unworked) } : {}),
         processLossQty: num(r.loss),
         damagedNotReturnedQty: num(r.damaged),
         damagedReasonId: num(r.damaged) > 0 ? r.damagedReason : null,
+        ...(num(r.rejected) > 0 ? { rejectedQty: num(r.rejected), rejectedReasonId: r.rejectedReason } : {}),
+        ...(byWeight(p) && num(r.weight) > 0 ? { weightKg: num(r.weight) } : {}),
         ...(converts(p) && num(r.actualUse) > 0 ? { actualUseQty: num(r.actualUse), actualUseReason: r.actualUseReason.trim() } : {}),
         warehouseId: storeOf(p, r),
       }
@@ -2262,7 +2305,7 @@ export function ReceiveJobWorkDialog({
     if (f.problem) return <p className="mt-2 text-xs text-red-500">{f.problem.message}</p>
     let text: string
     if (!converts(p)) {
-      const parts = [`${fmt(num(r.received))} received`, num(r.loss) > 0 && `${fmt(num(r.loss))} process loss`, num(r.damaged) > 0 && `${fmt(num(r.damaged))} damaged`].filter(Boolean)
+      const parts = [`${fmt(num(r.received))} received`, num(r.rejected) > 0 && `${fmt(num(r.rejected))} rejected`, num(r.loss) > 0 && `${fmt(num(r.loss))} process loss`, num(r.damaged) > 0 && `${fmt(num(r.damaged))} damaged`].filter(Boolean)
       text = `Settled ${fmt(f.settled)} = ${parts.join(' + ')} ✓`
     } else {
       const used = `${fmt(f.inputUsed)} ${inUom(p)} (${num(r.actualUse) > 0 ? 'typed' : `${fmt(num(r.received))} ÷ ${fmt(p.yieldPerInput)}`})`
@@ -2286,7 +2329,7 @@ export function ReceiveJobWorkDialog({
   const transitNote = (p: PendingLine, r: BackRow) => {
     if (r.their == null) return null
     const theirs = num(r.their)
-    const ours = num(r.received)
+    const ours = countedIn(r)
     if (Math.abs(theirs - ours) <= 0.0005) return null
     return (
       <p className="text-muted-foreground mt-1 text-xs">
@@ -2423,7 +2466,22 @@ export function ReceiveJobWorkDialog({
                     const f = filledRow(r) ? figuresOf(p, r) : null
                     const bad = Boolean(f?.problem)
                     const mixed = mixedRounds(p)
-                    const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.actualUse) > 0 || (!mixed && Boolean(r.challanLineId)))
+                    const hiddenSet = !r.more && ((!conv && num(r.damaged) > 0) || num(r.rejected) > 0 || num(r.actualUse) > 0 || (!mixed && Boolean(r.challanLineId)))
+                    // Rejecting here only where nothing is inspected after: an inspected order rejects at inspection.
+                    const rejectedBox = !p.order.inspectionRequired && (
+                      <div className="block min-w-0">
+                        <label className="block min-w-0">
+                          <span className="form-label">Rejected</span>
+                          {qtyBox(r.rejected, (v) => setRow(p.orderLineId, { rejected: v }), `Rejected: ${backName(p)}`, outUom(p))}
+                        </label>
+                        {num(r.rejected) > 0 && (
+                          <div className="mt-1.5">
+                            <ReasonSelect reasons={reasons} kind={p.kind} value={r.rejectedReason} onChange={(v) => setRow(p.orderLineId, { rejectedReason: v })} label={`Why ${backName(p)} was rejected`} />
+                            <span className="text-muted-foreground mt-1 block text-[11px]">Kept apart in the store; counted in, not good.</span>
+                          </div>
+                        )}
+                      </div>
+                    )
                     const challanPick = (
                       <label className="block min-w-0">
                         {mixed ? <Req>Against challan</Req> : <span className="form-label">Against challan</span>}
@@ -2528,7 +2586,7 @@ export function ReceiveJobWorkDialog({
                           </label>
                           <label className="block min-w-0">
                             <span className="form-label">Their challan says</span>
-                            {qtyBox(r.their ?? r.received, (v) => setRow(p.orderLineId, { their: v }), `Their challan says: ${backName(p)}`, outUom(p))}
+                            {qtyBox(r.their ?? (num(r.rejected) > 0 ? String(countedIn(r)) : r.received), (v) => setRow(p.orderLineId, { their: v }), `Their challan says: ${backName(p)}`, outUom(p))}
                             {r.their != null && (
                               <button type="button" className="btn-ghost h-6 w-full justify-end px-0 text-[11px]" onClick={() => setRow(p.orderLineId, { their: null })}>
                                 Same as received
@@ -2564,11 +2622,19 @@ export function ReceiveJobWorkDialog({
                               </label>
                             </>
                           )}
+                          {byWeight(p) && (
+                            <label className="block min-w-0">
+                              {countedIn(r) > 0 ? <Req>Weight</Req> : <span className="form-label">Weight</span>}
+                              {qtyBox(r.weight, (v) => setRow(p.orderLineId, { weight: v }), `Weight: ${backName(p)}`, 'kg', countedIn(r) > 0 && !(num(r.weight) > 0))}
+                              <span className="text-muted-foreground mt-1 block text-[11px]">Charged per kg: what came back weighed</span>
+                            </label>
+                          )}
                           {mixed && challanPick}
                         </div>
 
                         {r.more && (
                           <div className="mt-2 grid grid-cols-1 gap-x-3 gap-y-2 border-t border-border/60 pt-2 sm:grid-cols-2 lg:grid-cols-4">
+                            {rejectedBox}
                             {damagedBox}
                             {conv && (
                               <>

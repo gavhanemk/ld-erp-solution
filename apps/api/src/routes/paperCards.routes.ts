@@ -162,7 +162,7 @@ router.post('/cards/recut', requirePermission(MODULE, 'create'), async (req: Aut
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: out.event.id, after: { ...data, sameRoll: out.sameRoll } })
   res.status(201).json({
     success: true,
-    message: `${out.code}: ${pcs(data.pieces)} recut from ${out.endBit}${out.sameRoll ? ' (its own roll)' : ' (same shade)'} and back in hand at ${out.step}. ${out.left > 0 ? `${out.left} left on the end-bit.` : 'The end-bit is used up.'}`,
+    message: `${out.code}: ${pcs(data.pieces)} recut from ${out.endBit}${out.sameRoll ? ' (its own roll)' : ' (same shade)'} and ${out.outside ? `waiting with the failed pieces at ${out.step}: send it to the unit with "Back to the unit"` : `back in hand at ${out.step}`}. ${out.left > 0 ? `${out.left} left on the end-bit.` : 'The end-bit is used up.'}`,
     data: { eventId: out.event.id, sameRoll: out.sameRoll, left: out.left },
   })
 })

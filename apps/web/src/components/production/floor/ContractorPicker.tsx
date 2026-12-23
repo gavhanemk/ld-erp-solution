@@ -26,12 +26,19 @@ export function ContractorPicker({
   known,
   resetTo = '',
   ariaLabel = 'Cutting contractor',
+  onAddNew,
 }: {
   value: string
   onChange: (name: string) => void
   known: KnownContractor[]
   resetTo?: string
   ariaLabel?: string
+  /**
+   * "Add new contractor" opens the Contractors master's own form (22 Dec 2026, the owner), so the
+   * new name is kept in the master too; what was typed in the search comes as its name. Without it
+   * (someone who may not add to the masters), "+ New contractor…" switches to typing a name.
+   */
+  onAddNew?: (typed: string) => void
 }) {
   const [typing, setTyping] = useState(false)
   // A name nobody has used before is fine, but worth a second look for spelling.
@@ -70,6 +77,8 @@ export function ContractorPicker({
         }
       }}
       aria-label={ariaLabel}
+      onCreate={onAddNew}
+      createNoun="contractor"
     >
       <option value="">Choose the cutting contractor…</option>
       {known.map((k) => (
@@ -77,7 +86,7 @@ export function ContractorPicker({
           {k.label ? `${k.value} — ${k.label}` : k.value}
         </option>
       ))}
-      <option value={NEW}>+ New contractor…</option>
+      {!onAddNew && <option value={NEW}>+ New contractor…</option>}
     </SmartSelect>
   )
 }

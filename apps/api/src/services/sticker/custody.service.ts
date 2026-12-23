@@ -192,6 +192,7 @@ export async function issueToFloor(
       packUnit: pkg.packUnit ?? null,
       qtys: [t],
       lotNo: pkg.lotNo,
+      supplierLot: pkg.supplierLot,
       rack: null,
       notes: `${qtyWords(t, ctx.unit)} of ${pkg.code}, issued on ${ctx.mr.mrNumber}`,
       sourceType: 'SPLIT',

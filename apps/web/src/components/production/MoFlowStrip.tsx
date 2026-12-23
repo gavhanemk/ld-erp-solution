@@ -222,7 +222,7 @@ export function MoFlowStrip({
                 >
                   {s.label}
                 </span>
-                <span className="text-muted-foreground block truncate text-[11px]">
+                <span className="text-muted-foreground block truncate text-xs">
                   {here ? 'You are here' : s.done ? 'Done' : s.partly ? <span className="warn-text">{s.partly}</span> : s.hint}
                 </span>
               </span>

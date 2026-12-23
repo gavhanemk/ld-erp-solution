@@ -1,10 +1,11 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Boxes, ClipboardList, Droplets, Loader2, Shuffle } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
+import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, type BundleRow, type QtyColumn, type QtyValues } from './BundleQtyTable'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
@@ -66,6 +67,24 @@ export function CloseWashLotDialog({
   const [regroupReason, setRegroupReason] = useState('')
   const [reason, setReason] = useState('')
   const [theirChallanNo, setTheirChallanNo] = useState('')
+  // At a unit charged by the kg: what came back weighs, for its charge.
+  const unitOrder = atUnit ? flow.jobWorkOrders.find((j) => j.step.id === lot.stepId && j.vendor.id === lot.vendor!.id && j.status === 'OPEN') : undefined
+  const unitOrderId = unitOrder?.id
+  const [byKg, setByKg] = useState(false)
+  useEffect(() => {
+    if (!unitOrderId) return
+    let alive = true
+    api
+      .get<{ data: { basis: string } }>(`/production/job-work-orders/${unitOrderId}/terms`)
+      .then((r) => alive && setByKg(r.data.basis === 'PER_KG'))
+      .catch(() => {
+        // Read as by the piece; the save says if a weight is needed.
+      })
+    return () => {
+      alive = false
+    }
+  }, [unitOrderId])
+  const [weightKg, setWeightKg] = useState('')
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
   const [saving, setSaving] = useState(false)
@@ -107,6 +126,9 @@ export function CloseWashLotDialog({
   const unexplained = loss.required ? lines.find((l) => (l.damaged && !l.damagedReasonId) || (l.rejected && !l.rejectedReasonId) || (l.short && !l.shortReasonId)) : undefined
   const bad = lines.reduce((s, l) => s + l.damaged + l.rejected + l.short, 0)
   const out = lines.reduce((s, l) => s + l.out, 0)
+  // Weighed as they come back: the pieces out and rejected.
+  const weighed = out + lines.reduce((s, l) => s + l.rejected, 0)
+  const kg = Number(weightKg) || 0
   const blocker = !shown.length
     ? 'Nothing of this lot is left in the wash.'
     : unbalanced
@@ -117,7 +139,9 @@ export function CloseWashLotDialog({
           ? 'Say what was wrong with the pieces not coming out.'
           : mixed && regroupReason.trim().length < 5
             ? 'Say how the washer mixed the bundles.'
-            : fieldProblem(fields, fieldValues, out > 0)
+            : byKg && weighed > 0 && !(kg > 0)
+              ? `${unitOrder?.orderNumber ?? 'The unit’s order'} is charged by the kg: enter what the ${pcs(weighed)} pieces back weigh.`
+              : fieldProblem(fields, fieldValues, out > 0)
 
   // The new bundles a mixed lot makes, size by size: of the bundle size, by what comes out.
   const preview = mixed
@@ -149,6 +173,7 @@ export function CloseWashLotDialog({
         data: fieldData(fields, fieldValues),
         reason: reason.trim() || null,
         theirChallanNo: atUnit ? theirChallanNo.trim() || null : null,
+        weightKg: byKg && kg > 0 ? kg : null,
         clientKey,
         contractorId: contractorId || undefined,
         scanned: !mixed && allScanned(lines.map((l) => ({ bundleId: l.id })), scanned),
@@ -210,6 +235,21 @@ export function CloseWashLotDialog({
             <label className="block">
               <span className="form-label">Their challan no.</span>
               <input className="form-input" value={theirChallanNo} maxLength={60} onChange={(e) => setTheirChallanNo(e.target.value)} />
+            </label>
+          )}
+          {byKg && (
+            <label className="block">
+              <span className="form-label">Weight (kg)</span>
+              <StepInput
+                decimals
+                className={`form-input text-right tabular-nums ${weighed > 0 && !(kg > 0) ? 'border-destructive/60' : ''}`}
+                value={weightKg}
+                step={0.5}
+                placeholder="0"
+                onValueChange={setWeightKg}
+                aria-label="Weight in kg"
+              />
+              <span className="text-muted-foreground mt-1 block text-[11px]">The pieces out and rejected, as they came back.</span>
             </label>
           )}
           <label className="flex items-end gap-2 pb-2 text-sm sm:col-span-2">

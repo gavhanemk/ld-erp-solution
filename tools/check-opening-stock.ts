@@ -151,7 +151,7 @@ async function main() {
   const docId = done.body?.data?.id
   const ledger = await prisma.stockLedger.findMany({ where: { referenceId: docId }, include: { warehouse: { select: { name: true, departmentId: true } }, size: { select: { code: true } } } })
   const rowFor = (itemId: string, sizeCode?: string) => ledger.filter((l) => l.itemId === itemId && (sizeCode ? l.size?.code === sizeCode : true))
-  check('raw material in its store, by lot, OK and held', rowFor(fabric.id).length === 2 && rowFor(fabric.id).every((l) => l.warehouse.name === 'Fabric Warehouse' && l.batchNumber === `LOT-${stamp}` && l.transactionType === 'OPENING') && rowFor(fabric.id).some((l) => l.grade === 'R'), rowFor(fabric.id))
+  check('raw material in its store, by lot, OK and held', rowFor(fabric.id).length === 2 && rowFor(fabric.id).every((l) => l.warehouse.name === 'Fabric Warehouse' && /^OPLOT-\d{4}-\d{5}-\d{2}$/.test(l.batchNumber ?? '') && l.transactionType === 'OPENING') && rowFor(fabric.id).some((l) => l.grade === 'R'), rowFor(fabric.id))
   // A garment at a process goes onto the production floor (15 Dec 2026): a bundle at its stage on the
   // order its reference makes, no stock movement; the panel (no style) stays stock on the Cutting Floor.
   const wipLines = await prisma.openingStockLine.findMany({ where: { openingStockId: docId, itemId: garment!.id, size: { code: { in: ['S', 'M'] } } }, select: { moId: true, bundleId: true, ledgerId: true, mo: { select: { openingRef: true } } } })
@@ -166,8 +166,9 @@ async function main() {
   check('a part with no style stays stock on its process floor, by size and order', panelRow?.warehouse.name === 'Cutting Floor' && !!panelRow.warehouse.departmentId && Number(panelRow.inQty) === 30 && panelRow.orderNo === order, panelRow)
   const fg = rowFor(garment.id, 'XL')[0]
   check('finished goods in their store, by size, B-grade', fg?.warehouse.name === 'Store' && fg.grade === 'B' && Number(fg.unitRate) === 300, fg)
-  const pkgs = await prisma.stockPackage.findMany({ where: { sourceId: docId }, select: { lotNo: true, notes: true, qty: true, grade: true } })
-  check('a sticker per roll, with its lot and roll number', pkgs.length === 2 && pkgs.every((p) => p.lotNo === `LOT-${stamp}`) && pkgs.some((p) => p.notes === `Barcode R-${stamp}-1` && Number(p.qty) === 50) && pkgs.some((p) => p.grade === 'R'), pkgs)
+  // Since 22 Dec 2026 the lot is the system's (OPLOT-…), the typed one its supplier lot.
+  const pkgs = await prisma.stockPackage.findMany({ where: { sourceId: docId }, select: { lotNo: true, supplierLot: true, notes: true, qty: true, grade: true } })
+  check('a sticker per roll, with its lot and roll number', pkgs.length === 2 && pkgs.every((p) => /^OPLOT-/.test(p.lotNo ?? '') && p.supplierLot === `LOT-${stamp}`) && pkgs.some((p) => p.notes === `Barcode R-${stamp}-1` && Number(p.qty) === 50) && pkgs.some((p) => p.grade === 'R'), pkgs)
   // A process floor (made by the import just now, on a fresh demo) is not a store.
   const floorAsStore = await call('POST', '/inventory/opening-stock/import', await sheetWith(template, [{ ...base, Process: 'Store', 'Department / Location': 'Cutting Floor', 'Item Code': fabric.code, 'Bundle / Barcode No.': `X8-${stamp}` }], 'opening-floor-store'))
   check('a process floor given as a store is refused', /Cutting Floor is a process's floor, not a store/.test(floorAsStore.body?.data?.rows?.[0]?.problems?.join(' ') ?? ''), floorAsStore.body?.data?.rows?.[0])

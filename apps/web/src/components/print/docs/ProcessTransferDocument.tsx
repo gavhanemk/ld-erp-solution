@@ -16,7 +16,7 @@ import {
   type SheetColumn,
   type TotalLine,
 } from '@/components/print/StoreSheet'
-import { Box, SubLine } from '@/components/print/doc'
+import { Box, DocTable, SubLine } from '@/components/print/doc'
 import { moCustomer } from '@/components/production/moCustomer'
 
 interface Line {
@@ -26,7 +26,18 @@ interface Line {
   shortQty: number
   settledQty: number
   excessQty: number
-  bundle: { id: string; code: string; bundleNo: number; size: { code: string; sequence: number } | null; moLine: { color: string; style: { code: string; name: string } } }
+  /** The sizes its pieces were as they left (a bundle can hold two since a size change at stitching). */
+  sizesNow?: Array<{ code: string; qty: number }>
+  bundle: {
+    id: string
+    code: string
+    bundleNo: number
+    size: { code: string; sequence: number } | null
+    moLine: { color: string; style: { code: string; name: string } }
+    plyFrom?: number | null
+    plyTo?: number | null
+    cuttingOrder?: { lotNo: string | null } | null
+  }
 }
 export interface ProcessTransferPrint {
   /** The own brand the order is made under, carried from start to end. */
@@ -34,6 +45,8 @@ export interface ProcessTransferPrint {
   company: Record<string, string | null>
   template: { title: string; footerNote: string | null; declaration: string | null }
   goods: Array<{ style: string; color: string; item: string | null; hsnCode: string | null; rate: number }>
+  /** A rework challan: the first challan its pieces went to the unit on, which its GST year runs from. */
+  gstFrom?: { challan: string; date: string } | null
   transfer: {
     transferNumber: string
     status: string
@@ -43,13 +56,21 @@ export interface ProcessTransferPrint {
     receivedBy: string | null
     receivedAt: string | null
     vehicleNo: string | null
+    transporter?: string | null
+    lrNumber?: string | null
+    lrDate?: string | null
+    eWayBillNo?: string | null
+    eWayBillDate?: string | null
+    eWayRequired?: boolean | null
+    eWayReason?: string | null
+    expectedBackOn?: string | null
     notes: string | null
     cancelReason: string | null
     mo: { moNumber: string; so: { soNumber: string; customerPORef: string | null; customer: { name: string } } | null }
     fromStep: { name: string; department: { name: string } }
     toStep: { name: string; department: { name: string } }
     vendor: { name: string; gstin: string | null; address: string | null; city: string | null; state: string | null; stateCode: string | null } | null
-    jobWorkOrder: { orderNumber: string; rate: string | number } | null
+    jobWorkOrder: { orderNumber: string; rate: string | number; rateBasis?: string; stitchesPerPiece?: number | null } | null
     jobCard: { jobCardNumber: string; orderNo: string | null; projectId: string | null; designNo: string | null; fabricQuality: string | null; lotNo: string | null } | null
     createdBy: { name: string }
     lines: Line[]
@@ -86,6 +107,23 @@ const yearOn = (d: string) => {
 const stepName = (s: { name: string; department: { name: string } }) =>
   s.department.name && s.department.name !== s.name ? `${s.name} (${s.department.name})` : s.name
 
+/** A line's pieces by the size they are now ("M:3 L:7"), else the size it was cut in. */
+const sizesOf = (l: Line) => (l.sizesNow?.length ? l.sizesNow : l.bundle.size ? [{ code: l.bundle.size.code, qty: l.dispatchedQty }] : [])
+const sizeWords = (l: Line) => {
+  const s = sizesOf(l)
+  return s.length === 1 ? s[0].code : s.map((z) => `${z.code}:${z.qty}`).join(' ')
+}
+
+const ANNEX_COLS: SheetColumn[] = [
+  { key: 'sn', head: 'S.N', width: '6%', align: 'center' },
+  { key: 'bundle', head: 'Bundle', width: '24%' },
+  { key: 'size', head: 'Size', width: '14%', align: 'center' },
+  { key: 'color', head: 'Colour', width: '18%' },
+  { key: 'lot', head: 'Lot / shade', width: '14%' },
+  { key: 'ply', head: 'Plies', width: '12%', align: 'center' },
+  { key: 'qty', head: 'Pieces', width: '12%', align: 'right' },
+]
+
 /**
  * The transfer card that travels with the bundles from one department to the
  * next — sent, counted in, and signed by both. To an outside unit it is the
@@ -121,7 +159,7 @@ export function ProcessTransferDocument({
       const key = `${l.bundle.moLine.style.code}|${l.bundle.moLine.color}`
       const g = groups.get(key) ?? { style: l.bundle.moLine.style.code, color: l.bundle.moLine.color, name: l.bundle.moLine.style.name, pieces: 0, sizes: new Map() }
       g.pieces += l.dispatchedQty
-      if (l.bundle.size) g.sizes.set(l.bundle.size.code, (g.sizes.get(l.bundle.size.code) ?? 0) + l.dispatchedQty)
+      for (const z of sizesOf(l)) g.sizes.set(z.code, (g.sizes.get(z.code) ?? 0) + z.qty)
       groups.set(key, g)
     }
     const rows = [...groups.values()].map((g, i) => {
@@ -136,7 +174,8 @@ export function ProcessTransferDocument({
             <>
               <div style={{ fontWeight: 600 }}>{good?.item ?? g.name}</div>
               <SubLine>
-                {g.style} · {g.color} · cut pieces for {t.toStep.name.toLowerCase()}
+                {g.style} · {g.color} ·{' '}
+                {t.isRework ? `pieces back to put right (${t.toStep.name.toLowerCase()})` : `pieces from ${t.fromStep.name.toLowerCase()}, for ${t.toStep.name.toLowerCase()}`}
               </SubLine>
             </>
           ),
@@ -154,6 +193,28 @@ export function ProcessTransferDocument({
       { label: 'Bundles', value: lines.length },
       { label: 'Pieces', value: qty(sent) },
     ]
+    const stitches = t.jobWorkOrder?.rateBasis === 'PER_1000_STITCHES' && t.jobWorkOrder.stitchesPerPiece ? t.jobWorkOrder.stitchesPerPiece : null
+    // A rework challan's year runs from the first challan its pieces went out on, not from itself.
+    const returnBy = yearOn(data.gstFrom?.date ?? t.dispatchDate)
+    const eWay = t.eWayBillNo
+      ? `${t.eWayBillNo}${t.eWayBillDate ? ` · ${shortDate(t.eWayBillDate)}` : ''}`
+      : t.eWayRequired
+        ? 'Needed — not given yet'
+        : t.eWayRequired === false
+          ? 'Not needed'
+          : null
+    const annex = lines.map((l, i) => ({
+      key: l.id,
+      cells: {
+        sn: i + 1,
+        bundle: <span style={CODE}>{l.bundle.code}</span>,
+        size: sizeWords(l) || '—',
+        color: l.bundle.moLine.color,
+        lot: l.bundle.cuttingOrder?.lotNo || '—',
+        ply: l.bundle.plyFrom != null && l.bundle.plyTo != null ? `${l.bundle.plyFrom}–${l.bundle.plyTo}` : '—',
+        qty: qty(l.dispatchedQty),
+      },
+    }))
     return (
       <StoreSheet
         company={company}
@@ -181,6 +242,8 @@ export function ProcessTransferDocument({
             ['Challan Date', shortDate(t.dispatchDate), true],
             ['Process', `${t.toStep.name}${t.isRework ? ' — to put right' : ''}`],
             ['Job order', t.jobWorkOrder?.orderNumber ?? null, true],
+            ['Stitches', stitches ? `${stitches.toLocaleString('en-IN')} a piece · per 1,000 stitches` : null],
+            ['Due back', t.expectedBackOn ? shortDate(t.expectedBackOn) : null, true],
             ['Mfg. order', t.jobCard ? `${mo.moNumber} · ${t.jobCard.jobCardNumber}` : mo.moNumber, true],
             ['Order', order],
             ['Brand', data.brand?.name ?? null],
@@ -196,10 +259,26 @@ export function ProcessTransferDocument({
                 <div style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase' }}>{stepName(t.fromStep)}</div>
                 <div style={{ marginTop: '1px' }}>
                   <strong>Vehicle No</strong> <span style={CODE}>{t.vehicleNo || '—'}</span>
+                  {t.transporter && (
+                    <span style={{ marginLeft: '14px' }}>
+                      <strong>Transporter</strong> {t.transporter}
+                    </span>
+                  )}
+                  {t.lrNumber && (
+                    <span style={{ marginLeft: '14px' }}>
+                      <strong>LR</strong> <span style={CODE}>{t.lrNumber}</span>
+                      {t.lrDate ? ` · ${shortDate(t.lrDate)}` : ''}
+                    </span>
+                  )}
                   <span style={{ marginLeft: '14px' }}>
                     <strong>Sent by</strong> {t.issuedBy ?? t.createdBy.name}
                   </span>
                 </div>
+                {eWay && (
+                  <div style={{ marginTop: '1px' }}>
+                    <strong>E-way bill</strong> <span style={CODE}>{eWay}</span>
+                  </div>
+                )}
               </>
             ),
           },
@@ -210,18 +289,15 @@ export function ProcessTransferDocument({
           <>
             <WordsAndTotals
               words={null}
-              left={
-                <Note title="Bundles">
-                  <span style={CODE}>
-                    {lines.map((l) => `${l.bundle.code.split('-').pop()}${l.bundle.size ? `/${l.bundle.size.code}` : ''}:${l.dispatchedQty}`).join('  ')}
-                  </span>
-                </Note>
-              }
+              left={<Note title="Note">{t.notes || <Dash />}</Note>}
               totals={<TotalsBox rows={totals} totalLabel="Value of goods" total={`₹ ${money(total)}`} />}
             />
+            <Box title="Annexure: bundles on this challan" style={{ marginTop: '7px' }}>
+              <DocTable columns={ANNEX_COLS} rows={annex} fontSize={8.5} style={{ marginTop: 0 }} />
+            </Box>
             <Box title="Declaration" style={{ marginTop: '7px' }}>
               {template.declaration ??
-                `Goods sent for job work (${t.toStep.name.toLowerCase()}) under section 143 of the CGST Act, 2017, and rule 55 of the CGST Rules, 2017. This is not a supply and no GST is charged. The goods remain the property of ${company.name} and are to be returned, processed, by ${longDate(yearOn(t.dispatchDate))} — one year from this challan.`}
+                `Goods sent for job work (${t.toStep.name.toLowerCase()}) under section 143 of the CGST Act, 2017, and rule 55 of the CGST Rules, 2017. This is not a supply and no GST is charged. The goods remain the property of ${company.name} and are to be returned, processed, by ${longDate(returnBy)} — one year from ${data.gstFrom ? `${data.gstFrom.challan}, the first challan these pieces went out on` : 'this challan'}.`}
             </Box>
           </>
         }
@@ -247,7 +323,7 @@ export function ProcessTransferDocument({
             {l.bundle.moLine.style.code} · {l.bundle.moLine.color}
           </span>
         ),
-        size: l.bundle.size?.code ?? '—',
+        size: sizeWords(l) || '—',
         sent: <strong>{qty(l.dispatchedQty)}</strong>,
         got: l.receivedQty ? qty(l.receivedQty) : '',
         diff: l.shortQty ? `${l.shortQty} short` : l.excessQty ? `${l.excessQty} over` : counted ? '—' : '',
