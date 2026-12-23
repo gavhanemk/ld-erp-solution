@@ -59,6 +59,16 @@ export async function billSetOffTotal(tx: Tx, billId: string, asOfEnd?: Date): P
  * voucher that settles against that same reference is what counts here. A
  * payment's own refs are positive (debit, money advanced); a settlement
  * against it is negative — hence the sign flip.
+ *
+ * The advance's own voucher is excluded by its id, found with one lookup,
+ * never by `sourceType`/`sourceId` in the main query's `NOT`: Prisma turns
+ * `NOT: { sourceType: 'SUPPLIER_PAYMENT', sourceId: p.id }` into
+ * `NOT (sourceType = $1 AND sourceId = $2)`, which is `NULL` — not `TRUE` —
+ * for a voucher typed straight in Accounts, where both columns are `NULL`.
+ * Postgres drops a row whose test is `NULL` instead of keeping it, so a
+ * refund entered there as a Receipt against this advance was silently left
+ * out of the sum, and the same money could be set off a second time. A
+ * voucher's own id is never `NULL`.
  */
 export async function settledElsewhere(
   tx: Tx,
@@ -67,12 +77,17 @@ export async function settledElsewhere(
   const ledger = await tx.ledger.findUnique({ where: { supplierId: p.supplierId }, select: { id: true } })
   if (!ledger) return 0
 
+  const own = await tx.voucher.findFirst({
+    where: { sourceType: 'SUPPLIER_PAYMENT', sourceId: p.id },
+    select: { id: true },
+  })
+
   const refs = await tx.billRef.findMany({
     where: {
       kind: 'AGAINST_REF',
       billNo: p.paymentNumber,
       ledgerId: ledger.id,
-      line: { voucher: { status: 'POSTED', NOT: { sourceType: 'SUPPLIER_PAYMENT', sourceId: p.id } } },
+      line: { voucher: { status: 'POSTED', ...(own ? { id: { not: own.id } } : {}) } },
     },
     select: { amount: true },
   })
@@ -341,16 +356,25 @@ export async function writeSetOffs(
 }
 
 /**
- * Undoes one set-off row. `NOT_FOUND` both when the row is simply gone and
- * when it belongs to a different advance — the caller asked for one advance's
- * set-off, and a row that is not that advance's is, from here, the same as
- * no row at all.
+ * Undoes one set-off row. Locks the advance first, in the same order
+ * `writeSetOffs` does, then the bill it cleared when it cleared one, before
+ * reading or deleting anything — so a `writeSetOffs` or another
+ * `deleteSetOff` on the same advance queues up instead of racing the sync
+ * and voucher rewrite the route does next (Task 5), and two deletes of the
+ * same row never both reach the database at once.
+ *
+ * `NOT_FOUND` both when the row is simply gone — including a second,
+ * concurrent delete of the very same row, which waits on the advance lock
+ * and then finds nothing, never a raw Prisma "record not found" — and when
+ * the row belongs to a different advance.
  */
 export async function deleteSetOff(
   tx: Tx,
   advanceId: string,
   setOffId: string
 ): Promise<{ billId: string | null; amount: number }> {
+  await lockRow(tx, 'supplierPayment', advanceId)
+
   const row = await tx.supplierAdvanceSetOff.findUnique({
     where: { id: setOffId },
     select: { id: true, paymentId: true, invoiceId: true, amount: true },
@@ -359,11 +383,18 @@ export async function deleteSetOff(
     throw new AppError('That set-off no longer exists.', 404, 'NOT_FOUND')
   }
 
+  if (row.invoiceId) await lockRow(tx, 'purchaseBill', row.invoiceId)
+
   await tx.supplierAdvanceSetOff.delete({ where: { id: setOffId } })
   return { billId: row.invoiceId, amount: round2(Number(row.amount)) }
 }
 
-/** Whether an advance has ever been set off — the delete-the-advance guard asks this. */
+/**
+ * Whether an advance has ever been set off — the delete-the-advance guard
+ * asks this. Assumes the caller already holds the advance's lock
+ * (`lockRow(tx, 'supplierPayment', paymentId)`), the same as `writeSetOffs`
+ * and `deleteSetOff` take before touching its set-offs.
+ */
 export async function hasSetOffs(tx: Tx, paymentId: string): Promise<boolean> {
   const row = await tx.supplierAdvanceSetOff.findFirst({ where: { paymentId }, select: { id: true } })
   return row !== null
