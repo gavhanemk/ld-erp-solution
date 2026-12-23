@@ -25,6 +25,35 @@ async function pure() {
   check("cartonCodeCandidates: CT-0045 → the six-digit form first, then the old forms", JSON.stringify(old) === JSON.stringify(['CT-000045', 'CT-0045', 'CT-45']), old)
   const big = cartonCodeCandidates('ct 1234567')
   check('cartonCodeCandidates: past six digits the number is kept whole', big[0] === 'CT-1234567', big)
+
+  // Track & Trace: a carton packed, then pieces taken out, then moved.
+  const mod = await import('../apps/api/src/services/cartonSteps').catch(() => null)
+  type In = { code: string; createdAt: Date; by: string | null; pieces: number; packedAtStep: boolean; moves: Array<{ kind: 'TAKE_OUT' | 'MOVE'; at: Date; by: string | null; pieces: number; to: string | null }> }
+  const steps = (mod as { cartonSteps?: (c: In[]) => Array<{ phase: string; title: string; detail?: string | null }> } | null)?.cartonSteps
+  const at = (t: string) => new Date(`2026-12-23T${t}Z`)
+  const made =
+    steps?.([
+      {
+        code: 'CT-000045',
+        createdAt: at('10:00:00'),
+        by: 'Asha',
+        pieces: 24,
+        packedAtStep: true,
+        moves: [
+          { kind: 'TAKE_OUT', at: at('11:00:00'), by: 'Ravi', pieces: 2, to: 'Finished Goods' },
+          { kind: 'MOVE', at: at('12:00:00'), by: 'Ravi', pieces: 22, to: 'Dispatch Bay' },
+        ],
+      },
+    ]) ?? []
+  check(
+    'cartonSteps: packed, pieces taken out, moved → three steps on the store part of the journey',
+    made.length === 3 &&
+      made.every((x) => x.phase === 'store') &&
+      made[0].title === 'Carton CT-000045 packed' && /^24 pcs/.test(made[0].detail ?? '') &&
+      made[1].title === 'Pieces taken out of CT-000045' && made[1].detail === '2 pcs, loose in Finished Goods' &&
+      made[2].title === 'CT-000045 moved to Dispatch Bay' && made[2].detail === '22 pcs',
+    made,
+  )
 }
 
 const ROLLBACK = new Error('ROLLBACK')
@@ -288,6 +317,18 @@ async function database() {
         }
         const undoMoved = 'cartonId' in c2 ? await refuses(() => undo(tx, c2.cartonId, 'mistake', user.id)) : { message: 'no carton' }
         check('undo refused: the step carton with 2 taken out → CARTON_MOVED_ON', undoMoved.code === 'CARTON_MOVED_ON', undoMoved)
+
+        // ── Task 5: what scanning that carton shows ──
+        if ('cartonId' in c2) {
+          const contentsOf = ((cartons as { cartonContents?: unknown }).cartonContents ?? missing) as (db: unknown, id: string) => Promise<{ totals: { packed: number; out: number; inside: number } }>
+          const contents = await contentsOf(tx, c2.cartonId).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          check('contents: packed 6, taken out 2, inside 4', 'totals' in contents && contents.totals.packed === 6 && contents.totals.out === 2 && contents.totals.inside === 4, contents)
+          const { findSticker } = await import('../apps/api/src/services/sticker/lookup')
+          const card = await findSticker(tx, c2.code)
+          check(`scan ${c2.code}: "Open, pieces taken out", 4 inside`, card?.kind === 'CARTON' && card.status === 'Open, pieces taken out' && card.left?.qty === 4, card)
+          const old = `CT-${String(Number(c2.code.slice(3))).padStart(4, '0')}`
+          check(`scan ${old} (the four-digit form): the same carton`, (await findSticker(tx, old))?.id === c2.cartonId)
+        }
         // Today's "Open" stays as it is, and now frees the carton's tags too.
         if ('cartonId' in cb) {
           await cartons.openCarton(tx, cb.cartonId, 'checking the seconds')

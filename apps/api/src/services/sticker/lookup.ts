@@ -261,20 +261,36 @@ async function cartonOf(db: Db, code: string): Promise<Sticker | null> {
       warehouse: { select: { name: true } },
       so: { select: { id: true, soNumber: true, customer: { select: { name: true } } } },
       dc: { select: { dcNumber: true } },
-      lines: { select: { qty: true } },
+      lines: { select: { qty: true, outQty: true } },
+      grossKg: true,
+      netKg: true,
     },
   })
   if (!c) return null
-  const pieces = c.lines.reduce((s, l) => s + l.qty, 0)
-  const here = c.status === 'PACKED'
+  // What is still inside: packed less taken out (barcodes Phase 3).
+  const pieces = c.lines.reduce((s, l) => s + l.qty - l.outQty, 0)
+  const here = c.status === 'PACKED' || c.status === 'OPEN'
+  const kg = (v: unknown) => (v == null ? null : `${Number(v)} kg`)
+  const weights = [c.grossKg != null ? `Gross ${kg(c.grossKg)}` : null, c.netKg != null ? `net ${kg(c.netKg)}` : null].filter(Boolean).join(', ')
   return {
     kind: 'CARTON',
     traceKind: 'CARTON',
     id: c.id,
     code: c.code,
     title: 'Carton of finished garments',
-    details: [c.so ? `${c.so.customer.name}` : null].filter((x): x is string => !!x),
-    status: c.status === 'DISPATCHED' && c.dc ? `Sent out on ${c.dc.dcNumber}` : c.status === 'OPENED' ? 'Opened' : c.dc ? `Loaded on ${c.dc.dcNumber}` : 'Packed, in store',
+    details: [c.so ? `${c.so.customer.name}` : null, weights || null].filter((x): x is string => !!x),
+    status:
+      c.status === 'DISPATCHED' && c.dc
+        ? `Sent out on ${c.dc.dcNumber}`
+        : c.status === 'OPENED'
+          ? 'Opened'
+          : c.status === 'EMPTY'
+            ? 'Empty'
+            : c.dc
+              ? `Loaded on ${c.dc.dcNumber}`
+              : c.status === 'OPEN'
+                ? 'Open, pieces taken out'
+                : 'Packed, in store',
     tone: here ? 'success' : 'neutral',
     left: { qty: here ? pieces : 0, unit: 'pcs' },
     holder: here ? { name: c.warehouse.name, since: c.createdAt } : null,

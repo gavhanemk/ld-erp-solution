@@ -2,6 +2,7 @@ import { normaliseBuyerBarcode } from '@ld-erp/shared'
 import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { customerBarcodeSteps } from './buyerBarcodeSteps'
+import { cartonSteps, movePieces } from './cartonSteps'
 import { normaliseGarmentCode } from './garment.service'
 import { stepFigures, type FigureStep } from './floor.service'
 import { netSizeChanges, sizeChangeHistory } from './sizeChanges.service'
@@ -1246,6 +1247,32 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
     }
   }
   steps.push(...stockSteps, ...openings)
+  // Its cartons (barcodes Phase 3): packed, pieces taken out, moved whole.
+  const orderCartons = await prisma.fgCarton.findMany({
+    where: { OR: [...(so ? [{ soId: so.id }] : []), { moId: { in: moIds } }] },
+    orderBy: { createdAt: 'asc' },
+    take: 500,
+    select: {
+      code: true,
+      createdAt: true,
+      packedAtStep: true,
+      createdBy: { select: { name: true } },
+      lines: { select: { qty: true } },
+      moves: { orderBy: { createdAt: 'asc' }, select: { kind: true, createdAt: true, lines: true, createdBy: { select: { name: true } }, fromWarehouse: { select: { name: true } }, toWarehouse: { select: { name: true } } } },
+    },
+  })
+  steps.push(
+    ...cartonSteps(
+      orderCartons.map((c) => ({
+        code: c.code,
+        createdAt: c.createdAt,
+        by: c.createdBy?.name ?? null,
+        pieces: c.lines.reduce((s, l) => s + l.qty, 0),
+        packedAtStep: c.packedAtStep,
+        moves: c.moves.map((m) => ({ kind: m.kind, at: m.createdAt, by: m.createdBy?.name ?? null, pieces: movePieces(m.lines), to: m.kind === 'MOVE' ? (m.toWarehouse?.name ?? null) : (m.fromWarehouse?.name ?? null) })),
+      })),
+    ),
+  )
   // Customers' own barcodes for the order (23 Dec 2026): their stickers printed by us, or theirs linked.
   if (so) {
     const saved = await prisma.buyerBarcode.findMany({

@@ -1,0 +1,33 @@
+import type { Step } from './trace.service'
+
+/** Pieces of a carton's take-out or move rows ([{ qty }, …] as saved). */
+export const movePieces = (lines: unknown) => (Array.isArray(lines) ? lines.reduce((s: number, l: { qty?: number }) => s + Number(l?.qty ?? 0), 0) : 0)
+
+/** One carton of an order, with what happened to it, as Track & Trace reads it. */
+export interface CartonStory {
+  code: string
+  createdAt: Date
+  by: string | null
+  pieces: number
+  packedAtStep: boolean
+  moves: Array<{ kind: 'TAKE_OUT' | 'MOVE'; at: Date; by: string | null; pieces: number; to: string | null }>
+}
+
+/**
+ * An order's cartons in its Track & Trace (barcodes Phase 3, 23 Dec 2026): each carton packed, pieces taken out of
+ * it (loose in which store), and the carton moved whole to another store — dated and signed.
+ */
+export function cartonSteps(cartons: CartonStory[]): Step[] {
+  const steps: Step[] = []
+  for (const c of cartons) {
+    steps.push({ at: c.createdAt, phase: 'store', title: `Carton ${c.code} packed`, detail: `${c.pieces} pcs${c.packedAtStep ? ' at the Packing step' : ' in the store'}`, ref: c.code, by: c.by })
+    for (const m of c.moves) {
+      steps.push(
+        m.kind === 'TAKE_OUT'
+          ? { at: m.at, phase: 'store', title: `Pieces taken out of ${c.code}`, detail: `${m.pieces} pcs, loose in ${m.to ?? 'the store'}`, ref: c.code, by: m.by }
+          : { at: m.at, phase: 'store', title: `${c.code} moved to ${m.to ?? 'another store'}`, detail: `${m.pieces} pcs`, ref: c.code, by: m.by },
+      )
+    }
+  }
+  return steps
+}

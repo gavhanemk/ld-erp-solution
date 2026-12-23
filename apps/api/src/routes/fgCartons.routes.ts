@@ -13,6 +13,7 @@ import {
   cartonCodeCandidates,
   cartonInclude,
   dispatchCartons,
+  cartonContents,
   moveCarton,
   openCarton,
   OURS,
@@ -38,7 +39,7 @@ const OPEN = ['CONFIRMED', 'IN_PRODUCTION', 'PARTIALLY_DISPATCHED'] as const
 function shape(c: CartonFull) {
   const pieces = c.lines.reduce((t, l) => t + l.qty, 0)
   // Each item once, its sizes in run order: "LD-SH-2601 · SHI-007 White · 38×5 40×10".
-  const items = new Map<string, { itemId: string; code: string; name: string; description: string | null; colour: string | null; style: string | null; styleName: string | null; grade: string; sizes: Array<{ sizeId: string; code: string; qty: number }>; pieces: number }>()
+  const items = new Map<string, { itemId: string; code: string; name: string; description: string | null; colour: string | null; style: string | null; styleName: string | null; grade: string; sizes: Array<{ sizeId: string; code: string; qty: number; out: number; inside: number }>; pieces: number }>()
   for (const l of c.lines) {
     const k = `${l.itemId}|${l.grade}`
     const it = items.get(k) ?? {
@@ -53,7 +54,7 @@ function shape(c: CartonFull) {
       sizes: [],
       pieces: 0,
     }
-    it.sizes.push({ sizeId: l.sizeId, code: l.size.code, qty: l.qty })
+    it.sizes.push({ sizeId: l.sizeId, code: l.size.code, qty: l.qty, out: l.outQty, inside: l.qty - l.outQty })
     it.pieces += l.qty
     items.set(k, it)
   }
@@ -298,7 +299,8 @@ router.get('/scan/:code', requirePermission(MODULE, 'view'), async (req, res) =>
   const raw = decodeURIComponent(req.params.code)
   const c = await prisma.fgCarton.findFirst({ where: { code: { in: cartonCodeCandidates(raw) } }, include: cartonInclude })
   if (!c) throw new AppError(`No carton with the code ${raw.trim().toUpperCase()}. Check the sticker.`, 404, 'NOT_FOUND')
-  res.json({ success: true, data: shape(c) })
+  // Packed, taken out and inside, and what happened to it (barcodes Phase 3, §8.6).
+  res.json({ success: true, data: { ...shape(c), contents: await cartonContents(prisma, c.id) } })
 })
 
 /** Carton stickers to print: the company, and each carton's buyer, order and contents. */

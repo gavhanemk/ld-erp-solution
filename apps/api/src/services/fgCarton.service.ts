@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { lockedBalanceOf, balanceOf, transferStock } from './stock.service'
 import { normaliseGarmentCode } from './garment.service'
+import { movePieces } from './cartonSteps'
 import { linkTail } from './package.service'
 import { dispatchChallan, loadOpenOrder, writeChallan } from '../routes/challan.routes'
 
@@ -44,6 +45,7 @@ export const cartonInclude = {
       sizeId: true,
       grade: true,
       qty: true,
+      outQty: true,
       item: { select: { code: true, name: true, description: true, color: true, style: { select: { code: true, name: true } } } },
       size: { select: { code: true, sequence: true } },
     },
@@ -400,7 +402,16 @@ export async function moveCarton(
 
   const note = input.note?.trim() || null
   const move = await tx.fgCartonMove.create({
-    data: { cartonId: c.id, kind: 'MOVE', fromWarehouseId: c.warehouseId, toWarehouseId: to.id, note, createdById: userId },
+    data: {
+      cartonId: c.id,
+      kind: 'MOVE',
+      // What moved with it: the pieces still inside.
+      lines: inside.map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, grade: l.grade, qty: l.qty - l.outQty })),
+      fromWarehouseId: c.warehouseId,
+      toWarehouseId: to.id,
+      note,
+      createdById: userId,
+    },
     select: { id: true },
   })
   for (const l of inside) {
@@ -424,6 +435,49 @@ export async function moveCarton(
   await tx.garment.updateMany({ where: { cartonId: c.id, status: 'PACKED' }, data: { warehouseId: to.id } })
   await tx.fgCarton.update({ where: { id: c.id }, data: { warehouseId: to.id } })
   return { code: c.code, from: c.warehouse.name, to: to.name, pieces: inside.reduce((s, l) => s + l.qty - l.outQty, 0) }
+}
+
+/**
+ * What scanning a carton shows (barcodes Phase 3, §8.6): style × colour × size of packed, taken out and still inside,
+ * the totals, and what happened to it since it was packed.
+ */
+export async function cartonContents(db: Prisma.TransactionClient, cartonId: string) {
+  const c = await db.fgCarton.findUniqueOrThrow({
+    where: { id: cartonId },
+    select: {
+      lines: {
+        select: { grade: true, qty: true, outQty: true, item: { select: { code: true, color: true, style: { select: { code: true } } } }, size: { select: { code: true, sequence: true } } },
+        orderBy: [{ item: { code: 'asc' } }, { size: { sequence: 'asc' } }],
+      },
+      moves: {
+        orderBy: { createdAt: 'asc' },
+        select: { kind: true, createdAt: true, lines: true, createdBy: { select: { name: true } }, fromWarehouse: { select: { name: true } }, toWarehouse: { select: { name: true } } },
+      },
+    },
+  })
+  const rows = c.lines.map((l) => ({
+    style: l.item.style?.code ?? '',
+    itemCode: l.item.code,
+    color: l.item.color,
+    size: l.size.code,
+    grade: l.grade,
+    packed: l.qty,
+    out: l.outQty,
+    inside: l.qty - l.outQty,
+  }))
+  const sum = (k: 'packed' | 'out' | 'inside') => rows.reduce((s, r) => s + r[k], 0)
+  return {
+    rows,
+    totals: { packed: sum('packed'), out: sum('out'), inside: sum('inside') },
+    moves: c.moves.map((m) => ({
+      kind: m.kind,
+      at: m.createdAt,
+      by: m.createdBy?.name ?? null,
+      pieces: movePieces(m.lines),
+      // Taken out: loose in the store it was in. Moved: the store it went to.
+      to: m.kind === 'MOVE' ? (m.toWarehouse?.name ?? null) : (m.fromWarehouse?.name ?? null),
+    })),
+  }
 }
 
 const STATUS_WORDS: Record<string, string> = { DISPATCHED: 'dispatched', OPENED: 'opened', EMPTY: 'empty', OPEN: 'open', PACKED: 'packed' }
