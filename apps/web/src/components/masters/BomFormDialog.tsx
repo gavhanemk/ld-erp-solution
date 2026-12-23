@@ -3888,6 +3888,19 @@ function BomFormWindow({
                   : 'One BOM for every colour ticked. Untick one and its lines are set aside, not lost.'}
               </p>
             )}
+            {/*
+             * A new BOM, not yet saved, has nothing to split from, so "Make a separate BOM" is not offered on it (23 Dec
+             * 2026, the owner looked for it there). Said where it is looked for: the two ways colours get a BOM of their own.
+             */}
+            {!current && !copyFromId && !forSample && styleId && colourOptions.length > 1 && (
+              <p className="form-help flex items-start gap-1.5" data-separate-hint>
+                <Split size={12} className="mt-0.5 shrink-0" aria-hidden />
+                <span>
+                  Some colours made differently? Untick them to give them a BOM of their own, or save this one first and use{' '}
+                  <b className="font-semibold text-foreground">Make a separate BOM for some colours…</b>
+                </span>
+              </p>
+            )}
             {/* Some of a saved BOM's colours made differently: a BOM of their own, started from this one. */}
             {/* A BOM made before colours were recorded has none ticked, yet is every colour's: the style's colours, then. */}
             {current && onSeparate && !forSample && (colours.length ? colours : styleColours).length > 1 && can('masters', 'create') && (
