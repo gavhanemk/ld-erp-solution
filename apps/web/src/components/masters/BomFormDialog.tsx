@@ -2770,7 +2770,7 @@ export function BomFormDialog({
             {labelled(
               'Cost / pc',
               <div
-                className="flex h-9 items-center justify-end rounded-lg border border-border bg-secondary/50 px-3 font-mono text-sm font-bold tabular-nums text-foreground"
+                className="bom-figure flex h-9 items-center justify-end rounded-lg border border-border bg-secondary/50 px-3 text-sm font-bold text-foreground"
                 title={p.wastage > 0 ? `Quantity × rate, with ${p.wastage}% waste` : 'Quantity × rate'}
                 data-material-cost
               >
@@ -2974,7 +2974,7 @@ export function BomFormDialog({
           <td className="px-2.5 py-2.5 align-middle">{qtyBox(l, label, p)}</td>
           <td className="px-2.5 py-2.5 align-middle">{wasteBox(l, label)}</td>
           <td className="px-2.5 py-2.5 align-middle">{rateBox(l, label, p)}</td>
-          <td className="whitespace-nowrap px-2.5 py-2.5 text-right align-middle font-mono text-sm font-bold text-foreground">
+          <td className="bom-figure whitespace-nowrap px-2.5 py-2.5 text-right align-middle text-sm font-bold text-foreground">
             {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
           </td>
           <td className="relative py-2.5 pl-1 pr-3 text-right align-middle" data-bom-menu data-grid-skip>
@@ -3205,8 +3205,8 @@ export function BomFormDialog({
     const menuOpen = menu?.kind === 'material' && menu.key === g
     const seg = (on: boolean) =>
       cn(
-        'flex items-center gap-1 rounded-md px-2.5 py-1 text-xs transition-colors disabled:cursor-not-allowed',
-        on ? 'bg-card font-semibold text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground disabled:opacity-50',
+        'flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-all disabled:cursor-not-allowed',
+        on ? 'bom-seg-on bg-card font-semibold text-primary' : 'text-muted-foreground hover:text-foreground disabled:opacity-50',
       )
     return (
       <div key={g} data-material={g} className="border-b border-border/70 last:border-b-0">
@@ -3223,20 +3223,20 @@ export function BomFormDialog({
           <button type="button" tabIndex={-1} onClick={toggle} className="flex min-w-0 items-center gap-2.5 text-left">
             <span
               aria-hidden="true"
-              className={cn('flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border', item ? 'border-primary/20 bg-primary/10 text-primary' : 'border-border bg-secondary text-muted-foreground')}
+              className={cn('bom-tile flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border', item ? 'border-primary/25 bg-primary/10 text-primary' : 'border-border bg-secondary text-muted-foreground')}
             >
               <Icon size={16} />
             </span>
             <span className="min-w-0">
-              <span className="block truncate text-[15px] font-semibold text-foreground" title={name}>
+              <span className="block truncate text-[15px] font-semibold tracking-tight text-foreground" title={name}>
                 {name}
               </span>
-              <span className="block truncate text-[11px] text-muted-foreground">{place || 'Pick its category and item'}</span>
+              <span className="mt-0.5 block truncate text-xs text-muted-foreground">{place || 'Pick its category and item'}</span>
             </span>
           </button>
           {/* On a phone these wrap under the name; wider, each is a column. */}
           <div className="col-span-2 col-start-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 md:contents">
-            <div role="group" aria-label={`${name}: for which colours`} className="inline-flex shrink-0 justify-self-start rounded-lg border border-border bg-secondary/60 p-0.5">
+            <div role="group" aria-label={`${name}: for which colours`} className="bom-seg inline-flex shrink-0 justify-self-start rounded-lg border border-border p-0.5">
               <button
                 type="button"
                 aria-pressed={!wise}
@@ -3270,7 +3270,7 @@ export function BomFormDialog({
                   {colours.map((c) => (
                     <span
                       key={c}
-                      className={cn('inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]', colourDone(c) ? 'border-border text-foreground' : 'border-accent/60 bg-accent/10 text-accent')}
+                      className={cn('inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px]', colourDone(c) ? 'border-border bg-card text-foreground' : 'border-accent/60 bg-accent/10 text-accent')}
                       title={colourDone(c) ? `${c}: done` : `${c}: still needs something`}
                     >
                       <Dot name={c} />
@@ -3287,7 +3287,7 @@ export function BomFormDialog({
                 <span className="text-accent">Pick the item</span>
               )}
             </div>
-            <div className={cn('whitespace-nowrap text-sm font-medium tabular-nums text-foreground md:text-right', isOpen && 'invisible')} aria-hidden={isOpen}>
+            <div className={cn('bom-figure whitespace-nowrap text-sm font-semibold text-foreground md:text-right', isOpen && 'invisible')} aria-hidden={isOpen}>
               {!wise && first.componentItemId && first.qtyPerUnit.trim() === '' ? (
                 <span className="text-accent">no qty</span>
               ) : qtys.length === 1 ? (
@@ -3299,10 +3299,10 @@ export function BomFormDialog({
               )}
             </div>
             <div className={cn('ml-auto text-right md:ml-0', isOpen && 'invisible')} aria-hidden={isOpen}>
-              <span className="block whitespace-nowrap font-mono text-base font-bold tabular-nums text-foreground">
+              <span className="bom-figure block whitespace-nowrap text-[15px] font-bold text-foreground">
                 {hasCost ? (lo === hi ? formatRupees(lo) : `${formatRupees(lo)}–${formatRupees(hi)}`) : '—'}
               </span>
-              <span className="block text-[10px] text-muted-foreground">{wise ? 'by colour' : colours.length > 1 ? 'every colour' : 'a piece'}</span>
+              <span className="block text-[11px] text-muted-foreground">{wise ? 'by colour' : colours.length > 1 ? 'every colour' : 'a piece'}</span>
             </div>
           </div>
           <div className="relative col-start-3 row-start-1 justify-self-end md:col-start-7" data-bom-menu>
@@ -3356,14 +3356,14 @@ export function BomFormDialog({
       {groupOrder.length > 1 && (
         <button
           type="button"
-          className="btn-secondary h-8 px-3 text-xs"
+          className="btn-secondary h-9 px-3.5 text-sm font-medium"
           onClick={() => setOpenGroups(groupOrder.every((g) => openGroups.has(g)) ? new Set() : new Set(groupOrder))}
         >
           {groupOrder.every((g) => openGroups.has(g)) ? 'Collapse all' : 'Expand all'}
         </button>
       )}
       {!frozen && (
-        <button type="button" className="btn-secondary h-9 border-primary/50 px-3.5 text-sm font-semibold text-primary hover:bg-primary/5" onClick={addMaterial}>
+        <button type="button" className="bom-add btn-secondary h-9 border-primary/60 px-3.5 text-sm font-semibold text-primary hover:bg-primary/5" onClick={addMaterial}>
           <Plus size={15} /> Add material
         </button>
       )}
@@ -3374,8 +3374,11 @@ export function BomFormDialog({
   const costPanel = (
     <section className="form-section rounded-2xl border border-border bg-card" aria-label="Material per piece">
       <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
-        <h3 className="text-[15px] font-bold text-foreground">Material per piece</h3>
-        <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">Live</span>
+        <h3 className="text-[15px] font-bold tracking-tight text-foreground">Material per piece</h3>
+        <span className="flex items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-primary">
+          <span className="h-1.5 w-1.5 rounded-full bg-primary" aria-hidden="true" />
+          Live
+        </span>
       </div>
       <div className="px-4 py-3">
         {perColour.length > 1 ? (
@@ -3389,7 +3392,7 @@ export function BomFormDialog({
                     {c.waiting ? (
                       <span className="text-xs text-accent" title="A line of this colour has no item yet">not costed yet</span>
                     ) : (
-                      <span className="font-mono font-semibold tabular-nums text-foreground">{formatRupees(c.material)}</span>
+                      <span className="bom-figure font-semibold text-foreground">{formatRupees(c.material)}</span>
                     )}
                   </div>
                   {highest > lowest && !c.waiting && (
@@ -3402,7 +3405,7 @@ export function BomFormDialog({
             </ul>
             <div className="mt-3 border-t border-border/70 pt-3">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Style</p>
-              <p className="font-mono text-xl font-bold tabular-nums text-foreground" data-style-cost>
+              <p className="bom-figure text-[22px] font-bold leading-tight text-foreground" data-style-cost>
                 {lowest === highest ? formatRupees(lowest) : `${formatRupees(lowest)} – ${formatRupees(highest)}`}
               </p>
               <p className="mt-0.5 text-xs text-muted-foreground">
@@ -3414,7 +3417,7 @@ export function BomFormDialog({
           </>
         ) : (
           <>
-            <p className="font-mono text-xl font-bold tabular-nums text-foreground" data-style-cost>
+            <p className="bom-figure text-[22px] font-bold leading-tight text-foreground" data-style-cost>
               {formatRupees(grandTotal)}
             </p>
             <p className="mt-0.5 text-xs text-muted-foreground">
@@ -3431,12 +3434,12 @@ export function BomFormDialog({
   const finishPanel = (
     <section className="form-section rounded-2xl border border-border bg-card" aria-label="To finish">
       <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
-        <h3 className="text-[15px] font-bold text-foreground">To finish</h3>
+        <h3 className="text-[15px] font-bold tracking-tight text-foreground">To finish</h3>
         {issues.length > 0 && <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent">{issues.length}</span>}
       </div>
       <div className="space-y-1.5 px-4 py-3">
         {issues.length === 0 ? (
-          <p className="rounded-lg bg-primary/10 px-3 py-2 text-xs text-primary">✓ Every colour has its materials, quantities and items. Ready to save.</p>
+          <p className="rounded-lg border border-primary/25 bg-primary/[0.07] px-3 py-2 text-xs font-medium text-primary">✓ Every colour has its materials, quantities and items. Ready to save.</p>
         ) : (
           <>
             {issues.slice(0, 10).map((i, n) => (
@@ -3540,13 +3543,19 @@ export function BomFormDialog({
                       title={on ? `Take ${c} off this BOM` : `Add ${c} to this BOM`}
                       onClick={() => (on ? dropColour(c) : addColour(c))}
                       className={cn(
-                        'flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-sm transition-colors disabled:opacity-60',
-                        on ? 'border-primary bg-primary/10 font-semibold text-primary' : 'border-dashed border-border text-muted-foreground hover:border-primary/50 hover:text-foreground',
+                        'bom-chip flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-sm transition-all disabled:opacity-60',
+                        on ? 'bom-chip-on border-primary/70 font-semibold text-primary' : 'border-dashed border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground',
                       )}
                     >
                       <Dot name={c} />
                       {c}
-                      {on ? <Check size={13} /> : <Plus size={13} />}
+                      {on ? (
+                        <span className="flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
+                          <Check size={10} strokeWidth={3} />
+                        </span>
+                      ) : (
+                        <Plus size={13} />
+                      )}
                     </button>
                   )
                 })}
@@ -3892,7 +3901,7 @@ export function BomFormDialog({
                 {kind === 'OVERHEAD' && (
                   <td className="px-2 py-2 align-middle">
                     <div className={readout}>
-                      <span className="whitespace-nowrap font-mono text-sm font-semibold text-foreground">
+                      <span className="bom-figure whitespace-nowrap text-sm font-semibold text-foreground">
                         {row.value.trim() !== '' ? formatRupees(overheadOf(row)) : '—'}
                       </span>
                     </div>
@@ -3914,7 +3923,7 @@ export function BomFormDialog({
                 <td colSpan={columns - 2} className="py-3 pl-3 pr-2 text-right text-sm font-medium text-primary">
                   {kind === 'LABOUR' ? 'Labour per piece' : kind === 'JOB_WORK' ? 'Job work per piece' : 'Overhead per piece'}
                 </td>
-                <td className="whitespace-nowrap py-3 pl-2 pr-5 text-right font-mono text-base font-bold text-primary">
+                <td className="bom-figure whitespace-nowrap py-3 pl-2 pr-5 text-right text-base font-bold text-primary">
                   {formatRupees(kind === 'LABOUR' ? labourCost : kind === 'JOB_WORK' ? jobWorkCost : overheadCost)}
                 </td>
                 <td />
@@ -4118,7 +4127,7 @@ export function BomFormDialog({
                     />
                   </div>
                 </td>
-                <td className={cn('px-3 py-2 text-right font-mono font-semibold', gain !== null && gain < 0 ? 'text-red-400' : 'text-primary')}>
+                <td className={cn('bom-figure px-3 py-2 text-right font-semibold', gain !== null && gain < 0 ? 'text-red-400' : 'text-primary')}>
                   {gain !== null ? formatRupees(gain) : '—'}
                   {sells > 0 && gstRate !== null && (
                     <span className="block font-sans text-[11px] font-normal text-muted-foreground">
@@ -4158,7 +4167,7 @@ export function BomFormDialog({
                   </span>
                 </td>
                 <td className="px-3 py-2 text-right">{formatRupees(each)}</td>
-                <td className={cn('px-3 py-2 text-right font-mono font-semibold', gain < 0 ? 'text-red-400' : 'text-primary')}>{formatRupees(gain)}</td>
+                <td className={cn('bom-figure px-3 py-2 text-right font-semibold', gain < 0 ? 'text-red-400' : 'text-primary')}>{formatRupees(gain)}</td>
                 <td className="px-3 py-2 text-right text-muted-foreground">{priceNum > 0 ? `${marginFromPrice(each, priceNum)}%` : '—'}</td>
               </tr>
             )
@@ -4252,7 +4261,7 @@ export function BomFormDialog({
               <p className="text-xs text-muted-foreground">Profit per piece</p>
               <p
                 className={cn(
-                  'font-mono text-lg font-bold',
+                  'bom-figure text-lg font-bold',
                   profit !== null && profit < 0 ? 'text-red-400' : 'text-primary',
                 )}
               >
@@ -4368,7 +4377,7 @@ export function BomFormDialog({
                   {colours.length} {colours.length === 1 ? 'colour' : 'colours'}
                 </span>
                 {current && (
-                  <span className="rounded-md border border-border bg-card px-1.5 py-0.5 font-mono text-xs text-foreground">v{current.version}</span>
+                  <span className="bom-figure rounded-md border border-border bg-card px-1.5 py-0.5 text-[11px] font-semibold text-foreground">v{current.version}</span>
                 )}
               </>
             ) : (
@@ -4379,8 +4388,10 @@ export function BomFormDialog({
       }
       // Beside the sidebar, about 2 cm in from each side (22 Dec 2026, the owner: "so it will look elegant"); a phone keeps the full width.
       width="sm:max-w-[calc(100%-9.5rem)]"
-      // The purchase windows' look, the save at the foot only (owner, 22 Dec 2026).
+      // The purchase windows' look, the save at the foot only (owner, 22 Dec 2026), with a finer finish of its own
+      // (23 Dec 2026, the owner: "sharper, more premium"; .bom-sheet in globals.css — the layout as it was).
       sheet
+      className="bom-sheet"
       primaryInHeader={false}
       primary={primaryButton}
       error={error}
@@ -4391,7 +4402,7 @@ export function BomFormDialog({
         <>
           <div className={cn('mr-2 text-right', step === 1 && 'xl:hidden')}>
             <p className="text-xs text-muted-foreground">{footerFigure.label}</p>
-            <p className="font-mono text-sm font-bold text-foreground">{footerFigure.text ?? (footerFigure.amount !== null ? formatRupees(footerFigure.amount) : '—')}</p>
+            <p className="bom-figure text-sm font-bold text-foreground">{footerFigure.text ?? (footerFigure.amount !== null ? formatRupees(footerFigure.amount) : '—')}</p>
           </div>
           {step === 1 ? (
             <button type="button" onClick={onClose} className="btn-secondary" disabled={saving}>
@@ -4437,21 +4448,22 @@ export function BomFormDialog({
                   onClick={() => goToStep(s.id)}
                   title={active ? undefined : s.id < step ? `Back to ${s.label}` : `Save and go to ${s.label}`}
                   className={cn(
-                    'flex w-full items-center gap-2.5 rounded-lg border bg-card px-3 py-2 text-left transition-colors disabled:cursor-wait',
-                    active ? 'border-primary ring-1 ring-primary' : 'border-border hover:border-primary/60 hover:bg-primary/5',
+                    'bom-step flex w-full items-center gap-2.5 rounded-xl border bg-card px-3 py-2 text-left transition-all disabled:cursor-wait',
+                    active ? 'bom-step-on border-primary ring-1 ring-primary' : 'border-border hover:border-primary/60 hover:bg-primary/5',
                   )}
                 >
                 <span
                   className={cn(
                     'flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-bold',
-                    done ? 'bg-primary text-primary-foreground' : active ? 'border-2 border-primary text-primary' : 'bg-secondary text-muted-foreground',
+                    done || active ? 'bg-primary text-primary-foreground' : 'border border-border bg-secondary text-muted-foreground',
+                    active && 'bom-step-dot',
                   )}
                 >
                   {done ? <Check size={14} /> : s.id}
                 </span>
                 <span className="min-w-0">
-                  <span className={cn('block truncate text-sm font-semibold', active ? 'text-primary' : 'text-foreground')}>{s.label}</span>
-                  <span className="block truncate text-[11px] text-muted-foreground">{s.hint}</span>
+                  <span className={cn('block truncate text-sm font-semibold tracking-tight', active ? 'text-primary' : 'text-foreground')}>{s.label}</span>
+                  <span className="block truncate text-xs text-muted-foreground">{s.hint}</span>
                 </span>
                 </button>
               </li>
@@ -4701,7 +4713,7 @@ function Term({ label, amount, strong }: { label: string; amount: number; strong
       )}
     >
       <p className="text-xs font-medium text-muted-foreground">{label}</p>
-      <p className={cn('mt-1 font-mono text-lg font-bold', strong ? 'text-primary' : 'text-foreground')}>
+      <p className={cn('bom-figure mt-1 text-lg font-bold', strong ? 'text-primary' : 'text-foreground')}>
         {formatRupees(amount)}
       </p>
     </div>

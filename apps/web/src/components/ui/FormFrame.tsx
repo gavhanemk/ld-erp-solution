@@ -38,6 +38,7 @@ export function FormFrame({
   primaryInFooter = true,
   layer = 'z-50',
   sheet = false,
+  className = '',
   children,
 }: {
   icon: LucideIcon
@@ -72,6 +73,8 @@ export function FormFrame({
    * window, round panel icons, dark table heads, full-size buttons at the foot — `.purchase-sheet` and its hooks.
    */
   sheet?: boolean
+  /** A class of the window's own, for a finish only it has (the BOM window's, 23 Dec 2026). */
+  className?: string
   children: React.ReactNode
 }) {
   // Escape closes this form only — not the windows behind it.
@@ -95,7 +98,7 @@ export function FormFrame({
     <div className={`fixed inset-0 ${layer} flex items-stretch justify-center bg-black/60 p-2 backdrop-blur-sm sm:left-[var(--sidebar-current-width)] sm:p-3`}>
       <div
         ref={cardRef}
-        className={`glass-card po-form ${sheet ? 'purchase-sheet' : ''} flex max-h-full w-full ${width} flex-col self-center overflow-hidden`}
+        className={`glass-card po-form ${sheet ? 'purchase-sheet' : ''} ${className} flex max-h-full w-full ${width} flex-col self-center overflow-hidden`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
