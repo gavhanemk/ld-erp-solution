@@ -109,7 +109,7 @@ export function RoutingCopyDialog({
     <FormFrame
       icon={Copy}
       title="Start from an existing routing"
-      subtitle="See a routing in full and what copying it would do to yours. Nothing is copied until you say."
+      subtitle="Pick a routing to see all its steps. Nothing is copied until you press Copy."
       width="max-w-7xl"
       layer="z-[60]"
       sheet
@@ -121,7 +121,7 @@ export function RoutingCopyDialog({
           Cancel
         </button>
       }
-      footerNote={selected ? `Copies ${selected.code} v${selected.version} into the routing you are making. Yours stays separate.` : 'Pick a routing on the left.'}
+      footerNote={selected ? `Copies the steps of ${selected.code} into your new routing. ${selected.code} itself does not change.` : 'Pick a routing on the left.'}
       primary={
         <button type="button" className="btn-primary" onClick={() => copyPlan?.apply()} disabled={!selected || planning || !copyPlan}>
           {planning ? <Loader2 size={15} className="animate-spin" /> : <Copy size={15} />} Copy into my routing
@@ -204,13 +204,13 @@ export function RoutingCopyDialog({
         <div className="min-w-0 space-y-4">
           {!selected ? (
             <Section icon={ListOrdered} title="Its steps">
-              <p className="text-muted-foreground text-sm">Pick a routing on the left to see all of it, and what copying it would do.</p>
+              <p className="text-muted-foreground text-sm">Pick a routing on the left to see its steps.</p>
             </Section>
           ) : (
             <>
               <Section
                 icon={CheckCircle2}
-                title={`What will be copied into ${target.label ?? 'your routing'}`}
+                title="What happens when you copy"
                 actions={planning ? <Loader2 size={15} className="text-muted-foreground animate-spin" /> : undefined}
               >
                 <ul className="space-y-1.5 text-sm">

@@ -207,6 +207,9 @@ const APPLIES: Array<{ value: Applies; label: string }> = [
  */
 const COLS = 'route-cols'
 
+/** Every routing name starts with it (23 Dec 2026, the owner: "add LDCM in starting"), as the style codes do. */
+const ROUTE_PREFIX = 'LDCM'
+
 let seq = 0
 const blank = (): Row => ({ key: `n${++seq}`, operationId: '', workstationId: '', contractorId: '', execution: 'IN_HOUSE', skip: 'NEVER', isQcStep: false, smv: '', ratePerPiece: '', instructions: '' })
 const num = (v: string | number | null | undefined) => (v == null || v === '' ? '' : String(Number(v)))
@@ -556,25 +559,32 @@ export function RoutingFormDialog({
 
   /*
    * The name, filled in (22 Dec 2026, the owner: "routing name will contain unique style plus some
-   * combination"; 23 Dec: no steps in the name, "for garment type the routing name is as per garment type",
-   * and it follows Used for): who it is for and its number among that style's, garment type's or any-style
-   * routes — "LDCM-SHT-2601 Route 1", "SHIRTS Route 2", "Standard Route 1". Empty until the style or the
-   * garment type is picked. A routing being changed keeps its own number. Kept in step until typed over.
+   * combination"; 23 Dec: no steps in the name, it follows Used for, and "add LDCM in starting" for
+   * One style, A garment type and Any style alike): LDCM, who it is for, and its number among that
+   * style's, garment type's or any-style routes — "LDCM-SHT-2601 Route 1" (a code already starting LDCM
+   * is not given it twice), "LDCM TE-TS-2601 Route 1", "LDCM SHIRTS Route 2", "LDCM Standard Route 1".
+   * Before the style or garment type is picked it is "LDCM Route n", filled in again once one is.
+   * A routing being changed keeps its own number. Kept in step until typed over.
    */
   const suggestedName = useMemo(() => {
-    let head = ''
+    const withPrefix = (x: string) => (x.toUpperCase().startsWith(ROUTE_PREFIX) ? x : `${ROUTE_PREFIX} ${x}`)
+    let head = ROUTE_PREFIX
     let mine: typeof others = []
     if (applies === 'STYLE') {
-      head = draft ? draft.styleName.trim() : (styles.find((s) => s.id === styleId)?.code ?? '')
-      mine = draft ? [] : others.filter((x) => x.styleId === styleId)
+      const base = draft ? draft.styleName.trim() : (styles.find((s) => s.id === styleId)?.code ?? '')
+      if (base) {
+        head = withPrefix(base)
+        mine = draft ? [] : others.filter((x) => x.styleId === styleId)
+      }
     } else if (applies === 'CATEGORY') {
-      head = category.trim()
-      mine = others.filter((x) => !x.styleId && garmentKey(x.category ?? '') === garmentKey(head))
+      if (category.trim()) {
+        head = `${ROUTE_PREFIX} ${category.trim()}`
+        mine = others.filter((x) => !x.styleId && garmentKey(x.category ?? '') === garmentKey(category))
+      }
     } else {
-      head = 'Standard'
+      head = `${ROUTE_PREFIX} Standard`
       mine = others.filter((x) => !x.styleId && !x.category)
     }
-    if (!head) return ''
     const lead = `${head} Route `
     const nameFor = (n: number) => `${lead}${n}`.slice(0, 190)
     // Its own number, for a routing being changed that has one already (an older "… Route 1 — …" too).
@@ -887,8 +897,8 @@ export function RoutingFormDialog({
           ? from.category ? `every ${from.category} style` : 'any style'
           : applies === 'CATEGORY' ? `every ${category} style` : 'any style'
     const fromFor = from.style ? from.style.code : from.category ? `every ${from.category} style` : 'any style'
-    if (takesTarget) notes.push({ tone: 'info', text: `For ${fromFor}, as on it: pick this routing's own style first to have the copy matched to it` })
-    else if (fromFor !== label) notes.push({ tone: 'ok', text: `For ${label} — this routing's own, not ${fromFor}` })
+    if (takesTarget) notes.push({ tone: 'info', text: `No style picked yet, so it stays for ${fromFor}. Pick a style first to check it against that style's BOM.` })
+    else if (fromFor !== label) notes.push({ tone: 'ok', text: `It will be for ${label}` })
     const bom = targetStyleId ? (bomSteps?.styleId === targetStyleId ? bomSteps : await bomStepsOf(targetStyleId).catch(() => null)) : null
     const bomOn = !!bom && bom.boms > 0
 
@@ -922,7 +932,7 @@ export function RoutingFormDialog({
       }
       return next
     })
-    notes.unshift({ tone: 'ok', text: `${steps.length} ${steps.length === 1 ? 'step' : 'steps'} in its order, with their minutes, rates, checks and skipping rules` })
+    notes.unshift({ tone: 'ok', text: `Copies its ${steps.length} ${steps.length === 1 ? 'step' : 'steps'} in the same order, with their minutes and rates` })
 
     // The processes the style's BOM names that the copy has not: added where they come in the Process Master.
     const added: string[] = []
@@ -942,18 +952,18 @@ export function RoutingFormDialog({
       }
     }
     if (bomOn) {
-      if (!putOut.length && !added.length && !notOnBom.length) notes.push({ tone: 'ok', text: `Checked against ${label}'s BOM: every process it names is on the route` })
-      if (putOut.length) notes.push({ tone: 'warn', text: `Put outside: ${andList(putOut)} — ${label}'s BOM has job work for ${putOut.length === 1 ? 'it' : 'them'}` })
-      if (added.length) notes.push({ tone: 'warn', text: `Added: ${andList(added)} — named on ${label}'s BOM, not on the copy` })
-      if (notOnBom.length) notes.push({ tone: 'info', text: `Not on ${label}'s BOM: ${andList(notOnBom)} — kept; take ${notOnBom.length === 1 ? 'it' : 'them'} off if this style does not need ${notOnBom.length === 1 ? 'it' : 'them'}` })
-    } else if (targetStyleId) notes.push({ tone: 'info', text: `${label} has no BOM yet: the steps are not checked against one` })
-    else if (draft) notes.push({ tone: 'info', text: 'The style is new and has no BOM yet: the steps are not checked against one' })
-    else if (takesTarget) notes.push({ tone: 'info', text: 'Not checked against a BOM: no style picked yet' })
-    else notes.push({ tone: 'info', text: `A routing for ${label}: no one style's BOM to check the steps against` })
-    if (off.length) notes.push({ tone: 'warn', text: `Switched off in the Process Master: ${andList(off)} — copied and marked; change the step or take it off` })
-    if (lines.length) notes.push({ tone: 'drop', text: `Line or unit to pick again: ${lines.join(', ')} — no longer in use, or not one for that step` })
-    if (hands.length) notes.push({ tone: 'drop', text: `Contractor to pick again: ${hands.join(', ')} — no longer in use` })
-    notes.push({ tone: 'info', text: `Name: a new one is suggested for ${label}; type over it if you like` })
+      const one = (xs: string[]) => xs.length === 1
+      if (!putOut.length && !added.length && !notOnBom.length) notes.push({ tone: 'ok', text: `Matches ${label}'s BOM: every process the BOM needs is there` })
+      if (putOut.length) notes.push({ tone: 'warn', text: `${andList(putOut)} will be done outside, because the BOM sends ${one(putOut) ? 'it' : 'them'} for job work` })
+      if (added.length) notes.push({ tone: 'warn', text: `${andList(added)} ${one(added) ? 'is' : 'are'} added, because the BOM needs ${one(added) ? 'it' : 'them'}` })
+      if (notOnBom.length) notes.push({ tone: 'info', text: `${andList(notOnBom)} ${one(notOnBom) ? 'is' : 'are'} kept, but the BOM does not use ${one(notOnBom) ? 'it' : 'them'}. Remove ${one(notOnBom) ? 'it' : 'them'} if not needed.` })
+    } else if (targetStyleId) notes.push({ tone: 'info', text: `${label} has no BOM yet, so the steps are copied as they are` })
+    else if (draft) notes.push({ tone: 'info', text: 'The style is new and has no BOM yet, so the steps are copied as they are' })
+    else if (!takesTarget) notes.push({ tone: 'info', text: `It is for ${label}, so the steps are copied as they are` })
+    if (off.length) notes.push({ tone: 'warn', text: `${andList(off)} ${off.length === 1 ? 'is' : 'are'} switched off in Routing Masters. Change or remove ${off.length === 1 ? 'that step' : 'those steps'}.` })
+    if (lines.length) notes.push({ tone: 'drop', text: `Pick the line again for ${lines.join(', ')}: the old one is no longer in use` })
+    if (hands.length) notes.push({ tone: 'drop', text: `Pick the contractor again for ${hands.join(', ')}: the old one is no longer in use` })
+    notes.push({ tone: 'info', text: 'A new name is filled in. You can change it.' })
     return { notes, apply: () => copyRouting(from, planned) }
   }
 
@@ -1227,7 +1237,7 @@ export function RoutingFormDialog({
             ) : autoName && name ? (
               <p className="text-muted-foreground mt-1 flex items-center gap-1.5 text-xs">
                 <Sparkles size={12} className="text-primary shrink-0" />
-                Filled in from {applies === 'STYLE' ? 'the style' : applies === 'CATEGORY' ? 'the garment type' : '"any style"'} and its route number. Type over it to change it.
+                Filled in: LDCM, {applies === 'STYLE' ? 'the style' : applies === 'CATEGORY' ? 'the garment type' : '"Standard" (any style)'} and its route number. Type over it to change it.
               </p>
             ) : !autoName && suggestedName && suggestedName !== name.trim() ? (
               <p className="text-muted-foreground mt-1 text-xs">
