@@ -740,6 +740,11 @@ function BomFormWindow({
   const [aside, setAside] = useState<Record<string, { colour: string; lines: EditLine[]; joined: number[] }>>({})
   // A colour-wise material with many colour lines: what its table is searched for, and whether only missing ones show.
   const [rowView, setRowView] = useState<Record<string, { find: string; missing: boolean }>>({})
+  // Above MANY_COLOURS, the lists of every colour: Material per piece shows a few until asked; the costing and pricing
+  // tables are searched by colour, and a margin can be given to every colour shown at once.
+  const [allCostColours, setAllCostColours] = useState(false)
+  const [tableFind, setTableFind] = useState<Record<'cost' | 'price' | 'one', string>>({ cost: '', price: '', one: '' })
+  const [bulkMargin, setBulkMargin] = useState('')
   const [menu, setMenu] = useState<{ kind: 'material' | 'line' | 'copy'; key: string } | null>(null)
   const [busyGroup, setBusyGroup] = useState<string | null>(null)
   const variantCache = useRef(new Map<string, Map<string, ItemOption>>())
@@ -3560,7 +3565,39 @@ function BomFormWindow({
     </div>
   )
 
+  /** A per-colour table's search, shown with many colours: what it is narrowed to, and how many it shows. */
+  const findShown = (which: 'cost' | 'price' | 'one', colour: string) => {
+    const q = tableFind[which].trim()
+    return !q || colourKey(colour).includes(colourKey(q))
+  }
+  const tableTools = (which: 'cost' | 'price' | 'one', total: number, shown: number, extra?: React.ReactNode) =>
+    total > MANY_COLOURS ? (
+      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
+        <label className="relative">
+          <span className="sr-only">Find a colour</span>
+          <Search size={12} className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
+          <input
+            type="search"
+            className={cn(field, '!h-8 w-48 !pl-7 !text-xs')}
+            placeholder="Find a colour"
+            value={tableFind[which]}
+            onChange={(e) => setTableFind((f) => ({ ...f, [which]: e.target.value }))}
+          />
+        </label>
+        {extra}
+        <span className="ml-auto tabular-nums text-muted-foreground">
+          Showing {shown} of {total} colours
+        </span>
+      </div>
+    ) : null
+  /** With many colours, a table's rows scroll inside it under a heading that stays put. */
+  const tableBox = (total: number) => cn('overflow-x-auto rounded-lg border border-border', total > MANY_COLOURS && 'max-h-[24rem] overflow-y-auto')
+  const tableHead = (total: number) =>
+    cn('text-[11px] uppercase tracking-wide text-muted-foreground', total > MANY_COLOURS ? 'sticky top-0 z-10 bg-secondary' : 'bg-secondary/60')
+
   /** Beside the materials: each colour's material for one piece, and the style's range and average. */
+  const manyCostColours = perColour.length > MANY_COLOURS
+  const listedCostColours = manyCostColours && !allCostColours ? perColour.slice(0, 6) : perColour
   const costPanel = (
     <section className="form-section rounded-2xl border border-border bg-card" aria-label="Material per piece">
       <div className="flex items-center justify-between gap-2 border-b border-border/70 px-4 py-3">
@@ -3573,8 +3610,8 @@ function BomFormWindow({
       <div className="px-4 py-3">
         {perColour.length > 1 ? (
           <>
-            <ul className="space-y-2">
-              {perColour.map((c) => (
+            <ul className={cn('space-y-2', manyCostColours && allCostColours && 'max-h-[22rem] overflow-y-auto pr-1')}>
+              {listedCostColours.map((c) => (
                 <li key={c.colour} data-colour-cost={c.colour}>
                   <div className="flex items-center gap-2 text-sm">
                     <Dot name={c.colour} />
@@ -3593,6 +3630,11 @@ function BomFormWindow({
                 </li>
               ))}
             </ul>
+            {manyCostColours && (
+              <button type="button" className="mt-2 text-xs font-semibold text-primary hover:underline" onClick={() => setAllCostColours((a) => !a)}>
+                {allCostColours ? 'Show fewer' : `Show all ${perColour.length} colours`}
+              </button>
+            )}
             <div className="mt-3 border-t border-border/70 pt-3">
               <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">Style</p>
               <p className="bom-figure text-[22px] font-bold leading-tight text-foreground" data-style-cost>
@@ -4233,9 +4275,10 @@ function BomFormWindow({
         // Lines that differ by colour (21 Dec 2026): the same labour and job work, each colour's own material, and
         // a percentage overhead of that colour's own total — worked out as the server saves it.
         <Section icon={Layers} title="Cost per colour">
-          <div className="overflow-x-auto rounded-lg border border-border">
+          {tableTools('cost', colourMaterial.length, colourMaterial.filter((c) => findShown('cost', c.colour)).length)}
+          <div className={tableBox(colourMaterial.length)}>
             <table className="sheet-table w-full text-sm tabular-nums">
-              <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
+              <thead className={tableHead(colourMaterial.length)}>
                 <tr>
                   <th className="px-3 py-2 text-left font-semibold">Colour</th>
                   <th className="px-3 py-2 text-right font-semibold">Material</th>
@@ -4246,7 +4289,7 @@ function BomFormWindow({
                 </tr>
               </thead>
               <tbody>
-                {colourMaterial.map((c) => {
+                {colourMaterial.filter((c) => findShown('cost', c.colour)).map((c) => {
                   const base = round(c.material + labourCost + jobWorkCost, 2)
                   const oh = round(
                     overheadRows.reduce((sum, r) => sum + (r.basis === 'PERCENT' ? round((base * (Number(r.value) || 0)) / 100, 2) : round(Number(r.value) || 0, 2)), 0),
@@ -4320,10 +4363,43 @@ function BomFormWindow({
   ) : undefined
 
   /** Price by colour: each colour's cost, its own margin and price, and its profit. */
+  const priceShown = pricedColours.filter((c) => findShown('price', c.colour))
   const colourPriceTable = (
-    <div className="overflow-x-auto rounded-lg border border-border">
+    <>
+    {tableTools(
+      'price',
+      pricedColours.length,
+      priceShown.length,
+      // Sixty colours priced one by one is sixty margins typed: one margin for every colour shown, each priced on its own cost.
+      <span className="flex items-center gap-1.5">
+        <span className="text-muted-foreground">Margin for the colours shown:</span>
+        <span className="relative w-20">
+          <StepInput
+            decimals
+            className={cn(field, '!h-8 pr-6 text-right !text-xs tabular-nums')}
+            value={bulkMargin}
+            placeholder="e.g. 20"
+            aria-label="Margin for every colour shown"
+            onValueChange={setBulkMargin}
+          />
+          <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-xs text-muted-foreground">%</span>
+        </span>
+        <button
+          type="button"
+          className="btn-secondary !h-8 !px-3 text-xs"
+          disabled={bulkMargin.trim() === '' || !(Number(bulkMargin) >= 0 && Number(bulkMargin) < 100) || priceShown.length === 0}
+          onClick={() => {
+            for (const c of priceShown) typeColourMargin(c.colour, Number(c.costPerPiece ?? 0), bulkMargin)
+            flash(`${bulkMargin}% margin given to ${priceShown.length} ${priceShown.length === 1 ? 'colour' : 'colours'}, each priced on its own cost.`)
+          }}
+        >
+          Apply
+        </button>
+      </span>,
+    )}
+    <div className={tableBox(pricedColours.length)}>
       <table className="sheet-table w-full min-w-[680px] text-sm tabular-nums">
-        <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
+        <thead className={tableHead(pricedColours.length)}>
           <tr>
             <th className="px-3 py-2 text-left font-semibold">Colour</th>
             <th className="px-3 py-2 text-right font-semibold">Cost per piece</th>
@@ -4333,7 +4409,7 @@ function BomFormWindow({
           </tr>
         </thead>
         <tbody data-grid data-grid-arrows data-grid-end="next">
-          {pricedColours.map((c) => {
+          {priceShown.map((c) => {
             const each = Number(c.costPerPiece ?? 0)
             const p = colourPrice[colourKey(c.colour)] ?? { margin: '', price: '', source: 'margin' as const }
             const sells = Number(p.price)
@@ -4385,13 +4461,17 @@ function BomFormWindow({
         </tbody>
       </table>
     </div>
+    </>
   )
 
   /** One price on a colour-wise BOM: what each colour makes at it, its cost being its own. */
+  const oneShown = pricedColours.filter((c) => findShown('one', c.colour))
   const onePriceByColour = (
-    <div className="overflow-x-auto rounded-lg border border-border">
+    <>
+    {tableTools('one', pricedColours.length, oneShown.length)}
+    <div className={tableBox(pricedColours.length)}>
       <table className="sheet-table w-full min-w-[560px] text-sm tabular-nums">
-        <thead className="bg-secondary/60 text-[11px] uppercase tracking-wide text-muted-foreground">
+        <thead className={tableHead(pricedColours.length)}>
           <tr>
             <th className="px-3 py-2 text-left font-semibold">Colour</th>
             <th className="px-3 py-2 text-right font-semibold">Cost per piece</th>
@@ -4400,7 +4480,7 @@ function BomFormWindow({
           </tr>
         </thead>
         <tbody>
-          {pricedColours.map((c) => {
+          {oneShown.map((c) => {
             const each = Number(c.costPerPiece ?? 0)
             const gain = round(priceNum - each, 2)
             return (
@@ -4419,6 +4499,7 @@ function BomFormWindow({
         </tbody>
       </table>
     </div>
+    </>
   )
 
   const pricingStep =
