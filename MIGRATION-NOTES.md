@@ -30,16 +30,16 @@ so. The table is new and empty on live, so it is instant. Test copy `lderp_resto
 
 **What it changes:** a new table only; no existing table or row changes.
 - `buyer_barcodes` (enum `BuyerBarcodeSource`: PRINTED, SENT): a customer's barcode for one of our products — item and
-  size — unique per customer and barcode. Every buyer sticker printed from now on is saved here, and a customer's own
-  ready-printed sticker is linked by one scan per colour and size. Links to customers, items and sizes are deleted with
-  them; the order line and the person are cleared if those go.
+  size — unique per customer and barcode. A customer's own ready-printed sticker is linked by one scan per colour and
+  size (we don't print customers' stickers: owner, 23 Dec 2026; PRINTED stays in the enum, unused). Links to customers,
+  items and sizes are deleted with them; the order line and the person are cleared if those go.
 
 **On live:** not applied. It goes on live before the branch's PR is merged, after the Phase 1 migration (backup,
 `migrate status`, `migrate deploy`), only when the owner says so. Safe against the running code. Test copy
 `lderp_restore_thread_test`: applied.
 
-**To do after:** nothing. Buyer stickers printed before this change were never saved; they are saved when next printed,
-or a customer's sticker can be linked by scanning it.
+**To do after:** nothing. A customer's stickers scan once one of each colour and size is linked in Buyer stickers →
+Link their ready-printed stickers.
 
 ---
 

@@ -269,3 +269,13 @@ Each goes on live only with the owner's go-ahead, before the merge.
 - Grade B: own-brand pieces are tagged and marked B. Customer goods of grade B get no customer stickers. B cartons are labelled B and never mixed (§8.2).
 - The "Tag garments" switch follows the rule and can't put our tags on customer goods (§7.2).
 
+## 16. Owner's change: we don't print customers' stickers (23 Dec 2026)
+
+The owner, on testing Phase 2: "we dont print their stickers they send their stickers or we just send them materials without any label / please dont make process complex". Asked what the Print button should do, the owner chose to remove printing.
+
+This replaces the printing parts of §7.5, §8.2, §10 and §15 (answer 2):
+- Customers' stickers come ready-printed from the customer, or the goods leave with no label at all.
+- The Buyer stickers window keeps the sticker details and "Link their ready-printed stickers". It has no Print button and no sticker counts; the buyer sticker print page and the print-and-save route are gone.
+- `buyer_barcodes` holds linked stickers only (SENT). PRINTED stays in the enum, unused.
+- Pack cartons (§8.2) makes no customer stickers and never asks for a sticker, a link scan or a print for customer goods. Their goods are counted by quantity; scanning their stickers is optional.
+- Grade B customer goods: nothing changes (no stickers either way).

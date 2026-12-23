@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Barcode, Link2, Loader2, Printer, Save, X } from 'lucide-react'
+import { Barcode, Link2, Loader2, Save, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -11,8 +11,6 @@ import { LinkBuyerStickersDialog } from './LinkBuyerStickersDialog'
 import {
   PATTERN_PARTS,
   buyerBarcode,
-  countsParam,
-  defaultCount,
   mfdText,
   type BuyerLabelData,
   type LabelLineInfo,
@@ -22,22 +20,22 @@ import {
 const key = (lineId: string, sizeId: string) => `${lineId}~${sizeId}`
 
 /**
- * Setting up and printing one order's buyer stickers — the barcode sticker the
- * buyer's brand wants on each garment or pack (SleepZ for Raymond). The
- * customer's part is kept for every order; each line's part on the order. How
- * many to print starts at what is packed, a sticker a garment or a pack.
+ * One order's buyer stickers — the barcode sticker the buyer's brand wants on each
+ * garment or pack (SleepZ for Raymond). We don't print them (owner, 23 Dec 2026):
+ * the customer sends theirs ready-printed, linked here by one scan per colour and
+ * size so the scanner knows them. The sticker details are kept: the customer's part
+ * for every order, each line's part on the order.
  */
 export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; onClose: () => void; onSaved: (message: string) => void }) {
   const [data, setData] = useState<BuyerLabelData | null>(null)
   const [profile, setProfile] = useState<LabelProfile | null>(null)
   const [infos, setInfos] = useState<Record<string, LabelLineInfo>>({})
-  const [counts, setCounts] = useState<Record<string, number>>({})
-  const [busy, setBusy] = useState<'save' | 'print' | null>(null)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [linking, setLinking] = useState(false)
   const editor = can('inventory', 'edit')
-  // A refusal shows at the top of the window: brought into view, as Print is pressed at the bottom.
+  // A message shows at the top of the window: brought into view, as Save is pressed at the bottom.
   const messageRef = useRef<HTMLParagraphElement | null>(null)
   useEffect(() => {
     if (error || notice) messageRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
@@ -47,7 +45,6 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
     setData(d)
     setProfile(d.profile)
     setInfos(Object.fromEntries(d.lines.map((l) => [l.soLineId, l.info])))
-    setCounts(Object.fromEntries(d.lines.flatMap((l) => l.sizes.map((z) => [key(l.soLineId, z.sizeId), defaultCount(z.packed, l.info.packQty)]))))
   }
   useEffect(() => {
     api
@@ -68,18 +65,10 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
 
   const mfd = useMemo(() => (data ? new Date(data.mfd) : new Date()), [data])
   const setP = (patch: Partial<LabelProfile>) => setProfile((p) => (p ? { ...p, ...patch } : p))
-  const setInfo = (lineId: string, patch: Partial<LabelLineInfo>) => {
-    setInfos((x) => ({ ...x, [lineId]: { ...x[lineId], ...patch } }))
-    // A new pack size: the counts start again from what is packed.
-    if (patch.packQty && data) {
-      const line = data.lines.find((l) => l.soLineId === lineId)
-      if (line) setCounts((c) => ({ ...c, ...Object.fromEntries(line.sizes.map((z) => [key(lineId, z.sizeId), defaultCount(z.packed, patch.packQty!)])) }))
-    }
-  }
+  const setInfo = (lineId: string, patch: Partial<LabelLineInfo>) => setInfos((x) => ({ ...x, [lineId]: { ...x[lineId], ...patch } }))
   const setSize = (sizeId: string, patch: Partial<{ text: string; ref: string }>) =>
     setProfile((p) => (p ? { ...p, sizes: { ...p.sizes, [sizeId]: { text: p.sizes[sizeId]?.text ?? '', ref: p.sizes[sizeId]?.ref ?? '', ...patch } } } : p))
 
-  const total = Object.values(counts).reduce((s, n) => s + n, 0)
   const sample = data?.lines[0]
   const sampleSize = sample?.sizes[0]
   const preview =
@@ -87,40 +76,23 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
       ? buyerBarcode(profile.barcodePattern, { position: sampleSize.position, code: sampleSize.code, article: infos[sample.soLineId]?.article ?? '', colour: infos[sample.soLineId]?.colour ?? '', mfd })
       : ''
 
-  const save = async (andPrint: boolean) => {
+  const save = async () => {
     if (!data || !profile) return
-    // The print tab opens on the click, or the browser blocks it as a pop-up.
-    const tab = andPrint ? window.open('about:blank', '_blank') : null
-    setBusy(andPrint ? 'print' : 'save')
+    setBusy(true)
     setError(null)
-    let detailsSaved = false
     try {
       // Every size's wording goes with the customer, filled from the screen.
       const sizes = { ...profile.sizes }
       for (const l of data.lines) for (const z of l.sizes) sizes[z.sizeId] = { text: profile.sizes[z.sizeId]?.text ?? z.text, ref: profile.sizes[z.sizeId]?.ref ?? z.ref }
-      const res = editor
-        ? await api.patch<{ message: string; data: BuyerLabelData }>(`/garments/buyer-labels/${moId}`, {
-            profile: { ...profile, sizes },
-            lines: data.lines.map((l) => ({ soLineId: l.soLineId, info: { ...infos[l.soLineId], mrp: infos[l.soLineId].mrp == null ? null : Number(infos[l.soLineId].mrp) } })),
-          })
-        : null
-      detailsSaved = !!res
-      if (andPrint) {
-        // Their barcodes saved before anything prints (23 Dec 2026): refused when one barcode would stand for two products.
-        const list = data.lines.flatMap((l) => l.sizes.map((z) => ({ soLineId: l.soLineId, sizeId: z.sizeId, n: counts[key(l.soLineId, z.sizeId)] ?? 0 })))
-        await api.post(`/garments/buyer-labels/${moId}/print`, { counts: list.filter((c) => c.n > 0) })
-        const url = `/print/buyer-labels?moId=${moId}&c=${encodeURIComponent(countsParam(counts))}`
-        if (tab && !tab.closed) tab.location.href = url
-        else window.open(url, '_blank')
-      }
-      onSaved(res?.message ?? 'Buyer stickers opened.')
+      const res = await api.patch<{ message: string; data: BuyerLabelData }>(`/garments/buyer-labels/${moId}`, {
+        profile: { ...profile, sizes },
+        lines: data.lines.map((l) => ({ soLineId: l.soLineId, info: { ...infos[l.soLineId], mrp: infos[l.soLineId].mrp == null ? null : Number(infos[l.soLineId].mrp) } })),
+      })
+      onSaved(res.message)
     } catch (err) {
-      tab?.close()
-      const said = err instanceof ApiError ? err.message : 'Could not save the sticker details.'
-      // Refused at printing, after the details were saved: said, so nobody types them in again.
-      setError(detailsSaved && andPrint ? `${said} The sticker details are saved; nothing was printed.` : said)
+      setError(err instanceof ApiError ? err.message : 'Could not save the sticker details.')
     } finally {
-      setBusy(null)
+      setBusy(false)
     }
   }
 
@@ -148,7 +120,7 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
                 : 'The barcode sticker the buyer’s brand wants on each garment or pack'}
             </p>
           </div>
-          <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onClose} aria-label="Close" disabled={!!busy}>
+          <button type="button" className="text-muted-foreground hover:text-foreground" onClick={onClose} aria-label="Close" disabled={busy}>
             <X size={18} />
           </button>
         </div>
@@ -257,14 +229,11 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
                             <th>Size</th>
                             <th>Printed as</th>
                             <th>Brand ref.</th>
-                            <th style={{ textAlign: 'right' }}>Packed</th>
-                            <th style={{ textAlign: 'right' }}>Stickers</th>
-                            <th>Barcode</th>
+                            <th>Their barcodes</th>
                           </tr>
                         </thead>
                         <tbody>
                           {l.sizes.map((z) => {
-                            const k = key(l.soLineId, z.sizeId)
                             return (
                               <tr key={z.sizeId}>
                                 <td className="whitespace-nowrap font-semibold">{z.code}</td>
@@ -274,17 +243,8 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
                                 <td>
                                   <input className="form-input h-8 w-20 text-xs" value={profile.sizes[z.sizeId]?.ref ?? z.ref} maxLength={20} placeholder="L" onChange={(e) => setSize(z.sizeId, { ref: e.target.value })} aria-label={`Size ${z.code} brand ref`} />
                                 </td>
-                                <td className="text-right tabular-nums">{z.packed || <span className="text-muted-foreground">—</span>}</td>
-                                <td className="text-right">
-                                  <StepInput className="form-input ml-auto h-8 w-20 text-right text-xs" value={String(counts[k] ?? 0)} onValueChange={(v) => setCounts((c) => ({ ...c, [k]: Math.max(0, Math.floor(Number(v) || 0)) }))} aria-label={`Stickers for size ${z.code}`} />
-                                </td>
-                                <td className="whitespace-nowrap font-mono text-[11px]">
-                                  {buyerBarcode(profile.barcodePattern, { position: z.position, code: z.code, article: info.article, colour: info.colour, mfd })}
-                                  {z.barcodes?.length ? (
-                                    <span className="text-muted-foreground block font-sans text-[10px]" title="Saved for this size: scanning any of these finds it">
-                                      Saved: {z.barcodes.join(', ')}
-                                    </span>
-                                  ) : null}
+                                <td className="font-mono text-[11px]" title="Linked for this size: scanning any of these finds it">
+                                  {z.barcodes?.length ? z.barcodes.join(', ') : <span className="text-muted-foreground font-sans">Not linked yet</span>}
                                 </td>
                               </tr>
                             )
@@ -300,25 +260,20 @@ export function BuyerLabelsDialog({ moId, onClose, onSaved }: { moId: string; on
         </div>
 
         <div className="border-border flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-5 py-3">
-          <span className="text-muted-foreground mr-auto text-xs">
-            {total} {total === 1 ? 'sticker' : 'stickers'} · A4, 9 to a page{total ? ` · ${Math.ceil(total / 9)} ${Math.ceil(total / 9) === 1 ? 'page' : 'pages'}` : ''}
-          </span>
+          <span className="text-muted-foreground mr-auto text-xs">Their stickers scan once one of each colour and size is linked</span>
           {editor && (
-            <button type="button" className="btn-ghost" onClick={() => setLinking(true)} disabled={!data || !!busy} title="Stickers the customer sends ready-printed: scan one of each colour and size">
+            <button type="button" className="btn-ghost" onClick={() => setLinking(true)} disabled={!data || busy} title="Stickers the customer sends ready-printed: scan one of each colour and size">
               <Link2 size={15} /> Link their ready-printed stickers
             </button>
           )}
-          <button type="button" className="btn-secondary" onClick={onClose} disabled={!!busy}>
-            Cancel
+          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+            {editor ? 'Cancel' : 'Close'}
           </button>
           {editor && (
-            <button type="button" className="btn-secondary" onClick={() => void save(false)} disabled={!data || !!busy}>
-              {busy === 'save' ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save
+            <button type="button" className="btn-primary" onClick={() => void save()} disabled={!data || busy}>
+              {busy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save
             </button>
           )}
-          <button type="button" className="btn-primary" onClick={() => void save(true)} disabled={!data || !!busy || !total}>
-            {busy === 'print' ? <Loader2 size={15} className="animate-spin" /> : <Printer size={15} />} {editor ? 'Save & print' : 'Print'} {total || ''}
-          </button>
         </div>
       </div>
       {linking && data && (

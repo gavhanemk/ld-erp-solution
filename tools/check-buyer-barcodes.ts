@@ -1,7 +1,7 @@
 /**
  * Customers' own barcodes (23 Dec 2026, docs/superpowers/specs/2026-12-23-barcode-labelling-packing-design.md §7.5):
- * built the same way on the server and on the sticker sheet, saved against our product, refused when one barcode would
- * stand for two products, and found by the scanner in any shape.
+ * their ready-printed stickers linked to our product (we don't print theirs), refused when one barcode would stand for
+ * two products, and found by the scanner in any shape.
  *
  *   npx tsx tools/check-buyer-barcodes.ts --pure      the builder alone, no database
  *
@@ -120,66 +120,11 @@ async function database() {
           await tx.salesOrderLine.update({ where: { id: l.id }, data: { labelInfo: { article: 'SH01', colour, product: 'Shirt', mrp: null, packQty: 1 } } })
         }
         const mo = await createMo(tx, createMoSchema.parse({ soId: so.id, lines: [lineA, lineB].map((l) => ({ soLineId: l.id, sizes: [{ sizeId: S1.id, qty: 5 }, { sizeId: S2.id, qty: 5 }] })) }), user.id)
-        const counts = [
-          { soLineId: lineA.id, sizeId: S1.id, n: 2 },
-          { soLineId: lineA.id, sizeId: S2.id, n: 1 },
-          { soLineId: lineB.id, sizeId: S1.id, n: 1 },
-          { soLineId: lineB.id, sizeId: S2.id, n: 1 },
-        ]
         const rows = () => tx.buyerBarcode.findMany({ where: { customerId: customer.id }, select: { barcode: true, itemId: true, sizeId: true, source: true, soLineId: true }, orderBy: { barcode: 'asc' } })
-        const print = (svc?.printBuyerBarcodes ?? missing) as (...a: unknown[]) => Promise<{ made: number; kept: number }>
         const link = (svc?.linkBuyerBarcodes ?? missing) as (...a: unknown[]) => Promise<{ made: number; kept: number }>
 
-        // print
-        const printed = await print(tx, mo.id, counts, user.id).catch((e: Error) => ({ error: e.message }))
-        const want = [`X01SH01-A1${yy}100`, `X01SH01-B1${yy}100`, `X02SH01-A1${yy}100`, `X02SH01-B1${yy}100`]
-        const saved = await rows()
-        check(
-          'print: four sizes printed → four barcodes saved, as the pattern makes them by hand, PRINTED, each on its item and size',
-          (printed as { made?: number }).made === 4 &&
-            JSON.stringify(saved.map((r) => r.barcode)) === JSON.stringify(want) &&
-            saved.every((r) => r.source === 'PRINTED') &&
-            saved.find((r) => r.barcode === `X02SH01-B1${yy}100`)?.itemId === B.id &&
-            saved.find((r) => r.barcode === `X02SH01-B1${yy}100`)?.sizeId === S2.id &&
-            saved.find((r) => r.barcode === `X01SH01-A1${yy}100`)?.soLineId === lineA.id,
-          { printed, saved },
-        )
-
-        // printing again
-        const again = await print(tx, mo.id, counts, user.id).catch((e: Error) => ({ error: e.message }))
-        check('printing again: the same stickers → nothing new, all four kept', (again as { made?: number }).made === 0 && (again as { kept?: number }).kept === 4 && (await rows()).length === 4, again)
-
-        // clash on print
-        await tx.customer.update({ where: { id: customer.id }, data: { labelProfile: { barcodePattern: 'X{size}{article}{yy}100' } } })
-        const clash = await refusal(() => print(tx, mo.id, counts, user.id))
-        check(
-          `clash on print: a pattern without the colour gives ${A.code} and ${B.code} one barcode → refused BARCODE_CLASH, naming both, nothing saved`,
-          clash.code === 'BARCODE_CLASH' && clash.message.includes(A.code) && clash.message.includes(B.code) && (await rows()).length === 4,
-          clash,
-        )
-        await tx.customer.update({ where: { id: customer.id }, data: { labelProfile: { barcodePattern: 'X{article}-{colour}{yy}100' } } })
-        const sizeClash = await refusal(() => print(tx, mo.id, counts, user.id))
-        check(
-          `clash on print: a pattern without the size gives ${A.code}'s two sizes one barcode → the message asks for {size}, not {colour}`,
-          sizeClash.code === 'BARCODE_CLASH' && sizeClash.message.includes('{size}') && !sizeClash.message.includes('{colour}'),
-          sizeClash,
-        )
-        // The size run changed since the first print: S2 now comes before S1, so S2 is size 01 — S1's saved barcode.
-        await tx.customer.update({ where: { id: customer.id }, data: { labelProfile: { barcodePattern: 'X{size}{article}-{colour}{yy}100' } } })
-        await tx.size.update({ where: { id: S1.id }, data: { sequence: S2.sequence + 1 } })
-        const moved = await refusal(() => print(tx, mo.id, counts, user.id))
-        await tx.size.update({ where: { id: S1.id }, data: { sequence: S1.sequence } })
-        check(
-          `clash on print: ${S2.code} moved before ${S1.code} in the size run since the first print → refused, saying the sizes have moved, nothing saved`,
-          moved.code === 'BARCODE_CLASH' && /moved in the size run/.test(moved.message) && (await rows()).length === 4,
-          moved,
-        )
-        await tx.customer.update({ where: { id: customer.id }, data: { labelProfile: { barcodePattern: '{colour}' } } })
-        await tx.salesOrderLine.update({ where: { id: lineA.id }, data: { labelInfo: { article: 'SH01', colour: '', product: 'Shirt', mrp: null, packQty: 1 } } })
-        const empty = await refusal(() => print(tx, mo.id, counts, user.id))
-        await tx.salesOrderLine.update({ where: { id: lineA.id }, data: { labelInfo: { article: 'SH01', colour: 'A1', product: 'Shirt', mrp: null, packQty: 1 } } })
-        await tx.customer.update({ where: { id: customer.id }, data: { labelProfile: { barcodePattern: 'X{size}{article}-{colour}{yy}100' } } })
-        check(`print: a pattern that makes no barcode for ${A.code} (no colour code) → refused EMPTY_BARCODE, naming it`, empty.code === 'EMPTY_BARCODE' && empty.message.includes(A.code), empty)
+        // Printing customers' stickers is gone (owner, 23 Dec 2026): they send their own, or the goods go with no label.
+        check('no printing: the ERP no longer prints customer stickers (no printBuyerBarcodes)', !(svc && 'printBuyerBarcodes' in svc))
 
         // link
         const linked = await link(tx, mo.id, [{ soLineId: lineA.id, sizeId: S1.id, barcode: 'RAY-889012345678' }], user.id).catch((e: Error) => ({ error: e.message }))
@@ -233,8 +178,8 @@ async function database() {
         const lineOfA = (labels as { lines?: Array<{ soLineId: string; itemId?: string; sizes: Array<{ sizeId: string; barcodes?: string[] }> }> }).lines?.find((l) => l.soLineId === lineA.id)
         const sizeA1 = lineOfA?.sizes.find((z) => z.sizeId === S1.id)
         check(
-          `labels show saved barcodes: ${A.code} size ${S1.code} lists RAY-889012345678 and X01SH01-A1${yy}100, and the line carries its item`,
-          !!sizeA1?.barcodes?.includes('RAY-889012345678') && !!sizeA1.barcodes.includes(`X01SH01-A1${yy}100`) && lineOfA?.itemId === A.id,
+          `labels show saved barcodes: ${A.code} size ${S1.code} lists RAY-889012345678, and the line carries its item`,
+          !!sizeA1?.barcodes?.includes('RAY-889012345678') && lineOfA?.itemId === A.id,
           sizeA1 ?? labels,
         )
         await scans(tx, link, { lineId: lineA.id, sizeId: S1.id, moId: mo.id, itemCode: A.code })

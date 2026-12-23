@@ -77,24 +77,3 @@ export const PATTERN_PARTS: Array<{ token: string; means: string }> = [
  * mfdText: month and year of manufacture as the sticker prints it, 10/2026, in India time like the barcode.
  */
 export { buyerBarcode, buyerMfdText as mfdText } from '@ld-erp/shared'
-
-/** Stickers wanted for a size: one per garment, or one per pack, of what is packed. */
-export const defaultCount = (packed: number, packQty: number) => (packed > 0 ? Math.ceil(packed / Math.max(1, packQty)) : 0)
-
-/** The counts in the print address: line~size~count, comma between. */
-export const countsParam = (counts: Record<string, number>) =>
-  Object.entries(counts)
-    .filter(([, n]) => n > 0)
-    .map(([k, n]) => `${k}~${n}`)
-    .join(',')
-
-export const parseCounts = (raw: string | null): Record<string, number> =>
-  Object.fromEntries(
-    (raw ?? '')
-      .split(',')
-      .filter(Boolean)
-      .map((part) => {
-        const [line, size, n] = part.split('~')
-        return [`${line}~${size}`, Math.max(0, Math.floor(Number(n) || 0))]
-      }),
-  )
