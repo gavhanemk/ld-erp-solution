@@ -6,7 +6,7 @@ import { cancelCutting, createCutting, cuttingPrep } from '../cutting.service'
 import { lockPackage, recordPackageMove } from '../package.service'
 import { lockMo } from '../wip.service'
 import { holderNames } from './custody.service'
-import { bundlePlan, lotWarning, metres, r3, rollFigures, sizeFigures, type PlannedBundle, type RollFigures, type SizeFigures } from './layFigures'
+import { bundlePlan, lotWarning, metres, r3, rollFigures, rollFiguresByMetres, sizeFigures, sizesAsReceived, type PlannedBundle, type RollFigures, type SizeFigures } from './layFigures'
 import { reverseLinks, writeLinks } from './traceLinks.service'
 
 /*
@@ -28,7 +28,10 @@ export const PLY_LINK = 'PLY'
 
 export const layRollSchema = z.object({
   packageId: z.string().min(1, 'Scan the roll'),
-  plies: z.number().int('Plies are whole numbers').min(1, 'At least one ply').max(10_000),
+  /** The plies laid from it; left out when the receipt is entered in metres (byMetres). */
+  plies: z.number().int('Plies are whole numbers').min(1, 'At least one ply').max(10_000).optional(),
+  /** The metres used from it, as entered, when the receipt is entered in metres (23 Dec 2026). */
+  used: z.number().min(0, 'Cannot be below nought').max(100_000).optional(),
   endBit: z.number().min(0, 'Cannot be below nought').max(100_000).default(0),
   damage: z.number().min(0, 'Cannot be below nought').max(100_000).default(0),
   damageReasonId: z.string().nullish(),
@@ -43,14 +46,15 @@ export const laySchema = z.object({
   /** The cutting contractor, from the Contractors master. Rolls held by the cutting department are taken too (docs/16 §5.1). */
   contractorId: z.string().nullish(),
   cutterName: z.string().trim().max(120).nullish(),
-  markerLength: z.number().positive('Enter the marker length').max(100),
+  /** A ply's length; left out when the receipt is entered in metres (byMetres). */
+  markerLength: z.number().positive('Enter the marker length').max(100).optional(),
   ratio: z.string().trim().max(120).nullish(),
   /** The ratio by size: how many of each the marker holds, and what was actually cut and rejected. */
   sizes: z
     .array(
       z.object({
         sizeId: z.string().nullable(),
-        perPly: z.number().int().min(0).max(100),
+        perPly: z.number().int().min(0).max(100).default(0),
         cut: z.number().int().min(0).nullish(),
         rejected: z.number().int().min(0).nullish(),
       }),
@@ -65,6 +69,12 @@ export const laySchema = z.object({
   clientKey: z.string().trim().max(100).nullish(),
   /** Received against an issue with more still to come: saved as a batch of it, the issue kept open (23 Dec 2026). */
   moreToCome: z.boolean().optional(),
+  /**
+   * Entered in metres, with no layers (23 Dec 2026, the owner: "users enter the actual quantity received in metres
+   * and pieces directly"): each roll's metres used as typed, each size's pieces as received; no marker length, no
+   * plies, and the pieces tied into bundles of bundleSize. The same roll checks and balance as a lay by plies.
+   */
+  byMetres: z.boolean().optional(),
 })
 export type LayInput = z.infer<typeof laySchema>
 
@@ -209,16 +219,21 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
   const laidBefore = new Set(
     (await tx.cuttingLayRoll.findMany({ where: { packageId: { in: ids }, cuttingOrder: { status: { not: 'CANCELLED' } } }, select: { packageId: true } })).map((r) => r.packageId),
   )
-  const figures = rollFigures(
-    data.rolls.map((r) => {
-      const p = pkgs.get(r.packageId)!
-      return { code: p.code, received: r3(Number(p.qty)), plies: r.plies, endBit: r.endBit, damage: r.damage, short: r.short, lotNo: p.lotNo, firstLay: !laidBefore.has(p.id) }
-    }),
-    data.markerLength,
-    endAllowanceCm,
-    tolerance,
-    [...pkgs.values()][0]?.item.uom?.symbol ?? 'm',
-  )
+  // Entered by plies: a marker length and each roll's plies; entered in metres: each roll's metres used.
+  if (data.byMetres) {
+    for (const r of data.rolls) if (r.used == null) problems.push(`${pkgs.get(r.packageId)?.code ?? 'A roll'}: enter the metres used from it.`)
+  } else {
+    if (!(Number(data.markerLength) > 0)) problems.push('Enter the marker length.')
+    for (const r of data.rolls) if (!(Number(r.plies) > 0)) problems.push(`${pkgs.get(r.packageId)?.code ?? 'A roll'}: enter the plies laid from it.`)
+  }
+  const rollsIn = data.rolls.map((r) => {
+    const p = pkgs.get(r.packageId)!
+    return { code: p.code, received: r3(Number(p.qty)), plies: r.plies ?? 0, endBit: r.endBit, damage: r.damage, short: r.short, lotNo: p.lotNo, firstLay: !laidBefore.has(p.id) }
+  })
+  const unitOf = [...pkgs.values()][0]?.item.uom?.symbol ?? 'm'
+  const figures = data.byMetres
+    ? rollFiguresByMetres(rollsIn.map((r, i) => ({ ...r, used: data.rolls[i].used ?? 0 })), tolerance, unitOf)
+    : rollFigures(rollsIn, data.markerLength ?? 0, endAllowanceCm, tolerance, unitOf)
   for (const f of figures) if (!f.balanced) problems.push(`${f.sum}.`)
   const reasons = new Map(
     (await tx.lossReason.findMany({ where: { id: { in: data.rolls.map((r) => r.damageReasonId).filter((x): x is string => !!x) } }, select: { id: true, isActive: true, appliesTo: true } })).map((r) => [r.id, r]),
@@ -237,17 +252,20 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
     if (sized && (!z.sizeId || !sizeCode.has(z.sizeId))) problems.push(`That size is not on ${line ? `${line.style.code} ${line.color}` : mo.moNumber}.`)
     if (!sized && z.sizeId) problems.push(`${line ? `${line.style.code} ${line.color}` : mo.moNumber} has no sizes: give the pieces a ply without one.`)
   }
-  const pieces = sizeFigures(
-    totalPlies,
-    data.sizes.filter((z) => z.perPly > 0).map((z) => ({ ...z, code: z.sizeId ? (sizeCode.get(z.sizeId) ?? '') : '' })),
-  )
+  const pieces = data.byMetres
+    ? sizesAsReceived(data.sizes.filter((z) => (z.cut ?? 0) > 0 || (z.rejected ?? 0) > 0).map((z) => ({ ...z, code: z.sizeId ? (sizeCode.get(z.sizeId) ?? '') : '' })))
+    : sizeFigures(
+        totalPlies,
+        data.sizes.filter((z) => z.perPly > 0).map((z) => ({ ...z, code: z.sizeId ? (sizeCode.get(z.sizeId) ?? '') : '' })),
+      )
   problems.push(...pieces.errors)
   // In the line's size order, as bundles are numbered today.
   const order = new Map((line?.sizes ?? []).map((z, i) => [z.sizeId, i]))
   pieces.sizes.sort((a, b) => (order.get(a.sizeId ?? '') ?? 0) - (order.get(b.sizeId ?? '') ?? 0))
 
   const bundleSize = mo.routed ? (data.bundleSize ?? prep.defaultBundleSize) : null
-  const bundles = mo.routed && bundleSize ? bundlePlan(figures, pieces.sizes, bundleSize, oneRoll) : []
+  // Entered in metres there are no plies to tie by: the save ties each size into bundles of bundleSize.
+  const bundles = !data.byMetres && mo.routed && bundleSize ? bundlePlan(figures, pieces.sizes, bundleSize, oneRoll) : []
   const lots = lotWarning(figures, oneRoll)
   if (lots) warnings.push(lots)
 
@@ -320,7 +338,7 @@ export async function saveLay(tx: Db, moId: string, data: LayInput, userId: stri
       fabricGiven: t.received,
       fabricUsed: t.used,
       wastage: r3(t.damage + t.short),
-      noOfLayers: t.plies,
+      noOfLayers: data.byMetres ? null : t.plies,
       lotNo: lots ? lots.slice(0, 60) : null,
       ratio: data.ratio ?? null,
       cutterName: contractor?.name ?? data.cutterName ?? null,
@@ -341,7 +359,7 @@ export async function saveLay(tx: Db, moId: string, data: LayInput, userId: stri
   for (const z of check.sizes) if (z.rejected > 0) rejected[z.sizeId ?? ''] = z.rejected
   await tx.cuttingOrder.update({
     where: { id: cut.id },
-    data: { markerLength: data.markerLength, rollsRecorded: true, ...(Object.keys(rejected).length ? { rejectedBreakup: rejected } : {}) },
+    data: { markerLength: data.byMetres ? null : (data.markerLength ?? null), rollsRecorded: true, ...(Object.keys(rejected).length ? { rejectedBreakup: rejected } : {}) },
   })
 
   const bundles = await tx.productionBundle.findMany({ where: { cuttingOrderId: cut.id }, orderBy: { bundleNo: 'asc' }, select: { id: true, code: true, qty: true, plyFrom: true, plyTo: true } })
@@ -375,7 +393,7 @@ export async function saveLay(tx: Db, moId: string, data: LayInput, userId: stri
       balance = r3(balance + qty)
       await recordPackageMove(tx, { ...base, packageId: p.id, type, qty, balanceAfter: balance, notes, lossReasonId: lossReasonId ?? null })
     }
-    await step('CONSUMED', -r.used, `${r.plies} plies (${r.plyFrom}–${r.plyTo}) on ${cut.cutOrderNumber}: ${metres(r.used)} ${r.unit} used`)
+    await step('CONSUMED', -r.used, data.byMetres ? `${metres(r.used)} ${r.unit} used on ${cut.cutOrderNumber}` : `${r.plies} plies (${r.plyFrom}–${r.plyTo}) on ${cut.cutOrderNumber}: ${metres(r.used)} ${r.unit} used`)
     await step('LOSS', -r.damage, `${metres(r.damage)} ${r.unit} damaged on ${cut.cutOrderNumber}`, input.damageReasonId)
     await step('LOSS', -r.short, `${metres(r.short)} ${r.unit} short on ${cut.cutOrderNumber}, against ${r.held}`)
     // What the lay tolerance let pass, so the end-bit is what was measured.

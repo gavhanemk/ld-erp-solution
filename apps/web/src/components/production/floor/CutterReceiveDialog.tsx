@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Boxes, Loader2, PackageOpen } from 'lucide-react'
+import { Boxes, CopyCheck, Loader2, PackageOpen } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -59,6 +59,12 @@ export function CutterReceiveDialog({
   const [fabricGiven, setFabricGiven] = useState(num(issue.fabricIssued))
   const [fabricUsed, setFabricUsed] = useState(num(issue.fabricIssued))
   const [wastage, setWastage] = useState('')
+  /** Received as issued: every piece still with the contractor, all the fabric given used. Then what differs is changed. */
+  const receiveAll = () => {
+    setQty(Object.fromEntries(sizes.map((z) => [z.id, planned[z.id] ? String(planned[z.id]) : ''])))
+    setFabricUsed(fabricGiven)
+    setWastage('')
+  }
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
   // Less than is still with the contractor: more to come keeps the issue open (23 Dec 2026).
@@ -188,7 +194,15 @@ export function CutterReceiveDialog({
       busy={saving}
     >
       {/* When it came back, its bundles and its fabric — first, as the issuing window has its issue details first. */}
-      <Section icon={PackageOpen} title="Issue details">
+      <Section
+        icon={PackageOpen}
+        title="Issue details"
+        actions={
+          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={receiveAll} title="Every piece still with the contractor, all the fabric given used: then change what differs">
+            <CopyCheck size={14} /> Receive full quantity
+          </button>
+        }
+      >
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
             <span className="form-label">Received on</span>
@@ -260,9 +274,9 @@ export function CutterReceiveDialog({
                   <th style={{ textAlign: 'right' }}>Received</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
                 {sizes.map((z) => (
-                  <tr key={z.id}>
+                  <tr key={z.id} data-grid-row>
                     <td className="font-semibold">{z.code}</td>
                     <td className="text-right tabular-nums">{pcs(Number(planned[z.id] ?? 0))}</td>
                     <td>

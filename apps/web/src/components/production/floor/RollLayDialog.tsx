@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useState } from 'react'
-import { AlertTriangle, ArrowDown, ArrowUp, Boxes, CheckCircle2, Layers, Loader2, XCircle } from 'lucide-react'
+import { AlertTriangle, Boxes, CheckCircle2, CopyCheck, Layers, Loader2, XCircle } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -12,58 +12,46 @@ import { ColourFabricNote } from './ColourFabricRule'
 import { MoreToComeChoice } from './MoreToComeChoice'
 
 /*
- * A lay with its rolls recorded (docs/16 Phase 2, R8–R14). The cutter scans
- * the rolls in the order laid and gives the plies on each; after cutting, the
- * end-bit, what was damaged (with why) and any short. The ERP works out the
- * metres used, checks every roll balances, and shows the bundles it will tie
- * by ply range before the save. The figures and the bundles come from the
- * server's own preview, so what is shown is what is saved.
+ * Cut pieces received from a cutting contractor, with the rolls handed over to them (23 Dec 2026, the owner:
+ * "users should enter the actual quantity received, in metres and pieces, directly"). No layers and no marker:
+ *
+ * - Each roll with the contractor is listed with a tick (scanned once, at the store's issue; not scanned again).
+ *   For a roll cut from now, the fabric left over is entered, and any damaged (with why) or short; the metres
+ *   used work themselves out as given − left over − damaged − short.
+ * - Each size's pieces as received, and any rejected.
+ * - "Receive full quantity" fills it all as issued: every piece still with the contractor, every roll used up.
+ *   What differs is then changed.
+ *
+ * Saved as a lay with its rolls recorded, so each roll gives what it gave, keeps its end-bit and can be undone;
+ * the pieces are tied into bundles of the size given. The server's own preview checks the rolls as it is filled.
+ * The grids move like a spreadsheet: Enter to the next box, ↑ ↓ up and down a column, ← → along a row.
  */
 
 type Reason = { id: string; name: string; paidBy: string; appliesTo: string }
 type Row = {
   packageId: string
   code: string
-  /** Cut from in this receipt: ticked. Unticked, it stays with the contractor for a later batch (23 Dec 2026). */
+  /** Cut from in this receipt: ticked. Unticked, it stays with the contractor for a later batch. */
   use: boolean
-  /** What its sticker says: metres on it, the item, who holds it. */
+  /** What the contractor holds of it: its metres. */
   held: number | null
   unit: string
   item: string
-  holder: string | null
-  plies: string
   endBit: string
   damage: string
   damageReasonId: string
   short: string
 }
-type SizeRow = { perPly: string; cut: string; rejected: string }
+type SizeRow = { cut: string; rejected: string }
 
 interface Preview {
-  rolls: Array<{ packageId: string; code: string; seq: number; plyFrom: number; plyTo: number; received: number; used: number; total: number; balanced: boolean; sum: string; held: string; unit: string; lotNo: string | null }>
-  sizes: Array<{ sizeId: string | null; code: string; perPly: number; planned: number; cut: number; rejected: number; good: number }>
-  bundles: Array<{ sizeCode: string; part: number; plyFrom: number; plyTo: number; qty: number; rolls: Array<{ code: string; plies: number }> }>
-  totals: { plies: number; received: number; used: number; endBit: number; damage: number; short: number; pieces: number; rejected: number }
+  rolls: Array<{ packageId: string; code: string; used: number; balanced: boolean; sum: string; lotNo: string | null }>
+  sizes: Array<{ sizeId: string | null; code: string; cut: number; rejected: number; good: number }>
+  totals: { received: number; used: number; endBit: number; damage: number; short: number; pieces: number; rejected: number }
   warnings: string[]
   problems: string[]
-  oneRoll: boolean
-  bundleSize: number | null
   /** The rolls are not the colour's own fabric (a colour-wise BOM): a production manager's reason is asked for. */
   colourFabric?: { colour: string; own: string[]; fabric: string } | null
-}
-
-const n = (v: string) => Number(v) || 0
-const m = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 3 })
-const PAID_BY: Record<string, string> = { SUPPLIER: 'supplier', CONTRACTOR: 'contractor', VENDOR: 'outside unit', US: 'us' }
-
-/** "S1 M2 L2 XL1" → how many of each size the marker holds. */
-function ratioOf(text: string | null | undefined): Record<string, number> {
-  const out: Record<string, number> = {}
-  for (const part of (text ?? '').split(/[\s,]+/)) {
-    const hit = /^([A-Za-z0-9]+?)[\s:x×-]*(\d+)$/.exec(part.trim())
-    if (hit) out[hit[1].toUpperCase()] = Number(hit[2])
-  }
-  return out
 }
 
 /** A roll handed over with the issue and still with its contractor (GET /production/cutting-issues/:id/rolls). */
@@ -76,6 +64,11 @@ export interface GivenRoll {
   holder: string | null
 }
 
+const n = (v: string) => Number(v) || 0
+const r3 = (v: number) => Math.round(v * 1000) / 1000
+const m = (v: number) => v.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 3 })
+const PAID_BY: Record<string, string> = { SUPPLIER: 'supplier', CONTRACTOR: 'contractor', VENDOR: 'outside unit', US: 'us' }
+
 export function RollLayDialog({
   d,
   issue,
@@ -85,7 +78,7 @@ export function RollLayDialog({
 }: {
   d: JobCardDetail
   issue: JobCardCutting
-  /** The rolls handed over with the issue: listed to start with, in the order given (23 Dec 2026). */
+  /** The rolls with the contractor on the issue, in the order given (23 Dec 2026). */
   givenRolls?: GivenRoll[]
   onClose: () => void
   onSaved: (message: string, cuttingId: string) => void
@@ -95,24 +88,22 @@ export function RollLayDialog({
     const planned = issue.plannedBreakup ?? {}
     return (d.line?.sizes ?? []).filter((z) => planned[z.id] || !Object.keys(planned).length)
   }, [d.line, issue.plannedBreakup])
-  const fromRatio = ratioOf(issue.ratio)
+  /** Still with the contractor on the issue, size by size. */
+  const withCutter = (sizeId: string) => Number(issue.plannedBreakup?.[sizeId] ?? 0)
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [contractorId, setContractorId] = useState('')
   const [contractors, setContractors] = useState<Array<{ id: string; code: string; name: string }>>([])
-  const [marker, setMarker] = useState('')
   const [bundleSize, setBundleSize] = useState(String(issue.bundleSize ?? 20))
-  const [perSize, setPerSize] = useState<Record<string, SizeRow>>(
-    Object.fromEntries(sizes.map((z) => [z.id, { perPly: fromRatio[z.code.toUpperCase()] ? String(fromRatio[z.code.toUpperCase()]) : '', cut: '', rejected: '' }])),
-  )
+  const [perSize, setPerSize] = useState<Record<string, SizeRow>>(Object.fromEntries(sizes.map((z) => [z.id, { cut: '', rejected: '' }])))
   const [rows, setRows] = useState<Row[]>(() =>
-    (givenRolls ?? []).map((r) => ({ packageId: r.id, code: r.code, use: true, held: r.qty, unit: r.unit, item: r.item, holder: r.holder, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' })),
+    (givenRolls ?? []).map((r) => ({ packageId: r.id, code: r.code, use: true, held: r.qty, unit: r.unit, item: r.item, endBit: '', damage: '', damageReasonId: '', short: '' })),
   )
   const [reasons, setReasons] = useState<Reason[]>([])
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
-  // Less than is still with the contractor: more to come keeps the issue open (23 Dec 2026).
+  // Less than is still with the contractor: more to come keeps the issue open.
   const [moreToCome, setMoreToCome] = useState(true)
-  // Rolls not of the colour's own fabric (a colour-wise BOM): a production manager's reason, kept on the lay.
+  // Rolls not of the colour's own fabric (a colour-wise BOM): a production manager's reason, kept on the receipt.
   const [overrideReason, setOverrideReason] = useState('')
   const [preview, setPreview] = useState<Preview | null>(null)
   const [checking, setChecking] = useState(false)
@@ -133,7 +124,7 @@ export function RollLayDialog({
       .then((r) => setReasons(r.data.filter((x) => x.appliesTo !== 'PIECES')))
       .catch(() => setReasons([]))
   }, [])
-  // Rolls handed over with the issue are with its contractor: picked to start with, as the several-colours form does.
+  // The rolls are with the issue's contractor: picked to start with.
   useEffect(() => {
     if (!givenRolls?.length) return
     const name = issue.cutterName?.trim().toLowerCase()
@@ -141,31 +132,37 @@ export function RollLayDialog({
     if (c) setContractorId((now) => now || c.id)
   }, [contractors, givenRolls, issue.cutterName])
 
+  /** A roll's metres used: what it held, less what is left over, damaged and short. */
+  const usedOf = (r: Row) => r3((r.held ?? 0) - n(r.endBit) - n(r.damage) - n(r.short))
+  const ticked = rows.filter((r) => r.use)
+  const received = sizes.reduce((s, z) => s + n(perSize[z.id]?.cut ?? ''), 0)
+
   const body = useMemo(
     () => ({
       issueId: issue.id,
       cutDate: date,
       contractorId: contractorId || null,
       cutterName: issue.cutterName,
-      markerLength: n(marker),
       ratio: issue.ratio,
+      byMetres: true,
       bundleSize: n(bundleSize) || undefined,
       sizes: (sizes.length ? sizes : [{ id: null as string | null, code: '' }]).map((z) => {
-        const r = perSize[z.id ?? ''] ?? { perPly: '', cut: '', rejected: '' }
-        return { sizeId: z.id, perPly: n(r.perPly), cut: r.cut === '' ? null : n(r.cut), rejected: r.rejected === '' ? null : n(r.rejected) }
+        const r = perSize[z.id ?? ''] ?? { cut: '', rejected: '' }
+        return { sizeId: z.id, perPly: 0, cut: n(r.cut), rejected: n(r.rejected) }
       }),
-      rolls: rows.filter((r) => r.use).map((r) => ({ packageId: r.packageId, plies: n(r.plies), endBit: n(r.endBit), damage: n(r.damage), damageReasonId: r.damageReasonId || null, short: n(r.short) })),
+      rolls: ticked.map((r) => ({ packageId: r.packageId, used: Math.max(0, usedOf(r)), endBit: n(r.endBit), damage: n(r.damage), damageReasonId: r.damageReasonId || null, short: n(r.short) })),
       allowExcess: allowExcess && manager,
       fabricOverrideReason: overrideReason.trim() || null,
       notes: notes.trim() || null,
       clientKey,
       moreToCome,
     }),
-    [issue, date, contractorId, marker, bundleSize, sizes, perSize, rows, allowExcess, manager, overrideReason, notes, clientKey, moreToCome],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [issue, date, contractorId, bundleSize, sizes, perSize, rows, allowExcess, manager, overrideReason, notes, clientKey, moreToCome],
   )
-  const ready = rows.some((r) => r.use) && n(marker) > 0 && rows.every((r) => !r.use || n(r.plies) > 0) && body.sizes.some((z) => z.perPly > 0)
+  const ready = ticked.length > 0 && received > 0
 
-  // The server's own figures, a moment after each change.
+  // The server's own check, a moment after each change: the rolls (who holds them, whose fabric) and their sums.
   useEffect(() => {
     if (!ready) {
       setPreview(null)
@@ -176,8 +173,12 @@ export function RollLayDialog({
     const t = setTimeout(() => {
       api
         .post<{ data: Preview }>(`/production/cutting/${d.mo.id}/lays/preview`, body)
-        .then((r) => alive && setPreview(r.data))
-        .catch((err) => alive && setError(err instanceof ApiError ? err.message : 'Could not work it out.'))
+        .then((r) => {
+          if (!alive) return
+          setPreview(r.data)
+          setError(null)
+        })
+        .catch((err) => alive && setError(err instanceof ApiError ? err.message : 'Could not check it.'))
         .finally(() => alive && setChecking(false))
     }, 400)
     return () => {
@@ -187,26 +188,25 @@ export function RollLayDialog({
   }, [body, ready, d.mo.id])
 
   const setRow = (i: number, patch: Partial<Row>) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, ...patch } : r)))
-  const move = (i: number, by: number) =>
-    setRows((rs) => {
-      const j = i + by
-      if (j < 0 || j >= rs.length) return rs
-      const next = [...rs]
-      ;[next[i], next[j]] = [next[j], next[i]]
-      return next
-    })
+  const setSize = (sizeId: string, patch: Partial<SizeRow>) => setPerSize((p) => ({ ...p, [sizeId]: { ...(p[sizeId] ?? { cut: '', rejected: '' }), ...patch } }))
 
-  /** What it still needs before it can be worked out, in the order it is filled in. */
-  const noPlies = rows.filter((r) => r.use && !(n(r.plies) > 0)).map((r) => r.code)
+  /** Received as issued: every piece still with the contractor, every roll used up. Then what differs is changed. */
+  const receiveAll = () => {
+    setRows((rs) => rs.map((r) => ({ ...r, use: true, endBit: '', damage: '', damageReasonId: '', short: '' })))
+    setPerSize(Object.fromEntries(sizes.map((z) => [z.id, { cut: withCutter(z.id) ? String(withCutter(z.id)) : '', rejected: '' }])))
+  }
+
+  /** What it still needs before it can be saved, in the order it is filled in. */
+  const overUsed = ticked.filter((r) => usedOf(r) < 0).map((r) => r.code)
+  const noReason = ticked.filter((r) => n(r.damage) > 0 && !r.damageReasonId).map((r) => r.code)
   const missing = [
-    !(n(marker) > 0) && 'the length of one layer',
-    !rows.some((r) => r.use) && 'a roll ticked',
-    noPlies.length > 0 && `the layers on ${noPlies.join(', ')}`,
-    !body.sizes.some((z) => z.perPly > 0) && 'the pieces per layer of each size',
+    !ticked.length && 'a roll ticked',
+    !received && 'the pieces received',
+    noReason.length > 0 && `why ${noReason.join(', ')} ${noReason.length === 1 ? 'was' : 'were'} damaged`,
   ].filter((x): x is string => !!x)
 
   const save = async () => {
-    if (missing.length) {
+    if (missing.length || overUsed.length) {
       setTried(true)
       return
     }
@@ -222,29 +222,32 @@ export function RollLayDialog({
     }
   }
 
-  const figure = (code: string) => preview?.rolls.find((r) => r.code === code)
-  const unit = preview?.rolls[0]?.unit ?? rows[0]?.unit ?? 'm'
-  // The reason column only while a roll has damage on it: one column less to read the rest of the time.
-  const anyDamage = rows.some((r) => n(r.damage) > 0)
+  const unit = rows[0]?.unit || 'm'
+  // The reason column only while a roll has damage on it.
+  const anyDamage = ticked.some((r) => n(r.damage) > 0)
   const unbalanced = preview?.rolls.filter((r) => !r.balanced) ?? []
   /** A roll's fabric, without its code again: "DREAM COTTON". */
   const fabricOf = (r: Row) => r.item.split(' · ').slice(1).join(' · ') || r.item
-  const sizeTotals = sizes.reduce(
+  const lotOf = (r: Row) => preview?.rolls.find((x) => x.packageId === r.packageId)?.lotNo ?? null
+  const totals = sizes.reduce(
     (t, z) => {
-      const f = preview?.sizes.find((s) => s.sizeId === z.id)
       const r = perSize[z.id]
-      return {
-        perLayer: t.perLayer + n(r?.perPly ?? ''),
-        expected: t.expected + (f?.planned ?? 0),
-        received: t.received + (f?.cut ?? 0),
-        rejected: t.rejected + (f?.rejected ?? 0),
-        good: t.good + (f?.good ?? 0),
-      }
+      const cut = n(r?.cut ?? '')
+      const rej = Math.min(cut, n(r?.rejected ?? ''))
+      return { withCutter: t.withCutter + withCutter(z.id), received: t.received + cut, rejected: t.rejected + rej, good: t.good + cut - rej }
     },
-    { perLayer: 0, expected: 0, received: 0, rejected: 0, good: 0 },
+    { withCutter: 0, received: 0, rejected: 0, good: 0 },
   )
+  const bundles = (() => {
+    const per = n(bundleSize)
+    return sizes.reduce((s, z) => {
+      const good = Math.max(0, n(perSize[z.id]?.cut ?? '') - n(perSize[z.id]?.rejected ?? ''))
+      return s + (good <= 0 ? 0 : per > 0 ? Math.ceil(good / per) : 1)
+    }, 0)
+  })()
   const numberBox = 'form-input h-9 w-full text-right text-sm tabular-nums'
   const dash = <span className="text-muted-foreground">—</span>
+  const blocked = (preview?.problems.length ?? 0) > 0
 
   return (
     <FormFrame
@@ -253,8 +256,8 @@ export function RollLayDialog({
       subtitle={`${issue.cutterName ?? 'Cutting'} · ${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
       width="max-w-5xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save{preview?.totals.pieces ? ` · ${pcs(preview.totals.pieces)} pcs` : ''}
+        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving} data-hotkey="save">
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save{totals.good ? ` · ${pcs(totals.good)} pcs` : ''}
         </button>
       }
       footer={
@@ -265,20 +268,30 @@ export function RollLayDialog({
       footerNote={
         missing.length ? (
           <span className={tried ? 'warn-text font-medium' : 'text-muted-foreground'}>To save, enter {missing.join(', ')}.</span>
+        ) : overUsed.length ? (
+          <span className="warn-text font-medium">{overUsed.join(', ')}: more is left over, damaged and short than was given.</span>
         ) : checking ? (
-          <span className="text-muted-foreground">Working it out…</span>
-        ) : preview?.problems.length ? (
-          <span className="warn-text">{preview.problems.length === 1 ? 'One thing stops the save: see above.' : `${preview.problems.length} things stop the save: see above.`}</span>
-        ) : preview ? (
-          `${pcs(preview.totals.pieces)} pcs in ${preview.bundles.length} ${preview.bundles.length === 1 ? 'bundle' : 'bundles'}; their stickers open to print.`
-        ) : null
+          <span className="text-muted-foreground">Checking…</span>
+        ) : blocked ? (
+          <span className="warn-text">{preview!.problems.length === 1 ? 'One thing stops the save: see above.' : `${preview!.problems.length} things stop the save: see above.`}</span>
+        ) : (
+          `${pcs(totals.good)} pcs in ${bundles} ${bundles === 1 ? 'bundle' : 'bundles'}; their stickers open to print.`
+        )
       }
       error={error}
       onClose={onClose}
       busy={saving}
     >
-      <Section icon={Layers} title="Issue details">
-        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+      <Section
+        icon={Layers}
+        title="Issue details"
+        actions={
+          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={receiveAll} title="Every piece still with the contractor, every roll used up: then change what differs">
+            <CopyCheck size={14} /> Receive full quantity
+          </button>
+        }
+      >
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
           <label className="block">
             <span className="form-label">Received on</span>
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
@@ -295,10 +308,6 @@ export function RollLayDialog({
             </SmartSelect>
           </label>
           <label className="block">
-            <span className="form-label">Length of one layer ({unit})</span>
-            <StepInput decimals className="form-input text-right tabular-nums" value={marker} placeholder="0.00" onValueChange={setMarker} aria-label="Marker length" />
-          </label>
-          <label className="block">
             <span className="form-label">Pieces per bundle</span>
             <StepInput className="form-input text-right tabular-nums" value={bundleSize} onValueChange={setBundleSize} aria-label="Pieces to a bundle" />
           </label>
@@ -307,142 +316,113 @@ export function RollLayDialog({
 
       <Section icon={Layers} title="Fabric rolls">
         <p className="text-muted-foreground mb-3 text-sm">
-          {givenRolls?.length
-            ? `${givenRolls.length === 1 ? 'The roll' : `The ${givenRolls.length} rolls`} with the contractor on ${issue.cutOrderNumber}, in the order laid. Tick each roll cut from now, and enter its layers and the fabric left over. A roll not ticked stays with the contractor for the next batch.`
-            : 'No rolls are with the contractor on this issue.'}
+          Tick each roll cut from, and enter the fabric left over. The metres used work themselves out. A roll not ticked stays with the contractor for the next batch.
         </p>
-        {rows.length > 0 && (
-          <div className="border-border overflow-x-auto rounded-lg border">
-            <table className="data-table w-full table-fixed text-sm" style={{ minWidth: anyDamage ? '56rem' : '48rem' }}>
-              <colgroup>
-                <col style={{ width: '3.25rem' }} />
-                <col />
-                <col style={{ width: '6rem' }} />
-                <col style={{ width: '5.5rem' }} />
-                <col style={{ width: '6.5rem' }} />
-                <col style={{ width: '6.5rem' }} />
-                <col style={{ width: '6.5rem' }} />
-                {anyDamage && <col style={{ width: '10rem' }} />}
-                <col style={{ width: '6rem' }} />
-                <col style={{ width: '4rem' }} />
-              </colgroup>
-              <thead>
-                <tr className="bg-secondary">
-                  <th title="Cut from in this receipt">Use</th>
-                  <th>Roll</th>
-                  <th style={{ textAlign: 'right' }}>Given ({unit})</th>
-                  <th style={{ textAlign: 'right' }}>Layers</th>
-                  <th style={{ textAlign: 'right' }}>Used ({unit})</th>
-                  <th style={{ textAlign: 'right' }} title="The end-bit: what is left of the roll after the layers">
-                    Left over ({unit})
-                  </th>
-                  <th style={{ textAlign: 'right' }}>Damaged ({unit})</th>
-                  {anyDamage && <th>Reason</th>}
-                  <th style={{ textAlign: 'right' }} title="Less on the roll than its sticker says">
-                    Short ({unit})
-                  </th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => {
-                  const f = figure(r.code)
-                  return (
-                    <tr key={r.packageId} className={r.use ? '' : 'opacity-55'}>
+        <div className="border-border overflow-x-auto rounded-lg border">
+          <table className="data-table w-full table-fixed text-sm" style={{ minWidth: anyDamage ? '50rem' : '42rem' }}>
+            <colgroup>
+              <col style={{ width: '3.25rem' }} />
+              <col />
+              <col style={{ width: '6.5rem' }} />
+              <col style={{ width: '7.5rem' }} />
+              <col style={{ width: '7rem' }} />
+              {anyDamage && <col style={{ width: '10rem' }} />}
+              <col style={{ width: '6.5rem' }} />
+              <col style={{ width: '7rem' }} />
+            </colgroup>
+            <thead>
+              <tr className="bg-secondary">
+                <th title="Cut from in this receipt">Use</th>
+                <th>Roll</th>
+                <th style={{ textAlign: 'right' }}>Given ({unit})</th>
+                <th style={{ textAlign: 'right' }} title="The end-bit: what came back of the roll">
+                  Left over ({unit})
+                </th>
+                <th style={{ textAlign: 'right' }}>Damaged ({unit})</th>
+                {anyDamage && <th>Why damaged</th>}
+                <th style={{ textAlign: 'right' }} title="Less on the roll than its sticker said">
+                  Short ({unit})
+                </th>
+                <th style={{ textAlign: 'right' }}>Used ({unit})</th>
+              </tr>
+            </thead>
+            <tbody data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
+              {rows.map((r, i) => {
+                const used = usedOf(r)
+                const f = preview?.rolls.find((x) => x.packageId === r.packageId)
+                const lot = lotOf(r)
+                return (
+                  <tr key={r.packageId} data-grid-row className={r.use ? '' : 'opacity-55'}>
+                    <td>
+                      <input type="checkbox" data-grid-skip className="accent-primary h-4 w-4" checked={r.use} onChange={(e) => setRow(i, { use: e.target.checked })} aria-label={`Use ${r.code}`} />
+                    </td>
+                    <td className="min-w-0">
+                      <span className="block truncate font-mono text-xs font-semibold" title={r.code}>
+                        {r.code}
+                      </span>
+                      <span className="text-muted-foreground block truncate text-xs" title={[fabricOf(r), lot ? `lot ${lot}` : null].filter(Boolean).join(' · ')}>
+                        {fabricOf(r)}
+                        {lot ? ` · lot ${lot}` : ''}
+                      </span>
+                    </td>
+                    <td className="text-right tabular-nums">{r.held != null ? m(r.held) : dash}</td>
+                    <td>
+                      <StepInput decimals className={numberBox} value={r.use ? r.endBit : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { endBit: v })} aria-label={`${r.code} left over`} />
+                    </td>
+                    <td>
+                      <StepInput decimals className={numberBox} value={r.use ? r.damage : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { damage: v })} aria-label={`${r.code} damaged`} />
+                    </td>
+                    {anyDamage && (
                       <td>
-                        <input type="checkbox" className="accent-primary h-4 w-4" checked={r.use} onChange={(e) => setRow(i, { use: e.target.checked })} aria-label={`Use ${r.code}`} />
-                      </td>
-                      <td className="min-w-0">
-                        <span className="block truncate font-mono text-xs font-semibold" title={r.code}>
-                          {r.code}
-                        </span>
-                        <span className="text-muted-foreground block truncate text-xs" title={[fabricOf(r), f ? `layers ${f.plyFrom}–${f.plyTo}` : null, f?.lotNo ? `lot ${f.lotNo}` : null].filter(Boolean).join(' · ')}>
-                          {fabricOf(r)}
-                          {f ? ` · layers ${f.plyFrom}–${f.plyTo}` : ''}
-                        </span>
-                      </td>
-                      <td className="text-right tabular-nums">{r.held != null ? m(r.held) : f ? m(f.received) : dash}</td>
-                      <td>
-                        <StepInput className={numberBox} value={r.use ? r.plies : ''} placeholder={r.use ? '0' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { plies: v })} aria-label={`${r.code} plies`} />
-                      </td>
-                      <td className="text-right tabular-nums">
-                        {f ? (
-                          <span className={`inline-flex items-center gap-1 ${f.balanced ? '' : 'text-red-400'}`} title={f.sum}>
-                            {m(f.used)}
-                            {f.balanced ? <CheckCircle2 size={13} className="text-emerald-500" /> : <XCircle size={13} />}
-                          </span>
+                        {r.use && n(r.damage) > 0 ? (
+                          <SmartSelect className="form-input h-9 w-full text-sm" value={r.damageReasonId} onChange={(e) => setRow(i, { damageReasonId: e.target.value })} aria-label={`${r.code} why damaged`}>
+                            <option value="">Pick…</option>
+                            {reasons.map((x) => (
+                              <option key={x.id} value={x.id}>
+                                {x.name} ({PAID_BY[x.paidBy] ?? x.paidBy})
+                              </option>
+                            ))}
+                          </SmartSelect>
                         ) : (
                           dash
                         )}
                       </td>
-                      <td>
-                        <StepInput decimals className={numberBox} value={r.use ? r.endBit : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { endBit: v })} aria-label={`${r.code} end-bit`} />
-                      </td>
-                      <td>
-                        <StepInput decimals className={numberBox} value={r.use ? r.damage : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { damage: v })} aria-label={`${r.code} damaged`} />
-                      </td>
-                      {anyDamage && (
-                        <td>
-                          {n(r.damage) > 0 ? (
-                            <SmartSelect className="form-input h-9 w-full text-sm" value={r.damageReasonId} onChange={(e) => setRow(i, { damageReasonId: e.target.value })} aria-label={`${r.code} why damaged`}>
-                              <option value="">Pick…</option>
-                              {reasons.map((x) => (
-                                <option key={x.id} value={x.id}>
-                                  {x.name} ({PAID_BY[x.paidBy] ?? x.paidBy})
-                                </option>
-                              ))}
-                            </SmartSelect>
-                          ) : (
-                            dash
-                          )}
-                        </td>
+                    )}
+                    <td>
+                      <StepInput decimals className={numberBox} value={r.use ? r.short : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { short: v })} aria-label={`${r.code} short`} />
+                    </td>
+                    <td className={`text-right font-semibold tabular-nums ${r.use && used < 0 ? 'text-red-400' : ''}`}>
+                      {r.use ? (
+                        <span className="inline-flex items-center justify-end gap-1" title={f?.sum}>
+                          {m(used)}
+                          {f && (f.balanced ? <CheckCircle2 size={13} className="text-emerald-500" /> : <XCircle size={13} className="text-red-400" />)}
+                        </span>
+                      ) : (
+                        dash
                       )}
-                      <td>
-                        <StepInput decimals className={numberBox} value={r.use ? r.short : ''} placeholder={r.use ? '0.00' : '—'} disabled={!r.use} onValueChange={(v) => setRow(i, { short: v })} aria-label={`${r.code} short`} />
-                      </td>
-                      <td className="whitespace-nowrap text-right">
-                        {rows.length > 1 && (
-                          <>
-                            <button type="button" className="btn-ghost h-7 px-1" title="Laid earlier" onClick={() => move(i, -1)} disabled={i === 0}>
-                              <ArrowUp size={13} />
-                            </button>
-                            <button type="button" className="btn-ghost h-7 px-1" title="Laid later" onClick={() => move(i, 1)} disabled={i === rows.length - 1}>
-                              <ArrowDown size={13} />
-                            </button>
-                          </>
-                        )}
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
-        {/* Each roll's sum (R11): one line when every roll adds up; each one that does not, said in red. */}
-        {preview && rows.length > 0 && (
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+        {unbalanced.length > 0 && (
           <div className="mt-2 space-y-1 text-sm">
-            {unbalanced.length === 0 ? (
-              <p className="flex items-center gap-1.5 text-emerald-500">
-                <CheckCircle2 size={15} className="shrink-0" /> Every roll adds up: used + left over + damaged + short = given.
+            {unbalanced.map((r) => (
+              <p key={r.code} className="flex items-start gap-1.5 text-red-400">
+                <XCircle size={15} className="mt-0.5 shrink-0" /> {r.sum}
               </p>
-            ) : (
-              unbalanced.map((r) => (
-                <p key={r.code} className="flex items-start gap-1.5 text-red-400">
-                  <XCircle size={15} className="mt-0.5 shrink-0" /> {r.sum}
-                </p>
-              ))
-            )}
+            ))}
           </div>
         )}
       </Section>
 
       <Section icon={Boxes} title="Pieces received, by size">
         <div className="border-border overflow-x-auto rounded-lg border">
-          <table className="data-table table-totals w-full table-fixed text-sm" style={{ minWidth: '40rem' }}>
+          <table className="data-table table-totals w-full table-fixed text-sm" style={{ minWidth: '34rem' }}>
             <colgroup>
-              <col style={{ width: '16%' }} />
-              <col />
+              <col style={{ width: '20%' }} />
               <col />
               <col />
               <col />
@@ -451,36 +431,27 @@ export function RollLayDialog({
             <thead>
               <tr className="bg-secondary">
                 <th>Size</th>
-                <th style={{ textAlign: 'right' }} title="How many of this size one layer gives (the marker's ratio)">
-                  Per layer
-                </th>
-                <th style={{ textAlign: 'right' }} title="Layers × per layer">
-                  Expected
-                </th>
+                <th style={{ textAlign: 'right' }}>With cutter</th>
                 <th style={{ textAlign: 'right' }}>Received</th>
                 <th style={{ textAlign: 'right' }}>Rejected</th>
                 <th style={{ textAlign: 'right' }}>Good pieces</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
               {sizes.map((z) => {
-                const r = perSize[z.id] ?? { perPly: '', cut: '', rejected: '' }
-                const f = preview?.sizes.find((s) => s.sizeId === z.id)
-                const set = (patch: Partial<SizeRow>) => setPerSize((p) => ({ ...p, [z.id]: { ...r, ...patch } }))
+                const r = perSize[z.id] ?? { cut: '', rejected: '' }
+                const good = Math.max(0, n(r.cut) - n(r.rejected))
                 return (
-                  <tr key={z.id}>
+                  <tr key={z.id} data-grid-row>
                     <td className="font-semibold">{z.code}</td>
+                    <td className="text-right tabular-nums">{pcs(withCutter(z.id))}</td>
                     <td>
-                      <StepInput className={numberBox} value={r.perPly} placeholder="0" onValueChange={(v) => set({ perPly: v })} aria-label={`Size ${z.code} in the marker`} />
-                    </td>
-                    <td className="text-right tabular-nums">{f ? pcs(f.planned) : dash}</td>
-                    <td>
-                      <StepInput className={numberBox} value={r.cut} placeholder={f ? String(f.planned) : '0'} onValueChange={(v) => set({ cut: v })} aria-label={`Size ${z.code} actually cut`} />
+                      <StepInput className={numberBox} value={r.cut} placeholder="0" onValueChange={(v) => setSize(z.id, { cut: v })} aria-label={`Size ${z.code} received`} />
                     </td>
                     <td>
-                      <StepInput className={numberBox} value={r.rejected} placeholder="0" onValueChange={(v) => set({ rejected: v })} aria-label={`Size ${z.code} rejected`} />
+                      <StepInput className={numberBox} value={r.rejected} placeholder="0" onValueChange={(v) => setSize(z.id, { rejected: v })} aria-label={`Size ${z.code} rejected`} />
                     </td>
-                    <td className="text-right font-semibold tabular-nums">{f ? pcs(f.good) : dash}</td>
+                    <td className="text-right font-semibold tabular-nums">{good ? pcs(good) : dash}</td>
                   </tr>
                 )
               })}
@@ -488,26 +459,15 @@ export function RollLayDialog({
             <tfoot>
               <tr>
                 <td>Total</td>
-                <td className="text-right tabular-nums">{pcs(sizeTotals.perLayer)}</td>
-                <td className="text-right tabular-nums">{preview ? pcs(sizeTotals.expected) : dash}</td>
-                <td className="text-right tabular-nums">{preview ? pcs(sizeTotals.received) : dash}</td>
-                <td className="text-right tabular-nums">{preview ? pcs(sizeTotals.rejected) : dash}</td>
-                <td className="text-right tabular-nums">{preview ? pcs(sizeTotals.good) : dash}</td>
+                <td className="text-right tabular-nums">{pcs(totals.withCutter)}</td>
+                <td className="text-right tabular-nums">{pcs(totals.received)}</td>
+                <td className="text-right tabular-nums">{pcs(totals.rejected)}</td>
+                <td className="text-right tabular-nums">{pcs(totals.good)}</td>
               </tr>
             </tfoot>
           </table>
         </div>
-        <p className="text-muted-foreground mt-2 text-xs">Expected is the layers × per layer. Leave Received empty when it is the same as expected.</p>
-        {preview && (
-          <MoreToComeChoice
-            issueNo={issue.cutOrderNumber}
-            withCutter={issue.plannedPieces}
-            receiving={preview.totals.pieces}
-            cutter={issue.cutterName}
-            moreToCome={moreToCome}
-            onChange={setMoreToCome}
-          />
-        )}
+        <MoreToComeChoice issueNo={issue.cutOrderNumber} withCutter={issue.plannedPieces} receiving={totals.received} cutter={issue.cutterName} moreToCome={moreToCome} onChange={setMoreToCome} />
         {manager && (
           <label className="mt-2 flex items-center gap-2 text-sm">
             <input type="checkbox" className="accent-primary" checked={allowExcess} onChange={(e) => setAllowExcess(e.target.checked)} />
@@ -533,38 +493,19 @@ export function RollLayDialog({
 
       {preview && (preview.problems.length > 0 || preview.warnings.length > 0) && (
         <div className="space-y-1.5">
-          {preview.problems.map((p) => (
-            <p key={p} className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/5 p-2 text-sm text-red-400">
-              <XCircle size={15} className="mt-0.5 shrink-0" /> {p}
-            </p>
-          ))}
+          {preview.problems
+            .filter((p) => !unbalanced.some((u) => p.startsWith(u.sum)))
+            .map((p) => (
+              <p key={p} className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/5 p-2 text-sm text-red-400">
+                <XCircle size={15} className="mt-0.5 shrink-0" /> {p}
+              </p>
+            ))}
           {preview.warnings.map((w) => (
             <p key={w} className="warn-text flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-sm">
               <AlertTriangle size={15} className="mt-0.5 shrink-0" /> {w}
             </p>
           ))}
         </div>
-      )}
-
-      {preview && preview.bundles.length > 0 && (
-        <Section icon={Boxes} title={`Bundles to tie · ${preview.bundles.length}`}>
-          <p className="text-muted-foreground mb-2 text-xs">
-            {preview.oneRoll ? 'Each bundle is from one roll, so one shade.' : 'A bundle may take layers from more than one roll; each is linked to every roll it took layers from.'} (Settings → Preferences → Stickers and floor.)
-          </p>
-          <div className="grid gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
-            {preview.bundles.map((b, i) => (
-              <div key={i} className="border-border rounded-lg border px-3 py-2 text-xs">
-                <span className="font-semibold">
-                  {b.sizeCode || 'Pieces'} · {pcs(b.qty)} pcs
-                </span>
-                <span className="text-muted-foreground">
-                  {' '}
-                  · layers {b.plyFrom}–{b.plyTo} · {b.rolls.map((r) => `${r.code}${b.rolls.length > 1 ? ` (${r.plies})` : ''}`).join(', ')}
-                </span>
-              </div>
-            ))}
-          </div>
-        </Section>
       )}
     </FormFrame>
   )
