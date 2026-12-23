@@ -65,11 +65,17 @@ export async function search(raw: string): Promise<Hit[]> {
   const like = { contains: q, mode: 'insensitive' as const }
   const code = /^\d{1,8}$/.test(q) ? `G-${q.padStart(8, '0')}` : normaliseGarmentCode(q)
   const digits = q.replace(/^g-?/i, '').replace(/^0+/, '')
+  // A readable piece code, whole or its start (LDCM-SH-2701-BL-M finds that product's pieces).
+  const readable = /^LDCM-[A-Z0-9-]{3,}$/.test(q.toUpperCase().replace(/\s+/g, '')) ? q.toUpperCase().replace(/\s+/g, '') : ''
 
   const [garments, sos, mos, challans, receipts, customers, styles, items, packages, bundles, lays] = await Promise.all([
-    /^G-\d{8}$/.test(code) || /^\d{3,}$/.test(digits)
+    readable || /^G-\d{8}$/.test(code) || /^\d{3,}$/.test(digits)
       ? prisma.garment.findMany({
-          where: /^G-\d{8}$/.test(code) ? { OR: [{ code }, ...(digits.length >= 3 ? [{ code: { contains: digits } }] : [])] } : { code: { contains: digits } },
+          where: readable
+            ? { code: { startsWith: readable } }
+            : /^G-\d{8}$/.test(code)
+              ? { OR: [{ code }, ...(digits.length >= 3 ? [{ code: { contains: digits } }] : [])] }
+              : { code: { contains: digits } },
           select: { code: true, status: true, size: { select: { code: true } }, item: { select: { name: true, color: true } } },
           orderBy: { code: 'asc' },
           take: 5,

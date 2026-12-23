@@ -175,8 +175,10 @@ export function StyleBarcodesDialog({ styleId, onClose }: { styleId: string; onC
                     </>
                   ) : (
                     <>
-                      <b className="text-foreground">Internal barcodes</b>: our own EAN-13 numbers, starting 200, one for every colour and size.
-                      They scan on our own scanners for stock, packing, dispatch and the counter. A barcode, once given, stays with its size for good.
+                      Each piece gets its own readable code when its tag is made on Garment Tags, such as{' '}
+                      <b className="text-foreground font-mono">LDCM-SH-2701-BL-M-2612-0001</b>: style, colour, size, month made and a running
+                      number. Here you set a size&apos;s own MRP. The 13-digit numbers below are needed only to sell through outside shops,
+                      and print on tags only once a GS1 prefix is saved in Settings → Company.
                     </>
                   )}
                 </span>

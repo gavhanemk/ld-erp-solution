@@ -37,6 +37,12 @@ is('https://old.example.test/inventory/scan/PK-0123', 'PK-0123', 'PACKAGE')
 is('g-1234', 'G-00001234', 'GARMENT')
 is('G1234', 'G-00001234', 'GARMENT')
 is(`${ADDRESS}/s/G-00001234`, 'G-00001234', 'GARMENT')
+// A piece's readable code (23 Dec 2026): typed in lower case, or read off its QR link.
+is('LDCM-SH-2701-BL-M-2612-0001', 'LDCM-SH-2701-BL-M-2612-0001', 'GARMENT')
+is('ldcm-sh-2701-bl-2xl-2612-0012', 'LDCM-SH-2701-BL-2XL-2612-0012', 'GARMENT')
+is(`${ADDRESS}/s/LDCM-TE-TS-2601-WT-M-2612-0001`, 'LDCM-TE-TS-2601-WT-M-2612-0001', 'GARMENT')
+// A style code alone is not a piece.
+is('LDCM-SH-2701', 'LDCM-SH-2701', 'ANY')
 is('ct12', 'CT-0012', 'CARTON')
 is('CT-0012', 'CT-0012', 'CARTON')
 

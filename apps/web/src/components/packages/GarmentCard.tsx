@@ -55,11 +55,12 @@ export interface GarmentDetail {
   events: Array<{ type: string; notes: string | null; referenceNumber: string | null; by: string | null; at: string }>
 }
 
-/** Normalises what a scanner typed and says whether it is a garment's code (G-00001234). */
+/** Normalises what a scanner typed and says whether it is a garment's code: LDCM-SH-2701-BL-M-2612-0001, or G-00001234 from before. */
 export const looksLikeGarment = (raw: string) => {
   let s = raw.trim()
   if (s.includes('/')) s = s.split('/').filter(Boolean).pop() ?? s
-  return /^G-?\d{1,10}$/i.test(s.replace(/\s+/g, ''))
+  const tidy = s.replace(/\s+/g, '').toUpperCase()
+  return /^G-?\d{1,10}$/.test(tidy) || /^LDCM-[A-Z0-9][A-Z0-9-]*-\d{4}-\d{4,}$/.test(tidy)
 }
 
 const STATUS: Record<string, { label: string; cls: string }> = {
