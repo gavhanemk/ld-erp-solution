@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient, TraceKind } from '@prisma/client'
+import { normaliseBuyerBarcode } from '@ld-erp/shared'
 import { scanWhere } from '../package.service'
 import { cartonCodeCandidates } from '../fgCarton.service'
 import { PACKAGE_STATUS } from '../trace.service'
@@ -14,7 +15,7 @@ import { holderNames } from './custody.service'
 
 type Db = Prisma.TransactionClient | PrismaClient
 
-export type StickerKind = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'BUNDLE' | 'LAY' | 'WASH_LOT' | 'DOCUMENT' | 'RETAIL'
+export type StickerKind = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'BUNDLE' | 'LAY' | 'WASH_LOT' | 'DOCUMENT' | 'RETAIL' | 'BUYER'
 export type Tone = 'success' | 'info' | 'warning' | 'neutral' | 'danger'
 
 export interface Sticker {
@@ -58,17 +59,74 @@ const PACKAGE_TONE: Record<string, Tone> = { IN_STOCK: 'success', ON_FLOOR: 'inf
 export async function findSticker(db: Db, input: string): Promise<Sticker | null> {
   const r = resolveCode(input)
   if (!r.code) return null
-  if (r.shape === 'PACKAGE') return packageOf(db, r)
+  // Our own stickers first; a customer's own barcode of the same shape after them (buyer_barcodes, 23 Dec 2026).
+  if (r.shape === 'PACKAGE') return (await packageOf(db, r)) ?? buyerOf(db, r)
   // Shaped like a piece's code but no piece has it (a customer's barcode, 23 Dec 2026): asked of every table, as below.
   if (r.shape === 'GARMENT') return (await garmentOf(db, r.code)) ?? anyOf(db, r)
   if (r.shape === 'CARTON') return cartonOf(db, r.code)
-  if (r.shape === 'RETAIL') return retailOf(db, r.code)
+  if (r.shape === 'RETAIL') return (await retailOf(db, r.code)) ?? (await buyerOf(db, r)) ?? anyOf(db, r)
   return anyOf(db, r)
 }
 
-/** Not one of the fixed shapes: a bundle, a lay, a document — or a supplier's barcode or a roll's key on a package. */
+/** Not one of the fixed shapes: a bundle, a lay, a document — or a supplier's barcode or a roll's key on a package, or a customer's own barcode. */
 async function anyOf(db: Db, r: Resolved): Promise<Sticker | null> {
-  return (await bundleOf(db, r.code)) ?? (await layOf(db, r.code)) ?? (await washLotOf(db, r.code)) ?? (await documentOf(db, r.code)) ?? (await packageOf(db, r))
+  return (
+    (await bundleOf(db, r.code)) ??
+    (await layOf(db, r.code)) ??
+    (await washLotOf(db, r.code)) ??
+    (await documentOf(db, r.code)) ??
+    (await packageOf(db, r)) ??
+    buyerOf(db, r)
+  )
+}
+
+/**
+ * A customer's own barcode for one of our products (buyer_barcodes): printed by us on their stickers, or on stickers
+ * they sent. Read as saved — capitals, no spaces — whether typed with spaces or scanned as a bare number.
+ */
+async function buyerOf(db: Db, r: Resolved): Promise<Sticker | null> {
+  const keys = [...new Set([normaliseBuyerBarcode(r.code), normaliseBuyerBarcode(r.raw ?? '')].filter(Boolean))]
+  if (!keys.length) return null
+  const rows = await db.buyerBarcode.findMany({
+    where: { barcode: { in: keys } },
+    orderBy: { createdAt: 'asc' },
+    take: 20,
+    select: {
+      id: true,
+      barcode: true,
+      source: true,
+      customer: { select: { name: true } },
+      item: { select: { code: true, name: true, color: true } },
+      size: { select: { code: true } },
+      soLine: { select: { so: { select: { id: true, soNumber: true } } } },
+    },
+  })
+  const b = rows[0]
+  if (!b) return null
+  const others = new Set(rows.filter((x) => x.customer.name !== b.customer.name).map((x) => x.customer.name)).size
+  return {
+    kind: 'BUYER',
+    traceKind: null,
+    id: b.id,
+    code: b.barcode,
+    title: `${b.customer.name}'s barcode`,
+    details: [
+      `${b.item.code} · ${b.item.name}`,
+      b.item.color,
+      b.size ? `Size ${b.size.code}` : null,
+      b.source === 'PRINTED' ? 'Printed by us' : 'Their own sticker',
+      others ? `Also saved for ${others} other ${others === 1 ? 'customer' : 'customers'}` : null,
+    ].filter((x): x is string => !!x),
+    status: 'Customer barcode',
+    tone: 'info',
+    left: null,
+    holder: null,
+    order: b.soLine ? { kind: 'so', id: b.soLine.so.id, number: b.soLine.so.soNumber } : null,
+    module: 'inventory',
+    trace: null,
+    screen: null,
+    printable: false,
+  }
 }
 
 async function packageOf(db: Db, r: Resolved): Promise<Sticker | null> {

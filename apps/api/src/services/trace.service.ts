@@ -1,3 +1,4 @@
+import { normaliseBuyerBarcode } from '@ld-erp/shared'
 import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { normaliseGarmentCode } from './garment.service'
@@ -68,7 +69,7 @@ export async function search(raw: string): Promise<Hit[]> {
   const tidy = normaliseGarmentCode(q)
   const readable = /^[A-Z0-9]{1,8}-[A-Z0-9-]{3,}$/.test(tidy) ? tidy : ''
 
-  const [garments, sos, mos, challans, receipts, customers, styles, items, packages, bundles, lays] = await Promise.all([
+  const [garments, sos, mos, challans, receipts, customers, styles, items, packages, bundles, lays, buyers] = await Promise.all([
     readable || /^\d{3,}$/.test(digits)
       ? prisma.garment.findMany({
           where: readable ? { code: { startsWith: readable } } : { code: { endsWith: digits } },
@@ -137,6 +138,15 @@ export async function search(raw: string): Promise<Hit[]> {
           take: 5,
         })
       : [],
+    // A customer's own barcode (buyer_barcodes, 23 Dec 2026), whole or its start: it opens our item.
+    q.length >= 4
+      ? prisma.buyerBarcode.findMany({
+          where: { barcode: { startsWith: normaliseBuyerBarcode(q) } },
+          select: { itemId: true, barcode: true, customer: { select: { name: true } }, item: { select: { code: true } }, size: { select: { code: true } } },
+          orderBy: { barcode: 'asc' },
+          take: 5,
+        })
+      : [],
   ])
 
   return [
@@ -162,6 +172,12 @@ export async function search(raw: string): Promise<Hit[]> {
       id: i.id,
       title: i.code,
       sub: [i.name, i.color, i.size ? `size ${i.size}` : null, i.category.name].filter(Boolean).join(' · '),
+    })),
+    ...buyers.map((b) => ({
+      kind: 'ITEM' as const,
+      id: b.itemId,
+      title: `${b.barcode} · ${b.customer.name}`,
+      sub: [`Customer barcode for ${b.item.code}`, b.size ? `size ${b.size.code}` : null].filter(Boolean).join(' · '),
     })),
     ...packages,
     ...bundles.map((b) => ({ kind: 'BUNDLE' as const, id: b.code, title: b.code, sub: [b.moLine.style.code, b.moLine.color, b.size ? `size ${b.size.code}` : null, pcsOf(b.qty)].filter(Boolean).join(' · ') })),

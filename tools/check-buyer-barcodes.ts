@@ -150,7 +150,7 @@ async function database() {
           !!sizeA1?.barcodes?.includes('RAY-889012345678') && !!sizeA1.barcodes.includes(`X01SH01-A1${yy}100`) && lineOfA?.itemId === A.id,
           sizeA1 ?? labels,
         )
-        await scans(tx, svc, { lineA, A, S1, mo })
+        await scans(tx, link, { lineId: lineA.id, sizeId: S1.id, moId: mo.id, itemCode: A.code })
         throw ROLLBACK
       },
       { timeout: 120_000, maxWait: 20_000 },
@@ -163,8 +163,36 @@ async function database() {
   await prisma.$disconnect()
 }
 
-/** Task 3: a customer's barcode found by the scanner in any shape (filled in by Task 3). */
-async function scans(_tx: unknown, _svc: unknown, _ctx: unknown) {}
+/** A customer's barcode found by the scanner in any shape; our own stickers still found first. */
+async function scans(
+  tx: import('@prisma/client').Prisma.TransactionClient,
+  link: (...a: unknown[]) => Promise<{ made: number; kept: number }>,
+  ctx: { lineId: string; sizeId: string; moId: string; itemCode: string },
+) {
+  const { findSticker } = await import('../apps/api/src/services/sticker/lookup')
+  for (const barcode of ['8901234567890', '123456789', 'AB-RAY-123456', 'RAYMOND SH 01']) {
+    await link(tx, ctx.moId, [{ soLineId: ctx.lineId, sizeId: ctx.sizeId, barcode }], null).catch((e: Error) => console.log(`  (link ${barcode}: ${e.message})`))
+  }
+  const shapes: Array<[string, string]> = [
+    ['8901234567890', '13 digits (an EAN)'],
+    ['123456789', '9 digits'],
+    ['AB-RAY-123456', 'shaped like a piece code'],
+    ['RAYMONDSH01', 'free text, as saved'],
+    ['ab-ray-123456', 'in small letters'],
+    ['raymond sh 01', 'with spaces'],
+  ]
+  for (const [code, what] of shapes) {
+    const found = await findSticker(tx, code)
+    check(`scans in every shape: ${code} (${what}) → the customer's barcode for ${ctx.itemCode}`, (found?.kind as string) === 'BUYER' && JSON.stringify(found?.details ?? []).includes(ctx.itemCode), found)
+  }
+  const pkg = await tx.stockPackage.findFirst({ select: { code: true }, orderBy: { code: 'asc' } })
+  if (pkg) {
+    const ours = await findSticker(tx, pkg.code)
+    check(`scans in every shape: our own sticker ${pkg.code} is still a package`, ours?.kind === 'PACKAGE', ours?.kind)
+  }
+  const none = await findSticker(tx, '8909999999999')
+  check('scans in every shape: a 13-digit code nobody has → nothing found', none === null, none?.kind)
+}
 
 async function main() {
   pure()
