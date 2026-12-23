@@ -10,6 +10,7 @@ import { Scanner } from '@/components/packages/Scanner'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { openPrintTab } from '@/components/packages/packageTypes'
 import { PackCartonDialog } from '@/components/inventory/cartons/PackCartonDialog'
+import { PackAtStepDialog } from '@/components/inventory/cartons/PackAtStepDialog'
 import { printCartons, sizesLine, STATUS_LABEL, type Carton, type CartonOrder } from '@/components/inventory/cartons/cartonTypes'
 
 /*
@@ -45,6 +46,8 @@ function Cartons() {
   const router = useRouter()
   const tab = params.get('tab') === 'dispatch' ? 'dispatch' : 'cartons'
   const [done, setDone] = useState<{ message: string; link?: { href: string; label: string } } | null>(null)
+  // Pack cartons at the Packing step (barcodes Phase 3): opened from the floor with ?pack=<MO>.
+  const packMo = params.get('pack')
 
   return (
     <div className="space-y-3">
@@ -87,6 +90,7 @@ function Cartons() {
         </div>
       )}
       {tab === 'cartons' ? <CartonList onDone={setDone} /> : <DispatchCartons onDone={setDone} />}
+      {packMo && <PackAtStepDialog moId={packMo} onClose={() => router.replace('/inventory/cartons', { scroll: false })} onDone={(message) => setDone({ message })} />}
     </div>
   )
 }

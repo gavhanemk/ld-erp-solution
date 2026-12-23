@@ -429,7 +429,7 @@ function Labels() {
   const detail = layout === 'detail'
   const standard = layout === 'standard'
   useEffect(() => {
-    if (!params.get('moId') && !params.get('ids') && params.get('trace') !== '1') {
+    if (!params.get('moId') && !params.get('ids') && !params.get('cartonId') && params.get('trace') !== '1') {
       setError('Open the labels from Garment Tags or Track & Trace.')
       return
     }

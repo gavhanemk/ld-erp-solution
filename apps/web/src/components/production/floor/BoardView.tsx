@@ -151,7 +151,7 @@ export function todosOf(c: BoardCard, h: Handlers): Todo[] {
       !wrongPlace.has(s.id) &&
       out.push(
         s.last
-          ? { key: `fg-${s.id}`, tone: 'act', text: `Put ${pcs(n)} ${what} pcs from ${s.name} into finished goods`, action: mayCreate ? { label: 'Into finished goods', icon: PackageCheck, primary: true, run: h.intoGoods } : undefined }
+          ? { key: `fg-${s.id}`, tone: 'act', text: `Put ${pcs(n)} ${what} pcs from ${s.name} into finished goods`, action: mayCreate ? { label: 'Pack cartons', icon: PackageCheck, primary: true, run: h.intoGoods } : undefined }
           : { key: `send-${s.id}`, tone: 'act', text: `Send ${pcs(n)} ${what} pcs from ${s.name} to ${to}`, action: mayCreate && s.next ? { label: `Send to ${s.next.name}`, icon: Send, primary: true, run: () => h.send(s.id) } : undefined },
       )
     for (const t of c.short.filter((x) => x.toStepId === s.id)) {
@@ -590,7 +590,7 @@ export function BoardView({
     count: (id) => void withTransfer(id, 'count'),
     settle: (id) => void withTransfer(id, 'settle'),
     takeBack: (item) => setOpen({ kind: 'takeBack', item }),
-    intoGoods: () => window.location.assign(`/inventory/finished-goods?mo=${c.mo.id}`),
+    intoGoods: () => window.location.assign(`/inventory/cartons?pack=${c.mo.id}`),
   })
 
   return (

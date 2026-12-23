@@ -6,7 +6,8 @@ import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
 import { closeCarton, closeCartonSchema, closedCarton, positionInOrder, undoCarton } from '../services/fgCartonPack.service'
-import { readyToPack } from '../services/floor.service'
+import { readyToPack, sendsFromHand } from '../services/floor.service'
+import { isLastStep } from '../services/route.service'
 import { ownBrandOrder } from '../services/garment.service'
 import {
   addCartonToChallan,
@@ -188,14 +189,17 @@ router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) =
     },
   })
   if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
-  const [lines, packed] = await Promise.all([
+  const [lines, packed, steps] = await Promise.all([
     prisma.$transaction((tx) => readyToPack(tx, mo.id)),
     prisma.fgCarton.findMany({
       where: { moId: mo.id },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
       select: { id: true, code: true, status: true, packedAtStep: true, dcId: true, createdAt: true, lines: { select: { qty: true, outQty: true, grade: true } }, _count: { select: { garments: true, moves: true } } },
     }),
+    prisma.mOStep.findMany({ where: { moId: mo.id }, orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, name: true, kind: true, isQcStep: true, execution: true, skippedAt: true } }),
   ])
+  // The last steps, for "Packed by" and for counting a scanned bundle's pieces the way the server does.
+  const last = steps.filter((s) => isLastStep(steps, s.id))
   const cartons = await Promise.all(
     packed.map(async (c) => ({
       id: c.id,
@@ -229,6 +233,8 @@ router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) =
       },
       lines,
       cartons,
+      lastStepIds: last.map((s) => s.id),
+      handStepIds: last.filter(sendsFromHand).map((s) => s.id),
     },
   })
 })

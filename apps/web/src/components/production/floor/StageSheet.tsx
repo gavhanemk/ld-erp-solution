@@ -367,14 +367,14 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
       key: 'ready',
       text: `${pcs(f!.waiting)} pcs ${check ? 'passed' : 'done'} and ready ${step.last ? 'to go into finished goods' : next ? `to send on to ${next.name}` : 'to send on'}`,
       actions: step.last
-        ? [{ label: 'Into finished goods', icon: PackageCheck, primary: true, onClick: () => window.location.assign(`/inventory/finished-goods?mo=${d.mo.id}`) }]
+        ? [{ label: 'Pack cartons', icon: PackageCheck, primary: true, onClick: () => window.location.assign(`/inventory/cartons?pack=${d.mo.id}`) }]
         : mayCreate && sendOn
           ? [{ label: `Send to ${next!.name}`, icon: Send, primary: true, onClick: () => setOpen({ kind: 'send' }) }]
           : [],
     })
   }
   if (step.last && fromHand && (f?.inHand ?? 0) > 0) {
-    steps.push({ key: 'pack', text: 'Packed pieces go into finished goods straight from here.', tone: 'info', actions: [{ label: 'Into finished goods', icon: PackageCheck, onClick: () => window.location.assign(`/inventory/finished-goods?mo=${d.mo.id}`) }] })
+    steps.push({ key: 'pack', text: 'Packed pieces go into finished goods straight from here, carton by carton.', tone: 'info', actions: [{ label: 'Pack cartons', icon: PackageCheck, onClick: () => window.location.assign(`/inventory/cartons?pack=${d.mo.id}`) }] })
   }
   if (toDecide > 0) {
     steps.push({
