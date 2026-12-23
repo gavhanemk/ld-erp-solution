@@ -998,6 +998,36 @@ function BomFormWindow({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, styleId, styleSizeGroup, routingReload])
 
+  // Which BOM each of the style's colours is on (23 Dec 2026, the owner: separate BOMs for some colours should be
+  // visible): the one orders take, approved first, as the Styles list's colour table shows it. Read again after the
+  // style is edited from here.
+  const [colourBoms, setColourBoms] = useState<Record<string, { id: string; version: string; status: string }>>({})
+  useEffect(() => {
+    if (!open || !styleId) {
+      setColourBoms({})
+      return
+    }
+    let live = true
+    api
+      .get<{ data: { rows: Array<{ colour: string; bom: { id: string; version: string; status: string } | null }> } }>(`/masters/styles/${styleId}/colours`)
+      .then((r) => {
+        if (live) setColourBoms(Object.fromEntries(r.data.rows.flatMap((x) => (x.bom ? [[colourKey(x.colour), x.bom]] : []))))
+      })
+      // Failing to read it costs only the tags.
+      .catch(() => {
+        if (live) setColourBoms({})
+      })
+    return () => {
+      live = false
+    }
+  }, [open, styleId, routingReload])
+  /** The other BOM a colour is on, if it is on one that is not this. */
+  const otherBom = (c: string) => {
+    const b = colourBoms[colourKey(c)]
+    return b && b.id !== current?.id ? b : null
+  }
+  const bomWords = (b: { version: string; status: string }) => `BOM v${b.version} (${b.status === 'APPROVED' ? 'approved' : 'a draft'})`
+
   // The style's routings, fetched when costing is reached, for "Fill from routing".
   useEffect(() => {
     if (!open || step !== 2 || !styleId || frozen) return
@@ -3776,6 +3806,10 @@ function BomFormWindow({
                 frozen={frozen}
                 busy={busyGroup === '*'}
                 onApply={(add, drop) => changeColours(add, drop)}
+                onOther={Object.fromEntries(colourOptions.flatMap((c) => {
+                  const b = otherBom(c)
+                  return b ? [[colourKey(c), `v${b.version}`]] : []
+                }))}
               />
             ) : (
               /*
@@ -3788,13 +3822,17 @@ function BomFormWindow({
               <div className="mt-1.5 flex flex-wrap gap-1.5" role="group" aria-label="Colours on this BOM" id="bom-colour">
                 {colourOptions.map((c) => {
                   const on = colours.some((x) => colourKey(x) === colourKey(c))
+                  const other = otherBom(c)
+                  const also = other
+                    ? ` ${c} is also on ${bomWords(other)}${on && other.status === 'APPROVED' ? ': approving this BOM moves it off that one.' : '.'}`
+                    : ''
                   return (
                     <button
                       key={c}
                       type="button"
                       aria-pressed={on}
                       disabled={frozen || busyGroup === '*'}
-                      title={on ? `Take ${c} off this BOM` : `Add ${c} to this BOM`}
+                      title={`${on ? `Take ${c} off this BOM.` : `Add ${c} to this BOM.`}${also}`}
                       onClick={() => (on ? dropColour(c) : addColour(c))}
                       className={cn(
                         'bom-chip flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-sm transition-all disabled:opacity-60',
@@ -3803,6 +3841,12 @@ function BomFormWindow({
                     >
                       <Dot name={c} />
                       {c}
+                      {/* On another BOM too: its version, so a separate BOM for some colours shows on the chips. */}
+                      {other && (
+                        <span data-other-bom className="rounded bg-secondary px-1 text-[10px] font-medium text-muted-foreground">
+                          v{other.version}
+                        </span>
+                      )}
                       {on ? (
                         <span className="flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground">
                           <Check size={10} strokeWidth={3} />

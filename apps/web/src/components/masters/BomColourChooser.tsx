@@ -21,6 +21,7 @@ export function BomColourChooser({
   frozen,
   busy,
   onApply,
+  onOther = {},
 }: {
   /** Every colour that can be on the BOM: the style's, and any the BOM had that the style no longer has. */
   options: string[]
@@ -28,7 +29,10 @@ export function BomColourChooser({
   frozen: boolean
   busy: boolean
   onApply: (add: string[], drop: string[]) => void
+  /** Colours on another BOM of the style, by colour (trimmed, lower case): that BOM's version, "v1.0". */
+  onOther?: Record<string, string>
 }) {
+  const others = options.filter((c) => onOther[key(c)])
   const [open, setOpen] = useState(false)
   const [draft, setDraft] = useState<Set<string>>(new Set())
   const [find, setFind] = useState('')
@@ -69,6 +73,11 @@ export function BomColourChooser({
           <span className="text-muted-foreground text-xs" title={off.join(', ')}>
             Not on it: {off.slice(0, NAMED).join(', ')}
             {off.length > NAMED ? ` +${off.length - NAMED} more` : ''}
+          </span>
+        )}
+        {others.length > 0 && (
+          <span className="text-muted-foreground text-xs" title={others.map((c) => `${c}: ${onOther[key(c)]}`).join(', ')}>
+            {others.length} on {others.length === 1 ? 'another BOM' : 'other BOMs'}
           </span>
         )}
         <button
@@ -128,6 +137,11 @@ export function BomColourChooser({
                 <span className="truncate" title={c}>
                   {c}
                 </span>
+                {onOther[key(c)] && (
+                  <span data-other-bom className="bg-secondary text-muted-foreground ml-auto shrink-0 rounded px-1 text-[10px] font-medium" title={`Also on BOM ${onOther[key(c)]}`}>
+                    {onOther[key(c)]}
+                  </span>
+                )}
               </label>
             ))}
           </div>
