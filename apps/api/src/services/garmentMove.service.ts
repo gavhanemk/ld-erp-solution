@@ -55,6 +55,8 @@ async function lockPieces(tx: Prisma.TransactionClient, codes: string[]): Promis
 
 /** Why a piece cannot move now, or null when it can. */
 function blocker(g: Piece, ownChallan?: string): string | null {
+  // Sealed in a carton (barcodes Phase 3): it goes with its carton, or is taken out of it first.
+  if (g.status === 'PACKED') return `${label(g)} is sealed in a carton: take it out of the carton first.`
   if (g.status === 'DISPATCHED') return `${label(g)} was despatched on ${g.dc?.dcNumber ?? 'a challan'}${g.dc?.dispatchedAt ? ` on ${day(g.dc.dispatchedAt)}` : ''}.`
   if (g.status === 'SCRAPPED') return `${label(g)} was written off.`
   if (g.status === 'VOID') return `${g.code}'s tag was withdrawn.`

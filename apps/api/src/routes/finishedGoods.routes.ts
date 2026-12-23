@@ -515,6 +515,11 @@ export async function cancelFgReceipt(tx: Prisma.TransactionClient, id: string, 
   const before = await tx.finishedGoodsReceipt.findUnique({ where: { id }, include: receiptInclude })
   if (!before) throw new AppError('Finished goods receipt not found', 404, 'NOT_FOUND')
   if (before.cancelledAt) throw new AppError(`${before.fgrNumber} is already cancelled`, 409, 'ALREADY_CANCELLED')
+  // Packed as a carton at the Packing step (barcodes Phase 3): undone with its carton, or once its pieces are out of it.
+  const sealedIn = await tx.fgCarton.findUnique({ where: { fgReceiptId: id }, select: { code: true, lines: { select: { qty: true, outQty: true } } } })
+  if (sealedIn && sealedIn.lines.some((l) => l.qty > l.outQty)) {
+    throw new AppError(`${before.fgrNumber} was packed as carton ${sealedIn.code}: undo the carton in Pack cartons, or take its pieces out of it first.`, 409, 'IN_A_CARTON')
+  }
   // Pieces already sent out cannot be taken back a second time.
   await assertStockUnused(tx, { referenceId: before.id, label: before.fgrNumber, suggestion: 'Bring the pieces back first, or correct the stock with a stock adjustment.' })
 

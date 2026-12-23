@@ -704,7 +704,7 @@ export async function dispatchChallan(tx: Prisma.TransactionClient, dcId: string
   // Tagged pieces scanned onto it are gone with it.
   await afterChallanDispatched(tx, dc.id, userId)
   // And the cartons loaded on it.
-  await cartonsAfterDispatch(tx, dc.id)
+  await cartonsAfterDispatch(tx, dc.id, userId)
 }
 
 /** Writes a challan's header and lines; the number is the caller's. */

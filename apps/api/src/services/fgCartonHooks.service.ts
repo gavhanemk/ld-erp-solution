@@ -9,8 +9,8 @@ import { writeLinks } from './sticker/traceLinks.service'
  */
 
 /** A challan gone: the cartons loaded on it went with it. */
-export async function cartonsAfterDispatch(tx: Prisma.TransactionClient, dcId: string) {
-  const going = await tx.fgCarton.findMany({ where: { dcId, status: 'PACKED' }, select: { code: true, lines: { select: { qty: true } } } })
+export async function cartonsAfterDispatch(tx: Prisma.TransactionClient, dcId: string, userId: string | null = null) {
+  const going = await tx.fgCarton.findMany({ where: { dcId, status: 'PACKED' }, select: { id: true, code: true, lines: { select: { qty: true } } } })
   await tx.fgCarton.updateMany({ where: { dcId, status: 'PACKED' }, data: { status: 'DISPATCHED', dispatchedAt: new Date() } })
   if (!going.length) return
   // Where each carton went (docs/16 §2.2): the challan it left on, with the pieces in it.
@@ -19,6 +19,14 @@ export async function cartonsAfterDispatch(tx: Prisma.TransactionClient, dcId: s
     tx,
     going.map((c) => ({ parentKind: 'CARTON' as const, parentCode: c.code, childKind: 'DOCUMENT' as const, childCode: dc.dcNumber, qty: c.lines.reduce((s, l) => s + l.qty, 0), uom: 'pcs', eventType: 'DISPATCH', eventId: dcId })),
   )
+  // The tags sealed in them went too (barcodes Phase 3): dispatched on the challan, with the event on each.
+  const tags = await tx.garment.findMany({ where: { cartonId: { in: going.map((c) => c.id) }, status: 'PACKED' }, select: { id: true, code: true } })
+  if (!tags.length) return
+  await tx.garment.updateMany({ where: { id: { in: tags.map((g) => g.id) } }, data: { status: 'DISPATCHED', dcId } })
+  await tx.garmentEvent.createMany({
+    data: tags.map((g) => ({ garmentId: g.id, type: 'DISPATCHED' as const, referenceType: 'DELIVERY_CHALLAN', referenceId: dcId, referenceNumber: dc.dcNumber, notes: 'In its carton', createdById: userId })),
+  })
+  await writeLinks(tx, tags.map((g) => ({ parentKind: 'GARMENT' as const, parentCode: g.code, childKind: 'DOCUMENT' as const, childCode: dc.dcNumber, qty: 1, uom: 'pcs', eventType: 'DISPATCH', eventId: dcId })))
 }
 
 /** A challan cancelled: its cartons are back in the store, sealed, free for another. */

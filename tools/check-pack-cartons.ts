@@ -316,7 +316,7 @@ async function database() {
           check('undo refused: a store carton (no receipt) → NOT_FROM_STEP', undoStore.code === 'NOT_FROM_STEP', undoStore)
         }
         const undoMoved = 'cartonId' in c2 ? await refuses(() => undo(tx, c2.cartonId, 'mistake', user.id)) : { message: 'no carton' }
-        check('undo refused: the step carton with 2 taken out → CARTON_MOVED_ON', undoMoved.code === 'CARTON_MOVED_ON', undoMoved)
+        check('undo refused: the step carton with 2 taken out → CARTON_MOVED_ON, saying what to do instead', undoMoved.code === 'CARTON_MOVED_ON' && /instead/.test(undoMoved.message), undoMoved)
 
         // ── Task 5: what scanning that carton shows ──
         if ('cartonId' in c2) {
@@ -329,6 +329,32 @@ async function database() {
           const old = `CT-${String(Number(c2.code.slice(3))).padStart(4, '0')}`
           check(`scan ${old} (the four-digit form): the same carton`, (await findSticker(tx, old))?.id === c2.cartonId)
         }
+        // ── Final review fixes: a sealed tag can't be sent or written off by itself; a carton's receipt is undone
+        //    with the carton; a carton of tags dispatched sends its tags ──
+        const sealedTag = 'cartonId' in c2 ? (await tx.garment.findFirst({ where: { cartonId: c2.cartonId, status: 'PACKED' }, select: { code: true } }))?.code : undefined
+        const moves = await import('../apps/api/src/services/garmentMove.service')
+        if (sealedTag) {
+          const onChallan = await refuses(() => moves.addToChallan(tx, { soId: so.id, code: sealedTag }, user.id))
+          check(`sealed tag: ${sealedTag} scanned onto a challan by itself → refused, saying it is sealed in a carton`, /sealed in a carton/.test(onChallan.message), onChallan)
+          const scrap = await refuses(() => moves.requestScrap(tx, { codes: [sealedTag], reason: 'torn at the seam' }, user.id))
+          check(`sealed tag: ${sealedTag} written off by itself → refused, saying it is sealed in a carton`, scrap.code === 'CANNOT_SCRAP' && /sealed in a carton/.test(scrap.message), scrap)
+        }
+        const c3 = await close(tx, carton([{ grade: 'A', qty: 2 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        if ('cartonId' in c3) {
+          const { cancelFgReceipt } = await import('../apps/api/src/routes/finishedGoods.routes')
+          const rid = (await tx.fgCarton.findUniqueOrThrow({ where: { id: c3.cartonId }, select: { fgReceiptId: true } })).fgReceiptId!
+          const cancel = await refuses(() => cancelFgReceipt(tx, rid, 'booked twice', user.id))
+          check(`a carton's receipt: cancelling ${c3.fgrNumber} on the Finished Goods page while ${c3.code} holds its pieces → refused, pointing to Undo carton`, cancel.code === 'IN_A_CARTON' && cancel.message.includes(c3.code) && /undo/i.test(cancel.message), cancel)
+          const loaded = await cartons.addCartonToChallan(tx, { soId: so.id, code: c3.code }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          const dcId = (await tx.fgCarton.findUniqueOrThrow({ where: { id: c3.cartonId }, select: { dcId: true } })).dcId
+          if (dcId) {
+            const { cartonsAfterDispatch } = await import('../apps/api/src/services/fgCartonHooks.service')
+            await cartonsAfterDispatch(tx, dcId)
+            const sent = await tx.garment.findMany({ where: { id: { in: c3.tagIds } }, select: { status: true, dcId: true } })
+            check(`a carton of tags dispatched: ${c3.code}'s 2 tags go with it (dispatched on its challan)`, sent.length === 2 && sent.every((g) => g.status === 'DISPATCHED' && g.dcId === dcId), sent)
+          } else check('a carton of tags dispatched: loaded on a challan first', false, loaded)
+        } else check('a carton of tags dispatched: closed first', false, c3)
+
         // Today's "Open" stays as it is, and now frees the carton's tags too.
         if ('cartonId' in cb) {
           await cartons.openCarton(tx, cb.cartonId, 'checking the seconds')

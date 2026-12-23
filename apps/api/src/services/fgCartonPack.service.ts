@@ -167,9 +167,10 @@ export async function undoCarton(tx: Prisma.TransactionClient, cartonId: string,
   })
   if (!c) throw new AppError('That carton does not exist.', 404, 'NOT_FOUND')
   if (!c.fgReceiptId || !c.fgReceipt) throw new AppError(`${c.code} was packed in the store; take its pieces out instead.`, 400, 'NOT_FROM_STEP')
+  if (c.status === 'DISPATCHED') throw new AppError(`${c.code} has been dispatched, so it can't be undone.`, 409, 'CARTON_MOVED_ON')
   if (c.dcId) throw new AppError(`${c.code} is on a challan: take it off the challan first.`, 409, 'ON_CHALLAN')
   if (c.status !== 'PACKED' || c._count.moves > 0 || c.lines.some((l) => l.outQty > 0)) {
-    throw new AppError(`Pieces of ${c.code} have been taken out or moved, so it can't be undone.`, 409, 'CARTON_MOVED_ON')
+    throw new AppError(`Pieces of ${c.code} have been taken out or moved, so it can't be undone: take the rest of its pieces out instead.`, 409, 'CARTON_MOVED_ON')
   }
   // Its tags loose again first, so the receipt's cancel can withdraw them; the carton gone, so its pieces are free.
   await tx.garment.updateMany({ where: { cartonId: c.id, status: 'PACKED' }, data: { cartonId: null, status: 'IN_STOCK' } })
