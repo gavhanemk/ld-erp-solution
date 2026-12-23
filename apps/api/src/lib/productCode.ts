@@ -48,6 +48,18 @@ export async function resolveInHouseBrand(
 }
 
 /**
+ * A style's In House Brand, filled in now if it has none (a style saved by older code, or seed data): its own Brand
+ * when that is one of ours, else the default — the same rule as a save (resolveInHouseBrand). Kept from then on.
+ */
+export async function ensureInHouseBrand(tx: Prisma.TransactionClient, styleId: string): Promise<{ id: string; code: string | null }> {
+  const style = await tx.style.findUniqueOrThrow({ where: { id: styleId }, select: { brandId: true, inHouseBrand: { select: { id: true, code: true } } } })
+  if (style.inHouseBrand) return style.inHouseBrand
+  const id = await resolveInHouseBrand(tx, { brandId: style.brandId }, null)
+  const saved = await tx.style.update({ where: { id: styleId }, data: { inHouseBrandId: id }, select: { inHouseBrand: { select: { id: true, code: true } } } })
+  return saved.inHouseBrand ?? { id, code: null }
+}
+
+/**
  * The style part of a style's product code: the one it has, or worked out now and kept for good. Styles made
  * without one (seed data, older tools) get theirs the first time it is needed.
  */

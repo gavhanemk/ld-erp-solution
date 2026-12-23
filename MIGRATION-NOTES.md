@@ -24,8 +24,9 @@ Delete an entry once its branch is merged and everybody has pulled.
 deploy`), only when the owner says so, and the question says that it fills these two columns on every live style.
 Safe against the running code. Test copy `lderp_restore_thread_test`: applied.
 
-**To do after:** nothing; new styles get both when they are saved, and an older style without a product code gets
-one the first time its pieces are tagged.
+**To do after:** nothing. New styles get both when they are saved. A style saved without them — by the code still
+running on live between this migration and the merge's deploy, or by seed data — gets both the first time its pieces
+are tagged, or when it is next saved: its own Brand when that is one of ours, else the default.
 
 ---
 

@@ -119,6 +119,8 @@ export const styleFormFields: FormField[] = [
     optionsFrom: { resource: 'brands', params: { type: 'LD_COTTON_MILLS,VHAGAR', active: 'true' } },
     noneLabel: 'The default in-house brand',
     showIf: (v, rows) => rows.brandId?.find((b) => b.id === v.brandId)?.type === 'CUSTOM',
+    // Out of sight it keeps what the style has (an inactive customer's brand, a sample's style form): never reset.
+    sendWhenHidden: () => true,
     help: "Its pieces' codes start with this brand's code (LDCM, VHA)",
   },
   // Required: it is the SH or TR in the style code, which cannot change once saved.

@@ -136,6 +136,15 @@ async function main() {
         const ZZT_HEAD = `ZZT-${HEAD.split('-').slice(1).join('-')}`
         check(`3b. Moved to ZZTEST In House Brand: the new piece starts ${ZZT_HEAD}, the older ones keep theirs`, moved.length === 1 && moved[0].startsWith(ZZT_HEAD) && a1.every((c) => c.startsWith(HEAD)), { moved, kept: a1[0] })
 
+        // 3c. A style saved without an In House Brand (made by older code, seed data), whose own Brand is ours: its
+        // pieces carry that brand's code, never the default's, and the style keeps it from then on.
+        await tx.style.update({ where: { id: style.id }, data: { brandId: ours.id, brandType: 'LD_COTTON_MILLS', inHouseBrandId: null } })
+        await receive('2026-12-06', [{ itemId: A.id, sizeId: S1.id, qty: 1 }])
+        await generateGarments(tx, mo.id, {}, user.id)
+        const unset = (await codesOf(A.id, S1.id)).filter((c) => !a1b.includes(c) && !dec.includes(c) && !moved.includes(c))
+        const kept = await tx.style.findUniqueOrThrow({ where: { id: style.id }, select: { inHouseBrandId: true } })
+        check(`3c. No In House Brand saved, Brand ZZTEST In House Brand: the new piece starts ${ZZT_HEAD}, and the style keeps it`, unset.length === 1 && unset[0].startsWith(ZZT_HEAD) && kept.inHouseBrandId === ours.id, { unset, kept })
+
         // 4. Scanned: in capitals, small letters, or off its QR link, it finds its piece.
         const code = a1[0]
         const found = await findSticker(tx, code)

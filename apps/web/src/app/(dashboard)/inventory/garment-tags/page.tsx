@@ -229,7 +229,8 @@ export default function GarmentTagsPage() {
                         <td onClick={(e) => e.stopPropagation()}>
                           <Switch
                             on={o.tagGarments}
-                            disabled={!editor || !o.ownBrand || busy === `switch-${o.id}`}
+                            // A customer's order can only be switched off (one switched on before the rule, 23 Dec 2026).
+                            disabled={!editor || (!o.ownBrand && !o.tagGarments) || busy === `switch-${o.id}`}
                             onChange={(v) => void switchTags(o, v)}
                             label={`Garment tags for ${o.moNumber}`}
                           />
@@ -243,7 +244,7 @@ export default function GarmentTagsPage() {
                         <td className="whitespace-nowrap text-right font-semibold tabular-nums">{n(o.tagged)}</td>
                         <td className="whitespace-nowrap text-right tabular-nums">{n(o.printed)}</td>
                         <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
-                          {o.tagGarments && toTag > 0 && creator && (
+                          {o.ownBrand && o.tagGarments && toTag > 0 && creator && (
                             <button className="btn-primary h-8" disabled={busy !== null} onClick={() => void generate(o.id)}>
                               {busy === `gen-${o.id}-all` ? <Loader2 size={14} className="animate-spin" /> : <Tags size={14} />} Tag {n(toTag)}
                             </button>
@@ -385,7 +386,7 @@ function OrderPanel({
                   <td className="text-right tabular-nums">{n(r.printed)}</td>
                   <td className={`text-right tabular-nums ${toTag ? 'warn-text font-semibold' : 'text-muted-foreground'}`}>{toTag ? n(toTag) : '—'}</td>
                   <td className="whitespace-nowrap text-right">
-                    {toTag > 0 && detail.tagGarments && creator && (
+                    {toTag > 0 && detail.ownBrand && detail.tagGarments && creator && (
                       <button className="btn-primary h-7 text-xs" disabled={busy !== null} onClick={() => onGenerate(part, r.key)}>
                         {busy === `gen-${order.id}-${r.key}` ? <Loader2 size={13} className="animate-spin" /> : <Tags size={13} />} Tag {n(toTag)}
                       </button>

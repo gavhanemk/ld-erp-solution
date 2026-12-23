@@ -12,7 +12,9 @@
  *   DIRECT_URL="$DATABASE_URL" npx tsx ../../tools/check-tag-rule.ts [style code, default TE-TS-2601]
  */
 import { prisma } from '../packages/database/src/index'
+import * as production from '../apps/api/src/routes/production.routes'
 import { createMo, createMoSchema } from '../apps/api/src/routes/production.routes'
+import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sales.routes'
 import { createFgReceipt, createSchema as fgSchema } from '../apps/api/src/routes/finishedGoods.routes'
 import * as garments from '../apps/api/src/services/garment.service'
 
@@ -109,6 +111,36 @@ async function main() {
         await tx.manufacturingOrder.update({ where: { id: theirs.id }, data: { outsideBrandId: null } })
         await (applyTagRule ?? missing)(tx, theirs.id, false).catch((e: Error) => console.log(`  (${e.message})`))
         check(`Changing an order's brand: ${theirs.moNumber}, ${outside.name} taken off → our tags switched on`, await tagsOn(theirs.id))
+
+        // Linking a direct order to a sales order: a customer's brand on the sales order comes with it, as it does on an
+        // order made from that sales order, and our tags follow.
+        const link = (production as typeof production & { linkMoToOrder?: (tx: unknown, moId: string, soId: string) => Promise<unknown> }).linkMoToOrder
+        let n = 0
+        const salesOrder = async (outsideBrandId: string | null) => {
+          const { header, lines } = await prepareOrder(
+            tx,
+            createSalesOrderSchema.parse({ customerId: customer.id, brandId: brand.id, customerPORef: `ZZTR-${Date.now()}-${++n}`, lines: [{ itemId: item.id, color: item.color, totalQty: 5, unitPrice: 400, sizes: [{ sizeId: S1.id, qty: 5 }] }] }),
+          )
+          return tx.salesOrder.create({ data: { ...header, outsideBrandId, soNumber: `ZZ-TRSO-${Date.now()}-${n}`, status: 'CONFIRMED', createdById: user.id, lines: { create: lines } }, select: { id: true, soNumber: true } })
+        }
+        const forOurs = await salesOrder(null)
+        const plainDirect = await order({})
+        const ok1 = await refusal(() => (link ?? missing)(tx, plainDirect.id, forOurs.id))
+        const after1 = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: plainDirect.id }, select: { soId: true, outsideBrandId: true, tagGarments: true } })
+        check(`Linking ${plainDirect.moNumber} to ${forOurs.soNumber} (our own brand): linked, our tags stay on`, ok1.message === 'not refused' && after1.soId === forOurs.id && !after1.outsideBrandId && after1.tagGarments, { ok1, after1 })
+
+        const forTheirs = await salesOrder(outside.id)
+        const direct = await order({})
+        const ok2 = await refusal(() => (link ?? missing)(tx, direct.id, forTheirs.id))
+        const after2 = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: direct.id }, select: { soId: true, outsideBrandId: true, tagGarments: true } })
+        check(`Linking ${direct.moNumber} to ${forTheirs.soNumber} (under ${outside.name}): it takes ${outside.name}, our tags switched off`, ok2.message === 'not refused' && after2.soId === forTheirs.id && after2.outsideBrandId === outside.id && !after2.tagGarments, { ok2, after2 })
+
+        const forTheirs2 = await salesOrder(outside.id)
+        const taggedDirect = await order({})
+        await createFgReceipt(tx, fgSchema.parse({ receiptDate: '2026-12-11', warehouseId: store.id, moId: taggedDirect.id, lines: [{ itemId: item.id, sizeId: S1.id, qty: 1 }] }), user.id)
+        await generateGarments(tx, taggedDirect.id, {}, user.id)
+        const no = await refusal(() => (link ?? missing)(tx, taggedDirect.id, forTheirs2.id))
+        check(`Linking ${taggedDirect.moNumber}, with 1 piece carrying our tags, to ${forTheirs2.soNumber} (under ${outside.name}): refused ALREADY_TAGGED`, no.code === 'ALREADY_TAGGED' && /\b1 piece\b/.test(no.message), no)
         throw ROLLBACK
       },
       { timeout: 120_000, maxWait: 20_000 },

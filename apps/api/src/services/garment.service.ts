@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { COMPANY_STYLE_PREFIX, PIECE_CODE, cleanCodePart, pieceCodeStem, productCodeFor } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
-import { defaultInHouseBrand, ensureProductCode } from '../lib/productCode'
+import { defaultInHouseBrand, ensureInHouseBrand, ensureProductCode } from '../lib/productCode'
 import { assertStylesInProduction } from '../lib/styleStage'
 import { writeLinks } from './sticker/traceLinks.service'
 import { linkTail } from './package.service'
@@ -54,14 +54,16 @@ export async function readableGarmentCodes(
     (
       await tx.item.findMany({
         where: { id: { in: [...new Set(pieces.map((p) => p.itemId))] } },
-        select: { id: true, code: true, color: true, styleId: true, style: { select: { inHouseBrand: { select: { code: true } } } } },
+        select: { id: true, code: true, color: true, styleId: true },
       })
     ).map((i) => [i.id, i]),
   )
-  // Each style's product code (made now if it has none yet); a style with no brand of ours takes the default's code.
+  // Each style's product code and In House Brand (made now if it has none yet, and kept from then on).
   const products = new Map<string, string>()
+  const brands = new Map<string, string>()
   for (const styleId of new Set([...items.values()].map((i) => i.styleId).filter((x): x is string => !!x))) {
     products.set(styleId, await ensureProductCode(tx, styleId))
+    brands.set(styleId, cleanCodePart((await ensureInHouseBrand(tx, styleId)).code))
   }
   const fallbackBrand = cleanCodePart((await defaultInHouseBrand(tx))?.code) || COMPANY_STYLE_PREFIX
   const sizeIds = [...new Set(pieces.map((p) => p.sizeId).filter((x): x is string => !!x))]
@@ -73,7 +75,7 @@ export async function readableGarmentCodes(
     const item = items.get(p.itemId)
     const itemCode = item?.code ?? 'ITEM'
     return pieceCodeStem({
-      brandCode: cleanCodePart(item?.style?.inHouseBrand?.code) || fallbackBrand,
+      brandCode: (item?.styleId && brands.get(item.styleId)) || fallbackBrand,
       // An item with no style (made before styles had items) stands for its own product.
       productCode: (item?.styleId && products.get(item.styleId)) || productCodeFor(itemCode.split('/')[0], [], new Set()),
       colourCode: colourPart({ itemCode, colour: item?.color ?? null, colourCode: colourCode(item?.color ?? null) }),
