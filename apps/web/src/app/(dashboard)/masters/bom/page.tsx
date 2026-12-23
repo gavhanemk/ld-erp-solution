@@ -22,6 +22,7 @@ import {
   Trash2,
   RotateCcw,
   Printer,
+  Split,
 } from 'lucide-react'
 import { api, ApiError, can, currentUser, type Paginated } from '@/lib/api'
 import { isAdminRole } from '@/lib/access'
@@ -30,6 +31,7 @@ import { useAppSettings } from '@/lib/appSettings'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { BomFormDialog, type Bom } from '@/components/masters/BomFormDialog'
+import { BomSeparateDialog } from '@/components/masters/BomSeparateDialog'
 import { nextBomVersion } from '@/components/masters/bomVersion'
 import { BomDetail } from '@/components/masters/BomDetail'
 import { BomReviewDialog } from '@/components/masters/BomReviewDialog'
@@ -126,6 +128,15 @@ export default function BomPage() {
   const [copying, setCopying] = useState<Bom | null>(null)
   /** A draft being looked over before it is approved. */
   const [reviewing, setReviewing] = useState<Bom | null>(null)
+  /** A BOM some of whose colours get a BOM of their own: the colours being picked (23 Dec 2026). */
+  const [separatingFrom, setSeparatingFrom] = useState<Bom | null>(null)
+  /** The new BOM for them, its copy window opened on the BOM they come from. */
+  const [separate, setSeparate] = useState<{ styleId: string; colours: string[]; fromId: string; fromVersion: string } | null>(null)
+  const maySeparate = can('masters', 'create')
+  // A BOM's colours: its own, or its style's for one made for every colour.
+  const separableColours = (bom: Bom) => (coloursOf(bom).length ? coloursOf(bom) : (bom.style?.colors ?? []))
+  const startSeparate = (from: Bom, colours: string[]) =>
+    setSeparate({ styleId: from.styleId, colours, fromId: from.id, fromVersion: from.version })
 
   // The same 350ms the master screens use, so typing does not fire a request
   // per keystroke.
@@ -585,6 +596,7 @@ export default function BomPage() {
                         onRetire={() => retire(bom)}
                         onRestore={mayRestore ? () => restore(bom) : undefined}
                         onDelete={mayDeleteForGood ? () => removeBom(bom) : undefined}
+                        onSeparate={maySeparate && bom.status !== 'OBSOLETE' && separableColours(bom).length > 1 ? () => setSeparatingFrom(bom) : undefined}
                       />
                     </Fragment>
                   )
@@ -629,7 +641,42 @@ export default function BomPage() {
           void load()
         }}
         record={editing}
+        // From a saved BOM: this window closes and a new one opens for the colours picked.
+        onSeparate={(from, colours) => {
+          setDialogOpen(false)
+          setEditing(null)
+          startSeparate(from, colours)
+        }}
       />
+
+      {separatingFrom && (
+        <BomSeparateDialog
+          bom={separatingFrom}
+          colours={separableColours(separatingFrom)}
+          onClose={() => setSeparatingFrom(null)}
+          onPick={(colours) => {
+            const from = separatingFrom
+            setSeparatingFrom(null)
+            startSeparate(from, colours)
+          }}
+        />
+      )}
+      {/* A window of its own, opened fresh for the separate BOM: new, for the colours picked, copying from the one they leave. */}
+      {separate && (
+        <BomFormDialog
+          open
+          onClose={() => setSeparate(null)}
+          onSaved={(message) => {
+            if (message) setNotice(message)
+            void load()
+          }}
+          record={null}
+          forStyleId={separate.styleId}
+          presetColours={separate.colours}
+          copyFromId={separate.fromId}
+          copyFromVersion={separate.fromVersion}
+        />
+      )}
 
       {reviewing && (
         <BomReviewDialog
@@ -676,6 +723,8 @@ interface LineProps {
   onRestore?: () => void
   /** Delete for good; left out for anyone but an Admin or Super Admin. */
   onDelete?: () => void
+  /** Some of its colours onto a BOM of their own (23 Dec 2026); left out where it cannot be offered. */
+  onSeparate?: () => void
   /** The first line in the list: the one Tab lands on. */
   first?: boolean
 }
@@ -685,7 +734,7 @@ interface LineProps {
  * means, its figures, who approved it, and what can be done to it. Opened,
  * the full detail sits under it.
  */
-function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, onRestore, onDelete, first }: LineProps) {
+function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, onCopy, onRetire, onRestore, onDelete, onSeparate, first }: LineProps) {
   const status = STATUS[bom.status] ?? STATUS.DRAFT
   const material = num(bom.totalCost)
   const cost = bom.costPerPiece != null ? num(bom.costPerPiece) : material + num(bom.labourCost) + num(bom.jobWorkCost) + num(bom.overheadCost)
@@ -713,6 +762,7 @@ function BomLine({ bom, open, busy, canCost, cols, onToggle, onEdit, onApprove, 
     { key: 'print', label: 'Print BOM sheet', icon: <Printer size={14} />, onClick: () => window.open(`/print/bom/${bom.id}`, '_blank', 'noopener') },
     ...(mayApprove ? [{ key: 'approve', label: 'Approve', icon: <CheckCircle2 size={14} />, onClick: onApprove }] : []),
     { key: 'copy', label: 'Copy to a new version or colour', icon: <Copy size={14} />, onClick: onCopy },
+    ...(onSeparate ? [{ key: 'separate', label: 'Make a separate BOM for some colours…', icon: <Split size={14} />, onClick: onSeparate }] : []),
     ...(bom.status === 'OBSOLETE' && onRestore ? [{ key: 'restore', label: 'Restore as new version', icon: <RotateCcw size={14} />, onClick: onRestore }] : []),
     // Only a BOM still in use can be made obsolete; an obsolete one is offered Restore instead (22 Dec 2026).
     ...(bom.status !== 'OBSOLETE' ? [{ key: 'retire', label: 'Make obsolete', icon: <Ban size={14} />, onClick: onRetire, danger: true }] : []),

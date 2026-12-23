@@ -44,6 +44,8 @@ import {
   AlertTriangle,
   Pencil,
   Search,
+  Info,
+  Split,
   type LucideIcon,
 } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
@@ -56,6 +58,7 @@ import { Section } from '@/components/purchase/Section'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
 import { BomStyleEdit } from '@/components/masters/BomStyleEdit'
 import { BomColourChooser } from '@/components/masters/BomColourChooser'
+import { BomSeparateDialog } from '@/components/masters/BomSeparateDialog'
 import { itemFormFields, ITEM_TYPE_LABEL } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
 import { processFormFields } from '@/components/masters/processFormFields'
@@ -339,6 +342,18 @@ interface Props {
   onSavedBom?: (bom: Bom) => void
   /** From a sample: no new routing (a style in sampling has none), no approving yet. */
   forSample?: boolean
+  /**
+   * A separate BOM for some colours of a BOM (23 Dec 2026): a new BOM for `presetColours`, its copy window opened on
+   * this BOM to copy it for them. Saving does not stop to say that BOM exists — it is the one split from.
+   */
+  copyFromId?: string
+  /** That BOM's version, for the line at the top: "A separate BOM for Navy and Teal, from v1.0". */
+  copyFromVersion?: string
+  /**
+   * Offered on a saved BOM of two colours or more: "Make a separate BOM for some colours…". The page closes this
+   * window and opens a new one for them (copyFromId). Unset, the link is not shown.
+   */
+  onSeparate?: (from: Bom, colours: string[]) => void
 }
 
 /*
@@ -636,6 +651,9 @@ function BomFormWindow({
   onSavedBom,
   forSample = false,
   onUseExisting,
+  copyFromId,
+  copyFromVersion,
+  onSeparate,
 }: Props & { onUseExisting?: (bom: Bom) => void }) {
   // Every save tells the caller its message, and a sample the BOM as saved.
   const saved = (res: { message?: string; data: Bom }) => {
@@ -662,6 +680,8 @@ function BomFormWindow({
   const [addingItem, setAddingItem] = useState<{ rowKey: number; typed: string } | null>(null)
   // The style's own form, open over this one (23 Dec 2026): a style changed without closing the BOM.
   const [editingStyle, setEditingStyle] = useState(false)
+  // Picking the colours of a separate BOM, made from this one (onSeparate).
+  const [separating, setSeparating] = useState(false)
   const mayEditStyle = can('masters', 'edit')
   const mayAddItem = can('masters', 'create')
   const [departments, setDepartments] = useState<DepartmentOption[]>([])
@@ -2358,7 +2378,8 @@ function BomFormWindow({
       return
     }
 
-    if (!isEdit && !similarityReviewed && reuseRef.current) {
+    // A separate BOM for some colours of a BOM is not stopped to say that BOM exists: it is the one split from.
+    if (!isEdit && !similarityReviewed && !copyFromId && reuseRef.current) {
       void reuseRef.current.checkBeforeSave(() => saveMaterials(then, true))
       return
     }
@@ -3867,6 +3888,17 @@ function BomFormWindow({
                   : 'One BOM for every colour ticked. Untick one and its lines are set aside, not lost.'}
               </p>
             )}
+            {/* Some of a saved BOM's colours made differently: a BOM of their own, started from this one. */}
+            {/* A BOM made before colours were recorded has none ticked, yet is every colour's: the style's colours, then. */}
+            {current && onSeparate && !forSample && (colours.length ? colours : styleColours).length > 1 && can('masters', 'create') && (
+              <button
+                type="button"
+                className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-primary hover:underline"
+                onClick={() => setSeparating(true)}
+              >
+                <Split size={13} /> Make a separate BOM for some colours…
+              </button>
+            )}
             {/* Many set aside at once (Choose colours): one line for them all, not a line each. */}
             {setAsideList.length > 3 && (
               <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-dashed border-border px-2.5 py-1.5 text-xs text-muted-foreground">
@@ -4867,7 +4899,20 @@ function BomFormWindow({
         </div>
       )}
 
+      {/* A separate BOM for some colours: what it is, and when orders start using it. */}
+      {step === 1 && !current && copyFromId && (
+        <div className="flex items-start gap-2.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2.5 text-sm" data-separate-note>
+          <Info size={15} className="mt-0.5 shrink-0 text-primary" />
+          <p className="text-foreground">
+            A separate BOM for <b>{colours.join(', ') || 'the colours picked'}</b>
+            {copyFromVersion ? `, copied from v${copyFromVersion}` : ''}. It is saved as a draft: orders keep using
+            {copyFromVersion ? ` v${copyFromVersion}` : ' the BOM they have'} for these colours until you approve it, and approving it moves
+            them off that one.
+          </p>
+        </div>
+      )}
       {step === 1 && !current && <BomReusePanel key={copyVersion} ref={reuseRef} styleId={styleId} color={color} colours={colours} source={copySource} disabled={saving} onCopy={loadSource}
+        openOn={copyFromId ?? null}
         planCopy={planCopy} target={{ styleCode: style?.code ?? null, garment: style?.category ?? null, colours }} onUseExisting={onUseExisting}
         itemLabels={Object.fromEntries(items.map(i => [i.id, { name: i.name, shade: itemShade(i), unit: i.uom?.symbol, category: [i.category?.parent?.name, i.category?.name].filter(Boolean).join(' / ') }]))}
         processLabels={Object.fromEntries(departments.map(d => [d.id, d.name]))}
@@ -5024,6 +5069,25 @@ function BomFormWindow({
           initialValues={{ ...(addingProcess.typed ? { name: addingProcess.typed } : {}), isActive: true }}
           title="Process"
           columns={3}
+        />
+      )}
+      {separating && current && onSeparate && (
+        <BomSeparateDialog
+          bom={{ version: current.version, status: current.status, style: style ? { code: style.code } : current.style ?? null }}
+          colours={colours.length ? colours : styleColours}
+          layer="z-[90]"
+          onClose={() => setSeparating(false)}
+          onPick={(picked) => {
+            // Never dropped quietly: changes not saved here are asked about first.
+            const unsaved =
+              baseline !== null &&
+              (materialsKey(lines, baseSizeId, routingId, colours) !== baseline.materials ||
+                costingKey(costRows) !== baseline.costing ||
+                notes.trim() !== baseline.notes.trim())
+            if (unsaved && !confirm('This BOM has changes that are not saved. Leave them and start the separate BOM?')) return
+            setSeparating(false)
+            onSeparate(current, picked)
+          }}
         />
       )}
       {editingStyle && styleId && (
