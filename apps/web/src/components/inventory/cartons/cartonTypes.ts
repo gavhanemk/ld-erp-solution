@@ -2,7 +2,7 @@
 export interface Carton {
   id: string
   code: string
-  status: 'PACKED' | 'DISPATCHED' | 'OPENED'
+  status: 'PACKED' | 'DISPATCHED' | 'OPENED' | 'OPEN' | 'EMPTY'
   store: { id: string; name: string }
   order: { id: string; soNumber: string; poRef: string | null; customer: string | null } | null
   challan: { id: string; dcNumber: string; status: string } | null
@@ -15,6 +15,14 @@ export interface Carton {
   packedBy: string | null
   createdAt: string
   pieces: number
+  /** Taken out since it was packed, and still inside (barcodes Phase 3). */
+  out?: number
+  inside?: number
+  grossKg?: number | null
+  netKg?: number | null
+  packedAtStep?: boolean
+  /** Its place in the order's cartons, on a label. */
+  position?: number
   items: Array<{
     itemId: string
     code: string
@@ -24,7 +32,7 @@ export interface Carton {
     style: string | null
     styleName: string | null
     grade: string
-    sizes: Array<{ sizeId: string; code: string; qty: number }>
+    sizes: Array<{ sizeId: string; code: string; qty: number; out?: number; inside?: number }>
     pieces: number
   }>
 }
@@ -55,6 +63,8 @@ export const STATUS_LABEL: Record<Carton['status'], { label: string; cls: string
   PACKED: { label: 'In store', cls: 'badge-success' },
   DISPATCHED: { label: 'Dispatched', cls: 'badge-info' },
   OPENED: { label: 'Opened', cls: 'badge-neutral' },
+  OPEN: { label: 'Open', cls: 'badge-warning' },
+  EMPTY: { label: 'Empty', cls: 'badge-neutral' },
 }
 
 /** "38×5 · 40×10": an item's sizes in a carton. */

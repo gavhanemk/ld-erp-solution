@@ -192,6 +192,18 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
         ) : (
           <>For any buyer</>
         )}
+        {c.position ? (
+          <>
+            <br />
+            Carton <b>{c.position}</b> of the order
+          </>
+        ) : null}
+        {c.items.length > 0 && c.items.every((it) => it.grade === 'B') && (
+          <>
+            <br />
+            <b style={{ fontSize: '11pt', letterSpacing: '0.08em' }}>GRADE B</b>
+          </>
+        )}
       </div>
       <table className="ct-table">
         <thead>
@@ -227,6 +239,8 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
       <div className="ct-foot">
         <span>
           {c.store.name} · packed {day(c.createdAt)}
+          {c.grossKg != null ? ` · gross ${c.grossKg} kg` : ''}
+          {c.netKg != null ? ` · net ${c.netKg} kg` : ''}
           {c.notes ? ` · ${c.notes}` : ''}
         </span>
         <span className="ct-total">{c.pieces} pcs</span>

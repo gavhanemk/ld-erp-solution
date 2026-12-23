@@ -55,10 +55,11 @@ export function PackCartonDialog({ onClose, onDone }: { onClose: () => void; onD
     }
     setStock(null)
     api
-      .get<{ data: StockItem[] }>(`/fg-cartons/stock?warehouseId=${storeId}`)
+      // A job-work order's carton holds the customer's own goods: their stock is listed (barcodes Phase 3).
+      .get<{ data: StockItem[] }>(`/fg-cartons/stock?warehouseId=${storeId}${soId ? `&soId=${soId}` : ''}`)
       .then((r) => setStock(r.data))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not load the stock.'))
-  }, [storeId])
+  }, [storeId, soId])
 
   const order = orders.find((o) => o.soId === soId) ?? null
   // Packed for an order: only its items.

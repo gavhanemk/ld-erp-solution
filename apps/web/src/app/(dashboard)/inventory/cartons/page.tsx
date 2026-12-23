@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertTriangle, Boxes, CheckCircle2, Loader2, PackageOpen, Printer, Search, Truck, X } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, Boxes, CheckCircle2, Loader2, PackageMinus, PackageOpen, Printer, Search, Truck, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Scanner } from '@/components/packages/Scanner'
@@ -11,6 +11,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { openPrintTab } from '@/components/packages/packageTypes'
 import { PackCartonDialog } from '@/components/inventory/cartons/PackCartonDialog'
 import { PackAtStepDialog } from '@/components/inventory/cartons/PackAtStepDialog'
+import { TakeOutDialog } from '@/components/inventory/cartons/TakeOutDialog'
+import { MoveCartonDialog } from '@/components/inventory/cartons/MoveCartonDialog'
 import { printCartons, sizesLine, STATUS_LABEL, type Carton, type CartonOrder } from '@/components/inventory/cartons/cartonTypes'
 
 /*
@@ -103,6 +105,9 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
   const [q, setQ] = useState('')
   const [packing, setPacking] = useState(false)
   const [opening, setOpening] = useState<Carton | null>(null)
+  // Beside today's Open (barcodes Phase 3): take some pieces out, or move the carton whole.
+  const [takingOut, setTakingOut] = useState<Carton | null>(null)
+  const [moving, setMoving] = useState<Carton | null>(null)
   const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
   const mayPack = can('inventory', 'create')
@@ -145,6 +150,7 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
           <option value="PACKED">In store ({counts.PACKED ?? 0})</option>
           <option value="DISPATCHED">Dispatched ({counts.DISPATCHED ?? 0})</option>
           <option value="OPENED">Opened ({counts.OPENED ?? 0})</option>
+          <option value="EMPTY">Empty ({counts.EMPTY ?? 0})</option>
           <option value="ALL">All</option>
         </SmartSelect>
         <div className="border-border bg-secondary flex h-9 min-w-60 flex-1 items-center gap-2 rounded-lg border px-3">
@@ -236,21 +242,36 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
                         </div>
                       ))}
                     </td>
-                    <td className="whitespace-nowrap text-right font-semibold tabular-nums">{c.pieces}</td>
+                    <td className="whitespace-nowrap text-right font-semibold tabular-nums">
+                      {c.pieces}
+                      {(c.out ?? 0) > 0 && (
+                        <div className="text-muted-foreground text-xs font-normal">
+                          {c.out} out · {c.inside} inside
+                        </div>
+                      )}
+                    </td>
                     <td className="whitespace-nowrap">
                       <span className={`badge ${st.cls}`}>{st.label}</span>
                       {c.challan && <div className="text-muted-foreground mt-0.5 font-mono text-xs">{c.challan.dcNumber}</div>}
                     </td>
                     <td className="whitespace-nowrap text-right">
-                      {c.status === 'PACKED' && (
+                      {(c.status === 'PACKED' || c.status === 'OPEN') && (
                         <>
                           <button className="btn-ghost p-1.5" title="Print its sticker" onClick={() => printCartons([c.id], openPrintTab())} aria-label={`Print ${c.code}`}>
                             <Printer size={15} />
                           </button>
                           {!c.challan && can('inventory', 'edit') && (
-                            <button className="btn-ghost p-1.5" title="Open the carton: its pieces back loose" onClick={() => setOpening(c)} aria-label={`Open ${c.code}`}>
-                              <PackageOpen size={15} />
-                            </button>
+                            <>
+                              <button className="btn-ghost p-1.5" title="Take some pieces out" onClick={() => setTakingOut(c)} aria-label={`Take out of ${c.code}`}>
+                                <PackageMinus size={15} />
+                              </button>
+                              <button className="btn-ghost p-1.5" title="Move the carton to another store" onClick={() => setMoving(c)} aria-label={`Move ${c.code}`}>
+                                <ArrowRightLeft size={15} />
+                              </button>
+                              <button className="btn-ghost p-1.5" title="Open the carton: its pieces back loose" onClick={() => setOpening(c)} aria-label={`Open ${c.code}`}>
+                                <PackageOpen size={15} />
+                              </button>
+                            </>
                           )}
                         </>
                       )}
@@ -261,6 +282,28 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
             </tbody>
           </table>
         </div>
+      )}
+      {takingOut && (
+        <TakeOutDialog
+          carton={takingOut}
+          onClose={() => setTakingOut(null)}
+          onDone={(message) => {
+            setTakingOut(null)
+            onDone({ message })
+            void load()
+          }}
+        />
+      )}
+      {moving && (
+        <MoveCartonDialog
+          carton={moving}
+          onClose={() => setMoving(null)}
+          onDone={(message) => {
+            setMoving(null)
+            onDone({ message })
+            void load()
+          }}
+        />
       )}
       {packing && (
         <PackCartonDialog

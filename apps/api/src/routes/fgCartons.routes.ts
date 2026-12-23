@@ -75,6 +75,12 @@ function shape(c: CartonFull) {
     packedBy: c.createdBy?.name ?? null,
     createdAt: c.createdAt,
     pieces,
+    // Taken out since it was packed, and what is still inside (barcodes Phase 3).
+    out: c.lines.reduce((t, l) => t + l.outQty, 0),
+    inside: c.lines.reduce((t, l) => t + l.qty - l.outQty, 0),
+    grossKg: c.grossKg == null ? null : Number(c.grossKg),
+    netKg: c.netKg == null ? null : Number(c.netKg),
+    packedAtStep: c.packedAtStep,
     items: [...items.values()],
   }
 }
@@ -85,7 +91,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const status = str('status') || 'PACKED'
   const q = str('q')
   const where: Prisma.FgCartonWhereInput = {
-    ...(status !== 'ALL' ? { status: status as 'PACKED' } : {}),
+    // In store: sealed, or open with pieces still inside (barcodes Phase 3).
+    ...(status === 'PACKED' ? { status: { in: ['PACKED', 'OPEN'] } } : status !== 'ALL' ? { status: status as 'PACKED' } : {}),
     ...(str('warehouseId') ? { warehouseId: str('warehouseId') } : {}),
     ...(str('soId') ? { soId: str('soId') } : {}),
     ...(q
@@ -103,7 +110,8 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma.fgCarton.findMany({ where, include: cartonInclude, orderBy: { createdAt: 'desc' }, take: 300 }),
     prisma.fgCarton.groupBy({ by: ['status'], _count: { _all: true } }),
   ])
-  res.json({ success: true, data: rows.map(shape), counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])) })
+  const byStatus: Record<string, number> = Object.fromEntries(counts.map((c) => [c.status, c._count._all]))
+  res.json({ success: true, data: rows.map(shape), counts: { ...byStatus, PACKED: (byStatus.PACKED ?? 0) + (byStatus.OPEN ?? 0) } })
 })
 
 /**
@@ -306,7 +314,8 @@ router.get('/scan/:code', requirePermission(MODULE, 'view'), async (req, res) =>
   const c = await prisma.fgCarton.findFirst({ where: { code: { in: cartonCodeCandidates(raw) } }, include: cartonInclude })
   if (!c) throw new AppError(`No carton with the code ${raw.trim().toUpperCase()}. Check the sticker.`, 404, 'NOT_FOUND')
   // Packed, taken out and inside, and what happened to it (barcodes Phase 3, §8.6).
-  res.json({ success: true, data: { ...shape(c), contents: await cartonContents(prisma, c.id) } })
+  const [contents, tags] = await Promise.all([cartonContents(prisma, c.id), prisma.garment.count({ where: { cartonId: c.id, status: 'PACKED' } })])
+  res.json({ success: true, data: { ...shape(c), contents, tags } })
 })
 
 /** Carton stickers to print: the company, and each carton's buyer, order and contents. */
@@ -315,9 +324,10 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   if (!ids.length) throw new AppError('Choose the cartons to print', 400, 'NO_IDS')
   const [company, rows] = await Promise.all([
     prisma.company.findFirst({ select: { name: true, logoUrl: true, stickerLinkAddress: true } }),
-    prisma.fgCarton.findMany({ where: { id: { in: ids }, status: 'PACKED' }, include: cartonInclude, orderBy: { code: 'asc' } }),
+    prisma.fgCarton.findMany({ where: { id: { in: ids }, status: { in: ['PACKED', 'OPEN'] } }, include: cartonInclude, orderBy: { code: 'asc' } }),
   ])
-  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: company?.stickerLinkAddress ?? null, cartons: rows.map(shape) } })
+  const cartons = await Promise.all(rows.map(async (c) => ({ ...shape(c), position: await positionInOrder(prisma, c.id) })))
+  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: company?.stickerLinkAddress ?? null, cartons } })
 })
 
 router.post('/printed', requirePermission(MODULE, 'view'), async (req, res) => {
