@@ -3896,8 +3896,8 @@ function BomFormWindow({
               <p className="form-help flex items-start gap-1.5" data-separate-hint>
                 <Split size={12} className="mt-0.5 shrink-0" aria-hidden />
                 <span>
-                  Some colours made differently? Untick them to give them a BOM of their own, or save this one first and use{' '}
-                  <b className="font-semibold text-foreground">Make a separate BOM for some colours…</b>
+                  <b className="font-semibold text-foreground">Need a different BOM for some colours?</b> Untick them here, or save this
+                  BOM first and then click <b className="font-semibold text-foreground">Make a separate BOM for some colours</b>.
                 </span>
               </p>
             )}
