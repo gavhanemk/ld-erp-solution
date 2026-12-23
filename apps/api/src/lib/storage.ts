@@ -199,6 +199,33 @@ export async function signedDownloadUrl(path: string): Promise<string> {
 }
 
 /**
+ * A stored file's bytes, for the server to use itself (the tech pack reader
+ * sends a file on to an AI model). The browser never goes through this: it is
+ * given a signed link. Read whole, so a caller that may meet a large file asks
+ * how big it is (statObject, or the row) before calling this.
+ */
+export async function readObjectBytes(path: string): Promise<{ bytes: Buffer; mimeType: string | null }> {
+  if (localStorageActive()) {
+    const { stream, mimeType } = await openLocalObject(path)
+    try {
+      const chunks: Buffer[] = []
+      for await (const chunk of stream) chunks.push(chunk as Buffer)
+      return { bytes: Buffer.concat(chunks), mimeType }
+    } finally {
+      stream.destroy()
+    }
+  }
+  // A plain GET with the service key answers with the file itself.
+  try {
+    const res = await storageFetch(`/object/${BUCKET}/${objectKey(path)}`, { signal: AbortSignal.timeout(60_000) })
+    return { bytes: Buffer.from(await res.arrayBuffer()), mimeType: res.headers.get('content-type') }
+  } catch (err) {
+    if (err instanceof AppError) throw err
+    throw new AppError('File storage did not send the file. Try again.', 502, 'STORAGE_FAILED')
+  }
+}
+
+/**
  * Confirms the file is really in the bucket, and how big it actually is.
  *
  * The browser reports both, and the browser is not to be believed: the row

@@ -61,6 +61,7 @@ model SampleRequest {
   closeOuts   SampleCloseOut[]
   charges     SampleCharge[]
   techPacks   SampleTechPack[]
+  techPackReads SampleTechPackRead[]
   @@index([state, createdAt])
   @@index([styleId])
   @@index([deletedAt])
@@ -291,6 +292,33 @@ model SampleTechPack {
   @@map("sample_tech_packs")
 }
 
+/// One AI read of a buyer's tech pack file (LD-550). Every read is kept, so it
+/// can be opened again for free and set beside what the person accepted: `result`
+/// is the checked answer, `applied` what Fill wrote (each value with its target
+/// and the value it replaced). Read again adds a row; a read is filled once.
+/// A file's reads go when the file is detached, and a request's when it is deleted.
+model SampleTechPackRead {
+  id            String           @id @default(cuid())
+  requestId     String
+  request       SampleRequest    @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  attachmentId  String
+  attachment    SampleAttachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  model         String
+  result        Json
+  checklistDone Json             @default("[]")
+  applied       Json?
+  costUsd       Decimal?         @db.Decimal(10, 6)
+  seconds       Int
+  readById      String
+  readByName    String
+  createdAt     DateTime         @default(now())
+  appliedAt     DateTime?
+  appliedByName String?
+  @@index([requestId])
+  @@index([attachmentId, createdAt])
+  @@map("sample_tech_pack_reads")
+}
+
 /// Sample pieces sent to the buyer on a Sample Delivery Challan (the SDC
 /// series): which colours and sizes, how and to whom (DISPATCH). Samples are
 /// not stock and not a sale: nothing moves and nothing is billed. Cancelled
@@ -483,6 +511,8 @@ model SampleAttachment {
   createdAt    DateTime @default(now())
   /// A made tech pack version that keeps this file (never removed while it does).
   techPack     SampleTechPack?
+  /// The AI reads of this file; they go when it is detached.
+  reads        SampleTechPackRead[]
   @@index([requestId])
   @@index([roundId])
   @@map("sample_attachments")

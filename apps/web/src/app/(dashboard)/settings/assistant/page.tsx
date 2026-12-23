@@ -6,6 +6,7 @@ import { ApiError } from '@/lib/api'
 import { settingsApi, type AiProvider, type AiSettings } from '@/lib/settingsApi'
 import { Field, LoadingRow, Notice, SaveBar, SettingsCard, ToggleRow } from '@/components/settings/ui'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { TechPackReaderCard } from '@/components/settings/TechPackReaderCard'
 
 /**
  * The assistant.
@@ -16,7 +17,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
  * string is present, and the assistant is limited by the asking person's own
  * permissions rather than by a switch on this page.
  */
-export default function AssistantSettingsPage() {
+function AssistantSettings() {
   const [settings, setSettings] = useState<AiSettings | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -332,5 +333,19 @@ export default function AssistantSettingsPage() {
 
       <SaveBar saving={saving} />
     </form>
+  )
+}
+
+/**
+ * The reader's card saves on its own, so it sits beside the assistant's form,
+ * not inside it: a form cannot hold another, and pressing Enter in the reader's
+ * key box must not save the assistant.
+ */
+export default function AssistantSettingsPage() {
+  return (
+    <div className="space-y-5">
+      <AssistantSettings />
+      <TechPackReaderCard />
+    </div>
   )
 }

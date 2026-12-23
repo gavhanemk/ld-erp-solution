@@ -209,6 +209,25 @@ export interface AiSettings {
   permissionScoped: boolean
 }
 
+/**
+ * The tech pack reader's card: its own OpenRouter key, model and switch, apart
+ * from the assistant's. The key never comes back, only its last four characters.
+ */
+export interface ReaderSettings {
+  configured: boolean
+  keyHint: string | null
+  source: 'settings' | 'environment' | 'none'
+  enabled: boolean
+  /** A model id pinned by hand; null means Auto. */
+  pinned: string | null
+  /** What Auto last picked, or null before its first pick. perTechPackUsd is an estimate for one 5-page tech pack. */
+  auto: { id: string; name: string; perTechPackUsd: number; checkedAt: string } | null
+  /** Set when the pinned model has left OpenRouter's list, so Auto is what reads. */
+  pinNote: string | null
+  /** The models a tech pack can be read with; empty when OpenRouter could not be reached. */
+  models: { id: string; name: string; perTechPackUsd: number }[]
+}
+
 /** Where attachments are kept. The key itself never comes back, only its last four characters. */
 export interface StorageSettings {
   configured: boolean
@@ -344,6 +363,18 @@ export const settingsApi = {
     // box would report on a configuration the server is not using.
     test: () =>
       api.post<{ success: boolean; message: string; model?: string }>('/settings/ai/test', {}),
+
+    /** The tech pack reader's card. Every save answers with the whole card again. */
+    reader: {
+      get: () => api.get<Single<ReaderSettings>>('/settings/ai/reader'),
+      update: (patch: { apiKey?: string; pinned?: string | null; enabled?: boolean }) =>
+        api.patch<Single<ReaderSettings>>('/settings/ai/reader', patch),
+      /** Picks Auto again now instead of waiting out the day. */
+      check: () => api.post<Single<ReaderSettings>>('/settings/ai/reader/check', {}),
+      /** Asks OpenRouter about the saved key; creditUsd is null when the key has no spending limit. */
+      test: () =>
+        api.post<{ success: boolean; message: string; creditUsd: number | null }>('/settings/ai/reader/test', {}),
+    },
   },
 
   storage: {

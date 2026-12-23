@@ -192,3 +192,122 @@ export function maskKey(key: string | null): string | null {
   if (!key) return null
   return key.length <= 4 ? '••••' : `••••••••${key.slice(-4)}`
 }
+
+/**
+ * The tech pack reader (LD-550): an AI model, reached through OpenRouter, that
+ * reads a buyer's tech pack PDF.
+ *
+ * It has its own key, model and switch and shares nothing with the chat
+ * assistant above: the chat can stay on OpenAI or Gemini while the reader uses
+ * OpenRouter, and turning one off never turns the other off. Its keys are kept
+ * in a separate list so the chat's query above never loads the OpenRouter key.
+ */
+/**
+ * What an OpenRouter key looks like: printable ASCII, no space. The key goes
+ * into a request header; one with a space, a line break or a letter outside
+ * Latin-1 makes the HTTP library refuse the header with an error that quotes
+ * it, so such a "key" is never used, and never saved.
+ */
+const READER_KEY_FORMAT = /^[\x21-\x7e]+$/
+export const isReaderKeyFormat = (key: string): boolean => READER_KEY_FORMAT.test(key)
+/** realKey, and fit to be sent; anything else counts as no key. The chat's keys keep realKey alone. */
+function readerKey(value: string | null | undefined): string | null {
+  const key = realKey(value)
+  return key && isReaderKeyFormat(key) ? key : null
+}
+
+const READER_KEYS = {
+  openrouterApiKey: 'ai.openrouterApiKey',
+  /** A model id from the reading list, or 'auto' (the default). */
+  techPackModel: 'ai.techPackModel',
+  /** The model Auto last picked, kept so every read does not ask OpenRouter again. */
+  techPackAutoModel: 'ai.techPackAutoModel',
+  techPackEnabled: 'ai.techPackEnabled',
+} as const
+
+/** A model the reader may use. Prices are US dollars per token, as OpenRouter gives them. */
+export interface ReaderModel {
+  id: string
+  name: string
+  promptPrice: number
+  completionPrice: number
+}
+
+export interface ReaderConfig {
+  apiKey: string | null
+  /** Where the key came from, so Settings can explain itself honestly. */
+  source: 'settings' | 'environment' | 'none'
+  /** A model id the admin pinned; null means Auto. */
+  pinned: string | null
+  /** What Auto last picked and when, or null if it has not picked yet. */
+  auto: (ReaderModel & { checkedAt: string }) | null
+  /** On by default, so nobody who adds a key then has to switch the reader on as well. */
+  enabled: boolean
+}
+
+let readerCache: { value: ReaderConfig; expiresAt: number } | null = null
+
+function keptAutoModel(raw: unknown): ReaderConfig['auto'] {
+  if (!raw || typeof raw !== 'object') return null
+  const m = raw as Record<string, unknown>
+  const { id, name, promptPrice, completionPrice, checkedAt } = m
+  // Anything half-written is the same as nothing kept: Auto then simply picks again.
+  if (typeof id !== 'string' || !id || typeof name !== 'string' || typeof checkedAt !== 'string') return null
+  if (typeof promptPrice !== 'number' || !Number.isFinite(promptPrice)) return null
+  if (typeof completionPrice !== 'number' || !Number.isFinite(completionPrice)) return null
+  return { id, name, promptPrice, completionPrice, checkedAt }
+}
+
+export async function getReaderConfig(force = false): Promise<ReaderConfig> {
+  if (!force && readerCache && readerCache.expiresAt > Date.now()) return readerCache.value
+
+  const rows = await prisma.appSetting.findMany({
+    where: { key: { in: Object.values(READER_KEYS) } },
+  })
+  const saved = new Map(rows.map((r) => [r.key, r.value]))
+
+  const stored = readerKey(saved.get(READER_KEYS.openrouterApiKey) as string | undefined)
+  const env = readerKey(process.env.OPENROUTER_API_KEY)
+  const pin = saved.get(READER_KEYS.techPackModel)
+
+  const value: ReaderConfig = {
+    apiKey: stored ?? env,
+    source: stored ? 'settings' : env ? 'environment' : 'none',
+    pinned: typeof pin === 'string' && pin.trim() && pin.trim() !== 'auto' ? pin.trim() : null,
+    auto: keptAutoModel(saved.get(READER_KEYS.techPackAutoModel)),
+    enabled: saved.get(READER_KEYS.techPackEnabled) !== false,
+  }
+
+  readerCache = { value, expiresAt: Date.now() + TTL_MS }
+  return value
+}
+
+export async function saveReaderConfig(
+  companyId: string,
+  patch: {
+    apiKey?: string | null
+    pinned?: string | null
+    auto?: ReaderConfig['auto']
+    enabled?: boolean
+  },
+): Promise<void> {
+  const writes: Array<[string, unknown]> = []
+
+  // A key pasted from an email or a page often carries a space or a line break;
+  // saved as it came, it would be sent that way and refused.
+  if (patch.apiKey !== undefined) writes.push([READER_KEYS.openrouterApiKey, patch.apiKey?.trim() || null])
+  // Auto is a word, not a missing value, so the stored setting says what it means.
+  if (patch.pinned !== undefined) writes.push([READER_KEYS.techPackModel, patch.pinned?.trim() || 'auto'])
+  if (patch.auto !== undefined) writes.push([READER_KEYS.techPackAutoModel, patch.auto])
+  if (patch.enabled !== undefined) writes.push([READER_KEYS.techPackEnabled, patch.enabled])
+
+  for (const [key, value] of writes) {
+    await prisma.appSetting.upsert({
+      where: { companyId_key: { companyId, key } },
+      update: { value: value as never },
+      create: { companyId, key, value: value as never },
+    })
+  }
+
+  readerCache = null
+}
