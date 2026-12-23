@@ -42,6 +42,7 @@ import {
   ChevronRight,
   MoreHorizontal,
   AlertTriangle,
+  Pencil,
   type LucideIcon,
 } from 'lucide-react'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
@@ -52,6 +53,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { MasterFormDialog } from '@/components/masters/MasterFormDialog'
+import { BomStyleEdit } from '@/components/masters/BomStyleEdit'
 import { itemFormFields, ITEM_TYPE_LABEL } from '@/components/masters/itemFormFields'
 import { withVariantPicker } from '@/components/masters/variantField'
 import { processFormFields } from '@/components/masters/processFormFields'
@@ -649,6 +651,9 @@ function BomFormWindow({
    * other, and goes into that line.
    */
   const [addingItem, setAddingItem] = useState<{ rowKey: number; typed: string } | null>(null)
+  // The style's own form, open over this one (23 Dec 2026): a style changed without closing the BOM.
+  const [editingStyle, setEditingStyle] = useState(false)
+  const mayEditStyle = can('masters', 'edit')
   const mayAddItem = can('masters', 'create')
   const [departments, setDepartments] = useState<DepartmentOption[]>([])
   // What the material lines' Process and the labour rows' Department offer: the
@@ -948,7 +953,12 @@ function BomFormWindow({
     if (styleSizeGroup) {
       void api
         .get<Paginated<SizeOption>>(`/masters/sizes?sizeGroupId=${styleSizeGroup}&limit=100&sort=sequence&order=asc`)
-        .then((r) => !cancelled && setStyleSizes(r.data))
+        .then((r) => {
+          if (cancelled) return
+          setStyleSizes(r.data)
+          // The style's size run changed (Edit style): a base size it no longer has is cleared, not kept pointing nowhere.
+          setBaseSizeId((b) => (b && !r.data.some((z) => z.id === b) ? '' : b))
+        })
         .catch(() => !cancelled && setStyleSizes([]))
     } else setStyleSizes([])
     void api
@@ -3528,9 +3538,22 @@ function BomFormWindow({
       <Section icon={Shirt} title="Style and colours">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div>
-            <label className="form-label" htmlFor="bom-style">
-              Style<span className="ml-0.5 text-red-400">*</span>
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="form-label" htmlFor="bom-style">
+                Style<span className="ml-0.5 text-red-400">*</span>
+              </label>
+              {/* The style's form over this one: a colour or size added there shows here, the BOM kept as it is. */}
+              {style && mayEditStyle && (
+                <button
+                  type="button"
+                  className="text-primary hover:bg-primary/10 -mt-1 mb-1 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-medium"
+                  onClick={() => setEditingStyle(true)}
+                  title={`Open ${style.code} in Masters → Styles without closing this BOM`}
+                >
+                  <Pencil size={12} /> Edit style
+                </button>
+              )}
+            </div>
             <SmartSelect
               id="bom-style"
               className={field}
@@ -4731,6 +4754,35 @@ function BomFormWindow({
           initialValues={{ ...(addingProcess.typed ? { name: addingProcess.typed } : {}), isActive: true }}
           title="Process"
           columns={3}
+        />
+      )}
+      {editingStyle && styleId && (
+        <BomStyleEdit
+          styleId={styleId}
+          onClose={() => setEditingStyle(false)}
+          onSaved={(saved) => {
+            // The style as it now is, in this BOM's list: its colours, size run, brand and garment type.
+            setStyles((list) =>
+              list.map((s) =>
+                s.id === saved.id
+                  ? {
+                      ...s,
+                      code: String(saved.code ?? s.code),
+                      name: String(saved.name ?? s.name),
+                      colors: Array.isArray(saved.colors) ? (saved.colors as string[]) : s.colors,
+                      sizeGroupId: (saved.sizeGroupId as string | null | undefined) ?? null,
+                      brand: (saved.brand as StyleOption['brand']) ?? null,
+                      category: (saved.category as string | null | undefined) ?? null,
+                    }
+                  : s,
+              ),
+            )
+            // A colour added on the style arrives unticked: the BOM's colours are the ones already picked.
+            defaultedFor.current = styleId
+            // Its garment type may have changed, and with it the routing the style follows.
+            setRoutingReload((n) => n + 1)
+            setEditingStyle(false)
+          }}
         />
       )}
       {addingItem && (
