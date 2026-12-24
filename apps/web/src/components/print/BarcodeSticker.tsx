@@ -124,7 +124,7 @@ export function BarcodeSticker({ s }: { s: StickerFace }) {
 export const BARCODE_STICKER_CSS = `
   /* A sticker made outside live says TEST in its corner (24 Dec 2026). */
   .bl { position: relative; }
-  .bl-test { position: absolute; top: 1.2mm; right: 1.5mm; background: #000; color: #fff; font: 800 8pt Arial, Helvetica, sans-serif; letter-spacing: .08em; padding: .4mm 1.6mm; border-radius: 1mm; }
+  .bl-test { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; font: 900 46pt Arial, Helvetica, sans-serif; letter-spacing: .18em; color: transparent; -webkit-text-stroke: 1.1pt #000; transform: rotate(-12deg); }
   .bl-sheet { width: 297mm; height: 210mm; margin: 0 auto 12px; background: #fff; display: grid;
               grid-template-columns: repeat(3, 99mm); grid-template-rows: repeat(3, 70mm); box-sizing: border-box; }
   .bl { box-sizing: border-box; width: 99mm; height: 70mm; padding: 4.5mm 4mm 3mm 4.5mm; overflow: hidden; color: #000; background: #fff;
