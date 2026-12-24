@@ -335,9 +335,9 @@ async function database() {
         const moves = await import('../apps/api/src/services/garmentMove.service')
         if (sealedTag) {
           const onChallan = await refuses(() => moves.addToChallan(tx, { soId: so.id, code: sealedTag }, user.id))
-          check(`sealed tag: ${sealedTag} scanned onto a challan by itself → refused, saying it is sealed in a carton`, /sealed in a carton/.test(onChallan.message), onChallan)
+          check(`sealed tag: ${sealedTag} scanned onto a challan by itself → refused, saying it is sealed in carton ${'code' in c2 ? c2.code : ''}`, 'code' in c2 && onChallan.message.includes(`sealed in carton ${c2.code}`), onChallan)
           const scrap = await refuses(() => moves.requestScrap(tx, { codes: [sealedTag], reason: 'torn at the seam' }, user.id))
-          check(`sealed tag: ${sealedTag} written off by itself → refused, saying it is sealed in a carton`, scrap.code === 'CANNOT_SCRAP' && /sealed in a carton/.test(scrap.message), scrap)
+          check(`sealed tag: ${sealedTag} written off by itself → refused, saying it is sealed in carton ${'code' in c2 ? c2.code : ''}`, scrap.code === 'CANNOT_SCRAP' && 'code' in c2 && scrap.message.includes(`sealed in carton ${c2.code}`), scrap)
         }
         const c3 = await close(tx, carton([{ grade: 'A', qty: 2 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
         if ('cartonId' in c3) {

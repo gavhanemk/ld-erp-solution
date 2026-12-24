@@ -6,7 +6,7 @@ import { dispatchChallan, loadOpenOrder, writeChallan } from '../routes/challan.
 import { createAdjustment, createTransfer } from '../routes/inventory.routes'
 import { createCreditNote } from '../routes/creditNote.routes'
 import { event } from './garmentHooks.service'
-import { assertLoadedMatches, rebuildDispatchChallan } from './fgCarton.service'
+import { addCartonToChallan, assertLoadedMatches, cartonCodeCandidates, looksLikeCarton, rebuildDispatchChallan } from './fgCarton.service'
 
 /*
  * Garments moved by scanning: onto a challan and out, to another store, back
@@ -23,6 +23,7 @@ const garmentSelect = {
   id: true,
   code: true,
   status: true,
+  carton: { select: { code: true } },
   grade: true,
   itemId: true,
   sizeId: true,
@@ -57,7 +58,7 @@ async function lockPieces(tx: Prisma.TransactionClient, codes: string[]): Promis
 /** Why a piece cannot move now, or null when it can. */
 function blocker(g: Piece, ownChallan?: string): string | null {
   // Sealed in a carton (barcodes Phase 3): it goes with its carton, or is taken out of it first.
-  if (g.status === 'PACKED') return `${label(g)} is sealed in a carton: take it out of the carton first.`
+  if (g.status === 'PACKED') return `${label(g)} is sealed in ${g.carton ? `carton ${g.carton.code}` : 'a carton'}: take it out of the carton first.`
   if (g.status === 'DISPATCHED') return `${label(g)} was despatched on ${g.dc?.dcNumber ?? 'a challan'}${g.dc?.dispatchedAt ? ` on ${day(g.dc.dispatchedAt)}` : ''}.`
   if (g.status === 'SCRAPPED') return `${label(g)} was written off.`
   if (g.status === 'VOID') return `${g.code}'s tag was withdrawn.`
@@ -154,6 +155,20 @@ export async function removeFromChallan(tx: Prisma.TransactionClient, dcId: stri
  * Dispatching a scanned challan: refused unless its lines are exactly the
  * pieces scanned onto it, so stock drops by those pieces and nothing else.
  */
+/**
+ * One scan onto a challan (Cartons → Dispatch): a carton's code, or a piece's tag. A code that looks like a carton's
+ * is read as one, so a mistyped carton number says so.
+ */
+export async function scanOntoChallan(tx: Prisma.TransactionClient, data: { soId: string; dcId?: string | null; code: string }, userId: string) {
+  const carton = await tx.fgCarton.findFirst({ where: { code: { in: cartonCodeCandidates(data.code) } }, select: { id: true } })
+  if (carton || looksLikeCarton(data.code)) {
+    const c = await addCartonToChallan(tx, data, userId)
+    return { dcId: c.dcId, code: c.carton.code }
+  }
+  const p = await addToChallan(tx, data, userId)
+  return { dcId: p.dcId, code: p.piece.code }
+}
+
 export async function dispatchScanned(
   tx: Prisma.TransactionClient,
   dcId: string,

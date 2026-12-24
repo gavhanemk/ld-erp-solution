@@ -532,7 +532,13 @@ async function loadedOn(tx: Prisma.TransactionClient, dcId: string) {
  * A draft challan's lines written again from everything loaded on it — cartons and loose pieces together. With
  * nothing left on it, the empty draft is cancelled rather than left sitting.
  */
-export async function rebuildDispatchChallan(tx: Prisma.TransactionClient, dcId: string, userId: string): Promise<{ cartons: number; loose: number; emptied: boolean }> {
+export async function rebuildDispatchChallan(
+  tx: Prisma.TransactionClient,
+  dcId: string,
+  userId: string,
+  /** A carton was just taken off: with none left, its carton count no longer stands. */
+  opts: { cartonOff?: boolean } = {},
+): Promise<{ cartons: number; loose: number; emptied: boolean }> {
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId } })
   const loaded = await loadedOn(tx, dcId)
   if (!loaded.cartons && !loaded.loose) {
@@ -556,8 +562,8 @@ export async function rebuildDispatchChallan(tx: Prisma.TransactionClient, dcId:
       vehicleNumber: dc.vehicleNumber,
       lrNumber: dc.lrNumber,
       eWayBillNumber: dc.eWayBillNumber,
-      // Cartons loaded count themselves; a challan of loose pieces keeps the number typed for it.
-      cartons: loaded.cartons || dc.cartons,
+      // Cartons loaded count themselves; a challan of loose pieces keeps the number typed for it, not one its cartons left.
+      cartons: loaded.cartons || (opts.cartonOff ? null : dc.cartons),
       packingNote: dc.packingNote,
       notes: dc.notes,
       lines: linesOf(order, loaded.pieces),
@@ -633,8 +639,26 @@ export async function removeCartonFromChallan(tx: Prisma.TransactionClient, dcId
   if (!c || c.dcId !== dcId) throw new AppError(`That carton is not on ${dc.dcNumber}.`, 400, 'NOT_ON')
   await tx.fgCarton.update({ where: { id: c.id }, data: { dcId: null, loadedAt: null } })
   // The rest stays on it (cartons and loose pieces); with nothing left the draft goes.
-  const { emptied } = await rebuildDispatchChallan(tx, dcId, userId)
+  const { emptied } = await rebuildDispatchChallan(tx, dcId, userId, { cartonOff: true })
   return { emptied, dcNumber: dc.dcNumber, code: c.code }
+}
+
+/**
+ * Cartons free to load for an order (Cartons → Dispatch's pick list): packed for it, or for no order, holding only its
+ * items and something still inside, and of its side — a job-work order that customer's goods, an own order ours.
+ */
+export async function cartonsFreeFor(db: Prisma.TransactionClient, soId: string) {
+  const order = await db.salesOrder.findUnique({ where: { id: soId }, select: { isJobWork: true, customerId: true, lines: { select: { itemId: true } } } })
+  if (!order) throw new AppError('Sales order not found', 404, 'NOT_FOUND')
+  const onOrder = new Set(order.lines.map((l) => l.itemId).filter(Boolean) as string[])
+  const side = order.isJobWork ? { ownership: 'CUSTOMER_OWNED' as const, ownerCustomerId: order.customerId } : { ownership: 'OWNED' as const }
+  const rows = await db.fgCarton.findMany({
+    where: { status: { in: ['PACKED', 'OPEN'] }, dcId: null, ...side, OR: [{ soId }, { soId: null }], lines: { some: { itemId: { in: [...onOrder] } } } },
+    include: cartonInclude,
+    orderBy: { code: 'asc' },
+    take: 500,
+  })
+  return rows.filter((c) => c.lines.every((l) => onOrder.has(l.itemId)) && c.lines.some((l) => l.qty > l.outQty))
 }
 
 /** The loaded challan sent: its lines must still be what its cartons hold. */
@@ -659,7 +683,8 @@ export async function dispatchCartons(
       vehicleNumber: data.vehicleNumber?.trim().toUpperCase() || dc.vehicleNumber,
       transporter: data.transporter?.trim() || dc.transporter,
       lrNumber: data.lrNumber?.trim() || dc.lrNumber,
-      cartons: cartons.length,
+      // Blank for a challan of loose pieces only, not 0.
+      cartons: cartons.length || dc.cartons || null,
     },
   })
   await dispatchChallan(tx, dcId, userId)

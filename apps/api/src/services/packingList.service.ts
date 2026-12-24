@@ -11,7 +11,7 @@ import { looseOnChallan } from './fgCartonHooks.service'
  */
 
 type Db = Prisma.TransactionClient
-type Row = { style: string; itemCode: string; color: string | null; size: string; qty: number }
+type Row = { style: string; itemCode: string; color: string | null; size: string; qty: number; grade?: string }
 
 export type PackingListDoc = {
   number: string | null
@@ -45,17 +45,18 @@ function entry(c: CartonRow, n: number, of: number): PackingListDoc['cartons'][n
   const opened = c.lines.some((l) => l.outQty > 0)
   const rows = c.lines
     .filter((l) => l.qty > l.outQty)
-    .map((l) => ({ style: l.item.style?.code ?? '', itemCode: l.item.code, color: l.item.color, size: l.size.code, qty: l.qty - l.outQty }))
+    .map((l) => ({ style: l.item.style?.code ?? '', itemCode: l.item.code, color: l.item.color, size: l.size.code, qty: l.qty - l.outQty, grade: l.grade }))
   return { n, of, code: c.code, grade: c.lines[0]?.grade ?? 'A', grossKg: opened ? null : kg(c.grossKg), netKg: opened ? null : kg(c.netKg), rows, pieces: rows.reduce((t, r) => t + r.qty, 0) }
 }
 
-/** Totals by style, colour and size, and of cartons, pieces and weights. */
+/** Totals by style, colour, size and grade (B is billed apart), and of cartons, pieces and weights. */
 function totalsOf(cartons: PackingListDoc['cartons'], loose: PackingListDoc['loose']): PackingListDoc['totals'] {
   const by = new Map<string, Row>()
-  for (const r of [...cartons.flatMap((c) => c.rows), ...loose]) {
-    const k = `${r.style}|${r.itemCode}|${r.size}`
+  for (const r of [...cartons.flatMap((c) => c.rows.map((x) => ({ ...x, grade: x.grade ?? c.grade }))), ...loose]) {
+    const grade = r.grade ?? 'A'
+    const k = `${r.style}|${r.itemCode}|${r.size}|${grade}`
     const had = by.get(k)
-    by.set(k, { style: r.style, itemCode: r.itemCode, color: r.color, size: r.size, qty: (had?.qty ?? 0) + r.qty })
+    by.set(k, { style: r.style, itemCode: r.itemCode, color: r.color, size: r.size, qty: (had?.qty ?? 0) + r.qty, grade })
   }
   return {
     cartons: cartons.length,
@@ -70,7 +71,8 @@ function totalsOf(cartons: PackingListDoc['cartons'], loose: PackingListDoc['loo
 export async function draftPackingList(db: Db, where: { soId?: string; moId?: string }): Promise<PackingListDoc> {
   if (!where.soId && !where.moId) throw new AppError('Pick the order.', 400, 'NO_ORDER')
   const all = await db.fgCarton.findMany({
-    where: where.soId ? { soId: where.soId } : { moId: where.moId },
+    // The order's own cartons, and store cartons (packed for no order) already loaded on its draft challan.
+    where: where.soId ? { OR: [{ soId: where.soId }, { soId: null, dc: { soId: where.soId, status: 'DRAFT' } }] } : { moId: where.moId },
     orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
     select: { ...cartonSelect, status: true },
   })
@@ -132,9 +134,11 @@ export async function issuePackingList(tx: Db, dcId: string, userId: string): Pr
   if (!draft) return null
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcDate: true, soId: true } })
   const plNumber = await nextDocumentNumber(tx, 'PL', dc.dcDate)
+  // Filed in the year its number is from: the company's own year start, as the number series reads it.
+  const company = await tx.company.findFirst({ select: { fyStartMonth: true } })
   const doc: PackingListDoc = { ...draft, number: plNumber, status: 'ISSUED' }
   await tx.packingList.create({
-    data: { plNumber, financialYear: financialYearOf(dc.dcDate), dcId, soId: dc.soId, snapshot: doc as unknown as Prisma.InputJsonValue, issuedById: userId },
+    data: { plNumber, financialYear: financialYearOf(dc.dcDate, company?.fyStartMonth ?? 4), dcId, soId: dc.soId, snapshot: doc as unknown as Prisma.InputJsonValue, issuedById: userId },
   })
   return { plNumber }
 }

@@ -393,8 +393,9 @@ function DispatchCartons({ onDone }: { onDone: (d: Done) => void }) {
     try {
       const r = await api.delete<{ message: string; data: Loading | null }>(`/fg-cartons/dispatch/${load.dcId}/cartons/${cartonId}`)
       setLoad(r.data)
+      // Nothing left, so the draft went: said as news, not as an error.
       if (!r.data) {
-        setError(r.message)
+        onDone({ message: r.message })
         await refresh()
       }
       await loadAvailable(soId)
@@ -414,7 +415,7 @@ function DispatchCartons({ onDone }: { onDone: (d: Done) => void }) {
       if (r.data) setLoad((await api.get<{ data: Loading }>(`/fg-cartons/dispatch/${load.dcId}`)).data)
       else {
         setLoad(null)
-        setError(r.message)
+        onDone({ message: r.message })
         await refresh()
       }
       await loadAvailable(soId)

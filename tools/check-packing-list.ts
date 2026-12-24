@@ -38,7 +38,8 @@ async function main() {
   const { balanceOf, recordMovement: recordMovementFn } = await import('../apps/api/src/services/stock.service')
   const cartons = await import('../apps/api/src/services/fgCarton.service')
   const moves = await import('../apps/api/src/services/garmentMove.service')
-  const { closeCarton } = await import('../apps/api/src/services/fgCartonPack.service')
+  const { closeCarton, undoCarton } = await import('../apps/api/src/services/fgCartonPack.service')
+  const { readFileSync } = await import('node:fs')
   const { approvedBom } = await import('./testBom')
   // Loaded here, so the checks that need it fail one by one while it is missing.
   const pl = await import('../apps/api/src/services/packingList.service').catch((e: Error) => {
@@ -66,6 +67,16 @@ async function main() {
     'trace: a packing list issued then cancelled → "Packing list PL-2627-0001 issued" (2 cartons, 9 pcs on DC-2627-0009) and "… cancelled", on the despatch part',
     made.length === 2 && made.every((x) => x.phase === 'despatch') && made[0].title === 'Packing list PL-2627-0001 issued' && /2 cartons, 9 pcs on DC-2627-0009/.test(made[0].detail ?? '') && made[1].title === 'Packing list PL-2627-0001 cancelled',
     made,
+  )
+
+  const wipeSrc = readFileSync(new URL('../packages/database/prisma/seed-demo.ts', import.meta.url), 'utf8')
+  const at = (needle: string) => wipeSrc.indexOf(needle)
+  check(
+    'demo reset: packing lists go before challans, and finished-goods cartons (moves, lines, cartons) before orders and challans',
+    at('packingList.deleteMany') > -1 && at('packingList.deleteMany') < at('deliveryChallan.deleteMany') &&
+      at('fgCartonMove.deleteMany') > -1 && at('fgCartonLine.deleteMany') > -1 && at('fgCarton.deleteMany') > -1 &&
+      at('fgCarton.deleteMany') < at('manufacturingOrder.deleteMany') && at('fgCarton.deleteMany') < at('deliveryChallan.deleteMany'),
+    { packingList: at('packingList.deleteMany'), fgCarton: at('fgCarton.deleteMany'), mo: at('manufacturingOrder.deleteMany'), dc: at('deliveryChallan.deleteMany') },
   )
 
   try {
@@ -164,6 +175,8 @@ async function main() {
           await cartons.removeCartonFromChallan(tx, dc1, bId, user.id).catch(() => null)
           const afterB = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dc1 }, select: { status: true } })
           check('take one off: carton B off too → still a draft with the loose piece (1 pc)', afterB.status === 'DRAFT' && (await total(dc1)) === 1, { afterB, total: await total(dc1) })
+          const countB = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dc1 }, select: { cartons: true } })
+          check('carton count: with the last carton off, the challan no longer says it carries cartons (blank, not 2)', countB.cartons === null, countB)
           await moves.removeFromChallan(tx, dc1, looseTag.id, user.id).catch(() => null)
           const afterLoose = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dc1 }, select: { status: true } })
           check('take one off: the loose piece off as well → nothing left, the draft is cancelled', afterLoose.status === 'CANCELLED', afterLoose)
@@ -174,7 +187,7 @@ async function main() {
         const dc2 = 'dcId' in second ? second.dcId : ''
         const sealed = (await tagsOf(C.cartonId))[0]
         const sealedScan = dc2 ? await refuses(() => scan(sealed.code, dc2)) : { message: 'no challan' }
-        check(`refusals: ${sealed.code}, still sealed in ${C.code}, scanned → refused, naming it`, /sealed in a carton/.test(sealedScan.message) && sealedScan.message.includes(sealed.code), sealedScan)
+        check(`refusals: ${sealed.code}, still sealed in ${C.code}, scanned → refused, naming the tag and its carton`, /sealed in carton/.test(sealedScan.message) && sealedScan.message.includes(sealed.code) && sealedScan.message.includes(C.code), sealedScan)
         const other = await order(`B${stamp}`, 5)
         const foreign = await tx.fgCarton.create({
           data: { code: `CT-ZZ${stamp}`, warehouseId: store.id, soId: other.id, createdById: user.id, lines: { create: [{ itemId: fg.id, sizeId: S1.id, grade: 'A', qty: 1 }] } },
@@ -296,6 +309,20 @@ async function main() {
         const openLinks = dc2 ? await tx.traceLink.count({ where: { parentKind: 'CARTON', eventType: 'DISPATCH', eventId: dc2, reversedAt: null } }) : -1
         const backEvents = await tx.garmentEvent.count({ where: { type: 'PACKED', referenceType: 'FG_CARTON', notes: { contains: 'Back in its carton' }, garment: { cartonId: { in: [aId, bId] } } } })
         check(`trace after cancel: ${A.code} and ${B.code} no longer show as sent on the challan, and their 8 tags read "Back in its carton"`, openLinks === 0 && backEvents === 8, { openLinks, backEvents })
+        // Tried, and always put back: a carton undone is gone for good.
+        const tries = async (run: () => Promise<unknown>) => {
+          await tx.$executeRawUnsafe('SAVEPOINT tries')
+          try {
+            await run()
+            return { message: 'not refused' } as { code?: string; message: string }
+          } catch (e) {
+            return { code: (e as { code?: string }).code, message: (e as Error).message }
+          } finally {
+            await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT tries')
+          }
+        }
+        const undoA = await tries(() => undoCarton(tx, aId, 'packed wrong', user.id))
+        check(`undo: ${A.code} went out on a challan since cancelled (its packing list names it) → it can't be undone, WAS_DISPATCHED`, undoA.code === 'WAS_DISPATCHED', undoA)
 
         // Loose has one meaning: a tag back from the customer still names its carton, and scanned loose onto a challan with a carton it is on the list.
         const plMod = pl as unknown as { challanPackingList?: (db: unknown, dcId: string) => Promise<Doc | null> } | null
@@ -357,6 +384,7 @@ async function main() {
         const sentD = dcD ? await refuses(() => cartons.dispatchCartons(tx, dcD, {}, user.id)) : { message: 'no challan' }
         const realloc = dcD ? await tx.stockReallocation.findFirst({ where: { dcId: dcD }, select: { number: true } }) : null
         const dOut = await tx.fgCarton.findUniqueOrThrow({ where: { id: D.cartonId }, select: { status: true, brandId: true } })
+        const dTagsOut = await tx.garment.count({ where: { cartonId: D.cartonId, brandId: dShare ?? 'none' } })
         check(
           `central carton ${D.code} of 3 tagged pieces, on an order of our own brand: dispatched, moved to the brand${realloc ? ` (${realloc.number})` : ''}`,
           !!dShare && sentD.message === 'not refused' && !!realloc && dOut.status === 'DISPATCHED' && dOut.brandId === dShare,
@@ -366,6 +394,58 @@ async function main() {
         const dBack = await tx.fgCarton.findUniqueOrThrow({ where: { id: D.cartonId }, select: { status: true, brandId: true, dcId: true } })
         const dTags = await tx.garment.count({ where: { cartonId: D.cartonId, status: 'PACKED', dcId: null } })
         check(`…and cancelled: ${D.code} back on central stock, sealed, its 3 tags back inside`, cancelD.message === 'not refused' && dBack.status === 'PACKED' && dBack.brandId === null && dBack.dcId === null && dTags === 3, { cancelD, dBack, dTags })
+        check(`…its 3 tags went with it: on the brand while dispatched, back on central stock after the cancel`, dTagsOut === 3 && (await tx.garment.count({ where: { cartonId: D.cartonId, brandId: null } })) === 3, { dTagsOut })
+
+        // ── The owner's "fix all" (24 Dec): the review's small items ──
+        const scanOnto = ((moves as { scanOntoChallan?: unknown }).scanOntoChallan ?? missing) as (tx: unknown, d: { soId: string; dcId?: string | null; code: string }, userId: string) => Promise<{ dcId: string; code: string }>
+        // 3. A mistyped carton code gets the carton message.
+        const typo = await refuses(() => scanOnto(tx, { soId: so.id, dcId: null, code: 'CT-999999' }, user.id))
+        check('scan box: a mistyped carton code CT-999999 → "No carton with the code CT-999999. Check the sticker."', typo.code === 'NOT_FOUND' && /No carton with the code CT-999999/.test(typo.message), typo)
+        // 4. The pick list offers only cartons of the order's side: ours for our order.
+        await recordMovementFn(tx, { itemId: fg.id, warehouseId: store.id, sizeId: S1.id, grade: 'A', transactionType: 'ADJUSTMENT', direction: 'IN', qty: 1, unitRate: 250, referenceType: 'ZZTEST', referenceId: `zz-own-${stamp}`, brandId: dShare })
+        const ours = await tx.fgCarton.create({ data: { code: `CT-ZO${stamp}`, warehouseId: store.id, ownership: 'OWNED', brandId: dShare, createdById: user.id, lines: { create: [{ itemId: fg.id, sizeId: S1.id, grade: 'A', qty: 1 }] } }, select: { id: true, code: true } })
+        const theirs = await tx.fgCarton.create({
+          data: { code: `CT-ZC${stamp}`, warehouseId: store.id, ownership: 'CUSTOMER_OWNED', ownerCustomerId: customer.id, createdById: user.id, lines: { create: [{ itemId: fg.id, sizeId: S1.id, grade: 'A', qty: 1 }] } },
+          select: { code: true },
+        })
+        const freeFor = ((cartons as { cartonsFreeFor?: unknown }).cartonsFreeFor ?? missing) as (db: unknown, soId: string) => Promise<Array<{ code: string }>>
+        const free = await freeFor(tx, so.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        check(
+          `pick list: our order is offered our store carton ${ours.code}, not the customer's ${theirs.code}`,
+          Array.isArray(free) && free.some((c) => c.code === ours.code) && !free.some((c) => c.code === theirs.code),
+          Array.isArray(free) ? free.map((c) => c.code) : free,
+        )
+        // 5. The draft packing list has store cartons loaded on the order's draft challan. 2. Its totals keep grades apart.
+        await tx.fgCarton.create({ data: { code: `CT-ZB${stamp}`, warehouseId: store.id, soId: so.id, ownership: 'OWNED', createdById: user.id, lines: { create: [{ itemId: fg.id, sizeId: S1.id, grade: 'B', qty: 1 }] } } })
+        const onO = await scanOnto(tx, { soId: so.id, dcId: null, code: ours.code }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const dcO = 'dcId' in onO ? onO.dcId : ''
+        const draftO = (await draftOf(tx, { soId: so.id })) as Doc & { totals: { bySize: Array<{ itemCode: string; size: string; qty: number; grade?: string }> } }
+        check(`draft packing list: the store carton ${ours.code}, loaded on the order's draft challan, is on it`, !!dcO && draftO.cartons.some((c) => c.code === ours.code), { onO, cartons: draftO.cartons.map((c) => c.code) })
+        const rowsOf = draftO.totals.bySize.filter((r) => r.itemCode === fg.code && r.size === S1.code)
+        check('totals by size keep grade B apart: one row for grade A, one for grade B (1 pc)', rowsOf.length === 2 && rowsOf.some((r) => r.grade === 'B' && r.qty === 1), rowsOf)
+        // 8. The list's financial year is the company's own, as its number's.
+        if (dcO) await cartons.dispatchCartons(tx, dcO, {}, user.id)
+        const fy = dcO
+          ? await tries(async () => {
+              await tx.packingList.deleteMany({ where: { dcId: dcO } })
+              await tx.company.updateMany({ data: { fyStartMonth: 1 } })
+              await tx.deliveryChallan.update({ where: { id: dcO }, data: { dcDate: new Date('2027-02-10T06:00:00Z') } })
+              await issue(tx, dcO, user.id)
+              const row = await tx.packingList.findUniqueOrThrow({ where: { dcId: dcO }, select: { plNumber: true, financialYear: true } })
+              throw Object.assign(new Error(`${row.plNumber} filed in ${row.financialYear}`), { code: row.financialYear === '2728' && row.plNumber.includes('-2728-') ? 'SAME_YEAR' : 'OTHER_YEAR' })
+            })
+          : { message: 'no challan' }
+        check("financial year: with the company's year starting in January, a February 2027 list is numbered and filed in 2728", fy.code === 'SAME_YEAR', fy)
+        // 1. A loose-only challan dispatched from Cartons → Dispatch says no cartons (blank, not 0).
+        const lo = await scanOnto(tx, { soId: so.id, dcId: null, code: looseTag.code }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const loDc = 'dcId' in lo ? lo.dcId : ''
+        if (loDc) await cartons.dispatchCartons(tx, loDc, {}, user.id).catch((e: Error) => console.log(`  (loose dispatch: ${e.message})`))
+        const loNow = loDc ? await tx.deliveryChallan.findUniqueOrThrow({ where: { id: loDc }, select: { status: true, cartons: true } }) : null
+        check('carton count: a challan of one loose piece dispatched from Cartons → Dispatch says no cartons (blank, not 0)', loNow?.status === 'DISPATCHED' && loNow.cartons === null, { lo, loNow })
+        // A customer's sealed carton in the same store is their goods: it does not hold back our central stock.
+        const againD = await scanOnto(tx, { soId: so.id, dcId: null, code: D.code }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const sentAgain = 'dcId' in againD ? await refuses(() => cartons.dispatchCartons(tx, againD.dcId, {}, user.id)) : { message: againD.error }
+        check(`our central stock: ${D.code} (central, 3) dispatched although the customer's ${theirs.code} is sealed in the same store`, sentAgain.message === 'not refused', sentAgain)
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 20_000 },

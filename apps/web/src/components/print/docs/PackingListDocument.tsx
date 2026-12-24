@@ -12,7 +12,7 @@ import { Code128 } from '@/components/packages/Code128'
  * number; the one issued at dispatch has its own (PL-2627-0001), as it was then.
  */
 
-type Row = { style: string; itemCode: string; color: string | null; size: string; qty: number }
+type Row = { style: string; itemCode: string; color: string | null; size: string; qty: number; grade?: string }
 
 /** What GET /fg-cartons/packing-lists/:id and /fg-cartons/packing-list?soId= return as `list`, and the challan print as `packingList`. */
 export interface PackingListPrint {

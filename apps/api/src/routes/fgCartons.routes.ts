@@ -10,12 +10,12 @@ import { readyToPack, sendsFromHand } from '../services/floor.service'
 import { isLastStep } from '../services/route.service'
 import { getPrintHeader } from '../lib/printData'
 import { draftPackingList, packingListDoc } from '../services/packingList.service'
-import { addToChallan as addPieceToChallan } from '../services/garmentMove.service'
+import { scanOntoChallan } from '../services/garmentMove.service'
 import { looseOnChallan } from '../services/fgCartonHooks.service'
 import { ownBrandOrder } from '../services/garment.service'
 import {
-  addCartonToChallan,
   cartonCodeCandidates,
+  cartonsFreeFor,
   cartonInclude,
   dispatchCartons,
   cartonContents,
@@ -391,16 +391,7 @@ router.get('/dispatch/orders', requirePermission('sales', 'view'), async (_req, 
 router.get('/dispatch/available', requirePermission('sales', 'view'), async (req, res) => {
   const soId = typeof req.query.soId === 'string' ? req.query.soId : ''
   if (!soId) throw new AppError('Pick the order.', 400, 'NO_ORDER')
-  const order = await prisma.salesOrder.findUnique({ where: { id: soId }, select: { lines: { select: { itemId: true } } } })
-  if (!order) throw new AppError('Sales order not found', 404, 'NOT_FOUND')
-  const onOrder = new Set(order.lines.map((l) => l.itemId).filter(Boolean) as string[])
-  const rows = await prisma.fgCarton.findMany({
-    where: { status: { in: ['PACKED', 'OPEN'] }, dcId: null, OR: [{ soId }, { soId: null }], lines: { some: { itemId: { in: [...onOrder] } } } },
-    include: cartonInclude,
-    orderBy: { code: 'asc' },
-    take: 500,
-  })
-  res.json({ success: true, data: rows.filter((c) => c.lines.every((l) => onOrder.has(l.itemId))).map(shape).filter((c) => c.inside > 0) })
+  res.json({ success: true, data: (await cartonsFreeFor(prisma, soId)).map(shape) })
 })
 
 /** What is loaded on a challan: its cartons in loading order (1, 2, …) with what is inside, its loose pieces, and pieces by size. */
@@ -445,18 +436,7 @@ router.get('/dispatch/:dcId', requirePermission('sales', 'view'), async (req, re
 /** A scan onto the challan: a carton's code, or a piece's tag (loose, not sealed in a carton). */
 router.post('/dispatch/scan', requirePermission('sales', 'create'), async (req: AuthRequest, res) => {
   const data = z.object({ soId: z.string().min(1, 'Pick the order'), dcId: z.string().nullable().optional(), code: z.string().trim().min(1) }).parse(req.body)
-  const r = await prisma.$transaction(
-    async (tx) => {
-      const carton = await tx.fgCarton.findFirst({ where: { code: { in: cartonCodeCandidates(data.code) } }, select: { id: true } })
-      if (carton) {
-        const c = await addCartonToChallan(tx, data, req.user!.id)
-        return { dcId: c.dcId, code: c.carton.code }
-      }
-      const p = await addPieceToChallan(tx, data, req.user!.id)
-      return { dcId: p.dcId, code: p.piece.code }
-    },
-    { timeout: 60_000, maxWait: 20_000 },
-  )
+  const r = await prisma.$transaction((tx) => scanOntoChallan(tx, data, req.user!.id), { timeout: 60_000, maxWait: 20_000 })
   res.json({ success: true, message: `${r.code} on the challan.`, data: await loading(r.dcId) })
 })
 

@@ -753,6 +753,17 @@ export async function returnShares(
  * brands first, approved. Cancelling the challan puts the move back.
  */
 
+/** Tags sealed in cartons that change share go with them, each with its event (barcodes Phase 4). */
+async function cartonTagsTo(tx: Tx, cartonCodes: string[], m: { from: Share; to: Share; referenceId: string; number: string; notes: string; userId: string | null }) {
+  if (!cartonCodes.length) return
+  const tags = await tx.garment.findMany({ where: { carton: { code: { in: cartonCodes } }, brandId: m.from }, select: { id: true } })
+  if (!tags.length) return
+  await tx.garment.updateMany({ where: { id: { in: tags.map((t) => t.id) } }, data: { brandId: m.to } })
+  await tx.garmentEvent.createMany({
+    data: tags.map((t) => ({ garmentId: t.id, type: 'EARMARKED' as const, referenceType: 'STOCK_REALLOCATION', referenceId: m.referenceId, referenceNumber: m.number, notes: m.notes, createdById: m.userId })),
+  })
+}
+
 /** The pieces of one item, size and grade a challan's cartons and scanned tags carry, by share. */
 async function loadedByShare(tx: Tx, dcId: string, k: { itemId: string; sizeId: string | null; grade: string }) {
   const cartons = await tx.fgCarton.findMany({
@@ -780,6 +791,8 @@ async function sealedElsewhere(tx: Tx, k: { itemId: string; warehouseId: string;
     WHERE c.status::text IN ('PACKED', 'OPEN') AND l."itemId" = ${k.itemId} AND c."warehouseId" = ${k.warehouseId}
       AND l."sizeId" = ${k.sizeId} AND l.grade = ${k.grade}
       AND c."brandId" IS NOT DISTINCT FROM ${brandId}::text
+      -- Our own goods only: a customer's sealed carton is theirs, not our stock held back (as the stock guard reads it).
+      AND c.ownership::text = 'OWNED' AND c."ownerCustomerId" IS NULL
       AND (c."dcId" IS NULL OR c."dcId" <> ${dcId})`
   return round3(Number(row?.qty ?? 0))
 }
@@ -870,7 +883,7 @@ export async function dispatchShare(
         if (sealed > 0.0005) {
           const codes = (
             await tx.fgCarton.findMany({
-              where: { status: 'PACKED', warehouseId: a.dc.warehouseId, OR: [{ dcId: null }, { dcId: { not: a.dc.id } }], lines: { some: { itemId: a.itemId, sizeId: a.sizeId ?? undefined, grade: a.grade } } },
+              where: { status: { in: ['PACKED', 'OPEN'] }, ownership: 'OWNED', warehouseId: a.dc.warehouseId, OR: [{ dcId: null }, { dcId: { not: a.dc.id } }], lines: { some: { itemId: a.itemId, sizeId: a.sizeId ?? undefined, grade: a.grade } } },
               select: { code: true },
               orderBy: { code: 'asc' },
               take: 7,
@@ -935,6 +948,7 @@ export async function dispatchShare(
     // Central cartons on the challan become the brand's with their pieces.
     const cartonCodes = loaded.cartons.filter((c) => c.brandId === null).map((c) => c.code)
     if (cartonCodes.length) await tx.fgCarton.updateMany({ where: { code: { in: cartonCodes } }, data: { brandId: brand } })
+    await cartonTagsTo(tx, cartonCodes, { from: null, to: brand, referenceId: doc.id, number, notes: `Central stock → ${brandName}, in its carton`, userId: a.userId })
     // Carton codes ride in the line's codes beside any stickers: a reversal names them.
     await tx.stockReallocationLine.update({ where: { id: doc.lines[0].id }, data: { unitRate: r.unitRate, packageCodes: cartonCodes, garmentCodes: r.garmentCodes } })
     moved = { number, qty: fromCentral }
@@ -961,6 +975,8 @@ export async function reverseChallanMoves(tx: Tx, dcId: string, userId: string, 
       const tags = l.garmentCodes.length
         ? await tx.garment.findMany({ where: { code: { in: l.garmentCodes }, status: 'IN_STOCK', brandId: doc.toBrandId, warehouseId: doc.warehouseId }, select: { code: true } })
         : []
+      // Tags sealed in its cartons first, so the move below does not count them among the brand's loose tags.
+      await cartonTagsTo(tx, l.packageCodes, { from: doc.toBrandId, to: null, referenceId: doc.id, number: `${doc.number}-R`, notes: `${reason}, in its carton`, userId })
       await moveShare(tx, {
         itemId: l.itemId,
         warehouseId: doc.warehouseId,
