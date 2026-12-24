@@ -268,7 +268,9 @@ async function database() {
 
         // ── Named bundles (24 Dec 2026, the owner: "every packed piece must come from a named bundle") ──
         const all = await bundlesNow()
-        const [B1, B2] = all
+        // Which bundle took the 2 B-grade pieces follows the floor's row order: B1 is the one that did, B2 the other.
+        const B1 = all.find((b) => b.b > 0) ?? all[0]
+        const B2 = all.find((b) => b !== B1) ?? all[1]
         check(
           `bundles: ${B1?.code} 8 A + 2 B and ${B2?.code} 10 A, each its size ${S1.code}, colour and nothing left on the floor`,
           all.length === 2 && B1.a === 8 && B1.b === 2 && B2.a === 10 && B2.b === 0 && all.every((b) => b.sizeId === S1.id && b.size === S1.code && !!b.colour && b.floor === 0 && !b.cancelled),
