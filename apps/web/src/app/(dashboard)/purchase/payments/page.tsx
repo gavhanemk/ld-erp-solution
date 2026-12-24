@@ -20,11 +20,19 @@ import { api, ApiError, apiErrorMessage } from '@/lib/api'
 import { RecordPaymentDialog, type PayableBill } from '@/components/purchase/RecordPaymentDialog'
 import { BookPaymentDialog } from '@/components/purchase/BookPaymentDialog'
 import { PayAdvanceDialog } from '@/components/purchase/PayAdvanceDialog'
+import {
+  PayOldBillDialog,
+  oldBillAgeing,
+  oldBillPaid,
+  sameNumberText,
+  type OldBill,
+} from '@/components/purchase/PayOldBillDialog'
 import { SetOffAdvanceDialog } from '@/components/purchase/SetOffAdvanceDialog'
 import {
   AdvanceBillText,
   AdvanceSetOffsPanel,
   AdvancesWithSuppliers,
+  setOffAgainst,
   type AdvanceSetOff,
 } from '@/components/purchase/AdvanceSetOffs'
 import { BillFilesDialog, billFiles } from '@/components/purchase/BillDetail'
@@ -116,7 +124,14 @@ interface Payment {
   /** An advance — a payment with no bill: what is left of it, and the bills it is set off against (23 Dec 2026). */
   advanceLeft?: number
   advanceSetOffs?: AdvanceSetOff[]
+  /** A payment of an old bill from the old books (Part B, 24 Dec 2026): that bill's number. Never an advance. */
+  openingBillNo?: string | null
 }
+
+/** A payment with neither a purchase bill nor an old bill: an advance. */
+const isAdvancePayment = (p: Payment) => !p.invoice && !p.openingBillNo
+/** The old bill a payment paid, when it paid one. */
+const oldBillOf = (p: Payment) => (!p.invoice && p.openingBillNo ? p.openingBillNo : null)
 
 /** A supplier's advance still with them, from GET /purchase/payments/outstanding. */
 interface SupplierAdvance {
@@ -385,6 +400,12 @@ export default function SupplierPaymentsPage() {
   const [filesFor, setFilesFor] = useState<{ trail: BillTrail; label: string } | null>(null)
 
   const [bills, setBills] = useState<OutstandingBill[]>([])
+  /**
+   * Bills still unpaid from the old books (Supplier Old Bills Part B, 24 Dec
+   * 2026), listed after the purchase bills. Empty until old bills are brought
+   * in through Accounts → Opening — every part of the page is then as before.
+   */
+  const [oldBills, setOldBills] = useState<OldBill[]>([])
   const [summary, setSummary] = useState<Summary | null>(null)
   const [payments, setPayments] = useState<Payment[]>([])
 
@@ -400,6 +421,8 @@ export default function SupplierPaymentsPage() {
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [paying, setPaying] = useState<OutstandingBill | null>(null)
+  /** The old bill whose Pay window is open. */
+  const [payingOld, setPayingOld] = useState<OldBill | null>(null)
   const [booking, setBooking] = useState(false)
   const [payingAdvance, setPayingAdvance] = useState(false)
   /** Advances still with each supplier, for Outstanding (Supplier Advances, 23 Dec 2026). */
@@ -463,7 +486,9 @@ export default function SupplierPaymentsPage() {
         `Reverse ${p.paymentNumber}?
 
 ` +
-          `${owed} goes back on ${p.invoice?.billNumber ?? 'the supplier account'}. ` +
+          `${owed} goes back on ${
+            p.invoice?.billNumber ?? (oldBillOf(p) ? `old bill ${oldBillOf(p)}` : 'the supplier account')
+          }. ` +
           `The payment stays on the record, marked reversed — it is not deleted.`
       )
     ) {
@@ -512,7 +537,7 @@ export default function SupplierPaymentsPage() {
   }
 
   /** An advance with money left can be set off; one against a bill, reversed or used up cannot. */
-  const canSetOff = (p: Payment) => !p.invoice && p.status !== 'REVERSED' && Number(p.advanceLeft ?? 0) > 0
+  const canSetOff = (p: Payment) => isAdvancePayment(p) && p.status !== 'REVERSED' && Number(p.advanceLeft ?? 0) > 0
 
   /** The Actions menu of a payment: View / Print its voucher, Set off (an advance), Reverse, Delete. */
   const paymentActions = (p: Payment): RowAction[] => [
@@ -543,7 +568,7 @@ export default function SupplierPaymentsPage() {
             label: 'Delete',
             icon: <Trash2 size={14} />,
             danger: true,
-            onClick: () => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber, advance: !p.invoice }),
+            onClick: () => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber, advance: isAdvancePayment(p) }),
           },
         ]
       : []),
@@ -562,10 +587,13 @@ export default function SupplierPaymentsPage() {
     setError(null)
     try {
       const [owed, paid] = await Promise.all([
-        api.get<{ data: OutstandingBill[]; summary: Summary; advances?: SupplierAdvance[] }>('/purchase/payments/outstanding'),
+        api.get<{ data: OutstandingBill[]; summary: Summary; advances?: SupplierAdvance[]; oldBills?: OldBill[] }>(
+          '/purchase/payments/outstanding'
+        ),
         api.get<{ data: Payment[] }>('/purchase/payments'),
       ])
       setBills(owed.data)
+      setOldBills(owed.oldBills ?? [])
       setSummary(owed.summary)
       setAdvances(owed.advances ?? [])
       setPayments(paid.data)
@@ -599,10 +627,11 @@ export default function SupplierPaymentsPage() {
     const seen = new Map<string, string>()
     for (const b of bills) seen.set(b.supplier.id, b.supplier.name)
     for (const p of payments) seen.set(p.supplier.id, p.supplier.name)
+    for (const o of oldBills) seen.set(o.supplierId, o.supplierName)
     return [...seen]
       .map(([id, name]) => ({ id, name }))
       .sort((a, b) => a.name.localeCompare(b.name))
-  }, [bills, payments])
+  }, [bills, payments, oldBills])
 
   /**
    * Whether a timestamp falls inside the chosen range.
@@ -650,12 +679,35 @@ export default function SupplierPaymentsPage() {
         b.billNumber.localeCompare(a.billNumber, 'en', { numeric: true })
     )
 
+  /**
+   * The old bills the same filters leave, after the purchase bills and latest
+   * first like them, each with its ageing worked out as the server does a
+   * bill's. None while there are no old bills.
+   */
+  const visibleOld = oldBills
+    .map((o) => ({ ...o, ...oldBillAgeing(o) }))
+    .filter(
+      (o) =>
+        (!term || o.supplierName.toLowerCase().includes(term) || o.billNo.toLowerCase().includes(term)) &&
+        (!supplierId || o.supplierId === supplierId) &&
+        (!bucket || o.bucket === bucket) &&
+        inRange(o.billDate)
+    )
+    .sort(
+      (a, b) =>
+        b.billDate.localeCompare(a.billDate) ||
+        a.supplierName.localeCompare(b.supplierName) ||
+        b.billNo.localeCompare(a.billNo, 'en', { numeric: true })
+    )
+  /** Old bills owed, for their own tile: shown only when there are any. */
+  const oldTotal = Math.round(oldBills.reduce((s, o) => s + o.owed, 0) * 100) / 100
+
   const visiblePayments = payments.filter(
     (p) =>
       (!term ||
         p.supplier.name.toLowerCase().includes(term) ||
         p.paymentNumber.toLowerCase().includes(term) ||
-        (p.invoice?.billNumber ?? '').toLowerCase().includes(term) ||
+        (p.invoice?.billNumber ?? p.openingBillNo ?? '').toLowerCase().includes(term) ||
         (p.referenceNo ?? '').toLowerCase().includes(term) ||
         (p.chequeNo ?? '').toLowerCase().includes(term)) &&
       (!supplierId || p.supplier.id === supplierId) &&
@@ -686,11 +738,32 @@ export default function SupplierPaymentsPage() {
     { header: 'Status', value: (b) => b.status },
   ]
 
+  /**
+   * An old bill's cell under each of the outstanding sheet's headings (Part
+   * B), so the export holds what the list shows. Used only when old bills are
+   * on screen; without them the sheet is built exactly as before.
+   */
+  const OLD_CELL: Record<string, (o: (typeof visibleOld)[number]) => ReturnType<ExportColumn<OldBill>['value']>> = {
+    'Supplier Name': (o) => o.supplierName,
+    'Purchase Bill No': (o) => `Old bill ${o.billNo}`,
+    'Their Bill No.': () => '',
+    'PO No': () => '',
+    'Bill Date': (o) => asDate(o.billDate),
+    'Due Date': (o) => asDate(o.dueDate),
+    Ageing: (o) => o.bucket,
+    'Days Overdue': (o) => o.daysOverdue,
+    'Bill Total': (o) => o.billAmount,
+    'TDS on Bill': () => null,
+    Paid: (o) => oldBillPaid(o),
+    Outstanding: (o) => o.owed,
+    Status: (o) => (o.sameAsBill ? `Old bill — same number as ${o.sameAsBill.billNumber}` : 'Old bill'),
+  }
+
   const PAID_COLUMNS: ExportColumn<Payment>[] = [
     { header: 'Payment No.', value: (p) => p.paymentNumber },
     { header: 'Paid On', value: (p) => asDate(p.paymentDate) },
     { header: 'Supplier', value: (p) => p.supplier.name },
-    { header: 'Against Bill', value: (p) => p.invoice?.billNumber ?? '' },
+    { header: 'Against Bill', value: (p) => p.invoice?.billNumber ?? (oldBillOf(p) ? `Old bill ${oldBillOf(p)}` : '') },
     { header: 'Order No.', value: (p) => p.invoice?.po?.poNumber ?? '' },
     { header: 'Location', value: (p) => p.warehouse?.name ?? 'Head office' },
     { header: 'How Paid', value: (p) => MODE_LABEL[p.mode] ?? p.mode },
@@ -745,7 +818,7 @@ export default function SupplierPaymentsPage() {
     setError(null)
     try {
       const owed = tab === 'outstanding'
-      const count = owed ? visibleBills.length : visiblePayments.length
+      const count = owed ? visibleBills.length + visibleOld.length : visiblePayments.length
       if (count === 0) {
         setMessage(`Nothing to export — ${owed ? 'no bills' : 'no payments'} match these filters.`)
         return
@@ -753,7 +826,20 @@ export default function SupplierPaymentsPage() {
       // Two calls rather than one with a ternary inside it: the generic
       // binds to whichever branch TypeScript reads first, and the other list
       // is then the wrong type for its own columns.
-      if (owed) {
+      if (owed && visibleOld.length) {
+        // Old bills on screen (Part B): one sheet, the purchase bills then the old bills, under the same headings.
+        type Row = { bill: OutstandingBill; old?: undefined } | { bill?: undefined; old: (typeof visibleOld)[number] }
+        await downloadRows<Row>({
+          rows: [...visibleBills.map((bill) => ({ bill })), ...visibleOld.map((old) => ({ old }))],
+          columns: OWED_COLUMNS.map((c) => ({
+            header: c.header,
+            value: (r: Row) => (r.bill ? c.value(r.bill) : OLD_CELL[c.header]?.(r.old) ?? ''),
+          })),
+          name: 'supplier-outstanding',
+          sheet: 'Outstanding',
+          format,
+        })
+      } else if (owed) {
         await downloadRows({
           rows: visibleBills,
           columns: OWED_COLUMNS,
@@ -833,7 +919,7 @@ export default function SupplierPaymentsPage() {
       )}
 
       {tab === 'outstanding' && summary && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <div className={`grid grid-cols-2 gap-3 ${oldBills.length ? 'lg:grid-cols-5' : 'lg:grid-cols-4'}`}>
           <div className="glass-card p-3">
             <p className="text-muted-foreground text-xs">Bills outstanding</p>
             <p className="text-foreground mt-1 text-lg font-semibold">{summary.billCount}</p>
@@ -854,6 +940,20 @@ export default function SupplierPaymentsPage() {
               ₹{money(summary.overdueAmount)}
             </p>
           </div>
+          {/* Bills still unpaid from the old books (Part B): a tile of their own, only when there are
+            any — the four above stay purchase bills only. The full width on a phone. */}
+          {oldBills.length > 0 && (
+            <div className="glass-card col-span-2 p-3 lg:col-span-1">
+              <p className="text-muted-foreground text-xs">Old Bills</p>
+              <p className="text-foreground mt-1 text-lg font-semibold tabular-nums">
+                {oldBills.length}
+                <span className="text-muted-foreground mx-1.5 text-sm font-normal">
+                  {oldBills.length === 1 ? 'bill' : 'bills'} ·
+                </span>
+                ₹{money(oldTotal)}
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -862,7 +962,10 @@ export default function SupplierPaymentsPage() {
       {tab === 'outstanding' && (
         <AdvancesWithSuppliers
           advances={advances.filter(
-            (a) => (!supplierId || a.supplierId === supplierId) && bills.some((b) => b.supplier.id === a.supplierId)
+            (a) =>
+              (!supplierId || a.supplierId === supplierId) &&
+              (bills.some((b) => b.supplier.id === a.supplierId) ||
+                oldBills.some((o) => o.supplierId === a.supplierId && !o.sameAsBill))
           )}
           onSetOff={(id) => setSettingOff({ supplierId: id })}
         />
@@ -877,7 +980,7 @@ export default function SupplierPaymentsPage() {
           <div className="bg-secondary/60 flex shrink-0 gap-1 rounded-lg p-0.5" role="tablist">
             {(
               [
-                ['outstanding', 'Outstanding', bills.length],
+                ['outstanding', 'Outstanding', bills.length + oldBills.length],
                 ['history', 'Payments made', payments.length],
               ] as const
             ).map(([key, label, count]) => (
@@ -1017,7 +1120,7 @@ export default function SupplierPaymentsPage() {
 
             <span className="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">
               {tab === 'outstanding'
-                ? `${visibleBills.length} ${visibleBills.length === 1 ? 'bill' : 'bills'}`
+                ? `${visibleBills.length + visibleOld.length} ${visibleBills.length + visibleOld.length === 1 ? 'bill' : 'bills'}`
                 : `${visiblePayments.length} ${visiblePayments.length === 1 ? 'payment' : 'payments'}`}
             </span>
             {tab === 'history' && (
@@ -1034,14 +1137,14 @@ export default function SupplierPaymentsPage() {
         {loading ? (
           <p className="text-muted-foreground px-4 py-8 text-sm">Loading...</p>
         ) : tab === 'outstanding' ? (
-          visibleBills.length === 0 ? (
+          visibleBills.length === 0 && visibleOld.length === 0 ? (
             <div className="px-4 py-10 text-center">
               <IndianRupee size={22} className="text-muted-foreground mx-auto" />
               <p className="text-foreground mt-2 text-sm font-medium">
-                {bills.length === 0 ? 'Nothing is outstanding' : 'Nothing matches that'}
+                {bills.length === 0 && oldBills.length === 0 ? 'Nothing is outstanding' : 'Nothing matches that'}
               </p>
               <p className="text-muted-foreground mt-1 text-sm">
-                {bills.length === 0
+                {bills.length === 0 && oldBills.length === 0
                   ? 'Every purchase bill on the system is paid in full.'
                   : 'Clear the filters to see every bill that is still owed.'}
               </p>
@@ -1138,6 +1241,59 @@ export default function SupplierPaymentsPage() {
                           <BillTrailPanel billNumber={b.billNumber} po={b.po} lines={b.lines} />
                         </div>
                       )}
+                    </div>
+                  )
+                })}
+                {/* Old bills from the old books (Part B), after the purchase bills: no order, no receipts. */}
+                {visibleOld.map((o) => {
+                  const why = sameNumberText(o)
+                  return (
+                    <div key={`old-${o.supplierId}-${o.billNo}`} className="p-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-foreground font-medium leading-snug">{o.supplierName}</p>
+                          <div className="mt-1 flex flex-wrap items-center gap-2">
+                            <span className="text-foreground font-mono text-xs">{o.billNo}</span>
+                            <span className="badge-purple">Old Bill</span>
+                            <span className={bucketClass(o.bucket)}>
+                              {o.bucket}
+                              {o.daysOverdue > 0 ? ` · ${o.daysOverdue}d` : ''}
+                            </span>
+                          </div>
+                        </div>
+                        <span className="text-foreground shrink-0 text-right font-semibold tabular-nums">
+                          ₹{money(o.owed)}
+                        </span>
+                      </div>
+
+                      <dl className="mt-2.5 grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">
+                        <dt className="text-muted-foreground">PO No</dt>
+                        <dd className="text-muted-foreground min-w-0">—</dd>
+                        <dt className="text-muted-foreground">Bill Date</dt>
+                        <dd className="text-foreground min-w-0">{formatDate(o.billDate)}</dd>
+                        <dt className="text-muted-foreground">Due Date</dt>
+                        <dd className="text-foreground min-w-0">
+                          {o.dueDate ? formatDate(o.dueDate) : <span className="text-muted-foreground">—</span>}
+                        </dd>
+                        <dt className="text-muted-foreground">Bill total</dt>
+                        <dd className="text-foreground min-w-0 tabular-nums">₹{money(o.billAmount)}</dd>
+                        <dt className="text-muted-foreground">Paid</dt>
+                        <dd className="text-foreground min-w-0 tabular-nums">₹{money(oldBillPaid(o))}</dd>
+                      </dl>
+
+                      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                        {why ? (
+                          <span className="warn-text text-right text-xs leading-snug">{why}</span>
+                        ) : (
+                          <button
+                            type="button"
+                            className="btn-primary h-7 px-2.5 text-xs"
+                            onClick={() => setPayingOld(o)}
+                          >
+                            Pay
+                          </button>
+                        )}
+                      </div>
                     </div>
                   )
                 })}
@@ -1270,6 +1426,65 @@ export default function SupplierPaymentsPage() {
                         </Fragment>
                       )
                     })}
+                    {/* Old bills from the old books (Part B), after the purchase bills, in the same columns:
+                      no order and no receipts behind them, ageing from the due date or the bill date. */}
+                    {visibleOld.map((o, i) => {
+                      const why = sameNumberText(o)
+                      return (
+                        <tr
+                          key={`old-${o.supplierId}-${o.billNo}`}
+                          data-row
+                          tabIndex={visibleBills.length === 0 && i === 0 ? 0 : -1}
+                        >
+                          <td />
+                          <td>
+                            <div className="text-foreground max-w-[14rem] truncate" title={o.supplierName}>
+                              {o.supplierName}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="whitespace-nowrap">
+                              <span className="text-foreground font-mono text-xs">{o.billNo}</span>
+                              <span className="badge-purple ml-1.5 align-middle">Old Bill</span>
+                            </div>
+                            {/* Why there is no Pay, where "Theirs:" sits on a purchase bill — held narrow so
+                              the columns keep the widths they have without old bills. */}
+                            {why && <div className="warn-text mt-0.5 max-w-[10rem] text-[10px] leading-snug">{why}</div>}
+                          </td>
+                          <td className="col-full whitespace-nowrap text-xs">
+                            <span className="text-muted-foreground">—</span>
+                          </td>
+                          <td className="col-roomy whitespace-nowrap text-xs">{formatDate(o.billDate)}</td>
+                          <td className="col-roomy text-xs">
+                            {o.dueDate ? formatDate(o.dueDate) : <span className="text-muted-foreground">—</span>}
+                          </td>
+                          <td className="col-wide text-right tabular-nums">₹{money(o.billAmount)}</td>
+                          <td className="col-wide text-right tabular-nums">₹{money(oldBillPaid(o))}</td>
+                          <td className="text-foreground text-right font-medium tabular-nums">₹{money(o.owed)}</td>
+                          <td>
+                            <span className={bucketClass(o.bucket)}>
+                              {o.bucket}
+                              {o.daysOverdue > 0 ? ` · ${o.daysOverdue}d` : ''}
+                            </span>
+                          </td>
+                          <td className="col-roomy whitespace-nowrap">
+                            <span className="text-muted-foreground">—</span>
+                          </td>
+                          <td className="whitespace-nowrap text-right">
+                            {why ? null : (
+                              <button
+                                type="button"
+                                className="btn-primary h-7 px-2.5 text-xs"
+                                onClick={() => setPayingOld(o)}
+                                data-row-open
+                              >
+                                Pay
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1292,8 +1507,8 @@ export default function SupplierPaymentsPage() {
             <div className="list-cards divide-border divide-y">
               {visiblePayments.map((p) => {
                 const grns = p.invoice ? grnsOn(p.invoice) : []
-                /** An advance's set-offs open under it instead of a bill's receipts; a bill's payment has none. */
-                const setOffs = p.invoice ? [] : p.advanceSetOffs ?? []
+                /** An advance's set-offs open under it instead of a bill's receipts; a bill's (or an old bill's) payment has none. */
+                const setOffs = isAdvancePayment(p) ? p.advanceSetOffs ?? [] : []
                 const canExpand = grns.length > 0 || Boolean(p.invoice?.po?.attachments?.length) || setOffs.length > 0
                 const pOpen = expanded === p.id
                 return (
@@ -1327,6 +1542,10 @@ export default function SupplierPaymentsPage() {
                           >
                             {p.invoice.billNumber}
                           </a>
+                        ) : oldBillOf(p) ? (
+                          <span className="text-foreground">
+                            Old bill <span className="font-mono">{oldBillOf(p)}</span>
+                          </span>
                         ) : (
                           <AdvanceBillText left={Number(p.advanceLeft ?? 0)} reversed={p.status === 'REVERSED'} />
                         )}
@@ -1404,7 +1623,7 @@ export default function SupplierPaymentsPage() {
                     {canDelete && (
                       <button
                         className="btn-ghost mt-2 h-7 px-2 text-xs text-red-400"
-                        onClick={() => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber, advance: !p.invoice })}
+                        onClick={() => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber, advance: isAdvancePayment(p) })}
                         disabled={busy}
                       >
                         <Trash2 size={13} /> Delete
@@ -1478,10 +1697,12 @@ export default function SupplierPaymentsPage() {
                   <tbody>
                     {visiblePayments.map((p, i) => {
                       const grns = p.invoice ? grnsOn(p.invoice) : []
-                      /** An advance's set-offs open under it instead of a bill's receipts; a bill's payment has none. */
-                      const setOffs = p.invoice ? [] : p.advanceSetOffs ?? []
+                      /** An advance's set-offs open under it instead of a bill's receipts; a bill's (or an old bill's) payment has none. */
+                      const setOffs = isAdvancePayment(p) ? p.advanceSetOffs ?? [] : []
                       const canExpand = grns.length > 0 || Boolean(p.invoice?.po?.attachments?.length) || setOffs.length > 0
                       const pOpen = expanded === p.id
+                      /** A payment of an old bill: nothing opens under it — no order, no receipts, no set-offs. */
+                      const oldNo = oldBillOf(p)
                       const isCheque = p.mode === 'CHEQUE' || p.mode === 'PDC'
                       const dash = <span className="text-muted-foreground">—</span>
                       const cell = (key: string) => {
@@ -1507,6 +1728,10 @@ export default function SupplierPaymentsPage() {
                               >
                                 {p.invoice.billNumber}
                               </a>
+                            ) : oldNo ? (
+                              <span className="text-foreground">
+                                Old bill <span className="font-mono">{oldNo}</span>
+                              </span>
                             ) : (
                               <AdvanceBillText left={Number(p.advanceLeft ?? 0)} reversed={p.status === 'REVERSED'} />
                             )
@@ -1586,9 +1811,15 @@ export default function SupplierPaymentsPage() {
                                 title={
                                   p.invoice
                                     ? pOpen ? 'Hide receipts' : 'Show receipts and files'
-                                    : pOpen ? 'Hide set-offs' : 'Show the bills this advance is set off against'
+                                    : oldNo
+                                      ? 'An old bill from the old books has no receipts or files'
+                                      : pOpen ? 'Hide set-offs' : 'Show the bills this advance is set off against'
                                 }
-                                aria-label={`${pOpen ? 'Hide' : 'Show'} ${p.invoice ? 'receipts' : 'set-offs'} on ${p.paymentNumber}`}
+                                aria-label={
+                                  oldNo
+                                    ? `Nothing to show on ${p.paymentNumber}`
+                                    : `${pOpen ? 'Hide' : 'Show'} ${p.invoice ? 'receipts' : 'set-offs'} on ${p.paymentNumber}`
+                                }
                                 aria-expanded={pOpen}
                                 data-row-open
                               >
@@ -1680,6 +1911,19 @@ export default function SupplierPaymentsPage() {
         />
       )}
 
+      {payingOld && (
+        <PayOldBillDialog
+          bill={payingOld}
+          onClose={() => setPayingOld(null)}
+          onSaved={(msg) => {
+            setPayingOld(null)
+            setError(null)
+            setMessage(msg)
+            void load()
+          }}
+        />
+      )}
+
       {paying && (
         <RecordPaymentDialog
           bill={paying}
@@ -1713,9 +1957,10 @@ export default function SupplierPaymentsPage() {
       {removingSetOff && (
         <ReasonDialog
           title={`Remove the set-off of ₹${money(removingSetOff.setOff.amount)} against ${
-            removingSetOff.setOff.invoice?.billNumber ?? 'the bill'
+            removingSetOff.setOff.invoice?.billNumber ??
+            (removingSetOff.setOff.openingBillNo ? `old bill ${removingSetOff.setOff.openingBillNo}` : 'the bill')
           }?`}
-          description={`${removingSetOff.setOff.invoice?.billNumber ?? 'The bill'} is owed that amount again, and ${
+          description={`${setOffAgainst(removingSetOff.setOff) ?? 'The bill'} is owed that amount again, and ${
             removingSetOff.payment.paymentNumber
           } has it back to set off.`}
           confirmLabel="Remove"

@@ -10,6 +10,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { money, todayValue } from '@/components/purchase/paymentFields'
 import { ordersOf, type PayableRow } from '@/components/purchase/BookPaymentDialog'
+import { sameNumberText, type OldBill } from '@/components/purchase/PayOldBillDialog'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
 
 /** An advance with money left on it, as GET /purchase/payments/advances gives it. */
@@ -41,6 +42,8 @@ const dayOf = (iso: string) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 const amountId = (billId: string) => `so-amount-${billId}`
+/** An old bill's box, by its place in the list: a bill number can hold characters an id should not. */
+const oldAmountId = (n: number) => `so-old-amount-${n}`
 
 /** The bill's order is the advance's order: the advance was paid towards exactly these goods. */
 const onOrder = (b: SetOffBill, advance: OpenAdvance | null) =>
@@ -76,6 +79,10 @@ export function SetOffAdvanceDialog({
   const [amounts, setAmounts] = useState<Record<string, string>>({})
   const [advances, setAdvances] = useState<OpenAdvance[]>([])
   const [bills, setBills] = useState<SetOffBill[]>([])
+  /** The supplier's bills still unpaid from the old books (Part B, 24 Dec 2026), listed after their purchase bills. */
+  const [oldBills, setOldBills] = useState<OldBill[]>([])
+  /** What is set off on each old bill, by its number, as typed. */
+  const [oldAmounts, setOldAmounts] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   /** Set off was pressed at least once: from then on what is missing shows, live, until it is fixed. */
@@ -88,10 +95,13 @@ export function SetOffAdvanceDialog({
   const load = useCallback(async () => {
     const [a, o] = await Promise.all([
       api.get<{ data: OpenAdvance[] }>(`/purchase/payments/advances?supplierId=${supplierId}`, { fresh: true }),
-      api.get<{ data: SetOffBill[] }>(`/purchase/payments/outstanding?supplierId=${supplierId}`, { fresh: true }),
+      api.get<{ data: SetOffBill[]; oldBills?: OldBill[] }>(`/purchase/payments/outstanding?supplierId=${supplierId}`, {
+        fresh: true,
+      }),
     ])
     setAdvances(a.data ?? [])
     setBills(o.data ?? [])
+    setOldBills(o.oldBills ?? [])
     return { advances: a.data ?? [], bills: o.data ?? [] }
   }, [supplierId])
 
@@ -125,7 +135,8 @@ export function SetOffAdvanceDialog({
 
   const chosen = advances.find((a) => a.id === chosenId) ?? null
   const left = chosen?.left ?? 0
-  const supplierName = chosen?.supplier.name ?? advances[0]?.supplier.name ?? bills[0]?.supplier.name ?? ''
+  const supplierName =
+    chosen?.supplier.name ?? advances[0]?.supplier.name ?? bills[0]?.supplier.name ?? oldBills[0]?.supplierName ?? ''
 
   /** Tax is taken once: an advance with TDS on it cannot clear a bill that already has TDS (the server refuses it too). */
   const blocked = (b: SetOffBill) => (chosen?.tdsAmount ?? 0) > 0 && Number(b.tdsAmount ?? 0) > 0
@@ -146,7 +157,11 @@ export function SetOffAdvanceDialog({
   const lines = rows
     .filter((b) => !blocked(b) && Number(amounts[b.id]) > 0)
     .map((b) => ({ bill: b, amount: Number(amounts[b.id]) }))
-  const total = round2(lines.reduce((s, l) => s + l.amount, 0))
+  /** The old bills with something typed against them — never one that carries a purchase bill's number. */
+  const oldLines = oldBills
+    .filter((o) => !o.sameAsBill && Number(oldAmounts[o.billNo]) > 0)
+    .map((o) => ({ bill: o, amount: Number(oldAmounts[o.billNo]) }))
+  const total = round2(lines.reduce((s, l) => s + l.amount, 0) + oldLines.reduce((s, l) => s + l.amount, 0))
   const over = chosen ? round2(total - left) : 0
 
   /** What is wrong with one bill's box, or null. */
@@ -158,6 +173,18 @@ export function SetOffAdvanceDialog({
     if (n > 0 && !toPaisa(n)) return 'at most 2 decimals'
     if (n > Number(b.balanceAmount) + 0.005) return `only ₹${money(b.balanceAmount)} is owed`
     if (n > 0 && setOffDate && setOffDate < dayOf(b.billDate)) return 'dated after the set-off'
+    return null
+  }
+
+  /** What is wrong with one old bill's box, or null. Its date is already the 'YYYY-MM-DD' a date box holds. */
+  const oldRowProblem = (o: OldBill): string | null => {
+    const typed = oldAmounts[o.billNo]
+    if (!typed?.trim() || o.sameAsBill) return null
+    const n = Number(typed)
+    if (Number.isNaN(n)) return 'not a number'
+    if (n > 0 && !toPaisa(n)) return 'at most 2 decimals'
+    if (n > o.owed + 0.005) return `only ₹${money(o.owed)} is owed`
+    if (n > 0 && setOffDate && setOffDate < o.billDate) return 'dated after the set-off'
     return null
   }
 
@@ -177,20 +204,36 @@ export function SetOffAdvanceDialog({
     })
   }
   if (!chosen) missing.push({ what: 'pick the advance to set off', focus: 'so-advance' })
-  if (!lines.length) {
-    missing.push({ what: 'put an amount against at least one bill', focus: rows[0] ? amountId(rows[0].id) : 'so-bills' })
+  /** The first old bill that can take an amount, for the cursor when nothing is typed and there is no purchase bill. */
+  const firstOld = oldBills.findIndex((o) => !o.sameAsBill)
+  if (!lines.length && !oldLines.length) {
+    missing.push({
+      what: 'put an amount against at least one bill',
+      focus: rows[0] ? amountId(rows[0].id) : firstOld >= 0 ? oldAmountId(firstOld) : 'so-bills',
+    })
   }
   for (const b of rows) {
     const p = rowProblem(b)
     if (p) missing.push({ what: `${b.billNumber}: ${p}`, focus: p === 'dated after the set-off' ? 'so-date' : amountId(b.id) })
   }
+  oldBills.forEach((o, n) => {
+    const p = oldRowProblem(o)
+    if (p) missing.push({ what: `Old bill ${o.billNo}: ${p}`, focus: p === 'dated after the set-off' ? 'so-date' : oldAmountId(n) })
+  })
   if (chosen && over > 0.005) {
     missing.push({
       what: `₹${money(total)} is more than the ₹${money(left)} left on ${chosen.paymentNumber}`,
-      focus: lines[lines.length - 1] ? amountId(lines[lines.length - 1].bill.id) : 'so-bills',
+      focus: oldLines.length
+        ? oldAmountId(oldBills.indexOf(oldLines[oldLines.length - 1].bill))
+        : lines[lines.length - 1]
+          ? amountId(lines[lines.length - 1].bill.id)
+          : 'so-bills',
     })
   }
   if (lines.length > MAX_BILLS) missing.push({ what: `set off against at most ${MAX_BILLS} bills at a time`, focus: 'so-bills' })
+  if (oldLines.length > MAX_BILLS) {
+    missing.push({ what: `set off against at most ${MAX_BILLS} old bills at a time`, focus: 'so-bills' })
+  }
 
   /**
    * What the banner shows, kept live from `missing` once Set off has been
@@ -230,8 +273,11 @@ export function SetOffAdvanceDialog({
         setOffDate,
         bills: lines.map((l) => ({ billId: l.bill.id, amount: l.amount })),
         note: note.trim() || null,
+        // Old bills only when one has an amount: without them the request is exactly as before.
+        ...(oldLines.length ? { oldBills: oldLines.map((l) => ({ billNo: l.bill.billNo, amount: l.amount })) } : {}),
       })
-      onSaved(res.message ?? `${chosen.paymentNumber} set off against ${lines.map((l) => l.bill.billNumber).join(', ')}.`)
+      const against = [...lines.map((l) => l.bill.billNumber), ...oldLines.map((l) => `old bill ${l.bill.billNo}`)]
+      onSaved(res.message ?? `${chosen.paymentNumber} set off against ${against.join(', ')}.`)
     } catch (err) {
       // The server's reasons are already plain words (more than is left, tax twice, the dates) — shown as given.
       setError(apiErrorMessage(err, 'Could not reach the server. Is the API running?'))
@@ -362,7 +408,7 @@ export function SetOffAdvanceDialog({
             <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
               <Loader2 size={12} className="animate-spin" /> Looking for unpaid bills…
             </p>
-          ) : rows.length === 0 ? (
+          ) : rows.length === 0 && oldBills.length === 0 ? (
             <p id="so-bills" tabIndex={-1} className="text-muted-foreground text-sm outline-none">
               Nothing is owed to {supplierName || 'this supplier'} right now — there is no bill to set this advance against.
             </p>
@@ -455,6 +501,50 @@ export function SetOffAdvanceDialog({
                         </tr>
                       )
                     })}
+                    {/* The supplier's old bills (Part B), after their purchase bills. One that carries a
+                      purchase bill's number is shown, with the reason, but takes no amount. */}
+                    {oldBills.map((o, i) => {
+                      const why = sameNumberText(o)
+                      const problem = oldRowProblem(o)
+                      const cap = round2(Math.min(o.owed, left))
+                      return (
+                        <tr
+                          key={`old-${o.billNo}`}
+                          className={`border-border/50 border-b last:border-0 ${(rows.length + i) % 2 === 1 ? 'zebra-row' : ''}`}
+                        >
+                          <td className="px-2 py-1.5 align-top">
+                            <span className="text-foreground whitespace-nowrap font-mono">{o.billNo}</span>
+                            <span className="badge-purple ml-1.5 whitespace-nowrap align-middle text-[10px]">Old Bill</span>
+                            <span className="text-muted-foreground block text-[10px] sm:hidden">{formatDate(o.billDate)}</span>
+                            <span className="text-muted-foreground block text-[10px] sm:hidden">Owed ₹{money(o.owed)}</span>
+                            {why && <span className="warn-text mt-0.5 block text-[10px] leading-snug">{why}</span>}
+                          </td>
+                          <td className="text-muted-foreground hidden whitespace-nowrap px-2 py-1.5 align-top font-mono sm:table-cell">
+                            —
+                          </td>
+                          <td className="text-muted-foreground hidden whitespace-nowrap px-2 py-1.5 align-top sm:table-cell">
+                            {formatDate(o.billDate)}
+                          </td>
+                          <td className="text-foreground hidden whitespace-nowrap px-2 py-1.5 text-right align-top font-medium tabular-nums sm:table-cell">
+                            ₹{money(o.owed)}
+                          </td>
+                          <td className="w-28 min-w-[6rem] px-2 py-1 align-top sm:w-32 sm:min-w-[6.5rem]">
+                            <StepInput
+                              id={oldAmountId(i)}
+                              value={why ? '' : oldAmounts[o.billNo] ?? ''}
+                              onValueChange={(v) => setOldAmounts((prev) => ({ ...prev, [o.billNo]: v }))}
+                              decimals
+                              max={cap > 0 ? cap : undefined}
+                              disabled={Boolean(why) || !chosen}
+                              aria-label={`Set off against old bill ${o.billNo}`}
+                              aria-invalid={problem ? true : undefined}
+                              className={`form-input h-7 w-full min-w-[6rem] text-right tabular-nums ${problem ? 'border-red-500/60' : ''}`}
+                            />
+                            {problem && <span className="mt-0.5 block text-right text-[10px] text-red-500">{problem}</span>}
+                          </td>
+                        </tr>
+                      )
+                    })}
                   </tbody>
                   <tfoot>
                     <tr className="bg-secondary/60 border-border border-t">
@@ -514,6 +604,15 @@ export function SetOffAdvanceDialog({
                           )}
                         </td>
                         <td className="text-muted-foreground py-1.5 pr-3 text-xs">owed ₹{money(l.bill.balanceAmount)}</td>
+                        <td className="py-1.5 text-right font-medium tabular-nums">₹{money(l.amount)}</td>
+                      </tr>
+                    ))}
+                    {oldLines.map((l) => (
+                      <tr key={`old-${l.bill.billNo}`} className="border-border/60 border-b last:border-0">
+                        <td className="py-1.5 pr-3">
+                          Old bill <span className="font-mono">{l.bill.billNo}</span>
+                        </td>
+                        <td className="text-muted-foreground py-1.5 pr-3 text-xs">owed ₹{money(l.bill.owed)}</td>
                         <td className="py-1.5 text-right font-medium tabular-nums">₹{money(l.amount)}</td>
                       </tr>
                     ))}

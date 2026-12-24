@@ -19,6 +19,13 @@ export interface AdvanceSetOff {
   setOffDate: string
   note?: string | null
   invoice?: { id: string; billNumber: string; supplierInvoiceNo?: string | null } | null
+  /** Set off against an old bill instead (Part B, 24 Dec 2026): that bill's number. */
+  openingBillNo?: string | null
+}
+
+/** What a set-off was against, in words: the purchase bill's number, or "Old bill X"; null when neither is known. */
+export function setOffAgainst(s: AdvanceSetOff): string | null {
+  return s.invoice?.billNumber ?? (s.openingBillNo ? `Old bill ${s.openingBillNo}` : null)
 }
 
 /** What the "Against Bill" place says for an advance: what is left of it, or that nothing is. */
@@ -79,6 +86,10 @@ export function AdvanceSetOffsPanel({
                     >
                       {s.invoice.billNumber}
                     </a>
+                  ) : s.openingBillNo ? (
+                    <span className="text-foreground whitespace-nowrap">
+                      Old bill <span className="font-mono">{s.openingBillNo}</span>
+                    </span>
                   ) : (
                     <span className="text-muted-foreground">—</span>
                   )}
@@ -104,7 +115,7 @@ export function AdvanceSetOffsPanel({
                     className="btn-ghost h-6 px-1.5 text-[11px] text-red-400"
                     onClick={() => onRemove(s)}
                     disabled={busy}
-                    title={`Undo this set-off: ${s.invoice?.billNumber ?? 'the bill'} is owed ₹${money(s.amount)} again`}
+                    title={`Undo this set-off: ${setOffAgainst(s) ?? 'the bill'} is owed ₹${money(s.amount)} again`}
                   >
                     <X size={12} /> Remove
                   </button>

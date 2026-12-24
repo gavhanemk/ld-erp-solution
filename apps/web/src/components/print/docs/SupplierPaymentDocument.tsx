@@ -97,9 +97,23 @@ export interface SupplierPaymentPayload extends PrintHeader {
      * account. Sent only for an advance that has set-offs.
      */
     advance?: {
-      setOffs: Array<{ billNumber: string; supplierInvoiceNo: string | null; setOffDate: string; amount: string | number }>
+      setOffs: Array<{
+        billNumber: string
+        supplierInvoiceNo: string | null
+        setOffDate: string
+        amount: string | number
+        /** Set off against an old bill (Part B): `billNumber` is then that bill's own number. */
+        oldBill?: boolean
+      }>
       left: number
     }
+    /**
+     * A payment of a bill still unpaid from the old books (Supplier Old Bills
+     * Part B, 24 Dec 2026): its number and date, and what was owed on it just
+     * before this payment. Set instead of `invoice`; the figures are null when
+     * the old bill has since been taken out of Accounts → Opening.
+     */
+    oldBill?: { billNo: string; billDate: string | null; balanceBefore: number | null }
     createdBy: { name: string } | null
   }
 }
@@ -148,6 +162,9 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
   /** An advance's set-offs since it was paid; none on any other voucher. */
   const setOffs = p.advance?.setOffs ?? []
   const advanceLeft = Number(p.advance?.left ?? 0)
+  /** The old bill this pays, when it pays one; never with a purchase bill. */
+  const oldBill = !bill && !many.length ? p.oldBill ?? null : null
+  const oldBefore = oldBill?.balanceBefore ?? null
 
   const rows: DocRow[] = many.length
     ? many.map((b, i) => ({
@@ -200,6 +217,27 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
           },
         },
       ]
+    : oldBill
+    ? [
+        {
+          key: 'old-bill',
+          cells: {
+            sn: <span style={NUM}>1</span>,
+            bill: (
+              <>
+                <div style={{ fontWeight: 700 }}>Old bill {oldBill.billNo}</div>
+                <SubLine>From the old books</SubLine>
+              </>
+            ),
+            date: <span style={NUM}>{shortDate(oldBill.billDate) ?? <Dash />}</span>,
+            total: <Dash />,
+            before: oldBefore == null ? <Dash /> : money(oldBefore),
+            paid: <strong>{money(amount)}</strong>,
+            tds: tds > 0 ? money(tds) : <Dash />,
+            after: oldBefore == null ? <Dash /> : money(Math.max(0, oldBefore - settles)),
+          },
+        },
+      ]
     : // Not against a bill: said in the table rather than leaving it empty.
       [
         {
@@ -213,7 +251,7 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
                 <div>Paid on account. Since set off against:</div>
                 {setOffs.map((s, i) => (
                   <SubLine key={`set-off-${i}`}>
-                    {s.billNumber}
+                    {s.oldBill ? `Old bill ${s.billNumber}` : s.billNumber}
                     {s.supplierInvoiceNo ? ` (your invoice ${s.supplierInvoiceNo})` : ''} — ₹{money(s.amount)} on{' '}
                     {shortDate(s.setOffDate)}
                   </SubLine>
@@ -242,7 +280,10 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
   const totals: TotalLine[] = many.length
     ? [{ label: `Settled on ${many.length} ${many.length === 1 ? 'bill' : 'bills'}`, value: money(settles) }]
     : [
-        { label: bill ? `Settled on ${bill.billNumber}` : 'On account', value: money(settles) },
+        {
+          label: bill ? `Settled on ${bill.billNumber}` : oldBill ? `Settled on old bill ${oldBill.billNo}` : 'On account',
+          value: money(settles),
+        },
         ...(tds > 0 ? [{ label: 'Less TDS withheld', value: money(tds) }] : []),
       ]
 
@@ -299,6 +340,12 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
         left={
           <>
             <Note title="Narration">{p.notes || <Dash />}</Note>
+            {oldBill && (
+              <div style={{ fontSize: '9.5px', lineHeight: 1.5 }}>
+                Against old bill {oldBill.billNo}
+                {oldBill.billDate ? ` dated ${shortDate(oldBill.billDate)}` : ''}.
+              </div>
+            )}
             {many.length > 1 && (
               <div style={{ fontSize: '9.5px', lineHeight: 1.5 }}>
                 One payment per bill: each of the {many.length} bills above gets its own voucher number when saved.
