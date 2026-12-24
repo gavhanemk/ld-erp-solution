@@ -1,6 +1,7 @@
 import type { Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { financialYearOf, nextDocumentNumber } from '../lib/docNumber'
+import { looseOnChallan } from './fgCartonHooks.service'
 
 /*
  * The packing list (barcodes Phase 4, 24 Dec 2026; docs/superpowers/specs/2026-12-23-barcode-labelling-packing-design.md
@@ -36,14 +37,16 @@ const cartonSelect = {
 type CartonRow = Prisma.FgCartonGetPayload<{ select: typeof cartonSelect }>
 
 const kg = (v: unknown) => (v == null ? null : Number(v))
-const sumKg = (vals: Array<number | null>) => (vals.some((v) => v != null) ? Math.round(vals.reduce((t: number, v) => t + (v ?? 0), 0) * 100) / 100 : null)
+// A total only when every carton's weight is known: a part sum would read as the whole.
+const sumKg = (vals: Array<number | null>) => (vals.length && vals.every((v) => v != null) ? Math.round(vals.reduce((t: number, v) => t + (v ?? 0), 0) * 100) / 100 : null)
 
-/** One carton on the list: what is still inside it. */
+/** One carton on the list: what is still inside it, and its weight only while nothing has been taken out of it. */
 function entry(c: CartonRow, n: number, of: number): PackingListDoc['cartons'][number] {
+  const opened = c.lines.some((l) => l.outQty > 0)
   const rows = c.lines
     .filter((l) => l.qty > l.outQty)
     .map((l) => ({ style: l.item.style?.code ?? '', itemCode: l.item.code, color: l.item.color, size: l.size.code, qty: l.qty - l.outQty }))
-  return { n, of, code: c.code, grade: c.lines[0]?.grade ?? 'A', grossKg: kg(c.grossKg), netKg: kg(c.netKg), rows, pieces: rows.reduce((t, r) => t + r.qty, 0) }
+  return { n, of, code: c.code, grade: c.lines[0]?.grade ?? 'A', grossKg: opened ? null : kg(c.grossKg), netKg: opened ? null : kg(c.netKg), rows, pieces: rows.reduce((t, r) => t + r.qty, 0) }
 }
 
 /** Totals by style, colour and size, and of cartons, pieces and weights. */
@@ -97,7 +100,7 @@ async function fromChallan(tx: Db, dcId: string): Promise<PackingListDoc | null>
   if (!loaded.length) return null
   const cartons = loaded.map((c, i) => entry(c, i + 1, loaded.length))
   const pieces = await tx.garment.findMany({
-    where: { dcId, cartonId: null },
+    where: looseOnChallan(dcId),
     select: { grade: true, item: { select: { code: true, color: true, style: { select: { code: true } } } }, size: { select: { code: true } } },
   })
   const looseBy = new Map<string, PackingListDoc['loose'][number]>()

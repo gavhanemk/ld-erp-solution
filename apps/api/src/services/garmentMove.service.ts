@@ -169,8 +169,10 @@ export async function dispatchScanned(
   if (dc.status !== 'DRAFT') throw new AppError(`${dc.dcNumber} is already ${dc.status.toLowerCase()}.`, 409, 'NOT_DRAFT')
   const pieces = await tx.garment.findMany({ where: { dcId, status: 'IN_STOCK' }, select: garmentSelect })
   const cartonsOn = await tx.fgCarton.count({ where: { dcId, status: { in: ['PACKED', 'OPEN'] } } })
-  if (!pieces.length && !cartonsOn) throw new AppError(`Nothing is scanned onto ${dc.dcNumber}.`, 400, 'NOTHING_SCANNED')
-  // Its lines must still be what is loaded on it: scanned pieces, and any cartons.
+  // This screen counts and reports pieces: a challan with cartons on it is sent where its cartons are counted too.
+  if (cartonsOn) throw new AppError(`${dc.dcNumber} is loaded with cartons: dispatch it from Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
+  if (!pieces.length) throw new AppError(`Nothing is scanned onto ${dc.dcNumber}.`, 400, 'NOTHING_SCANNED')
+  // Its lines must still be what is scanned onto it.
   await assertLoadedMatches(tx, dcId)
   await tx.deliveryChallan.update({
     where: { id: dcId },

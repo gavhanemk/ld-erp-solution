@@ -189,6 +189,8 @@ async function main() {
           await load(B.code, dc2)
           await scan(looseTag.code, dc2)
         }
+        await tx.fgCarton.update({ where: { id: A.cartonId }, data: { grossKg: 7.5, netKg: 7 } })
+        await tx.fgCarton.update({ where: { id: B.cartonId }, data: { grossKg: 5, netKg: 4.6 } })
         const sent = dc2 ? await cartons.dispatchCartons(tx, dc2, { vehicleNumber: 'MH01AB1234' }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : { error: 'no challan' }
         const after = (await balanceOf(tx, { itemId: fg.id, warehouseId: store.id, sizeId: S1.id, grade: 'A' })).qty
         const gone = await tx.fgCarton.findMany({ where: { id: { in: [aId, bId] } }, select: { status: true } })
@@ -219,6 +221,12 @@ async function main() {
             doc.cartons.length === 2 && doc.cartons[0].code === A.code && doc.cartons[0].n === 1 && doc.cartons[0].of === 2 && doc.cartons[0].pieces === 6 &&
             doc.cartons[1].code === B.code && doc.cartons[1].pieces === 2 && doc.loose.reduce((t, l) => t + l.qty, 0) === 1 && doc.totals.pieces === 9 && doc.totals.cartons === 2,
           { list, doc },
+        )
+        const kgs = 'cartons' in doc ? (doc as unknown as { cartons: Array<{ grossKg: number | null; netKg: number | null }>; totals: { grossKg: number | null; netKg: number | null } }) : null
+        check(
+          `weights: ${A.code} (sealed) keeps its 7.5 / 7 kg; ${B.code} (pieces taken out) prints no weight, and the totals none (not every carton's weight is known)`,
+          !!kgs && kgs.cartons[0].grossKg === 7.5 && kgs.cartons[0].netKg === 7 && kgs.cartons[1].grossKg === null && kgs.cartons[1].netKg === null && kgs.totals.grossKg === null && kgs.totals.netKg === null,
+          kgs && { cartons: kgs.cartons.map((c) => [c.grossKg, c.netKg]), totals: kgs.totals },
         )
         const again = dc2 ? await issue(tx, dc2, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : null
         check('one list a challan: issuing again gives the same number', !!list && !!again && 'plNumber' in again && again.plNumber === list.plNumber, again)
@@ -282,6 +290,82 @@ async function main() {
             stockAfter - stockBefore === 9 && sealedOut.code === 'PACKED_IN_CARTONS',
           { cancelled, listNow, back, backTags, looseBack, stockBefore, stockAfter, sealedOut },
         )
+
+        // ── Final review fixes ──
+        // Track & Trace: the cartons' trip on the cancelled challan is undone, and their tags are back inside them.
+        const openLinks = dc2 ? await tx.traceLink.count({ where: { parentKind: 'CARTON', eventType: 'DISPATCH', eventId: dc2, reversedAt: null } }) : -1
+        const backEvents = await tx.garmentEvent.count({ where: { type: 'PACKED', referenceType: 'FG_CARTON', notes: { contains: 'Back in its carton' }, garment: { cartonId: { in: [aId, bId] } } } })
+        check(`trace after cancel: ${A.code} and ${B.code} no longer show as sent on the challan, and their 8 tags read "Back in its carton"`, openLinks === 0 && backEvents === 8, { openLinks, backEvents })
+
+        // Loose has one meaning: a tag back from the customer still names its carton, and scanned loose onto a challan with a carton it is on the list.
+        const plMod = pl as unknown as { challanPackingList?: (db: unknown, dcId: string) => Promise<Doc | null> } | null
+        const reA = await load(A.code).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const dc5 = 'dcId' in reA ? reA.dcId : ''
+        if (dc5) await cartons.dispatchCartons(tx, dc5, {}, user.id)
+        const T = await tx.garment.findFirstOrThrow({ where: { cartonId: aId, status: 'DISPATCHED' }, orderBy: { code: 'asc' }, select: { id: true, code: true, brandId: true } })
+        // As a credit note brings it back (returnGarments): in the store again, its carton still named on it.
+        await tx.garment.update({ where: { id: T.id }, data: { status: 'IN_STOCK', dcId: null, warehouseId: store.id } })
+        await recordMovementFn(tx, { itemId: fg.id, warehouseId: store.id, sizeId: S1.id, grade: 'A', transactionType: 'ADJUSTMENT', direction: 'IN', qty: 1, unitRate: 250, referenceType: 'ZZTEST', referenceId: `zz-ret-${stamp}`, brandId: T.brandId })
+        const onDc3 = dc3 ? await refuses(() => scan(T.code, dc3)) : { message: 'no challan' }
+        const draft3 = dc3 && plMod?.challanPackingList ? await plMod.challanPackingList(tx, dc3) : null
+        const lines3 = dc3 ? await total(dc3) : -1
+        check(
+          `loose, one meaning: ${T.code} (back from the customer, still naming ${A.code}) scanned onto the challan with ${C.code} → on its packing list as loose; the list counts what the challan carries (${lines3} pcs)`,
+          onDc3.message === 'not refused' && !!draft3 && draft3.loose.reduce((t, l) => t + l.qty, 0) === 1 && draft3.totals.pieces === lines3 && lines3 === 2,
+          { onDc3, draft3: draft3 && { loose: draft3.loose, totals: draft3.totals }, lines3 },
+        )
+        // The garment Dispatch screen sends pieces: a challan with cartons goes from Cartons → Dispatch.
+        const viaGarments = dc3 ? await refuses(() => moves.dispatchScanned(tx, dc3, {}, user.id)) : { message: 'no challan' }
+        check('garment Dispatch screen: a challan with cartons on it is refused HAS_CARTONS, pointing to Cartons → Dispatch', viaGarments.code === 'HAS_CARTONS' && /Cartons/.test(viaGarments.message), viaGarments)
+        if (dc3) await cartons.dispatchCartons(tx, dc3, {}, user.id).catch((e: Error) => console.log(`  (dispatch ${dc3}: ${e.message})`))
+        const list3 = dc3 ? await tx.packingList.findUnique({ where: { dcId: dc3 } }) : null
+        const doc3 = list3 ? await docOf(tx, list3.id) : null
+        check(
+          `issued, one meaning: ${list3?.plNumber ?? 'its list'} lists ${T.code} loose; its total is the challan's (2 pcs)`,
+          !!doc3 && doc3.loose.reduce((t, l) => t + l.qty, 0) === 1 && doc3.totals.pieces === 2,
+          doc3 && { loose: doc3.loose, totals: doc3.totals },
+        )
+
+        // The Sales list's Dispatch, on a challan loaded with cartons, works as before this branch, with the count check.
+        const dispatchDraft = ((challans as { dispatchDraft?: unknown }).dispatchDraft ?? missing) as (tx: unknown, id: string, userId: string) => Promise<unknown>
+        const reB = await load(B.code).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const dc7 = 'dcId' in reB ? reB.dcId : ''
+        const tampered = dc7
+          ? await refuses(async () => {
+              await tx.deliveryChallanLine.updateMany({ where: { dcId: dc7 }, data: { qty: 3 } })
+              await dispatchDraft(tx, dc7, user.id)
+            })
+          : { message: 'no challan' }
+        check("Sales list Dispatch of a carton challan: lines that no longer match what is loaded are refused COUNT_MISMATCH", tampered.code === 'COUNT_MISMATCH', tampered)
+        const viaSales = dc7 ? await refuses(() => dispatchDraft(tx, dc7, user.id)) : { message: 'no challan' }
+        const bSent = await tx.fgCarton.findUniqueOrThrow({ where: { id: bId }, select: { status: true } })
+        const list7 = dc7 ? await tx.packingList.findUnique({ where: { dcId: dc7 } }) : null
+        check(`Sales list Dispatch of a carton challan works as before: ${B.code} dispatched, its packing list ${list7?.plNumber ?? ''} issued`, viaSales.message === 'not refused' && bSent.status === 'DISPATCHED' && !!list7, { viaSales, bSent, list7 })
+
+        // A central carton (no brand) of tagged pieces, on an order of our own brand: moved to the brand at dispatch, and back on cancel.
+        // The other order's test carton has no stock behind it: gone first, so it holds no central stock back.
+        await tx.fgCartonLine.deleteMany({ where: { carton: { code: foreign.code } } })
+        await tx.fgCarton.delete({ where: { code: foreign.code } })
+        const D = await box(3)
+        const dShare = (await tx.fgCarton.findUniqueOrThrow({ where: { id: D.cartonId }, select: { brandId: true } })).brandId
+        await tx.fgCarton.update({ where: { id: D.cartonId }, data: { brandId: null } })
+        await tx.garment.updateMany({ where: { cartonId: D.cartonId }, data: { brandId: null } })
+        await recordMovementFn(tx, { itemId: fg.id, warehouseId: store.id, sizeId: S1.id, grade: 'A', transactionType: 'ADJUSTMENT', direction: 'OUT', qty: 3, referenceType: 'ZZTEST', referenceId: `zz-cen-${stamp}`, brandId: dShare })
+        await recordMovementFn(tx, { itemId: fg.id, warehouseId: store.id, sizeId: S1.id, grade: 'A', transactionType: 'ADJUSTMENT', direction: 'IN', qty: 3, unitRate: 250, referenceType: 'ZZTEST', referenceId: `zz-cen-${stamp}`, brandId: null })
+        const reD = await load(D.code).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const dcD = 'dcId' in reD ? reD.dcId : ''
+        const sentD = dcD ? await refuses(() => cartons.dispatchCartons(tx, dcD, {}, user.id)) : { message: 'no challan' }
+        const realloc = dcD ? await tx.stockReallocation.findFirst({ where: { dcId: dcD }, select: { number: true } }) : null
+        const dOut = await tx.fgCarton.findUniqueOrThrow({ where: { id: D.cartonId }, select: { status: true, brandId: true } })
+        check(
+          `central carton ${D.code} of 3 tagged pieces, on an order of our own brand: dispatched, moved to the brand${realloc ? ` (${realloc.number})` : ''}`,
+          !!dShare && sentD.message === 'not refused' && !!realloc && dOut.status === 'DISPATCHED' && dOut.brandId === dShare,
+          { dShare, sentD, realloc, dOut },
+        )
+        const cancelD = dcD && dOut.status === 'DISPATCHED' ? await refuses(() => challans.cancelChallan(tx, dcD, user.id, 'wrong truck')) : { message: 'not dispatched' }
+        const dBack = await tx.fgCarton.findUniqueOrThrow({ where: { id: D.cartonId }, select: { status: true, brandId: true, dcId: true } })
+        const dTags = await tx.garment.count({ where: { cartonId: D.cartonId, status: 'PACKED', dcId: null } })
+        check(`…and cancelled: ${D.code} back on central stock, sealed, its 3 tags back inside`, cancelD.message === 'not refused' && dBack.status === 'PACKED' && dBack.brandId === null && dBack.dcId === null && dTags === 3, { cancelD, dBack, dTags })
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 20_000 },

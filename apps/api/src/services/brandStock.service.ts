@@ -762,9 +762,13 @@ async function loadedByShare(tx: Tx, dcId: string, k: { itemId: string; sizeId: 
   // Scanned loose, or sealed in a carton loaded on it: both count as scanned (barcodes Phase 4).
   const tags = await tx.garment.findMany({
     where: { itemId: k.itemId, sizeId: k.sizeId, grade: k.grade, OR: [{ dcId, status: 'IN_STOCK' }, { status: 'PACKED', carton: { dcId } }] },
-    select: { id: true, code: true, brandId: true },
+    select: { id: true, code: true, brandId: true, status: true },
   })
-  return { cartons: cartons.map((c) => ({ ...c, qty: c.lines.reduce((t, l) => t + l.qty - l.outQty, 0) })), tags }
+  return {
+    cartons: cartons.map((c) => ({ ...c, qty: c.lines.reduce((t, l) => t + l.qty - l.outQty, 0) })),
+    // Loose: scanned by itself, not counted in a carton's pieces (a sealed one is moved with its carton).
+    tags: tags.map((t) => ({ ...t, loose: t.status === 'IN_STOCK' })),
+  }
 }
 
 /** Pieces of a share sealed in cartons not on this challan: not free to send on it. */
@@ -821,7 +825,7 @@ export async function dispatchShare(
     )
   }
   const centralLoaded = round3(
-    loaded.cartons.filter((c) => c.brandId === null).reduce((t, c) => t + c.qty, 0) + loaded.tags.filter((t) => t.brandId === null).length,
+    loaded.cartons.filter((c) => c.brandId === null).reduce((t, c) => t + c.qty, 0) + loaded.tags.filter((t) => t.brandId === null && t.loose).length,
   )
 
   // The tagged part of what leaves must be the tags scanned onto the challan.
@@ -924,7 +928,7 @@ export async function dispatchShare(
       notes: `${a.dc.dcNumber} for ${a.so.soNumber}`,
       userId: a.userId,
       stickers: 'leave',
-      garmentCodes: loaded.tags.filter((t) => t.brandId === null).map((t) => t.code),
+      garmentCodes: loaded.tags.filter((t) => t.brandId === null && t.loose).map((t) => t.code),
       transactionDate: a.dc.dcDate,
       challanId: a.dc.id,
     })

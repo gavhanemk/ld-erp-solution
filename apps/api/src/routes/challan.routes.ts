@@ -879,40 +879,45 @@ router.post('/preview', requirePermission(MODULE, 'view'), async (req: AuthReque
   res.json({ success: true, data: sheet && { ...sheet, challan: { ...sheet.challan, dcNumber: id ? sheet.challan.dcNumber : null } } })
 })
 
+/**
+ * The Sales list's Dispatch on a saved draft, inside the caller's transaction. A draft loaded with cartons goes as it
+ * did before barcodes Phase 4, its lines first checked against what its cartons and scanned pieces hold.
+ */
+export async function dispatchDraft(tx: Prisma.TransactionClient, id: string, userId: string) {
+  // Locked first: a double click or a second tab must find it already gone,
+  // not send the same goods out twice.
+  await tx.$queryRaw`SELECT id FROM ld_erp.delivery_challans WHERE id = ${id} FOR UPDATE`
+  const before = await tx.deliveryChallan.findUnique({ where: { id }, include: challanInclude })
+  if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
+  if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has already gone`, 409, 'NOT_DRAFT')
+  if (await cartonsOnChallan(tx, before.id)) {
+    // Loaded here, not at the top: the carton service builds challans with this file.
+    const { assertLoadedMatches } = await import('../services/fgCarton.service')
+    await assertLoadedMatches(tx, before.id)
+  }
+  const order = await loadOpenOrder(tx, before.soId)
+  // A draft does not move what is pending, so one checked when it was saved may now go past what the line still wants.
+  shapeLines(order, {
+    soId: before.soId,
+    warehouseId: before.warehouseId ?? '',
+    lines: before.lines
+      .filter((l) => l.soLineId)
+      .map((l) => ({
+        soLineId: l.soLineId!,
+        grade: l.grade === 'B' ? ('B' as const) : ('A' as const),
+        sizes: l.sizes.filter((z) => z.sizeId).map((z) => ({ sizeId: z.sizeId!, qty: Number(z.qty) })),
+        qty: Number(l.qty),
+        overNote: l.overNote,
+      })),
+  })
+  await dispatchChallan(tx, before.id, userId)
+  const after = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: before.id }, include: challanInclude })
+  return { before, after }
+}
+
 // POST /api/sales/challans/:id/dispatch — send a saved draft.
 router.post('/:id/dispatch', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const { before, after } = await prisma.$transaction(
-    async (tx) => {
-      // Locked first: a double click or a second tab must find it already gone,
-      // not send the same goods out twice.
-      await tx.$queryRaw`SELECT id FROM ld_erp.delivery_challans WHERE id = ${req.params.id} FOR UPDATE`
-      const before = await tx.deliveryChallan.findUnique({ where: { id: req.params.id }, include: challanInclude })
-      if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
-      if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has already gone`, 409, 'NOT_DRAFT')
-      if (await cartonsOnChallan(tx, before.id)) {
-        throw new AppError(`${before.dcNumber} is loaded with cartons: dispatch it from Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
-      }
-      const order = await loadOpenOrder(tx, before.soId)
-      // A draft does not move what is pending, so one checked when it was saved may now go past what the line still wants.
-      shapeLines(order, {
-        soId: before.soId,
-        warehouseId: before.warehouseId ?? '',
-        lines: before.lines
-          .filter((l) => l.soLineId)
-          .map((l) => ({
-            soLineId: l.soLineId!,
-            grade: l.grade === 'B' ? ('B' as const) : ('A' as const),
-            sizes: l.sizes.filter((z) => z.sizeId).map((z) => ({ sizeId: z.sizeId!, qty: Number(z.qty) })),
-            qty: Number(l.qty),
-            overNote: l.overNote,
-          })),
-      })
-      await dispatchChallan(tx, before.id, req.user!.id)
-      const after = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: before.id }, include: challanInclude })
-      return { before, after }
-    },
-    { timeout: 30_000 },
-  )
+  const { before, after } = await prisma.$transaction((tx) => dispatchDraft(tx, req.params.id, req.user!.id), { timeout: 30_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'DeliveryChallan', entityId: after.id, before, after })
   res.json({ success: true, message: dispatchedMessage(after.dcNumber, after.lines), data: after })
 })
@@ -1011,7 +1016,7 @@ export async function cancelChallan(tx: Prisma.TransactionClient, dcId: string, 
   // Central stock moved to the order's brand for it goes back to central (multi-brand phase 5).
   await reverseChallanMoves(tx, before.id, userId, `${before.dcNumber} cancelled: ${reason}`)
   // Its cartons stay sealed in the store, free for another challan.
-  await cartonsAfterCancel(tx, before.id)
+  await cartonsAfterCancel(tx, before.id, userId)
   // Its packing list goes with it, keeping its number.
   await cancelPackingList(tx, before.id, reason, userId)
   const after = await tx.deliveryChallan.update({

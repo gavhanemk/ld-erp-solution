@@ -11,6 +11,7 @@ import { isLastStep } from '../services/route.service'
 import { getPrintHeader } from '../lib/printData'
 import { draftPackingList, packingListDoc } from '../services/packingList.service'
 import { addToChallan as addPieceToChallan } from '../services/garmentMove.service'
+import { looseOnChallan } from '../services/fgCartonHooks.service'
 import { ownBrandOrder } from '../services/garment.service'
 import {
   addCartonToChallan,
@@ -412,7 +413,7 @@ async function loading(dcId: string) {
   const [cartons, pieces] = await Promise.all([
     prisma.fgCarton.findMany({ where: { dcId }, include: cartonInclude, orderBy: [{ loadedAt: { sort: 'asc', nulls: 'last' } }, { code: 'asc' }] }),
     prisma.garment.findMany({
-      where: { dcId, cartonId: null },
+      where: looseOnChallan(dcId),
       select: { id: true, code: true, grade: true, size: { select: { code: true } }, item: { select: { code: true, name: true, color: true, style: { select: { code: true } } } } },
       orderBy: { code: 'asc' },
     }),

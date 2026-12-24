@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import { writeLinks } from './sticker/traceLinks.service'
+import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
 
 /*
  * What happens to finished-goods cartons when the delivery challan they are
@@ -35,15 +35,32 @@ export async function cartonsAfterDispatch(tx: Prisma.TransactionClient, dcId: s
  * dispatched one's come back with their contents (barcodes Phase 4): sealed again (Open if pieces had been taken out),
  * with their tags back inside them.
  */
-export async function cartonsAfterCancel(tx: Prisma.TransactionClient, dcId: string) {
+export async function cartonsAfterCancel(tx: Prisma.TransactionClient, dcId: string, userId: string | null = null) {
   await tx.fgCarton.updateMany({ where: { dcId, status: { in: ['PACKED', 'OPEN'] } }, data: { dcId: null, loadedAt: null } })
-  const back = await tx.fgCarton.findMany({ where: { dcId, status: 'DISPATCHED' }, select: { id: true, lines: { select: { outQty: true } } } })
+  const back = await tx.fgCarton.findMany({ where: { dcId, status: 'DISPATCHED' }, select: { id: true, code: true, lines: { select: { outQty: true } } } })
+  if (!back.length) return
   for (const c of back) {
     await tx.fgCarton.update({ where: { id: c.id }, data: { status: c.lines.some((l) => l.outQty > 0) ? 'OPEN' : 'PACKED', dcId: null, loadedAt: null, dispatchedAt: null } })
   }
+  // Their trip on the challan is undone in Track & Trace: the links are kept, marked undone.
+  await reverseLinks(tx, 'DISPATCH', [dcId], { parentKind: 'CARTON' })
   // The tags came back to the store loose (afterChallanCancelled): the ones of these cartons are back inside them.
-  if (back.length) await tx.garment.updateMany({ where: { cartonId: { in: back.map((c) => c.id) }, status: 'IN_STOCK' }, data: { status: 'PACKED', dcId: null } })
+  const tags = await tx.garment.findMany({ where: { cartonId: { in: back.map((c) => c.id) }, status: 'IN_STOCK', dcId: null }, select: { id: true, cartonId: true } })
+  if (!tags.length) return
+  const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true } })
+  await tx.garment.updateMany({ where: { id: { in: tags.map((g) => g.id) } }, data: { status: 'PACKED' } })
+  const codeOf = new Map(back.map((c) => [c.id, c.code]))
+  await tx.garmentEvent.createMany({
+    data: tags.map((g) => ({ garmentId: g.id, type: 'PACKED' as const, referenceType: 'FG_CARTON', referenceId: g.cartonId!, referenceNumber: codeOf.get(g.cartonId!) ?? null, notes: `Back in its carton: ${dc.dcNumber} cancelled`, createdById: userId })),
+  })
 }
+
+/**
+ * Pieces on a challan by their own tag, not inside a carton loaded on it: loose. A tag back from a customer still
+ * names the carton it left in, so the carton is checked, not just whether one is named.
+ */
+export const looseOnChallan = (dcId: string) =>
+  ({ dcId, OR: [{ cartonId: null }, { carton: { dcId: null } }, { carton: { dcId: { not: dcId } } }] }) satisfies Prisma.GarmentWhereInput
 
 /** How many cartons a challan carries: its lines then come from them, not from typing. */
 export async function cartonsOnChallan(tx: Prisma.TransactionClient, dcId: string) {
