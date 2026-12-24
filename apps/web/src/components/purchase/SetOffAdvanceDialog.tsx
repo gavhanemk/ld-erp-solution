@@ -78,6 +78,8 @@ export function SetOffAdvanceDialog({
   const [bills, setBills] = useState<SetOffBill[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  /** Set off was pressed at least once: from then on what is missing shows, live, until it is fixed. */
+  const [tried, setTried] = useState(false)
 
   /** Set off shows the summary first; only its Confirm & Save records it. */
   const preview = usePreviewConfirm()
@@ -190,34 +192,39 @@ export function SetOffAdvanceDialog({
   }
   if (lines.length > MAX_BILLS) missing.push({ what: `set off against at most ${MAX_BILLS} bills at a time`, focus: 'so-bills' })
 
-  /** The form's own checks, said out loud. True when nothing is missing. */
-  function check(): boolean {
+  /**
+   * What the banner shows, kept live from `missing` once Set off has been
+   * pressed once — never a fixed string frozen at that press. A box fixed
+   * after a refusal drops its line (and the whole banner, once nothing is
+   * left) on the very next render, the same way BookPaymentDialog's
+   * `shownProblems` does. Server errors (the API down, a refusal from
+   * `save()`) are a different thing and stay in `error` of their own.
+   */
+  const missingText =
+    tried && missing.length ? `Before it can be set off: ${missing.map((m) => m.what).join('; ')}.` : null
+
+  /** Set off: say what is missing (live, every render) or show the summary to look over before saving. */
+  function review() {
+    setTried(true)
     if (loading) {
       setError('Still reading the advance and the bills — press Set off again in a moment.')
-      return false
+      return
     }
+    setError(null)
     if (missing.length) {
-      const what = missing.map((m) => m.what)
-      setError(`Before it can be set off: ${what.join('; ')}.`)
       const id = missing[0].focus
       requestAnimationFrame(() => {
         const el = document.getElementById(id)
         el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
         el?.focus({ preventScroll: true })
       })
-      return false
+      return
     }
-    setError(null)
-    return true
-  }
-
-  /** Set off: the checks, then the summary to look over before anything is saved. */
-  function review() {
-    if (check()) preview.open()
+    preview.open()
   }
 
   async function save() {
-    if (!chosen || !check()) return
+    if (!chosen || missing.length) return
     try {
       const res = await api.post<{ message?: string }>(`/purchase/payments/${chosen.id}/set-offs`, {
         setOffDate,
@@ -255,7 +262,7 @@ export function SetOffAdvanceDialog({
           supplierName ? `${supplierName} · money already paid, set against their bills` : 'Money already paid, set against bills'
         }
         sheet
-        error={error}
+        error={error ?? missingText}
         busy={preview.busy}
         onClose={onClose}
         footer={
@@ -372,7 +379,7 @@ export function SetOffAdvanceDialog({
                         ['Bill No', 'text-left', ''],
                         ['Supplier Bill No', 'text-left', 'hidden sm:table-cell'],
                         ['Bill Date', 'text-left', 'hidden sm:table-cell'],
-                        ['Owed', 'text-right', ''],
+                        ['Owed', 'text-right', 'hidden sm:table-cell'],
                         ['Set Off', 'text-right', ''],
                       ].map(([h, align, show]) => (
                         <th
@@ -406,10 +413,15 @@ export function SetOffAdvanceDialog({
                                 This advance&apos;s PO
                               </span>
                             )}
-                            {/* On a phone the two hidden columns read here instead. */}
+                            {/* On a phone the hidden columns — Supplier Bill No, Bill Date, Owed —
+                              read here instead, so the Set Off column keeps the room an amount
+                              needs (24 Dec 2026 review: a box too narrow clipped the digits). */}
                             <span className="text-muted-foreground block text-[10px] sm:hidden">
                               {b.supplierInvoiceNo ? `Theirs: ${b.supplierInvoiceNo} · ` : ''}
                               {formatDate(b.billDate)}
+                            </span>
+                            <span className="text-muted-foreground block text-[10px] sm:hidden">
+                              Owed ₹{money(b.balanceAmount)}
                             </span>
                             {stop && (
                               <span className="warn-text mt-0.5 block text-[10px] leading-snug">
@@ -423,10 +435,10 @@ export function SetOffAdvanceDialog({
                           <td className="text-muted-foreground hidden whitespace-nowrap px-2 py-1.5 align-top sm:table-cell">
                             {formatDate(b.billDate)}
                           </td>
-                          <td className="text-foreground whitespace-nowrap px-2 py-1.5 text-right align-top font-medium tabular-nums">
+                          <td className="text-foreground hidden whitespace-nowrap px-2 py-1.5 text-right align-top font-medium tabular-nums sm:table-cell">
                             ₹{money(b.balanceAmount)}
                           </td>
-                          <td className="w-32 min-w-[6.5rem] px-2 py-1 align-top">
+                          <td className="w-28 min-w-[6rem] px-2 py-1 align-top sm:w-32 sm:min-w-[6.5rem]">
                             <StepInput
                               id={amountId(b.id)}
                               value={stop ? '' : amounts[b.id] ?? ''}
@@ -436,7 +448,7 @@ export function SetOffAdvanceDialog({
                               disabled={stop || !chosen}
                               aria-label={`Set off against ${b.billNumber}`}
                               aria-invalid={problem ? true : undefined}
-                              className={`form-input h-7 text-right tabular-nums ${problem ? 'border-red-500/60' : ''}`}
+                              className={`form-input h-7 w-full min-w-[6rem] text-right tabular-nums ${problem ? 'border-red-500/60' : ''}`}
                             />
                             {problem && <span className="mt-0.5 block text-right text-[10px] text-red-500">{problem}</span>}
                           </td>

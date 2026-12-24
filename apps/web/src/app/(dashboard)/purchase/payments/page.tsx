@@ -35,6 +35,7 @@ import { describeReport, downloadReport } from '@/lib/reportDownload'
 import { asDate, asNumber, downloadRows, type ExportColumn, type ExportFormat } from '@/lib/export'
 import { formatDate } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { PurchaseDeleteDialog, useCanDeletePurchase, type DeleteTarget } from '@/components/purchase/PurchaseDeleteDialog'
 import { ColumnsButton } from '@/components/tables/ColumnsButton'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
@@ -485,30 +486,21 @@ export default function SupplierPaymentsPage() {
       setBusy(false)
     }
   }
+  /** Which set-off Remove is asking about, and its own reason window (ReasonDialog, review fix 24 Dec 2026). */
+  const [removingSetOff, setRemovingSetOff] = useState<{ payment: Payment; setOff: AdvanceSetOff } | null>(null)
+
   /**
    * Undoes one set-off of an advance (Supplier Advances, 23 Dec 2026), with a
    * reason, as Reverse asks for one: the bill is owed that amount again and
    * the advance has it back.
    */
-  const removeSetOff = async (p: Payment, s: AdvanceSetOff) => {
-    const bill = s.invoice?.billNumber ?? 'the bill'
-    const reason = prompt(
-      `Remove the set-off of ₹${money(s.amount)} against ${bill}?\n\n` +
-        `${bill} is owed that amount again, and ${p.paymentNumber} has it back to set off. ` +
-        `Why is it being removed? (set against the wrong bill, wrong amount)`
-    )
-    if (reason === null) return
-    if (reason.trim().length < 3) {
-      setMessage(null)
-      setError('Say why the set-off is being removed, in a few words. Nothing was changed.')
-      return
-    }
-
+  const removeSetOff = async (p: Payment, s: AdvanceSetOff, reason: string) => {
+    setRemovingSetOff(null)
     setBusy(true)
     setError(null)
     try {
       const res = await api.delete<{ message?: string }>(`/purchase/payments/${p.id}/set-offs/${s.id}`, {
-        reason: reason.trim(),
+        reason,
       })
       await load()
       if (res.message) setMessage(res.message)
@@ -1445,7 +1437,7 @@ export default function SupplierPaymentsPage() {
                             <AdvanceSetOffsPanel
                               paymentNumber={p.paymentNumber}
                               setOffs={setOffs}
-                              onRemove={(s) => void removeSetOff(p, s)}
+                              onRemove={(s) => setRemovingSetOff({ payment: p, setOff: s })}
                               busy={busy}
                             />
                           </div>
@@ -1639,7 +1631,7 @@ export default function SupplierPaymentsPage() {
                                 <AdvanceSetOffsPanel
                                   paymentNumber={p.paymentNumber}
                                   setOffs={setOffs}
-                                  onRemove={(s) => void removeSetOff(p, s)}
+                                  onRemove={(s) => setRemovingSetOff({ payment: p, setOff: s })}
                                   busy={busy}
                                 />
                               </td>
@@ -1716,6 +1708,22 @@ export default function SupplierPaymentsPage() {
             setMessage(msg)
             void load()
           }}
+        />
+      )}
+      {removingSetOff && (
+        <ReasonDialog
+          title={`Remove the set-off of ₹${money(removingSetOff.setOff.amount)} against ${
+            removingSetOff.setOff.invoice?.billNumber ?? 'the bill'
+          }?`}
+          description={`${removingSetOff.setOff.invoice?.billNumber ?? 'The bill'} is owed that amount again, and ${
+            removingSetOff.payment.paymentNumber
+          } has it back to set off.`}
+          confirmLabel="Remove"
+          minLength={3}
+          placeholder="e.g. set against the wrong bill, wrong amount"
+          busy={busy}
+          onCancel={() => setRemovingSetOff(null)}
+          onConfirm={(reason) => void removeSetOff(removingSetOff.payment, removingSetOff.setOff, reason)}
         />
       )}
       <PurchaseDeleteDialog

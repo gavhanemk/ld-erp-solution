@@ -98,6 +98,8 @@ export function PayAdvanceDialog({
   const [tdsSectionId, setTdsSectionId] = useState('')
   const [notesFiles, setFiles] = useState<File[]>([])
   const [error, setError] = useState<string | null>(null)
+  /** Pay advance was pressed at least once: from then on what is missing shows, live, until it is fixed. */
+  const [tried, setTried] = useState(false)
 
   const [suppliers, setSuppliers] = useState<AdvanceSupplier[]>([])
   const [warehouses, setWarehouses] = useState<PaymentWarehouse[]>([])
@@ -230,30 +232,36 @@ export function PayAdvanceDialog({
     if (!tdsSectionId) missing.push({ what: 'pick the TDS section this tax was deducted under', focus: 'adv-tds-section' })
   }
 
-  /** The form's own checks, said out loud. True when nothing is missing. */
-  function check(): boolean {
+  /**
+   * What the banner shows, kept live from `missing` once Pay advance has been
+   * pressed once — never a fixed string frozen at that press. A box filled in
+   * after a refusal drops its line (and the whole banner, once nothing is
+   * left) on the very next render, the same way BookPaymentDialog's
+   * `shownProblems` does. Server errors (the API down, a refusal from
+   * `save()`) are a different thing and stay in `error` of their own.
+   */
+  const missingText = (() => {
+    if (!tried || !missing.length) return null
+    const what = missing.map((m) => m.what)
+    return what.length === 1
+      ? `Still to fill in: ${what[0]}.`
+      : `Still to fill in: ${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}.`
+  })()
+
+  /** Pay advance: say what is missing (live, every render) or show the voucher to look over before saving. */
+  function review() {
+    setTried(true)
+    setError(null)
     if (missing.length) {
-      const what = missing.map((m) => m.what)
-      setError(
-        what.length === 1
-          ? `Still to fill in: ${what[0]}.`
-          : `Still to fill in: ${what.slice(0, -1).join(', ')} and ${what[what.length - 1]}.`
-      )
       const id = missing[0].focus
       requestAnimationFrame(() => {
         const el = document.getElementById(id)
         el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
         el?.focus({ preventScroll: true })
       })
-      return false
+      return
     }
-    setError(null)
-    return true
-  }
-
-  /** Pay advance: the checks, then the voucher to look over before anything is saved. */
-  function review() {
-    if (check()) preview.open()
+    preview.open()
   }
 
   /** Files are held until the advance exists, because a file needs something to hang off. */
@@ -318,7 +326,7 @@ export function PayAdvanceDialog({
   }
 
   async function save() {
-    if (!check()) return
+    if (missing.length) return
 
     setError(null)
     try {
@@ -368,7 +376,7 @@ export function PayAdvanceDialog({
         title="Pay advance"
         subtitle="Money paid to a supplier before the bill"
         sheet
-        error={error}
+        error={error ?? missingText}
         busy={preview.busy}
         onClose={onClose}
         footer={
