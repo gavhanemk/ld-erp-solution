@@ -52,7 +52,7 @@ import {
 } from './samplingFlow'
 import type { SampleRequest, Lookups } from './types'
 import { sampleLookups } from './sampleLookups'
-import { attachSampleFile } from './sampleUpload'
+import { attachSampleFile, markReadOnOpen } from './sampleUpload'
 import { readableFile } from './techPack/TechPackReadWindow'
 import { SAMPLE_STATE_LABEL, STYLE_STAGE_LABEL } from '@ld-erp/shared'
 
@@ -825,6 +825,8 @@ function CreateRequest({
           uploadError = apiErrorMessage(e, e instanceof Error ? e.message : '') || 'The tech pack did not upload.'
         }
       }
+      // Kept in this tab for the request's page: a read starts without a press only from here, never from a link.
+      if (readId) markReadOnOpen(readId)
       done(r.data, { readId, uploadError })
     } catch (e) {
       setError(apiErrorMessage(e))
@@ -977,8 +979,8 @@ function CreateRequest({
             </Section>
           )}
           <Section icon={FileText} title="From the tech pack">
-            {/* Read is only there when the reader is set up; the line must not point to a button that is not. */}
-            {lookups.readerOn && (
+            {/* Read is only there for whoever may edit, and when the reader is set up; the line must not point to a button that is not. */}
+            {canAttach && lookups.readerOn && (
               <p className="text-muted-foreground mb-3 text-xs">Or leave them for Read to fill from the tech pack.</p>
             )}
             <div className={FORM_GRID_3}>

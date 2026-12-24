@@ -11,6 +11,7 @@ import { Section } from '@/components/purchase/Section'
 import { filesFullText } from './samplingFlow'
 import { styleColours, techPackChangedSince, techPackMaterials } from './techPackForm'
 import { techPackPrinted } from './techPackPages'
+import { takeReadOnOpen } from './sampleUpload'
 import { TechPackWindow, type TechPackState } from './techPack/TechPackWindow'
 import { TechPackReadWindow, readableFile } from './techPack/TechPackReadWindow'
 import type { Lookups, SampleRequest } from './types'
@@ -58,8 +59,10 @@ export function SampleFiles({
   held?: string
   /**
    * The file a new request was made with (LD-559): when it is on the request and
-   * can be read, its Read window opens on it once, already started. Nothing
-   * opens for someone who may not edit, or while the reader is off.
+   * can be read, its Read window opens on it once. The read itself starts only
+   * if this tab's Create window marked the file (takeReadOnOpen); from a link
+   * the window waits for Read to be pressed. Nothing opens for someone who may
+   * not edit, or while the reader is off.
    */
   initialReading?: string
   /** Said once that file has been dealt with, so the page does not offer it again on a later visit to this step. */
@@ -89,7 +92,9 @@ export function SampleFiles({
     offered.current = true
     const made = files.find((f) => f.id === initialReading)
     if (made && canEdit && lookups.readerOn && readableFile(made)) {
-      setReadStarts(true)
+      // The address alone only shows the Read window (a link must never start a paid read): a read starts
+      // without a press only when the Create window of this tab marked this very file.
+      setReadStarts(takeReadOnOpen(made.id))
       setReading(made)
     }
     onInitialReadingOpened?.()

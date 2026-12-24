@@ -44,3 +44,33 @@ export async function attachSampleFile(
     attachment: res.data.attachments?.find((a) => a.storagePath === sent.storagePath),
   }
 }
+
+/**
+ * Which file the New sample request window just added, kept in this browser tab
+ * for the request's page (LD-559). The address names the file (`?read=`), but an
+ * address can be opened by anyone with the link, and a read is a paid call: so
+ * the address alone only shows the Read window, and a read starts without a
+ * press only for the tab that made the request. A blocked sessionStorage means
+ * "not started", never an error.
+ */
+const READ_ON_OPEN_KEY = 'sampling.readOnOpen'
+
+/** Called by the Create window just before it opens the new request on this file. */
+export function markReadOnOpen(attachmentId: string): void {
+  try {
+    sessionStorage.setItem(READ_ON_OPEN_KEY, attachmentId)
+  } catch {
+    // Storage refused: the Read window opens and waits for a press.
+  }
+}
+
+/** True once, and only for the file the Create window marked; the mark is spent when it matches. */
+export function takeReadOnOpen(attachmentId: string): boolean {
+  try {
+    if (sessionStorage.getItem(READ_ON_OPEN_KEY) !== attachmentId) return false
+    sessionStorage.removeItem(READ_ON_OPEN_KEY)
+    return true
+  } catch {
+    return false
+  }
+}

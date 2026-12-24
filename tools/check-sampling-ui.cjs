@@ -3903,6 +3903,23 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     const reader = readSrc('apps/web/src/components/sampling/techPack/TechPackReadWindow.tsx')
     assert.match(reader, /startNow\?: boolean/)
   })
+  check('New request: a link alone never starts a paid read; only the request just made does', () => {
+    // The address names the file, so opening a link may show its Read window but never calls the model.
+    // The start is kept in this browser tab by the Create window, and taken once by Files.
+    const register = readSrc('apps/web/src/components/sampling/SampleRegister.tsx')
+    assert.match(register, /markReadOnOpen\(/)
+    assert.match(register, /readId = attachment\.id[\s\S]*?markReadOnOpen\(readId\)[\s\S]*?done\(r\.data, \{ readId, uploadError \}\)/) // marked only when readId is set, before it navigates
+    const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
+    assert.match(files, /takeReadOnOpen\(/)
+    assert.match(files, /setReadStarts\(takeReadOnOpen\(made\.id\)\)/)
+    assert.doesNotMatch(files, /setReadStarts\(true\)/) // the address alone never starts a read
+    const upload = readSrc('apps/web/src/components/sampling/sampleUpload.ts')
+    assert.match(upload, /sessionStorage/)
+    assert.match(upload, /export function markReadOnOpen\(/)
+    assert.match(upload, /export function takeReadOnOpen\(/)
+    // The hint points to Read, which only whoever may edit has (and only with the reader on).
+    assert.match(register, /\{canAttach && lookups\.readerOn && \(\s*<p [^>]*>Or leave them for Read to fill from the tech pack\./)
+  })
   check('Average per piece: what was used over the pieces made, else planned', () => {
     const spec = { colours: [{ colour: 'Navy', sizes: [{ sizeId: 'M', qty: 2 }] }, { colour: 'White', sizes: [{ sizeId: 'M', qty: 3 }] }] }
     const stitching = { id: 'st', sequence: 1, name: 'Stitching', execution: 'IN_HOUSE', departmentId: null, vendorId: null, completedAt: null, doneQty: null, rejectedQty: null }
