@@ -255,6 +255,8 @@ export interface Flow {
   bundles: FlowBundle[]
   /** The order's wash lots (docs/16 R25). */
   washLots?: FlowWashLot[]
+  /** The whole order's balance (Step 9, G16): cut and opening against where the pieces are now; null for one work card. */
+  balance?: { cut: number; opening: number; places: Array<{ key: string; label: string; qty: number }>; total: number; difference: number } | null
   transfers: FlowTransfer[]
   jobWorkOrders: FlowJobWorkOrder[]
   events: FlowEvent[]

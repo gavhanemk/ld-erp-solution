@@ -2,8 +2,9 @@
 
 import { Fragment, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
-import { AlertCircle, ChevronDown, ChevronRight, Factory, Layers, RefreshCw, Search, X } from 'lucide-react'
+import { AlertCircle, ChevronDown, ChevronRight, Download, Factory, Layers, RefreshCw, Search, X } from 'lucide-react'
 import { api, apiErrorMessage } from '@/lib/api'
+import { downloadRows, type ExportColumn } from '@/lib/export'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { loadInHouseBrands, type OwnBrand } from '@/components/sales/brand'
 
@@ -101,6 +102,31 @@ export default function ProcessStockPage() {
   // The summary: every stage holding pieces. The table: a column only for a stage its rows hold pieces at, in route order.
   const holding = (data?.stages ?? []).filter((s) => s.pieces > 0)
   const columns = holding.filter((s) => rows.some((r) => (r.byStage[s.key] ?? 0) !== 0))
+  // To Excel (G24, 24 Dec 2026): what is shown, each order line then its sizes.
+  const [exporting, setExporting] = useState(false)
+  const toExcel = async () => {
+    setExporting(true)
+    try {
+      type Line = { order: string; so: string; style: string; colour: string; size: string; byStage: Record<string, number>; packed: number; total: number }
+      const lines: Line[] = rows.flatMap((r) => [
+        { order: `${r.moNumber}${r.openingRef ? ` · ${r.openingRef}` : ''}`, so: r.soNumber ?? '', style: r.style, colour: r.colour, size: 'All', byStage: r.byStage, packed: r.packed, total: r.total },
+        ...r.sizes.map((z) => ({ order: r.moNumber, so: r.soNumber ?? '', style: r.style, colour: r.colour, size: z.size, byStage: z.byStage, packed: z.packed, total: Object.values(z.byStage).reduce((t, n) => t + n, 0) + z.packed })),
+      ])
+      const cols: ExportColumn<Line>[] = [
+        { header: 'Order', value: (l) => l.order },
+        { header: 'Sales order', value: (l) => l.so },
+        { header: 'Style', value: (l) => l.style },
+        { header: 'Colour', value: (l) => l.colour },
+        { header: 'Size', value: (l) => l.size },
+        ...columns.map((c) => ({ header: c.name, value: (l: Line) => l.byStage[c.key] ?? 0 })),
+        { header: 'Packed', value: (l) => l.packed },
+        { header: 'Total', value: (l) => l.total },
+      ]
+      await downloadRows({ rows: lines, columns: cols, name: 'process-stock', sheet: 'Process Stock', format: 'xlsx' })
+    } finally {
+      setExporting(false)
+    }
+  }
   const narrowed = term !== '' || stageId !== '' || brandId !== ''
   const span = columns.length + 5
   const chip = 'flex items-center gap-1.5 whitespace-nowrap rounded-full border px-3 py-1 text-sm'
@@ -117,6 +143,9 @@ export default function ProcessStockPage() {
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          <button className="btn-secondary h-9 px-3 text-sm" onClick={() => void toExcel()} disabled={loading || exporting || !rows.length} title="The rows shown, with each order's sizes, to Excel">
+            <Download size={15} /> Excel
+          </button>
           <button className="btn-ghost" onClick={() => void load()} disabled={loading} aria-label="Refresh" title="Refresh">
             <RefreshCw size={15} className={loading ? 'animate-spin' : undefined} />
           </button>

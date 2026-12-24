@@ -358,7 +358,10 @@ export function MoProductionPanel({
             {view === 'matrix' ? (
               <ColourSizeView moId={mo.id} steps={steps} version={version} mayRecord={mayRecord} onOpen={(jobCardId, stepId) => setSheet({ jobCardId, stepId })} />
             ) : (
-              <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} mayRecord={mayRecord} />
+              <>
+                <StageProgress steps={steps} onRecord={cards?.length ? record : undefined} mayRecord={mayRecord} />
+                {flow?.balance && flow.balance.cut + flow.balance.opening > 0 && <BalanceLine b={flow.balance} />}
+              </>
             )}
           </div>
         )}
@@ -601,6 +604,20 @@ function StageFlow({ steps }: { steps: FlowStep[] }) {
  * its sheet; one nothing has reached yet has View, and says which stage its
  * pieces wait on.
  */
+/** The order's balance (G16): every piece cut, or put on the floor at opening, is somewhere — or the difference is shown. */
+function BalanceLine({ b }: { b: NonNullable<Flow['balance']> }) {
+  const shown = b.places.filter((p) => p.qty)
+  const came = b.opening ? `${b.cut.toLocaleString('en-IN')} cut + ${b.opening.toLocaleString('en-IN')} opening` : `${b.cut.toLocaleString('en-IN')} cut`
+  return (
+    <p className={cn('mt-2 text-sm', b.difference ? 'text-destructive font-medium' : 'text-muted-foreground')} data-mo-balance>
+      Balance: {came} = {shown.length ? shown.map((p) => `${p.qty.toLocaleString('en-IN')} ${p.label}`).join(' + ') : 'nothing on the floor'}
+      {b.difference
+        ? ` — ${Math.abs(b.difference).toLocaleString('en-IN')} pcs ${b.difference > 0 ? 'not found anywhere' : 'more than were cut'}. Tell the production manager.`
+        : ' — it adds up.'}
+    </p>
+  )
+}
+
 function StageProgress({ steps, onRecord, mayRecord }: { steps: FlowStep[]; onRecord?: (s: FlowStep) => void; mayRecord: boolean }) {
   const recordButton = (s: FlowStep, wide = false) => {
     if (!onRecord || s.skippedAt) return null

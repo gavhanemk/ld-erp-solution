@@ -9,6 +9,7 @@ import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
 import { dataWords, readTemplate } from './sticker/captureFields'
 import { bundleStageSums } from './sticker/stageSum'
 import { washLotsOf } from './sticker/washLotView'
+import { moBalance } from './sticker/moBalance.service'
 
 /**
  * What the floor screens show, read off the production ledger: an order's
@@ -390,6 +391,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
     steps,
     bundles: bundleList,
     washLots: lots,
+    // The whole order's balance (Step 9, G16): cut and opening against where the pieces are now.
+    balance: moLineId ? null : await moBalance(db, mo.id),
     transfers,
     jobWorkOrders: jwos,
     events: events.map((e) => ({

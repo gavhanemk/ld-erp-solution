@@ -276,18 +276,24 @@ async function main() {
           [washRow, at(wash.id, 'DONE', false)],
         )
         const map = (await liveWipMap.run({ tx, params: { q: mo.moNumber }, rowCap: 500 } as never)).rows as Array<Record<string, unknown>>
-        // Turnaround (owner, 12 Dec 2026): on our floor, against the process's normal turnaround, else the days-held setting.
+        // Turnaround (owner, 24 Dec 2026, decision 8): on our floor, against the due date on its own card — filled from the
+        // process's normal days in the Send window — and with none, never late, only its days.
         const timesAt = async (stepId: string) => (await stageTimes(tx, { from: new Date(0), to: new Date(), q: mo.moNumber, cap: 1000 })).filter((t) => t.stepId === stepId)
         const setTurnaround = (days: number | null) => tx.operation.update({ where: { id: washing.id }, data: updateOperationSchema.parse({ normalTurnaroundDays: days }) as never })
+        const cardDue = (d: Date | null) => tx.processTransfer.updateMany({ where: { moId: mo.id, toStepId: wash.id }, data: { expectedBackOn: d } })
+        const none = (await timesAt(wash.id)).find((t) => t.bundleId === B1.id)
+        check('Turnaround: sent with no due date, a bundle at the wash is never late, its days shown', none?.status === 'NO_DUE' && none.dueFrom === null && none.workDays != null, none)
         await setTurnaround(0)
         const zero = (await timesAt(wash.id)).find((t) => t.bundleId === B1.id)
-        check('Turnaround: with a normal turnaround of 0 days, a bundle still at the wash is late by the process', zero?.status === 'OPEN_LATE' && zero.dueFrom === 'PROCESS', zero)
-        await setTurnaround(5)
+        check('…the process’s normal days changed afterwards change nothing (they only fill the Send window)', zero?.status === 'NO_DUE', zero)
+        await cardDue(new Date(Date.now() - 86_400_000))
+        const pastDue = (await timesAt(wash.id)).find((t) => t.bundleId === B1.id)
+        check('…its card due yesterday: late, by its card', pastDue?.status === 'OPEN_LATE' && pastDue.dueFrom === 'SEND', pastDue)
+        await cardDue(new Date(Date.now() + 5 * 86_400_000))
         const five = (await timesAt(wash.id)).find((t) => t.bundleId === B1.id)
-        check('…with 5 days, it is not late yet, its due date 5 days after it was counted in', five?.status === 'OPEN' && five.dueFrom === 'PROCESS' && !!five.countedIn && five.due!.getTime() - five.countedIn.getTime() === 5 * 86_400_000, five)
+        check('…due in 5 days: not late yet', five?.status === 'OPEN' && five.dueFrom === 'SEND', five)
+        await cardDue(null)
         await setTurnaround(null)
-        const blank = (await timesAt(wash.id)).find((t) => t.bundleId === B1.id)
-        check('…blank, the days-held setting decides', blank?.dueFrom === 'SETTING' && blank.status === 'OPEN', blank)
         const badTurnaround = updateOperationSchema.safeParse({ normalTurnaroundDays: 1.5 })
         check('Process Master takes whole days only', !badTurnaround.success)
 
@@ -340,10 +346,14 @@ async function main() {
           vr.entries.map((e) => [e.bucket, e.qty]),
         )
         const atUnit = (await timesAt(unitWash.id)).find((t) => t.bundleId === B1.id)
-        check('Turnaround: at an outside unit, late against its job work order’s due date (the process’s own is not used)', atUnit?.status === 'LATE' && atUnit.dueFrom === 'ORDER' && atUnit.unit === unit.name, atUnit)
+        check('Turnaround: at an outside unit, late against the due date on its own challan (decision 8, G12)', atUnit?.status === 'LATE' && atUnit.dueFrom === 'SEND' && atUnit.unit === unit.name, atUnit)
+        // With no due date on its challan, its order's is used; with neither, it is never late.
+        await tx.processTransfer.updateMany({ where: { moId: mo.id, toStepId: unitWash.id }, data: { expectedBackOn: null } })
+        const byOrder = (await timesAt(unitWash.id)).find((t) => t.bundleId === B1.id)
+        check('…none on its challan: late against its job work order’s', byOrder?.status === 'LATE' && byOrder.dueFrom === 'ORDER', byOrder)
         await tx.jobWorkOrder.updateMany({ where: { moId: mo.id, stepId: unitWash.id }, data: { expectedBy: null } })
         const noDue = (await timesAt(unitWash.id)).find((t) => t.bundleId === B1.id)
-        check('…and with no due date on the order, it says so and is never late', noDue?.status === 'NO_DUE' && noDue.dueFrom === null, noDue)
+        check('…and with no due date on either, it says so and is never late', noDue?.status === 'NO_DUE' && noDue.dueFrom === null, noDue)
 
         // ── Bundle split (R24, E21) ──
         const split = (qty: number) => splitSchema.parse({ stepId: unitWash.id, bucket: 'DONE', qty, reason: 'Four go ahead for the sample' })
