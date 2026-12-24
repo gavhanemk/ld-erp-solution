@@ -381,3 +381,47 @@ Our own floor only. Trims to an outside unit go on a store job-work challan (Job
 Not changed: Job Work Out and Sampling keep "Due back" and "Count in" (other modules); the store's package hand-over keeps "Counted in".
 
 Checks (test copy unless said): Step 3 server 15/15, browser 11/11; Step 4 server 16/16 — MO0001's 120 pcs through Stitching, Kaj Button, Washing (a wash lot with two fabric lots of one size, mixed), Finishing and Final QC, rolled back — and browser 4/4 and 8/8; picker 41/41, scanning 17/17, Steps 1–2 browser 20/20 and 7/7, contractor box 6/6; on `lderp_demo_ac`: production floor 123/123, opening floor 156/156, floor capture 9/9, reasons 27/27, wash lots 49/49, paper cards 82/82, size change 47/47, process fields 56/56. Four of those older checks were brought up to Step 1 (they now scan stickers before sending) and Step 2 (an overdue lot is sent two days ago, as a due date is never before the sent date).
+
+## 13. Steps 5, 6, 8 and 9 as built (24 Dec 2026, test system only)
+
+Commits 33d5ac73c (Step 5), 11ce412b9 (Step 6), 9a606d342 (Step 8), db39a977b (Step 9) on `feat/after-cutting-flow`, local. Migrations `20261224200000_wip_entry_caused_at` and `20261224210000_replacement_cuts` (adds only) applied on `lderp_restore_production` and `lderp_demo_ac`; not on live. Step 7 (packing) is the barcode session's.
+
+### Step 5 — checking (G15)
+
+| What | Where |
+|---|---|
+| Record the check: rejected pieces get a "Caused at" box, only when a bundle has rejections, offering the earlier stages that do the work; no default, Save says which bundle still needs it | `WorkDialog.tsx` |
+| The server takes only an earlier, not skipped, working stage; kept on the rejection's entry and on its undo | `sticker/causedAt.ts`; `wip_entries.causedAtStepId` |
+| The bundle page: "2 pcs at Final QC · caused at Stitching" | `bundlePage.service.ts`, `BundleFacts.tsx` |
+
+### Step 6 — Rejected: Repair and Replace (decision 1)
+
+| What | Where |
+|---|---|
+| The bundle page lists rejected pieces with **Repair** and **Replace**; neither is in the normal receive flow | `BundleFacts.tsx` |
+| Repair opens the check's Decide, set to "Repair (put right)" by the stage that caused it, the bundle's pieces filled in; pieces under repair are pending ("under repair at Final QC"); put right, they go back to the check | the floor's link `?card&step&repair=<bundle>&by=<stage>`; `DecideDialog.tsx` |
+| Replace opens the cutting issue as "Cut again: replace rejected pieces" for the bundle's size and pieces. A production manager's (it is a cut over the order); never more than the bundle's rejected pieces not already being cut again; its pieces cannot be changed later | `CutterIssueDialog.tsx`; `sticker/replaceCut.service.ts` |
+| Receive cut makes new bundles with their own numbers, linked to the original both ways (and a REPLACE trace link); the original's pieces stay rejected | `cutting.service.ts` createCutting; `production_bundles.replacesId`, `cutting_orders.replacesBundleId/replacesQty` |
+
+The fabric for a replacement comes from the store as usual (a requisition issue) before the cut.
+
+### Step 8 — split and merge (G22; G6 for any merge)
+
+| What | Where |
+|---|---|
+| A split's new bundle is numbered from its parent: B012-A, B012-B; a split of B012-A is B012-C; a letter is never given twice, even after an undo. Its own number on the order is the next one, out of sight | `washLot.service.ts` splitBundle; `splitLetter` in `packages/shared/src/bundleNumber.ts` |
+| The short-number helpers read MO0001-B012-A; every older code reads as before (checked) | `shortBundleNo`, `bundleTail`, `bundleMoShort` |
+| The parent's sticker says "Split into B012-A, B012-B"; the new one's "Made from MO0001-B012"; the pages link both ways; typing MO0001-B012-A finds it | `BundleStickerFace.tsx`; `bundlePage.service.ts`; `bundleScan.ts` |
+| Merging: only a wash lot's re-bundling merges bundles, and since Step 4 only like bundles | — |
+
+### Step 9 — reports (G16, G24; G12 and decision 8)
+
+| What | Where |
+|---|---|
+| Turnaround: each lot against the due date on its own card or challan (or at a unit its order's); with none, never late, its days shown | `floor-shared.ts` stageTimes; `floor-performance.ts` |
+| Floor Differences: "Caused at" and "Caused by", with panels ranking pieces lost by each | `floor-differences.ts` |
+| Production Progress: the order's balance — cut and opening pieces against where they are now; a difference in red, nothing refused | `sticker/moBalance.service.ts`; `MoProductionPanel.tsx` |
+| Process Stock to Excel: each order line, then its sizes | `inventory/process-stock/page.tsx` |
+| Contractor stock by the actual holder: Live WIP Map, since Step 2 | `live-wip-map.ts` |
+
+Checks (test copy unless said): Step 5 server 14/14, browser 5/5; Step 6 server 19/19, browser 8/8; Step 8 server 18/18, browser 3/3; Step 9 server 9/9, browser 5/5; Steps 1–4 again 22, 15, 15, 16; receive rules 21/21, batches 29/29; on `lderp_demo_ac`: production floor 123/123, opening floor 156/156, floor reports 16/16, wash lots 51/51, production flow 31/31, sticker tracking 106/106, paper cards 82/82, size change 47/47, process fields 56/56, floor capture 9/9, reasons 27/27, lay figures 28/28, lay groups 28/28, move-opening-WIP 37/37. Older checks brought up to the new rules: production flow (scans stickers, a loss reason, finds its card by order), wash lots (Turnaround by each lot's own due date), floor reports (the same), and the test-data setups. `check-manufacturing-reconciliation` stops at the store's issue-by-sticker rule (from the sticker-tracking release, not this work).
