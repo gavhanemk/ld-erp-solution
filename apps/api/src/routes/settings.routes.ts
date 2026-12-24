@@ -826,6 +826,7 @@ const DOC_TYPE_LABELS: Record<string, string> = {
   INV: 'Sales invoice',
   MR: 'Material requisition',
   DC: 'Delivery challan',
+  PL: 'Packing list',
   VCH: 'Voucher',
   FGR: 'Finished goods in',
   RCPT: 'Payment receipt',

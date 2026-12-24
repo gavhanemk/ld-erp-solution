@@ -7,6 +7,24 @@ Delete an entry once its branch is merged and everybody has pulled.
 
 ---
 
+## 24 Dec 2026 — Packing lists
+
+**Migration:** `20261224100000_packing_lists` (after `20261223180000_carton_packing`, below)
+**Branch:** `feat/barcode-packing-list` (on top of `feat/barcode-cartons`)
+
+**What it changes:** additive; no existing row changes.
+- New table `packing_lists` (enum `PackingListStatus`: ISSUED, CANCELLED): one a dispatched challan with cartons,
+  with its own PL number and the list as issued (a snapshot); a cancelled list keeps its number.
+- `fg_cartons.loadedAt`: when a carton was loaded on its challan (its place on the list).
+- A `PL` number series (PL-2627-0001…) for every company that has none.
+
+**On live:** not applied. It goes on live with `20261223180000_carton_packing`, in the same `migrate deploy`, before
+the PR is merged, only when the owner says so. Test copy `lderp_restore_thread_test`: applied.
+
+**To do after:** nothing.
+
+---
+
 ## 23 Dec 2026 — Cartons packed at the Packing step
 
 **Migration:** `20261223180000_carton_packing` (after `20261223170000_buyer_barcodes_prefix_index`, below)

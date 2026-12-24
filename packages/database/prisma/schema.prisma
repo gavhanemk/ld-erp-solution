@@ -781,6 +781,8 @@ model User {
   reallocationsReversed StockReallocation[] @relation("ReallocationReversedBy")
   buyerBarcodesMade     BuyerBarcode[]      @relation("BuyerBarcodeCreatedBy")
   fgCartonMovesMade     FgCartonMove[]      @relation("FgCartonMoveBy")
+  packingListsIssued    PackingList[]       @relation("PackingListIssuedBy")
+  packingListsCancelled PackingList[]       @relation("PackingListCancelledBy")
   id           String     @id @default(cuid())
   openingStocks OpeningStock[] @relation("OpeningStockCreatedBy")
   openingStocksReversed OpeningStock[] @relation("OpeningStockReversedBy")
@@ -2272,6 +2274,7 @@ model SalesOrder {
   soNumber          String           @unique
   /// Cartons packed for this order: its buyer and number on their stickers.
   fgCartons         FgCarton[]       @relation("FgCartonOrder")
+  packingLists      PackingList[]    @relation("PackingListOrder")
   brandId           String
   brand             Brand            @relation("SOBrand", fields: [brandId], references: [id])
   /// A customer's brand the order is made for (Masters → Outside Brands), when
@@ -2614,6 +2617,8 @@ model DeliveryChallan {
   garments Garment[] @relation("GarmentChallan")
   /// Cartons loaded on it, scanned or picked: its lines come from their contents.
   fgCartons FgCarton[] @relation("FgCartonChallan")
+  /// Issued when it was dispatched with cartons (barcodes Phase 4).
+  packingList PackingList? @relation("PackingListChallan")
   /// Central stock moved to the order's brand for it, put back if it is cancelled.
   reallocations StockReallocation[] @relation("ReallocationChallan")
 }
@@ -9469,6 +9474,8 @@ model FgCarton {
   fgReceiptId   String?               @unique
   fgReceipt     FinishedGoodsReceipt? @relation("FgCartonReceipt", fields: [fgReceiptId], references: [id], onDelete: SetNull)
   packedAtStep  Boolean               @default(false)
+  /// When it was loaded on its challan: its place in the packing list (barcodes Phase 4). Cleared when taken off.
+  loadedAt      DateTime?
   /// Typed when wanted, in kg.
   grossKg       Decimal?              @db.Decimal(10, 2)
   netKg         Decimal?              @db.Decimal(10, 2)
@@ -9550,6 +9557,36 @@ model FgCartonMove {
 
   @@index([cartonId])
   @@map("fg_carton_moves")
+}
+
+/// A dispatch's packing list (barcodes Phase 4, spec §9): issued with its own number when a challan with cartons is
+/// dispatched, as it was then (snapshot); cancelled with the challan, keeping its number.
+model PackingList {
+  id            String            @id @default(cuid())
+  plNumber      String            @unique
+  financialYear String
+  dcId          String            @unique
+  dc            DeliveryChallan   @relation("PackingListChallan", fields: [dcId], references: [id], onDelete: Restrict)
+  soId          String?
+  so            SalesOrder?       @relation("PackingListOrder", fields: [soId], references: [id], onDelete: SetNull)
+  status        PackingListStatus @default(ISSUED)
+  /// The list as issued: cartons in loading order with what was inside, loose pieces, totals.
+  snapshot      Json
+  issuedAt      DateTime          @default(now())
+  issuedById    String?
+  issuedBy      User?             @relation("PackingListIssuedBy", fields: [issuedById], references: [id], onDelete: SetNull)
+  cancelledAt   DateTime?
+  cancelledById String?
+  cancelledBy   User?             @relation("PackingListCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  cancelReason  String?
+
+  @@index([soId])
+  @@map("packing_lists")
+}
+
+enum PackingListStatus {
+  ISSUED
+  CANCELLED
 }
 
 enum FgCartonMoveKind {
