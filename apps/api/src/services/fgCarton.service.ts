@@ -492,26 +492,58 @@ async function lockCarton(tx: Prisma.TransactionClient, code: string): Promise<C
 
 type Order = Awaited<ReturnType<typeof loadOpenOrder>>
 
-/** A carton's pieces as challan lines: one a line of the order and grade, by size. */
-function linesOf(order: Order, pieces: Array<{ itemId: string; sizeId: string; grade: string; qty: number }>) {
-  const groups = new Map<string, { soLineId: string; grade: 'A' | 'B'; sizes: Map<string, number> }>()
+/** Pieces as challan lines: one a line of the order and grade, by size (a piece with no size by quantity). */
+function linesOf(order: Order, pieces: Array<{ itemId: string; sizeId: string | null; grade: string; qty: number }>) {
+  const groups = new Map<string, { soLineId: string; grade: 'A' | 'B'; sizes: Map<string, number>; qty: number }>()
   for (const p of pieces) {
     const line = order.lines.find((l) => l.itemId === p.itemId)
     if (!line) throw new AppError(`That item is not on ${order.soNumber}.`, 400, 'NOT_ON_ORDER')
     const grade = p.grade === 'B' ? 'B' : 'A'
     const key = `${line.id}|${grade}`
-    const g = groups.get(key) ?? { soLineId: line.id, grade, sizes: new Map<string, number>() }
-    g.sizes.set(p.sizeId, (g.sizes.get(p.sizeId) ?? 0) + p.qty)
+    const g = groups.get(key) ?? { soLineId: line.id, grade, sizes: new Map<string, number>(), qty: 0 }
+    if (p.sizeId) g.sizes.set(p.sizeId, (g.sizes.get(p.sizeId) ?? 0) + p.qty)
+    else g.qty += p.qty
     groups.set(key, g)
   }
-  return [...groups.values()].map((g) => ({ soLineId: g.soLineId, grade: g.grade, sizes: [...g.sizes].map(([sizeId, qty]) => ({ sizeId, qty })) }))
+  return [...groups.values()].map((g) => ({
+    soLineId: g.soLineId,
+    grade: g.grade,
+    ...(g.sizes.size ? { sizes: [...g.sizes].map(([sizeId, qty]) => ({ sizeId, qty })) } : { qty: g.qty }),
+  }))
 }
 
-/** A challan's lines written again from the cartons loaded on it. */
-async function rebuildFromCartons(tx: Prisma.TransactionClient, dcId: string, userId: string) {
+/**
+ * What is loaded on a challan (barcodes Phase 4): what is still inside its cartons, packed or open, and its loose
+ * tagged pieces scanned onto it.
+ */
+async function loadedOn(tx: Prisma.TransactionClient, dcId: string) {
+  const [cartons, loose] = await Promise.all([
+    tx.fgCarton.findMany({ where: { dcId, status: { in: ['PACKED', 'OPEN'] } }, select: { lines: { select: { itemId: true, sizeId: true, grade: true, qty: true, outQty: true } } } }),
+    tx.garment.findMany({ where: { dcId, status: 'IN_STOCK' }, select: { itemId: true, sizeId: true, grade: true } }),
+  ])
+  const pieces = [
+    ...cartons.flatMap((c) => c.lines.filter((l) => l.qty > l.outQty).map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, grade: l.grade, qty: l.qty - l.outQty }))),
+    ...loose.map((g) => ({ itemId: g.itemId, sizeId: g.sizeId, grade: g.grade ?? 'A', qty: 1 })),
+  ]
+  return { cartons: cartons.length, loose: loose.length, pieces, total: pieces.reduce((t, p) => t + p.qty, 0) }
+}
+
+/**
+ * A draft challan's lines written again from everything loaded on it — cartons and loose pieces together. With
+ * nothing left on it, the empty draft is cancelled rather than left sitting.
+ */
+export async function rebuildDispatchChallan(tx: Prisma.TransactionClient, dcId: string, userId: string): Promise<{ cartons: number; loose: number; emptied: boolean }> {
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId } })
+  const loaded = await loadedOn(tx, dcId)
+  if (!loaded.cartons && !loaded.loose) {
+    await tx.deliveryChallanLine.deleteMany({ where: { dcId } })
+    await tx.deliveryChallan.update({
+      where: { id: dcId },
+      data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: 'Everything was taken off' },
+    })
+    return { cartons: 0, loose: 0, emptied: true }
+  }
   const order = await loadOpenOrder(tx, dc.soId)
-  const cartons = await tx.fgCarton.findMany({ where: { dcId, status: 'PACKED' }, select: { lines: { select: { itemId: true, sizeId: true, grade: true, qty: true } } } })
   await writeChallan(
     tx,
     order,
@@ -524,14 +556,30 @@ async function rebuildFromCartons(tx: Prisma.TransactionClient, dcId: string, us
       vehicleNumber: dc.vehicleNumber,
       lrNumber: dc.lrNumber,
       eWayBillNumber: dc.eWayBillNumber,
-      cartons: cartons.length,
+      // Cartons loaded count themselves; a challan of loose pieces keeps the number typed for it.
+      cartons: loaded.cartons || dc.cartons,
       packingNote: dc.packingNote,
       notes: dc.notes,
-      lines: linesOf(order, cartons.flatMap((c) => c.lines)),
+      lines: linesOf(order, loaded.pieces),
     },
     { id: dc.id },
     userId,
   )
+  return { cartons: loaded.cartons, loose: loaded.loose, emptied: false }
+}
+
+/** A challan about to go: its lines must still be what is loaded on it, cartons and loose pieces. */
+export async function assertLoadedMatches(tx: Prisma.TransactionClient, dcId: string): Promise<void> {
+  const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true, lines: { select: { qty: true } } } })
+  const loaded = await loadedOn(tx, dcId)
+  const onLines = Math.round(dc.lines.reduce((t, l) => t + Number(l.qty), 0))
+  if (onLines !== loaded.total) {
+    throw new AppError(
+      `${dc.dcNumber} lists ${onLines} pcs, but its cartons and scanned pieces hold ${loaded.total}. Take something off and scan it again.`,
+      409,
+      'COUNT_MISMATCH',
+    )
+  }
 }
 
 /**
@@ -541,7 +589,10 @@ async function rebuildFromCartons(tx: Prisma.TransactionClient, dcId: string, us
  */
 export async function addCartonToChallan(tx: Prisma.TransactionClient, data: { soId: string; dcId?: string | null; code: string }, userId: string) {
   const c = await lockCarton(tx, data.code)
-  if (c.status !== 'PACKED') throw new AppError(`${c.code} is ${c.status === 'DISPATCHED' ? 'dispatched' : 'opened'} already.`, 409, 'NOT_PACKED')
+  // Sealed, or open with pieces still inside (barcodes Phase 4): it sends what is inside.
+  if (c.status === 'DISPATCHED') throw new AppError(`${c.code} is dispatched already.`, 409, 'NOT_PACKED')
+  const inside = c.lines.filter((l) => l.qty > l.outQty).map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, grade: l.grade, qty: l.qty - l.outQty }))
+  if ((c.status !== 'PACKED' && c.status !== 'OPEN') || !inside.length) throw new AppError(`${c.code} has nothing inside.`, 409, 'EMPTY_CARTON')
   let dcId = data.dcId ?? null
   if (dcId) {
     await tx.$queryRaw`SELECT id FROM ld_erp.delivery_challans WHERE id = ${dcId} FOR UPDATE`
@@ -551,7 +602,6 @@ export async function addCartonToChallan(tx: Prisma.TransactionClient, data: { s
     if (dc.soId !== data.soId) throw new AppError(`${dc.dcNumber} is for another order.`, 400, 'WRONG_ORDER')
     if (c.dcId === dcId) throw new AppError(`${c.code} is already on ${dc.dcNumber}.`, 409, 'ALREADY_ON')
     if (dc.warehouseId !== c.warehouseId) throw new AppError(`${c.code} is in ${c.warehouse.name}; ${dc.dcNumber} sends from another store.`, 400, 'WRONG_STORE')
-    if (dc._count.garments) throw new AppError(`${dc.dcNumber} has tagged pieces scanned on it: load cartons on a challan of their own.`, 400, 'MIXED')
   }
   if (c.dcId) throw new AppError(`${c.code} is already loaded on ${c.dc?.dcNumber ?? 'another challan'}.`, 409, 'ON_OTHER_CHALLAN')
   if (c.soId && c.soId !== data.soId) throw new AppError(`${c.code} was packed for ${c.so?.soNumber ?? 'another order'}.`, 400, 'OTHER_ORDER')
@@ -559,13 +609,17 @@ export async function addCartonToChallan(tx: Prisma.TransactionClient, data: { s
   const order = await loadOpenOrder(tx, data.soId)
   const off = c.lines.find((l) => !order.lines.some((ol) => ol.itemId === l.itemId))
   if (off) throw new AppError(`${c.code} holds ${off.item.code}, which is not on ${order.soNumber}.`, 400, 'NOT_ON_ORDER')
+  // A job-work order sends only that customer's goods; an own order only ours.
+  const theirs = order.isJobWork ? c.ownership === 'CUSTOMER_OWNED' && c.ownerCustomerId === order.customerId : c.ownership === 'OWNED'
+  if (!theirs) throw new AppError(`${c.code} holds ${c.ownership === 'OWNED' ? 'our own goods' : "a customer's goods"}, not ${order.soNumber}'s.`, 400, 'WRONG_OWNER')
 
   if (!dcId) {
-    const created = await writeChallan(tx, order, { soId: data.soId, warehouseId: c.warehouseId, cartons: 1, lines: linesOf(order, c.lines) }, null, userId)
+    const created = await writeChallan(tx, order, { soId: data.soId, warehouseId: c.warehouseId, cartons: 1, lines: linesOf(order, inside) }, null, userId)
     dcId = created.id
   }
-  await tx.fgCarton.update({ where: { id: c.id }, data: { dcId } })
-  await rebuildFromCartons(tx, dcId, userId)
+  // Loaded now: its place on the packing list.
+  await tx.fgCarton.update({ where: { id: c.id }, data: { dcId, loadedAt: new Date() } })
+  await rebuildDispatchChallan(tx, dcId, userId)
   return { dcId, carton: c }
 }
 
@@ -577,19 +631,10 @@ export async function removeCartonFromChallan(tx: Prisma.TransactionClient, dcId
   if (dc.status !== 'DRAFT') throw new AppError(`${dc.dcNumber} is already ${dc.status.toLowerCase()}.`, 409, 'NOT_DRAFT')
   const c = await tx.fgCarton.findUnique({ where: { id: cartonId }, select: { id: true, code: true, dcId: true } })
   if (!c || c.dcId !== dcId) throw new AppError(`That carton is not on ${dc.dcNumber}.`, 400, 'NOT_ON')
-  await tx.fgCarton.update({ where: { id: c.id }, data: { dcId: null } })
-  const left = await tx.fgCarton.count({ where: { dcId } })
-  if (left) {
-    await rebuildFromCartons(tx, dcId, userId)
-    return { emptied: false, dcNumber: dc.dcNumber, code: c.code }
-  }
-  // Nothing left to send: the draft goes, rather than sitting empty.
-  await tx.deliveryChallanLine.deleteMany({ where: { dcId } })
-  await tx.deliveryChallan.update({
-    where: { id: dcId },
-    data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: 'Every carton was taken off' },
-  })
-  return { emptied: true, dcNumber: dc.dcNumber, code: c.code }
+  await tx.fgCarton.update({ where: { id: c.id }, data: { dcId: null, loadedAt: null } })
+  // The rest stays on it (cartons and loose pieces); with nothing left the draft goes.
+  const { emptied } = await rebuildDispatchChallan(tx, dcId, userId)
+  return { emptied, dcNumber: dc.dcNumber, code: c.code }
 }
 
 /** The loaded challan sent: its lines must still be what its cartons hold. */
@@ -603,13 +648,11 @@ export async function dispatchCartons(
   const dc = await tx.deliveryChallan.findUnique({ where: { id: dcId }, include: { lines: { select: { qty: true } } } })
   if (!dc) throw new AppError('That challan does not exist.', 404, 'NOT_FOUND')
   if (dc.status !== 'DRAFT') throw new AppError(`${dc.dcNumber} is already ${dc.status.toLowerCase()}.`, 409, 'NOT_DRAFT')
-  const cartons = await tx.fgCarton.findMany({ where: { dcId, status: 'PACKED' }, select: { lines: { select: { qty: true } } } })
-  if (!cartons.length) throw new AppError(`No cartons are loaded on ${dc.dcNumber}.`, 400, 'NO_CARTONS')
-  const pieces = cartons.reduce((t, c) => t + c.lines.reduce((u, l) => u + l.qty, 0), 0)
-  const onLines = dc.lines.reduce((t, l) => t + Number(l.qty), 0)
-  if (Math.abs(onLines - pieces) > 1e-9) {
-    throw new AppError(`${dc.dcNumber} lists ${onLines} pcs, but its ${cartons.length} cartons hold ${pieces}. Take a carton off and scan it again.`, 409, 'COUNT_MISMATCH')
-  }
+  const loaded = await loadedOn(tx, dcId)
+  if (!loaded.cartons && !loaded.loose) throw new AppError(`Nothing is loaded on ${dc.dcNumber}.`, 400, 'NO_CARTONS')
+  await assertLoadedMatches(tx, dcId)
+  const cartons = { length: loaded.cartons }
+  const pieces = loaded.total
   await tx.deliveryChallan.update({
     where: { id: dcId },
     data: {

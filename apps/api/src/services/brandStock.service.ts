@@ -756,23 +756,24 @@ export async function returnShares(
 /** The pieces of one item, size and grade a challan's cartons and scanned tags carry, by share. */
 async function loadedByShare(tx: Tx, dcId: string, k: { itemId: string; sizeId: string | null; grade: string }) {
   const cartons = await tx.fgCarton.findMany({
-    where: { dcId, status: 'PACKED', lines: { some: { itemId: k.itemId, sizeId: k.sizeId ?? undefined, grade: k.grade } } },
-    select: { id: true, code: true, brandId: true, lines: { where: { itemId: k.itemId, sizeId: k.sizeId ?? undefined, grade: k.grade }, select: { qty: true } } },
+    where: { dcId, status: { in: ['PACKED', 'OPEN'] }, lines: { some: { itemId: k.itemId, sizeId: k.sizeId ?? undefined, grade: k.grade } } },
+    select: { id: true, code: true, brandId: true, lines: { where: { itemId: k.itemId, sizeId: k.sizeId ?? undefined, grade: k.grade }, select: { qty: true, outQty: true } } },
   })
+  // Scanned loose, or sealed in a carton loaded on it: both count as scanned (barcodes Phase 4).
   const tags = await tx.garment.findMany({
-    where: { dcId, status: 'IN_STOCK', itemId: k.itemId, sizeId: k.sizeId, grade: k.grade },
+    where: { itemId: k.itemId, sizeId: k.sizeId, grade: k.grade, OR: [{ dcId, status: 'IN_STOCK' }, { status: 'PACKED', carton: { dcId } }] },
     select: { id: true, code: true, brandId: true },
   })
-  return { cartons: cartons.map((c) => ({ ...c, qty: c.lines.reduce((t, l) => t + l.qty, 0) })), tags }
+  return { cartons: cartons.map((c) => ({ ...c, qty: c.lines.reduce((t, l) => t + l.qty - l.outQty, 0) })), tags }
 }
 
 /** Pieces of a share sealed in cartons not on this challan: not free to send on it. */
 async function sealedElsewhere(tx: Tx, k: { itemId: string; warehouseId: string; sizeId: string | null; grade: string }, brandId: Share, dcId: string) {
   if (!k.sizeId) return 0
   const [row] = await tx.$queryRaw<Array<{ qty: number }>>`
-    SELECT COALESCE(SUM(l.qty), 0)::float8 AS qty
+    SELECT COALESCE(SUM(l.qty - l."outQty"), 0)::float8 AS qty
     FROM ld_erp.fg_carton_lines l JOIN ld_erp.fg_cartons c ON c.id = l."cartonId"
-    WHERE c.status::text = 'PACKED' AND l."itemId" = ${k.itemId} AND c."warehouseId" = ${k.warehouseId}
+    WHERE c.status::text IN ('PACKED', 'OPEN') AND l."itemId" = ${k.itemId} AND c."warehouseId" = ${k.warehouseId}
       AND l."sizeId" = ${k.sizeId} AND l.grade = ${k.grade}
       AND c."brandId" IS NOT DISTINCT FROM ${brandId}::text
       AND (c."dcId" IS NULL OR c."dcId" <> ${dcId})`
@@ -826,7 +827,16 @@ export async function dispatchShare(
   // The tagged part of what leaves must be the tags scanned onto the challan.
   const tagsAt = async (share: Share) =>
     tx.garment.count({
-      where: { itemId: a.itemId, sizeId: a.sizeId, grade: a.grade, warehouseId: a.dc.warehouseId, ownership: 'OWNED', status: 'IN_STOCK', brandId: share, OR: [{ dcId: null }, { dcId: a.dc.id }] },
+      where: {
+        itemId: a.itemId,
+        sizeId: a.sizeId,
+        grade: a.grade,
+        warehouseId: a.dc.warehouseId,
+        ownership: 'OWNED',
+        brandId: share,
+        // Loose in the store or on this challan, or sealed in a carton loaded on it (barcodes Phase 4).
+        OR: [{ status: 'IN_STOCK', OR: [{ dcId: null }, { dcId: a.dc.id }] }, { status: 'PACKED', carton: { dcId: a.dc.id } }],
+      },
     })
 
   if (!brand) {

@@ -10,14 +10,15 @@ import { writeLinks } from './sticker/traceLinks.service'
 
 /** A challan gone: the cartons loaded on it went with it. */
 export async function cartonsAfterDispatch(tx: Prisma.TransactionClient, dcId: string, userId: string | null = null) {
-  const going = await tx.fgCarton.findMany({ where: { dcId, status: 'PACKED' }, select: { id: true, code: true, lines: { select: { qty: true } } } })
-  await tx.fgCarton.updateMany({ where: { dcId, status: 'PACKED' }, data: { status: 'DISPATCHED', dispatchedAt: new Date() } })
+  // Sealed or open (barcodes Phase 4): each goes with what is still inside it.
+  const going = await tx.fgCarton.findMany({ where: { dcId, status: { in: ['PACKED', 'OPEN'] } }, select: { id: true, code: true, lines: { select: { qty: true, outQty: true } } } })
+  await tx.fgCarton.updateMany({ where: { dcId, status: { in: ['PACKED', 'OPEN'] } }, data: { status: 'DISPATCHED', dispatchedAt: new Date() } })
   if (!going.length) return
   // Where each carton went (docs/16 §2.2): the challan it left on, with the pieces in it.
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true } })
   await writeLinks(
     tx,
-    going.map((c) => ({ parentKind: 'CARTON' as const, parentCode: c.code, childKind: 'DOCUMENT' as const, childCode: dc.dcNumber, qty: c.lines.reduce((s, l) => s + l.qty, 0), uom: 'pcs', eventType: 'DISPATCH', eventId: dcId })),
+    going.map((c) => ({ parentKind: 'CARTON' as const, parentCode: c.code, childKind: 'DOCUMENT' as const, childCode: dc.dcNumber, qty: c.lines.reduce((s, l) => s + l.qty - l.outQty, 0), uom: 'pcs', eventType: 'DISPATCH', eventId: dcId })),
   )
   // The tags sealed in them went too (barcodes Phase 3): dispatched on the challan, with the event on each.
   const tags = await tx.garment.findMany({ where: { cartonId: { in: going.map((c) => c.id) }, status: 'PACKED' }, select: { id: true, code: true } })

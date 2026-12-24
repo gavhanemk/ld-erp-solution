@@ -886,6 +886,9 @@ router.post('/:id/dispatch', requirePermission(MODULE, 'create'), async (req: Au
       const before = await tx.deliveryChallan.findUnique({ where: { id: req.params.id }, include: challanInclude })
       if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
       if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has already gone`, 409, 'NOT_DRAFT')
+      if (await cartonsOnChallan(tx, before.id)) {
+        throw new AppError(`${before.dcNumber} is loaded with cartons: dispatch it from Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
+      }
       const order = await loadOpenOrder(tx, before.soId)
       // A draft does not move what is pending, so one checked when it was saved may now go past what the line still wants.
       shapeLines(order, {
