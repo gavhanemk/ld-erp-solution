@@ -1,10 +1,11 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Boxes, Loader2, PackageCheck, Printer, Tag, Undo2 } from 'lucide-react'
+import { Boxes, CheckCircle2, ClipboardList, Loader2, PackageCheck, Printer, Tag, Undo2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
-import { newRequestId } from '@/lib/utils'
+import { cn, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { BundleScanBox, type ScannedBundle } from '@/components/production/floor/BundleScanBox'
@@ -203,11 +204,21 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
       }}
       disabled={busy || !data}
     >
-      <PackageCheck size={15} /> Close carton{total ? ` (${total} pcs)` : ''}
+      <PackageCheck size={15} /> Close carton{total ? ` · ${total} pcs` : ''}
     </button>
   )
 
+  const switchGrade = (g: 'A' | 'B') => {
+    setGrade(g)
+    setQty({})
+    setBundleIds(new Set())
+    setPreview(false)
+  }
+  const weights = [Number(grossKg) > 0 ? `gross ${grossKg} kg` : null, Number(netKg) > 0 ? `net ${netKg} kg` : null].filter(Boolean).join(', ')
+  const packingListHref = `/print/packing-list?${data?.mo.soId ? `soId=${data.mo.soId}` : `moId=${moId}`}`
+
   if (!mounted) return null
+  // In the purchase windows' look (owner, 24 Dec 2026: "structured, professional, well aligned … like our other modules").
   return (
     <FormFrame
       icon={Boxes}
@@ -217,20 +228,13 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
       busy={busy}
       error={error}
       width="max-w-6xl"
+      sheet
+      primaryInHeader={false}
       primary={primary}
       footer={
-        <>
-          <a className="btn-ghost text-xs" href={`/inventory/finished-goods?mo=${moId}`}>
-            Put into stock without a carton
-          </a>
-          {/* The order's draft packing list, for an inspector (barcodes Phase 4). */}
-          <a className="btn-ghost text-xs" href={`/print/packing-list?${data?.mo.soId ? `soId=${data.mo.soId}` : `moId=${moId}`}`} target="_blank" rel="noreferrer">
-            <Printer size={13} /> Print packing list
-          </a>
-          <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
-            Close
-          </button>
-        </>
+        <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
+          Done
+        </button>
       }
       footerNote={closed ? closed.message : total ? `Carton ${nextPosition} of the order · ${total} pcs · grade ${grade}` : 'One grade a carton'}
     >
@@ -241,113 +245,96 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
           </p>
         )
       ) : (
-        <div className="space-y-4">
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
-            <label className="block">
-              <span className="form-label">Date</span>
-              <input type="date" className="form-input" value={date} max={today()} onChange={(e) => setDate(e.target.value)} />
-            </label>
-            {data.lastStepIds[0] ? (
-              <div>
-                <ContractorField stepId={data.lastStepIds[0]} value={contractorId} onChange={setContractorId} label="Packed by" ariaLabel="Packed by" />
-              </div>
-            ) : null}
-            <label className="block">
-              <span className="form-label">Store</span>
-              <SmartSelect className="form-input" value={storeId} onChange={(e) => setStoreId(e.target.value)} aria-label="Store">
-                <option value="">Pick the store</option>
-                {stores.map((w) => (
-                  <option key={w.id} value={w.id}>
-                    {w.name}
-                  </option>
-                ))}
-              </SmartSelect>
-            </label>
-            <label className="block">
-              <span className="form-label">Note</span>
-              <input className="form-input" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
-            </label>
-          </div>
+        <>
+          <Section icon={ClipboardList} title="Packing details">
+            <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
+              <label className="block min-w-0">
+                <span className="form-label">Date</span>
+                <input type="date" className="form-input" value={date} max={today()} onChange={(e) => setDate(e.target.value)} />
+              </label>
+              {data.lastStepIds[0] ? (
+                <div className="min-w-0">
+                  <ContractorField stepId={data.lastStepIds[0]} value={contractorId} onChange={setContractorId} label="Packed by" ariaLabel="Packed by" />
+                </div>
+              ) : null}
+              <label className="block min-w-0">
+                <span className="form-label">Store</span>
+                <SmartSelect className="form-input" value={storeId} onChange={(e) => setStoreId(e.target.value)} aria-label="Store">
+                  <option value="">Pick the store</option>
+                  {stores.map((w) => (
+                    <option key={w.id} value={w.id}>
+                      {w.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </label>
+              <label className="block min-w-0">
+                <span className="form-label">Note</span>
+                <input className="form-input" value={note} maxLength={500} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
+              </label>
+            </div>
+          </Section>
 
           {closed && (
-            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/5 p-3 text-sm">
-              <p className="text-foreground font-semibold">
-                {closed.code} closed · carton {closed.position} of the order
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button type="button" className="btn-secondary" onClick={() => window.open(`/print/fg-cartons?ids=${closed.cartonId}`, '_blank')}>
-                  <Printer size={15} /> Print label
-                </button>
-                {closed.tagIds.length > 0 && (
-                  <button type="button" className="btn-secondary" onClick={() => window.open(`/print/garments?cartonId=${closed.cartonId}`, '_blank')}>
-                    <Tag size={15} /> Print tags ({closed.tagIds.length})
-                  </button>
-                )}
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/5 px-4 py-3" role="status">
+              <CheckCircle2 size={18} className="shrink-0 text-emerald-600" />
+              <div className="mr-auto min-w-0">
+                <p className="text-foreground text-sm font-semibold">
+                  <span className="font-mono">{closed.code}</span> closed · carton {closed.position} of the order
+                </p>
+                <p className="text-muted-foreground text-xs">Print its label and tags now, then start the next carton.</p>
               </div>
+              <button type="button" className="btn-secondary" onClick={() => window.open(`/print/fg-cartons?ids=${closed.cartonId}`, '_blank')}>
+                <Printer size={15} /> Print label
+              </button>
+              {closed.tagIds.length > 0 && (
+                <button type="button" className="btn-secondary" onClick={() => window.open(`/print/garments?cartonId=${closed.cartonId}`, '_blank')}>
+                  <Tag size={15} /> Print tags ({closed.tagIds.length})
+                </button>
+              )}
             </div>
           )}
 
           {preview && !closed && (
-            <div className="border-primary/40 bg-primary/5 rounded-lg border p-3 text-sm" role="status">
-              <p className="text-foreground font-semibold">Check before closing</p>
-              <p className="text-muted-foreground mt-1">
-                Carton {nextPosition} of the order · {total} pcs · grade {grade} · {kind} · {tagWord}
-                {Number(grossKg) > 0 || Number(netKg) > 0 ? ` · ${[Number(grossKg) > 0 ? `gross ${grossKg} kg` : null, Number(netKg) > 0 ? `net ${netKg} kg` : null].filter(Boolean).join(', ')}` : ''}
-              </p>
-              <p className="text-muted-foreground mt-1">
-                {lines.map((x) => `${x.line.itemCode ?? x.line.color} ${x.size.code} × ${x.n}`).join(' · ')}
-              </p>
-              <button type="button" className="btn-ghost mt-2" onClick={() => setPreview(false)} disabled={busy}>
-                Back
-              </button>
+            <div className="border-primary/40 bg-primary/5 rounded-xl border px-4 py-3" role="status">
+              <div className="flex flex-wrap items-center gap-2">
+                <p className="text-foreground mr-auto text-sm font-semibold">Check before closing</p>
+                <button type="button" className="btn-ghost h-8" onClick={() => setPreview(false)} disabled={busy}>
+                  Back to the carton
+                </button>
+              </div>
+              <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-6">
+                {(
+                  [
+                    ['Carton', `${nextPosition} of the order`],
+                    ['Grade', grade],
+                    ['Pieces', `${total} pcs`],
+                    ['Kind', kind ?? '—'],
+                    ['Tags', tagWord],
+                    ['Weight', weights || '—'],
+                  ] as const
+                ).map(([k, v]) => (
+                  <div key={k} className="min-w-0">
+                    <dt className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">{k}</dt>
+                    <dd className="text-foreground truncate font-medium">{v}</dd>
+                  </div>
+                ))}
+              </dl>
+              <p className="text-muted-foreground mt-2 text-[13px]">{lines.map((x) => `${x.line.itemCode ?? x.line.color} ${x.size.code} × ${x.n}`).join(' · ')}</p>
             </div>
           )}
 
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <section className="border-border rounded-xl border p-3">
-              <h3 className="text-foreground mb-2 text-sm font-semibold">Ready to pack</h3>
-              <div className="overflow-x-auto">
-                <table className="data-table table-compact w-full" aria-label="Ready to pack">
-                  <thead>
-                    <tr className="bg-secondary">
-                      <th>Colour</th>
-                      <th>Item</th>
-                      <th>Size</th>
-                      <th style={{ textAlign: 'right' }}>Grade A</th>
-                      <th style={{ textAlign: 'right' }}>Grade B</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.lines.flatMap((l) =>
-                      l.sizes.map((z) => (
-                        <tr key={key(l.moLineId, z.sizeId)}>
-                          <td>{l.color}</td>
-                          <td className="font-mono text-xs">{l.itemCode ?? '—'}</td>
-                          <td className="font-semibold">{z.code}</td>
-                          <td className="text-right tabular-nums">{z.a}</td>
-                          <td className="text-right tabular-nums">{z.b}</td>
-                        </tr>
-                      )),
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
-            <section className="border-border rounded-xl border p-3">
-              <div className="mb-2 flex flex-wrap items-center gap-2">
-                <h3 className="text-foreground mr-auto text-sm font-semibold">This carton</h3>
+          <Section
+            icon={PackageCheck}
+            title={`This carton · carton ${nextPosition} of the order`}
+            actions={
+              <div className="border-border bg-secondary inline-flex rounded-lg border p-0.5" role="group" aria-label="Grade of this carton">
                 {(['A', 'B'] as const).map((g) => (
                   <button
                     key={g}
                     type="button"
-                    className={grade === g ? 'btn-primary h-8' : 'btn-secondary h-8'}
-                    onClick={() => {
-                      setGrade(g)
-                      setQty({})
-                      setBundleIds(new Set())
-                      setPreview(false)
-                    }}
+                    className={cn('h-7 rounded-md px-3 text-[13px] font-semibold', grade === g ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground')}
+                    onClick={() => switchGrade(g)}
                     disabled={busy || !!closed}
                     aria-pressed={grade === g}
                   >
@@ -355,84 +342,149 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
                   </button>
                 ))}
               </div>
-              <div className="space-y-2">
-                {data.lines.map((l) => (
-                  <div key={l.moLineId}>
-                    <p className="text-muted-foreground text-xs">
-                      {l.color} · <span className="font-mono">{l.itemCode ?? l.style}</span>
-                    </p>
-                    <div className="mt-1 flex flex-wrap gap-2">
-                      {l.sizes.map((z) => (
-                        <label key={z.sizeId} className="block w-20">
-                          <span className="text-muted-foreground block text-[11px]">
-                            {z.code} · {readyOf(z)} ready
-                          </span>
-                          <StepInput
-                            className="form-input h-8 text-right text-xs"
-                            value={qty[key(l.moLineId, z.sizeId)] ?? ''}
-                            onValueChange={(v) => setQty((q) => ({ ...q, [key(l.moLineId, z.sizeId)]: v }))}
-                            aria-label={`Pieces of ${l.itemCode ?? l.color} size ${z.code}`}
-                          />
-                        </label>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                  <label className="block">
-                    <span className="form-label">Gross kg</span>
-                    <StepInput className="form-input h-8 text-right text-xs" value={grossKg} decimals onValueChange={setGrossKg} aria-label="Gross weight in kg" />
-                  </label>
-                  <label className="block">
-                    <span className="form-label">Net kg</span>
-                    <StepInput className="form-input h-8 text-right text-xs" value={netKg} decimals onValueChange={setNetKg} aria-label="Net weight in kg" />
-                  </label>
-                  <p className="text-muted-foreground self-end text-xs">{kind ? `${kind} carton` : 'Empty so far'}</p>
-                </div>
-                <BundleScanBox rows={[]} scanned={bundleIds} onAdd={() => {}} what="this carton" onUnknown={addBundle} />
+            }
+          >
+            <div className="space-y-3">
+              <BundleScanBox rows={[]} scanned={bundleIds} onAdd={() => {}} what="this carton" onUnknown={addBundle} />
+              <div className="border-border overflow-x-auto rounded-lg border">
+                <table className="sheet-table w-full min-w-[560px] table-fixed text-sm tabular-nums" aria-label="Ready to pack">
+                  <colgroup>
+                    <col />
+                    <col className="w-[22%]" />
+                    <col className="w-[9%]" />
+                    <col className="w-[13%]" />
+                    <col className="w-[13%]" />
+                    <col className="w-[16%]" />
+                  </colgroup>
+                  <thead className="bg-secondary/60 text-muted-foreground text-[11px] uppercase tracking-wide">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Colour</th>
+                      <th className="px-3 py-2 text-left font-semibold">Item</th>
+                      <th className="px-3 py-2 text-left font-semibold">Size</th>
+                      <th className={cn('px-3 py-2 text-right font-semibold', grade === 'A' && 'text-primary')}>Grade A ready</th>
+                      <th className={cn('px-3 py-2 text-right font-semibold', grade === 'B' && 'text-primary')}>Grade B ready</th>
+                      <th className="px-3 py-2 text-right font-semibold">Pieces</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.lines.flatMap((l) =>
+                      l.sizes.map((z) => (
+                        <tr key={key(l.moLineId, z.sizeId)} className="border-border border-t">
+                          <td className="text-foreground truncate px-3 py-2">{l.color}</td>
+                          <td className="truncate px-3 py-2 font-mono text-xs">{l.itemCode ?? '—'}</td>
+                          <td className="text-foreground px-3 py-2 font-semibold">{z.code}</td>
+                          <td className={cn('px-3 py-2 text-right', grade === 'A' ? 'text-foreground font-semibold' : 'text-muted-foreground')}>{z.a}</td>
+                          <td className={cn('px-3 py-2 text-right', grade === 'B' ? 'text-foreground font-semibold' : 'text-muted-foreground')}>{z.b}</td>
+                          <td className="px-3 py-1.5">
+                            <StepInput
+                              className="form-input h-8 text-right"
+                              value={qty[key(l.moLineId, z.sizeId)] ?? ''}
+                              onValueChange={(v) => setQty((q) => ({ ...q, [key(l.moLineId, z.sizeId)]: v }))}
+                              aria-label={`Pieces of ${l.itemCode ?? l.color} size ${z.code}`}
+                            />
+                          </td>
+                        </tr>
+                      )),
+                    )}
+                  </tbody>
+                  <tfoot>
+                    <tr className="border-border bg-secondary/40 border-t">
+                      <td className="text-foreground px-3 py-2 font-semibold" colSpan={5}>
+                        {kind ? `${kind} carton` : 'Nothing in it yet'}
+                      </td>
+                      <td className="text-foreground px-3 py-2 text-right font-semibold">{total} pcs</td>
+                    </tr>
+                  </tfoot>
+                </table>
               </div>
-            </section>
-          </div>
+              <div className="grid grid-cols-1 items-end gap-x-4 gap-y-3 sm:grid-cols-[repeat(2,minmax(0,12rem))_1fr]">
+                <label className="block min-w-0">
+                  <span className="form-label">Gross weight (kg)</span>
+                  <StepInput className="form-input text-right" value={grossKg} decimals onValueChange={setGrossKg} aria-label="Gross weight in kg" placeholder="Optional" />
+                </label>
+                <label className="block min-w-0">
+                  <span className="form-label">Net weight (kg)</span>
+                  <StepInput className="form-input text-right" value={netKg} decimals onValueChange={setNetKg} aria-label="Net weight in kg" placeholder="Optional" />
+                </label>
+                <p className="text-muted-foreground text-[13px] sm:text-right">
+                  Not packing these in a carton?{' '}
+                  <a className="text-primary font-medium hover:underline" href={`/inventory/finished-goods?mo=${moId}`}>
+                    Put into stock without a carton
+                  </a>
+                </p>
+              </div>
+            </div>
+          </Section>
 
-          {data.cartons.length > 0 && (
-            <section className="border-border rounded-xl border p-3">
-              <h3 className="text-foreground mb-2 text-sm font-semibold">Cartons of this order</h3>
-              <ul className="space-y-1 text-sm" aria-label="Cartons of this order">
-                {data.cartons.map((c) => (
-                  <li key={c.id} className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono">{c.code}</span>
-                    <span className="text-muted-foreground">
-                      carton {c.position} · {c.pieces} pcs · grade {c.grade}
-                      {c.tags ? ` · ${c.tags} tags` : ''}
-                    </span>
-                    {c.canUndo &&
-                      (undoing?.id === c.id ? (
-                        <>
-                          <input
-                            className="form-input h-8 w-56 text-xs"
-                            value={undoing.reason}
-                            onChange={(e) => setUndoing({ ...undoing, reason: e.target.value })}
-                            placeholder="Why, in a few words"
-                            aria-label={`Why undo ${c.code}`}
-                          />
-                          <button type="button" className="btn-secondary h-8" onClick={() => void undo()} disabled={busy}>
-                            Undo carton
-                          </button>
-                          <button type="button" className="btn-ghost h-8" onClick={() => setUndoing(null)} disabled={busy}>
-                            Keep it
-                          </button>
-                        </>
-                      ) : (
-                        <button type="button" className="btn-ghost h-8 text-xs" onClick={() => setUndoing({ id: c.id, code: c.code, reason: '' })} disabled={busy} aria-label={`Undo ${c.code}`}>
-                          <Undo2 size={13} /> Undo
-                        </button>
-                      ))}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          )}
-        </div>
+          <Section
+            icon={Boxes}
+            title={`Cartons of this order (${data.cartons.length})`}
+            actions={
+              data.cartons.length > 0 && (
+                // The order's draft packing list, for an inspector (barcodes Phase 4).
+                <a className="btn-secondary h-8" href={packingListHref} target="_blank" rel="noreferrer">
+                  <Printer size={14} /> Print packing list
+                </a>
+              )
+            }
+          >
+            {data.cartons.length === 0 ? (
+              <p className="text-muted-foreground text-sm">No carton packed for this order yet. The first one you close shows here.</p>
+            ) : (
+              <div className="border-border overflow-x-auto rounded-lg border">
+                <table className="sheet-table w-full min-w-[560px] text-sm tabular-nums" aria-label="Cartons of this order">
+                  <thead className="bg-secondary/60 text-muted-foreground text-[11px] uppercase tracking-wide">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Carton</th>
+                      <th className="px-3 py-2 text-right font-semibold">No.</th>
+                      <th className="px-3 py-2 text-left font-semibold">Grade</th>
+                      <th className="px-3 py-2 text-right font-semibold">Pieces</th>
+                      <th className="px-3 py-2 text-right font-semibold">Tags</th>
+                      <th className="px-3 py-2 text-right font-semibold">
+                        <span className="sr-only">Undo</span>
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.cartons.map((c) => (
+                      <tr key={c.id} className="border-border border-t">
+                        <td className="text-foreground px-3 py-2 font-mono font-semibold">{c.code}</td>
+                        <td className="px-3 py-2 text-right">{c.position}</td>
+                        <td className="px-3 py-2">{c.grade === 'B' ? <span className="badge-purple">Grade B</span> : 'Grade A'}</td>
+                        <td className="text-foreground px-3 py-2 text-right font-semibold">{c.pieces}</td>
+                        <td className="px-3 py-2 text-right">{c.tags || '—'}</td>
+                        <td className="px-3 py-1.5 text-right">
+                          {c.canUndo &&
+                            (undoing?.id === c.id ? (
+                              <div className="flex flex-wrap items-center justify-end gap-2">
+                                <input
+                                  className="form-input h-8 w-56"
+                                  value={undoing.reason}
+                                  onChange={(e) => setUndoing({ ...undoing, reason: e.target.value })}
+                                  placeholder="Why, in a few words"
+                                  aria-label={`Why undo ${c.code}`}
+                                />
+                                <button type="button" className="btn-secondary h-8" onClick={() => void undo()} disabled={busy}>
+                                  Undo carton
+                                </button>
+                                <button type="button" className="btn-ghost h-8" onClick={() => setUndoing(null)} disabled={busy}>
+                                  Keep it
+                                </button>
+                              </div>
+                            ) : (
+                              <button type="button" className="btn-ghost h-8" onClick={() => setUndoing({ id: c.id, code: c.code, reason: '' })} disabled={busy} aria-label={`Undo ${c.code}`}>
+                                <Undo2 size={14} /> Undo
+                              </button>
+                            ))}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Section>
+        </>
       )}
     </FormFrame>
   )
