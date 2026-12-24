@@ -55,7 +55,7 @@
 
 **Files:**
 - Modify: `packages/database/prisma/schema.prisma`
-- Create: `packages/database/prisma/migrations/20261223170000_supplier_advance_set_offs/migration.sql`
+- Create: `packages/database/prisma/migrations/20261224143000_supplier_advance_set_offs/migration.sql` (planned as 20261223170000, renamed so no other branch's migration shares its timestamp)
 - Create: `apps/api/src/services/supplierAdvanceMath.ts` (no imports from services — used by posting and by the advance service)
 - Modify: `apps/api/src/schemas/payment.schemas.ts` (add exports only; existing exports untouched)
 - Test: `tools/check-supplier-advance-rules.ts` (no database, like `tools/check-payment-rules.ts`)
