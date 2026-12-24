@@ -176,7 +176,7 @@ export function CuttingIssueSheet({
         )}
       </Hint>
 
-      <SectionHead no={2} title="Pieces received, by size" note={`${qty(issued)} pcs with the cutter`} />
+      <SectionHead no={2} title="Pieces received, by size" note={`${qty(issued)} pcs pending`} />
       {chunks.map((chunk, k) => {
         const last = k === chunks.length - 1
         return (
@@ -185,7 +185,7 @@ export function CuttingIssueSheet({
             style={{ marginTop: '4px' }}
             columns={sizeColumns(chunk, { key: 'what', head: 'Size', width: '17%' }, [{ key: 'total', head: last ? 'Total' : '', width: '11%', align: 'right' }])}
             rows={[
-              { key: 'with', cells: { what: rowName('With cutter'), ...Object.fromEntries(chunk.map((z) => [z.id, withCutter(z.id) ? qty(withCutter(z.id)) : ''])), total: last ? <strong>{qty(issued)}</strong> : '' } },
+              { key: 'with', cells: { what: rowName('Pending qty'), ...Object.fromEntries(chunk.map((z) => [z.id, withCutter(z.id) ? qty(withCutter(z.id)) : ''])), total: last ? <strong>{qty(issued)}</strong> : '' } },
               { key: 'received', cells: { what: rowName('Received') } },
               { key: 'rejected', cells: { what: rowName('Rejected') } },
             ]}

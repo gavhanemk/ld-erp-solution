@@ -974,7 +974,7 @@ export async function createCutting(
         if (q > has) {
           const code = (line?.sizes.find((x) => x.sizeId === sizeId) ?? prep.sizes.find((x) => x.sizeId === sizeId))?.code ?? 'this size'
           throw new AppError(
-            `Size ${code}: ${has} with the cutter on ${issue.cutOrderNumber}, ${q} received. More needs a production manager, with "Allow more than the order" ticked.`,
+            `Size ${code}: ${has} pending on ${issue.cutOrderNumber}, ${q} received. More needs a production manager, with "Allow more than the order" ticked.`,
             400,
             'MORE_THAN_WITH_CUTTER',
           )

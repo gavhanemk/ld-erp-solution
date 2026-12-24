@@ -23,7 +23,7 @@ import { FabricUseLine, dateProblem, goToFirst, localDay, overCutterText } from 
  *   For a roll cut from now, the fabric left over is entered, and any damaged (with why) or short; the metres
  *   used work themselves out as given − left over − damaged − short, and must come to more than nought. The
  *   rolls ticked are of one lot; their metres per piece are set against the BOM's, warned of past a setting.
- * - Each size's pieces as received, and any rejected; what is still with the cutter is shown, and more than
+ * - Each size's pieces as received, and any rejected; the pending and balance quantities are shown, and more than
  *   that needs a production manager. "Receive full quantity" fills each size as issued.
  * - Then the bundles, a step of their own (BundlesSection).
  *
@@ -84,7 +84,6 @@ export function RollLayDialog({
   d,
   issue,
   givenRolls,
-  standardBundle,
   smallLastBundle,
   overBomPct,
   onClose,
@@ -94,8 +93,6 @@ export function RollLayDialog({
   issue: JobCardCutting
   /** The rolls with the contractor on the issue, in the order given (23 Dec 2026). */
   givenRolls?: GivenRoll[]
-  /** Pieces to a bundle, from Settings → Stickers and floor: changeable for this receipt. */
-  standardBundle: number
   /** A last bundle this small or smaller joins the one before it (Settings). */
   smallLastBundle: number
   /** Fabric per piece more than this % above the BOM is warned of (Settings). */
@@ -120,7 +117,8 @@ export function RollLayDialog({
   )
   const [reasons, setReasons] = useState<Reason[]>([])
   // The bundles: pieces per bundle for this receipt, and the sizes whose bundles were changed by hand.
-  const [per, setPer] = useState(String(standardBundle))
+  // Empty until the user enters it (the owner, 24 Dec 2026: "should not be pre-filled").
+  const [per, setPer] = useState('')
   const [typed, setTyped] = useState<Record<string, string>>({})
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
@@ -160,7 +158,7 @@ export function RollLayDialog({
   const usedOf = (r: Row) => r3((r.held ?? 0) - n(r.endBit) - n(r.damage) - n(r.short))
   const ticked = rows.filter((r) => r.use)
   const received = sizes.reduce((s, z) => s + n(perSize[z.id]?.cut ?? ''), 0)
-  const perQty = n(per) || standardBundle
+  const perQty = n(per)
   const bundleSizes = sizes.map((z) => ({ id: z.id, code: z.code, good: Math.max(0, n(perSize[z.id]?.cut ?? '') - n(perSize[z.id]?.rejected ?? '')) }))
   const tied = bundlesFor(bundleSizes, perQty, typed, smallLastBundle)
 
@@ -174,7 +172,7 @@ export function RollLayDialog({
       byMetres: true,
       // The bundles as shown, size by size, and the pieces per bundle they were split by.
       bundles: tied.list,
-      bundleSize: perQty,
+      bundleSize: perQty || undefined,
       sizes: (sizes.length ? sizes : [{ id: null as string | null, code: '' }]).map((z) => {
         const r = perSize[z.id ?? ''] ?? { cut: '', rejected: '' }
         return { sizeId: z.id, perPly: 0, cut: n(r.cut), rejected: n(r.rejected) }
@@ -251,11 +249,16 @@ export function RollLayDialog({
     ...tied.rows.filter((r) => r.error).map((r) => `bundles-${r.id}`),
   ].filter((x): x is string => !!x)
   // What Save needs that the boxes do not say until it is pressed.
-  const stillToFill = !ticked.length || !received || ticked.some((r) => n(r.damage) > 0 && !r.damageReasonId)
+  const stillToFill = [
+    !ticked.length && 'tick the rolls cut from',
+    !received && 'enter the pieces received',
+    ticked.some((r) => n(r.damage) > 0 && !r.damageReasonId) && 'say why the rolls were damaged',
+    received > 0 && tied.missing.length > 0 && 'enter the pieces per bundle',
+  ].filter((x): x is string => !!x)
 
   const save = async () => {
     if (sending.current) return
-    if (toFix.length || stillToFill) {
+    if (toFix.length || stillToFill.length) {
       setTried(true)
       // Once the notes are drawn: to the first.
       setTimeout(() => {
@@ -265,6 +268,7 @@ export function RollLayDialog({
           ...rows.filter((r) => r.use && (usedOf(r) <= 0 || (n(r.damage) > 0 && !r.damageReasonId))).map((r) => `rc-roll-${r.packageId}`),
           !received ? 'rc-pieces' : null,
           ...sizes.filter((z) => sizeIssue(z.id)).map((z) => `rc-size-${z.id}`),
+          tied.missing.length ? 'bundles-per' : null,
           ...tied.rows.filter((r) => r.error).map((r) => `bundles-${r.id}`),
         ].filter((x): x is string => !!x)
         goToFirst(ids)
@@ -316,7 +320,7 @@ export function RollLayDialog({
       icon={Layers}
       title={`Receive cut · ${issue.cutOrderNumber}`}
       subtitle={`${issue.cutterName ?? 'Cutting'} · ${d.card.jobCardNumber} · ${d.line?.style.code} ${d.line?.color}`}
-      width="max-w-5xl"
+      width="max-w-6xl"
       primary={
         <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving} data-hotkey="save">
           {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save{totals.good ? ` · ${pcs(totals.good)} pcs` : ''}
@@ -330,8 +334,8 @@ export function RollLayDialog({
       footerNote={
         toFix.length ? (
           <span className="warn-text font-medium">{toFix.length === 1 ? 'One thing to put right: see the note on the form.' : `${toFix.length} things to put right: see the notes on the form.`}</span>
-        ) : stillToFill ? (
-          <span className="text-muted-foreground">To save: tick the rolls cut from and enter the pieces received.</span>
+        ) : stillToFill.length ? (
+          <span className={tried ? 'warn-text font-medium' : 'text-muted-foreground'}>To save: {stillToFill.join(', ')}.</span>
         ) : checking ? (
           <span className="text-muted-foreground">Checking…</span>
         ) : blocked ? (
@@ -370,19 +374,19 @@ export function RollLayDialog({
           Tick each roll cut from, and enter the fabric left over. The metres used work themselves out. A roll not ticked stays with the contractor for the next batch.
         </p>
         <div className="border-border overflow-x-auto rounded-lg border">
-          <table className="data-table w-full table-fixed text-sm" style={{ minWidth: anyDamage ? '50rem' : '42rem' }}>
+          <table className="data-table w-full table-fixed text-sm" style={{ minWidth: anyDamage ? '62rem' : '52rem' }}>
             <colgroup>
-              <col style={{ width: '3.25rem' }} />
+              <col style={{ width: '3.5rem' }} />
               <col />
-              <col style={{ width: '6.5rem' }} />
               <col style={{ width: '7.5rem' }} />
-              <col style={{ width: '7rem' }} />
+              <col style={{ width: '9rem' }} />
+              <col style={{ width: '9rem' }} />
               {anyDamage && <col style={{ width: '10rem' }} />}
-              <col style={{ width: '6.5rem' }} />
-              <col style={{ width: '7rem' }} />
+              <col style={{ width: '7.5rem' }} />
+              <col style={{ width: '8rem' }} />
             </colgroup>
             <thead>
-              <tr className="bg-secondary">
+              <tr className="bg-secondary whitespace-nowrap">
                 <th title="Cut from in this receipt">Use</th>
                 <th>Roll</th>
                 <th style={{ textAlign: 'right' }}>Given ({unit})</th>
@@ -498,14 +502,16 @@ export function RollLayDialog({
               <col />
             </colgroup>
             <thead>
-              <tr className="bg-secondary">
+              <tr className="bg-secondary whitespace-nowrap">
                 <th>Size</th>
-                <th style={{ textAlign: 'right' }}>With cutter</th>
+                <th style={{ textAlign: 'right' }} title="Still to come from the contractor before this receipt">
+                  Pending qty
+                </th>
                 <th style={{ textAlign: 'right' }}>Received</th>
                 <th style={{ textAlign: 'right' }}>Rejected</th>
                 <th style={{ textAlign: 'right' }}>Good pieces</th>
-                <th style={{ textAlign: 'right' }} title="Stays with the cutter, to be received on a later receipt">
-                  Still with cutter
+                <th style={{ textAlign: 'right' }} title="Still with the contractor after this receipt, to be received later">
+                  Balance qty
                 </th>
               </tr>
             </thead>
@@ -528,7 +534,7 @@ export function RollLayDialog({
                       {issueHere?.at === 'rejected' && note(issueHere.text)}
                     </td>
                     <td className="text-right font-semibold tabular-nums">{good ? pcs(good) : dash}</td>
-                    <td className="text-right tabular-nums" aria-label={`Size ${z.code} still with cutter`}>
+                    <td className="text-right tabular-nums" aria-label={`Size ${z.code} balance qty`}>
                       {pcs(still)}
                     </td>
                   </tr>
@@ -557,7 +563,7 @@ export function RollLayDialog({
         )}
       </Section>
 
-      <BundlesSection sizes={bundleSizes} per={per} standard={standardBundle} small={smallLastBundle} onPer={setPer} typed={typed} onTyped={setTyped} />
+      <BundlesSection sizes={bundleSizes} per={per} small={smallLastBundle} onPer={setPer} typed={typed} onTyped={setTyped} />
 
       {preview?.colourFabric && (
         <ColourFabricNote

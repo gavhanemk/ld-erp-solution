@@ -34,8 +34,6 @@ export function ReceiveCutDialog({
   onSaved: (message: string, cuttingIds: string[]) => void
 }) {
   const [rolls, setRolls] = useState<GivenRoll[] | null>(null)
-  // Pieces to a bundle, from Settings → Stickers and floor (24 Dec 2026); 10 when it could not be read.
-  const [standardBundle, setStandardBundle] = useState(10)
   // The smallest last bundle and the fabric-over-BOM warning, from the same settings (24 Dec 2026).
   const [smallLastBundle, setSmallLastBundle] = useState(3)
   const [overBomPct, setOverBomPct] = useState(3)
@@ -46,7 +44,6 @@ export function ReceiveCutDialog({
       .get<{ data: GivenRoll[]; standardBundle?: number; smallLastBundle?: number; overBomPct?: number }>(`/production/cutting-issues/${issue.id}/rolls`)
       .then((r) => {
         if (!on) return
-        if (r.standardBundle && r.standardBundle > 0) setStandardBundle(r.standardBundle)
         if (typeof r.smallLastBundle === 'number' && r.smallLastBundle >= 0) setSmallLastBundle(r.smallLastBundle)
         if (typeof r.overBomPct === 'number' && r.overBomPct >= 0) setOverBomPct(r.overBomPct)
         setRolls(r.data)
@@ -79,7 +76,7 @@ export function ReceiveCutDialog({
     )
   }
   if (rolls.length) {
-    return <RollLayDialog d={d} issue={issue} givenRolls={rolls} standardBundle={standardBundle} smallLastBundle={smallLastBundle} overBomPct={overBomPct} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
+    return <RollLayDialog d={d} issue={issue} givenRolls={rolls} smallLastBundle={smallLastBundle} overBomPct={overBomPct} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
   }
-  return <CutterReceiveDialog d={d} issue={issue} standardBundle={standardBundle} smallLastBundle={smallLastBundle} overBomPct={overBomPct} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
+  return <CutterReceiveDialog d={d} issue={issue} smallLastBundle={smallLastBundle} overBomPct={overBomPct} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
 }

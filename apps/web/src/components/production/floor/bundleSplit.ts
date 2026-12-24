@@ -37,8 +37,11 @@ export function bundlesOf(text: string, good: number): { qtys: number[]; error: 
   return { qtys, error: null }
 }
 
-/** A size's bundles: as changed by hand when they were (`typed`), else the standard split. */
+/**
+ * A size's bundles: as changed by hand when they were (`typed`), else split by the pieces per bundle. With no pieces
+ * per bundle entered (the owner, 24 Dec 2026: "keep it empty") there are none until one is, or the size is typed.
+ */
 export function sizeBundles(good: number, per: number, typed: string | undefined, small = 0): { qtys: number[]; error: string | null; changed: boolean } {
-  if (typed === undefined || good <= 0) return { qtys: standardSplit(good, per, small), error: null, changed: false }
+  if (typed === undefined || good <= 0) return { qtys: per > 0 ? standardSplit(good, per, small) : [], error: null, changed: false }
   return { ...bundlesOf(typed, good), changed: true }
 }

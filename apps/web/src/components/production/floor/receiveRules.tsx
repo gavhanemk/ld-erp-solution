@@ -4,7 +4,7 @@ import { AlertTriangle } from 'lucide-react'
 
 /*
  * What both Receive cut forms check the same way (24 Dec 2026, the owner's build prompt): the day received, fabric
- * per piece against the BOM, more than is with the cutter, and taking the user to the first thing to put right.
+ * per piece against the BOM, more than is pending, and taking the user to the first thing to put right.
  * The server checks each again on save.
  */
 
@@ -25,11 +25,11 @@ export function dateProblem(date: string, issueDay: string): string | null {
   return null
 }
 
-/** A size received beyond what is with the cutter: who may allow it, and how. */
+/** A size received beyond its pending quantity: who may allow it, and how. */
 export function overCutterText(has: number, manager: boolean): string {
   return manager
-    ? `More than the ${has} with the cutter. Tick “Allow more than the order” to receive it.`
-    : `More than the ${has} with the cutter. Only a production manager can receive more.`
+    ? `More than the pending ${has}. Tick “Allow more than the order” to receive it.`
+    : `More than the pending ${has}. Only a production manager can receive more.`
 }
 
 /** Save pressed with something to put right: to the first of it, its box ready to type in. */

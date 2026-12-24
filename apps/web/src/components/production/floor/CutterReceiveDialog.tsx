@@ -40,7 +40,6 @@ const num = (v: string | number | null | undefined) => (v == null || v === '' ? 
 export function CutterReceiveDialog({
   d,
   issue,
-  standardBundle,
   smallLastBundle,
   overBomPct,
   onClose,
@@ -48,8 +47,6 @@ export function CutterReceiveDialog({
 }: {
   d: JobCardDetail
   issue: JobCardCutting
-  /** Pieces to a bundle, from Settings → Stickers and floor: changeable for this receipt. */
-  standardBundle: number
   /** A last bundle this small or smaller joins the one before it (Settings). */
   smallLastBundle: number
   /** Fabric per piece more than this % above the BOM is warned of (Settings). */
@@ -64,7 +61,8 @@ export function CutterReceiveDialog({
   const issueDay = localDay(issue.cutDate)
   const [date, setDate] = useState(localDay())
   // The bundles: pieces per bundle for this receipt, and the sizes whose bundles were changed by hand.
-  const [per, setPer] = useState(String(standardBundle))
+  // Empty until the user enters it (the owner, 24 Dec 2026: "should not be pre-filled").
+  const [per, setPer] = useState('')
   const [typed, setTyped] = useState<Record<string, string>>({})
   const [fabrics, setFabrics] = useState<Fabric[]>([])
   const [fabricItemId, setFabricItemId] = useState(issue.fabricItem?.id ?? '')
@@ -108,7 +106,7 @@ export function CutterReceiveDialog({
 
   const n = (v: string | undefined) => Number(v) || 0
   const total = sizes.reduce((s, z) => s + n(qty[z.id]), 0)
-  const perQty = n(per) || standardBundle
+  const perQty = n(per)
   const bundleSizes = sizes.map((z) => ({ id: z.id, code: z.code, good: n(qty[z.id]) }))
   const tied = bundlesFor(bundleSizes, perQty, typed, smallLastBundle)
   const bundles = tied.count
@@ -137,12 +135,13 @@ export function CutterReceiveDialog({
   const fabricRule = fabricItemId !== (issue.fabricItem?.id ?? '') ? colourFabricProblem(cutLine, fabric, overrideReason, manager) : null
   /** What is wrong as filled, each shown under its own box; Save goes to the first. */
   const dateIssue = dateProblem(date, issueDay)
-  /** A size received beyond what is with the cutter: a production manager's, with the box ticked. */
+  /** A size received beyond what is pending: a production manager's, with the box ticked. */
   const overAt = (sizeId: string) => (n(qty[sizeId]) > Number(planned[sizeId] ?? 0) && !(allowExcess && manager) ? overCutterText(Number(planned[sizeId] ?? 0), manager) : null)
   const problems: Array<{ at: string; text: string }> = [
     ...(dateIssue ? [{ at: 'receive-date', text: dateIssue }] : []),
     ...(!total ? [{ at: 'receive-pieces', text: 'Enter the pieces received cut, by size.' }] : []),
     ...sizes.filter((z) => overAt(z.id)).map((z) => ({ at: `receive-size-${z.id}`, text: overAt(z.id)! })),
+    ...(total > 0 && tied.missing.length ? [{ at: 'bundles-per', text: 'Enter pieces per bundle, or type each size’s bundles.' }] : []),
     // Said on its own row of the bundles.
     ...tied.rows.filter((r) => r.error).map((r) => ({ at: `bundles-${r.id}`, text: r.error! })),
     ...(!fabricItemId ? [{ at: 'receive-fabric', text: 'Say which fabric was cut.' }] : []),
@@ -171,7 +170,7 @@ export function CutterReceiveDialog({
         wastage: n(wastage),
         // The bundles as shown, size by size, and the pieces per bundle they were split by.
         bundles: tied.list,
-        bundleSize: perQty,
+        bundleSize: perQty || undefined,
         planned: Object.entries(planned).map(([sizeId, q]) => ({ sizeId, qty: Number(q) })),
         sizes: sizes.map((z) => ({ sizeId: z.id, qty: n(qty[z.id]) })).filter((z) => z.qty > 0),
         allowExcess: allowExcess && manager,
@@ -299,12 +298,14 @@ export function CutterReceiveDialog({
                 <col />
               </colgroup>
               <thead>
-                <tr className="bg-secondary">
+                <tr className="bg-secondary whitespace-nowrap">
                   <th>Size</th>
-                  <th style={{ textAlign: 'right' }}>With cutter</th>
+                  <th style={{ textAlign: 'right' }} title="Still to come from the contractor before this receipt">
+                    Pending qty
+                  </th>
                   <th style={{ textAlign: 'right' }}>Received</th>
-                  <th style={{ textAlign: 'right' }} title="Stays with the cutter, to be received on a later receipt">
-                    Still with cutter
+                  <th style={{ textAlign: 'right' }} title="Still with the contractor after this receipt, to be received later">
+                    Balance qty
                   </th>
                 </tr>
               </thead>
@@ -323,7 +324,7 @@ export function CutterReceiveDialog({
                       />
                       {overAt(z.id) && <span className="mt-1 block text-xs text-red-400">{overAt(z.id)}</span>}
                     </td>
-                    <td className="text-right tabular-nums" aria-label={`Size ${z.code} still with cutter`}>
+                    <td className="text-right tabular-nums" aria-label={`Size ${z.code} balance qty`}>
                       {pcs(Math.max(0, Number(planned[z.id] ?? 0) - n(qty[z.id])))}
                     </td>
                   </tr>
@@ -342,7 +343,7 @@ export function CutterReceiveDialog({
         )}
       </Section>
       <div id="receive-bundles">
-        <BundlesSection sizes={bundleSizes} per={per} standard={standardBundle} small={smallLastBundle} onPer={setPer} typed={typed} onTyped={setTyped} />
+        <BundlesSection sizes={bundleSizes} per={per} small={smallLastBundle} onPer={setPer} typed={typed} onTyped={setTyped} />
       </div>
     </FormFrame>
   )

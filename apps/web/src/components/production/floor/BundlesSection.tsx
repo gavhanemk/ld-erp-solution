@@ -25,23 +25,22 @@ export function bundlesFor(sizes: BundleSize[], per: number, typed: Record<strin
     count: rows.reduce((s, r) => s + r.qtys.length, 0),
     bad: rows.filter((r) => r.error).map((r) => r.code),
     list: rows.flatMap((r) => (r.error ? [] : r.qtys.map((qty) => ({ sizeId: r.id, qty })))),
+    /** Sizes with good pieces and no bundles yet: no pieces per bundle entered, and not typed by hand. */
+    missing: rows.filter((r) => r.good > 0 && !r.changed && !r.qtys.length).map((r) => r.code),
   }
 }
 
 export function BundlesSection({
   sizes,
   per,
-  standard,
   small,
   onPer,
   typed,
   onTyped,
 }: {
   sizes: BundleSize[]
-  /** Pieces per bundle for this receipt, as typed. */
+  /** Pieces per bundle for this receipt, as typed: empty until the user enters it (24 Dec 2026). */
   per: string
-  /** The standard from Settings: used while the box is empty. */
-  standard: number
   /** A last bundle this small or smaller joins the one before it (Settings). */
   small: number
   onPer: (v: string) => void
@@ -49,7 +48,7 @@ export function BundlesSection({
   typed: Record<string, string>
   onTyped: (typed: Record<string, string>) => void
 }) {
-  const perQty = Number(per) || standard
+  const perQty = Number(per) || 0
   const b = bundlesFor(sizes, perQty, typed, small)
   const good = sizes.reduce((s, z) => s + z.good, 0)
   const dash = <span className="text-muted-foreground">—</span>
@@ -66,15 +65,16 @@ export function BundlesSection({
       icon={Package}
       title="Bundles"
       actions={
-        <label className="flex items-center gap-2 text-xs font-medium">
+        <label className="flex items-center gap-2 text-xs font-medium" id="bundles-per">
           Pieces per bundle
-          <StepInput className="form-input h-8 w-20 text-right text-sm tabular-nums" value={per} min={1} max={1000} placeholder={String(standard)} onValueChange={onPer} aria-label="Pieces per bundle" />
+          <StepInput className={`form-input h-8 w-20 text-right text-sm tabular-nums ${b.missing.length ? 'border-amber-400' : ''}`} value={per} min={1} max={1000} onValueChange={onPer} aria-label="Pieces per bundle" />
         </label>
       }
     >
       <p className="text-muted-foreground mb-3 text-sm">
         Enter the bundles as they are actually tied. Each bundle gets its own number and sticker.
       </p>
+      {b.missing.length > 0 && <p className="warn-text -mt-1 mb-3 text-sm font-medium">Enter pieces per bundle, or type each size’s bundles.</p>}
       <div className="border-border overflow-x-auto rounded-lg border">
         <table className="data-table table-totals w-full table-fixed text-sm" style={{ minWidth: '34rem' }}>
           <colgroup>
@@ -84,7 +84,7 @@ export function BundlesSection({
             <col style={{ width: '9rem' }} />
           </colgroup>
           <thead>
-            <tr className="bg-secondary">
+            <tr className="bg-secondary whitespace-nowrap">
               <th>Size</th>
               <th style={{ textAlign: 'right' }}>Good pieces</th>
               <th title="The pieces in each bundle, e.g. 10 + 10 + 5">Pieces in each bundle</th>
@@ -102,6 +102,7 @@ export function BundlesSection({
                       <input
                         className={`form-input h-9 w-full text-sm tabular-nums ${r.error ? 'border-red-400' : ''}`}
                         value={r.changed ? typed[r.id] : splitText(r.qtys)}
+                        placeholder={perQty ? undefined : 'e.g. 10 + 10 + 5'}
                         maxLength={400}
                         onChange={(e) => setTyped(r.id, e.target.value)}
                         // Left empty, or typed back to the standard: it follows the standard again.
@@ -116,7 +117,7 @@ export function BundlesSection({
                         <span className={`mt-0.5 flex items-center gap-2 text-xs ${r.error ? 'text-red-400' : 'text-muted-foreground'}`}>
                           {r.error ?? 'Changed by hand'}
                           <button type="button" data-grid-skip className="text-primary inline-flex items-center gap-1 hover:underline" onClick={() => setTyped(r.id, undefined)}>
-                            <RotateCcw size={11} /> Use bundles of {perQty}
+                            <RotateCcw size={11} /> {perQty ? `Use bundles of ${perQty}` : 'Clear'}
                           </button>
                         </span>
                       )}
