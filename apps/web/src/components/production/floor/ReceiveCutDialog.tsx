@@ -36,6 +36,8 @@ export function ReceiveCutDialog({
   const [rolls, setRolls] = useState<GivenRoll[] | null>(null)
   // The smallest last bundle and the fabric-over-BOM warning, from the same settings (24 Dec 2026).
   const [smallLastBundle, setSmallLastBundle] = useState(3)
+  // Pieces per bundle as saved in Settings: the box starts with it, or empty when none is saved (24 Dec 2026).
+  const [presetPer, setPresetPer] = useState(0)
   const [overBomPct, setOverBomPct] = useState(3)
 
   useEffect(() => {
@@ -45,6 +47,7 @@ export function ReceiveCutDialog({
       .then((r) => {
         if (!on) return
         if (typeof r.smallLastBundle === 'number' && r.smallLastBundle >= 0) setSmallLastBundle(r.smallLastBundle)
+        if (typeof r.standardBundle === 'number' && r.standardBundle > 0) setPresetPer(r.standardBundle)
         if (typeof r.overBomPct === 'number' && r.overBomPct >= 0) setOverBomPct(r.overBomPct)
         setRolls(r.data)
       })
@@ -76,7 +79,7 @@ export function ReceiveCutDialog({
     )
   }
   if (rolls.length) {
-    return <RollLayDialog d={d} issue={issue} givenRolls={rolls} smallLastBundle={smallLastBundle} overBomPct={overBomPct} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
+    return <RollLayDialog d={d} issue={issue} givenRolls={rolls} presetPer={presetPer} smallLastBundle={smallLastBundle} overBomPct={overBomPct} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
   }
-  return <CutterReceiveDialog d={d} issue={issue} smallLastBundle={smallLastBundle} overBomPct={overBomPct} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
+  return <CutterReceiveDialog d={d} issue={issue} presetPer={presetPer} smallLastBundle={smallLastBundle} overBomPct={overBomPct} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
 }

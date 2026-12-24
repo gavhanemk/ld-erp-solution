@@ -84,6 +84,7 @@ export function RollLayDialog({
   d,
   issue,
   givenRolls,
+  presetPer = 0,
   smallLastBundle,
   overBomPct,
   onClose,
@@ -93,6 +94,8 @@ export function RollLayDialog({
   issue: JobCardCutting
   /** The rolls with the contractor on the issue, in the order given (23 Dec 2026). */
   givenRolls?: GivenRoll[]
+  /** Pieces per bundle saved in Settings: the box starts with it; 0 = it starts empty. */
+  presetPer?: number
   /** A last bundle this small or smaller joins the one before it (Settings). */
   smallLastBundle: number
   /** Fabric per piece more than this % above the BOM is warned of (Settings). */
@@ -117,8 +120,8 @@ export function RollLayDialog({
   )
   const [reasons, setReasons] = useState<Reason[]>([])
   // The bundles: pieces per bundle for this receipt, and the sizes whose bundles were changed by hand.
-  // Empty until the user enters it (the owner, 24 Dec 2026: "should not be pre-filled").
-  const [per, setPer] = useState('')
+  // Empty until the user enters it, unless a number is saved in Settings (the owner, 24 Dec 2026).
+  const [per, setPer] = useState(presetPer > 0 ? String(presetPer) : '')
   const [typed, setTyped] = useState<Record<string, string>>({})
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')

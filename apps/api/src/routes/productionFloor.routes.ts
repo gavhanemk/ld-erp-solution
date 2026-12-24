@@ -50,7 +50,7 @@ import { orderSizes, sizeChangeHistory } from '../services/sizeChanges.service'
 import { processCode } from '../services/challanNo'
 import { stageReport } from '../services/stageReport.service'
 import { balancesOf } from '../services/wip.service'
-import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema, fabricOverBomPct, smallLastBundleQty, standardBundleQty, stillWithCutter } from '../services/cutting.service'
+import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema, fabricOverBomPct, presetBundleQty, smallLastBundleQty, stillWithCutter } from '../services/cutting.service'
 import { rollsOnIssue, rollsToGive } from '../services/sticker/cuttingRolls.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, orderColourSizes, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
@@ -1152,7 +1152,7 @@ router.get('/orders/:id/cutting-rolls', requirePermission(MODULE, 'view'), async
 router.get('/cutting-issues/:id/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
   const data = await prisma.$transaction((tx) => rollsOnIssue(tx, req.params.id))
   // The standard bundle quantity (Settings → Stickers and floor): the window splits the good pieces by it (24 Dec 2026).
-  res.json({ success: true, data, standardBundle: await standardBundleQty(), smallLastBundle: await smallLastBundleQty(), overBomPct: await fabricOverBomPct() })
+  res.json({ success: true, data, standardBundle: await presetBundleQty(), smallLastBundle: await smallLastBundleQty(), overBomPct: await fabricOverBomPct() })
 })
 
 /** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet, with the rolls handed over. */

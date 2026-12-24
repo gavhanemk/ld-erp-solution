@@ -66,6 +66,15 @@ export async function fabricOverBomPct(): Promise<number> {
 /** India's calendar day of a moment: what "today" and an issue's date mean on the floor. */
 const indiaDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
 
+/**
+ * What Receive cut's Pieces per bundle starts with: the number saved in Settings → Stickers and floor, or 0 to start
+ * empty (the owner, 24 Dec 2026: "if the user filled it in settings then it comes pre-filled").
+ */
+export async function presetBundleQty(): Promise<number> {
+  const n = Math.floor(await getNumericPreference('stickerStandardBundleQty', 0))
+  return n >= 1 ? n : 0
+}
+
 /** Pieces to a bundle when nothing else is said: the standard set in Settings → Stickers and floor (24 Dec 2026). */
 export async function standardBundleQty(): Promise<number> {
   const n = Math.floor(await getNumericPreference('stickerStandardBundleQty', DEFAULT_BUNDLE_SIZE))
