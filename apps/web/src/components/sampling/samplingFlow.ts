@@ -164,6 +164,18 @@ export function parseStep(raw: string | null | undefined): SampleSection | null 
   if (raw === 'History') return 'History'
   return SAMPLE_SECTIONS.find((s) => s.key === raw)?.key ?? null
 }
+/**
+ * The address for the step and round on screen (no round for the latest), keeping
+ * whatever else it carries, so a reload or a copied link opens there (24 Dec 2026).
+ */
+export function stepAddress(search: string, step: SampleSection, revision: number | null) {
+  const q = new URLSearchParams(search)
+  q.set('step', step)
+  if (revision) q.set('round', String(revision))
+  else q.delete('round')
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
 /** The round an address names by its revision; the latest when it names none or one not on the request. */
 export function roundIdFor(request: Pick<SampleRequest, 'rounds'>, revision: number | null | undefined) {
   return (request.rounds.find((r) => r.revision === revision) ?? request.rounds[0]).id
@@ -464,10 +476,11 @@ export function makingNext(round: MakingRoundView, steps = makingOf(round)) {
     const next = round.stages[i + 1]
     const kind = doable[0].kind
     return {
+      // Step done counts pieces in as it records the work, and Count in sits under More (24 Dec 2026).
       title:
-        kind === 'RECEIVE'
+        kind === 'RECEIVE' && !stepDoneNow(round, steps, i)
           ? `Count in pieces at ${name}`
-          : kind === 'WORK'
+          : kind === 'WORK' || kind === 'RECEIVE'
             ? `Record work at ${name}`
             : kind === 'SEND'
               ? `Hand pieces on to ${next?.name ?? 'the next step'}`
@@ -618,7 +631,7 @@ export function sampleFlow(
       section = 'Materials'
       targetRoundId = unreconciled.id
       title = `Reconcile material on round ${unreconciled.revision}`
-      description = 'Record used, wasted and returned quantities before the costs are finalised.'
+      description = 'Record what was used and returned before the costs are finalised.'
     } else if (leftovers(request).length) {
       section = 'Materials'
       title = 'Close out what is left in the sample store'
@@ -692,7 +705,7 @@ export function sampleFlow(
       section = 'Materials'
       targetRoundId = unreconciled.id
       title = `Reconcile material on round ${unreconciled.revision}`
-      description = 'Record used, wasted and returned quantities before preparing the handover.'
+      description = 'Record what was used and returned before preparing the handover.'
     } else if (!round.handover && !request.costFinalisedAt && leftovers(request).length) {
       // Closed out before the costs are final: a leftover used in the sample is a cost.
       section = 'Materials'
@@ -1723,7 +1736,7 @@ export function finaliseBlocker(request: SampleRequest) {
   }
   const held = request.rounds.find((r) => r.materials.some((m) => materialHeld(m) > 0))
   if (held)
-    return `Round ${held.revision} still holds material: record what was used, wasted or returned in Material preparation first.`
+    return `Round ${held.revision} still holds material: record what was used or returned in Material preparation first.`
   // A leftover in the sample store is not counted, so it does not hold the costs up.
   return ''
 }

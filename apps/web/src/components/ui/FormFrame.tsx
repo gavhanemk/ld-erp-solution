@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { useEffect, useId, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, X, type LucideIcon } from 'lucide-react'
@@ -87,11 +88,7 @@ export function FormFrame({
   const titleId = useId()
   // The page behind must not scroll while the form is up.
   useEffect(() => {
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [])
 
   return createPortal(

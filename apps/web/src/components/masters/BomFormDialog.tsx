@@ -1,4 +1,5 @@
 'use client'
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { BomReusePanel, type BomReuseHandle } from './BomReusePanel'
 import type { BomCopyPlan, CopyNote } from './BomCopyDialog'
 // Loaded when first opened: a new routing for this style, made over this form.
@@ -1106,14 +1107,10 @@ function BomFormWindow({
     }
   }, [open, step, styleId, frozen])
 
-  // Escape closes this window only — not the ones behind it.
+  // The page behind must not scroll while the window is up; the frame takes the same shared lock.
   useEffect(() => {
     if (!open) return
-    const prev = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = prev
-    }
+    return lockBodyScroll()
   }, [open])
 
   /**

@@ -130,7 +130,8 @@ round.stages[0].completedAt = '2026-11-14'
 round.stages[0].doneQty = 2
 check('surplus return after cutting does not block stitching', () => {
   assert.equal(makingBlocker(round), '')
-  assert.equal(sampleFlow(request).title, 'Count in pieces at Stitching')
+  // Step done counts them in as it records the work, so the Next bar names what that button does (24 Dec 2026).
+  assert.equal(sampleFlow(request).title, 'Record work at Stitching')
   assert.equal(sampleFlow(request).description, 'Stitching: 2 pieces sent from Cutting to count in.')
 })
 round.transfers[0].receivedCells = [{ colour: 'White', sizeId: 'm', qty: 2 }]
@@ -4083,6 +4084,80 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.match(ws, /on planned pieces/)
     // The "did not upload" note goes once a file is added.
     assert.match(ws, /setWarnings\(\(w\) => w\.filter\(\(x\) => x !== initialNote\)\)/)
+  })
+  // The merchandiser's walk through Making, QC, the buyer and handover (24 Dec 2026).
+  // The page would not scroll: the BOM window locked it twice and unlocked in the
+  // wrong order, so the page stayed locked after it closed, on every screen after.
+  check('Windows share one page lock: the page scrolls again once the last closes, in any order', () => {
+    const { lockBodyScroll } = require('../apps/web/src/lib/scrollLock.ts')
+    const page = { style: { overflow: '' } }
+    const outer = lockBodyScroll(page)
+    const inner = lockBodyScroll(page)
+    assert.equal(page.style.overflow, 'hidden')
+    // The BOM window's order: the frame inside lets go first, then the window around it.
+    inner()
+    assert.equal(page.style.overflow, 'hidden')
+    outer()
+    assert.equal(page.style.overflow, '')
+    const a = lockBodyScroll(page)
+    const b = lockBodyScroll(page)
+    a()
+    b()
+    assert.equal(page.style.overflow, '')
+    // A release counts once, however often it is called.
+    const c = lockBodyScroll(page)
+    const d = lockBodyScroll(page)
+    c()
+    c()
+    assert.equal(page.style.overflow, 'hidden')
+    d()
+    assert.equal(page.style.overflow, '')
+    // What the page had before the first window comes back.
+    const own = { style: { overflow: 'auto' } }
+    const e = lockBodyScroll(own)
+    e()
+    assert.equal(own.style.overflow, 'auto')
+  })
+  check('No window locks the page on its own: every one takes the shared lock', () => {
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const root = path.join(__dirname, '..', 'apps/web/src')
+    const own = path.join(root, 'lib', 'scrollLock.ts')
+    const offenders = []
+    const walk = (dir) => {
+      for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, f.name)
+        if (f.isDirectory()) walk(p)
+        else if (/\.tsx?$/.test(f.name) && p !== own && /body\.style\.overflow/.test(fs.readFileSync(p, 'utf8')))
+          offenders.push(path.relative(root, p))
+      }
+    }
+    walk(root)
+    assert.deepEqual(offenders, [])
+    assert.match(readSrc('apps/web/src/components/ui/FormFrame.tsx'), /lockBodyScroll\(\)/)
+  })
+  check('The address follows the step, so a reload opens where the merchandiser was', () => {
+    assert.equal(flow.stepAddress('?step=Making', 'Quality', null), '?step=Quality')
+    assert.equal(flow.stepAddress('?step=Making&round=2', 'Costing', null), '?step=Costing')
+    assert.equal(flow.stepAddress('', 'Handover', 1), '?step=Handover&round=1')
+    assert.equal(flow.stepAddress('?step=Making&x=1', 'History', 3), '?step=History&x=1&round=3')
+    assert.equal(flow.parseStep(new URLSearchParams(flow.stepAddress('', 'Buyer review', null)).get('step')), 'Buyer review')
+    assert.match(readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx'), /stepAddress\(/)
+  })
+  check('A saved note fades without moving what is under it', () => {
+    const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    // Floating, so the buttons below stay where the pointer is when it goes.
+    assert.match(ws, /\{message && \(\s*<p role="status" className="[^"]*\bfixed\b/)
+  })
+  check('No word of waste where it can no longer be recorded', () => {
+    for (const p of [
+      'apps/web/src/components/sampling/samplingFlow.ts',
+      'apps/web/src/components/sampling/SampleHandover.tsx',
+      'apps/web/src/components/sampling/SampleCost.tsx',
+      'apps/api/src/services/sampleCost.service.ts',
+      'apps/api/src/services/sampleHandover.service.ts',
+    ])
+      assert.doesNotMatch(readSrc(p), /used, wasted|use, waste|Used and wasted|wasted or returned|wasted and returned/, p)
   })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {

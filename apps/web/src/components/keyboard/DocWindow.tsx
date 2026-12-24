@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { useEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink, FileText, X } from 'lucide-react'
@@ -50,11 +51,7 @@ export function DocWindow({ href, title, onClose, onStep }: { href: string; titl
 
   // The page behind does not scroll while the copy is up.
   useEffect(() => {
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [])
 
   return createPortal(

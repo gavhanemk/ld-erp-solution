@@ -66,6 +66,7 @@ import {
   piecesForLine,
   roundHasWaste,
   roundIdFor,
+  stepAddress,
   SAMPLE_GROUPS,
   STEP_SHORT,
   roundItems,
@@ -197,6 +198,11 @@ export function SampleWorkspace({
   const [preparing, setPreparing] = useState(false)
   const round = request.rounds.find((x) => x.id === selected) ?? request.rounds[0],
     latest = request.rounds[0].id === round.id
+  // The address follows the step and round on screen: a reload opens here, not on the step the page was opened at.
+  useEffect(() => {
+    const next = stepAddress(window.location.search, tab, latest ? null : round.revision)
+    if (next !== window.location.search) window.history.replaceState(null, '', `${window.location.pathname}${next}`)
+  }, [tab, latest, round.revision])
   // The materials the round's lines name, offered by its editor with the page's list.
   const ownItems = useMemo(() => roundItems(round), [round])
   const edit = can('sampling', 'edit') && !request.cancelledAt,
@@ -714,8 +720,9 @@ export function SampleWorkspace({
           {error}
         </p>
       )}
+      {/* Floating, so what is under it stays where the pointer is when it fades (24 Dec 2026). */}
       {message && (
-        <p role="status" className="text-primary">
+        <p role="status" className="bg-card border-border text-primary fixed bottom-4 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-lg border px-4 py-2.5 text-sm shadow-xl">
           {message}
         </p>
       )}

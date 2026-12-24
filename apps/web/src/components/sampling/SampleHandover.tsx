@@ -114,7 +114,7 @@ export function SampleHandoverSection({
       )}
       {open && !handedOn && holding && (
         <div className="glass-card p-5 text-sm">
-          Material remains held on a sampling round. Record its use, waste or return in Material preparation to
+          Material remains held on a sampling round. Record what was used or returned in Material preparation to
           unlock handover.
         </div>
       )}

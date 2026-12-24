@@ -154,7 +154,7 @@ export async function actOnHandover(
       if (!request.costFinalisedAt || !request.costSheet)
         fail('Finalise what the sample cost before preparing the handover.', 'COST_NOT_FINAL')
       if (request.rounds.some((x) => x.materials.some((m) => held(m) > 0.0005)))
-        fail('Account for used, wasted and returned material on every round before handover.')
+        fail('Account for used and returned material on every round before handover.')
       const d = sampleHandoverSchema.parse(ctx.data)
       const styleId = round.specification.styleId
       const style = await tx.style.findUnique({ where: { id: styleId } })

@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { ordersOf, poNumbersOf } from '@/lib/grnOrders'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -1266,11 +1267,7 @@ export function PurchaseNoteDialog({
   // back to the button that opened it.
   useEffect(() => {
     if (!open) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [open])
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(dialogRef, open)

@@ -318,7 +318,7 @@ export function CostSheetView({ sheet }: { sheet: SampleCostSheet }) {
               <thead>
                 <tr>
                   <th>Material</th>
-                  <th className="text-right">Used and wasted</th>
+                  <th className="text-right">Used</th>
                   <th className="text-right">Rate</th>
                   <th className="text-right">Amount</th>
                 </tr>

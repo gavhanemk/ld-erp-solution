@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { amountInWords } from '@ld-erp/shared'
@@ -313,11 +314,7 @@ export function ReturnChallanDialog({
     if (!saving) onClose()
   })
   useEffect(() => {
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [])
   // Tab goes round inside the form, and focus goes back to the button that opened it.
   const dialogRef = useRef<HTMLDivElement>(null)
