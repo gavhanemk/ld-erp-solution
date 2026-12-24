@@ -149,6 +149,13 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
   }
 
   const shown = rows ?? []
+  // A search that finds nothing under this status says where it does find cartons (barcodes Phase 5).
+  const STATUS_WORD: Record<string, string> = { PACKED: 'in store', DISPATCHED: 'dispatched', OPENED: 'opened', EMPTY: 'empty' }
+  const elsewhere = Object.entries(STATUS_WORD)
+    .filter(([k]) => k !== status && (counts[k] ?? 0) > 0)
+    .map(([k, w]) => `${counts[k]} ${w}`)
+  const noMatch =
+    status === 'ALL' || !elsewhere.length ? 'No carton matches that.' : `Nothing ${STATUS_WORD[status] ?? ''} matches that. It finds ${elsewhere.join(', ')}: pick that in the list above.`
   return (
     <div className="glass-card overflow-hidden p-0">
       <div className="border-border flex flex-wrap items-center gap-2 border-b px-3 py-2">
@@ -200,7 +207,7 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
         <p className="text-muted-foreground p-8 text-center text-sm">Loading…</p>
       ) : !shown.length ? (
         <p className="text-muted-foreground p-10 text-center text-sm">
-          {q || status !== 'PACKED' ? 'No carton matches that.' : 'No cartons in the store yet. Pack one from the finished pieces in a store.'}
+          {q ? noMatch : status !== 'PACKED' ? 'No carton matches that.' : 'No cartons in the store yet. Pack one from the finished pieces in a store.'}
         </p>
       ) : (
         <div className="overflow-x-auto">

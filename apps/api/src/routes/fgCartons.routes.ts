@@ -2,7 +2,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, type AuthRequest } from '../middleware/auth'
+import { requireAnyPermission, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
 import { closeCarton, closeCartonSchema, closedCarton, positionInOrder, undoCarton } from '../services/fgCartonPack.service'
@@ -15,6 +15,7 @@ import { looseOnChallan } from '../services/fgCartonHooks.service'
 import { ownBrandOrder } from '../services/garment.service'
 import {
   cartonCodeCandidates,
+  cartonCounts,
   cartonListWhere,
   cartonsFreeFor,
   cartonInclude,
@@ -96,10 +97,10 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const where = await cartonListWhere(prisma, { status: str('status') || 'PACKED', q: str('q'), warehouseId: str('warehouseId') || undefined, soId: str('soId') || undefined })
   const [rows, counts] = await Promise.all([
     prisma.fgCarton.findMany({ where, include: cartonInclude, orderBy: { createdAt: 'desc' }, take: 300 }),
-    prisma.fgCarton.groupBy({ by: ['status'], _count: { _all: true } }),
+    // Beside each status, how many the search finds there (barcodes Phase 5).
+    cartonCounts(prisma, { q: str('q'), warehouseId: str('warehouseId') || undefined, soId: str('soId') || undefined }),
   ])
-  const byStatus: Record<string, number> = Object.fromEntries(counts.map((c) => [c.status, c._count._all]))
-  res.json({ success: true, data: rows.map(shape), counts: { ...byStatus, PACKED: (byStatus.PACKED ?? 0) + (byStatus.OPEN ?? 0) } })
+  res.json({ success: true, data: rows.map(shape), counts })
 })
 
 /**
@@ -326,15 +327,21 @@ router.post('/printed', requirePermission(MODULE, 'view'), async (req, res) => {
 
 // ── The packing list (barcodes Phase 4) ─────────────────────────────────
 
+/** Who may read a packing list: the store that packs and sends it, and Sales, whose register links to it (Phase 5). */
+export const packingListReaders = requireAnyPermission([
+  [MODULE, 'view'],
+  ['sales', 'view'],
+])
+
 /** The draft for an order, for an inspector before dispatch: its cartons not yet dispatched. */
-router.get('/packing-list', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/packing-list', packingListReaders, async (req, res) => {
   const where = z.object({ soId: z.string().min(1).optional(), moId: z.string().min(1).optional() }).parse(req.query)
   const [header, list] = await Promise.all([getPrintHeader('PL'), draftPackingList(prisma, where)])
   res.json({ success: true, data: { ...header, list: { ...list, id: null, invoiceNumbers: [], cancelReason: null } } })
 })
 
 /** An issued packing list, as it was at dispatch. */
-router.get('/packing-lists/:id', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/packing-lists/:id', packingListReaders, async (req, res) => {
   const [header, list] = await Promise.all([getPrintHeader('PL'), packingListDoc(prisma, req.params.id)])
   res.json({ success: true, data: { ...header, list } })
 })

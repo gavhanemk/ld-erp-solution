@@ -543,7 +543,8 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
   if (pl) {
     const t = (pl.snapshot as { totals?: { cartons?: number; pieces?: number } } | null)?.totals
     const cartons = t?.cartons ?? 0
-    const card = doc(pl.id, pl.plNumber, 'Packing list', 'sales', `/print/packing-list?id=${pl.id}`, {
+    // Inventory's, as the cartons it lists are: a store or gate person scanning the printed list may open it.
+    const card = doc(pl.id, pl.plNumber, 'Packing list', 'inventory', `/print/packing-list?id=${pl.id}`, {
       status: pl.status,
       date: pl.issuedAt,
       order: pl.so ? { kind: 'so', id: pl.so.id, number: pl.so.soNumber } : null,

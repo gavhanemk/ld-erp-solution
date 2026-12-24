@@ -679,6 +679,13 @@ export async function cartonListWhere(
   }
 }
 
+/** How many cartons the search finds under each status ("In store" counts sealed and open), for the counts beside them. */
+export async function cartonCounts(db: Prisma.TransactionClient, f: { q: string; warehouseId?: string; soId?: string }): Promise<Record<string, number>> {
+  const groups = await db.fgCarton.groupBy({ by: ['status'], where: await cartonListWhere(db, { ...f, status: 'ALL' }), _count: { _all: true } })
+  const by: Record<string, number> = Object.fromEntries(groups.map((g) => [g.status, g._count._all]))
+  return { ...by, PACKED: (by.PACKED ?? 0) + (by.OPEN ?? 0) }
+}
+
 /**
  * Cartons free to load for an order (Cartons → Dispatch's pick list): packed for it, or for no order, holding only its
  * items and something still inside, and of its side — a job-work order that customer's goods, an own order ours.

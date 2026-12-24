@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client'
-import type { ReportDefinition, ReportFilter } from '../types'
+import type { ReportDefinition, ReportFilter, Tone } from '../types'
 import { byMonth, dateRangeFilters, dayRange, mean, round2, searchFilter, topWithRest } from './shared'
 import { chargeRowOf, chargeShares, type ChargeRow } from '../../services/salesCharges'
 
@@ -374,6 +374,9 @@ export const dispatchRegister: ReportDefinition = {
 
 // ── Packing lists register ─────────────────────────────────────────────────
 
+const PL_STATUS_WORDS: Record<string, string> = { ISSUED: 'Issued', CANCELLED: 'Cancelled' }
+const PL_STATUS_TONE: Record<string, Tone> = { ISSUED: 'good', CANCELLED: 'neutral' }
+
 /** "1 packing list", "12 packing lists". */
 const count = (n: number, one: string, many: string) => `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`
 
@@ -392,9 +395,16 @@ export const packingListRegister: ReportDefinition = {
     { key: 'cartons', label: 'Cartons', type: 'qty', total: 'sum' },
     { key: 'pieces', label: 'Pieces', type: 'qty', total: 'sum' },
     { key: 'invoice', label: 'Invoice', type: 'text', width: 15 },
-    { key: 'status', label: 'Status', type: 'text', width: 30 },
+    { key: 'status', label: 'Status', type: 'badge', badges: PL_STATUS_WORDS, badgeTones: PL_STATUS_TONE, width: 12 },
+    { key: 'cancelReason', label: 'Cancel reason', type: 'text', width: 24 },
   ],
   pivot: { rows: ['customer'], values: ['cartons', 'pieces'], slicers: ['status'] },
+  // Every row stands alone. A cancelled list is listed, so the numbering has no gap, with no figures: no total counts it.
+  register: {
+    noun: { one: 'packing list', many: 'packing lists' },
+    void: { key: 'status', value: 'CANCELLED', word: 'cancelled' },
+    separateColumns: true,
+  },
 
   async run({ tx, params, rowCap }) {
     const range = dayRange(params)
@@ -422,6 +432,7 @@ export const packingListRegister: ReportDefinition = {
     })
     const rows = lists.map((l) => {
       const t = (l.snapshot as { totals?: { cartons?: number; pieces?: number } } | null)?.totals
+      const stands = l.status !== 'CANCELLED'
       return {
         issuedAt: l.issuedAt,
         plNumber: l.plNumber,
@@ -429,15 +440,17 @@ export const packingListRegister: ReportDefinition = {
         dcNumber: l.dc.dcNumber,
         customer: l.dc.customer?.name ?? l.so?.customer?.name ?? '',
         soNumber: l.so?.soNumber ?? '',
-        cartons: t?.cartons ?? 0,
-        pieces: t?.pieces ?? 0,
-        invoice: l.dc.invoices[0]?.invoiceNumber ?? (l.status === 'CANCELLED' ? '—' : 'Not billed'),
-        status: l.status === 'CANCELLED' ? `Cancelled — ${l.cancelReason ?? 'with its challan'}` : 'Issued',
+        // Blank on a cancelled list: its cartons went again, on another.
+        cartons: stands ? (t?.cartons ?? 0) : null,
+        pieces: stands ? (t?.pieces ?? 0) : null,
+        invoice: l.dc.invoices[0]?.invoiceNumber ?? (stands ? 'Not billed' : '—'),
+        status: l.status,
+        cancelReason: stands ? '' : (l.cancelReason ?? 'Cancelled with its challan'),
       }
     })
-    const standing = rows.filter((r) => r.status === 'Issued')
-    const cartons = standing.reduce((t, r) => t + r.cartons, 0)
-    const pieces = standing.reduce((t, r) => t + r.pieces, 0)
+    const standing = rows.filter((r) => r.status !== 'CANCELLED')
+    const cartons = standing.reduce((t, r) => t + (r.cartons ?? 0), 0)
+    const pieces = standing.reduce((t, r) => t + (r.pieces ?? 0), 0)
     const cancelled = rows.length - standing.length
     return {
       rows,
@@ -452,8 +465,8 @@ export const packingListRegister: ReportDefinition = {
           { label: 'Cartons', value: rows.length ? cartons : null, format: 'integer', basis: 'on the standing lists' },
           { label: 'Pieces', value: rows.length ? pieces : null, format: 'qty', basis: 'on the standing lists' },
         ],
-        trend: { title: 'Pieces packed and sent by month', valueLabel: 'Pieces', format: 'qty', points: byMonth(standing, (r) => r.issuedAt, (r) => r.pieces) },
-        panels: [{ title: 'Pieces by customer', question: 'ranking', format: 'qty', points: topWithRest(rank(standing, (r) => r.customer, (r) => r.pieces), 8) }],
+        trend: { title: 'Pieces packed and sent by month', valueLabel: 'Pieces', format: 'qty', points: byMonth(standing, (r) => r.issuedAt, (r) => r.pieces ?? 0) },
+        panels: [{ title: 'Pieces by customer', question: 'ranking', format: 'qty', points: topWithRest(rank(standing, (r) => r.customer, (r) => r.pieces ?? 0), 8) }],
         insights: cancelled ? [`${cancelled} ${cancelled === 1 ? 'packing list was' : 'packing lists were'} cancelled with ${cancelled === 1 ? 'its challan' : 'their challans'}: kept here with ${cancelled === 1 ? 'its' : 'their'} number, left out of the totals.`] : [],
         caveats: [],
       },

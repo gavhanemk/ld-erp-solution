@@ -51,6 +51,8 @@ async function main() {
   }
   const steps = await import('../apps/api/src/services/cartonSteps')
   const { SALES_REPORTS } = await import('../apps/api/src/reports/definitions/sales')
+  const { registerTotals } = await import('../apps/api/src/reports/register')
+  const cartonRoutes = await import('../apps/api/src/routes/fgCartons.routes')
   const { findSticker } = await import('../apps/api/src/services/sticker/lookup')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: STYLE }, include: { sizeGroup: { include: { sizes: { orderBy: { sequence: 'asc' } } } } } })
@@ -450,7 +452,7 @@ async function main() {
         check(`our central stock: ${D.code} (central, 3) dispatched although the customer's ${theirs.code} is sealed in the same store`, sentAgain.message === 'not refused', sentAgain)
 
         // ── Phase 5, Task 1: the Packing Lists Register ──
-        type RegRow = { plNumber: string; dcNumber: string; cartons: number; pieces: number; status: string; printLink: string }
+        type RegRow = { plNumber: string; dcNumber: string; cartons: number | null; pieces: number | null; status: string; cancelReason: string; printLink: string }
         const reg = SALES_REPORTS.find((r) => r.id === 'sales-packing-list-register')
         const runReg = async (params: Record<string, string>) =>
           reg ? ((await reg.run({ tx, prisma, params, rowCap: 500 })) as unknown as { rows: RegRow[]; analysis: { headline: string } }) : null
@@ -458,13 +460,19 @@ async function main() {
         const totalsOfList = (m: (typeof mine)[number]) => (m.snapshot as { totals: { cartons: number; pieces: number } }).totals
         const all = await runReg({ q: so.soNumber })
         check(
-          `register: one row per list — the order's ${mine.length} packing lists, each with its challan, cartons, pieces and print`,
+          `register: one row per list — the order's ${mine.length} packing lists, each with its challan and print; cartons and pieces on the standing ones, blank on the cancelled`,
           !!all && all.rows.length === mine.length &&
-            mine.every((m) => all.rows.some((r) => r.plNumber === m.plNumber && r.dcNumber === m.dc.dcNumber && r.cartons === totalsOfList(m).cartons && r.pieces === totalsOfList(m).pieces && r.printLink === `/print/packing-list?id=${m.id}`)),
+            mine.every((m) =>
+              all.rows.some(
+                (r) =>
+                  r.plNumber === m.plNumber && r.dcNumber === m.dc.dcNumber && r.printLink === `/print/packing-list?id=${m.id}` && r.status === m.status &&
+                  (m.status === 'CANCELLED' ? r.cartons === null && r.pieces === null : r.cartons === totalsOfList(m).cartons && r.pieces === totalsOfList(m).pieces),
+              ),
+            ),
           all?.rows ?? 'no report',
         )
         const cancelledRow = all?.rows.find((r) => r.plNumber === list?.plNumber)
-        check(`register: cancelled stays — ${list?.plNumber ?? ''} is listed "Cancelled — wrong truck"`, !!cancelledRow && cancelledRow.status.startsWith('Cancelled — wrong truck'), cancelledRow)
+        check(`register: cancelled stays — ${list?.plNumber ?? ''} is listed Cancelled, its reason "wrong truck" in a column of its own`, !!cancelledRow && cancelledRow.status === 'CANCELLED' && cancelledRow.cancelReason === 'wrong truck', cancelledRow)
         const byNumber = list ? await runReg({ q: list.plNumber }) : null
         const byChallan = list ? await runReg({ q: mine.find((m) => m.id === list.id)!.dc.dcNumber }) : null
         check(
@@ -482,6 +490,16 @@ async function main() {
           `register: headline — "${mine.length - cancelledCount} packing lists · … cartons · … pieces · ${cancelledCount} cancelled" (the cancelled ones counted apart, as the cartons and pieces are)`,
           !!all && new RegExp(`^${mine.length - cancelledCount} packing lists · [\\d,]+ cartons · [\\d,]+ pieces · ${cancelledCount} cancelled`).test(all.analysis.headline),
           all?.analysis.headline,
+        )
+        // The Register tab's foot, the Excel and the PDF add up the rows: the cancelled ones count apart, as in the headline.
+        const foot = all && reg ? registerTotals(reg, all.rows as unknown as Array<Record<string, unknown>>).grand : null
+        const standingRows = all?.rows.filter((r) => r.status === 'ISSUED') ?? []
+        check(
+          `register: totals agree with the headline — the foot reads "${mine.length - cancelledCount} packing lists · ${cancelledCount} cancelled" and adds only the standing lists' cartons and pieces`,
+          !!foot && foot.documents === mine.length - cancelledCount && foot.voided === cancelledCount &&
+            foot.sums.cartons === standingRows.reduce((t, r) => t + (r.cartons ?? 0), 0) && foot.sums.pieces === standingRows.reduce((t, r) => t + (r.pieces ?? 0), 0) &&
+            /packing lists · \d+ cancelled/.test(foot.count),
+          foot,
         )
 
         // ── Phase 5, Task 2: a packing list in Scan; the carton names its list ──
@@ -535,6 +553,31 @@ async function main() {
         const inStore = list ? await found('PACKED', list.plNumber) : [{ id: 'x', code: 'no list' }]
         const anyStatus = list ? await found('ALL', list.plNumber) : []
         check(`search: status still applies — ${list?.plNumber ?? 'the list'}'s 2 cartons are both out again: none "In store", both under All`, inStore.length === 0 && anyStatus.length === 2, { inStore: codesOf(inStore), anyStatus: codesOf(anyStatus) })
+
+        // ── Final review fixes ──
+        // The counts beside "In store", "Dispatched"… follow the search, so a search that finds nothing here says where its cartons are.
+        const countsFor = ((cartons as { cartonCounts?: unknown }).cartonCounts ?? missing) as (db: unknown, f: { q: string }) => Promise<Record<string, number>>
+        const counted = list5 ? await countsFor(tx, { q: list5.plNumber.toLowerCase() }).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : { error: 'no list' }
+        check(
+          `search counts: ${list5?.plNumber.toLowerCase() ?? 'its number'} → 0 In store, 1 Dispatched (the count beside each status follows the search)`,
+          !('error' in counted) && (counted.PACKED ?? 0) === 0 && counted.DISPATCHED === 1,
+          counted,
+        )
+        // A packing list is read where cartons are: its card is Inventory's, and its print opens for Inventory or Sales.
+        check("scan: a packing list's card is Inventory's (a store or gate person scanning it may open it)", card5?.module === 'inventory', card5?.module)
+        const readers = (cartonRoutes as { packingListReaders?: (req: unknown, res: unknown, next: () => void) => unknown }).packingListReaders
+        const lets = (permissions: string[]) => {
+          let passed = false
+          let refused = 0
+          const res = { status: (c: number) => ((refused = c), res), json: () => res }
+          readers?.({ user: { id: 'zz', permissions }, baseUrl: '/api/fg-cartons', path: '/packing-lists/x' }, res, () => (passed = true))
+          return passed ? 'let in' : `refused ${refused}`
+        }
+        check(
+          'packing list print: open to Sales (the register links to it) and to Inventory, not to others',
+          !!readers && lets(['sales:view']) === 'let in' && lets(['inventory:view']) === 'let in' && lets(['purchase:view']) === 'refused 403',
+          readers ? { sales: lets(['sales:view']), inventory: lets(['inventory:view']), purchase: lets(['purchase:view']) } : 'packingListReaders not written yet',
+        )
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 20_000 },
