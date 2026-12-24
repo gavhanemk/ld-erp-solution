@@ -76,7 +76,7 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
           // Who normally does it, from the routing: the cutting sheet and "Done by" start with them.
           contractor: { select: { id: true, name: true } },
           // The fields recorded at this process (docs/16 R31), and whether bundles go through it in lots (R25).
-          operation: { select: { captureFields: true, worksInLots: true } },
+          operation: { select: { captureFields: true, worksInLots: true, normalTurnaroundDays: true } },
         },
       },
     },
@@ -225,6 +225,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
       ...s,
       captureFields: readTemplate(operation?.captureFields),
       worksInLots: operation?.worksInLots ?? false,
+      /** The process's normal days (Masters → Processes): a send's due date starts from them. */
+      normalDays: operation?.normalTurnaroundDays ?? null,
       ratePerPiece: s.ratePerPiece == null ? null : Number(s.ratePerPiece),
       next: next ? { id: next.id, name: next.name, execution: next.execution } : null,
       last: isLastStep(mo.steps, s.id),

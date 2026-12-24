@@ -192,8 +192,10 @@ export const dispatchSchema = z.object({
   vendorId: z.string().optional().nullable(),
   /** On our floor: the contractor the bundles are given to; the step's planned one when not said (docs/16 §22.3). */
   toContractorId: z.string().min(1).nullish(),
-  /** To a unit: when this lot is due back, kept on its challan. */
+  /** When this lot is due (24 Dec 2026: every send, not only to a unit), kept on its card or challan. Optional. */
   expectedBy: z.coerce.date().optional().nullable(),
+  /** Only some parts of each piece go (collar and cuff to fusing): printed on the card or challan. Optional. */
+  partsSent: z.string().trim().max(200).nullish(),
   lines: z.array(z.object({ bundleId: z.string().min(1), qty: pcs })).min(1, 'Pick the bundles going'),
   issuedBy: person,
   /** Who hands them over, from Masters → Employees (24 Dec 2026); their name goes in issuedBy. */
@@ -205,6 +207,17 @@ export const dispatchSchema = z.object({
   dispatchDate: z.coerce.date().optional(),
   clientKey,
 })
+
+/** The day a moment falls on in India, as YYYY-MM-DD. */
+const istDay = (d: Date) => new Date(d.getTime() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
+/**
+ * The dates of a send, checked here and not only on the screen (24 Dec 2026, audit G13): not sent in the future,
+ * and not due before it was sent.
+ */
+export function sendDatesOk(sentOn: Date, dueOn: Date | null, now = new Date()) {
+  if (istDay(sentOn) > istDay(now)) throw new AppError('The sent date is in the future: pick today or a day before.', 400, 'FUTURE_DATE')
+  if (dueOn && istDay(dueOn) < istDay(sentOn)) throw new AppError('The due date is before the sent date.', 400, 'DUE_BEFORE_SENT')
+}
 
 /** A working step on our own floor sends pieces on straight from in hand; a check, cutting or a unit only what it has done. */
 export const sendsFromHand = (s: { kind: ProcessKind; isQcStep: boolean; execution: StepExecution }) => s.kind !== 'CUTTING' && !isCheck(s) && s.execution === 'IN_HOUSE'
@@ -384,6 +397,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
   const vendorId = d.vendorId || null
   if (to.execution === 'OUTSOURCED' && !vendorId) throw new AppError(`${to.name} is done outside: say which unit the pieces go to.`, 400, 'NO_VENDOR')
   const when = d.dispatchDate ?? new Date()
+  sendDatesOk(when, d.expectedBy ?? null)
   let jobWorkOrderId: string | null = null
   let value: { valuePerPiece: number; valueSource: string; valueTypedById?: string; valueApprovedById?: string; valueApprovedAt?: Date } | null = null
   let toUnit: Partial<Prisma.ProcessTransferUncheckedCreateInput> = {}
@@ -444,6 +458,9 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
       ...toUnit,
       jobCardId: jobCard?.id ?? null,
       dispatchDate: when,
+      // On our floor too: when the lot is due, and the parts sent when only some go (24 Dec 2026).
+      ...(vendorId ? {} : { expectedBackOn: d.expectedBy ?? null }),
+      partsSent: d.partsSent || null,
       issuedBy: d.issuedBy ?? null,
       issuedById: issuer?.id ?? null,
       vehicleNo: d.vehicleNo ?? null,

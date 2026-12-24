@@ -112,6 +112,9 @@ export function SendOnDialog({
   // Read again after the value is asked for, approved or rejected.
   const [termsKey, setTermsKey] = useState(0)
   const [expectedBy, setExpectedBy] = useState('')
+  // The due date as the person set it; until then it follows the sent date and the process's normal days.
+  const [dueTouched, setDueTouched] = useState(false)
+  const [partsSent, setPartsSent] = useState('')
   // Who hands them over, from Masters → Employees (24 Dec 2026).
   const [issuedById, setIssuedById] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
@@ -191,10 +194,23 @@ export function SendOnDialog({
     }
   }, [flow.mo.id, from.id])
 
+  // The due date starts from the next process's normal days, counted from the sent date (24 Dec 2026, the owner):
+  // optional, changed or cleared at will; with none, the work is never late, only "Out for N days".
+  const normalDays = to?.normalDays ?? null
+  useEffect(() => {
+    if (dueTouched) return
+    if (!normalDays || !date) return setExpectedBy('')
+    const d = new Date(`${date}T00:00:00`)
+    d.setDate(d.getDate() + normalDays)
+    setExpectedBy(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`)
+  }, [date, normalDays, dueTouched])
+  const dueBad = !!expectedBy && !!date && expectedBy < date
+
   // The next stage's own way of working, unit and rate.
   useEffect(() => {
     if (!to) return
     setOutside(to.execution === 'OUTSOURCED')
+    setDueTouched(false)
     setVendorId(to.workstation?.supplier?.id ?? '')
     setValues({})
     // Only when the destination changes.
@@ -353,7 +369,9 @@ export function SendOnDialog({
                   ? 'The e-way bill number is 12 digits.'
                   : eWayStops
                     ? `${eWay!.reason}. Type the e-way bill number to send it out.`
-                    : fieldProblem(closeFields, fieldValues, true)
+                    : dueBad
+                      ? 'The due date is before the sent date.'
+                      : fieldProblem(closeFields, fieldValues, true)
 
   /** The send as the server is sent it: by the preview, and by the save. */
   const bodyOf = () => ({
@@ -361,7 +379,8 @@ export function SendOnDialog({
     toStepId: to?.id ?? null,
     vendorId: outside ? vendorId : null,
     toContractorId: outside ? null : givenTo || null,
-    expectedBy: outside && expectedBy ? expectedBy : null,
+    expectedBy: expectedBy || null,
+    partsSent: partsSent.trim() || null,
     lines: chosen,
     issuedById: issuedById || null,
     vehicleNo: outside ? vehicleNo.trim() || null : null,
@@ -484,12 +503,29 @@ export function SendOnDialog({
           title={`${from.name} → ${to.name}${outside ? ' · at an outside unit, on a job-work challan' : sameDept ? ' · same department, they go straight in' : to.department.name !== to.name ? ` · ${to.department.name}` : ' · next on the route'}`}
         >
           <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-            {to.execution !== 'OUTSOURCED' && (
-              <label className="flex items-center gap-2 text-xs sm:col-span-2 lg:col-span-4">
-                <input type="checkbox" className="accent-primary" checked={outside} onChange={(e) => setOutside(e.target.checked)} />
-                Give this lot to an outside unit instead of our own floor
-              </label>
-            )}
+            {/* In-house or an outside contractor: from the stage, changed here for this lot (24 Dec 2026, the owner). */}
+            <div className="sm:col-span-2 lg:col-span-4">
+              <span className="form-label">Done by</span>
+              <div className="border-border inline-flex rounded-lg border p-0.5" role="radiogroup" aria-label="Done by">
+                {([
+                  [false, 'In-house'],
+                  [true, 'Outside contractor'],
+                ] as const).map(([out, label]) => (
+                  <button
+                    key={label}
+                    type="button"
+                    role="radio"
+                    aria-checked={outside === out}
+                    disabled={!out && to.execution === 'OUTSOURCED'}
+                    title={!out && to.execution === 'OUTSOURCED' ? `${to.name} is done outside on this order's route` : undefined}
+                    className={`h-8 rounded-md px-3 text-sm font-medium transition ${outside === out ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground disabled:opacity-40'}`}
+                    onClick={() => setOutside(out)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
             {outside && (
               <>
                 <label className="block sm:col-span-2">
@@ -527,10 +563,6 @@ export function SendOnDialog({
                     {orderStitches ? <span className="text-muted-foreground mt-1 block text-[11px]">As on {terms?.order?.orderNumber}: one design per order.</span> : null}
                   </label>
                 )}
-                <label className="block">
-                  <span className="form-label">Due back</span>
-                  <input type="date" className="form-input" value={expectedBy} min={date} onChange={(e) => setExpectedBy(e.target.value)} />
-                </label>
                 <label className="block">
                   <span className="form-label">Vehicle no.</span>
                   <input className="form-input" value={vehicleNo} maxLength={30} placeholder="MH 04 AB 1234" onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} />
@@ -578,7 +610,30 @@ export function SendOnDialog({
             {!outside && (
               <ContractorField operationId={to.operationId} planned={to.contractor} value={givenTo} onChange={setGivenTo} label={`Given to (at ${to.name})`} ariaLabel="Given to" />
             )}
-            <label className="block sm:col-span-2 lg:col-span-4">
+            <label className="block">
+              <span className="form-label">Due date</span>
+              <input
+                type="date"
+                className={`form-input ${dueBad ? 'border-red-500' : ''}`}
+                value={expectedBy}
+                min={date}
+                onChange={(e) => {
+                  setDueTouched(true)
+                  setExpectedBy(e.target.value)
+                }}
+                aria-invalid={dueBad || undefined}
+              />
+              {dueBad ? (
+                <span className="mt-1 block text-[11px] text-red-400">Before the sent date.</span>
+              ) : (
+                <span className="text-muted-foreground mt-1 block text-[11px]">{normalDays ? `${normalDays} normal days for ${to.name}; optional` : 'Optional'}</span>
+              )}
+            </label>
+            <label className="block">
+              <span className="form-label">Parts sent</span>
+              <input className="form-input" value={partsSent} maxLength={200} placeholder="All parts" onChange={(e) => setPartsSent(e.target.value)} />
+            </label>
+            <label className="block sm:col-span-2 lg:col-span-2">
               <span className="form-label">Note</span>
               <input className="form-input" value={notes} maxLength={1000} placeholder="Optional" onChange={(e) => setNotes(e.target.value)} />
             </label>

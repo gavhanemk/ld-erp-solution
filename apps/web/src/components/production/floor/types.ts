@@ -47,6 +47,8 @@ export interface FlowStep {
   ratePerPiece: number | null
   instructions: string | null
   operationId: string
+  /** The process's normal days (Masters → Processes): a send's due date starts from them. */
+  normalDays?: number | null
   departmentId: string
   department: { id: string; name: string }
   workstationId: string | null

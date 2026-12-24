@@ -6231,6 +6231,15 @@ model ProcessTransfer {
   eWayReason     String?
   /// When this lot is due back from the unit.
   expectedBackOn DateTime?
+  /// Only some parts of each piece went (collar and cuff to fusing), printed on the card (Step 2, 24 Dec 2026).
+  partsSent      String?
+  /// An outside contractor's acknowledgement (Step 2): staff scan the challan at handover, confirm the count and
+  /// who signed, optionally a photo of the signed challan. acknowledgedHow: STAFF_SCAN (later, the contractor's link).
+  acknowledgedAt    DateTime?
+  acknowledgedById  String?
+  acknowledgedName  String?
+  acknowledgedHow   String?
+  acknowledgedPhoto String?
   notes          String?
   status         TransferStatus     @default(DISPATCHED)
   /// Out to a unit (Phase 5, R56): the value of one piece as it leaves — the BOM's
@@ -6285,6 +6294,8 @@ model ProcessTransferLine {
   settledQty    Int              @default(0)
   /// Counted in over what was sent: the sender had miscounted.
   excessQty     Int              @default(0)
+  /// What the outside contractor counted at handover (Step 2); what was sent never changes.
+  acknowledgedQty Int?
 
   @@unique([transferId, bundleId])
   @@map("process_transfer_lines")
