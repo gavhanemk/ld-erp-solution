@@ -107,6 +107,7 @@ export function BundleFacts({ b }: { b: BundlePage }) {
             {b.rejected.map((r) => (
               <li key={r.step}>
                 {r.qty} pcs at {r.step}
+                {r.causedAt?.length ? <span className="text-muted-foreground"> · caused at {r.causedAt.join(', ')}</span> : null}
               </li>
             ))}
           </ul>

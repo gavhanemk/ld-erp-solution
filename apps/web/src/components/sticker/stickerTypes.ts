@@ -61,7 +61,7 @@ export interface BundlePage {
   }>
   lot: string | null
   rolls: string[]
-  rejected: Array<{ qty: number; step: string }>
+  rejected: Array<{ qty: number; step: string; causedAt?: string[] }>
   sticker: { how: 'SCANNED' | 'EXISTING' | null; words: string; at: string | null; by: string | null; printCount: number; lastPrintedAt: string | null }
   rebundledInto: Array<{ code: string; lot: string }>
 }

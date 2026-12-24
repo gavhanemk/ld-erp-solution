@@ -36,7 +36,8 @@ export interface BundlePage {
   places: BundlePlaceView[]
   lot: string | null
   rolls: string[]
-  rejected: Array<{ qty: number; step: string }>
+  /** Rejected pieces where they wait, and the stages said to have caused them (Step 5). */
+  rejected: Array<{ qty: number; step: string; causedAt: string[] }>
   sticker: { how: ConfirmHow | null; words: string; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
   /** Re-bundled in a wash lot: the bundles its pieces went into. */
   rebundledInto: Array<{ code: string; lot: string }>
@@ -112,9 +113,14 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     })
   ).map((r) => r.parentCode)
 
+  const causes = await db.wipEntry.findMany({ where: { bundleId: b.id, bucket: 'REJECTED', qty: { gt: 0 }, causedAtStepId: { not: null }, event: { reversedAt: null } }, select: { stepId: true, causedAtStepId: true } })
   const rejected = rows
     .filter((x) => x.bucket === 'REJECTED' && n(x._sum.qty) > 0)
-    .map((x) => ({ qty: n(x._sum.qty), step: steps.get(x.stepId) ?? 'a step' }))
+    .map((x) => ({
+      qty: n(x._sum.qty),
+      step: steps.get(x.stepId) ?? 'a step',
+      causedAt: [...new Set(causes.filter((c) => c.stepId === x.stepId).map((c) => steps.get(c.causedAtStepId!) ?? ''))].filter(Boolean),
+    }))
 
   // Mixed in a wash lot: the bundles its pieces were re-bundled into.
   const lots = await db.wipEntry.findMany({

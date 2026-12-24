@@ -40,6 +40,8 @@ export interface Move {
    * balance, which is kept by place alone.
    */
   lossReasonId?: string | null
+  /** Rejected at a check: the earlier stage that caused it (Step 5). Only on a move into rejected. */
+  causedAtStepId?: string | null
 }
 
 /** The buckets a move may name a loss reason on. */
@@ -97,10 +99,10 @@ export async function balancesOf(tx: Db, moId: string, moLineId?: string): Promi
 function merge(moves: Move[]): Move[] {
   const out = new Map<string, Move>()
   for (const m of moves) {
-    const k = `${keyOf(m)}|${m.sizeId ?? ''}|${m.lossReasonId ?? ''}`
+    const k = `${keyOf(m)}|${m.sizeId ?? ''}|${m.lossReasonId ?? ''}|${m.causedAtStepId ?? ''}`
     const had = out.get(k)
     if (had) had.qty += m.qty
-    else out.set(k, { ...m, vendorId: m.vendorId ?? null, reworkStepId: m.reworkStepId ?? null, lossReasonId: m.lossReasonId ?? null })
+    else out.set(k, { ...m, vendorId: m.vendorId ?? null, reworkStepId: m.reworkStepId ?? null, lossReasonId: m.lossReasonId ?? null, causedAtStepId: m.causedAtStepId ?? null })
   }
   return [...out.values()].filter((m) => m.qty !== 0)
 }
@@ -215,6 +217,7 @@ export async function postEvent(tx: Db, e: EventInput) {
   for (const m of moves) {
     if (!Number.isInteger(m.qty)) throw new AppError('Pieces are whole numbers.', 400, 'NOT_WHOLE')
     if (m.lossReasonId && !LOSS_BUCKETS.includes(m.bucket)) throw new AppError('A loss reason goes only on damaged, rejected or short pieces.', 500, 'REASON_NOT_A_LOSS')
+    if (m.causedAtStepId && m.bucket !== 'REJECTED') throw new AppError('The stage that caused it goes only on rejected pieces.', 500, 'CAUSED_AT_NOT_REJECTED')
   }
   // Pieces move, they do not appear: every bundle's moves net to nothing,
   // except where a cutting makes them, a split hands them to a new bundle, or
@@ -440,6 +443,7 @@ export async function postEvent(tx: Db, e: EventInput) {
             qty,
             reworkStepId: m.reworkStepId ?? null,
             lossReasonId: m.lossReasonId ?? null,
+            causedAtStepId: m.causedAtStepId ?? null,
           }
         }),
       },
@@ -474,7 +478,7 @@ export async function reverseEvent(tx: Db, eventId: string, reason: string, user
     createdById: userId,
     // Each entry taken back in its own size, so a bundle holding two sizes gets back exactly what it gave,
     // and with its own loss reason, so the undo nets the same rows (docs/16 §4.4).
-    moves: full.entries.map((x) => ({ stepId: x.stepId, bundleId: x.bundleId, bucket: x.bucket, qty: -x.qty, vendorId: x.vendorId, reworkStepId: x.reworkStepId, sizeId: x.sizeId, lossReasonId: x.lossReasonId })),
+    moves: full.entries.map((x) => ({ stepId: x.stepId, bundleId: x.bundleId, bucket: x.bucket, qty: -x.qty, vendorId: x.vendorId, reworkStepId: x.reworkStepId, sizeId: x.sizeId, lossReasonId: x.lossReasonId, causedAtStepId: x.causedAtStepId })),
     shortMessage: (detail) => `It cannot be undone: some of those pieces have moved on since (${detail}). Undo what came after it first.`,
   })
   await tx.wipEvent.update({ where: { id: full.id }, data: { reversedAt: new Date() } })

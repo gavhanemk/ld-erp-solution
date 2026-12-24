@@ -18,6 +18,7 @@ import { assertTheirChallanNew } from './jobWork/theirChallan'
 import { givenTo } from './sticker/givenTo'
 import { confirmOnSend } from './sticker/confirm.service'
 import { attachTrims, trimLinesField } from './sticker/challanTrims.service'
+import { causedAtFor } from './sticker/causedAt'
 
 /**
  * The floor: what happens to an order's pieces between cutting and packing.
@@ -375,7 +376,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
     const hand = fromHand ? Math.min(l.qty - done, has(l.bundleId, 'WIP')) : 0
     if (done + hand < l.qty) {
       const there = has(l.bundleId, 'DONE') + (fromHand ? has(l.bundleId, 'WIP') : 0)
-      throw new AppError(`${codeOf.get(l.bundleId)}: ${there} ${fromHand ? 'at' : isCheck(from) ? 'passed at' : 'done at'} ${from.name}, so ${l.qty} is more than there is.`, 409, 'NOT_ENOUGH_PIECES')
+      throw new AppError(`${codeOf.get(l.bundleId)}: ${there} ${fromHand ? 'at' : isCheck(from) ? 'good at' : 'done at'} ${from.name}, so ${l.qty} is more than there is.`, 409, 'NOT_ENOUGH_PIECES')
     }
     return { ...l, done, hand }
   })
@@ -949,6 +950,8 @@ export const workSchema = z.object({
         damagedReasonId: lossReasonField,
         rejectedReasonId: lossReasonField,
         shortReasonId: lossReasonField,
+        /** Rejected at a check: the earlier stage that caused it (Step 5, audit G15). */
+        rejectedCausedAtStepId: z.string().min(1).nullish(),
       }),
     )
     .min(1, 'Pick the bundles worked on'),
@@ -979,7 +982,7 @@ export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infe
       bGrade: a.bGrade + b.bGrade,
       short: a.short + b.short,
     }),
-    (l) => `${l.bundleId}|${l.damaged ? (l.damagedReasonId ?? '') : ''}|${l.rejected ? (l.rejectedReasonId ?? '') : ''}|${l.short ? (l.shortReasonId ?? '') : ''}`,
+    (l) => `${l.bundleId}|${l.damaged ? (l.damagedReasonId ?? '') : ''}|${l.rejected ? `${l.rejectedReasonId ?? ''}|${l.rejectedCausedAtStepId ?? ''}` : ''}|${l.short ? (l.shortReasonId ?? '') : ''}`,
   ).filter((l) => l.done + l.damaged + l.rejected + l.rework + l.bGrade + l.short > 0)
   if (!lines.length) throw new AppError('Enter the pieces worked on.', 400, 'NOTHING_RECORDED')
   const bad = lines.reduce((s, l) => s + l.damaged + l.rejected + l.short, 0)
@@ -1001,7 +1004,7 @@ export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infe
     { stepId: step.id, bundleId: l.bundleId, bucket: 'WIP', qty: -(l.done + l.damaged + l.rejected + l.rework + l.bGrade + l.short) },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'DONE', qty: l.done },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'DAMAGED', qty: l.damaged, lossReasonId: l.damaged ? (l.damagedReasonId ?? null) : null },
-    { stepId: step.id, bundleId: l.bundleId, bucket: 'REJECTED', qty: l.rejected, lossReasonId: l.rejected ? (l.rejectedReasonId ?? null) : null },
+    { stepId: step.id, bundleId: l.bundleId, bucket: 'REJECTED', qty: l.rejected, lossReasonId: l.rejected ? (l.rejectedReasonId ?? null) : null, causedAtStepId: l.rejected ? causedAtFor(mo.steps, step, l.rejectedCausedAtStepId) : null },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'REWORK', qty: l.rework, reworkStepId: reworkStep?.id ?? step.id },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'B_GRADE', qty: l.bGrade },
     { stepId: step.id, bundleId: l.bundleId, bucket: 'SHORT', qty: l.short, lossReasonId: l.short ? (l.shortReasonId ?? null) : null },
@@ -1021,7 +1024,7 @@ export async function recordWork(tx: Tx, moId: string, stepId: string, d: z.infe
     clientKey: d.clientKey,
     createdById: userId,
     moves,
-    shortMessage: (detail) => `${detail}, so that is more than is in hand there. Count it in first if it has just arrived.`,
+    shortMessage: (detail) => `${detail}, so that is more than is in hand there. Receive it first if it has just arrived.`,
   })
   await syncProgress(tx, moId)
   return { event, duplicate: false }

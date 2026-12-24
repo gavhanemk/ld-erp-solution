@@ -6118,6 +6118,8 @@ model WipEntry {
   reworkStepId String?
   /// Why the pieces are damaged, rejected or short (docs/16 §4.4): only on those buckets.
   lossReasonId String?
+  /// Rejected at a check: the earlier stage that caused it (Step 5, audit G15, 24 Dec 2026). Not recorded before.
+  causedAtStepId String?
   lossReason   LossReason?      @relation(fields: [lossReasonId], references: [id], onDelete: Restrict)
   createdAt    DateTime         @default(now())
 

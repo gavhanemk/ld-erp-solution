@@ -87,6 +87,9 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const added = useAddedHow()
   const loss = useLossReasons()
   const [why, setWhy] = useState<Record<string, { damaged?: string; rejected?: string; short?: string }>>({})
+  // Rejected at a check: the earlier stage that caused it, picked for each bundle (Step 5, audit G15) — no default.
+  const [caused, setCaused] = useState<Record<string, string>>({})
+  const causers = flow.steps.filter((s) => s.sequence < step.sequence && !isCheck(s) && !s.skippedAt)
   // The process's own fields, asked with the work (docs/16 R31).
   const workFields = fieldsAt(step.captureFields, 'work')
   const [fieldValues, setFieldValues] = useState<FieldValues>({})
@@ -105,6 +108,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       damagedReasonId: why[r.id]?.damaged || null,
       rejectedReasonId: why[r.id]?.rejected || null,
       shortReasonId: why[r.id]?.short || null,
+      rejectedCausedAtStepId: check && (Number(values[r.id]?.rejected) || 0) > 0 ? caused[r.id] || null : null,
     }))
     .filter((l) => rowTotal(values, l.bundleId, columns) > 0)
   const bad = sum('damaged') + sum('rejected') + sum('short')
@@ -113,6 +117,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const unexplained = loss.required ? lines.find((l) => (l.damaged && !l.damagedReasonId) || (l.rejected && !l.rejectedReasonId) || (l.short && !l.shortReasonId)) : undefined
   // Asked in full when pieces were worked; a save of losses alone may leave them.
   const fieldsWrong = fieldProblem(workFields, fieldValues, sum('done') > 0)
+  const uncaused = check && causers.length ? lines.find((l) => l.rejected > 0 && !l.rejectedCausedAtStepId) : undefined
   const blocker = !lines.length
     ? 'Enter the pieces worked on.'
     : over.length
@@ -125,6 +130,8 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
                 ? `${unexplained.rejected} ${unexplained.rejected === 1 ? 'piece' : 'pieces'} ${unexplained.rejected === 1 ? 'was rejected' : 'were rejected'}`
                 : `${unexplained.short} ${unexplained.short === 1 ? 'piece is' : 'pieces are'} short`
           }.`
+        : uncaused
+          ? `${codeOf(uncaused.bundleId)}: say which stage caused the ${uncaused.rejected} rejected ${uncaused.rejected === 1 ? 'piece' : 'pieces'}.`
         : bad && !loss.required && reason.trim().length < 3
           ? `Say what was wrong with the ${check ? 'rejected' : 'damaged'} pieces${sum('short') ? ', or why pieces are short' : ''}.`
           : fieldsWrong
@@ -233,6 +240,33 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
                 )
               },
             },
+            ...(check && causers.length && sum('rejected') > 0
+              ? [
+                  {
+                    key: 'caused',
+                    label: 'Caused at',
+                    width: 'w-40',
+                    cell: (r: (typeof rows)[number]) =>
+                      (Number(values[r.id]?.rejected) || 0) > 0 ? (
+                        <SmartSelect
+                          className={`form-input h-8 text-xs ${caused[r.id] ? '' : 'border-destructive/60'}`}
+                          value={caused[r.id] ?? ''}
+                          onChange={(e) => setCaused((c) => ({ ...c, [r.id]: e.target.value }))}
+                          aria-label={`${r.code} rejected: caused at`}
+                        >
+                          <option value="">Which stage…</option>
+                          {causers.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </SmartSelect>
+                      ) : (
+                        <span className="text-muted-foreground text-xs">—</span>
+                      ),
+                  },
+                ]
+              : []),
             ...(loss.reasons.length
               ? [
                   {

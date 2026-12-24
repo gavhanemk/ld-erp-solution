@@ -16,7 +16,9 @@ export function goToProblem(from: HTMLElement | null) {
   const bad = [...root.querySelectorAll<HTMLElement>(WRONG)].find((el) => el.offsetParent !== null)
   const to = bad ?? root.querySelector<HTMLElement>('[data-problem-note]')
   to?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-  const box = bad && (bad.matches('input, select, textarea') ? bad : bad.querySelector<HTMLElement>('input, select, textarea'))
+  // A box, or a picker's button (the searchable select's trigger is one).
+  const FOCUSABLE = 'input, select, textarea, button, [role="combobox"]'
+  const box = bad && (bad.matches(FOCUSABLE) ? bad : bad.querySelector<HTMLElement>(FOCUSABLE))
   box?.focus({ preventScroll: true })
 }
 
