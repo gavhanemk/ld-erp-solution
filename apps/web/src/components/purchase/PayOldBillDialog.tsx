@@ -210,7 +210,7 @@ export function PayOldBillDialog({
    */
   const missing: Array<{ what: string; focus: string }> = []
   if (!paymentDate) missing.push({ what: 'the date it was paid', focus: 'ob-date' })
-  else if (paymentDate > todayValue()) missing.push({ what: 'a payment cannot be dated in the future', focus: 'ob-date' })
+  else if (paymentDate > todayValue()) missing.push({ what: 'a date not in the future', focus: 'ob-date' })
   else if (paymentDate < bill.billDate) {
     missing.push({
       what: `old bill ${bill.billNo} is dated ${formatDate(bill.billDate)} — the payment cannot be dated before that`,
@@ -222,9 +222,9 @@ export function PayOldBillDialog({
   else if (!toPaisa(value)) missing.push({ what: 'an amount with at most 2 decimals', focus: 'ob-amount' })
   else if (settles > owed + 0.005) {
     missing.push({
-      what: `${tds > 0 ? 'an amount and tax deducted' : 'an amount'} of at most ₹${money(owed)}${
+      what: `${tds > 0 ? 'an amount and tax deducted' : 'an amount'} up to ₹${money(owed)}${
         tds > 0 ? ' together' : ''
-      } (what is owed on old bill ${bill.billNo})`,
+      }, owed on old bill ${bill.billNo}`,
       focus: 'ob-amount',
     })
   }
@@ -620,7 +620,7 @@ export function PayOldBillDialog({
               <div className="mt-4 grid max-w-xl grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2">
                 <div>
                   <label className="form-label" htmlFor="ob-tds-amount">
-                    Tax Deducted
+                    Tax Deducted<span className="ml-0.5 text-red-400">*</span>
                   </label>
                   <StepInput
                     id="ob-tds-amount"
@@ -632,7 +632,7 @@ export function PayOldBillDialog({
                 </div>
                 <div>
                   <label className="form-label" htmlFor="ob-tds-section">
-                    TDS Section
+                    TDS Section<span className="ml-0.5 text-red-400">*</span>
                   </label>
                   <SmartSelect
                     id="ob-tds-section"
@@ -660,7 +660,7 @@ export function PayOldBillDialog({
           )}
         </Section>
 
-        <Section icon={Paperclip} title="Papers">
+        <Section icon={Paperclip} title="Notes & Papers">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <label className="btn-secondary cursor-pointer text-xs">

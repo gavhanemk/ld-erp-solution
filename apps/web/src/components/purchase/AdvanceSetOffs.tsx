@@ -34,7 +34,7 @@ export function AdvanceBillText({ left, reversed }: { left: number; reversed: bo
     <>
       <span className="text-foreground">Advance</span>
       {!reversed && (
-        <span className="text-muted-foreground tabular-nums"> · {left > 0 ? `₹${money(left)} left` : 'nothing left'}</span>
+        <span className="text-muted-foreground tabular-nums"> · {left > 0 ? `Balance ₹${money(left)}` : 'nothing left'}</span>
       )}
     </>
   )
@@ -67,7 +67,7 @@ export function AdvanceSetOffsPanel({
             <tr>
               <th>Bill No</th>
               <th>Amount</th>
-              <th className="hidden sm:table-cell">Set Off On</th>
+              <th className="hidden sm:table-cell">Set-Off Date</th>
               <th className="hidden sm:table-cell">Note</th>
               <th />
             </tr>
@@ -146,7 +146,7 @@ export function AdvancesWithSuppliers({
     <div className="glass-card flex flex-wrap items-center gap-x-5 gap-y-1.5 px-3 py-2 text-xs">
       <span className="text-muted-foreground flex items-center gap-1.5">
         <Wallet size={13} className="shrink-0" />
-        Advance with supplier
+        Advance balance
       </span>
       {advances.map((a) => (
         <span key={a.supplierId} className="flex min-w-0 items-center gap-1.5">

@@ -491,13 +491,13 @@ export function RecordPaymentDialog({
                 )}
                 {onSetOffInstead && advanceLeft > 0 && (
                   <span className="form-help">
-                    ₹{money(advanceLeft)} advance with this supplier —{' '}
+                    Advance balance ₹{money(advanceLeft)} —{' '}
                     <button
                       type="button"
                       className="text-primary font-medium hover:underline"
                       onClick={onSetOffInstead}
                     >
-                      Set off instead
+                      Set Off Instead
                     </button>
                   </span>
                 )}

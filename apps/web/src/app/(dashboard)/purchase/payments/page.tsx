@@ -552,7 +552,7 @@ export default function SupplierPaymentsPage() {
       ? [
           {
             key: 'set-off',
-            label: 'Set off',
+            label: 'Set Off',
             icon: <ArrowLeftRight size={14} />,
             onClick: () => setSettingOff({ advanceId: p.id, supplierId: p.supplier.id }),
           },
@@ -904,7 +904,7 @@ export default function SupplierPaymentsPage() {
             secondary, and no hotkey of its own: Book Payment keeps Alt+N. */}
           <button className="btn-secondary" onClick={() => setPayingAdvance(true)}>
             <Wallet size={15} />
-            Pay advance
+            Pay Advance
           </button>
           {/* Several bills of one supplier at once (owner, 10 Dec 2026). */}
           <button className="btn-primary" onClick={() => setBooking(true)} data-hotkey="new">
@@ -953,15 +953,21 @@ export default function SupplierPaymentsPage() {
           {oldBills.length > 0 && (
             <div className="glass-card col-span-2 p-3 lg:col-span-1">
               <p className="text-muted-foreground text-xs">Old Bills</p>
-              <p className="text-foreground mt-1 text-lg font-semibold tabular-nums">
-                {payableOld.length}
-                <span className="text-muted-foreground mx-1.5 text-sm font-normal">
-                  {payableOld.length === 1 ? 'bill' : 'bills'} ·
-                </span>
-                ₹{money(oldTotal)}
-              </p>
-              {sameNumberCount > 0 && (
-                <p className="warn-text mt-0.5 text-[11px]">+{sameNumberCount} to pay from Accounts</p>
+              {payableOld.length > 0 ? (
+                <>
+                  <p className="text-foreground mt-1 text-lg font-semibold tabular-nums">
+                    {payableOld.length}
+                    <span className="text-muted-foreground mx-1.5 text-sm font-normal">
+                      {payableOld.length === 1 ? 'bill' : 'bills'} ·
+                    </span>
+                    ₹{money(oldTotal)}
+                  </p>
+                  {sameNumberCount > 0 && (
+                    <p className="warn-text mt-0.5 text-[11px]">+{sameNumberCount} to pay from Accounts</p>
+                  )}
+                </>
+              ) : (
+                <p className="warn-text mt-1 text-sm font-medium">{sameNumberCount} to pay from Accounts</p>
               )}
             </div>
           )}

@@ -248,7 +248,7 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
             // and what is still on account; until then, as it always read.
             bill: setOffs.length ? (
               <>
-                <div>Paid on account. Since set off against:</div>
+                <div>Paid on account, since set off against:</div>
                 {setOffs.map((s, i) => (
                   <SubLine key={`set-off-${i}`}>
                     {s.oldBill ? `Old bill ${s.billNumber}` : s.billNumber}

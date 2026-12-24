@@ -218,18 +218,18 @@ export function PayAdvanceDialog({
   const missing: Array<{ what: string; focus: string }> = []
   if (!paymentDate) missing.push({ what: 'the date it was paid', focus: 'adv-date' })
   if (!supplierId) missing.push({ what: 'which supplier this is paid to', focus: 'adv-supplier' })
-  if (!amount.trim() || Number.isNaN(value)) missing.push({ what: 'put an amount in', focus: 'adv-amount' })
-  else if (value <= 0) missing.push({ what: 'an amount has to be more than zero', focus: 'adv-amount' })
-  else if (!toPaisa(value)) missing.push({ what: 'amounts go to the paisa — at most 2 decimals', focus: 'adv-amount' })
-  if (!isCash && !bankAccountId) missing.push({ what: 'which account it was paid from', focus: 'adv-account' })
+  if (!amount.trim() || Number.isNaN(value)) missing.push({ what: 'the amount paid', focus: 'adv-amount' })
+  else if (value <= 0) missing.push({ what: 'an amount more than zero', focus: 'adv-amount' })
+  else if (!toPaisa(value)) missing.push({ what: 'an amount with at most 2 decimals', focus: 'adv-amount' })
+  if (!isCash && !bankAccountId) missing.push({ what: 'the account it was paid from', focus: 'adv-account' })
   if (needsReference && !referenceNo.trim()) missing.push({ what: 'the transaction reference', focus: 'adv-reference' })
   if (isCheque && !chequeNo.trim()) missing.push({ what: 'the cheque number', focus: 'adv-cheque-no' })
   if (isCheque && !chequeDate) missing.push({ what: 'the date on the cheque', focus: 'adv-cheque-date' })
   if (deductsTax) {
-    if (!tdsAmount.trim() || Number.isNaN(tds)) missing.push({ what: 'put the tax deducted in', focus: 'adv-tds-amount' })
-    else if (tds <= 0) missing.push({ what: 'a deduction has to be more than zero', focus: 'adv-tds-amount' })
-    else if (!toPaisa(tds)) missing.push({ what: 'the tax deducted goes to the paisa — at most 2 decimals', focus: 'adv-tds-amount' })
-    if (!tdsSectionId) missing.push({ what: 'pick the TDS section this tax was deducted under', focus: 'adv-tds-section' })
+    if (!tdsAmount.trim() || Number.isNaN(tds)) missing.push({ what: 'the tax deducted', focus: 'adv-tds-amount' })
+    else if (tds <= 0) missing.push({ what: 'a tax deducted more than zero', focus: 'adv-tds-amount' })
+    else if (!toPaisa(tds)) missing.push({ what: 'a tax deducted with at most 2 decimals', focus: 'adv-tds-amount' })
+    if (!tdsSectionId) missing.push({ what: 'the TDS section', focus: 'adv-tds-section' })
   }
 
   /**
@@ -373,8 +373,8 @@ export function PayAdvanceDialog({
     <>
       <FormFrame
         icon={Wallet}
-        title="Pay advance"
-        subtitle="Money paid to a supplier before the bill"
+        title="Pay Advance"
+        subtitle="Payment made before the supplier's bill"
         sheet
         error={error ?? missingText}
         busy={preview.busy}
@@ -462,7 +462,7 @@ export function PayAdvanceDialog({
                 className="form-input"
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
-                placeholder="What this advance is for"
+                placeholder="Purpose of the advance"
               />
             </div>
 
@@ -637,7 +637,7 @@ export function PayAdvanceDialog({
               <div className="mt-4 grid grid-cols-1 gap-x-5 gap-y-4 sm:grid-cols-2 max-w-xl">
                 <div>
                   <label className="form-label" htmlFor="adv-tds-amount">
-                    Tax Deducted
+                    Tax Deducted<span className="ml-0.5 text-red-400">*</span>
                   </label>
                   <StepInput
                     id="adv-tds-amount"
@@ -649,7 +649,7 @@ export function PayAdvanceDialog({
                 </div>
                 <div>
                   <label className="form-label" htmlFor="adv-tds-section">
-                    TDS Section
+                    TDS Section<span className="ml-0.5 text-red-400">*</span>
                   </label>
                   <SmartSelect
                     id="adv-tds-section"
@@ -677,7 +677,7 @@ export function PayAdvanceDialog({
           )}
         </Section>
 
-        <Section icon={Paperclip} title="Papers">
+        <Section icon={Paperclip} title="Notes & Papers">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <label className="btn-secondary cursor-pointer text-xs">

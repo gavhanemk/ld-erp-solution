@@ -393,7 +393,7 @@ async function run({ S, S2, admin, item, section, otherPo, cash }: Ctx) {
 
   // ── The rest across bills B and C in one call ───────────────────────────────
   const s2 = await setOff(adv1.id, [[B, 3000], [C, 3000]])
-  check('set-off of the rest across B and C in one call → 200', s2.status === 200 && s2.body?.message === `${adv1.paymentNumber} set off against ${B.billNumber}, ${C.billNumber}. ${inr(0)} still left.`, short(s2))
+  check('set-off of the rest across B and C in one call → 200', s2.status === 200 && s2.body?.message === `${adv1.paymentNumber} set off against ${B.billNumber}, ${C.billNumber}.`, short(s2))
   v = await paymentVoucher(adv1.id)
   check('ADVANCE ref gone: AGAINST_REF A 4,000 + B 3,000 + C 3,000, balanced', JSON.stringify(refsOf(v)) === JSON.stringify([`AGAINST_REF ${A.no} 4000.00`, `AGAINST_REF ${B.no} 3000.00`, `AGAINST_REF ${C.no} 3000.00`]) && balanced(v), refsOf(v))
   check('a used-up advance is no longer listed', (await leftOf(adv1.id)) === null)

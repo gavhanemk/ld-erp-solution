@@ -195,20 +195,20 @@ export function SetOffAdvanceDialog({
    * Save stays enabled, and pressing it says what is missing instead.
    */
   const missing: Array<{ what: string; focus: string }> = []
-  if (!setOffDate) missing.push({ what: 'put the set-off date', focus: 'so-date' })
-  else if (setOffDate > todayValue()) missing.push({ what: 'a set-off cannot be dated in the future', focus: 'so-date' })
+  if (!setOffDate) missing.push({ what: 'the set-off date', focus: 'so-date' })
+  else if (setOffDate > todayValue()) missing.push({ what: 'a date not in the future', focus: 'so-date' })
   else if (chosen && setOffDate < dayOf(chosen.paymentDate)) {
     missing.push({
       what: `${chosen.paymentNumber} was paid on ${formatDate(chosen.paymentDate)} — the set-off cannot be dated before that`,
       focus: 'so-date',
     })
   }
-  if (!chosen) missing.push({ what: 'pick the advance to set off', focus: 'so-advance' })
+  if (!chosen) missing.push({ what: 'the advance to set off', focus: 'so-advance' })
   /** The first old bill that can take an amount, for the cursor when nothing is typed and there is no purchase bill. */
   const firstOld = oldBills.findIndex((o) => !o.sameAsBill)
   if (!lines.length && !oldLines.length) {
     missing.push({
-      what: 'put an amount against at least one bill',
+      what: 'an amount against at least one bill',
       focus: rows[0] ? amountId(rows[0].id) : firstOld >= 0 ? oldAmountId(firstOld) : 'so-bills',
     })
   }
@@ -230,9 +230,9 @@ export function SetOffAdvanceDialog({
           : 'so-bills',
     })
   }
-  if (lines.length > MAX_BILLS) missing.push({ what: `set off against at most ${MAX_BILLS} bills at a time`, focus: 'so-bills' })
+  if (lines.length > MAX_BILLS) missing.push({ what: `at most ${MAX_BILLS} bills at a time`, focus: 'so-bills' })
   if (oldLines.length > MAX_BILLS) {
-    missing.push({ what: `set off against at most ${MAX_BILLS} old bills at a time`, focus: 'so-bills' })
+    missing.push({ what: `at most ${MAX_BILLS} old bills at a time`, focus: 'so-bills' })
   }
 
   /**
@@ -303,9 +303,11 @@ export function SetOffAdvanceDialog({
     <>
       <FormFrame
         icon={ArrowLeftRight}
-        title="Set off advance"
+        title="Set Off Advance"
         subtitle={
-          supplierName ? `${supplierName} · money already paid, set against their bills` : 'Money already paid, set against bills'
+          supplierName
+            ? `${supplierName} · use an advance to clear this supplier's bills`
+            : "Use an advance to clear a supplier's bills"
         }
         sheet
         error={error ?? missingText}
@@ -324,11 +326,11 @@ export function SetOffAdvanceDialog({
         }
       >
         {/* Date, the advance and the note lead the window, as every new window puts them. */}
-        <Section icon={CalendarDays} title="Set-off Details">
+        <Section icon={CalendarDays} title="Set-Off Details">
           <div className="grid grid-cols-1 gap-x-5 gap-y-4 md:grid-cols-4">
             <div>
               <label className="form-label" htmlFor="so-date">
-                Set Off On<span className="ml-0.5 text-red-400">*</span>
+                Set-Off Date<span className="ml-0.5 text-red-400">*</span>
               </label>
               <input
                 id="so-date"
@@ -373,7 +375,7 @@ export function SetOffAdvanceDialog({
                   ) : chosen ? (
                     advanceLabel(chosen)
                   ) : (
-                    <span className="text-muted-foreground font-normal">No advance with money left</span>
+                    <span className="text-muted-foreground font-normal">No advance balance with this supplier</span>
                   )}
                 </div>
               )}
@@ -397,7 +399,7 @@ export function SetOffAdvanceDialog({
                 className="form-input"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                placeholder="Why these bills, if it needs saying"
+                placeholder="Optional note"
               />
             </div>
           </div>
@@ -575,7 +577,7 @@ export function SetOffAdvanceDialog({
       {/* Not a payment, so no voucher to print: a plain summary of what Confirm & Save will record. */}
       <PreviewConfirmDialog
         preview={preview}
-        docName="Advance set-off"
+        docName="Advance Set-Off"
         docType="SPAY"
         plain
         actionNote="Clears these bills with the advance. No money is paid out; the advance's voucher is updated to show the bills."
@@ -591,7 +593,7 @@ export function SetOffAdvanceDialog({
                 </p>
                 <p className="text-muted-foreground text-xs">
                   Paid {formatDate(chosen.paymentDate)}
-                  {chosen.purchaseOrder ? ` against ${chosen.purchaseOrder.poNumber}` : ''} · ₹{money(left)} left before this
+                  {chosen.purchaseOrder ? ` against ${chosen.purchaseOrder.poNumber}` : ''} · ₹{money(left)} balance before this
                 </p>
               </div>
               <div>
@@ -623,11 +625,11 @@ export function SetOffAdvanceDialog({
                 </table>
               </div>
               <dl className="grid grid-cols-[9rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-sm">
-                <dt className="text-muted-foreground">Set off on</dt>
+                <dt className="text-muted-foreground">Set-Off Date</dt>
                 <dd>{formatDate(setOffDate)}</dd>
-                <dt className="text-muted-foreground">Total set off</dt>
+                <dt className="text-muted-foreground">Total Set Off</dt>
                 <dd className="font-semibold tabular-nums">₹{money(total)}</dd>
-                <dt className="text-muted-foreground">Left after</dt>
+                <dt className="text-muted-foreground">Balance After</dt>
                 <dd className="tabular-nums">₹{money(round2(left - total))}</dd>
                 {note.trim() && (
                   <>

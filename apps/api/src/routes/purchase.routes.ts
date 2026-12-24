@@ -8619,7 +8619,7 @@ router.post('/payments/:id/set-offs', requirePermission(MODULE, 'create'), async
   res.json({
     success: true,
     data: payment,
-    message: `${payment.paymentNumber} set off against ${cleared.join(', ')}. ${inr(left)} still left.`,
+    message: `${payment.paymentNumber} set off against ${cleared.join(', ')}.${left > 0 ? ` ${inr(left)} still left.` : ''}`,
   })
 })
 
