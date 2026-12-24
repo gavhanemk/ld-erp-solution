@@ -319,3 +319,35 @@ From the owner's "Bundle picker quantities" prompt and seven follow-up points. C
 | Brand document prefix at most 4 letters, with a clear message; a new own brand whose code cannot stand in is asked for one. Live brands: LDCM and LDVH (both fit) | `brandNumber.ts` `DOC_PREFIX_PATTERN` / `DOC_PREFIX_RULE`, `master.schemas.ts`, `master.routes.ts` |
 
 Checks: picker quantities browser check 40/40 (twice), picker scanning browser check 17/17 (five runs), picker server check 21/21 (rolled back); sticker tracking 106/106, opening floor 156/156, Step 0 16/16, batches 29/29, receive rules 21/21, lay 28/28 and 28/28, floor capture 9/9, reasons 27/27, reports 16/16, sticker resolve 45/45. Production floor 120/120 and move-opening-WIP 37/37 on `lderp_demo_ac`, a throwaway copy of the local `lderp_demo` brought up to this branch's migrations (the demo loader empties a database, so it was not run on the test copy, and `lderp_demo` itself was left as it was).
+
+---
+
+## 11. Steps 1 and 2 as built (24 Dec 2026, test system only)
+
+The owner: "complete step 1 then continue with step 2 … do all steps now onwards fast, accuracy should not get compromised". Commits 2e7da18ae (Step 1), 5882ed46b, a4ee7d868, 9428e811b, 597540b5a, aca0652de (Step 2) on `feat/after-cutting-flow`, local. Migrations `20261224170000_bundle_sticker_confirmed` and `20261224180000_transfer_parts_and_acknowledge` (adds only) applied on `lderp_restore_production` and the throwaway `lderp_demo_ac`; not on live.
+
+### Step 1 — sticker confirmation and the bundle page (G7, G10, G18, G25; decision 6)
+
+| What | Where |
+|---|---|
+| Confirm stickers on the cutting sheet ("Confirm stickers (n to scan)"): scans only (handheld or camera), typing refused, rows cannot be ticked; each scan saved at once; refusals: not a bundle sticker, another order, cancelled bundle, already confirmed | `ConfirmStickersDialog.tsx`; `POST /production/bundles/confirm`; `sticker/confirm.service.ts` |
+| Only a confirmed bundle is sent on; a scan in the Send window confirms it in the same save; tap or typed pieces on an unconfirmed bundle ask for a scan | `floor.service.ts` dispatch → `confirmOnSend`; `SendOnDialog.tsx` `check` |
+| One-time "Existing bundle, not scanned" update with a dry run that lists the bundles first; opening-stock bundles count as existing. Test copy: 9 bundles of MO0001 marked. Live: no bundles yet | `tools/confirm-existing-bundles.ts`; `openingFloor.service.ts` |
+| Bundle page: each place (who has it — the contractor actually named, else "planned, not confirmed" — card, since, "Out for N days", due date, days late), fabric lot and rolls, sticker, rejected pieces, "Re-bundled into …" | `sticker/bundlePage.service.ts`, `BundleFacts.tsx` |
+| The handheld scanner and camera shared by the picker and Confirm stickers | `scanInput.ts` |
+
+### Step 2 — Send, Acknowledge, Receive (G2, G4, G5 High; G11, G13, G23; decisions 2, 3, 7, 8)
+
+| What | Where |
+|---|---|
+| Send: "Done by: In-house / Outside contractor" (from the stage); due date on every send from the process's normal days (optional; none means never late, "Out for N days"); "Parts sent"; dates checked on the server | `SendOnDialog.tsx`; `floor.service.ts` `sendDatesOk`; `process_transfers.partsSent` |
+| A QR on every card and challan ("Scan this card"); due date and parts sent printed | `ProcessTransferDocument.tsx` |
+| Acknowledge handover (outside units): scan the challan on a phone → the unit's count per bundle, who signed, optional photo; what was sent never changes; recorded as STAFF_SCAN so a contractor's link can be added later | `/s/<card>` → `TransferFacts.tsx`, `AcknowledgeDialog.tsx`; `sticker/acknowledge.service.ts` |
+| Differences flagged to the production manager (bell notification): handover count, count-in closed short or over, return short or over | `sticker/flagPm.service.ts` |
+| Back from the unit: Good, Rejected, Damaged, Short; more back than they held only by a production manager with a reason (taken off the sender, as at count-in) | `floor.service.ts` vendorReturn; `VendorReturnDialog.tsx` |
+| Who holds pieces: the contractor actually named (Live WIP and the bundle page) | `bundlePage.service.ts` `namedHolder`; `live-wip-map.ts` |
+| A contractor named on a floor entry must be in use | `wip.service.ts` postEvent |
+
+Not changed: `packForReceipt`, `balancesOf`, the PACKED / PACKED_B buckets, the PACK trace links. Left for later in Step 2's list: errors beside every box in every window (G19 — done in the Send, Acknowledge and return windows), the same words and main button everywhere (G20, G21), and in-house "is the contractor named" for contractor logins (My Work keeps the planned contractor).
+
+Checks (test copy unless said): Step 1 server 22/22 and browser 20/20; Step 2 server 15/15 and browser 7/7; production floor 123/123 and move-opening-WIP 37/37 on `lderp_demo_ac`; picker 40/40 and scanning 17/17; contractor box 6/6; sticker tracking 106/106; opening floor 156/156; floor capture 9/9, reasons 27/27, reports 16/16; sticker resolve 45/45; batches 29/29; receive rules 21/21.
