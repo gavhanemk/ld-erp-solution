@@ -1,9 +1,9 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useState } from 'react'
+import { Fragment, Suspense, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertTriangle, ArrowRightLeft, Boxes, CheckCircle2, Loader2, PackageMinus, PackageOpen, Printer, ScanLine, Search, Truck, X } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, Boxes, CheckCircle2, ChevronDown, ChevronRight, Loader2, PackageMinus, PackageOpen, Printer, ScanLine, Search, Truck, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Scanner } from '@/components/packages/Scanner'
@@ -16,6 +16,8 @@ import { MoveCartonDialog } from '@/components/inventory/cartons/MoveCartonDialo
 import { printCartons, sizesLine, STATUS_LABEL, type Carton, type CartonOrder } from '@/components/inventory/cartons/cartonTypes'
 import { Section } from '@/components/purchase/Section'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
+import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { RowPanel } from '@/components/tables/RowPanel'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
 /*
@@ -44,6 +46,18 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 const pcs = (n: number) => plural(n, 'pc', 'pcs')
 
 const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit' }) : '—')
+/** A cell's first line, and the small grey line under it — the purchase lists' two. */
+const main = 'text-foreground text-[13px] leading-snug'
+const under = 'text-muted-foreground text-[11px] leading-tight mt-0.5'
+const ACTIONS_WIDTH = 64
+/** The status tabs over the list, as Goods Receipt's: each with how many cartons it holds. */
+const STATUS_TABS: Array<[string, string]> = [
+  ['PACKED', 'In store'],
+  ['DISPATCHED', 'Dispatched'],
+  ['OPENED', 'Opened'],
+  ['EMPTY', 'Empty'],
+  ['ALL', 'All'],
+]
 
 export default function CartonsPage() {
   return (
@@ -132,6 +146,8 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
   const [moving, setMoving] = useState<Carton | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [openingBusy, setOpeningBusy] = useState(false)
+  // The carton whose contents are open under its row.
+  const [expanded, setExpanded] = useState<string | null>(null)
   const mayPack = can('inventory', 'create')
   const mayEdit = can('inventory', 'edit')
 
@@ -192,13 +208,23 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
   return (
     <div className="glass-card overflow-hidden p-0">
       <div className="border-border flex flex-wrap items-center gap-2 border-b px-3 py-2">
-        <SmartSelect className="form-input h-9 w-44" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Which cartons">
-          <option value="PACKED">In store ({counts.PACKED ?? 0})</option>
-          <option value="DISPATCHED">Dispatched ({counts.DISPATCHED ?? 0})</option>
-          <option value="OPENED">Opened ({counts.OPENED ?? 0})</option>
-          <option value="EMPTY">Empty ({counts.EMPTY ?? 0})</option>
-          <option value="ALL">All</option>
-        </SmartSelect>
+        <div className="border-border bg-secondary inline-flex flex-wrap rounded-lg border p-0.5" role="tablist" aria-label="Which cartons">
+          {STATUS_TABS.map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              role="tab"
+              aria-selected={status === key}
+              onClick={() => setStatus(key)}
+              className={cn('inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-[13px] font-semibold', status === key ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground')}
+            >
+              {label}
+              {key !== 'ALL' && (
+                <span className={cn('rounded px-1.5 text-[11px] tabular-nums', status === key ? 'bg-primary/10 text-primary' : 'bg-card text-muted-foreground')}>{counts[key] ?? 0}</span>
+              )}
+            </button>
+          ))}
+        </div>
         <div className="border-border bg-secondary flex h-9 min-w-60 flex-1 items-center gap-2 rounded-lg border px-3">
           <Search size={14} className="text-muted-foreground" />
           <input
@@ -245,74 +271,183 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
           {q ? noMatch : status !== 'PACKED' ? 'No carton matches that.' : 'No cartons in the store yet. Pack one from the finished pieces in a store.'}
         </p>
       ) : (
-        <div className="overflow-x-auto">
+        <ScrollableTable>
           <table className="data-table table-compact min-w-full">
             <thead>
               <tr className="bg-secondary">
-                <th>Carton</th>
+                <th style={{ width: 44 }} />
+                <th className="whitespace-nowrap">Carton</th>
+                <th className="whitespace-nowrap">Packed on</th>
+                <th className="whitespace-nowrap">Order</th>
+                <th>Customer</th>
+                <th>Style</th>
+                <th>Item · Colour</th>
+                <th>Sizes</th>
+                <th>Grade</th>
+                <th className="text-right whitespace-nowrap">Pcs</th>
+                <th className="text-right whitespace-nowrap">Inside</th>
                 <th>Store</th>
-                <th>Order</th>
-                <th>What is in it</th>
-                <th style={{ textAlign: 'right' }}>Pcs</th>
-                <th>Status</th>
-                <th>
-                  <span className="sr-only">Actions</span>
+                <th className="whitespace-nowrap">Challan</th>
+                {/* Pinned beside the actions, as on Purchase Orders: a carton's state is in view however far the table is scrolled. */}
+                <th className="border-border bg-secondary sticky z-10 border-l" style={{ right: ACTIONS_WIDTH }}>
+                  Status
                 </th>
+                <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: ACTIONS_WIDTH }} />
               </tr>
             </thead>
             <tbody>
-              {shown.map((c) => {
+              {shown.map((c, ri) => {
                 const st = STATUS_LABEL[c.status]
+                const first = c.items[0]
+                const styles = [...new Set(c.items.map((it) => it.style).filter(Boolean))]
+                const grades = [...new Set(c.items.map((it) => it.grade))]
+                const actions = actionsFor(c)
+                const open = expanded === c.id
                 return (
-                  <tr key={c.id}>
-                    <td className="whitespace-nowrap">
-                      <Link href={`/inventory/scan?code=${c.code}`} className="text-primary font-mono text-sm font-semibold hover:underline">
-                        {c.code}
-                      </Link>
-                      <div className="text-muted-foreground text-xs">{day(c.createdAt)}</div>
-                    </td>
-                    <td className="whitespace-nowrap text-sm">{c.store.name}</td>
-                    <td className="text-sm">
-                      {c.order ? (
-                        <>
-                          <div className="font-mono">{c.order.soNumber}</div>
-                          <div className="text-muted-foreground text-xs">{c.order.customer}</div>
-                        </>
-                      ) : (
-                        <span className="text-muted-foreground">Any buyer</span>
-                      )}
-                    </td>
-                    <td className="text-sm">
-                      {c.items.map((it) => (
-                        <div key={`${it.itemId}|${it.grade}`}>
-                          <span className="font-mono text-xs">{it.style ?? ''}</span> <span className="font-mono text-xs text-teal-400">{it.code}</span>{' '}
-                          <span className="text-foreground">{it.colour ?? it.name}</span>
-                          {it.grade === 'B' && <span className="badge-purple ml-1">B</span>}
-                          <span className="text-muted-foreground"> · {sizesLine(it.sizes)}</span>
+                  <Fragment key={c.id}>
+                    <tr data-row tabIndex={ri === 0 ? 0 : -1}>
+                      <td>
+                        <button
+                          type="button"
+                          className="bg-primary/10 text-primary hover:bg-primary/20 flex h-7 w-7 items-center justify-center rounded-lg transition-colors"
+                          onClick={() => setExpanded(open ? null : c.id)}
+                          title={open ? 'Hide what is inside' : 'Show what is inside, size by size'}
+                          aria-label={`${open ? 'Hide' : 'Show'} what is inside ${c.code}`}
+                          aria-expanded={open}
+                          data-row-open
+                        >
+                          {open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                        </button>
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <Link href={`/inventory/scan?code=${c.code}`} className="teal-ink font-mono text-[12.5px] font-semibold hover:underline" title={`Scan ${c.code}: its contents and history`}>
+                          {c.code}
+                        </Link>
+                        {c.position ? <div className={under}>Carton {c.position} of the order</div> : null}
+                      </td>
+                      <td className={`${main} whitespace-nowrap`}>{day(c.createdAt)}</td>
+                      <td className="whitespace-nowrap">
+                        {c.order ? (
+                          <>
+                            <div className="text-foreground font-mono text-[12.5px]">{c.order.soNumber}</div>
+                            {c.order.poRef && <div className={under}>PO {c.order.poRef}</div>}
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground text-[13px]">Any buyer</span>
+                        )}
+                      </td>
+                      <td>
+                        <div className={`${main} max-w-[12rem] truncate`} title={c.order?.customer ?? undefined}>
+                          {c.order?.customer ?? <span className="text-muted-foreground">—</span>}
                         </div>
-                      ))}
-                    </td>
-                    <td className="whitespace-nowrap text-right font-semibold tabular-nums">
-                      {c.pieces}
-                      {(c.out ?? 0) > 0 && (
-                        <div className="text-muted-foreground text-xs font-normal">
-                          {c.out} out · {c.inside} inside
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <div className="text-foreground font-mono text-[12.5px] font-semibold">{styles[0] ?? '—'}</div>
+                        {styles.length > 1 && <div className={under}>+{styles.length - 1} more</div>}
+                      </td>
+                      <td>
+                        {first ? (
+                          <>
+                            <div className={`${main} max-w-[14rem] truncate`} title={`${first.code} · ${first.name}`}>
+                              {first.colour ?? first.name}
+                              {c.items.length > 1 && <span className="text-muted-foreground"> +{c.items.length - 1} more</span>}
+                            </div>
+                            <div className={`${under} font-mono`}>{first.code}</div>
+                          </>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="max-w-[12rem]">
+                        <div className={`${main} truncate tabular-nums`} title={c.items.map((it) => sizesLine(it.sizes)).join(' | ')}>
+                          {first ? sizesLine(first.sizes) : '—'}
                         </div>
-                      )}
-                    </td>
-                    <td className="whitespace-nowrap">
-                      <span className={`badge ${st.cls}`}>{st.label}</span>
-                      {c.challan && <div className="text-muted-foreground mt-0.5 font-mono text-xs">{c.challan.dcNumber}</div>}
-                    </td>
-                    <td className="whitespace-nowrap text-right">
-                      {actionsFor(c).length > 0 && <ActionMenu label={`Actions for ${c.code}`} items={actionsFor(c)} />}
-                    </td>
-                  </tr>
+                        {c.items.length > 1 && <div className={under}>{c.items.length} items</div>}
+                      </td>
+                      <td className="whitespace-nowrap">{grades.includes('B') ? <span className="badge-purple">{grades.length > 1 ? 'A + B' : 'Grade B'}</span> : <span className={main}>A</span>}</td>
+                      <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">{c.pieces}</td>
+                      <td className="text-right tabular-nums whitespace-nowrap">
+                        <div className="text-[13px]">{c.inside ?? c.pieces}</div>
+                        {(c.out ?? 0) > 0 && <div className={under}>{c.out} taken out</div>}
+                      </td>
+                      <td className={`${main} whitespace-nowrap`}>{c.store.name}</td>
+                      <td className="whitespace-nowrap">
+                        {c.challan ? <span className="text-foreground font-mono text-[12.5px]">{c.challan.dcNumber}</span> : <span className="text-muted-foreground text-[13px]">—</span>}
+                      </td>
+                      <td className="border-border bg-card sticky z-10 whitespace-nowrap border-l" style={{ right: ACTIONS_WIDTH }}>
+                        <span className={`badge ${st.cls}`}>{st.label}</span>
+                      </td>
+                      <td className="border-border bg-card sticky right-0 z-10 border-l text-right">
+                        {actions.length > 0 ? <ActionMenu label={`Actions for ${c.code}`} items={actions} /> : <span className="text-muted-foreground text-xs">—</span>}
+                      </td>
+                    </tr>
+
+                    {open && (
+                      <tr>
+                        <td colSpan={13} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                          {/* Kept on screen: as wide as the view, not the whole table, and staying put when it scrolls. */}
+                          <div className="sticky left-2 max-w-[64rem]">
+                          <RowPanel
+                            icon={Boxes}
+                            title="What is inside"
+                            note={[c.packedBy ? `Packed by ${c.packedBy}` : null, c.grossKg != null ? `gross ${c.grossKg} kg` : null, c.netKg != null ? `net ${c.netKg} kg` : null, c.notes].filter(Boolean).join(' · ') || undefined}
+                          >
+                            <table className="subtable w-full">
+                              <thead className="sticky top-0 z-10">
+                                <tr>
+                                  <th>Style</th>
+                                  <th>Item</th>
+                                  <th>Colour</th>
+                                  <th>Grade</th>
+                                  <th>Size</th>
+                                  <th className="text-right">Packed</th>
+                                  <th className="text-right">Taken out</th>
+                                  <th className="text-right">Inside</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {c.items.flatMap((it) =>
+                                  it.sizes.map((z, i) => (
+                                    <tr key={`${it.itemId}|${it.grade}|${z.sizeId}`}>
+                                      <td className="font-mono">{i === 0 ? (it.style ?? '—') : ''}</td>
+                                      <td>
+                                        {i === 0 ? (
+                                          <>
+                                            <div className="text-foreground">{it.name}</div>
+                                            <div className="text-muted-foreground font-mono text-[10px]">{it.code}</div>
+                                          </>
+                                        ) : null}
+                                      </td>
+                                      <td>{i === 0 ? (it.colour ?? '—') : ''}</td>
+                                      <td>{i === 0 ? (it.grade === 'B' ? 'B' : 'A') : ''}</td>
+                                      <td className="font-semibold">{z.code}</td>
+                                      <td className="text-right tabular-nums">{z.qty}</td>
+                                      <td className="text-right tabular-nums">{z.out ?? 0}</td>
+                                      <td className="text-right tabular-nums font-semibold">{z.inside ?? z.qty}</td>
+                                    </tr>
+                                  )),
+                                )}
+                                <tr className="font-semibold">
+                                  <td colSpan={5}>Total</td>
+                                  <td className="text-right tabular-nums">{c.pieces}</td>
+                                  <td className="text-right tabular-nums">{c.out ?? 0}</td>
+                                  <td className="text-right tabular-nums">{c.inside ?? c.pieces}</td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          </RowPanel>
+                          </div>
+                        </td>
+                        <td className="border-border bg-card sticky z-10 border-l" style={{ right: ACTIONS_WIDTH }} />
+                        <td className="border-border bg-card sticky right-0 z-10 border-l" />
+                      </tr>
+                    )}
+                  </Fragment>
                 )
               })}
             </tbody>
           </table>
-        </div>
+        </ScrollableTable>
       )}
       {takingOut && (
         <TakeOutDialog
