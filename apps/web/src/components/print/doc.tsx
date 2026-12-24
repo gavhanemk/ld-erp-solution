@@ -916,6 +916,8 @@ ${withPage ? pageRules(footerLeft, pageMargin, landscape, paper) : ''}
   box-shadow: none !important; text-shadow: none !important; opacity: 1 !important;
 }
 .doc-sheet svg *:not(img) { stroke: #000 !important; }
+/* A QR code is filled squares, not lines: outlined, every module runs into the next and it will not scan. */
+.doc-sheet svg.doc-qr * { stroke: none !important; }
 /* The one grey allowed: a total row asked to stand out (DocRow.shade), a light
    tint that prints on any black-and-white printer. */
 .doc-sheet td.doc-shade {

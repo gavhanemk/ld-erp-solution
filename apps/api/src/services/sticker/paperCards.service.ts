@@ -11,6 +11,7 @@ import { fieldsAt, readTemplate, valuesField } from './captureFields'
 import { reverseLinks, writeLinks } from './traceLinks.service'
 import type { CardCovers } from './paperGuard'
 import { floorDays, type FloorDays } from './floorDays'
+import { CUT_ISSUE_REF } from './cuttingRolls.service'
 
 /*
  * Paper cards and office entry (docs/16 §22): every floor step works without a phone.
@@ -1199,15 +1200,24 @@ export async function laySheetData(db: Db, cuttingOrderId: string) {
     },
   })
   if (!cut) throw new AppError('That cutting issue was not found.', 404, 'NOT_FOUND')
-  if (cut.status === 'COMPLETED' || cut.status === 'CANCELLED') throw new AppError(`${cut.cutOrderNumber} is ${cut.status.toLowerCase()}: there is no lay left to fill in.`, 409, 'NOT_OPEN')
+  if (cut.status === 'COMPLETED' || cut.status === 'CANCELLED') throw new AppError(`${cut.cutOrderNumber} is ${cut.status.toLowerCase()}: nothing is left with the cutter to receive.`, 409, 'NOT_OPEN')
   const cutter = cut.cutterName ? await db.contractor.findFirst({ where: { name: { equals: cut.cutterName, mode: 'insensitive' }, isActive: true }, select: { id: true, code: true, name: true } }) : null
   const dept = cut.mo.steps[0]?.departmentId ?? null
   const holders: Prisma.StockPackageWhereInput[] = []
   if (cutter) holders.push({ holderKind: 'CONTRACTOR', holderId: cutter.id })
   if (dept) holders.push({ holderKind: 'DEPARTMENT', holderId: dept })
-  const rolls = holders.length
+  // The rolls handed over with this issue, when it had any (24 Dec 2026: the Cutting Sheet is the issue's own); else, as
+  // before, every roll of the fabric with the cutter or with cutting for the order.
+  const handed = [
+    ...new Set(
+      (await db.stockPackageMove.findMany({ where: { referenceType: CUT_ISSUE_REF, referenceId: cut.id, type: 'HANDED_OVER' }, select: { packageId: true } })).map((m) => m.packageId),
+    ),
+  ]
+  const rolls = holders.length || handed.length
     ? await db.stockPackage.findMany({
-        where: { status: 'ON_FLOOR', heldForMoId: cut.moId, openHandoverId: null, ...(cut.fabricItemId ? { itemId: cut.fabricItemId } : {}), OR: holders },
+        where: handed.length
+          ? { id: { in: handed }, status: 'ON_FLOOR', openHandoverId: null }
+          : { status: 'ON_FLOOR', heldForMoId: cut.moId, openHandoverId: null, ...(cut.fabricItemId ? { itemId: cut.fabricItemId } : {}), OR: holders },
         orderBy: { code: 'asc' },
         select: { code: true, qty: true, lotNo: true, holderKind: true, item: { select: { uom: { select: { symbol: true } } } } },
       })
