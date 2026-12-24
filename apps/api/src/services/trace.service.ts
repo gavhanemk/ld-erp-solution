@@ -3,6 +3,7 @@ import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { customerBarcodeSteps } from './buyerBarcodeSteps'
 import { cartonSteps, movePieces, packingListSteps } from './cartonSteps'
+import { cartonCodeCandidates } from './fgCarton.service'
 import { normaliseGarmentCode } from './garment.service'
 import { stepFigures, type FigureStep } from './floor.service'
 import { netSizeChanges, sizeChangeHistory } from './sizeChanges.service'
@@ -71,7 +72,7 @@ export async function search(raw: string): Promise<Hit[]> {
   const tidy = normaliseGarmentCode(q)
   const readable = /^[A-Z0-9]{1,8}-[A-Z0-9-]{3,}$/.test(tidy) ? tidy : ''
 
-  const [garments, sos, mos, challans, receipts, customers, styles, items, packages, bundles, lays, buyers] = await Promise.all([
+  const [garments, sos, mos, challans, lists, cartonHits, receipts, customers, styles, items, packages, bundles, lays, buyers] = await Promise.all([
     readable || /^\d{3,}$/.test(digits)
       ? prisma.garment.findMany({
           where: readable ? { code: { startsWith: readable } } : { code: { endsWith: digits } },
@@ -98,6 +99,22 @@ export async function search(raw: string): Promise<Hit[]> {
       select: { dcNumber: true, soId: true, so: { select: { soNumber: true, customer: { select: { name: true } } } } },
       take: 3,
     }),
+    // A packing list or a carton by its number (barcodes Phase 5): each opens its order, where its steps are.
+    q.length >= 3
+      ? prisma.packingList.findMany({
+          where: { plNumber: like, soId: { not: null } },
+          select: { plNumber: true, status: true, soId: true, dc: { select: { dcNumber: true } }, so: { select: { soNumber: true, customer: { select: { name: true } } } } },
+          orderBy: { plNumber: 'desc' },
+          take: 3,
+        })
+      : [],
+    q.length >= 3
+      ? prisma.fgCarton.findMany({
+          where: { code: { in: cartonCodeCandidates(q) }, soId: { not: null } },
+          select: { code: true, soId: true, so: { select: { soNumber: true, customer: { select: { name: true } } } } },
+          take: 3,
+        })
+      : [],
     prisma.finishedGoodsReceipt.findMany({
       where: { fgrNumber: like, moId: { not: null } },
       select: { fgrNumber: true, moId: true, mo: { select: { moNumber: true } } },
@@ -160,6 +177,13 @@ export async function search(raw: string): Promise<Hit[]> {
     })),
     ...sos.map((s) => ({ kind: 'SO' as const, id: s.id, title: s.soNumber, sub: [s.customer.name, s.customerPORef ? `PO ${s.customerPORef}` : null].filter(Boolean).join(' · ') })),
     ...challans.map((c) => ({ kind: 'SO' as const, id: c.soId, title: c.dcNumber, sub: `Challan on ${c.so.soNumber} · ${c.so.customer.name}` })),
+    ...lists.map((l) => ({
+      kind: 'SO' as const,
+      id: l.soId!,
+      title: l.plNumber,
+      sub: `Packing list on ${l.dc.dcNumber} · ${l.so?.soNumber ?? ''} · ${l.so?.customer.name ?? ''}${l.status === 'CANCELLED' ? ' · cancelled' : ''}`,
+    })),
+    ...cartonHits.map((c) => ({ kind: 'SO' as const, id: c.soId!, title: c.code, sub: `Carton on ${c.so?.soNumber ?? ''} · ${c.so?.customer.name ?? ''}` })),
     ...mos.map((m) => ({
       kind: 'MO' as const,
       id: m.id,

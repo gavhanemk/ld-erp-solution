@@ -260,7 +260,7 @@ async function cartonOf(db: Db, code: string): Promise<Sticker | null> {
       dispatchedAt: true,
       warehouse: { select: { name: true } },
       so: { select: { id: true, soNumber: true, customer: { select: { name: true } } } },
-      dc: { select: { dcNumber: true } },
+      dc: { select: { dcNumber: true, packingList: { select: { plNumber: true, status: true } } } },
       lines: { select: { qty: true, outQty: true } },
       grossKg: true,
       netKg: true,
@@ -281,7 +281,7 @@ async function cartonOf(db: Db, code: string): Promise<Sticker | null> {
     details: [c.so ? `${c.so.customer.name}` : null, weights || null].filter((x): x is string => !!x),
     status:
       c.status === 'DISPATCHED' && c.dc
-        ? `Sent out on ${c.dc.dcNumber}`
+        ? `Sent out on ${c.dc.dcNumber}${c.dc.packingList?.status === 'ISSUED' ? ` · packing list ${c.dc.packingList.plNumber}` : ''}`
         : c.status === 'OPENED'
           ? 'Opened'
           : c.status === 'EMPTY'
@@ -504,7 +504,7 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
     screen,
     printable: false,
   })
-  const [grn, cgrn, mr, fr, dc, fgr, jwc, jwr, pt, mo, so, po, adj, ops] = await Promise.all([
+  const [grn, cgrn, mr, fr, dc, fgr, jwc, jwr, pt, mo, so, po, adj, ops, pl] = await Promise.all([
     db.gRN.findFirst({ where: { grnNumber: eq }, select: { id: true, grnNumber: true, status: true, grnDate: true } }),
     db.customerGRN.findFirst({ where: { grnNumber: eq }, select: { id: true, grnNumber: true, status: true, receiptDate: true } }),
     db.materialRequisition.findFirst({ where: { mrNumber: eq }, select: { id: true, mrNumber: true, status: true, createdAt: true, mo: { select: { id: true, moNumber: true } } } }),
@@ -519,6 +519,11 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
     db.purchaseOrder.findFirst({ where: { poNumber: eq }, select: { id: true, poNumber: true, status: true, createdAt: true } }),
     db.stockAdjustment.findFirst({ where: { adjustmentNumber: eq }, select: { id: true, adjustmentNumber: true, status: true, createdAt: true } }),
     db.openingStock.findFirst({ where: { number: eq }, select: { id: true, number: true, createdAt: true } }),
+    // A packing list (barcodes Phase 5): issued at dispatch, or cancelled with its challan.
+    db.packingList.findFirst({
+      where: { plNumber: eq },
+      select: { id: true, plNumber: true, status: true, issuedAt: true, snapshot: true, dc: { select: { dcNumber: true } }, so: { select: { id: true, soNumber: true } } },
+    }),
   ])
   const moOf = (m: { id: string; moNumber: string } | null | undefined) => (m ? { kind: 'mo' as const, id: m.id, number: m.moNumber } : null)
   if (grn) return doc(grn.id, grn.grnNumber, 'Goods receipt', 'purchase', '/purchase/grn', { status: grn.status, date: grn.grnDate })
@@ -535,5 +540,16 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
   if (po) return doc(po.id, po.poNumber, 'Purchase order', 'purchase', '/purchase/orders', { status: po.status, date: po.createdAt })
   if (adj) return doc(adj.id, adj.adjustmentNumber, 'Stock adjustment', 'inventory', '/inventory/documents', { status: adj.status, date: adj.createdAt })
   if (ops) return doc(ops.id, ops.number, 'Opening stock', 'inventory', '/inventory/opening-stock', { date: ops.createdAt })
+  if (pl) {
+    const t = (pl.snapshot as { totals?: { cartons?: number; pieces?: number } } | null)?.totals
+    const cartons = t?.cartons ?? 0
+    const card = doc(pl.id, pl.plNumber, 'Packing list', 'sales', `/print/packing-list?id=${pl.id}`, {
+      status: pl.status,
+      date: pl.issuedAt,
+      order: pl.so ? { kind: 'so', id: pl.so.id, number: pl.so.soNumber } : null,
+    })
+    // Its challan, and what it lists.
+    return { ...card, details: [...card.details, pl.dc.dcNumber, `${cartons} ${cartons === 1 ? 'carton' : 'cartons'}, ${t?.pieces ?? 0} pcs`] }
+  }
   return null
 }

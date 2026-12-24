@@ -51,6 +51,7 @@ async function main() {
   }
   const steps = await import('../apps/api/src/services/cartonSteps')
   const { SALES_REPORTS } = await import('../apps/api/src/reports/definitions/sales')
+  const { findSticker } = await import('../apps/api/src/services/sticker/lookup')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: STYLE }, include: { sizeGroup: { include: { sizes: { orderBy: { sequence: 'asc' } } } } } })
   const template = await prisma.item.findFirstOrThrow({ where: { styleId: style.id, type: 'FINISHED_GOOD', isActive: true }, select: { categoryId: true, uomId: true, hsnCode: true, taxRateId: true } })
@@ -482,6 +483,28 @@ async function main() {
           !!all && new RegExp(`^${mine.length - cancelledCount} packing lists · [\\d,]+ cartons · [\\d,]+ pieces · ${cancelledCount} cancelled`).test(all.analysis.headline),
           all?.analysis.headline,
         )
+
+        // ── Phase 5, Task 2: a packing list in Scan; the carton names its list ──
+        const list5 = dc5 ? await tx.packingList.findUnique({ where: { dcId: dc5 }, select: { id: true, plNumber: true, dc: { select: { dcNumber: true } } } }) : null
+        const card5 = list5 ? await findSticker(tx, list5.plNumber) : null
+        check(
+          `scan: issued list — ${list5?.plNumber ?? 'its number'} shows a "Packing list" card: Issued, ${list5?.dc.dcNumber ?? 'its challan'}, cartons and pieces, Open prints it, the order's story`,
+          !!list5 && card5?.kind === 'DOCUMENT' && card5.title === 'Packing list' && card5.code === list5.plNumber && card5.status === 'Issued' &&
+            card5.details.some((d) => d.includes(list5.dc.dcNumber)) && card5.details.some((d) => /^\d+ cartons?, \d+ pcs$/.test(d)) &&
+            card5.screen === `/print/packing-list?id=${list5.id}` && card5.order?.id === so.id && card5.trace === `so=${so.id}`,
+          card5,
+        )
+        const cardCancelled = list ? await findSticker(tx, list.plNumber) : null
+        check(`scan: cancelled list — ${list?.plNumber ?? 'its number'} reads Cancelled`, cardCancelled?.title === 'Packing list' && cardCancelled.status === 'Cancelled' && cardCancelled.tone === 'neutral', cardCancelled)
+        const anyCase = list5 ? await findSticker(tx, ` ${list5.plNumber.toLowerCase()} `) : null
+        check('scan: any case — typed in lower case with spaces, the same card', !!list5 && anyCase?.title === 'Packing list' && anyCase.code === list5.plNumber, anyCase)
+        const cardA = await findSticker(tx, A.code)
+        check(
+          `carton card: names its list — ${A.code} reads "Sent out on ${list5?.dc.dcNumber ?? '…'} · packing list ${list5?.plNumber ?? '…'}"`,
+          !!list5 && cardA?.status === `Sent out on ${list5.dc.dcNumber} · packing list ${list5.plNumber}`,
+          cardA?.status,
+        )
+        check(`carton card: current list — ${A.code} went out on ${list?.plNumber ?? 'a list'} (cancelled) before: only the list it is on now is named`, !!list && !!cardA && !cardA.status.includes(list.plNumber), cardA?.status)
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 20_000 },
