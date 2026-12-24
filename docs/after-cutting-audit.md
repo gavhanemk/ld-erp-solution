@@ -128,6 +128,7 @@ High = a quantity or location can be wrong. Medium = information is missing. Low
 | G23 | Every send | The "scanned" flag is what the screen says; the sending contractor is not checked for being active | Small trust gaps | Check on the server | Low | BQ:75; F:273-360 |
 | G24 | Reports | Process Stock has no Excel export | | Add export | Low | `apps/api/src/services/processStock.service.ts:6-36` |
 | G25 | Stickers | A sticker counts as printed when the print box opens | Print count can be wrong | Count when confirmed (G7) | Low | BP:186-197; PFR:1344-1351 |
+| G26 | Count in (our factory) | Counting in more than was sent is taken as excess, off the sender's count, with no manager | A miscount moves pieces without anyone accepting it | Refused unless the production manager accepts it with a reason (owner, 24 Dec) | High | F:646-656 |
 
 ---
 
@@ -201,6 +202,7 @@ Packing after Final QC, from the production after-cutting work:
 5. **Keep each carton's bundles** (bundle id and pieces), so the bundle page and Track & Trace can show "Packed in CT-000045, 15 pcs".
 6. **Words:** Good, Rejected, Damaged, Short, Pending. The main button shows the quantity, e.g. "Pack · 80 pcs".
 7. **Coming from our side:** sticker confirmation (only confirmed bundles move) and the large number MO0001-B001. Neither changes packing beyond what is displayed.
+8. **A stage skipped by the production manager, with a reason, counts as done** for the packing route rule. The route rule already leaves out any stage the order marks as skipped (`skippedAt`; `route.service.ts` `destinationsFrom` keeps only stages not skipped), so pack through it and do not check stages yourselves.
 
 ---
 
@@ -226,10 +228,16 @@ Each migration is added on the local copies first. It runs on live only before i
 
 ---
 
-## 6. Still to confirm
+## 6. Answered on 24 Dec (second round)
 
-1. **What "Contractor" means on a send.** In the ERP today, "contractors" (Masters → Contractors, with the My Work login) are also the piece-rate people who work inside our factory: the cutting contractor and the stitching contractor. Outside units are "job workers" on GST challans. **Proposed:** the send asks **In-house** or **Outside contractor**. In-house work can still name the contractor who did it, as today.
-2. **The Process master defaults on live** (Fusing, Embroidery and Washing set to Outside). Will the owner set them in Masters → Processes, or should they be set at release time on his word?
+1. **Sends ask "In-house" or "Outside contractor".** In-house work can name the contractor who did it. Acknowledge is only for outside contractors. (Step 2)
+2. **The owner sets Fusing, Embroidery and Washing to Outside himself** (Masters → Processes → "Usually done"), before Step 2 goes live. **What that setting changes today:** only what new routings start with. A process added to a routing in Masters → Routings starts as Outside with its job-work rate filled in (`RoutingFormDialog.tsx:512-538`); a routing imported from a sheet does the same (`routingImport.service.ts:349`); a new sample's route likewise (`sampling.service.ts:773`). The Processes list shows it as "Outside". **It does not change** existing routings, stages already on orders, or any send window today: those keep their own setting.
+3. **Counting in more than was sent is blocked unless the production manager accepts it with a reason** — moved into Step 0 (gap G26). Done.
+4. **Bundles from an undone receipt.** Already true: undoing a receipt takes every piece of its bundles off the floor (`cancelCutting` reverses its cut, `cutting.service.ts:1180-1192`), so the server has nothing of them to send; scanning one in a send window says so (`bundleScan.ts` `whereWords`). Step 0 makes the words "Cancelled" on the bundle page and "B00x is cancelled: its cut receipt was undone, so it cannot be sent." in the windows. They are left out of Step 1's "Existing bundle, not scanned" update.
+5. **Two receipts for one MO saved together.** Safe: a receipt locks its order first (`lockMo`, `cutting.service.ts` createCutting) and reads the next number only after the lock, so the second waits for the first and takes the numbers after it. Checked on the test copy: two saves at once, the second waited for the first; two receipts in turn got B010–B011 and B012–B013.
+6. **A stage skipped by the production manager with a reason counts as done for the packing route rule.** Added to the note in 4.3 (point 8).
+7. **Is the barcode session changing the same files?** Three files are shared, in different places: `floor.service.ts` (theirs: the pack step and cartons near lines 1559-1700; ours: send, count-in, Issued by near 240-700), `sticker/lookup.ts` (theirs: cartons and garments; ours: one word), and `schema.prisma` (both add new fields). None of the windows changed in Step 0 are on their branches. Whichever merges second rebases; no conflict is expected beyond the schema, which merges by adding.
+8. **The full step list with the High gaps each fixes** is in section 7.
 
 ---
 
@@ -239,15 +247,34 @@ One step at a time, each stopped for the owner to test. The windows after cuttin
 
 | Step | What | Covers |
 |---|---|---|
-| **0. Quick fixes** | **Scanner:** the full Material Requisition scanner (phone camera, handheld scanner, typing) in every send and receive window, finding MO0001-B001 typed short with a list when several match. **Employees:** Masters → Employees, with Issued by and Received by picked from it. **Sticker:** large MO0001-B001, full MO number small, QR unchanged. **Bug:** pieces settled as "never sent" can be sent again | G1, G3, G8, G14; decisions 4 and 5 |
-| **1. Sticker confirmation and the bundle page** | **Confirm:** confirm each sticker by scanning; only confirmed bundles can be sent. **Existing bundles:** the one-time update, after showing the count and list. **Bundle page, on a phone:** where the pieces are and who holds them; since when; the due date or "Out for N days"; days late; the lot and rolls; the full history; the Rejected section (Repair and Replace come in Step 6) | G7, G10, G18, G25; decision 6 |
-| **2. Shared Send / Acknowledge / Receive, on Stitching** | **Send:** In-house or Outside contractor (from the stage, changeable); optional due date filled from the process; optional Parts sent; QR on every challan. **Acknowledge:** outside contractors, scanned on a phone (count, who signed, optional photo), built so the contractor's own link can be added later; a difference flagged to the production manager. **In-house count-in:** a difference flagged the same way; more than was sent needs the manager. **Receive:** scan each bundle, then Good, Rejected, Damaged, Short; Excess only by the production manager with a reason. **Rules for the windows:** the Receive cut standard (errors beside the box, one main button with the quantity, the owner's words); the challan layout the same everywhere, keeping the GST details; dates checked on the server; the holder taken from the contractor actually named | G2, G4, G5, G11–G13, G19–G21, G23; decisions 2, 3, 7, 8 |
-| **3. Trims with the contractor** | **Send:** buttons, thread and labels suggested from the BOM for the pieces being sent, printed on the same challan. **Track:** by challan and contractor; Issued = Used + Returned + Damaged + Short + With contractor; the existing trims stock | G17; decision 9 |
-| **4. Fusing, Embroidery, Kaj Button, Washing, Finishing** | **Windows:** the same ones, tested on each stage. **Fusing and Embroidery:** Contractor by default, with Parts sent. **Washing:** skipped where the routing has none; merge only like bundles in wash lots | G6; decision 11 |
-| **5. Checking** | Good, Rejected and Damaged per bundle; each rejection with its reason and the stage that caused it | G15 |
-| **6. Rejected: Repair and Replace** | **Where:** on the bundle page under Rejected, never in the normal receive flow. **Repair:** the same forms, marked Repair. **Replace:** a new cut, linked to the original | Decision 1 |
+| **0. Quick fixes — built 24 Dec, on the test system** | **Scanner:** the full Material Requisition scanner (phone camera, handheld scanner, typing) in every send and receive window, finding MO0001-B001 typed short with a list when several match. **Employees:** Masters → Employees, with Issued by and Received by picked from it. **Sticker:** large MO0001-B001, full MO number small, QR unchanged. **Bug:** pieces settled as "never sent" can be sent again | **High: G1, G3, G26.** Also G8, G14; decisions 4 and 5. Count-in over the sent quantity added (owner, 24 Dec) |
+| **1. Sticker confirmation and the bundle page** | **Confirm:** confirm each sticker by scanning; only confirmed bundles can be sent. **Existing bundles:** the one-time update, after showing the count and list. **Bundle page, on a phone:** where the pieces are and who holds them; since when; the due date or "Out for N days"; days late; the lot and rolls; the full history; the Rejected section (Repair and Replace come in Step 6) | No High gap. G7, G10, G18, G25; decision 6 |
+| **2. Shared Send / Acknowledge / Receive, on Stitching** | **Send:** In-house or Outside contractor (from the stage, changeable); optional due date filled from the process; optional Parts sent; QR on every challan. **Acknowledge:** outside contractors, scanned on a phone (count, who signed, optional photo), built so the contractor's own link can be added later; a difference flagged to the production manager. **In-house count-in:** a difference flagged the same way; more than was sent needs the manager. **Receive:** scan each bundle, then Good, Rejected, Damaged, Short; Excess only by the production manager with a reason. **Rules for the windows:** the Receive cut standard (errors beside the box, one main button with the quantity, the owner's words); the challan layout the same everywhere, keeping the GST details; dates checked on the server; the holder taken from the contractor actually named | **High: G2, G4, G5.** Also G11–G13, G19–G21, G23; decisions 2, 3, 7, 8 |
+| **3. Trims with the contractor** | **Send:** buttons, thread and labels suggested from the BOM for the pieces being sent, printed on the same challan. **Track:** by challan and contractor; Issued = Used + Returned + Damaged + Short + With contractor; the existing trims stock | No High gap. G17 (trims with the contractor); decision 9 |
+| **4. Fusing, Embroidery, Kaj Button, Washing, Finishing** | **Windows:** the same ones, tested on each stage. **Fusing and Embroidery:** Contractor by default, with Parts sent. **Washing:** skipped where the routing has none; merge only like bundles in wash lots | **High: G6** (wash lots merge only like bundles). Decision 11 |
+| **5. Checking** | Good, Rejected and Damaged per bundle; each rejection with its reason and the stage that caused it | No High gap. G15 |
+| **6. Rejected: Repair and Replace** | **Where:** on the bundle page under Rejected, never in the normal receive flow. **Repair:** the same forms, marked Repair. **Replace:** a new cut, linked to the original | No High gap. Decision 1 |
 | **7. Packing** | **Owner:** the barcode session. **Our part:** the note in 4.3, and showing the carton on the bundle page once theirs is in | Decision 10 |
-| **8. Split and merge** | B012-A / B012-B numbering; merge only like bundles; old and new stickers linked both ways | G22 |
-| **9. Reports** | Contractor stock by actual holder; stage stock (with Excel); late work by bundle ("Out for N days" where there is no due date); losses by contractor and by the stage that caused them; MO progress with the balance check | G16, G24 |
+| **8. Split and merge** | B012-A / B012-B numbering; merge only like bundles (everywhere, not only wash lots); old and new stickers linked both ways | **High: G6** (any merge). Also G22 |
+| **9. Reports** | Contractor stock by actual holder; stage stock (with Excel); late work by bundle ("Out for N days" where there is no due date); losses by contractor and by the stage that caused them; MO progress with the balance check | No High gap. G16, G24; contractor stock uses G2's fix |
 
 Not built, as the prompt says: contractor login or payments (the in-house My Work login stays as it is), part-wise stickers, a sticker for each shirt.
+
+---
+
+## 8. Step 0 as built (24 Dec 2026, test system only)
+
+Branch `feat/after-cutting-flow`, commit ecf1b0966, local only. Migration `20261224120000_transfer_issued_received_by` (two nullable links on process_transfers) applied on the local test copy `lderp_restore_production` only; not on live.
+
+| What | Where |
+|---|---|
+| The store's full scanner in every send and count-in window: camera on a phone, handheld scanner, typing; the cursor stays in the box after each scan | `BundleScanBox.tsx`, `BundleQtyTable.tsx` |
+| Typed short (MO0001-B001, or B001 within the order) finds the bundle; several matches are listed to pick | `bundleScan.ts` `bundlesEndingWith`; `GET /production/bundles/scan` |
+| Masters → Employees (code EMP-001 made up, name, department, designation, phone, active) | `master.routes.ts` `/employees`; `masters/employees/page.tsx`; menu and role access |
+| Issued by (send, send back) and Received by (count in) picked from Employees, new ones added from the window; the logged-in user kept apart | `EmployeeField.tsx`; `floor.service.ts` dispatch, sendBack, receive |
+| Counting in more than was sent: refused, unless a production manager accepts it with a reason (kept on the entry) | `floor.service.ts` receive; `CountInDialog.tsx` |
+| Pieces settled as "never sent" can be sent again | `floor.service.ts` destinationsOf |
+| Sticker: MO0001-B001 large, the full code small; "Made from MO0001-B012" | `print/bundles/page.tsx` |
+| A bundle of an undone receipt reads "Cancelled" | `lookup.ts`, `bundleScan.ts` |
+
+Checks, all on the test copy: Step 0 server check 16/16 (the re-send and over-count checks failed on the old code first), receipts in batches 29/29, receive rules 21/21, roll figures 28/28 and 28/28, floor capture 9/9, floor reasons 27/27, Step 0 browser check 12/12 (nothing saved). The project's sticker-tracking check has 4 failures from its own old code formats (PK-000123, G-123) on this copy's newer readable codes; they are not from Step 0.
