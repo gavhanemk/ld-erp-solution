@@ -11,6 +11,7 @@ import { lossReasonField } from './floorReasons'
 import { processDataField } from './processData'
 import { reverseLinks, writeLinks } from './traceLinks.service'
 import { FLOOR_LIVE } from '../jobWork/floorOrders'
+import { splitLetter } from '@ld-erp/shared'
 
 type Tx = Prisma.TransactionClient
 
@@ -494,8 +495,10 @@ export const splitSchema = z.object({
 
 /**
  * Part of a bundle goes ahead (R24, E21): a production manager splits it
- * where the pieces lie. The pieces go into a new bundle numbered on from the
- * order's last, made from this one (its parent), with a link carrying them.
+ * where the pieces lie. The pieces go into a new bundle made from this one (its
+ * parent), with a link carrying them, numbered from it (Step 8, audit G22): B012's
+ * first is B012-A, then B012-B — a split of B012-A is B012-C, so the letters stay
+ * short. Its own number on the order is the next one, kept out of sight.
  */
 export async function splitBundle(tx: Tx, bundleId: string, d: z.infer<typeof splitSchema>, by: { userId: string; mayApprove: boolean }) {
   const b = await tx.productionBundle.findUnique({
@@ -516,9 +519,11 @@ export async function splitBundle(tx: Tx, bundleId: string, d: z.infer<typeof sp
   const live = rows.filter((r) => !['PACKED', 'PACKED_B', 'SCRAPPED'].includes(r.bucket)).reduce((s, r) => s + r.qty, 0)
   if (d.qty >= live) throw new AppError(`That is all of ${b.code}: send it on as it is.`, 400, 'WHOLE_BUNDLE')
   const no = ((await tx.productionBundle.aggregate({ where: { moId: b.moId }, _max: { bundleNo: true } }))._max.bundleNo ?? 0) + 1
+  const first = b.code.replace(/-[A-Z]{1,3}$/, '')
+  const family = await tx.productionBundle.count({ where: { moId: b.moId, code: { startsWith: `${first}-` } } })
   const made = await tx.productionBundle.create({
     data: {
-      code: `${b.mo.moNumber}-B${String(no).padStart(3, '0')}`,
+      code: `${first}-${splitLetter(family)}`,
       bundleNo: no,
       moId: b.moId,
       moLineId: b.moLineId,

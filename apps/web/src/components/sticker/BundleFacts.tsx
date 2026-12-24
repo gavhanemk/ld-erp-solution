@@ -104,6 +104,34 @@ export function BundleFacts({ b }: { b: BundlePage }) {
         </div>
       </div>
 
+      {(b.splitFrom || (b.splitInto?.length ?? 0) > 0) && (
+        <p className="text-sm" data-bundle-split>
+          {b.splitFrom && (
+            <>
+              Split from{' '}
+              <Link className="text-primary underline" href={`/s/${encodeURIComponent(b.splitFrom)}`}>
+                {shortBundleNo(b.splitFrom)}
+              </Link>
+              .{' '}
+            </>
+          )}
+          {(b.splitInto?.length ?? 0) > 0 && (
+            <>
+              Split into{' '}
+              {b.splitInto!.map((x, i) => (
+                <span key={x.code}>
+                  {i ? ', ' : ''}
+                  <Link className="text-primary underline" href={`/s/${encodeURIComponent(x.code)}`}>
+                    {shortBundleNo(x.code)}
+                  </Link>{' '}
+                  ({x.qty} pcs)
+                </span>
+              ))}
+              .
+            </>
+          )}
+        </p>
+      )}
       {b.replaces && (
         <p className="text-sm" data-bundle-replaces>
           Cut to replace rejected pieces of{' '}

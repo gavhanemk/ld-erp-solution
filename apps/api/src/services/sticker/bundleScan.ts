@@ -63,7 +63,8 @@ export function whereWords(code: string, places: BundlePlace[], opts: { cancelle
  */
 export async function bundlesEndingWith(db: Db, input: string, moId?: string | null) {
   const typed = input.trim().toUpperCase().replace(/\s+/g, '')
-  if (!/^(?:[A-Z0-9]+-)?B\d{1,6}$/.test(typed)) return []
+  // A split bundle carries its letter (Step 8): MO0001-B012-A.
+  if (!/^(?:[A-Z0-9]+-)?B\d{1,6}(?:-[A-Z]{1,3})?$/.test(typed)) return []
   const rows = await db.productionBundle.findMany({
     where: { code: { endsWith: `-${typed}`, mode: 'insensitive' }, ...(moId ? { moId } : {}) },
     orderBy: { createdAt: 'desc' },

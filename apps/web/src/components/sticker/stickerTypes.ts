@@ -67,6 +67,8 @@ export interface BundlePage {
   card?: { jobCardId: string | null; cuttingStepId: string | null }
   replacement?: { left: number; cutting: Array<{ cutOrderNumber: string; qty: number }>; bundles: Array<{ code: string; qty: number }> }
   replaces?: string | null
+  splitFrom?: string | null
+  splitInto?: Array<{ code: string; qty: number }>
   sticker: { how: 'SCANNED' | 'EXISTING' | null; words: string; at: string | null; by: string | null; printCount: number; lastPrintedAt: string | null }
   rebundledInto: Array<{ code: string; lot: string }>
 }

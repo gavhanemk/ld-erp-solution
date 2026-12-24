@@ -1,6 +1,6 @@
 'use client'
 
-import { shortBundleNo } from '@ld-erp/shared'
+import { bundleTail, shortBundleNo } from '@ld-erp/shared'
 import { code128Bars } from '@/lib/code128'
 import { moCustomer } from '@/components/production/moCustomer'
 import { QrCode } from '@/components/packages/QrCode'
@@ -39,6 +39,8 @@ export interface StickerPayload {
     madeAs?: Array<{ size: string; qty: number }>
     /** The bundle it was made from, by a size change at stitching. */
     parent: { code: string; bundleNo: number; size: { code: string } | null } | null
+    /** Bundles split from it (Step 8): B012-A, B012-B. */
+    children?: Array<{ code: string }>
     moLine: { color: string; style: { code: string; name: string } }
     /** isOpening: an opening cut record — the pieces were put on the floor as opening stock, not cut in a lay. */
     cuttingOrder: { cutOrderNumber: string; cutDate: string; lotNo: string | null; isOpening?: boolean }
@@ -108,6 +110,11 @@ export function StickerFace({ b, data, layout }: { b: StickerPayload['bundles'][
         <div style={{ fontSize: big ? '8pt' : '6.5pt', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
           Made from {shortBundleNo(b.parent.code)}
           {b.parent.size ? ` (${b.parent.size.code})` : ''}
+        </div>
+      )}
+      {(b.children?.length ?? 0) > 0 && (
+        <div style={{ fontSize: big ? '8pt' : '6.5pt', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+          Split into {b.children!.map((c) => bundleTail(c.code)).join(', ')}
         </div>
       )}
       {/* Its pieces made as another size in it: wholly (the size above is the new one), or some of them. */}

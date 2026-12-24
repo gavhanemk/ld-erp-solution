@@ -47,6 +47,9 @@ export interface BundlePage {
   replacement: { left: number; cutting: Array<{ cutOrderNumber: string; qty: number }>; bundles: Array<{ code: string; qty: number }> }
   /** This bundle was cut to replace another's rejected pieces. */
   replaces: string | null
+  /** Split from another bundle (Step 8): that bundle; and the bundles split from this one. */
+  splitFrom: string | null
+  splitInto: Array<{ code: string; qty: number }>
   sticker: { how: ConfirmHow | null; words: string; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
   /** Re-bundled in a wash lot: the bundles its pieces went into. */
   rebundledInto: Array<{ code: string; lot: string }>
@@ -64,7 +67,7 @@ function ymd(d: Date): [number, number, number] {
 export async function bundlePage(db: Db, bundleId: string, now = new Date()): Promise<BundlePage> {
   const b = await db.productionBundle.findUniqueOrThrow({
     where: { id: bundleId },
-    select: { id: true, code: true, moId: true, moLineId: true, replacesId: true, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
+    select: { id: true, code: true, moId: true, moLineId: true, replacesId: true, splitAtStepId: true, parent: { select: { code: true } }, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
   })
   const rows = await db.wipEntry.groupBy({ by: ['stepId', 'vendorId', 'bucket'], where: { bundleId }, _sum: { qty: true } })
   const live = rows.filter((x) => n(x._sum.qty) > 0 && !TERMINAL.includes(x.bucket)).sort((a, z) => n(z._sum.qty) - n(a._sum.qty))
@@ -164,6 +167,8 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     card: { jobCardId: jobCard?.id ?? null, cuttingStepId: cuttingStep?.id ?? null },
     replacement: { left: replaceLeft.left, cutting: again.map((c) => ({ cutOrderNumber: c.cutOrderNumber, qty: c.replacesQty ?? 0 })), bundles: madeAgain },
     replaces: original?.code ?? null,
+    splitFrom: b.splitAtStepId ? (b.parent?.code ?? null) : null,
+    splitInto: await db.productionBundle.findMany({ where: { parentId: b.id, splitAtStepId: { not: null } }, select: { code: true, qty: true }, orderBy: { bundleNo: 'asc' } }),
     sticker: {
       how: b.confirmedAt ? (how ?? 'SCANNED') : null,
       words: b.confirmedAt ? CONFIRM_WORDS[how ?? 'SCANNED'] : 'Not confirmed yet: scan the sticker before the bundle is sent',

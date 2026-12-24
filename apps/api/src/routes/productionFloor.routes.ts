@@ -1411,6 +1411,8 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
       sizeId: true,
       size: { select: { code: true } },
       parent: { select: { code: true, bundleNo: true, size: { select: { code: true } } } },
+      // Split from it (Step 8): printed on its sticker, so the old and new stickers name each other.
+      children: { where: { splitAtStepId: { not: null } }, select: { code: true }, orderBy: { bundleNo: 'asc' } },
       sizeChangeIn: { select: { undoneAt: true } },
       moLine: { select: { color: true, style: { select: { code: true, name: true } } } },
       // An opening cut record ties opening pieces to the order: the sticker says "Opening" and the date.
