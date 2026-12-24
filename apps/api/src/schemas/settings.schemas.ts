@@ -381,6 +381,17 @@ export const PREFERENCES: PreferenceDefinition[] = [
     affects: 'My Work',
   },
   {
+    key: 'stickerStandardBundleQty',
+    label: 'Standard bundle quantity (pieces)',
+    help: 'Cut pieces received are tied into bundles of this many, size by size, the last one smaller: 25 pieces at 10 are 10 + 10 + 5. Whoever receives can change it for one receipt, or change a size’s bundles by hand.',
+    group: 'Stickers and floor',
+    type: 'number',
+    default: 10,
+    min: 1,
+    max: 1000,
+    affects: 'Receive cut',
+  },
+  {
     key: 'stickerBundlesOneRoll',
     label: 'Bundles keep to one roll',
     help: 'On: a bundle never takes plies from two rolls, so every panel in it has one shade. Off: a bundle may span rolls, and is linked to each with its plies.',

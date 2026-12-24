@@ -10,15 +10,17 @@ import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { fabricQty, newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
 import { MoreToComeChoice } from './MoreToComeChoice'
-import { bundlesOf } from './bundleSplit'
+import { BundlesSection, bundlesFor } from './BundlesSection'
 import { ColourFabricRule, colourFabricProblem, notOwnFabric, ownFirst, type CutLine } from './ColourFabricRule'
 
 /**
  * What came back cut from a cutting contractor, against what was issued to
  * them: the pieces by size, and the fabric — what they were given, what they
- * used and wasted, and what that leaves over with them. The pieces are tied
- * into bundles of the size given, each with its own number, and the stickers
- * open to print. Cutting more than the order needs a production manager.
+ * used and wasted, and what that leaves over with them. Then the bundles, a
+ * step of their own (BundlesSection): each size in bundles of the standard
+ * quantity, the last one smaller, any size changed by hand; each bundle gets
+ * its own number and the stickers open to print. Cutting more than the order
+ * needs a production manager.
  */
 
 /** A fabric issued to the order, with its design and colour: several can share a name. */
@@ -37,11 +39,14 @@ const num = (v: string | number | null | undefined) => (v == null || v === '' ? 
 export function CutterReceiveDialog({
   d,
   issue,
+  standardBundle,
   onClose,
   onSaved,
 }: {
   d: JobCardDetail
   issue: JobCardCutting
+  /** Pieces to a bundle, from Settings → Stickers and floor: changeable for this receipt. */
+  standardBundle: number
   onClose: () => void
   onSaved: (message: string, cuttingId: string) => void
 }) {
@@ -49,8 +54,9 @@ export function CutterReceiveDialog({
   const sizes = (d.line?.sizes ?? []).filter((z) => planned[z.id] || !Object.keys(planned).length)
   const [qty, setQty] = useState<Record<string, string>>(Object.fromEntries(sizes.map((z) => [z.id, planned[z.id] ? String(planned[z.id]) : ''])))
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
-  // Each size's bundles as tied: "12+13"; empty = one bundle of the size's pieces (24 Dec 2026: not a fixed size).
-  const [split, setSplit] = useState<Record<string, string>>({})
+  // The bundles: pieces per bundle for this receipt, and the sizes whose bundles were changed by hand.
+  const [per, setPer] = useState(String(standardBundle))
+  const [typed, setTyped] = useState<Record<string, string>>({})
   const [fabrics, setFabrics] = useState<Fabric[]>([])
   const [fabricItemId, setFabricItemId] = useState(issue.fabricItem?.id ?? '')
   // This colour's own fabrics (a colour-wise BOM), and a manager's reason for another than the lay went with.
@@ -60,11 +66,10 @@ export function CutterReceiveDialog({
   const [fabricGiven, setFabricGiven] = useState(num(issue.fabricIssued))
   const [fabricUsed, setFabricUsed] = useState(num(issue.fabricIssued))
   const [wastage, setWastage] = useState('')
-  /** Received as issued: every piece still with the contractor, all the fabric given used. Then what differs is changed. */
+  /** Each size received as issued: every piece still with the contractor. Then what differs is changed. The fabric is left as entered. */
   const receiveAll = () => {
     setQty(Object.fromEntries(sizes.map((z) => [z.id, planned[z.id] ? String(planned[z.id]) : ''])))
-    setFabricUsed(fabricGiven)
-    setWastage('')
+    setTyped({})
   }
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
@@ -95,9 +100,11 @@ export function CutterReceiveDialog({
 
   const n = (v: string | undefined) => Number(v) || 0
   const total = sizes.reduce((s, z) => s + n(qty[z.id]), 0)
-  const splitOf = (sizeId: string) => bundlesOf(split[sizeId] ?? '', n(qty[sizeId]))
-  const bundles = sizes.reduce((s, z) => s + splitOf(z.id).qtys.length, 0)
-  const badBundles = sizes.filter((z) => n(qty[z.id]) > 0 && splitOf(z.id).error).map((z) => z.code)
+  const perQty = n(per) || standardBundle
+  const bundleSizes = sizes.map((z) => ({ id: z.id, code: z.code, good: n(qty[z.id]) }))
+  const tied = bundlesFor(bundleSizes, perQty, typed)
+  const bundles = tied.count
+  const badBundles = tied.bad
   const manager = can('production', 'approve')
   const fabric = fabrics.find((f) => f.itemId === fabricItemId)
   const unit = fabric?.uom ?? issue.fabricItem?.uom?.symbol ?? ''
@@ -124,7 +131,7 @@ export function CutterReceiveDialog({
   /** What is wrong as filled, each shown under its own box; Save goes to the first. */
   const problems: Array<{ at: string; text: string }> = [
     ...(!total ? [{ at: 'receive-pieces', text: 'Enter the pieces received cut, by size.' }] : []),
-    ...(badBundles.length ? [{ at: 'receive-pieces', text: `Size ${badBundles.join(', ')}: the bundles do not add up to the pieces received.` }] : []),
+    ...(badBundles.length ? [{ at: 'receive-bundles', text: `Size ${badBundles.join(', ')}: the bundles do not add up to the pieces received.` }] : []),
     ...(!fabricItemId ? [{ at: 'receive-fabric', text: 'Say which fabric was cut.' }] : []),
     ...(fabricRule ? [{ at: 'receive-fabric', text: fabricRule }] : []),
   ]
@@ -149,7 +156,9 @@ export function CutterReceiveDialog({
         fabricGiven: given,
         fabricUsed: n(fabricUsed),
         wastage: n(wastage),
-        bundles: sizes.flatMap((z) => splitOf(z.id).qtys.map((q) => ({ sizeId: z.id, qty: q }))),
+        // The bundles as shown, size by size, and the pieces per bundle they were split by.
+        bundles: tied.list,
+        bundleSize: perQty,
         planned: Object.entries(planned).map(([sizeId, q]) => ({ sizeId, qty: Number(q) })),
         sizes: sizes.map((z) => ({ sizeId: z.id, qty: n(qty[z.id]) })).filter((z) => z.qty > 0),
         allowExcess: allowExcess && manager,
@@ -194,15 +203,7 @@ export function CutterReceiveDialog({
       busy={saving}
     >
       {/* When it came back, its bundles and its fabric — first, as the issuing window has its issue details first. */}
-      <Section
-        icon={PackageOpen}
-        title="Issue details"
-        actions={
-          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={receiveAll} title="Every piece still with the contractor, all the fabric given used: then change what differs">
-            <CopyCheck size={14} /> Receive full quantity
-          </button>
-        }
-      >
+      <Section icon={PackageOpen} title="Issue details">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
             <span className="form-label">Received on</span>
@@ -254,29 +255,32 @@ export function CutterReceiveDialog({
           </label>
         </div>
       </Section>
-      <Section icon={Boxes} title="Pieces received, by size">
+      <Section
+        icon={Boxes}
+        title="Pieces received, by size"
+        actions={
+          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={receiveAll} title="Every piece still with the contractor, size by size: then change what differs">
+            <CopyCheck size={14} /> Receive full quantity
+          </button>
+        }
+      >
         <div id="receive-pieces">
           <div className="border-border overflow-x-auto rounded-lg border">
             <table className="data-table w-full table-fixed text-sm">
               <colgroup>
-                <col style={{ width: '22%' }} />
+                <col style={{ width: '30%' }} />
                 <col />
                 <col style={{ width: '10rem' }} />
-                <col style={{ width: '14rem' }} />
               </colgroup>
               <thead>
                 <tr className="bg-secondary">
                   <th>Size</th>
                   <th style={{ textAlign: 'right' }}>With cutter</th>
                   <th style={{ textAlign: 'right' }}>Received</th>
-                  <th title="The pieces in each bundle, as tied: 12+13. Empty: one bundle of all the size's pieces.">Bundles</th>
                 </tr>
               </thead>
               <tbody data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
-                {sizes.map((z) => {
-                  const s = splitOf(z.id)
-                  const got = n(qty[z.id])
-                  return (
+                {sizes.map((z) => (
                   <tr key={z.id} data-grid-row>
                     <td className="font-semibold">{z.code}</td>
                     <td className="text-right tabular-nums">{pcs(Number(planned[z.id] ?? 0))}</td>
@@ -289,24 +293,8 @@ export function CutterReceiveDialog({
                         aria-label={`Size ${z.code} received`}
                       />
                     </td>
-                    <td>
-                      <input
-                        className={`form-input h-9 w-full text-sm tabular-nums ${s.error && got > 0 ? 'border-red-400' : ''}`}
-                        value={split[z.id] ?? ''}
-                        placeholder={got ? String(got) : 'One bundle'}
-                        maxLength={200}
-                        onChange={(e) => setSplit((p) => ({ ...p, [z.id]: e.target.value }))}
-                        aria-label={`Size ${z.code} bundles`}
-                      />
-                      {got > 0 && (
-                        <span className={`mt-0.5 block text-xs ${s.error ? 'text-red-400' : 'text-muted-foreground'}`}>
-                          {s.error ?? (s.qtys.length === 1 ? '1 bundle' : `${s.qtys.length} bundles`)}
-                        </span>
-                      )}
-                    </td>
                   </tr>
-                  )
-                })}
+                ))}
               </tbody>
             </table>
           </div>
@@ -320,6 +308,9 @@ export function CutterReceiveDialog({
           </label>
         )}
       </Section>
+      <div id="receive-bundles">
+        <BundlesSection sizes={bundleSizes} per={per} standard={standardBundle} onPer={setPer} typed={typed} onTyped={setTyped} />
+      </div>
     </FormFrame>
   )
 }

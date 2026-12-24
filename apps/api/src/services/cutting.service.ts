@@ -11,6 +11,7 @@ import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
 import { captureFields, captureOf } from './sticker/floorCapture'
 import { bomByColour, linesForColour } from '../lib/bomColours'
 import { giveRolls, rollsGivenOn, rollsToGive, takeRollsBack } from './sticker/cuttingRolls.service'
+import { getNumericPreference } from '../lib/preferences'
 
 /**
  * Cutting, recorded against a manufacturing order — the cutting document.
@@ -47,8 +48,14 @@ const fabricWords = (f: { name: string; designNo: string | null; color: string |
   return shade ? `${f.name} (${shade})` : f.name
 }
 
-/** Pieces to a bundle when nothing else is said. */
-export const DEFAULT_BUNDLE_SIZE = 20
+/** Pieces to a bundle when nothing else is said and the setting cannot be read. */
+export const DEFAULT_BUNDLE_SIZE = 10
+
+/** Pieces to a bundle when nothing else is said: the standard set in Settings → Stickers and floor (24 Dec 2026). */
+export async function standardBundleQty(): Promise<number> {
+  const n = Math.floor(await getNumericPreference('stickerStandardBundleQty', DEFAULT_BUNDLE_SIZE))
+  return n >= 1 ? n : DEFAULT_BUNDLE_SIZE
+}
 
 const sizeQty = z.array(z.object({ sizeId: z.string().min(1), qty: z.number().int().min(0).max(1_000_000) }))
 
@@ -324,7 +331,7 @@ export async function cuttingPrep(db: Db, moId: string) {
       cuttingStep,
       nextBundleNo: (lastBundle._max.bundleNo ?? 0) + 1,
     },
-    defaultBundleSize: DEFAULT_BUNDLE_SIZE,
+    defaultBundleSize: await standardBundleQty(),
     fabrics,
     sizes,
     lines,
@@ -962,7 +969,7 @@ export async function createCutting(
   const cutOrderNumber = batch
     ? `${issue!.cutOrderNumber}-${(await tx.cuttingOrder.count({ where: { receiptOfId: issue!.id } })) + 1}`
     : issue?.cutOrderNumber ?? (await nextChallanNo(tx, { id: moId, moNumber: mo.moNumber }, { kind: 'CUTTING' }))
-  const bundleSize = mo.routed ? (data.bundleSize ?? DEFAULT_BUNDLE_SIZE) : null
+  const bundleSize = mo.routed ? (data.bundleSize ?? (await standardBundleQty())) : null
   const fields = {
       moLineId: line?.id ?? null,
       cutDate: data.cutDate ?? new Date(),

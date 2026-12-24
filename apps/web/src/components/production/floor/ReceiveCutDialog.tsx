@@ -34,12 +34,18 @@ export function ReceiveCutDialog({
   onSaved: (message: string, cuttingIds: string[]) => void
 }) {
   const [rolls, setRolls] = useState<GivenRoll[] | null>(null)
+  // Pieces to a bundle, from Settings → Stickers and floor (24 Dec 2026); 10 when it could not be read.
+  const [standardBundle, setStandardBundle] = useState(10)
 
   useEffect(() => {
     let on = true
     api
-      .get<{ data: GivenRoll[] }>(`/production/cutting-issues/${issue.id}/rolls`)
-      .then((r) => on && setRolls(r.data))
+      .get<{ data: GivenRoll[]; standardBundle?: number }>(`/production/cutting-issues/${issue.id}/rolls`)
+      .then((r) => {
+        if (!on) return
+        if (r.standardBundle && r.standardBundle > 0) setStandardBundle(r.standardBundle)
+        setRolls(r.data)
+      })
       // Not read: the totals form, as for fabric not tracked on the floor.
       .catch(() => on && setRolls([]))
     return () => {
@@ -68,7 +74,7 @@ export function ReceiveCutDialog({
     )
   }
   if (rolls.length) {
-    return <RollLayDialog d={d} issue={issue} givenRolls={rolls} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
+    return <RollLayDialog d={d} issue={issue} givenRolls={rolls} standardBundle={standardBundle} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
   }
-  return <CutterReceiveDialog d={d} issue={issue} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
+  return <CutterReceiveDialog d={d} issue={issue} standardBundle={standardBundle} onClose={onClose} onSaved={(message, id) => onSaved(message, [id])} />
 }

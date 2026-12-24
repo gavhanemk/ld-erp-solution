@@ -10,7 +10,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
 import { ColourFabricNote } from './ColourFabricRule'
 import { MoreToComeChoice } from './MoreToComeChoice'
-import { bundlesOf } from './bundleSplit'
+import { BundlesSection, bundlesFor } from './BundlesSection'
 
 /*
  * Cut pieces received from a cutting contractor, with the rolls handed over to them (23 Dec 2026, the owner:
@@ -20,11 +20,13 @@ import { bundlesOf } from './bundleSplit'
  *   For a roll cut from now, the fabric left over is entered, and any damaged (with why) or short; the metres
  *   used work themselves out as given − left over − damaged − short.
  * - Each size's pieces as received, and any rejected.
- * - "Receive full quantity" fills it all as issued: every piece still with the contractor, every roll used up.
- *   What differs is then changed.
+ * - "Receive full quantity", on the pieces table, fills each size as issued: every piece still with the contractor.
+ *   What differs is then changed. A roll ticked and left blank is used up.
+ * - Then the bundles, a step of their own (BundlesSection): the good pieces of each size in bundles of the standard
+ *   quantity, the last one smaller, any size changed by hand.
  *
  * Saved as a lay with its rolls recorded, so each roll gives what it gave, keeps its end-bit and can be undone;
- * the pieces are tied into bundles as typed for each size (12+13), or one bundle a size when left empty. The server's own preview checks the rolls as it is filled.
+ * the pieces are tied into the bundles shown. The server's own preview checks the rolls as it is filled.
  * The grids move like a spreadsheet: Enter to the next box, ↑ ↓ up and down a column, ← → along a row.
  */
 
@@ -43,8 +45,8 @@ type Row = {
   damageReasonId: string
   short: string
 }
-/** A size as received: its pieces, its rejects, and its bundles as tied ("12+13"; empty = one bundle). */
-type SizeRow = { cut: string; rejected: string; bundles: string }
+/** A size as received: its pieces and its rejects. */
+type SizeRow = { cut: string; rejected: string }
 
 interface Preview {
   rolls: Array<{ packageId: string; code: string; used: number; balanced: boolean; sum: string; lotNo: string | null }>
@@ -75,6 +77,7 @@ export function RollLayDialog({
   d,
   issue,
   givenRolls,
+  standardBundle,
   onClose,
   onSaved,
 }: {
@@ -82,6 +85,8 @@ export function RollLayDialog({
   issue: JobCardCutting
   /** The rolls with the contractor on the issue, in the order given (23 Dec 2026). */
   givenRolls?: GivenRoll[]
+  /** Pieces to a bundle, from Settings → Stickers and floor: changeable for this receipt. */
+  standardBundle: number
   onClose: () => void
   onSaved: (message: string, cuttingId: string) => void
 }) {
@@ -95,11 +100,14 @@ export function RollLayDialog({
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [contractorId, setContractorId] = useState('')
   const [contractors, setContractors] = useState<Array<{ id: string; code: string; name: string }>>([])
-  const [perSize, setPerSize] = useState<Record<string, SizeRow>>(Object.fromEntries(sizes.map((z) => [z.id, { cut: '', rejected: '', bundles: '' }])))
+  const [perSize, setPerSize] = useState<Record<string, SizeRow>>(Object.fromEntries(sizes.map((z) => [z.id, { cut: '', rejected: '' }])))
   const [rows, setRows] = useState<Row[]>(() =>
     (givenRolls ?? []).map((r) => ({ packageId: r.id, code: r.code, use: true, held: r.qty, unit: r.unit, item: r.item, endBit: '', damage: '', damageReasonId: '', short: '' })),
   )
   const [reasons, setReasons] = useState<Reason[]>([])
+  // The bundles: pieces per bundle for this receipt, and the sizes whose bundles were changed by hand.
+  const [per, setPer] = useState(String(standardBundle))
+  const [typed, setTyped] = useState<Record<string, string>>({})
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
   // Less than is still with the contractor: more to come keeps the issue open.
@@ -137,6 +145,9 @@ export function RollLayDialog({
   const usedOf = (r: Row) => r3((r.held ?? 0) - n(r.endBit) - n(r.damage) - n(r.short))
   const ticked = rows.filter((r) => r.use)
   const received = sizes.reduce((s, z) => s + n(perSize[z.id]?.cut ?? ''), 0)
+  const perQty = n(per) || standardBundle
+  const bundleSizes = sizes.map((z) => ({ id: z.id, code: z.code, good: Math.max(0, n(perSize[z.id]?.cut ?? '') - n(perSize[z.id]?.rejected ?? '')) }))
+  const tied = bundlesFor(bundleSizes, perQty, typed)
 
   const body = useMemo(
     () => ({
@@ -146,13 +157,11 @@ export function RollLayDialog({
       cutterName: issue.cutterName,
       ratio: issue.ratio,
       byMetres: true,
-      // Each size's bundles as typed, in the size order; empty = one bundle of its good pieces.
-      bundles: sizes.flatMap((z) => {
-        const r = perSize[z.id] ?? { cut: '', rejected: '', bundles: '' }
-        return bundlesOf(r.bundles, Math.max(0, n(r.cut) - n(r.rejected))).qtys.map((qty) => ({ sizeId: z.id, qty }))
-      }),
+      // The bundles as shown, size by size, and the pieces per bundle they were split by.
+      bundles: tied.list,
+      bundleSize: perQty,
       sizes: (sizes.length ? sizes : [{ id: null as string | null, code: '' }]).map((z) => {
-        const r = perSize[z.id ?? ''] ?? { cut: '', rejected: '', bundles: '' }
+        const r = perSize[z.id ?? ''] ?? { cut: '', rejected: '' }
         return { sizeId: z.id, perPly: 0, cut: n(r.cut), rejected: n(r.rejected) }
       }),
       rolls: ticked.map((r) => ({ packageId: r.packageId, used: Math.max(0, usedOf(r)), endBit: n(r.endBit), damage: n(r.damage), damageReasonId: r.damageReasonId || null, short: n(r.short) })),
@@ -163,7 +172,7 @@ export function RollLayDialog({
       moreToCome,
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [issue, date, contractorId, sizes, perSize, rows, allowExcess, manager, overrideReason, notes, clientKey, moreToCome],
+    [issue, date, contractorId, sizes, perSize, per, typed, rows, allowExcess, manager, overrideReason, notes, clientKey, moreToCome],
   )
   const ready = ticked.length > 0 && received > 0
 
@@ -193,12 +202,12 @@ export function RollLayDialog({
   }, [body, ready, d.mo.id])
 
   const setRow = (i: number, patch: Partial<Row>) => setRows((rs) => rs.map((r, k) => (k === i ? { ...r, ...patch } : r)))
-  const setSize = (sizeId: string, patch: Partial<SizeRow>) => setPerSize((p) => ({ ...p, [sizeId]: { ...(p[sizeId] ?? { cut: '', rejected: '', bundles: '' }), ...patch } }))
+  const setSize = (sizeId: string, patch: Partial<SizeRow>) => setPerSize((p) => ({ ...p, [sizeId]: { ...(p[sizeId] ?? { cut: '', rejected: '' }), ...patch } }))
 
-  /** Received as issued: every piece still with the contractor, every roll used up. Then what differs is changed. */
+  /** Each size received as issued: every piece still with the contractor. Then what differs is changed. The rolls are left as entered. */
   const receiveAll = () => {
-    setRows((rs) => rs.map((r) => ({ ...r, use: true, endBit: '', damage: '', damageReasonId: '', short: '' })))
-    setPerSize((p) => Object.fromEntries(sizes.map((z) => [z.id, { cut: withCutter(z.id) ? String(withCutter(z.id)) : '', rejected: '', bundles: p[z.id]?.bundles ?? '' }])))
+    setPerSize(Object.fromEntries(sizes.map((z) => [z.id, { cut: withCutter(z.id) ? String(withCutter(z.id)) : '', rejected: '' }])))
+    setTyped({})
   }
 
   /** What it still needs before it can be saved, in the order it is filled in. */
@@ -243,13 +252,8 @@ export function RollLayDialog({
     },
     { withCutter: 0, received: 0, rejected: 0, good: 0 },
   )
-  /** Each size's bundles, read from its box: the pieces in each, or why they do not add up. */
-  const splitOf = (sizeId: string) => {
-    const r = perSize[sizeId] ?? { cut: '', rejected: '', bundles: '' }
-    return bundlesOf(r.bundles, Math.max(0, n(r.cut) - n(r.rejected)))
-  }
-  const bundles = sizes.reduce((s, z) => s + splitOf(z.id).qtys.length, 0)
-  const badBundles = sizes.filter((z) => splitOf(z.id).error && n(perSize[z.id]?.cut ?? '') > 0).map((z) => z.code)
+  const bundles = tied.count
+  const badBundles = tied.bad
   const numberBox = 'form-input h-9 w-full text-right text-sm tabular-nums'
   const dash = <span className="text-muted-foreground">—</span>
   const blocked = (preview?.problems.length ?? 0) > 0
@@ -289,15 +293,7 @@ export function RollLayDialog({
       onClose={onClose}
       busy={saving}
     >
-      <Section
-        icon={Layers}
-        title="Issue details"
-        actions={
-          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={receiveAll} title="Every piece still with the contractor, every roll used up: then change what differs">
-            <CopyCheck size={14} /> Receive full quantity
-          </button>
-        }
-      >
+      <Section icon={Layers} title="Issue details">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
           <label className="block">
             <span className="form-label">Received on</span>
@@ -313,6 +309,10 @@ export function RollLayDialog({
                 </option>
               ))}
             </SmartSelect>
+          </label>
+          <label className="block sm:col-span-2">
+            <span className="form-label">Note (optional)</span>
+            <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} aria-label="Note" />
           </label>
         </div>
       </Section>
@@ -421,16 +421,23 @@ export function RollLayDialog({
         )}
       </Section>
 
-      <Section icon={Boxes} title="Pieces received, by size">
+      <Section
+        icon={Boxes}
+        title="Pieces received, by size"
+        actions={
+          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={receiveAll} title="Every piece still with the contractor, size by size: then change what differs">
+            <CopyCheck size={14} /> Receive full quantity
+          </button>
+        }
+      >
         <div className="border-border overflow-x-auto rounded-lg border">
-          <table className="data-table table-totals w-full table-fixed text-sm" style={{ minWidth: '44rem' }}>
+          <table className="data-table table-totals w-full table-fixed text-sm" style={{ minWidth: '34rem' }}>
             <colgroup>
-              <col style={{ width: '14%' }} />
+              <col style={{ width: '20%' }} />
               <col />
               <col />
               <col />
               <col />
-              <col style={{ width: '26%' }} />
             </colgroup>
             <thead>
               <tr className="bg-secondary">
@@ -439,14 +446,12 @@ export function RollLayDialog({
                 <th style={{ textAlign: 'right' }}>Received</th>
                 <th style={{ textAlign: 'right' }}>Rejected</th>
                 <th style={{ textAlign: 'right' }}>Good pieces</th>
-                <th title="The pieces in each bundle, as tied: 12+13. Empty: one bundle of all the good pieces.">Bundles</th>
               </tr>
             </thead>
             <tbody data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
               {sizes.map((z) => {
-                const r = perSize[z.id] ?? { cut: '', rejected: '', bundles: '' }
+                const r = perSize[z.id] ?? { cut: '', rejected: '' }
                 const good = Math.max(0, n(r.cut) - n(r.rejected))
-                const split = splitOf(z.id)
                 return (
                   <tr key={z.id} data-grid-row>
                     <td className="font-semibold">{z.code}</td>
@@ -458,21 +463,6 @@ export function RollLayDialog({
                       <StepInput className={numberBox} value={r.rejected} placeholder="0" onValueChange={(v) => setSize(z.id, { rejected: v })} aria-label={`Size ${z.code} rejected`} />
                     </td>
                     <td className="text-right font-semibold tabular-nums">{good ? pcs(good) : dash}</td>
-                    <td>
-                      <input
-                        className={`form-input h-9 w-full text-sm tabular-nums ${split.error && n(r.cut) > 0 ? 'border-red-400' : ''}`}
-                        value={r.bundles}
-                        placeholder={good ? String(good) : 'One bundle'}
-                        maxLength={200}
-                        onChange={(e) => setSize(z.id, { bundles: e.target.value })}
-                        aria-label={`Size ${z.code} bundles`}
-                      />
-                      {good > 0 && (
-                        <span className={`mt-0.5 block text-xs ${split.error ? 'text-red-400' : 'text-muted-foreground'}`}>
-                          {split.error ?? (split.qtys.length === 1 ? '1 bundle' : `${split.qtys.length} bundles`)}
-                        </span>
-                      )}
-                    </td>
                   </tr>
                 )
               })}
@@ -484,7 +474,6 @@ export function RollLayDialog({
                 <td className="text-right tabular-nums">{pcs(totals.received)}</td>
                 <td className="text-right tabular-nums">{pcs(totals.rejected)}</td>
                 <td className="text-right tabular-nums">{pcs(totals.good)}</td>
-                <td className="tabular-nums">{bundles ? `${bundles} ${bundles === 1 ? 'bundle' : 'bundles'}` : ''}</td>
               </tr>
             </tfoot>
           </table>
@@ -496,11 +485,9 @@ export function RollLayDialog({
             Allow more than the order (production manager)
           </label>
         )}
-        <label className="mt-3 block">
-          <span className="form-label">Note (optional)</span>
-          <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} aria-label="Note" />
-        </label>
       </Section>
+
+      <BundlesSection sizes={bundleSizes} per={per} standard={standardBundle} onPer={setPer} typed={typed} onTyped={setTyped} />
 
       {preview?.colourFabric && (
         <ColourFabricNote
