@@ -544,7 +544,7 @@ function layPieces(
   return { planned, pieces }
 }
 
-export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutterIssueSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
+export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutterIssueSchema>, userId: string, opts: { mayApprove?: boolean; mayReplace?: boolean } = {}) {
   await lockMo(tx, moId)
   const prep = await cuttingPrep(tx, moId)
   const { mo } = prep
@@ -559,7 +559,7 @@ export async function issueToCutter(tx: Db, moId: string, d: z.infer<typeof cutt
   const line = prep.lines.find((l) => l.id === d.moLineId)
   if (!line) throw new AppError(`That colour is not on ${mo.moNumber}`, 400, 'BAD_LINE')
   // A replacement cut is more than the order plans by its nature: checked against the bundle's rejected pieces instead.
-  const replacing = await replacementFor(tx as Prisma.TransactionClient, moId, line, d, !!opts.mayApprove)
+  const replacing = await replacementFor(tx as Prisma.TransactionClient, moId, line, d, !!(opts.mayApprove || opts.mayReplace))
   if (d.fabricItemId && !prep.fabrics.some((f) => f.itemId === d.fabricItemId)) {
     throw new AppError(`That fabric has not been issued to ${mo.moNumber}. Issue it on the order's requisition first.`, 400, 'FABRIC_NOT_ISSUED')
   }

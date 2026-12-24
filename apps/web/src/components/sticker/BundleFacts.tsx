@@ -3,7 +3,8 @@
 import Link from 'next/link'
 import { AlertTriangle, BadgeCheck, CircleDashed, Layers, MapPin, Scissors, Wrench } from 'lucide-react'
 import { shortBundleNo } from '@ld-erp/shared'
-import { can } from '@/lib/api'
+import { mayReplaceCutRole } from '@ld-erp/shared'
+import { can, currentUser } from '@/lib/api'
 import type { BundlePage } from './stickerTypes'
 
 /*
@@ -20,7 +21,7 @@ export function BundleFacts({ b }: { b: BundlePage }) {
   // Repair: Decide on the check's sheet, set to repair; Replace: the cutting issue, for this bundle's size and pieces.
   const floorLink = (stepId: string, ask: Record<string, string>) => `/production/floor?${new URLSearchParams({ card: b.card!.jobCardId!, step: stepId, ...ask })}`
   const mayRepair = !!id && !!b.card?.jobCardId && can('production', 'edit')
-  const mayReplace = !!id && !!b.card?.jobCardId && !!b.card.cuttingStepId && can('production', 'approve') && (b.replacement?.left ?? 0) > 0
+  const mayReplace = !!id && !!b.card?.jobCardId && !!b.card.cuttingStepId && (can('production', 'approve') || mayReplaceCutRole((currentUser() as { role?: string } | null)?.role)) && (b.replacement?.left ?? 0) > 0
   return (
     <section className="glass-card space-y-4 p-4" aria-label="The bundle">
       {b.places.length > 0 && (

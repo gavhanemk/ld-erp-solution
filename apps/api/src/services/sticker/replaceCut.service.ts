@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import { REPLACE_CUT_WHO } from '@ld-erp/shared'
 import { AppError } from '../../middleware/errorHandler'
 import { writeLinks } from './traceLinks.service'
 
@@ -7,8 +8,9 @@ type Tx = Prisma.TransactionClient
 /*
  * Replace (Step 6 of the after-cutting work, 24 Dec 2026; the owner's decision 1): a bundle's rejected pieces are cut
  * again through the normal cutting issue and Receive cut. The new bundles get their own numbers and a link to the
- * original, whose pieces stay rejected. A replacement cut is more than the order plans, so it is a production
- * manager's, and never more than the bundle's rejected pieces not already being replaced.
+ * original, whose pieces stay rejected. A replacement cut is more than the order plans, so it is for the production
+ * manager, Operations, the Store Manager or an admin (the owner, 24 Dec 2026), and never more than the bundle's
+ * rejected pieces not already being replaced.
  */
 
 /** What a bundle has rejected now, and what is already being (or was) cut again for it. */
@@ -28,10 +30,10 @@ export async function replacementFor(
   moId: string,
   line: { id: string; style: { code: string }; color: string },
   d: { replaces?: { bundleId: string; qty: number } | null; planned?: Array<{ sizeId: string; qty: number }>; pieces?: number },
-  mayApprove: boolean,
+  mayReplace: boolean,
 ) {
   if (!d.replaces) return null
-  if (!mayApprove) throw new AppError('Replacing rejected pieces cuts more than the order plans, so it needs a production manager.', 403, 'NEEDS_APPROVAL')
+  if (!mayReplace) throw new AppError(`Replacing rejected pieces cuts more than the order plans, so it is for ${REPLACE_CUT_WHO}.`, 403, 'NEEDS_APPROVAL')
   const b = await tx.productionBundle.findUnique({ where: { id: d.replaces.bundleId }, select: { id: true, code: true, moId: true, moLineId: true, sizeId: true, size: { select: { code: true } } } })
   if (!b || b.moId !== moId || b.moLineId !== line.id) throw new AppError(`That bundle is not ${line.style.code} ${line.color} on this order.`, 400, 'BAD_REPLACE')
   const sizes = (d.planned ?? []).filter((z) => z.qty > 0)

@@ -8,7 +8,7 @@ import { requirePermission, userCan, type AuthRequest } from '../middleware/auth
 import { writeAuditLog } from '../lib/audit'
 import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
-import { PREVIEW_NUMBER, shortBundleNo } from '@ld-erp/shared'
+import { PREVIEW_NUMBER, shortBundleNo, mayReplaceCutRole } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { applyRouting, assertSameStages, editRoute, editRouteSchema, passedBy, routeFromRouting, routeStepSchema, routingsFor } from '../services/route.service'
 import {
@@ -1329,7 +1329,8 @@ router.get('/cutting-issues/:id/rolls', requirePermission(MODULE, 'view'), async
 /** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet, with the rolls handed over. */
 router.post('/orders/:id/cutting-issues', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = cutterIssueSchema.parse(req.body)
-  const issue = await prisma.$transaction((tx) => issueToCutter(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
+  // Replacing rejected pieces (Step 6): also Operations, the Store Manager and the admins (the owner, 24 Dec 2026).
+  const issue = await prisma.$transaction((tx) => issueToCutter(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req), mayReplace: !!req.user?.superAdmin || mayReplaceCutRole(req.user?.role) }), T)
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'CuttingOrder', entityId: issue.id, after: issue })
   const rolls = issue.rollsGiven ? ` ${issue.rollsGiven} ${issue.rollsGiven === 1 ? 'roll' : 'rolls'} handed over.` : ''
   res.status(201).json({ success: true, message: `${issue.cutOrderNumber}: ${pcs(issue.plannedPieces)} pieces issued to ${issue.cutterName} for cutting.${rolls}`, data: issue })

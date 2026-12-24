@@ -2,7 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Layers, Loader2, Scissors, X } from 'lucide-react'
-import { api, ApiError, can } from '@/lib/api'
+import { mayReplaceCutRole, REPLACE_CUT_WHO } from '@ld-erp/shared'
+import { api, ApiError, can, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -201,14 +202,16 @@ export function CutterIssueDialog({
   const total = sizes.reduce((s, z) => s + n(qty[z.id]), 0)
   const over = sizes.find((z) => n(qty[z.id]) > z.left)
   const manager = can('production', 'approve')
+  // Replacing rejected pieces (Step 6): also Operations, the Store Manager and the admins (the owner, 24 Dec 2026).
+  const mayReplace = manager || mayReplaceCutRole((currentUser() as { role?: string; superAdmin?: boolean } | null)?.role) || !!(currentUser() as { superAdmin?: boolean } | null)?.superAdmin
   const picked = fabrics.find((f) => f.itemId === fabricItemId)
   // A colour-wise BOM: the colour's own fabric issued, the fabric its own (or a manager's reason), no more given than is left.
   const ownIssued = !cutLine?.ownFabrics || fabrics.some((f) => cutLine.ownFabrics!.includes(f.itemId) && f.issued > 0)
   const overGiven = !!cutLine?.ownFabrics && !!picked && picked.free != null && Number(fabricGiven) > picked.free + 1e-9
   const wrongReplace =
     replaces && replacing ? sizes.some((z) => (z.id === replacing.size?.id ? n(qty[z.id]) !== replaces.qty : n(qty[z.id]) > 0)) : false
-  const blocker = replaces && !manager
-    ? 'Replacing rejected pieces cuts more than the order plans, so it needs a production manager.'
+  const blocker = replaces && !mayReplace
+    ? `Replacing rejected pieces cuts more than the order plans, so it is for ${REPLACE_CUT_WHO}.`
     : replaces && !replacing
       ? 'That bundle is not on this work card.'
       : wrongReplace
