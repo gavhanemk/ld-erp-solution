@@ -51,6 +51,21 @@ const fabricWords = (f: { name: string; designNo: string | null; color: string |
 /** Pieces to a bundle when nothing else is said and the setting cannot be read. */
 export const DEFAULT_BUNDLE_SIZE = 10
 
+/** A last bundle this small or smaller joins the one before it (Settings → Stickers and floor, 24 Dec 2026). */
+export async function smallLastBundleQty(): Promise<number> {
+  const n = Math.floor(await getNumericPreference('stickerSmallLastBundle', 3))
+  return n >= 0 ? n : 3
+}
+
+/** Receive cut warns when fabric per piece is more than this % above the BOM (Settings → Stickers and floor). */
+export async function fabricOverBomPct(): Promise<number> {
+  const n = await getNumericPreference('stickerFabricOverBomPct', 3)
+  return n >= 0 ? n : 3
+}
+
+/** India's calendar day of a moment: what "today" and an issue's date mean on the floor. */
+const indiaDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
+
 /** Pieces to a bundle when nothing else is said: the standard set in Settings → Stickers and floor (24 Dec 2026). */
 export async function standardBundleQty(): Promise<number> {
   const n = Math.floor(await getNumericPreference('stickerStandardBundleQty', DEFAULT_BUNDLE_SIZE))
@@ -342,11 +357,17 @@ export async function cuttingPrep(db: Db, moId: string) {
 }
 
 /** Splits pieces into bundles of `size`: 45 in 20s is 20, 20, 5. */
-export function bundleSplit(pieces: number, size: number | null | undefined) {
+export function bundleSplit(pieces: number, size: number | null | undefined, smallLast = 0) {
   if (pieces <= 0) return []
   if (!size || size <= 0 || size >= pieces) return [pieces]
   const out: number[] = []
   for (let left = pieces; left > 0; left -= size) out.push(Math.min(size, left))
+  // A last bundle of a few pieces is added to the one before it (24 Dec 2026): 23 at 10 is 10 + 13. Not when the
+  // limit is half a bundle or more, where it would make one bundle too big.
+  if (out.length > 1 && smallLast > 0 && smallLast < size / 2 && out[out.length - 1] <= smallLast) {
+    const last = out.pop()!
+    out[out.length - 1] += last
+  }
   return out
 }
 
@@ -821,6 +842,16 @@ export async function createCutting(
       fabricItemId: data.fabricItemId || issue.fabricItemId || '',
       planned: data.planned ?? Object.entries(breakupOf(issue.plannedBreakup)).map(([sizeId, qty]) => ({ sizeId, qty: Number(qty) })),
     }
+    // Received on (24 Dec 2026, the owner): not a day still to come, and not before the issue's own day — in India.
+    if (data.cutDate) {
+      const day = indiaDay(data.cutDate)
+      if (day > indiaDay(new Date())) throw new AppError('Received on cannot be a future date.', 400, 'BAD_DATE')
+      const issued = indiaDay(issue.cutDate)
+      if (day < issued) {
+        const text = new Date(`${issued}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
+        throw new AppError(`Received on cannot be before the issue date, ${text}.`, 400, 'BAD_DATE')
+      }
+    }
   }
   const prep = await cuttingPrep(tx, moId)
   const { mo } = prep
@@ -933,15 +964,17 @@ export async function createCutting(
    */
   const issueLeft = issue ? Number(issue.plannedPieces) : 0
   const batch = !!(issue && data.moreToCome && pieces < issueLeft)
-  if (batch) {
-    const owed = breakupOf(issue!.plannedBreakup)
+  // Each size at most what is still with the cutter, in a batch or the last receipt alike (24 Dec 2026, the owner:
+  // "block saving unless Allow more than the order is ticked; only the production manager").
+  if (issue && !excessOk) {
+    const owed = breakupOf(issue.plannedBreakup)
     if (Object.keys(owed).length) {
       for (const [sizeId, q] of Object.entries(breakup)) {
         const has = Number(owed[sizeId] ?? 0)
         if (q > has) {
           const code = (line?.sizes.find((x) => x.sizeId === sizeId) ?? prep.sizes.find((x) => x.sizeId === sizeId))?.code ?? 'this size'
           throw new AppError(
-            `Size ${code}: ${has} still with the contractor on ${issue!.cutOrderNumber}, so ${q} is more than this issue has. If this is the last batch, say so.`,
+            `Size ${code}: ${has} with the cutter on ${issue.cutOrderNumber}, ${q} received. More needs a production manager, with "Allow more than the order" ticked.`,
             400,
             'MORE_THAN_WITH_CUTTER',
           )
@@ -958,7 +991,7 @@ export async function createCutting(
       const typed = data.bundles.filter((b) => (b.sizeId ?? '') === (part.sizeId ?? '')).reduce((s, b) => s + b.qty, 0)
       if (typed !== part.qty) {
         const code = (line?.sizes.find((x) => x.sizeId === part.sizeId) ?? prep.sizes.find((x) => x.sizeId === part.sizeId))?.code
-        throw new AppError(`${code ? `Size ${code}` : 'The pieces'}: the bundles come to ${typed}, but ${part.qty} pieces were received.`, 400, 'BUNDLES_DO_NOT_ADD_UP')
+        throw new AppError(`${code ? `Size ${code}` : 'The pieces'}: bundles add up to ${typed}, good pieces are ${part.qty}.`, 400, 'BUNDLES_DO_NOT_ADD_UP')
       }
     }
     if (data.bundles.some((b) => !parts.some((part) => (part.sizeId ?? '') === (b.sizeId ?? '')))) {
@@ -1024,7 +1057,7 @@ export async function createCutting(
       where: { id: issue!.id },
       data: {
         ...(Object.keys(breakup).length ? { plannedBreakup: left } : {}),
-        plannedPieces: issueLeft - pieces,
+        plannedPieces: Object.keys(breakup).length ? Object.values(left).reduce((s, n) => s + Number(n), 0) : Math.max(0, issueLeft - pieces),
         fabricIssued: issue!.fabricIssued == null ? null : Math.max(0, round3(Number(issue!.fabricIssued) - data.fabricUsed - wastage)),
       },
     })
@@ -1037,10 +1070,11 @@ export async function createCutting(
     const cuttingStep = mo.cuttingStep
     if (!cuttingStep) throw new AppError(`${mo.moNumber}'s route has no cutting step.`, 409, 'NO_CUTTING_STEP')
     const order = line!.sizes.length ? line!.sizes.filter((z) => breakup[z.sizeId]).map((z) => ({ sizeId: z.sizeId as string | null, qty: breakup[z.sizeId] })) : [{ sizeId: null, qty: pieces }]
+    const smallLast = await smallLastBundleQty()
     // The bundles: a lay's worked-out plan, else the ones typed, else each size split into bundles of bundleSize.
     const plan = opts.bundlePlan ?? (data.bundles?.length ? data.bundles.map((b) => ({ sizeId: b.sizeId, qty: b.qty })) : undefined)
     const tied: Array<{ sizeId: string | null; qty: number; plyFrom?: number; plyTo?: number }> =
-      plan ?? order.flatMap((part) => bundleSplit(part.qty, bundleSize).map((qty) => ({ sizeId: part.sizeId, qty })))
+      plan ?? order.flatMap((part) => bundleSplit(part.qty, bundleSize, smallLast).map((qty) => ({ sizeId: part.sizeId, qty })))
     if (plan) {
       const inPlan = new Map<string, number>()
       for (const b of plan) inPlan.set(b.sizeId ?? '', (inPlan.get(b.sizeId ?? '') ?? 0) + b.qty)

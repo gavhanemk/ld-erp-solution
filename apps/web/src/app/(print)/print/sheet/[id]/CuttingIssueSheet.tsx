@@ -54,7 +54,8 @@ const rowName = (text: string) => <div style={{ minHeight: '15px', fontWeight: 6
  * doc"): the lay sheet folded into the cutting sheet. The contractor gets it with the rolls; its boxes are the
  * Receive cut window's, in the same order, so the office copies it straight in — 1 each roll's left over, damaged
  * (with the reason's number) and short; 2 each size's pieces received and rejected; 3 the batches received, with
- * rows for more. The QR code beside the title is the issue's number: scanned, it opens the issue.
+ * rows for more. The QR code beside the title is the issue's number: scanned in Inventory → Scan it shows the issue
+ * (opening its Receive cut from a scan is still to be built, 24 Dec 2026).
  *
  * Laid out from the document kit's own parts (the owner: "structured, professional, clean"): the letterhead and
  * "To," block as on every document, then three numbered sections, each a heading and one ruled table.
@@ -139,12 +140,12 @@ export function CuttingIssueSheet({
       backHref="/production/floor?tab=stages"
       backLabel="Production stages"
       options={options}
-      footerNote={footerNote ?? 'For the cutting contractor, with the rolls. The office scans the QR code and enters this sheet in Receive cut; each bundle then gets its own sticker.'}
+      footerNote={footerNote ?? 'For the cutting contractor, with the rolls. Scan the QR code in Inventory → Scan to see this issue; enter this sheet in Receive cut on the Production floor. Each bundle then gets its own sticker.'}
       aside={
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '7px' }}>
           <div style={{ textAlign: 'right', lineHeight: 1.35 }}>
             <div style={{ fontSize: '10.5px', fontWeight: 800, ...CODE }}>{issue.cutOrderNumber}</div>
-            <div style={{ fontSize: '8px' }}>Office: scan to receive</div>
+            <div style={{ fontSize: '8px' }}>Scan in Inventory → Scan</div>
           </div>
           <QrCode text={sheet.code} size="15mm" className="doc-qr" />
         </div>

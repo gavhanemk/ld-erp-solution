@@ -9,16 +9,17 @@ import { sizeBundles, splitText } from './bundleSplit'
 /*
  * The bundles of a Receive cut, a step of its own after the pieces (24 Dec 2026, the owner: "keep piece receiving
  * and bundle creation as two separate steps"). Each size's good pieces are tied into bundles of the standard
- * quantity, the last one smaller (25 at 10 is 10 + 10 + 5); the standard comes from Settings → Stickers and floor
- * and can be changed for this receipt. A size tied differently is typed by hand. Each bundle gets its own number
- * and QR sticker when saved.
+ * quantity, the last one smaller (25 at 10 is 10 + 10 + 5), and a last bundle of a few pieces joins the one before
+ * it (23 at 10 is 10 + 13); both come from Settings → Stickers and floor, and the pieces per bundle can be changed
+ * for this receipt. A size tied differently is typed by hand, and is kept as typed when its good pieces change:
+ * its row then says what is wrong. Each bundle gets its own number and QR sticker when saved.
  */
 
 export type BundleSize = { id: string; code: string; good: number }
 
 /** The bundles as they stand: size by size, how many, which sizes do not add up, and the list to save. */
-export function bundlesFor(sizes: BundleSize[], per: number, typed: Record<string, string>) {
-  const rows = sizes.map((z) => ({ ...z, ...sizeBundles(z.good, per, typed[z.id]) }))
+export function bundlesFor(sizes: BundleSize[], per: number, typed: Record<string, string>, small = 0) {
+  const rows = sizes.map((z) => ({ ...z, ...sizeBundles(z.good, per, typed[z.id], small) }))
   return {
     rows,
     count: rows.reduce((s, r) => s + r.qtys.length, 0),
@@ -31,6 +32,7 @@ export function BundlesSection({
   sizes,
   per,
   standard,
+  small,
   onPer,
   typed,
   onTyped,
@@ -40,13 +42,15 @@ export function BundlesSection({
   per: string
   /** The standard from Settings: used while the box is empty. */
   standard: number
+  /** A last bundle this small or smaller joins the one before it (Settings). */
+  small: number
   onPer: (v: string) => void
   /** Sizes whose bundles were changed by hand: the text typed. */
   typed: Record<string, string>
   onTyped: (typed: Record<string, string>) => void
 }) {
   const perQty = Number(per) || standard
-  const b = bundlesFor(sizes, perQty, typed)
+  const b = bundlesFor(sizes, perQty, typed, small)
   const good = sizes.reduce((s, z) => s + z.good, 0)
   const dash = <span className="text-muted-foreground">—</span>
   /** A size changed by hand (its text), or back to the standard split (undefined). */
@@ -69,7 +73,7 @@ export function BundlesSection({
       }
     >
       <p className="text-muted-foreground mb-3 text-sm">
-        The good pieces of each size are tied into bundles of {perQty}, the last one smaller. If the cutter tied a size differently, change its bundles. Each bundle gets its own number and QR sticker.
+        Enter the bundles as they are actually tied. Each bundle gets its own number and sticker.
       </p>
       <div className="border-border overflow-x-auto rounded-lg border">
         <table className="data-table table-totals w-full table-fixed text-sm" style={{ minWidth: '34rem' }}>
@@ -89,7 +93,7 @@ export function BundlesSection({
           </thead>
           <tbody data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
             {b.rows.map((r) => (
-              <tr key={r.id} data-grid-row>
+              <tr key={r.id} id={`bundles-${r.id}`} data-grid-row>
                 <td className="font-semibold">{r.code}</td>
                 <td className="text-right tabular-nums">{r.good ? pcs(r.good) : dash}</td>
                 <td>
@@ -103,7 +107,7 @@ export function BundlesSection({
                         // Left empty, or typed back to the standard: it follows the standard again.
                         onBlur={(e) => {
                           const t = e.target.value.trim()
-                          const standardText = splitText(sizeBundles(r.good, perQty, undefined).qtys)
+                          const standardText = splitText(sizeBundles(r.good, perQty, undefined, small).qtys)
                           if (!t || (!r.error && splitText(r.qtys) === standardText)) setTyped(r.id, undefined)
                         }}
                         aria-label={`Size ${r.code} bundles`}

@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Boxes, CopyCheck, Loader2, PackageOpen } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -11,6 +11,7 @@ import { itemShade, type ShadeFields } from '@/lib/items'
 import { fabricQty, newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
 import { MoreToComeChoice } from './MoreToComeChoice'
 import { BundlesSection, bundlesFor } from './BundlesSection'
+import { FabricUseLine, dateProblem, goToFirst, localDay, overCutterText } from './receiveRules'
 import { ColourFabricRule, colourFabricProblem, notOwnFabric, ownFirst, type CutLine } from './ColourFabricRule'
 
 /**
@@ -40,6 +41,8 @@ export function CutterReceiveDialog({
   d,
   issue,
   standardBundle,
+  smallLastBundle,
+  overBomPct,
   onClose,
   onSaved,
 }: {
@@ -47,13 +50,19 @@ export function CutterReceiveDialog({
   issue: JobCardCutting
   /** Pieces to a bundle, from Settings → Stickers and floor: changeable for this receipt. */
   standardBundle: number
+  /** A last bundle this small or smaller joins the one before it (Settings). */
+  smallLastBundle: number
+  /** Fabric per piece more than this % above the BOM is warned of (Settings). */
+  overBomPct: number
   onClose: () => void
   onSaved: (message: string, cuttingId: string) => void
 }) {
   const planned = issue.plannedBreakup ?? {}
   const sizes = (d.line?.sizes ?? []).filter((z) => planned[z.id] || !Object.keys(planned).length)
   const [qty, setQty] = useState<Record<string, string>>(Object.fromEntries(sizes.map((z) => [z.id, planned[z.id] ? String(planned[z.id]) : ''])))
-  const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
+  // Received on: not a day still to come, not before the issue (24 Dec 2026).
+  const issueDay = localDay(issue.cutDate)
+  const [date, setDate] = useState(localDay())
   // The bundles: pieces per bundle for this receipt, and the sizes whose bundles were changed by hand.
   const [per, setPer] = useState(String(standardBundle))
   const [typed, setTyped] = useState<Record<string, string>>({})
@@ -66,16 +75,15 @@ export function CutterReceiveDialog({
   const [fabricGiven, setFabricGiven] = useState(num(issue.fabricIssued))
   const [fabricUsed, setFabricUsed] = useState(num(issue.fabricIssued))
   const [wastage, setWastage] = useState('')
-  /** Each size received as issued: every piece still with the contractor. Then what differs is changed. The fabric is left as entered. */
-  const receiveAll = () => {
-    setQty(Object.fromEntries(sizes.map((z) => [z.id, planned[z.id] ? String(planned[z.id]) : ''])))
-    setTyped({})
-  }
+  /** Each size received as issued: every piece still with the contractor. The fabric, and bundles changed by hand, stay as entered. */
+  const receiveAll = () => setQty(Object.fromEntries(sizes.map((z) => [z.id, planned[z.id] ? String(planned[z.id]) : ''])))
   const [allowExcess, setAllowExcess] = useState(false)
   const [notes, setNotes] = useState('')
   // Less than is still with the contractor: more to come keeps the issue open (23 Dec 2026).
   const [moreToCome, setMoreToCome] = useState(true)
   const [saving, setSaving] = useState(false)
+  // Held at once, before the screen can redraw: a second click does nothing (24 Dec 2026).
+  const sending = useRef(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
 
@@ -102,9 +110,8 @@ export function CutterReceiveDialog({
   const total = sizes.reduce((s, z) => s + n(qty[z.id]), 0)
   const perQty = n(per) || standardBundle
   const bundleSizes = sizes.map((z) => ({ id: z.id, code: z.code, good: n(qty[z.id]) }))
-  const tied = bundlesFor(bundleSizes, perQty, typed)
+  const tied = bundlesFor(bundleSizes, perQty, typed, smallLastBundle)
   const bundles = tied.count
-  const badBundles = tied.bad
   const manager = can('production', 'approve')
   const fabric = fabrics.find((f) => f.itemId === fabricItemId)
   const unit = fabric?.uom ?? issue.fabricItem?.uom?.symbol ?? ''
@@ -129,9 +136,15 @@ export function CutterReceiveDialog({
   // Another fabric than the lay went with, not the colour's own: a production manager's reason (a colour-wise BOM).
   const fabricRule = fabricItemId !== (issue.fabricItem?.id ?? '') ? colourFabricProblem(cutLine, fabric, overrideReason, manager) : null
   /** What is wrong as filled, each shown under its own box; Save goes to the first. */
+  const dateIssue = dateProblem(date, issueDay)
+  /** A size received beyond what is with the cutter: a production manager's, with the box ticked. */
+  const overAt = (sizeId: string) => (n(qty[sizeId]) > Number(planned[sizeId] ?? 0) && !(allowExcess && manager) ? overCutterText(Number(planned[sizeId] ?? 0), manager) : null)
   const problems: Array<{ at: string; text: string }> = [
+    ...(dateIssue ? [{ at: 'receive-date', text: dateIssue }] : []),
     ...(!total ? [{ at: 'receive-pieces', text: 'Enter the pieces received cut, by size.' }] : []),
-    ...(badBundles.length ? [{ at: 'receive-bundles', text: `Size ${badBundles.join(', ')}: the bundles do not add up to the pieces received.` }] : []),
+    ...sizes.filter((z) => overAt(z.id)).map((z) => ({ at: `receive-size-${z.id}`, text: overAt(z.id)! })),
+    // Said on its own row of the bundles.
+    ...tied.rows.filter((r) => r.error).map((r) => ({ at: `bundles-${r.id}`, text: r.error! })),
     ...(!fabricItemId ? [{ at: 'receive-fabric', text: 'Say which fabric was cut.' }] : []),
     ...(fabricRule ? [{ at: 'receive-fabric', text: fabricRule }] : []),
   ]
@@ -141,12 +154,12 @@ export function CutterReceiveDialog({
   }
 
   const save = async () => {
+    if (sending.current) return
     if (problems.length) {
-      const el = document.getElementById(problems[0].at)
-      el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
-      el?.querySelector<HTMLElement>('input, select, button')?.focus({ preventScroll: true })
+      goToFirst(problems.map((p) => p.at))
       return
     }
+    sending.current = true
     setSaving(true)
     setError(null)
     try {
@@ -171,6 +184,7 @@ export function CutterReceiveDialog({
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not receive it.')
     } finally {
+      sending.current = false
       setSaving(false)
     }
   }
@@ -203,13 +217,21 @@ export function CutterReceiveDialog({
       busy={saving}
     >
       {/* When it came back, its bundles and its fabric — first, as the issuing window has its issue details first. */}
-      <Section icon={PackageOpen} title="Issue details">
+      <Section icon={PackageOpen} title="Receipt details">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="block">
+          <label className="block" id="receive-date">
             <span className="form-label">Received on</span>
-            <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
+            <input type="date" className={`form-input ${dateIssue ? 'border-red-400' : ''}`} value={date} min={issueDay} max={localDay()} onChange={(e) => setDate(e.target.value)} aria-label="Received on" />
+            {problemAt('receive-date')}
           </label>
-          <label className="block sm:col-span-2" id="receive-fabric">
+          {/* From the issue, and not changed here: another contractor would break the tracking (24 Dec 2026). */}
+          <div className="block">
+            <span className="form-label">Cutting contractor</span>
+            <div className="form-input bg-secondary/40 flex items-center" aria-label="Cutting contractor" aria-readonly="true">
+              {issue.cutterName ?? 'Cutting department'}
+            </div>
+          </div>
+          <label className="block sm:col-span-2 lg:col-span-2" id="receive-fabric">
             <span className="form-label">Fabric</span>
             <SmartSelect className="form-input" value={fabricItemId} onChange={(e) => setFabricItemId(e.target.value)} aria-label="Fabric">
               <option value="">Pick the fabric…</option>
@@ -249,6 +271,9 @@ export function CutterReceiveDialog({
             </p>
           </div>
           <p className={`text-xs sm:col-span-2 lg:col-span-4 ${leftNote.warn ? 'warn-text' : 'text-muted-foreground'}`}>{leftNote.text}</p>
+          <div className="sm:col-span-2 lg:col-span-4">
+            <FabricUseLine used={n(fabricUsed)} pieces={total} bom={d.card.average != null && Number(d.card.average) > 0 ? Number(d.card.average) : null} unit={unit || 'm'} overPct={overBomPct} />
+          </div>
           <label className="block sm:col-span-2 lg:col-span-4">
             <span className="form-label">Note (optional)</span>
             <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} aria-label="Note" />
@@ -268,30 +293,38 @@ export function CutterReceiveDialog({
           <div className="border-border overflow-x-auto rounded-lg border">
             <table className="data-table w-full table-fixed text-sm">
               <colgroup>
-                <col style={{ width: '30%' }} />
+                <col style={{ width: '24%' }} />
                 <col />
-                <col style={{ width: '10rem' }} />
+                <col style={{ width: '12rem' }} />
+                <col />
               </colgroup>
               <thead>
                 <tr className="bg-secondary">
                   <th>Size</th>
                   <th style={{ textAlign: 'right' }}>With cutter</th>
                   <th style={{ textAlign: 'right' }}>Received</th>
+                  <th style={{ textAlign: 'right' }} title="Stays with the cutter, to be received on a later receipt">
+                    Still with cutter
+                  </th>
                 </tr>
               </thead>
               <tbody data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
                 {sizes.map((z) => (
-                  <tr key={z.id} data-grid-row>
+                  <tr key={z.id} id={`receive-size-${z.id}`} data-grid-row>
                     <td className="font-semibold">{z.code}</td>
                     <td className="text-right tabular-nums">{pcs(Number(planned[z.id] ?? 0))}</td>
                     <td>
                       <StepInput
-                        className="form-input h-9 w-full text-right text-sm tabular-nums"
+                        className={`form-input h-9 w-full text-right text-sm tabular-nums ${overAt(z.id) ? 'border-red-400' : ''}`}
                         value={qty[z.id] ?? ''}
                         placeholder="0"
                         onValueChange={(v) => setQty((q) => ({ ...q, [z.id]: v }))}
                         aria-label={`Size ${z.code} received`}
                       />
+                      {overAt(z.id) && <span className="mt-1 block text-xs text-red-400">{overAt(z.id)}</span>}
+                    </td>
+                    <td className="text-right tabular-nums" aria-label={`Size ${z.code} still with cutter`}>
+                      {pcs(Math.max(0, Number(planned[z.id] ?? 0) - n(qty[z.id])))}
                     </td>
                   </tr>
                 ))}
@@ -309,7 +342,7 @@ export function CutterReceiveDialog({
         )}
       </Section>
       <div id="receive-bundles">
-        <BundlesSection sizes={bundleSizes} per={per} standard={standardBundle} onPer={setPer} typed={typed} onTyped={setTyped} />
+        <BundlesSection sizes={bundleSizes} per={per} standard={standardBundle} small={smallLastBundle} onPer={setPer} typed={typed} onTyped={setTyped} />
       </div>
     </FormFrame>
   )

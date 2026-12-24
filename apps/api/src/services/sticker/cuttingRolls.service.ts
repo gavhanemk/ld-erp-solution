@@ -190,12 +190,12 @@ export async function rollsOnIssue(db: Db, cutId: string) {
   if (!ids.length) return []
   const rows = await db.stockPackage.findMany({
     where: { id: { in: ids }, status: 'ON_FLOOR', openHandoverId: null },
-    select: { id: true, code: true, qty: true, holderKind: true, holderId: true, item: { select: { code: true, name: true, uom: { select: { symbol: true } } } } },
+    select: { id: true, code: true, qty: true, lotNo: true, holderKind: true, holderId: true, item: { select: { code: true, name: true, uom: { select: { symbol: true } } } } },
   })
   const byId = new Map(rows.map((r) => [r.id, r]))
   const kept = ids.map((id) => byId.get(id)).filter((r): r is (typeof rows)[number] => !!r)
   const names = await Promise.all(kept.map((r) => holderName(db, r.holderKind, r.holderId)))
-  return kept.map((r, i) => ({ id: r.id, code: r.code, qty: round3(Number(r.qty)), unit: r.item.uom?.symbol ?? '', item: `${r.item.code} · ${r.item.name}`, holder: names[i] }))
+  return kept.map((r, i) => ({ id: r.id, code: r.code, qty: round3(Number(r.qty)), unit: r.item.uom?.symbol ?? '', item: `${r.item.code} · ${r.item.name}`, lotNo: r.lotNo, holder: names[i] }))
 }
 
 /** The rolls handed over with a lay, for a lay that is changed while it is out: none moves with an edit. */

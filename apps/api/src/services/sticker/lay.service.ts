@@ -120,8 +120,17 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
 
   // Who may have the rolls: the lay's cutter, or the department that cuts for
   // this order while cutters are not in the master (docs/16 §5.1).
-  const contractor = data.contractorId ? await tx.contractor.findUnique({ where: { id: data.contractorId }, select: { id: true, code: true, name: true, isActive: true } }) : null
+  let contractor = data.contractorId ? await tx.contractor.findUnique({ where: { id: data.contractorId }, select: { id: true, code: true, name: true, isActive: true } }) : null
   if (data.contractorId && !contractor?.isActive) problems.push('That cutting contractor is not in the Contractors master, or is no longer in use.')
+  // Received against an issue: from the contractor it was issued to, never another (24 Dec 2026, the owner: "a
+  // different contractor would break the tracking").
+  if (issue) {
+    const own = issue.cutterName
+      ? await tx.contractor.findFirst({ where: { name: { equals: issue.cutterName.trim(), mode: 'insensitive' }, isActive: true }, select: { id: true, code: true, name: true, isActive: true } })
+      : null
+    if (data.contractorId && data.contractorId !== own?.id) problems.push(`${issue.cutOrderNumber} was issued to ${issue.cutterName ?? 'the cutting department'}: receive it from them, not from another contractor.`)
+    contractor = own
+  }
   const cuttingDept = mo.cuttingStep ? (await tx.mOStep.findUnique({ where: { id: mo.cuttingStep.id }, select: { departmentId: true } }))?.departmentId ?? null : null
 
   // The rolls, in the order laid. Locked in id order, so two lays taking the
@@ -237,6 +246,12 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
     ? rollFiguresByMetres(rollsIn.map((r, i) => ({ ...r, used: data.rolls[i].used ?? 0 })), tolerance, unitOf)
     : rollFigures(rollsIn, data.markerLength ?? 0, endAllowanceCm, tolerance, unitOf)
   for (const f of figures) if (!f.balanced) problems.push(`${f.sum}.`)
+  if (data.byMetres) {
+    // A roll ticked was cut from (24 Dec 2026): something was used from it.
+    for (const f of figures) if (f.balanced && !(f.used > 0)) problems.push(`${f.code}: nothing was used from it. Untick it if it was not cut from.`)
+    // One lot to a receipt, so no bundle mixes shades.
+    if (new Set(rollsIn.map((r) => (r.lotNo ?? '').trim()).filter(Boolean)).size > 1) problems.push('These rolls are from different lots. Save each lot as a separate receipt.')
+  }
   const reasons = new Map(
     (await tx.lossReason.findMany({ where: { id: { in: data.rolls.map((r) => r.damageReasonId).filter((x): x is string => !!x) } }, select: { id: true, isActive: true, appliesTo: true } })).map((r) => [r.id, r]),
   )
@@ -273,7 +288,7 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
     // As typed, size by size: each size's bundles add up to its good pieces.
     for (const z of pieces.sizes) {
       const typed = data.bundles.filter((b) => (b.sizeId ?? '') === (z.sizeId ?? '')).reduce((s, b) => s + b.qty, 0)
-      if (z.good > 0 && typed !== z.good) problems.push(`${z.code ? `Size ${z.code}` : 'The pieces'}: the bundles come to ${typed}, but ${z.good} good pieces were received.`)
+      if (z.good > 0 && typed !== z.good) problems.push(`${z.code ? `Size ${z.code}` : 'The pieces'}: bundles add up to ${typed}, good pieces are ${z.good}.`)
     }
     if (data.bundles.some((b) => !pieces.sizes.some((z) => z.good > 0 && (z.sizeId ?? '') === (b.sizeId ?? '')))) problems.push('A bundle is for a size with no good pieces.')
     const part = new Map<string, number>()
@@ -283,7 +298,7 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
       return { sizeId: b.sizeId, sizeCode: b.sizeId ? (sizeCode.get(b.sizeId) ?? '') : '', part: part.get(k)!, plyFrom: 0, plyTo: 0, qty: b.qty, rolls: [] }
     })
   }
-  const lots = lotWarning(figures, oneRoll)
+  const lots = data.byMetres ? null : lotWarning(figures, oneRoll)
   if (lots) warnings.push(lots)
 
   const sum = (f: (r: RollFigures) => number) => r3(figures.reduce((s, r) => s + f(r), 0))
