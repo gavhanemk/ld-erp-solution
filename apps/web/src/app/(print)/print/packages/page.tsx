@@ -489,7 +489,8 @@ function StockSticker({ p, company, layout, template: t, logo, custom, linkAddre
           )}
           <span className="sk-clip">{company}</span>
         </div>
-        <span className="sk-code" style={{ fontSize: z.code }}>
+        {/* A long code (FAB-002/WT-2627-00675) is set smaller, so the company beside it is not squeezed out. */}
+        <span className="sk-code" style={{ fontSize: p.code.length > 16 ? `${Math.max(0.68, 16 / p.code.length) * parseFloat(z.code)}pt` : z.code }}>
           {p.code}
         </span>
       </div>

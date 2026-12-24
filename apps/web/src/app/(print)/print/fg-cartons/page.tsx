@@ -113,8 +113,9 @@ function CartonStickers() {
         .ct-table td { border-bottom: 0.2mm solid #ccc; padding: 0.8mm 0.5mm; vertical-align: top; }
         .ct-table .n { text-align: right; font-weight: 700; }
         .ct-sizes { font-family: ui-monospace, Consolas, monospace; }
-        .ct-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: baseline; border-top: 0.4mm solid #000; padding-top: 1.5mm; font-size: 8pt; }
-        .ct-total { font-size: 14pt; font-weight: 800; }
+        .ct-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: baseline; gap: 3mm; border-top: 0.4mm solid #000; padding-top: 1.5mm; font-size: 8pt; }
+        /* The total stays on one line; the words beside it wrap instead. */
+        .ct-total { flex-shrink: 0; white-space: nowrap; font-size: 14pt; font-weight: 800; }
         @media print {
           .no-print { display: none !important; }
           html, body { background: #fff !important; }
