@@ -426,6 +426,123 @@ function Sticker({
   )
 }
 
+/*
+ * Our own materials and stock in the carton label's look (24 Dec 2026, the owner: "for our own materials and stock
+ * also use professional qr plus barcode sticker like we created for" the carton label): the company and the code
+ * across the top, the QR and the barcode side by side, what it is, and the quantity large at the foot. The foot never
+ * gives way: the lines above it are cut short first. A customer's material (its Job Work In band), the 50 × 25 label,
+ * and a print chosen as QR only or barcode only keep the sticker above.
+ */
+const stockStyle = (p: { owner: string | null }, layout: Layout, codes: Codes, custom: { w: number; h: number }) =>
+  !p.owner && (codes === 'kind' || codes === 'both') && (layout === 'custom' ? nearest(custom.w, custom.h) !== 'small' : layout !== 'small')
+
+const STOCK: Record<'sheet' | 'roll', { code: string; co: string; logo: string; qr: string; bar: string; kind: string; item: string; line: string; qty: string; unit: string; foot: string }> = {
+  sheet: { code: '9.6pt', co: '5.6pt', logo: '2.8mm', qr: '13mm', bar: '7.5mm', kind: '5pt', item: '7pt', line: '5.3pt', qty: '11pt', unit: '6pt', foot: '5pt' },
+  roll: { code: '12.5pt', co: '6.6pt', logo: '3.4mm', qr: '18.5mm', bar: '11mm', kind: '6pt', item: '9pt', line: '6.4pt', qty: '15pt', unit: '7.5pt', foot: '6pt' },
+}
+
+function StockSticker({ p, company, layout, template: t, logo, custom, linkAddress }: { p: Label; company: string; layout: Layout; template: Template | null; logo: string | null; custom: { w: number; h: number }; linkAddress: string | null }) {
+  const base = layout === 'custom' ? nearest(custom.w, custom.h) : layout
+  const z = STOCK[base === 'roll' ? 'roll' : 'sheet']
+  const f = FONT[t?.font ?? 'M']
+  const pt = (v: string) => `${parseFloat(v) * f}pt`
+  const roll = p.packType === 'ROLL'
+  const shade = [itemShade(p), p.brand].filter(Boolean).join(' · ')
+  const kind =
+    (p.packType === 'OTHER' && p.packUnit ? p.packUnit : packLabel(p.packType)).toUpperCase() +
+    (p.roll && shows(t, 'packNo') ? (p.roll.of ? ` ${p.roll.no}/${p.roll.of}` : ` R${p.roll.no}`) : p.seq && shows(t, 'packNo') ? ` ${p.seq.n}/${p.seq.of}` : '')
+  const about = [shows(t, 'itemCode') ? p.itemCode : null, shows(t, 'style') && p.styleNo ? `Style ${p.styleNo}` : null, shade || null].filter(Boolean).join(' · ')
+  const lot = [
+    shows(t, 'lot') ? (p.roll ? `Lot ${p.roll.lot} · Roll ${p.roll.no}${p.roll.of ? ` of ${p.roll.of}` : ''}` : p.lotNo ? `Lot ${p.lotNo}` : roll ? 'No lot' : null) : null,
+    shows(t, 'challan') && p.challanNo ? `Ch ${p.challanNo}` : null,
+    shows(t, 'rack') && p.rack ? `Rack ${p.rack}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const doc = [shows(t, 'document') ? (p.grnNumber ?? 'Labelled') : null, shows(t, 'po') ? p.poNumber : null, shows(t, 'supplier') ? p.supplier : null].filter(Boolean).join(' · ')
+  const note = shows(t, 'notes') ? p.note : null
+  const where = [shows(t, 'store') ? p.store : null, shortDay(p.date)].filter(Boolean).join(' · ')
+  // A line with no room is left off whole, never printed cut in half; the item's name always stays.
+  const infoRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const box = infoRef.current
+    if (!box) return
+    const bottom = box.getBoundingClientRect().bottom + 0.5
+    Array.from(box.children).forEach((el, i) => {
+      const line = el as HTMLElement
+      line.style.visibility = ''
+      if (i > 0 && line.getBoundingClientRect().bottom > bottom) line.style.visibility = 'hidden'
+    })
+  })
+  return (
+    <div className="sticker sk" data-stock-sticker="">
+      {p.held && (
+        <div className="pk-cust" style={{ fontSize: z.co, fontWeight: 800, letterSpacing: '0.04em' }}>
+          HOLD — REJECTED, DO NOT ISSUE
+        </div>
+      )}
+      <div className="sk-head">
+        <div className="sk-co" style={{ fontSize: pt(z.co) }}>
+          {logo && (t ? t.logo : true) && (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={logo} alt="" className="sk-logo" style={{ height: z.logo }} />
+          )}
+          <span className="sk-clip">{company}</span>
+        </div>
+        <span className="sk-code" style={{ fontSize: z.code }}>
+          {p.code}
+        </span>
+      </div>
+      <div className="sk-codes">
+        <div className="sk-qr" style={{ width: z.qr, height: z.qr }}>
+          <QrCode text={stickerLink(linkAddress, p.code)} size={z.qr} />
+        </div>
+        <div className="sk-bar">
+          <div style={{ height: z.bar }}>
+            <Code128 text={p.code} />
+          </div>
+          <span className="sk-kind" style={{ fontSize: z.kind }}>
+            {kind}
+          </span>
+        </div>
+      </div>
+      <div ref={infoRef} className="sk-info">
+        <div className="sk-item sk-clip" style={{ fontSize: pt(z.item) }}>
+          {p.item}
+        </div>
+        {about && (
+          <div className="sk-clip" style={{ fontSize: pt(z.line) }}>
+            {about}
+          </div>
+        )}
+        {(lot || note) && (
+          <div className="sk-clip sk-num" style={{ fontSize: pt(z.line), fontWeight: 700 }}>
+            {lot}
+            {note && <i>{lot ? ' · ' : ''}{note}</i>}
+          </div>
+        )}
+        {doc && (
+          <div className="sk-clip sk-num" style={{ fontSize: pt(z.line) }}>
+            {doc}
+          </div>
+        )}
+      </div>
+      <div className="sk-foot">
+        <span className="sk-clip" style={{ fontSize: pt(z.foot) }}>
+          {where}
+        </span>
+        <span className="sk-qty">
+          <b style={{ fontSize: z.qty }}>{roll ? p.qty.toFixed(2) : qtyText(p.qty)}</b>{' '}
+          <span style={{ fontSize: z.unit, fontWeight: 700 }}>
+            {p.unit}
+            {p.content && shows(t, 'contents') ? ` · ${qtyText(p.content.qty)} ${p.content.unit}` : ''}
+          </span>
+        </span>
+      </div>
+    </div>
+  )
+}
+
 const clip = { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } as const
 
 /**
@@ -621,7 +738,11 @@ function Stickers() {
     o ? (
       <OutSticker key={key} o={o} company={data.company} layout={layout} codes={codes} custom={custom} />
     ) : (
-      <Sticker key={key} p={p!} company={data.company} layout={layout} codes={codes} template={templateOf(data.templates, p!.packType)} logo={data.logo ?? null} custom={custom} linkAddress={data.linkAddress ?? null} />
+      stockStyle(p!, layout, codes, custom) ? (
+        <StockSticker key={key} p={p!} company={data.company} layout={layout} template={templateOf(data.templates, p!.packType)} logo={data.logo ?? null} custom={custom} linkAddress={data.linkAddress ?? null} />
+      ) : (
+        <Sticker key={key} p={p!} company={data.company} layout={layout} codes={codes} template={templateOf(data.templates, p!.packType)} logo={data.logo ?? null} custom={custom} linkAddress={data.linkAddress ?? null} />
+      )
     )
   const sheets: Array<typeof all> = []
   for (let i = 0; i < all.length; i += 24) sheets.push(all.slice(i, i + 24))
@@ -689,6 +810,22 @@ function Stickers() {
         .custom { display: flex; flex-direction: column; align-items: center; gap: 8px; }
         .custom .sticker { width: ${custom.w}mm; height: ${custom.h}mm; padding: 2mm 2.5mm; border: 0.2mm dashed #bbb; }
         .pk-logo { width: auto; max-width: 18mm; object-fit: contain; flex-shrink: 0; }
+        /* Our own stock, in the carton label's look (StockSticker). */
+        .sk { display: flex; flex-direction: column; }
+        .sk-clip { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .sk-head { flex-shrink: 0; display: flex; align-items: flex-end; justify-content: space-between; gap: 1.5mm; border-bottom: 0.3mm solid #000; padding-bottom: 0.6mm; }
+        .sk-co { display: flex; flex-direction: column; min-width: 0; font-weight: 700; line-height: 1.1; }
+        .sk-logo { width: auto; max-width: 16mm; object-fit: contain; align-self: flex-start; margin-bottom: 0.3mm; }
+        .sk-code { flex-shrink: 0; font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace; font-weight: 800; letter-spacing: .02em; line-height: 1; white-space: nowrap; }
+        .sk-codes { flex-shrink: 0; display: flex; align-items: center; gap: 2mm; padding: 0.8mm 0; }
+        .sk-qr { flex-shrink: 0; }
+        .sk-bar { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.6mm; }
+        .sk-kind { align-self: flex-start; border: 0.25mm solid #000; border-radius: 0.6mm; padding: 0.1mm 0.8mm; font-weight: 700; letter-spacing: .06em; line-height: 1.2; }
+        .sk-info { flex: 1 1 auto; min-height: 0; overflow: hidden; border-top: 0.2mm solid #999; padding-top: 0.5mm; line-height: 1.2; }
+        .sk-item { font-weight: 800; line-height: 1.15; }
+        .sk-num { letter-spacing: -0.01em; }
+        .sk-foot { flex-shrink: 0; display: flex; align-items: flex-end; justify-content: space-between; gap: 2mm; border-top: 0.3mm solid #000; padding-top: 0.5mm; }
+        .sk-qty { flex-shrink: 0; white-space: nowrap; line-height: 1; }
         @media print {
           .no-print { display: none !important; }
           html, body { background: #fff !important; }
