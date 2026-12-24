@@ -32,6 +32,9 @@ async function pure() {
   check('refusal: only B-grade left, in a grade A carton → other grade, says switch to Grade B', /grade b/i.test(w({ b: 2 }, 'A') ?? ''), w({ b: 2 }, 'A'))
   check('refusal: no B-grade pieces, in a grade B carton → other grade', /b-grade/i.test(w({ a: 6 }, 'B') ?? ''), w({ a: 6 }, 'B'))
   check('refusal: nothing left, packed in two cartons → fully packed, naming both cartons', /packed/i.test(w({ packedIn: ['CT-000012', 'CT-000013'] }, 'A') ?? '') && (w({ packedIn: ['CT-000012', 'CT-000013'] }, 'A') ?? '').includes('CT-000012, CT-000013'), w({ packedIn: ['CT-000012', 'CT-000013'] }, 'A'))
+  check('refusal: pieces waiting for a decision (damaged) → says so, not "not finished"', /waiting for a decision/i.test(w({ floor: 1, floorAt: 'Packing', floorBucket: 'DAMAGED' } as never, 'A') ?? '') && !/not finished/i.test(w({ floor: 1, floorAt: 'Packing', floorBucket: 'DAMAGED' } as never, 'A') ?? ''), w({ floor: 1, floorAt: 'Packing', floorBucket: 'DAMAGED' } as never, 'A'))
+  check('refusal: pieces on the way → says on the way', /on the way/i.test(w({ floor: 4, floorAt: 'Packing', floorBucket: 'TRANSIT' } as never, 'A') ?? ''), w({ floor: 4, floorAt: 'Packing', floorBucket: 'TRANSIT' } as never, 'A'))
+  check('refusal: fully packed into stock without a carton → says so, naming the receipt', /fully packed/i.test(w({ packedLoose: ['FGR-2627-0002'] } as never, 'A') ?? '') && (w({ packedLoose: ['FGR-2627-0002'] } as never, 'A') ?? '').includes('FGR-2627-0002'), w({ packedLoose: ['FGR-2627-0002'] } as never, 'A'))
   check('refusal: pieces still on the floor → not finished, naming where and how many', /not finished/i.test(w({ floor: 10, floorAt: 'Final QC' }, 'A') ?? '') && (w({ floor: 10, floorAt: 'Final QC' }, 'A') ?? '').includes('10 pcs') && (w({ floor: 10, floorAt: 'Final QC' }, 'A') ?? '').includes('Final QC'), w({ floor: 10, floorAt: 'Final QC' }, 'A'))
   const oldShape = (packMod as { closeCartonSchema?: { safeParse: (x: unknown) => { success: boolean } } } | null)?.closeCartonSchema?.safeParse({ moId: 'm', warehouseId: 'w', lines: [{ itemId: 'i', sizeId: 's', grade: 'A', qty: 2 }] })
   check('every piece from a named bundle: a carton by item and size alone (no bundles) is refused', oldShape?.success === false, oldShape)
@@ -441,6 +444,26 @@ async function database() {
             check(`a carton of tags dispatched: ${c3.code}'s 2 tags go with it (dispatched on its challan)`, sent.length === 2 && sent.every((g) => g.status === 'DISPATCHED' && g.dcId === dcId), sent)
           } else check('a carton of tags dispatched: loaded on a challan first', false, loaded)
         } else check('a carton of tags dispatched: closed first', false, c3)
+
+        // Phase 3 review: a part-emptied carton of tags moved to another store.
+        const c4 = await close(tx, await carton([{ grade: 'A', qty: 2 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        if ('cartonId' in c4 && c4.tagIds.length === 2) {
+          const tags4 = await tx.garment.findMany({ where: { cartonId: c4.cartonId }, select: { id: true, code: true }, orderBy: { code: 'asc' } })
+          await takeOut(tx, c4.cartonId, { garmentCodes: [tags4[0].code] }, user.id)
+          const moved4 = await moveCarton(tx, c4.cartonId, { toWarehouseId: storeB.id }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          const after4 = await tx.garment.findMany({ where: { id: { in: tags4.map((t) => t.id) } }, select: { id: true, warehouseId: true, status: true, events: { where: { type: 'TRANSFERRED' }, select: { referenceNumber: true } } } })
+          const inside4 = after4.find((g) => g.id === tags4[1].id)
+          const loose4 = after4.find((g) => g.id === tags4[0].id)
+          check(
+            `move with tags: ${c4.code} with 1 of its 2 tags taken out → the tag inside goes to store B and its history says it moved in ${c4.code}; the loose one stays in A`,
+            'pieces' in moved4 && moved4.pieces === 1 && inside4?.warehouseId === storeB.id && inside4.events.some((e) => e.referenceNumber === c4.code) && loose4?.warehouseId === storeA.id && loose4.events.length === 0,
+            { moved4, after4 },
+          )
+          const moveRows = await tx.stockLedger.findMany({ where: { referenceType: 'FG_CARTON_MOVE' }, orderBy: { createdAt: 'desc' }, take: 2, select: { id: true } })
+          const { movementDocs } = await import('../apps/api/src/services/movementDocs.service')
+          const docs = await movementDocs(moveRows.map((r) => r.id), tx)
+          check(`move in the stock ledger: both rows name ${c4.code} as their document and the other store as the party`, moveRows.length === 2 && moveRows.every((r) => (docs.get(r.id)?.doc ?? '').includes(c4.code) && docs.get(r.id)?.partyKind === 'store'), [...docs.values()])
+        } else check('move with tags: a carton of 2 tags closed first', false, c4)
 
         // Today's "Open" stays as it is, and now frees the carton's tags too.
         if ('cartonId' in cb) {

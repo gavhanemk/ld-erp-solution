@@ -1721,18 +1721,24 @@ export async function packableBundles(db: Tx, moId: string) {
   const cartonOf = new Map(
     (receiptIds.length ? await db.fgCarton.findMany({ where: { fgReceiptId: { in: receiptIds } }, orderBy: { code: 'asc' }, select: { code: true, fgReceiptId: true } }) : []).map((c) => [c.fgReceiptId!, c.code]),
   )
+  const looseIds = receiptIds.filter((id) => !cartonOf.has(id))
+  const looseReceipt = new Map(
+    (looseIds.length ? await db.finishedGoodsReceipt.findMany({ where: { id: { in: looseIds } }, select: { id: true, fgrNumber: true } }) : []).map((r) => [r.id, r.fgrNumber]),
+  )
   const sizeIds = new Set<string>(bundles.map((b) => b.sizeId).filter((x): x is string => !!x))
   for (const at of sized.values()) for (const k of at.keys()) if (k) sizeIds.add(k)
   const sizes = new Map((await db.size.findMany({ where: { id: { in: [...sizeIds] } }, select: { id: true, code: true, sequence: true } })).map((z) => [z.id, z]))
 
   return bundles.map((b) => {
     const parts = { A: new Map<string, number>(), B: new Map<string, number>() }
-    const onFloor = new Map<string, number>()
+    // Pieces not ready to pack, by step and kind of place: still being made, on the way, waiting for a decision…
+    const onFloor = new Map<string, { stepId: string; bucket: string; qty: number }>()
     for (const r of held) {
       if (r.bundleId !== b.id || r.qty <= 0 || ['PACKED', 'PACKED_B', 'SCRAPPED'].includes(r.bucket)) continue
       const grade = packableAt(r, 'A', lastIds, handIds) ? 'A' : packableAt(r, 'B', lastIds, handIds) ? 'B' : null
       if (!grade) {
-        onFloor.set(r.stepId, (onFloor.get(r.stepId) ?? 0) + r.qty)
+        const k = `${r.stepId}|${r.bucket}`
+        onFloor.set(k, { stepId: r.stepId, bucket: r.bucket, qty: (onFloor.get(k)?.qty ?? 0) + r.qty })
         continue
       }
       // By the size the pieces are now, as readyToPack counts them (pieces with no size are not packed by size).
@@ -1750,7 +1756,7 @@ export async function packableBundles(db: Tx, moId: string) {
     const A = ordered(parts.A)
     const B = ordered(parts.B)
     const main = A[0]?.sizeId ?? B[0]?.sizeId ?? b.sizeId
-    const most = [...onFloor].sort((x, y) => y[1] - x[1])[0]
+    const most = [...onFloor.values()].sort((x, y) => y.qty - x.qty)[0]
     const line = lineOf.get(b.moLineId)
     return {
       bundleId: b.id,
@@ -1763,10 +1769,14 @@ export async function packableBundles(db: Tx, moId: string) {
       size: main ? (sizes.get(main)?.code ?? null) : null,
       a: A.reduce((t, p) => t + p.qty, 0),
       b: B.reduce((t, p) => t + p.qty, 0),
+      sizes: { A: A.map((p) => p.size ?? '').filter(Boolean), B: B.map((p) => p.size ?? '').filter(Boolean) },
       parts: { A, B },
-      floor: [...onFloor.values()].reduce((t, q) => t + q, 0),
-      floorAt: most ? (stepName.get(most[0]) ?? null) : null,
+      floor: [...onFloor.values()].reduce((t, p) => t + p.qty, 0),
+      floorAt: most ? (stepName.get(most.stepId) ?? null) : null,
+      floorBucket: most?.bucket ?? null,
       packedIn: [...new Set(packs.filter((p) => p.bundleId === b.id).map((p) => cartonOf.get(p.event.fgReceiptId!)).filter((c): c is string => !!c))].sort(),
+      // Packed into stock with no carton (Put into stock without a carton, or Finished Goods In): its receipts.
+      packedLoose: [...new Set(packs.filter((p) => p.bundleId === b.id && !cartonOf.has(p.event.fgReceiptId!)).map((p) => looseReceipt.get(p.event.fgReceiptId!)).filter((c): c is string => !!c))].sort(),
       cancelled: b.cuttingOrder?.status === 'CANCELLED',
     }
   })
@@ -1819,7 +1829,8 @@ export async function packForReceipt(
 
   const moves: Move[] = []
   if (a.fromBundles?.length) {
-    // Named bundles: so many pieces of each, done pieces first, then those in hand at a packing step.
+    // Named bundles: so many pieces of each, done pieces first, then those in hand at a packing step. One grade.
+    if (new Set(a.lines.map((l) => l.grade)).size > 1) throw new AppError('Packed from named bundles, a receipt holds one grade.', 400, 'MIXED_GRADES')
     const grade = a.lines[0]?.grade === 'B' ? 'B' : 'A'
     const handIds = new Set(last.filter(sendsFromHand).map((s) => s.id))
     const codeOf = new Map((await tx.productionBundle.findMany({ where: { id: { in: a.fromBundles.map((f) => f.bundleId) } }, select: { id: true, code: true } })).map((b) => [b.id, b.code]))

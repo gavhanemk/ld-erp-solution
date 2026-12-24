@@ -161,6 +161,10 @@ function CartonStickers() {
 }
 
 function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: string; logo: string | null; linkAddress: string | null }) {
+  // An opened carton reprinted: what is still inside, not what was first packed (Phase 3 review).
+  const opened = c.status === 'OPEN' && (c.out ?? 0) > 0
+  const inSize = (s: { qty: number; inside?: number }) => (opened ? (s.inside ?? s.qty) : s.qty)
+  const inItem = (it: Carton['items'][number]) => it.sizes.reduce((t, s) => t + inSize(s), 0)
   return (
     <div className="ct" data-carton={c.code}>
       <div className="ct-head">
@@ -227,11 +231,11 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
               <td className="ct-sizes">
                 {it.sizes.map((s) => (
                   <div key={s.sizeId}>
-                    {s.code} × {s.qty}
+                    {s.code} × {inSize(s)}
                   </div>
                 ))}
               </td>
-              <td className="n">{it.pieces}</td>
+              <td className="n">{opened ? inItem(it) : it.pieces}</td>
             </tr>
           ))}
         </tbody>
@@ -242,8 +246,9 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
           {c.grossKg != null ? ` · gross ${c.grossKg} kg` : ''}
           {c.netKg != null ? ` · net ${c.netKg} kg` : ''}
           {c.notes ? ` · ${c.notes}` : ''}
+          {opened ? ` · opened: ${c.inside ?? 0} of ${c.pieces} still inside` : ''}
         </span>
-        <span className="ct-total">{c.pieces} pcs</span>
+        <span className="ct-total">{opened ? (c.inside ?? 0) : c.pieces} pcs</span>
       </div>
     </div>
   )

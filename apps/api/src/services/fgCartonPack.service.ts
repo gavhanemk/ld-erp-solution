@@ -56,13 +56,24 @@ export async function closedCarton(db: Prisma.TransactionClient, cartonId: strin
 }
 
 /** Why a bundle cannot go in a carton of this grade, as the picker says it; null when it can. */
-export function packRefusal(b: { a: number; b: number; floor: number; floorAt: string | null; packedIn: string[]; cancelled: boolean }, grade: 'A' | 'B'): string | null {
+export function packRefusal(
+  b: { a: number; b: number; floor: number; floorAt: string | null; floorBucket?: string | null; packedIn: string[]; packedLoose?: string[]; cancelled: boolean },
+  grade: 'A' | 'B',
+): string | null {
   if (b.cancelled) return 'Cancelled: its cut receipt was undone'
   if ((grade === 'B' ? b.b : b.a) > 0) return null
   if (grade === 'A' && b.b > 0) return `Only B-grade pieces are ready in it (${b.b} pcs): switch the carton to Grade B`
   if (grade === 'B' && b.a > 0) return `No B-grade pieces in it: its ${b.a} pcs are grade A`
-  if (b.floor > 0) return `Not finished: ${b.floor} pcs still at ${b.floorAt ?? 'an earlier stage'}`
-  if (b.packedIn.length) return `Fully packed, in ${b.packedIn.join(', ')}`
+  if (b.floor > 0) {
+    const at = b.floorAt ?? 'an earlier stage'
+    if (b.floorBucket === 'TRANSIT') return `On the way to ${at}: ${b.floor} pcs not counted in yet`
+    if (b.floorBucket === 'DAMAGED' || b.floorBucket === 'REJECTED') return `Waiting for a decision at ${at}: ${b.floor} pcs ${b.floorBucket === 'DAMAGED' ? 'damaged' : 'rejected'}`
+    if (b.floorBucket === 'REWORK') return `Being put right at ${at}: ${b.floor} pcs`
+    if (b.floorBucket === 'SHORT') return `${b.floor} pcs short on the way to ${at}, waiting to be settled`
+    return `Not finished: ${b.floor} pcs still at ${at}`
+  }
+  const where = [b.packedIn.length ? `in ${b.packedIn.join(', ')}` : null, b.packedLoose?.length ? `into stock without a carton (${b.packedLoose.join(', ')})` : null].filter(Boolean)
+  if (where.length) return `Fully packed, ${where.join('; ')}`
   return 'Nothing in it is ready to pack'
 }
 
@@ -130,9 +141,9 @@ async function bookBundles(tx: Prisma.TransactionClient, input: CloseCarton, use
       notes: input.notes ?? null,
       lines: [...lines.values()].map((l) => ({ ...l, grade })),
       bundleIds: [...want.keys()],
-      fromBundles,
     }),
     userId,
+    { fromBundles },
   )
   // Who packed it, on the bundles' history.
   if (packer) await tx.wipEvent.updateMany({ where: { fgReceiptId: receipt.id, type: 'PACK' }, data: { personName: packer.name } })

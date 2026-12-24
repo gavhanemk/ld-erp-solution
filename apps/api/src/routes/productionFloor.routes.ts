@@ -4,7 +4,7 @@ import type { Prisma, TransferStatus } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
@@ -1101,7 +1101,7 @@ router.get('/cutting-contractors', requirePermission(MODULE, 'view'), async (_re
  * GET /bundles/scan?code= — a scanned bundle and where its pieces are (docs/16 R20–R22), for a
  * floor window to add it when it is where the window works, or refuse it with where it is (R21).
  */
-router.get('/bundles/scan', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/bundles/scan', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req, res) => {
   const code = text(req.query.code)
   if (!code) throw new AppError('Scan or type a bundle number.', 400, 'NO_CODE')
   let b = await bundleWhere(prisma, code)
@@ -1353,7 +1353,7 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
 }
 
 /** GET /orders/:id/stickers?cutting=&line=&ids=a,b — what each bundle's sticker says (bundleStickers). */
-router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/orders/:id/stickers', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req, res) => {
   res.json({ success: true, data: await bundleStickers(prisma, req.params.id, { cutting: text(req.query.cutting), line: text(req.query.line), ids: String(req.query.ids ?? '') }) })
 })
 

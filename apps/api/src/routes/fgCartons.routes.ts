@@ -189,19 +189,25 @@ router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) =
   })
   if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
   const [lines, bundles, packed, steps] = await Promise.all([
-    prisma.$transaction((tx) => readyToPack(tx, mo.id)),
-    prisma.$transaction((tx) => packableBundles(tx, mo.id)),
+    prisma.$transaction((tx) => readyToPack(tx, mo.id), { timeout: 30_000 }),
+    prisma.$transaction((tx) => packableBundles(tx, mo.id), { timeout: 30_000 }),
     prisma.fgCarton.findMany({
       where: { moId: mo.id },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
-      select: { id: true, code: true, status: true, packedAtStep: true, dcId: true, createdAt: true, lines: { select: { qty: true, outQty: true, grade: true } }, _count: { select: { garments: true, moves: true } } },
+      select: { id: true, code: true, status: true, packedAtStep: true, dcId: true, createdAt: true, warehouseId: true, lines: { select: { qty: true, outQty: true, grade: true } }, _count: { select: { garments: true, moves: true } } },
     }),
     prisma.mOStep.findMany({ where: { moId: mo.id }, orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, name: true, kind: true, isQcStep: true, execution: true, skippedAt: true } }),
   ])
   // The last steps, for "Packed by" and for counting a scanned bundle's pieces the way the server does.
   const last = steps.filter((s) => isLastStep(steps, s.id))
-  const cartons = await Promise.all(
-    packed.map(async (c) => ({
+  // Each carton's place in the order (positionInOrder's rule), from one read: the order's cartons, oldest first.
+  const inOrder = await prisma.fgCarton.findMany({
+    where: mo.so ? { soId: mo.so.id } : { moId: mo.id },
+    orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+    select: { id: true },
+  })
+  const placeOf = new Map(inOrder.map((c, i) => [c.id, i + 1]))
+  const cartons = packed.map((c) => ({
       id: c.id,
       code: c.code,
       status: c.status,
@@ -211,10 +217,10 @@ router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) =
       tags: c._count.garments,
       // Undo only while nothing in it has moved on.
       canUndo: c.packedAtStep && c.status === 'PACKED' && !c.dcId && !c._count.moves && c.lines.every((l) => l.outQty === 0),
-      position: await positionInOrder(prisma, c.id),
+      position: placeOf.get(c.id) ?? 1,
+      warehouseId: c.warehouseId,
       createdAt: c.createdAt,
-    })),
-  )
+    }))
   res.json({
     success: true,
     data: {
@@ -241,6 +247,8 @@ router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) =
         colour: b.colour,
         style: b.style,
         size: b.size,
+        // A bundle holding two sizes names both in that grade's list ("S + M").
+        sizes: b.sizes,
         a: b.a,
         b: b.b,
         why: { A: packRefusal(b, 'A'), B: packRefusal(b, 'B') },

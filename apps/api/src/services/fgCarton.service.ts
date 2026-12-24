@@ -424,8 +424,14 @@ export async function moveCarton(
       movingCarton: c.id,
     })
   }
-  // Its tags inside go with it.
+  // Its tags inside go with it, and their history says so.
+  const going = await tx.garment.findMany({ where: { cartonId: c.id, status: 'PACKED' }, select: { id: true } })
   await tx.garment.updateMany({ where: { cartonId: c.id, status: 'PACKED' }, data: { warehouseId: to.id } })
+  if (going.length) {
+    await tx.garmentEvent.createMany({
+      data: going.map((g) => ({ garmentId: g.id, type: 'TRANSFERRED' as const, referenceType: 'FG_CARTON_MOVE', referenceId: move.id, referenceNumber: c.code, notes: `Moved in ${c.code} from ${c.warehouse.name} to ${to.name}`, createdById: userId })),
+    })
+  }
   await tx.fgCarton.update({ where: { id: c.id }, data: { warehouseId: to.id } })
   return { code: c.code, from: c.warehouse.name, to: to.name, pieces: inside.reduce((s, l) => s + l.qty - l.outQty, 0) }
 }

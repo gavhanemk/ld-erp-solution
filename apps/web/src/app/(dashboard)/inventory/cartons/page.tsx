@@ -58,6 +58,8 @@ function Cartons() {
   const router = useRouter()
   const tab = params.get('tab') === 'dispatch' ? 'dispatch' : 'cartons'
   const [done, setDone] = useState<Done | null>(null)
+  // Bumped when the Pack window closes, so the list behind reads its cartons again.
+  const [listKey, setListKey] = useState(0)
   // Pack cartons at the Packing step (barcodes Phase 3): opened from the floor with ?pack=<MO>.
   const packMo = params.get('pack')
 
@@ -101,8 +103,18 @@ function Cartons() {
           </button>
         </div>
       )}
-      {tab === 'cartons' ? <CartonList onDone={setDone} /> : <DispatchCartons onDone={setDone} />}
-      {packMo && <PackAtStepDialog moId={packMo} onClose={() => router.replace('/inventory/cartons', { scroll: false })} onDone={(message) => setDone({ message })} />}
+      {tab === 'cartons' ? <CartonList key={listKey} onDone={setDone} /> : <DispatchCartons onDone={setDone} />}
+      {packMo && (
+        <PackAtStepDialog
+          moId={packMo}
+          onClose={() => {
+            // The cartons just closed show in the list behind.
+            setListKey((k) => k + 1)
+            router.replace('/inventory/cartons', { scroll: false })
+          }}
+          onDone={(message) => setDone({ message })}
+        />
+      )}
     </div>
   )
 }

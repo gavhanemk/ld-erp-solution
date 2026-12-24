@@ -114,6 +114,13 @@ export const MOVEMENT_DOC_JOIN = Prisma.sql`
       FROM ld_erp.opening_stocks os
       WHERE s."referenceType" IN ('OPENING_IMPORT', 'OPENING_TO_FLOOR') AND os.id = s."referenceId"
     UNION ALL
+    -- A carton moved between stores (barcodes Phase 3): the carton, and the store at the other end.
+    SELECT c.code || ' moved', 'store', w.id, w.name
+      FROM ld_erp.fg_carton_moves m
+      JOIN ld_erp.fg_cartons c ON c.id = m."cartonId"
+      LEFT JOIN ld_erp.warehouses w ON w.id = CASE WHEN s."warehouseId" = m."fromWarehouseId" THEN m."toWarehouseId" ELSE m."fromWarehouseId" END
+      WHERE s."referenceType" = 'FG_CARTON_MOVE' AND m.id = s."referenceId"
+    UNION ALL
     -- Brand stock (multi-brand phase 5): an earmark, a move between brands, a release, an MO's automatic move.
     SELECT ra.number, NULL, NULL, NULL
       FROM ld_erp.stock_reallocations ra
@@ -165,6 +172,7 @@ export const DOCUMENT_LABEL: Record<string, string> = {
   CREDIT_NOTE_CANCEL: 'Customer return cancelled',
   SAMPLING: 'Sampling',
   STOCK_REALLOCATION: 'Brand stock: assign, move or return',
+  FG_CARTON_MOVE: 'Carton moved to another store',
 }
 
 /**

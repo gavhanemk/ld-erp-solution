@@ -24,13 +24,16 @@ export function BundleStickerPreview({
    * Shown to be scanned (24 Dec 2026): a bundle picked on the screen goes in only once this sticker — or the one on the
    * bundle — is scanned. "2 of 8" when several were picked; Skip leaves this one out; the camera reads the bundle's own.
    */
-  ask?: { step: string | null; onSkip?: () => void; onCamera?: () => void }
+  ask?: { step: string | null; onSkip?: () => void; onCamera?: () => void; message?: string | null }
 }) {
   const [data, setData] = useState<{ moId: string; id: string; payload: StickerPayload } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
+    // The next bundle's sticker, never the last one's (or its error) while this one opens.
+    setData(null)
+    setError(null)
     ;(async () => {
       const found = await findBundle(code)
       if (!found.bundle) throw new ApiError(`${code} is not one bundle: scan its sticker.`, 404)
@@ -76,6 +79,11 @@ export function BundleStickerPreview({
             <X size={16} />
           </button>
         </div>
+        {ask?.message && (
+          <p className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-600" role="alert">
+            {ask.message}
+          </p>
+        )}
         {error ? (
           <p className="text-sm text-red-400">{error}</p>
         ) : !data || !b ? (
@@ -91,20 +99,6 @@ export function BundleStickerPreview({
                 <StickerFace b={b} data={data.payload} layout="roll" />
               </div>
             </div>
-            {ask && (ask.onSkip || ask.onCamera) && (
-              <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-                {ask.onCamera && (
-                  <button type="button" className="btn-primary h-9" onClick={ask.onCamera}>
-                    <Camera size={14} /> Use camera
-                  </button>
-                )}
-                {ask.onSkip && (
-                  <button type="button" className="btn-secondary h-9" onClick={ask.onSkip}>
-                    Skip this one
-                  </button>
-                )}
-              </div>
-            )}
             <div className="mt-3 flex items-center justify-between gap-3">
               <span className="text-muted-foreground text-xs">
                 {b.printCount ? `Printed ${b.printCount} ${b.printCount === 1 ? 'time' : 'times'} so far.` : 'Not printed yet.'} Printing again keeps the same number.
@@ -118,6 +112,21 @@ export function BundleStickerPreview({
               </button>
             </div>
           </>
+        )}
+        {/* Skip and the camera stay, even when this sticker cannot be shown: the bundle's own sticker still scans. */}
+        {ask && (ask.onSkip || ask.onCamera) && (
+          <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+            {ask.onCamera && (
+              <button type="button" className="btn-primary h-9" onClick={ask.onCamera}>
+                <Camera size={14} /> Use camera
+              </button>
+            )}
+            {ask.onSkip && (
+              <button type="button" className="btn-secondary h-9" onClick={ask.onSkip}>
+                Skip this one
+              </button>
+            )}
+          </div>
         )}
       </div>
     </div>

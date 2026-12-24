@@ -17,8 +17,8 @@ import { bundleTail } from '@ld-erp/shared'
 
 type ReadyLine = { moLineId: string; itemId: string | null; itemCode: string | null; color: string; style: string; sizes: Array<{ sizeId: string; code: string; a: number; b: number }> }
 /** A bundle of the order: what it has ready by grade, and why it cannot go in a carton of each grade. */
-type ReadyBundle = { id: string; code: string; moLineId: string; colour: string; style: string; size: string | null; a: number; b: number; why: { A: string | null; B: string | null } }
-type PackedCarton = { id: string; code: string; status: string; packedAtStep: boolean; grade: string; pieces: number; tags: number; canUndo: boolean; position: number }
+type ReadyBundle = { id: string; code: string; moLineId: string; colour: string; style: string; size: string | null; sizes?: { A: string[]; B: string[] }; a: number; b: number; why: { A: string | null; B: string | null } }
+type PackedCarton = { id: string; code: string; status: string; packedAtStep: boolean; grade: string; pieces: number; tags: number; canUndo: boolean; position: number; warehouseId?: string }
 type Ready = {
   mo: { id: string; moNumber: string; soId?: string | null; soNumber: string | null; poRef: string | null; customer: string | null; brand: string; ownBrand: boolean; tags: boolean; isJobWork: boolean }
   lines: ReadyLine[]
@@ -40,7 +40,7 @@ const today = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice
  */
 export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onClose: () => void; onDone: (message: string) => void }) {
   const [data, setData] = useState<Ready | null>(null)
-  const [stores, setStores] = useState<Array<{ id: string; name: string }>>([])
+  const [stores, setStores] = useState<Array<{ id: string; name: string; kind?: string | null }>>([])
   const [storeId, setStoreId] = useState('')
   const [date, setDate] = useState(today())
   const [packedById, setPackedById] = useState('')
@@ -63,8 +63,16 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
   // Opened straight from an address (?pack=), the window is drawn once the page is in the browser.
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
-  // One request a carton: a double click or a retry closes it once.
+  // One request a carton, and one for each putting into stock: a double click or a retry saves it once.
   const requestId = useRef(newRequestId())
+  const stockRequestId = useRef(newRequestId())
+  // When the check opened: a second click of a double click lands on Confirm, so a click that soon is ignored.
+  const previewAt = useRef(0)
+  const openPreview = (kind: 'carton' | 'stock') => {
+    previewAt.current = Date.now()
+    setPreview(kind)
+  }
+  const tooSoon = () => Date.now() - previewAt.current < 600
 
   const load = () =>
     api
@@ -74,21 +82,28 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
   useEffect(() => {
     void load()
     api
-      .get<{ data: Array<{ id: string; name: string }> }>('/masters/warehouses?active=true&limit=100')
-      .then((r) => {
-        setStores(r.data)
-        if (r.data.length === 1) setStoreId(r.data[0].id)
-      })
+      .get<{ data: Array<{ id: string; name: string; kind?: string | null; departmentId?: string | null }> }>('/masters/warehouses?active=true&limit=100')
+      // Cartons go to a store, never a process floor.
+      .then((r) => setStores(r.data.filter((w) => !w.departmentId)))
       .catch(() => {})
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [moId])
+
+  // The usual store, picked once: where this order's last carton went, else the finished-goods store, else the only one.
+  useEffect(() => {
+    if (storeId || !data || !stores.length) return
+    const last = [...data.cartons].reverse().find((c) => c.warehouseId && stores.some((w) => w.id === c.warehouseId))?.warehouseId
+    const fg = stores.filter((w) => w.kind === 'FINISHED_GOODS')
+    setStoreId(last ?? (fg.length === 1 ? fg[0].id : undefined) ?? stores.find((w) => /finish|\bfg\b/i.test(w.name))?.id ?? (stores.length === 1 ? stores[0].id : ''))
+  }, [data, stores, storeId])
 
   // The picker's rows: this grade's pieces only; the order's other bundles listed with why they cannot go in.
   const rows = useMemo<BundleRow[]>(
     () =>
       (data?.bundles ?? [])
         .filter((x) => (grade === 'B' ? x.b : x.a) > 0)
-        .map((x) => ({ id: x.id, code: x.code, size: x.size, line: `${x.style} ${x.colour}`.trim(), colour: x.colour, available: grade === 'B' ? x.b : x.a })),
+        // A bundle holding two sizes in this grade names both ("S + M").
+        .map((x) => ({ id: x.id, code: x.code, size: x.sizes?.[grade].join(' + ') || x.size, line: `${x.style} ${x.colour}`.trim(), colour: x.colour, available: grade === 'B' ? x.b : x.a })),
     [data, grade],
   )
   const unavailable = useMemo<UnavailableBundle[]>(
@@ -99,7 +114,8 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
   const chosen = rows.map((r) => ({ row: r, n: Math.floor(Number(values[r.id]?.qty) || 0) })).filter((x) => x.n > 0)
   const total = chosen.reduce((t, x) => t + x.n, 0)
   const over = overRows(rows, values, columns)
-  const kind = !chosen.length ? null : new Set(chosen.map((x) => x.row.colour)).size > 1 ? 'Mixed' : new Set(chosen.map((x) => x.row.size)).size > 1 ? 'Ratio' : 'Solid'
+  const sizesIn = new Set(chosen.flatMap((x) => (x.row.size ?? '').split(' + ')))
+  const kind = !chosen.length ? null : new Set(chosen.map((x) => x.row.colour)).size > 1 ? 'Mixed' : sizesIn.size > 1 ? 'Ratio' : 'Solid'
   const nextPosition = Math.max(0, ...(data?.cartons ?? []).map((c) => c.position)) + 1
   const tagWord = !data ? '' : data.mo.tags ? `our tags: ${total}` : data.mo.ownBrand ? 'no tags ("Tag garments" is off for this order)' : 'no tags: customer goods'
 
@@ -112,7 +128,7 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
     if (!storeId) return 'Pick the finished-goods store first.'
     return null
   }
-  const body = () => {
+  const body = (request: string) => {
     const lines = chosen.map((x) => ({ bundleId: x.row.id, qty: x.n }))
     return {
       moId,
@@ -125,7 +141,7 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
       scanned: allScanned(lines, scanned),
       addedHow: addedHowFor(lines.map((l) => l.bundleId), added.how),
       capturedAt: capturedNow(),
-      requestId: requestId.current,
+      requestId: request,
     }
   }
   const clearPicked = () => {
@@ -140,11 +156,13 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
     setError(null)
     try {
       const res = await api.post<{ message: string; data: Omit<Closed, 'message'> }>('/fg-cartons/close', {
-        ...body(),
+        ...body(requestId.current),
         grossKg: Number(grossKg) > 0 ? Number(grossKg) : null,
         netKg: Number(netKg) > 0 ? Number(netKg) : null,
       })
       setClosed({ ...res.data, message: res.message })
+      // Its bundles are in the carton now: nothing stays picked to be packed twice or wiped by Next carton.
+      clearPicked()
       setPreview(null)
       void load()
     } catch (err) {
@@ -161,11 +179,11 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
     setBusy(true)
     setError(null)
     try {
-      const res = await api.post<{ message: string }>('/fg-cartons/into-stock', body())
+      const res = await api.post<{ message: string }>('/fg-cartons/into-stock', body(stockRequestId.current))
       setPreview(null)
       clearPicked()
       setStocked(res.message)
-      requestId.current = newRequestId()
+      stockRequestId.current = newRequestId()
       void load()
     } catch (err) {
       setPreview(null)
@@ -218,11 +236,11 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
       <Boxes size={15} /> Next carton
     </button>
   ) : preview === 'carton' ? (
-    <button type="button" className="btn-primary" onClick={() => void closeCarton()} disabled={busy}>
+    <button type="button" className="btn-primary" onClick={() => !tooSoon() && void closeCarton()} disabled={busy}>
       {busy ? <Loader2 size={15} className="animate-spin" /> : <PackageCheck size={15} />} Confirm: close carton
     </button>
   ) : preview === 'stock' ? (
-    <button type="button" className="btn-primary" onClick={() => void intoStock()} disabled={busy}>
+    <button type="button" className="btn-primary" onClick={() => !tooSoon() && void intoStock()} disabled={busy}>
       {busy ? <Loader2 size={15} className="animate-spin" /> : <PackageCheck size={15} />} Confirm: into stock · {total} pcs
     </button>
   ) : (
@@ -232,7 +250,7 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
       onClick={() => {
         const why = check()
         setError(why)
-        if (!why) setPreview('carton')
+        if (!why) openPreview('carton')
       }}
       disabled={busy || !data}
     >
@@ -430,7 +448,7 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
                     onClick={() => {
                       const why = check()
                       setError(why)
-                      if (!why) setPreview('stock')
+                      if (!why) openPreview('stock')
                     }}
                     disabled={busy || !!closed}
                   >

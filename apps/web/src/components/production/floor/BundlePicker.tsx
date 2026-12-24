@@ -216,6 +216,11 @@ export function BundlePicker({
    */
   const [waiting, setWaiting] = useState<string[]>([])
   const [asked, setAsked] = useState(0)
+  // A bundle that has left the list (sent on elsewhere, the window reloaded) is no longer asked for.
+  useEffect(() => {
+    const ids = new Set(rows.map((r) => r.id))
+    setWaiting((w) => (w.every((id) => ids.has(id)) ? w : w.filter((id) => ids.has(id))))
+  }, [rows])
   const [camera, setCamera] = useState(false)
   const [hasCamera, setHasCamera] = useState(false)
   const [scannerMode, setScannerMode] = useState(false)
@@ -390,7 +395,10 @@ export function BundlePicker({
       const same = list.find((r) => r.id === b.id)
       if (same) return add(same, way)
       const taken = onUnknown ? await onUnknown(b) : null
-      if (taken) return setNote(taken)
+      if (taken) {
+        if (taken.tone === 'warn') beep(false)
+        return setNote(taken)
+      }
       refuse(notHere(b))
     } catch (err) {
       refuse(err instanceof ApiError && err.status === 404 ? 'Not a bundle sticker.' : err instanceof ApiError ? err.message : 'Could not look that bundle up. Try again.')
@@ -578,8 +586,9 @@ export function BundlePicker({
   // The sticker being asked for: the first waiting bundle still in the list.
   const asking = waiting.map((id) => rows.find((r) => r.id === id)).find(Boolean)
   const skip = () => {
-    setWaiting((w) => w.slice(1))
-    if (asking) setNote({ tone: 'info', text: `${bundleTail(asking.code)} left out.` })
+    if (!asking) return
+    setWaiting((w) => w.filter((id) => id !== asking.id))
+    setNote({ tone: 'info', text: `${bundleTail(asking.code)} left out.` })
   }
   const stopAsking = () => {
     setWaiting([])
@@ -927,6 +936,8 @@ export function BundlePicker({
             step: asked > 1 ? `${asked - waiting.length + 1} of ${asked}` : null,
             onSkip: asked > 1 ? skip : undefined,
             onCamera: hasCamera ? () => setCamera(true) : undefined,
+            // A scan refused while the sticker is up: said on it, not only on the line behind it.
+            message: note?.tone === 'warn' ? note.text : null,
           }}
         />
       )}

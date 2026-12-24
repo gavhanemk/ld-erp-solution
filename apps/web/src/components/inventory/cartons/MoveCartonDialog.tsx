@@ -27,8 +27,9 @@ export function MoveCartonDialog({ carton, onClose, onDone }: { carton: Carton; 
 
   useEffect(() => {
     api
-      .get<{ data: Array<{ id: string; name: string }> }>('/masters/warehouses?active=true&limit=100')
-      .then((r) => setStores(r.data.filter((w) => w.id !== carton.store.id)))
+      .get<{ data: Array<{ id: string; name: string; departmentId?: string | null }> }>('/masters/warehouses?active=true&limit=100')
+      // Another store, never a process floor (the server refuses one too).
+      .then((r) => setStores(r.data.filter((w) => w.id !== carton.store.id && !w.departmentId)))
       .catch(() => {})
   }, [carton.store.id])
 
