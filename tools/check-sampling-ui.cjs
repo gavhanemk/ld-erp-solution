@@ -3804,6 +3804,45 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     const out = spec2.toSpec(spec2.fromSpec(s, { runSizeIds: run })).materials[0]
     assert.deepEqual([out.requiredQty, out.bomId, out.sizeQty], [4.8, 'b1', { l: 1.8 }])
   })
+  // LD-559: the merchandiser's first test (24 Dec 2026).
+  const readSrc = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  check('In-house or client: which brands, which buyer fields', () => {
+    const brands = [{ id: 'own', name: 'LD', type: 'LD_COTTON_MILLS' }, { id: 'out', name: 'MILANGE', type: 'CUSTOM' }, { id: 'old', name: 'No type' }]
+    assert.equal(flow.IN_HOUSE_LABEL, 'In-house')
+    assert.equal(flow.sampleForOf(null), 'IN_HOUSE')
+    assert.equal(flow.sampleForOf('  '), 'IN_HOUSE')
+    assert.equal(flow.sampleForOf('cust-1'), 'CLIENT')
+    assert.deepEqual(flow.brandsFor(brands, 'IN_HOUSE').map((b) => b.id), ['own', 'old'])
+    assert.deepEqual(flow.brandsFor(brands, 'CLIENT').map((b) => b.id), ['own', 'out', 'old'])
+    assert.equal(flow.keptBrand('out', brands, 'IN_HOUSE'), '')
+    assert.equal(flow.keptBrand('own', brands, 'IN_HOUSE'), 'own')
+    assert.equal(flow.keptBrand('out', brands, 'CLIENT'), 'out')
+    assert.equal(flow.partyProblem('CLIENT', ''), 'Pick the buyer, or choose In-house.')
+    assert.equal(flow.partyProblem('CLIENT', 'c'), '')
+    assert.equal(flow.partyProblem('IN_HOUSE', ''), '')
+    assert.deepEqual(flow.partyFields('IN_HOUSE', { customerId: 'c', buyerRef: 'PO 7', buyerStyleRef: 'BY-1', title: 't' }), { customerId: null, buyerRef: '', buyerStyleRef: '', title: 't' })
+    const client = { customerId: 'c', buyerRef: 'PO 7', buyerStyleRef: 'BY-1' }
+    assert.deepEqual(flow.partyFields('CLIENT', client), client)
+  })
+  check('In-house: the words replace "Internal development" everywhere', () => {
+    const fs = require('node:fs'), path = require('node:path')
+    const hits = []
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (/\.tsx?$/.test(e.name) && fs.readFileSync(p, 'utf8').includes('Internal development')) hits.push(p) } }
+    walk(path.join(__dirname, '..', 'apps/web/src'))
+    walk(path.join(__dirname, '..', 'apps/api/src'))
+    assert.deepEqual(hits, [])
+    const register = readSrc('apps/web/src/components/sampling/SampleRegister.tsx')
+    assert.match(register, /<SampleForChoice value=\{sampleFor\}/)
+    assert.match(register, /partyFields\(sampleFor/)
+    assert.match(register, /hideBuyerStyleRef=\{!client\}/)
+    const editor = readSrc('apps/web/src/components/sampling/SampleRequestEditor.tsx')
+    assert.match(editor, /Sample for/)
+    assert.match(editor, /Client or party/)
+    assert.match(editor, /role="radiogroup"/)
+    assert.match(editor, /sampleForOf\(request\.customerId\)/)
+    assert.match(editor, /Saving clears the buyer, buyer reference and buyer style reference\./)
+    assert.match(editor, /hideBuyerStyleRef/)
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)

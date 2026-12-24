@@ -269,7 +269,7 @@ export default function PrintSample() {
       banner={request.cancelledAt ? `CANCELLED · ${request.cancelReason}` : null}
       party={{
         heading: 'For,',
-        name: buyer?.name ?? 'Internal development',
+        name: buyer?.name ?? 'In-house',
         lines: (
           <>
             {buyer && <PartyLine label="Address-" value={buyerAddress || null} />}

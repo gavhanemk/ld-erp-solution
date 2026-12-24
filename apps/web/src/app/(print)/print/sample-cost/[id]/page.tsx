@@ -162,7 +162,7 @@ export default function PrintSampleCostSheet() {
       banner={finalised ? null : 'PROVISIONAL — the costs are not finalised, and these figures may still change.'}
       party={{
         heading: 'For,',
-        name: buyer?.name ?? 'Internal development',
+        name: buyer?.name ?? 'In-house',
         lines: (
           <>
             {buyer && <PartyLine label="Address-" value={buyerAddress || null} />}

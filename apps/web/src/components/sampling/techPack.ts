@@ -1,5 +1,5 @@
 import { lineRequiredQty, SAMPLE_MATERIAL_SOURCE_LABEL } from '@ld-erp/shared'
-import { colourGrid, lineColour, lineItem, measureMatrix, stepFacts } from './samplingFlow'
+import { colourGrid, IN_HOUSE_LABEL, lineColour, lineItem, measureMatrix, stepFacts } from './samplingFlow'
 import { howToOf } from './measurePoints'
 import type { Lookups, SampleRequest, SampleRound } from './types'
 
@@ -142,7 +142,7 @@ export function techPackContent(input: TechPackInput) {
   const facts: Array<[string, string]> = [
     ['Sample No', request.number],
     ['Title', request.title],
-    ['Buyer', request.customer?.name ?? 'Internal development'],
+    ['Buyer', request.customer?.name ?? IN_HOUSE_LABEL],
     ['Brand', request.brand.name],
     ['Buyer ref', orDash(request.buyerRef)],
     ['Buyer style', orDash(request.buyerStyleRef)],

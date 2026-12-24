@@ -58,6 +58,7 @@ import {
   groupEntry,
   groupOf,
   groupStanding,
+  IN_HOUSE_LABEL,
   openingStep,
   roundIdFor,
   SAMPLE_GROUPS,
@@ -475,7 +476,7 @@ export function SampleWorkspace({
               </span>
             </div>
             <p className="text-muted-foreground mt-1 text-sm">
-              {request.customer?.name ?? 'Internal development'} · {request.brand.name} · Owner{' '}
+              {request.customer?.name ?? IN_HOUSE_LABEL} · {request.brand.name} · Owner{' '}
               {request.owner}
               {request.requiredAt ? ` · Due ${formatDate(request.requiredAt)}` : ''}
             </p>
@@ -748,7 +749,7 @@ export function SampleWorkspace({
                   <Section icon={FileText} title="Request">
                     <dl className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
                       <InfoRow label="Request no." value={<span className="font-mono">{request.number}</span>} />
-                      <InfoRow label="Buyer" value={request.customer?.name ?? 'Internal development'} />
+                      <InfoRow label="Buyer" value={request.customer?.name ?? IN_HOUSE_LABEL} />
                       <InfoRow label="Brand" value={request.brand.name} />
                       <InfoRow label="Sampling owner" value={request.owner} />
                       <InfoRow
@@ -2274,7 +2275,7 @@ function requestChangeValue(key: string, raw: unknown, lookups: Lookups) {
   // Values are as the event recorded them: text, or nothing.
   const value = typeof raw === 'string' ? raw : null
   if (key === 'customerId')
-    return lookups.customers.find((c) => c.id === value)?.name ?? value ?? 'Internal development'
+    return lookups.customers.find((c) => c.id === value)?.name ?? value ?? IN_HOUSE_LABEL
   if (key === 'brandId') return lookups.brands.find((b) => b.id === value)?.name ?? value ?? '—'
   return value || '—'
 }

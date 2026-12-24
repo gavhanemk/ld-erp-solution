@@ -147,7 +147,7 @@ export const sampleInclude = {
       billingPincode: true,
     },
   },
-  brand: { select: { id: true, name: true } },
+  brand: { select: { id: true, name: true, type: true } },
   style: { select: sampleStyleSelect },
   rounds: {
     orderBy: { revision: 'desc' as const },
@@ -2769,7 +2769,7 @@ export async function sampleLookups(tx: Tx) {
       select: { id: true, name: true },
       orderBy: { name: 'asc' },
     }),
-    tx.brand.findMany({ where: { isActive: true }, select: { id: true, name: true } }),
+    tx.brand.findMany({ where: { isActive: true }, select: { id: true, name: true, type: true } }),
     tx.style.findMany({
       where: { isActive: true },
       select: {

@@ -7,7 +7,16 @@ import { SuggestInput } from '@/components/ui/SuggestInput'
 import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
 import { FORM_GRID_3 } from './spec/parts'
-import { distinctValues } from './samplingFlow'
+import {
+  brandsFor,
+  distinctValues,
+  IN_HOUSE_LABEL,
+  partyFields,
+  partyProblem,
+  sampleForOf,
+  type BrandChoice,
+  type SampleFor,
+} from './samplingFlow'
 import type { Lookups, SampleRequest } from './types'
 
 export interface RequestEdits {
@@ -31,18 +40,21 @@ export interface RequestEdits {
  * suggests what the Styles master already uses, so the same season is not
  * typed three ways; the garment is picked from the same Garment Type list as
  * the style form (16 Dec 2026). Once the request has its style, the style holds
- * season and garment: shown here, changed with Edit style.
+ * season and garment: shown here, changed with Edit style. An in-house sample
+ * has no buyer, so no buyer style reference (LD-559).
  */
 export function TechPackFields({
   lookups,
   value,
   onChange,
   fromStyle = null,
+  hideBuyerStyleRef = false,
 }: {
   lookups: Lookups
   value: { buyerStyleRef: string; season: string; garmentCategory: string }
   onChange: (key: 'buyerStyleRef' | 'season' | 'garmentCategory', text: string) => void
   fromStyle?: { code: string; season: string | null; category: string | null } | null
+  hideBuyerStyleRef?: boolean
 }) {
   const garments = lookups.garmentTypes ?? []
   const word = value.garmentCategory.trim()
@@ -50,15 +62,17 @@ export function TechPackFields({
   const styleNote = fromStyle ? `From style ${fromStyle.code}. Change them with Edit style.` : ''
   return (
     <>
-      <Field label="Buyer style reference">
-        <input
-          className="form-input"
-          maxLength={100}
-          placeholder="e.g. BY-SS27-014"
-          value={value.buyerStyleRef}
-          onChange={(e) => onChange('buyerStyleRef', e.target.value)}
-        />
-      </Field>
+      {!hideBuyerStyleRef && (
+        <Field label="Buyer style reference">
+          <input
+            className="form-input"
+            maxLength={100}
+            placeholder="e.g. BY-SS27-014"
+            value={value.buyerStyleRef}
+            onChange={(e) => onChange('buyerStyleRef', e.target.value)}
+          />
+        </Field>
+      )}
       <Field label="Season" hint={styleNote || undefined}>
         {fromStyle ? (
           <input className="form-input" readOnly value={fromStyle.season ?? ''} placeholder="—" aria-label="Season, from the style" />
@@ -99,6 +113,55 @@ export function TechPackFields({
     </>
   )
 }
+/**
+ * Who the sample is for, asked first (LD-559, 24 Dec 2026): our own
+ * development (no buyer), or a client or party's. Shared by New sample request
+ * and Edit request details.
+ */
+export function SampleForChoice({
+  value,
+  onChange,
+  disabled = false,
+}: {
+  value: SampleFor
+  onChange: (next: SampleFor) => void
+  disabled?: boolean
+}) {
+  return (
+    <div className="block min-w-0">
+      <span className="form-label">
+        Sample for
+        <span className="ml-0.5 text-red-400" aria-label="required">
+          *
+        </span>
+      </span>
+      <div className="border-border bg-secondary flex w-fit gap-1 rounded-lg border p-1" role="radiogroup" aria-label="Sample for">
+        {(
+          [
+            ['IN_HOUSE', IN_HOUSE_LABEL],
+            ['CLIENT', 'Client or party'],
+          ] as const
+        ).map(([k, label]) => (
+          <button
+            key={k}
+            type="button"
+            role="radio"
+            aria-checked={value === k}
+            disabled={disabled}
+            className={
+              value === k
+                ? 'bg-primary text-primary-foreground rounded-lg px-3 py-1 text-xs font-semibold'
+                : 'text-muted-foreground rounded-lg px-3 py-1 text-xs'
+            }
+            onClick={() => onChange(k)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
 export function SampleRequestEditor({
   request,
   lookups,
@@ -128,14 +191,33 @@ export function SampleRequestEditor({
     garmentCategory: (request.style ? request.style.category : request.garmentCategory) ?? '',
     reason: '',
   })
+  const [sampleFor, setSampleFor] = useState<SampleFor>(() => sampleForOf(request.customerId)),
+    [problem, setProblem] = useState('')
   const set = <K extends keyof RequestEdits>(key: K, value: RequestEdits[K]) =>
     setDraft((d) => ({ ...d, [key]: value }))
   const identityLocked = request.rounds.some((r) => r.state !== 'DRAFT')
   // A style belongs to one brand, so the brand waits until the style is off.
   const styleSelected = !!request.styleId || request.rounds.some((r) => !!r.specification.styleId)
-  const brands = lookups.brands.some((b) => b.id === request.brandId)
+  const allBrands: BrandChoice[] = lookups.brands.some((b) => b.id === request.brandId)
     ? lookups.brands
-    : [...lookups.brands, { id: request.brandId, name: request.brand.name }]
+    : [...lookups.brands, { id: request.brandId, name: request.brand.name, type: request.brand.type }]
+  // In-house offers our own brands; the request's saved brand stays offered,
+  // so an older in-house request with an outside brand can still be edited.
+  const brandsOf = (f: SampleFor) => {
+    const offered = brandsFor(allBrands, f)
+    return offered.some((b) => b.id === request.brandId)
+      ? offered
+      : [...offered, ...allBrands.filter((b) => b.id === request.brandId)]
+  }
+  const brands = brandsOf(sampleFor)
+  const choose = (next: SampleFor) => {
+    setSampleFor(next)
+    setProblem('')
+    if (!brandsOf(next).some((b) => b.id === draft.brandId)) set('brandId', request.brandId)
+  }
+  const client = sampleFor === 'CLIENT'
+  // Saving in-house drops what only a client sample has: said before Save.
+  const clears = !client && !!(request.customerId || request.buyerRef || request.buyerStyleRef)
   const buyers =
     !request.customerId || lookups.customers.some((c) => c.id === request.customerId)
       ? lookups.customers
@@ -149,7 +231,7 @@ export function SampleRequestEditor({
       title="Edit request details"
       subtitle={`${request.number} · the changes and your reason are kept in the history`}
       busy={busy}
-      error={error}
+      error={problem || error}
       onClose={close}
       primary={
         <button type="submit" form="edit-sample-request" className="btn-primary" disabled={busy}>
@@ -166,7 +248,10 @@ export function SampleRequestEditor({
         id="edit-sample-request"
         onSubmit={async (e) => {
           e.preventDefault()
-          const saved = await save(draft)
+          const missing = partyProblem(sampleFor, draft.customerId ?? '')
+          setProblem(missing)
+          if (missing) return
+          const saved = await save(partyFields(sampleFor, draft))
           if (saved) close()
         }}
       >
@@ -180,17 +265,7 @@ export function SampleRequestEditor({
                   : 'Buyer and brand may be corrected before the first release.'}
             </p>
             <div className={FORM_GRID_3}>
-              <div className="md:col-span-2">
-                <Field label="Request title" required>
-                  <input
-                    className="form-input"
-                    required
-                    maxLength={150}
-                    value={draft.title}
-                    onChange={(e) => set('title', e.target.value)}
-                  />
-                </Field>
-              </div>
+              <SampleForChoice value={sampleFor} onChange={choose} disabled={identityLocked} />
               <Field label="Brand" required>
                 <SmartSelect
                   className="form-input"
@@ -205,29 +280,44 @@ export function SampleRequestEditor({
                   ))}
                 </SmartSelect>
               </Field>
-              <Field label="Buyer">
-                <SmartSelect
-                  className="form-input"
-                  disabled={identityLocked}
-                  value={draft.customerId ?? ''}
-                  onChange={(e) => set('customerId', e.target.value || null)}
-                >
-                  <option value="">Internal development</option>
-                  {buyers.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </SmartSelect>
-              </Field>
-              <Field label="Buyer reference">
-                <input
-                  className="form-input"
-                  maxLength={150}
-                  value={draft.buyerRef}
-                  onChange={(e) => set('buyerRef', e.target.value)}
-                />
-              </Field>
+              {client && (
+                <Field label="Buyer" required>
+                  <SmartSelect
+                    className="form-input"
+                    disabled={identityLocked}
+                    value={draft.customerId ?? ''}
+                    onChange={(e) => set('customerId', e.target.value || null)}
+                  >
+                    <option value="">Pick the buyer</option>
+                    {buyers.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </Field>
+              )}
+              <div className="md:col-span-2">
+                <Field label="Request title" required>
+                  <input
+                    className="form-input"
+                    required
+                    maxLength={150}
+                    value={draft.title}
+                    onChange={(e) => set('title', e.target.value)}
+                  />
+                </Field>
+              </div>
+              {client && (
+                <Field label="Buyer reference">
+                  <input
+                    className="form-input"
+                    maxLength={150}
+                    value={draft.buyerRef}
+                    onChange={(e) => set('buyerRef', e.target.value)}
+                  />
+                </Field>
+              )}
             </div>
           </Section>
           <Section icon={FileText} title="From the tech pack">
@@ -237,6 +327,7 @@ export function SampleRequestEditor({
                 value={draft}
                 onChange={(key, text) => set(key, text)}
                 fromStyle={request.style}
+                hideBuyerStyleRef={!client}
               />
             </div>
           </Section>
@@ -260,7 +351,7 @@ export function SampleRequestEditor({
                 />
               </Field>
               <div className="col-span-full">
-                <Field label="Buyer brief & design references" required>
+                <Field label={client ? 'Buyer brief & design references' : 'Brief & design references'} required>
                   <textarea
                     className="form-input"
                     required
@@ -286,6 +377,9 @@ export function SampleRequestEditor({
               />
             </Field>
           </Section>
+          {clears && (
+            <p className="text-sm text-amber-500">Saving clears the buyer, buyer reference and buyer style reference.</p>
+          )}
         </fieldset>
       </form>
     </FormFrame>

@@ -28,6 +28,7 @@ import {
   sizesInUse,
   totalPieces,
   type SampleAttachment,
+  type BrandType,
   type SampleItemOption,
   type SampleMaterialType,
   type SampleRequestStyle,
@@ -2013,4 +2014,36 @@ export function lookupsCache<T>(read: () => Promise<T>, freshMs = 30_000) {
       if (held !== null) held = change(held)
     },
   }
+}
+
+/*
+ * In-house or for a client (LD-559, 24 Dec 2026). Many samples are our own
+ * development, with no buyer: a request with no buyer is in-house, as it has
+ * always been stored (customerId null). An in-house sample is made under one
+ * of our own brands, so its Brand list leaves out customers' outside brands.
+ */
+export const IN_HOUSE_LABEL = 'In-house'
+export type SampleFor = 'IN_HOUSE' | 'CLIENT'
+export type BrandChoice = { id: string; name: string; type?: BrandType }
+export function sampleForOf(customerId: string | null | undefined): SampleFor {
+  return customerId?.trim() ? 'CLIENT' : 'IN_HOUSE'
+}
+/** The brands a request may pick: our own for in-house (a brand with no type counts as ours), all of them for a client. */
+export function brandsFor(brands: BrandChoice[], sampleFor: SampleFor): BrandChoice[] {
+  return sampleFor === 'IN_HOUSE' ? brands.filter((b) => b.type !== 'CUSTOM') : brands
+}
+/** The picked brand while it is still offered; otherwise none, so Save asks for one. */
+export function keptBrand(brandId: string, brands: BrandChoice[], sampleFor: SampleFor): string {
+  return brandsFor(brands, sampleFor).some((b) => b.id === brandId) ? brandId : ''
+}
+/** What stops Save on the party: a client sample needs its buyer. */
+export function partyProblem(sampleFor: SampleFor, customerId: string): string {
+  return sampleFor === 'CLIENT' && !customerId.trim() ? 'Pick the buyer, or choose In-house.' : ''
+}
+/** What is saved for the party: an in-house sample has no buyer, buyer reference or buyer style reference. */
+export function partyFields<T extends { customerId: string | null; buyerRef: string; buyerStyleRef: string }>(
+  sampleFor: SampleFor,
+  fields: T
+): T {
+  return sampleFor === 'IN_HOUSE' ? { ...fields, customerId: null, buyerRef: '', buyerStyleRef: '' } : fields
 }

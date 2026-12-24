@@ -28,11 +28,16 @@ import { Section } from '@/components/purchase/Section'
 import { DeleteOrderDialog, type DeleteChoice } from '@/components/purchase/DeleteOrderDialog'
 import { Field } from './SampleSpecEditor'
 import { FORM_GRID_3 } from './spec/parts'
-import { SampleRequestEditor, TechPackFields } from './SampleRequestEditor'
+import { SampleForChoice, SampleRequestEditor, TechPackFields } from './SampleRequestEditor'
 import { ColumnsButton } from '@/components/tables/ColumnsButton'
 import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import {
+  brandsFor,
+  IN_HOUSE_LABEL,
   isLate,
+  keptBrand,
+  partyFields,
+  partyProblem,
   REGISTER_COLUMNS,
   REGISTER_HIDDEN_BY_DEFAULT,
   registerNextAction,
@@ -41,6 +46,7 @@ import {
   sampleHref,
   stateBadge,
   STYLE_NOT_MADE,
+  type SampleFor,
 } from './samplingFlow'
 import type { SampleRequest, Lookups } from './types'
 import { sampleLookups } from './sampleLookups'
@@ -388,7 +394,7 @@ function Register({ view }: { view: RegisterView }) {
           </span>
         )
       case 'buyer':
-        return r.customer?.name ?? <span className="text-muted-foreground">Internal development</span>
+        return r.customer?.name ?? <span className="text-muted-foreground">{IN_HOUSE_LABEL}</span>
       case 'brand':
         return r.brand.name
       case 'buyerRef':
@@ -736,6 +742,8 @@ function CreateRequest({
   done: (r: SampleRequest) => void
 }) {
   const [clientKey] = useState(() => crypto.randomUUID()),
+    // Asked first (LD-559): our own development has no buyer, and only our own brands.
+    [sampleFor, setSampleFor] = useState<SampleFor>('IN_HOUSE'),
     [title, setTitle] = useState(''),
     [customerId, setCustomer] = useState(''),
     [brandId, setBrand] = useState(''),
@@ -746,21 +754,29 @@ function CreateRequest({
     [techPack, setTechPack] = useState({ buyerStyleRef: '', season: '', garmentCategory: '' }),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const client = sampleFor === 'CLIENT'
+  const choose = (next: SampleFor) => {
+    setSampleFor(next)
+    // An outside brand does not stay on an in-house sample: Save then asks for one.
+    setBrand(keptBrand(brandId, lookups.brands, next))
+    setError('')
+  }
   const save = async () => {
     setError('')
     setBusy(true)
     try {
+      const party = partyFields(sampleFor, { customerId: customerId || null, buyerRef, buyerStyleRef: techPack.buyerStyleRef })
       const r = await api.post<{ data: SampleRequest }>('/sampling', {
         clientKey,
         title,
-        customerId: customerId || null,
+        customerId: party.customerId,
         brandId,
         owner,
-        buyerRef,
+        buyerRef: party.buyerRef,
         brief,
         requiredAt: requiredAt || null,
         // Optional words from the tech pack; an empty box is saved as nothing.
-        buyerStyleRef: techPack.buyerStyleRef.trim() || null,
+        buyerStyleRef: party.buyerStyleRef.trim() || null,
         season: techPack.season.trim() || null,
         garmentCategory: techPack.garmentCategory.trim() || null,
       })
@@ -798,12 +814,40 @@ function CreateRequest({
             setError('Choose a brand for this request.')
             return
           }
+          const missing = partyProblem(sampleFor, customerId)
+          if (missing) {
+            setError(missing)
+            return
+          }
           void save()
         }}
       >
         <fieldset disabled={busy} className="space-y-3">
           <Section icon={Building2} title="Buyer & request">
             <div className={FORM_GRID_3}>
+              <SampleForChoice value={sampleFor} onChange={choose} />
+              <Field label="Brand" required>
+                <SmartSelect className="form-input" value={brandId} onChange={(e) => setBrand(e.target.value)}>
+                  <option value="">Pick brand</option>
+                  {brandsFor(lookups.brands, sampleFor).map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.name}
+                    </option>
+                  ))}
+                </SmartSelect>
+              </Field>
+              {client && (
+                <Field label="Buyer" required>
+                  <SmartSelect className="form-input" value={customerId} onChange={(e) => setCustomer(e.target.value)}>
+                    <option value="">Pick the buyer</option>
+                    {lookups.customers.map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.name}
+                      </option>
+                    ))}
+                  </SmartSelect>
+                </Field>
+              )}
               <div className="md:col-span-2">
                 <Field label="Request title" required>
                   <input
@@ -816,34 +860,16 @@ function CreateRequest({
                   />
                 </Field>
               </div>
-              <Field label="Brand" required>
-                <SmartSelect className="form-input" value={brandId} onChange={(e) => setBrand(e.target.value)}>
-                  <option value="">Pick brand</option>
-                  {lookups.brands.map((x) => (
-                    <option key={x.id} value={x.id}>
-                      {x.name}
-                    </option>
-                  ))}
-                </SmartSelect>
-              </Field>
-              <Field label="Buyer">
-                <SmartSelect className="form-input" value={customerId} onChange={(e) => setCustomer(e.target.value)}>
-                  <option value="">Internal development</option>
-                  {lookups.customers.map((x) => (
-                    <option key={x.id} value={x.id}>
-                      {x.name}
-                    </option>
-                  ))}
-                </SmartSelect>
-              </Field>
-              <Field label="Buyer reference">
-                <input
-                  className="form-input"
-                  placeholder="e.g. PO or mail reference"
-                  value={buyerRef}
-                  onChange={(e) => setBuyerRef(e.target.value)}
-                />
-              </Field>
+              {client && (
+                <Field label="Buyer reference">
+                  <input
+                    className="form-input"
+                    placeholder="e.g. PO or mail reference"
+                    value={buyerRef}
+                    onChange={(e) => setBuyerRef(e.target.value)}
+                  />
+                </Field>
+              )}
             </div>
           </Section>
           <Section icon={FileText} title="From the tech pack">
@@ -852,6 +878,7 @@ function CreateRequest({
                 lookups={lookups}
                 value={techPack}
                 onChange={(key, text) => setTechPack((t) => ({ ...t, [key]: text }))}
+                hideBuyerStyleRef={!client}
               />
             </div>
           </Section>
@@ -876,16 +903,17 @@ function CreateRequest({
                 />
               </Field>
               <div className="col-span-full">
-                <Field
-                  label="Buyer brief & design references"
-                  required
-                >
+                <Field label={client ? 'Buyer brief & design references' : 'Brief & design references'} required>
                   <textarea
                     className="form-input"
                     rows={4}
                     required
                     maxLength={4000}
-                    placeholder="e.g. What does the buyer need? Design references and specific instructions."
+                    placeholder={
+                      client
+                        ? 'e.g. What does the buyer need? Design references and specific instructions.'
+                        : 'e.g. What should the sample show? Design references and specific instructions.'
+                    }
                     value={brief}
                     onChange={(e) => setBrief(e.target.value)}
                   />

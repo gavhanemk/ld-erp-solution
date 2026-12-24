@@ -225,7 +225,7 @@ export function SampleNeedsDialog({
           />
           {/* No buyer means the mill's own development sample, which is
             worth saying in words rather than leaving the heading blank. */}
-          <span className="text-foreground text-sm font-semibold">{f.customerName ?? 'Internal development'}</span>
+          <span className="text-foreground text-sm font-semibold">{f.customerName ?? 'In-house'}</span>
           {f.title && <span className="text-muted-foreground truncate text-xs">{f.title}</span>}
         </label>
         <span className="text-xs">
