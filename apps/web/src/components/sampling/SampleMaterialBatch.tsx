@@ -1,6 +1,7 @@
 'use client'
 import { useEffect, useState } from 'react'
 import { PackageOpen } from 'lucide-react'
+import { perPieceAverage } from '@ld-erp/shared'
 import { api, apiErrorMessage } from '@/lib/api'
 import { itemShade } from '@/lib/items'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -361,7 +362,8 @@ export function UseAllWindow({
                           {(+m.qtyPerPiece > 0 || p.planned) && (
                             <span className="text-muted-foreground block text-xs">
                               {[
-                                +m.qtyPerPiece > 0 ? `planned ${+m.qtyPerPiece} ${unit}/pc` : '',
+                                // Planned a piece is the average, wastage included: an older line's too (LD-559).
+                                +m.qtyPerPiece > 0 ? `planned ${perPieceAverage(+m.qtyPerPiece, +m.wastagePct)} ${unit}/pc` : '',
                                 p.planned ? 'on planned pieces' : '',
                               ]
                                 .filter(Boolean)

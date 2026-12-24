@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { Layers, Plus } from 'lucide-react'
 import {
+  perPieceAverage,
   piecesFor,
   SAMPLE_MATERIAL_SOURCE_LABEL,
   SAMPLE_MATERIAL_SOURCES,
@@ -41,10 +42,19 @@ type Update = (change: (d: SpecDraft) => SpecDraft) => void
 
 /** Three places, as the store counts it: 12.5, 0.125. */
 const qty3 = (n: number) => String(Math.round(n * 1000) / 1000)
+/**
+ * What one piece uses, wastage included (LD-559, 24 Dec 2026): the quantity as typed, or, for an older line that
+ * still carries a wastage %, its average. Typing a new figure replaces both: the average is the line's quantity
+ * and its wastage goes (the quantity the round needs is the same, worked out by the shared arithmetic).
+ */
+const avgText = (l: EditLine) =>
+  Number(l.wastagePct) > 0 && l.qtyPerPiece.trim() !== ''
+    ? String(perPieceAverage(Number(l.qtyPerPiece), Number(l.wastagePct)))
+    : l.qtyPerPiece
 
 /**
  * The sample BOM, laid out as the BOM master's components grid: one line per
- * part and material, with how much one piece takes and the wastage. What the
+ * part and material, with how much one piece takes, wastage included (Avg / pc). What the
  * round needs of it is worked out from the colour × size grid (every colour,
  * or the line's own colour) by the shared arithmetic the server keeps; typing
  * it by hand needs a reason. Lines keep their own row once saved, so a
@@ -175,7 +185,7 @@ export function MaterialsTab({
         )}
         <div data-grid className="border-border bg-card overflow-x-auto rounded-lg border">
           <table
-            className="w-full min-w-[1660px] table-fixed text-sm"
+            className="w-full min-w-[1564px] table-fixed text-sm"
             onKeyDownCapture={sameBoxOnLine}
           >
             <colgroup>
@@ -186,7 +196,6 @@ export function MaterialsTab({
               <col className="w-40" />
               <col className="w-28" />
               <col className="w-14" />
-              <col className="w-24" />
               <col className="w-44" />
               <col className="w-36" />
               <col className="w-28" />
@@ -204,9 +213,10 @@ export function MaterialsTab({
                 <th className={TH} title="Who draws it from the store; blank is the item’s own">
                   Department
                 </th>
-                <th className={cn(TH, 'text-right')}>Qty / pc</th>
+                <th className={cn(TH, 'text-right')} title="What one piece uses, wastage included.">
+                  Avg / pc
+                </th>
                 <th className={TH}>Unit</th>
-                <th className={cn(TH, 'text-right')}>Wastage %</th>
                 <th className={cn(TH, 'text-right')}>Required</th>
                 <th className={TH}>Source</th>
                 <th className={cn(TH, 'text-right')}>
@@ -350,26 +360,16 @@ export function MaterialsTab({
                           !!l.itemId && !(Number(l.qtyPerPiece) > 0) && 'border-accent'
                         )}
                         placeholder="0"
-                        value={l.qtyPerPiece}
-                        onValueChange={(v) => setLine(l.key, { qtyPerPiece: limitDecimals(v, 4) })}
+                        value={avgText(l)}
+                        // What is typed is the average; an older line's wastage goes with it.
+                        onValueChange={(v) => setLine(l.key, { qtyPerPiece: limitDecimals(v, 4), wastagePct: '' })}
                         disabled={fromBom}
-                        aria-label={`Line ${i + 1} quantity per piece${unit ? `, in ${unit}` : ''}`}
+                        title="What one piece uses, wastage included."
+                        aria-label={`Line ${i + 1} average per piece${unit ? `, in ${unit}` : ''}`}
                       />
                     </td>
                     <td className="text-muted-foreground px-1.5 py-2 text-xs leading-5">
                       {unit || '—'}
-                    </td>
-                    <td className="px-1.5 py-1.5">
-                      <StepInput
-                        decimals
-                        max={100}
-                        className={cn(CELL, 'w-full text-right tabular-nums')}
-                        placeholder="0"
-                        value={l.wastagePct}
-                        onValueChange={(v) => setLine(l.key, { wastagePct: limitDecimals(v, 2) })}
-                        disabled={fromBom}
-                        aria-label={`Line ${i + 1} wastage percent`}
-                      />
                     </td>
                     <td className="px-1.5 py-1.5">
                       <div className="space-y-1">
@@ -394,7 +394,7 @@ export function MaterialsTab({
                             className={READOUT}
                             title={
                               line
-                                ? `${plural(pieces, 'piece')}${l.colour ? ` of ${l.colour}` : ''} × ${l.qtyPerPiece || 0}${unit ? ` ${unit}` : ''}${Number(l.wastagePct) > 0 ? ` and ${l.wastagePct}% wastage` : ''}`
+                                ? `${plural(pieces, 'piece')}${l.colour ? ` of ${l.colour}` : ''} × ${avgText(l) || 0}${unit ? ` ${unit}` : ''}`
                                 : undefined
                             }
                           >
@@ -528,7 +528,7 @@ export function MaterialsTab({
               })}
               {!draft.lines.length && (
                 <tr>
-                  <td colSpan={13} className="text-muted-foreground px-3 py-4 text-center text-sm">
+                  <td colSpan={12} className="text-muted-foreground px-3 py-4 text-center text-sm">
                     No materials yet. Add the fabric, trims and packing the tech pack lists, one
                     line for each part and material.
                   </td>
@@ -537,7 +537,7 @@ export function MaterialsTab({
             </tbody>
             <tfoot>
               <tr className="bg-primary/5">
-                <td colSpan={8} className="text-primary py-2.5 pl-3 pr-2 text-sm font-medium">
+                <td colSpan={7} className="text-primary py-2.5 pl-3 pr-2 text-sm font-medium">
                   {plural(spec.materials.length, 'line')}
                   {cost.unrated > 0 && (
                     <span className="text-muted-foreground font-normal">

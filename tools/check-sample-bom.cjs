@@ -40,7 +40,173 @@ const check = (label, fn) => {
 const stamp = String(Date.now()).slice(-6)
 const zz = (name) => `ZZ ${stamp} ${name}`
 
+// ── Avg / pc instead of Waste % on a sample's BOM (LD-559, owner 24 Dec 2026) ──
+// Pure: no database. The helper is run; the screens are read as source text.
+const readSrc = (p) => fs.readFileSync(path.join(__dirname, '..', p), 'utf8')
+// The text of every call of `name(` with its parentheses balanced; a `function name(` is not a call.
+const callsOf = (src, name) => {
+  const out = []
+  for (let at = src.indexOf(name + '('); at >= 0; at = src.indexOf(name + '(', at + 1)) {
+    if (/function\s+$/.test(src.slice(Math.max(0, at - 12), at))) continue
+    let depth = 0
+    let end = at + name.length
+    for (; end < src.length; end++) {
+      if (src[end] === '(') depth++
+      else if (src[end] === ')' && --depth === 0) break
+    }
+    out.push(src.slice(at, end + 1))
+  }
+  return out
+}
+// A module-level function of a .tsx file, run on its own with `inject` in scope.
+const functionOf = (src, name, inject) => {
+  const found = src.match(new RegExp(`\\nfunction ${name}\\([\\s\\S]*?\\n}\\r?\\n`))
+  assert.ok(found, `${name} is a function of its own`)
+  const js = require('typescript').transpileModule(found[0] + `\nmodule.exports = ${name}`, {
+    compilerOptions: { module: require('typescript').ModuleKind.CommonJS, target: require('typescript').ScriptTarget.ES2022 },
+  }).outputText
+  const mod = { exports: {} }
+  // Our own source, run alone in this realm (so its objects compare equal) with only what it is given in scope.
+  require('node:vm').runInThisContext(`(function (module, ${Object.keys(inject).join(', ')}) {${js}\n})`)(mod, ...Object.values(inject))
+  return mod.exports
+}
+const BOM_FORM = 'apps/web/src/components/masters/BomFormDialog.tsx'
+function averageChecks() {
+  const shared = require('@ld-erp/shared')
+  const { perPieceAverage } = shared
+  check('perPieceAverage: what one piece uses, wastage included, to 4 places', () => {
+    assert.equal(typeof perPieceAverage, 'function')
+    assert.equal(perPieceAverage(1.25, 8), 1.35)
+    assert.equal(perPieceAverage(2, 0), 2)
+    // 1.1 × 1.1 is 1.2100000000000002 in floating point.
+    assert.equal(perPieceAverage(1.1, 10), 1.21)
+    assert.equal(perPieceAverage(1, 33.3333), 1.3333)
+    // 0.0128125 to four places.
+    assert.equal(perPieceAverage(0.0125, 2.5), 0.0128)
+  })
+  check('perPieceAverage: a missing, negative or unreadable wastage is none, and it is never NaN', () => {
+    for (const w of [undefined, null, -5, NaN, Infinity, '8x']) assert.equal(perPieceAverage(1, w), 1, String(w))
+    for (const q of [undefined, null, NaN, Infinity]) {
+      const got = perPieceAverage(q, 8)
+      assert.equal(Number.isNaN(got), false)
+      assert.equal(got, 0)
+    }
+    assert.equal(perPieceAverage(undefined, undefined), 0)
+  })
+  check('the shared average is the arithmetic the server plans a line with', () => {
+    // 5 pieces of a line at 1.25 with 8% wastage need 6.75 either way: pieces × the average.
+    const spec = { colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 5 }] }] }
+    const line = { colour: null, qtyPerPiece: 1.25, wastagePct: 8 }
+    assert.equal(Math.round(shared.piecesFor(spec, null) * perPieceAverage(1.25, 8) * 1000) / 1000, shared.lineRequiredQty(line, spec))
+  })
+  check('the BOM form: a sample BOM asks Avg / pc and no Waste %, a bulk BOM keeps Qty / pc and Waste %', () => {
+    const src = readSrc(BOM_FORM)
+    // A sample's BOM: opened for a sample, a released round's own record, or any BOM of a style still in sampling.
+    const is = src.match(/\nfunction isSampleBomOf\([\s\S]*?\n}\r?\n/)
+    assert.ok(is, 'isSampleBomOf says what a sample BOM is')
+    assert.match(is[0], /forSample/)
+    assert.match(is[0], /sampleRecord/)
+    assert.match(is[0], /stage === 'DEVELOPMENT'/)
+    assert.match(src, /const sampleBom = isSampleBomOf\(forSample, /)
+    // Avg / pc where the quantity is asked: the all-colours card and the by-colour table.
+    assert.ok((src.match(/sampleBom \? 'Avg \/ pc' : 'Qty \/ pc'/g) ?? []).length >= 2, 'Avg / pc in the card and the table')
+    // What it means, for the merchandiser.
+    assert.match(src, /What one piece uses, wastage included\./)
+    // Waste % is still asked of a bulk BOM, in the card and the table, and only there.
+    const spots = [...src.matchAll(/Waste %/g)]
+    assert.ok(spots.length >= 2, 'a bulk BOM still has Waste %')
+    for (const s of spots) assert.match(src.slice(Math.max(0, s.index - 260), s.index), /!sampleBom/, 'every Waste % is behind a sample check')
+    const boxes = callsOf(src, 'wasteBox')
+    assert.ok(boxes.length >= 2, 'the Waste box is used by the card and the table')
+    for (const c of boxes) assert.match(src.slice(Math.max(0, src.indexOf(c) - 260), src.indexOf(c)), /!sampleBom/, 'every Waste box is behind a sample check')
+    // No gap where it was: the table's column and its spans follow.
+    assert.match(src, /!sampleBom && <col className="w-\[84px\]"/)
+    assert.doesNotMatch(src, /colSpan=\{8\}/)
+  })
+  check('the BOM form folds waste into the average on every load into a sample BOM', () => {
+    const src = readSrc(BOM_FORM)
+    const loads = callsOf(src, 'toEditLines')
+    assert.equal(loads.length, 3, 'the record, a BOM copied from, a copy window')
+    for (const c of loads) assert.match(c, /\b(sampleBom|opening)\b/, c.slice(0, 80))
+    const fold = functionOf(src, 'asAverageLine', { perPieceAverage })
+    const line = (qty, waste, sizes = []) => ({
+      rowKey: 1,
+      wastageText: '8',
+      qtyPerUnit: qty,
+      unitCost: '90',
+      colors: ['White'],
+      carried: { component: 'Body', wastagePercent: waste, notes: 'n', sizes },
+    })
+    const old = fold(line('1.25', 8, [{ sizeId: 'l', qtyPerUnit: 1.5 }, { sizeId: 's', qtyPerUnit: 1 }]))
+    assert.equal(old.qtyPerUnit, '1.35')
+    assert.equal(old.carried.wastagePercent, 0)
+    assert.deepEqual(old.carried.sizes, [{ sizeId: 'l', qtyPerUnit: 1.62 }, { sizeId: 's', qtyPerUnit: 1.08 }])
+    assert.deepEqual([old.carried.component, old.carried.notes, old.unitCost, old.colors], ['Body', 'n', '90', ['White']])
+    // The quantity the sample needs does not change: 1.25 × 1.08 is the average × 1.
+    assert.equal(Number(old.qtyPerUnit), Number((1.25 * 1.08).toFixed(4)))
+    // A line with no waste is left exactly as it was; a blank quantity has nothing to gross up.
+    const plain = line('2', 0)
+    assert.equal(fold(plain), plain)
+    const blank = fold(line('', 8))
+    assert.equal(blank.qtyPerUnit, '')
+    assert.equal(blank.carried.wastagePercent, 0)
+  })
+  check('the sampling screens and prints show Avg / pc worked out by the shared helper, and no Wastage column', () => {
+    const screens = {
+      'Specification → Materials': 'apps/web/src/components/sampling/spec/MaterialsTab.tsx',
+      'the read-only specification': 'apps/web/src/components/sampling/SampleWorkspace.tsx',
+      'the tech pack table': 'apps/web/src/components/sampling/techPack.ts',
+      'the tech pack PDF pages': 'apps/web/src/components/sampling/techPackPages.ts',
+      'the printed sample record': 'apps/web/src/app/(print)/print/sample/[id]/page.tsx',
+    }
+    for (const [what, file] of Object.entries(screens)) {
+      const src = readSrc(file)
+      assert.match(src, /Avg \/ pc/, `${what} says Avg / pc`)
+      assert.match(src, /perPieceAverage\(/, `${what} works the average out with the shared helper`)
+      assert.doesNotMatch(src, /['">]Wastage( %)?['"<]/, `${what} has no Wastage column`)
+    }
+    // Record what was used: planned a piece is the average, older lines with waste included.
+    assert.match(readSrc('apps/web/src/components/sampling/SampleMaterialBatch.tsx'), /planned \$\{perPieceAverage\(/)
+  })
+  check('the tech pack reads Avg / pc, with no Wastage column, in both its tables', () => {
+    const techPack = require('../apps/web/src/components/sampling/techPack.ts')
+    const pages = require('../apps/web/src/components/sampling/techPackPages.ts')
+    const sizes = [{ id: 'm', code: 'M' }]
+    const line = {
+      component: 'Body', itemId: 'fab', colour: null, departmentId: null, qtyPerPiece: 1.25, wastagePct: 8,
+      requiredQty: 0, requiredOverride: false, overrideReason: '', source: 'PURCHASE', estRate: null, remarks: '',
+    }
+    const specification = shared.normaliseSpec({ colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }] }], materials: [line] })
+    const lookups = { sizes, items: [{ id: 'fab', code: 'FAB-1', name: 'Poplin', uom: { symbol: 'm' } }], operations: [], departments: [], contractors: [], jobWorkers: [] }
+    const request = { number: 'SMP-1', title: 'Shirt', customer: { name: 'Buyer' }, brand: { name: 'Brand' }, buyerRef: '', buyerStyleRef: '', season: '', garmentCategory: '', owner: '', requiredAt: null, style: null }
+    const content = techPack.techPackContent({ request, round: { revision: 1, specification, materials: [] }, lookups, madeBy: 'A', madeOn: new Date(0) })
+    const table = content.tables.find((t) => t.title === 'Materials and trims')
+    assert.deepEqual(table.head, ['Part', 'Material', 'Colour', 'Avg / pc', 'Required', 'Source'])
+    assert.equal(table.widths.length, table.head.length)
+    assert.equal(table.rows[0].length, table.head.length)
+    assert.equal(table.rows[0][3], '1.35')
+    const section = pages
+      .techPackPages({
+        request,
+        round: { revision: 1, specification },
+        lookups,
+        content: shared.emptyTechPackContent(),
+        colours: [],
+        materials: [{ revision: 1, line: specification.materials[0], colour: null }],
+        pictures: {},
+      })
+      .find((p) => p.section === 'materials')
+    const pageTable = section.tables[0]
+    assert.equal(pageTable.head.includes('Wastage'), false)
+    assert.equal(pageTable.head[4], 'Avg / pc')
+    assert.equal(pageTable.widths.length, pageTable.head.length)
+    assert.equal(pageTable.rows[0].length, pageTable.head.length)
+    assert.equal(pageTable.rows[0][4], '1.35 m')
+  })
+}
+
 async function main() {
+  averageChecks()
   const [{ db: dbName }] = await db.$queryRaw`SELECT current_database() AS db`
   assert.equal(dbName, 'lderp_sampling')
   const api = express()

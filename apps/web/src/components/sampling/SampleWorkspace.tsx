@@ -24,6 +24,7 @@ import {
   colourOutcomes,
   handoverReady,
   lineRequiredQty,
+  perPieceAverage,
   type SampleCloseOutKind,
   type SampleItemOption,
   type SampleNeed,
@@ -1916,8 +1917,9 @@ function SpecView({ round, lookups }: { round: SampleRound; lookups: Lookups }) 
               <th>Part</th>
               <th>Material</th>
               <th>Colour</th>
-              <th className="text-right">Per piece</th>
-              <th className="text-right">Wastage</th>
+              <th className="text-right" title="What one piece uses, wastage included.">
+                Avg / pc
+              </th>
               <th className="text-right">Required</th>
               <th>Source</th>
               <th className="text-right">Expected rate</th>
@@ -1941,10 +1943,7 @@ function SpecView({ round, lookups }: { round: SampleRound; lookups: Lookups }) 
                     </td>
                     <td>{lineColour(l.colour)}</td>
                     <td className="text-right tabular-nums">
-                      {l.qtyPerPiece ? figure(l.qtyPerPiece) : '—'}
-                    </td>
-                    <td className="text-right tabular-nums">
-                      {l.wastagePct ? `${figure(l.wastagePct)}%` : '—'}
+                      {l.qtyPerPiece ? figure(perPieceAverage(l.qtyPerPiece, l.wastagePct)) : '—'}
                     </td>
                     <td className="whitespace-nowrap text-right tabular-nums">
                       {figure(lineRequiredQty(l, s))}{' '}
@@ -1967,7 +1966,7 @@ function SpecView({ round, lookups }: { round: SampleRound; lookups: Lookups }) 
               })
             ) : (
               <tr>
-                <td colSpan={8} className="text-muted-foreground">
+                <td colSpan={7} className="text-muted-foreground">
                   No materials yet.
                 </td>
               </tr>

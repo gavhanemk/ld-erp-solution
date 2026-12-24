@@ -48,6 +48,7 @@ import {
   Split,
   type LucideIcon,
 } from 'lucide-react'
+import { perPieceAverage } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { fetchEveryPage } from '@/lib/export'
@@ -531,8 +532,9 @@ const materialsKey = (ls: EditLine[], baseSizeId = '', routingId = '', colours: 
  * fabric, process and part. Any other line is a material of its own, as every
  * line of an older BOM is. `colourOf` maps a line's colours onto this BOM's
  * (a BOM copied from); a line left with none of them becomes common, on its own.
+ * `average` is for a sample's BOM (LD-559): each line comes in at its average.
  */
-function toEditLines(saved: BomLine[], colourOf?: (colors: string[]) => string[]): EditLine[] {
+function toEditLines(saved: BomLine[], colourOf?: (colors: string[]) => string[], average = false): EditLine[] {
   const groups = new Map<string, string>()
   const groupFor = (key: string) => {
     const known = groups.get(key)
@@ -552,7 +554,7 @@ function toEditLines(saved: BomLine[], colourOf?: (colors: string[]) => string[]
           : colors.length
             ? groupFor(`c:${(l.componentItem?.code ?? l.componentItemId).split('/')[0]}|${l.departmentId ?? ''}|${(l.component ?? '').trim().toLowerCase()}`)
             : newGroup()
-    return {
+    const line: EditLine = {
       rowKey: nextRowKey++,
       group,
       // Filled from the item once the item list is in.
@@ -571,7 +573,39 @@ function toEditLines(saved: BomLine[], colourOf?: (colors: string[]) => string[]
       colors,
       contrast: l.contrast ?? false,
     }
+    return average ? asAverageLine(line) : line
   })
+}
+
+/**
+ * A sample's BOM (LD-559, owner 24 Dec 2026): one opened from its sample (`forSample`), a released round's own
+ * record, or any BOM of a style still in sampling (a draft opened from Masters, or a new version made of a record).
+ * It asks for Avg / pc, with the wastage in it, and has no waste box of its own. A production BOM is none of these.
+ */
+function isSampleBomOf(forSample: boolean, bom?: Pick<Bom, 'sampleRecord' | 'style'> | null): boolean {
+  return forSample || !!bom?.sampleRecord || bom?.style?.stage === 'DEVELOPMENT'
+}
+
+/**
+ * A sample line as the merchandiser quotes it: what one piece uses, wastage included, so the line carries none.
+ * An older line that has a waste % opens with its quantity, and each size's, grossed up by it. The quantity the
+ * sample needs is the same; saving stores the average at 0%. A line with no waste is returned as it is.
+ */
+function asAverageLine(l: EditLine): EditLine {
+  const waste = l.carried.wastagePercent
+  if (!(waste > 0)) return l
+  const qty = Number(l.qtyPerUnit)
+  return {
+    ...l,
+    // Nothing typed yet, or nothing readable: nothing to gross up.
+    qtyPerUnit: l.qtyPerUnit.trim() !== '' && Number.isFinite(qty) ? String(perPieceAverage(qty, waste)) : l.qtyPerUnit,
+    wastageText: undefined,
+    carried: {
+      ...l.carried,
+      wastagePercent: 0,
+      sizes: l.carried.sizes.map((z) => ({ ...z, qtyPerUnit: perPieceAverage(z.qtyPerUnit, waste) })),
+    },
+  }
 }
 
 /** The labour, job work and overheads as they would be saved. */
@@ -860,6 +894,8 @@ function BomFormWindow({
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
 
   const isEdit = Boolean(current)
+  // A sample's BOM asks Avg / pc and has no waste box (LD-559). The BOM the window was opened on, else the one just saved.
+  const sampleBom = isSampleBomOf(forSample, record ?? current)
   /** Retired: kept for the record, changed no more. */
   const frozen = Boolean(current && current.status === 'OBSOLETE')
   /**
@@ -894,7 +930,9 @@ function BomFormWindow({
     defaultedFor.current = ''
     setNotes(record?.notes ?? '')
     setAddedKey(null)
-    const startLines: EditLine[] = record?.lines?.length ? toEditLines(record.lines) : [emptyLine()]
+    // A sample's lines open at their average, an older line's waste folded into it (LD-559).
+    const opening = isSampleBomOf(forSample, record)
+    const startLines: EditLine[] = record?.lines?.length ? toEditLines(record.lines, undefined, opening) : [emptyLine()]
     // A saved BOM opens as a list of its materials, each opened to change it; a new one on its first.
     setOpenGroups(new Set(record?.lines?.length ? [] : [startLines[0].group]))
     setPicked(new Set())
@@ -2025,7 +2063,7 @@ function BomFormWindow({
       // Another colour's fabric on this colour's line: it would be planned and cut from it. A trim of another colour is only a check.
       else if (wrong.length && !l.contrast)
         issues.push({ group: g, text: `${label}: ${it?.code} is ${itemColour(it)} — pick ${wrong.join(' and ')}'s own ${isFabricItem(it) ? 'fabric' : 'item'}, or tick Contrast if it is on purpose`, stops: isFabricItem(it) })
-      else if (!p.hasQty) issues.push({ group: g, text: `${label}: no quantity per piece`, stops: true })
+      else if (!p.hasQty) issues.push({ group: g, text: `${label}: no ${sampleBom ? 'average' : 'quantity'} per piece`, stops: true })
       else if (p.needsRate) issues.push({ group: g, text: `${label}: no rate, and the item has no standard rate`, stops: false })
       // A colour the BOM is not for (a Blue check on Lavender): worth a look, but it saves.
       const other = otherColourOf(l)
@@ -2225,7 +2263,7 @@ function BomFormWindow({
       return undefined
     }
     const itemOf = (id: string) => itemsById.get(id) ?? theirs.get(id) ?? variantOf(id)
-    const base = toEditLines(source.lines ?? [])
+    const base = toEditLines(source.lines ?? [], undefined, sampleBom)
     const order: string[] = []
     for (const l of base) if (!order.includes(l.group)) order.push(l.group)
     const out: EditLine[] = []
@@ -2315,7 +2353,7 @@ function BomFormWindow({
       const kept = own.map((c) => mine.get(colourKey(c))).filter((c): c is string => !!c)
       if (own.length && !kept.length) recoloured++
       return kept
-    })
+    }, sampleBom)
     setLines(copied.length ? copied : [blankLine()])
     setOpenGroups(new Set())
     setPicked(new Set())
@@ -2819,8 +2857,16 @@ function BomFormWindow({
           className={cn(field, 'text-right tabular-nums', unit && 'pr-10', p.needsQty && 'border-accent')}
           value={l.qtyPerUnit}
           disabled={frozen}
-          aria-label={`${label} quantity per piece${unit ? `, in ${unit}` : ''}`}
-          title={p.needsQty ? 'Enter how much one piece uses' : undefined}
+          aria-label={`${label} ${sampleBom ? 'average' : 'quantity'} per piece${unit ? `, in ${unit}` : ''}`}
+          title={
+            p.needsQty
+              ? sampleBom
+                ? 'Enter how much one piece uses, wastage included'
+                : 'Enter how much one piece uses'
+              : sampleBom
+                ? 'What one piece uses, wastage included.'
+                : undefined
+          }
           onValueChange={(v) => setLine(l.rowKey, { qtyPerUnit: v })}
         />
         {unit && <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-xs text-muted-foreground">{unit}</span>}
@@ -2887,7 +2933,7 @@ function BomFormWindow({
     return (
       <div className="rounded-lg bg-secondary/30 p-3">
         <p className="mb-2 text-xs text-muted-foreground">
-          Quantity per piece by size. A size left blank uses the base size&apos;s {l.qtyPerUnit || '—'} {p.unit}.
+          {sampleBom ? 'Average' : 'Quantity'} per piece by size. A size left blank uses the base size&apos;s {l.qtyPerUnit || '—'} {p.unit}.
         </p>
         <div className="flex flex-wrap gap-2">
           {styleSizes.map((z) => {
@@ -2948,15 +2994,16 @@ function BomFormWindow({
         </div>
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-12" data-grid-row>
           <div className="col-span-2 min-w-0 lg:col-span-3">{labelled('Process', processBox(g, l, name))}</div>
-          <div className="min-w-0 lg:col-span-3">{labelled('Qty / pc', qtyBox(l, name, p))}</div>
-          <div className="min-w-0 lg:col-span-2">{labelled('Waste %', wasteBox(l, name))}</div>
-          <div className="min-w-0 lg:col-span-2">{labelled('Rate (₹)', rateBox(l, name, p))}</div>
-          <div className="min-w-0 lg:col-span-2">
+          <div className="min-w-0 lg:col-span-3">{labelled(sampleBom ? 'Avg / pc' : 'Qty / pc', qtyBox(l, name, p))}</div>
+          {!sampleBom && <div className="min-w-0 lg:col-span-2">{labelled('Waste %', wasteBox(l, name))}</div>}
+          {/* A sample's row has no waste box, so its Rate and Cost take that width: no gap in the row. */}
+          <div className={cn('min-w-0', sampleBom ? 'lg:col-span-3' : 'lg:col-span-2')}>{labelled('Rate (₹)', rateBox(l, name, p))}</div>
+          <div className={cn('min-w-0', sampleBom ? 'lg:col-span-3' : 'lg:col-span-2')}>
             {labelled(
               'Cost / pc',
               <div
                 className="bom-figure flex h-9 items-center justify-end rounded-lg border border-border bg-secondary/50 px-3 text-sm font-bold text-foreground"
-                title={p.wastage > 0 ? `Quantity × rate, with ${p.wastage}% waste` : 'Quantity × rate'}
+                title={sampleBom ? 'Avg × rate' : p.wastage > 0 ? `Quantity × rate, with ${p.wastage}% waste` : 'Quantity × rate'}
                 data-material-cost
               >
                 {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
@@ -3157,7 +3204,7 @@ function BomFormWindow({
             )}
           </td>
           <td className="px-2.5 py-2.5 align-middle">{qtyBox(l, label, p)}</td>
-          <td className="px-2.5 py-2.5 align-middle">{wasteBox(l, label)}</td>
+          {!sampleBom && <td className="px-2.5 py-2.5 align-middle">{wasteBox(l, label)}</td>}
           <td className="px-2.5 py-2.5 align-middle">{rateBox(l, label, p)}</td>
           <td className="bom-figure whitespace-nowrap px-2.5 py-2.5 text-right align-middle text-sm font-bold text-foreground">
             {p.hasItem && p.hasQty ? formatRupees(p.cost) : '—'}
@@ -3224,7 +3271,7 @@ function BomFormWindow({
         </tr>
         {sized && sizesOpen.has(l.rowKey) && (
           <tr className="border-b border-border/50" data-grid-row="sizes">
-            <td colSpan={8} className="px-3 pb-3 pt-1">
+            <td colSpan={sampleBom ? 7 : 8} className="px-3 pb-3 pt-1">
               {sizesPanel(l, label, p)}
             </td>
           </tr>
@@ -3280,8 +3327,8 @@ function BomFormWindow({
               decimals
               step={0.01}
               className={cn(field, 'h-8 w-24 py-1 text-right text-xs')}
-              placeholder="qty / pc"
-              aria-label="Quantity for the selected lines"
+              placeholder={sampleBom ? 'avg / pc' : 'qty / pc'}
+              aria-label={sampleBom ? 'Average for the selected lines' : 'Quantity for the selected lines'}
               value={applyQty}
               onValueChange={setApplyQty}
             />
@@ -3353,7 +3400,7 @@ function BomFormWindow({
               <col className="w-28" />
               <col />
               <col className="w-[104px]" />
-              <col className="w-[84px]" />
+              {!sampleBom && <col className="w-[84px]" />}
               <col className="w-[128px]" />
               <col className="w-[96px]" />
               <col className="w-10" />
@@ -3378,10 +3425,14 @@ function BomFormWindow({
                 </th>
                 <th className={cn(th, 'text-left')}>Colours</th>
                 <th className={cn(th, 'text-left')}>Item</th>
-                <th className={cn(th, 'text-right')}>Qty / pc</th>
-                <th className={cn(th, 'text-right')} title="Fabric lost in cutting (or any making loss), on top of what one piece uses">
-                  Waste %
+                <th className={cn(th, 'text-right')} title={sampleBom ? 'What one piece uses, wastage included.' : undefined}>
+                  {sampleBom ? 'Avg / pc' : 'Qty / pc'}
                 </th>
+                {!sampleBom && (
+                  <th className={cn(th, 'text-right')} title="Fabric lost in cutting (or any making loss), on top of what one piece uses">
+                    Waste %
+                  </th>
+                )}
                 <th className={cn(th, 'text-right')}>Rate (₹)</th>
                 <th className={cn(th, 'text-right')}>Cost / pc</th>
                 <th className={cn(th, 'pr-3')}>
@@ -3392,7 +3443,7 @@ function BomFormWindow({
             <tbody data-grid data-grid-arrows data-grid-end="next">
               {shownLs.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-3 py-3 text-center text-xs text-muted-foreground">
+                  <td colSpan={sampleBom ? 7 : 8} className="px-3 py-3 text-center text-xs text-muted-foreground">
                     {view.missing && !view.find.trim() ? 'Nothing missing: every colour line has its item and quantity.' : 'No colour matches.'}
                   </td>
                 </tr>

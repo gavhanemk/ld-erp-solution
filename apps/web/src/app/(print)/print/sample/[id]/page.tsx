@@ -19,6 +19,7 @@ import {
   STYLE_STAGE_LABEL,
   lineRequiredQty,
   normaliseDecision,
+  perPieceAverage,
   normaliseQc,
   SAMPLE_COLOUR_RESULT_LABEL,
   SAMPLE_DISPATCH_MODE_LABEL,
@@ -471,12 +472,12 @@ function SpecBlock({ round, lookups }: { round: SampleRound; lookups: Lookups })
           title={`Materials · ${plural(s.materials.length, 'line')}`}
           columns={[
             { key: 'part', head: 'Part', width: '11%' },
-            { key: 'material', head: 'Material', width: '22%' },
-            { key: 'colour', head: 'Colour', width: '10%' },
-            { key: 'perPiece', head: 'Qty / pc', align: 'right', width: '9%' },
-            { key: 'wastage', head: 'Wastage', align: 'right', width: '8%' },
-            { key: 'required', head: 'Required', align: 'right', width: '15%' },
-            { key: 'source', head: 'Source', width: '13%' },
+            { key: 'material', head: 'Material', width: '26%' },
+            { key: 'colour', head: 'Colour', width: '11%' },
+            // What one piece uses, wastage included (LD-559).
+            { key: 'perPiece', head: 'Avg / pc', align: 'right', width: '10%' },
+            { key: 'required', head: 'Required', align: 'right', width: '16%' },
+            { key: 'source', head: 'Source', width: '14%' },
             { key: 'rate', head: 'Est. rate ₹', align: 'right', width: '12%' },
           ]}
           rows={s.materials.map((l) => {
@@ -491,8 +492,7 @@ function SpecBlock({ round, lookups }: { round: SampleRound; lookups: Lookups })
                 </>
               ),
               colour: lineColour(l.colour),
-              perPiece: l.qtyPerPiece ? figure(l.qtyPerPiece) : '—',
-              wastage: l.wastagePct ? `${figure(l.wastagePct)}%` : '—',
+              perPiece: l.qtyPerPiece ? figure(perPieceAverage(l.qtyPerPiece, l.wastagePct)) : '—',
               required: (
                 <>
                   {qty(lineRequiredQty(l, s))} {it.uom}
