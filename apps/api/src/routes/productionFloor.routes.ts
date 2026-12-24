@@ -1148,12 +1148,18 @@ router.get('/employees', requirePermission(MODULE, 'view'), async (_req, res) =>
   res.json({ success: true, data })
 })
 
-router.get('/contractors', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/contractors', requirePermission(MODULE, 'view'), async (req: AuthRequest, res) => {
   const stepId = text(req.query.stepId)
   const step = stepId ? await prisma.mOStep.findUnique({ where: { id: stepId }, select: { operationId: true, contractor: { select: { id: true, name: true } } } }) : null
   const operationId = text(req.query.operationId) ?? step?.operationId
   if (!operationId) throw new AppError('Say which process', 400, 'NO_PROCESS')
-  res.json({ success: true, data: await contractorsFor(prisma, operationId), planned: step?.contractor ?? null })
+  const [data, process] = await Promise.all([contractorsFor(prisma, operationId), prisma.operation.findUnique({ where: { id: operationId }, select: { name: true } })])
+  // Every other contractor in use too, after the process's own (24 Dec 2026, the owner: "pick another contractor
+  // responsible for fusing"). Not to a contractor's own login: it sees only its own name.
+  const others = req.user?.contractorId
+    ? []
+    : await prisma.contractor.findMany({ where: { isActive: true, id: { notIn: data.map((c) => c.id) } }, select: { id: true, name: true }, orderBy: { name: 'asc' } })
+  res.json({ success: true, data, others, operationId, process: process?.name ?? null, planned: step?.contractor ?? null })
 })
 
 /**
