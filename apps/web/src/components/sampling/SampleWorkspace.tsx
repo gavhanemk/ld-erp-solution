@@ -136,7 +136,7 @@ export function SampleWorkspace({
   // Bumped when the style changes, so the draft specification reopens as the
   // server refitted it rather than as it was on screen.
   const [specEpoch, setSpecEpoch] = useState(0)
-  // The part of the draft specification to unfold and scroll to, asked for by the tech pack window (LD-559).
+  // The part of the draft specification to unfold and scroll to, asked for by the tech pack window (LD-559); held until the editor has shown it.
   const [reveal, setReveal] = useState<{ key: SpecTab; n: number } | null>(null)
   // The version every action is sent with. Read from here, not from the
   // request on screen: several files are filed one after another, each
@@ -202,8 +202,9 @@ export function SampleWorkspace({
   const makingSteps = round.stages.length
     ? made.map((s) => ({ name: s.name, done: s.complete }))
     : round.specification.route.map((s) => ({ name: s.name, done: false }))
-  const changeRound = (id: string) => {
-    if (dirty && !window.confirm('Discard the unsaved specification changes?')) return
+  /** Shows another round; false when unsaved specification changes were kept instead. */
+  const changeRound = (id: string): boolean => {
+    if (dirty && !window.confirm('Discard the unsaved specification changes?')) return false
     setDirty(false)
     setSelected(id)
     setRecording('')
@@ -217,15 +218,19 @@ export function SampleWorkspace({
     setError('')
     setMessage('')
     setWarnings([])
+    return true
   }
   /**
-   * The tech pack's Open Specification buttons (LD-559): the Technical step, with that part unfolded.
-   * A specification shown to read (SpecView: released, not the latest round, or no right to edit) has no
-   * parts to unfold, so only the step is shown.
+   * The tech pack's Open Specification buttons (LD-559): the latest round's Technical step, with that part
+   * unfolded. The tech pack is the latest round's, so a round shown before is changed for it first (which asks
+   * about unsaved changes itself). A latest round whose specification is read only (SpecView: released, or no
+   * right to edit) has no parts to unfold, so only its step is shown.
    */
   const openSpec = (part: SpecTab) => {
+    const newest = request.rounds[0]
+    if (newest.id !== round.id && !changeRound(newest.id)) return
     setTab('Technical')
-    if (round.state === 'DRAFT' && edit && latest) setReveal({ key: part, n: Date.now() })
+    if (newest.state === 'DRAFT' && edit) setReveal({ key: part, n: Date.now() })
   }
   /**
    * One action on the request, with the latest version, and the warnings the
@@ -855,6 +860,7 @@ export function SampleWorkspace({
                     busy={busy}
                     onDirtyChange={setDirty}
                     reveal={reveal}
+                    onRevealed={() => setReveal(null)}
                     save={async (s) => {
                       const updated = await act('SAVE_DRAFT', s)
                       return updated?.rounds.find((r) => r.id === round.id)?.specification ?? null

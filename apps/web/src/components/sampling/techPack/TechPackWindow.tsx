@@ -128,6 +128,8 @@ export function TechPackWindow({
   lookups,
   canEdit,
   canAttach,
+  canChange,
+  closedReason,
   held,
   post,
   onClose,
@@ -139,8 +141,12 @@ export function TechPackWindow({
   lookups: Lookups
   /** Whoever may make or edit a sample, on a request that is not cancelled. */
   canEdit: boolean
-  /** Whoever may add files to the request (sampling edit, open): a picture to upload, and construction to change. */
+  /** Whoever may add files to the request (sampling edit, and the request open): a picture to upload. */
   canAttach: boolean
+  /** The right to edit samples, apart from whether the request is still open: construction's reason starts from it. */
+  canChange: boolean
+  /** Why the request's files are closed (cancelled, handed over); empty while it is open. */
+  closedReason: string
   /** Why Make PDF waits, and construction cannot be changed: unsaved specification changes behind. */
   held: string
   post: (action: string, data: unknown, roundId?: string) => Promise<SampleRequest>
@@ -230,8 +236,11 @@ export function TechPackWindow({
   const readOnly = !canEdit || !!busy
   const set = (change: (c: TechPackContent) => TechPackContent) => setContent((c) => (c ? change(c) : c))
   const spec = useMemo(() => normaliseSpec(round.specification), [round.specification])
-  // Construction is changed here only where its save cannot clash with anything.
-  const lock = constructionLock({ canEdit: canAttach, roundState: round.state, revision: round.revision, specHeld: !!held })
+  // Construction is changed here only where its save cannot clash with anything. Someone with the right is never
+  // told they lack it: a released round says it is fixed, and a closed request with a draft round says why it is closed.
+  const lock =
+    constructionLock({ canEdit: canChange, roundState: round.state, revision: round.revision, specHeld: !!held }) ??
+    (canAttach ? null : closedReason || 'Construction cannot be changed on this request.')
   const savedConstruction = useMemo(
     () => ({ rows: spec.constructionRows.map((r, i): ConstructionEditRow => ({ ...r, key: `spec-${i}` })), notes: spec.construction }),
     [spec]
@@ -407,25 +416,32 @@ export function TechPackWindow({
     onSave: () => void saveConstruction(),
   }
 
+  /** Says a refusal in the window's error line, which is above the first card: the body is scrolled up to it. */
+  const showError = (message: string) => {
+    setError(message)
+    const body = top.current?.closest('.sheet-body')
+    if (body) body.scrollTo({ top: 0, behavior: 'smooth' })
+    else top.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
   /** A picture for a sketch: into the sample's Files as Files does, then a sketch on it. */
   const uploadPicture = async (file: File) => {
     setError('')
     setNote('')
     const full = filesFullText(files.filter((f) => !f.techPack))
-    if (full) return setError(full)
+    if (full) return showError(full)
     setUploading(true)
     try {
       const sent = await sendSampleFile(request.id, file)
       const updated = await post('ATTACH', { fileName: sent.fileName, storagePath: sent.storagePath }, round.id)
       const added = updated.attachments?.find((a) => a.storagePath === sent.storagePath)
-      if (!added || !isPicture(added)) return setError(`${sent.fileName} was added to Files, but a sketch cannot show it. Upload a JPG or PNG picture.`)
+      if (!added || !isPicture(added)) return showError(`${sent.fileName} was added to Files, but a sketch cannot show it. Upload a JPG or PNG picture.`)
       if ((latest.current?.sketches.length ?? 0) >= TECH_PACK_MAX_SKETCHES) {
         setNote(`Picture added to Files. The tech pack already has ${TECH_PACK_MAX_SKETCHES} sketches, so none was added for it.`)
         return
       }
       set((c) => (c.sketches.length >= TECH_PACK_MAX_SKETCHES ? c : { ...c, sketches: [...c.sketches, sketchOn(added.id, c.sketches.length)] }))
     } catch (e) {
-      setError(apiErrorMessage(e, 'The picture could not be added. Try again.'))
+      showError(apiErrorMessage(e, 'The picture could not be added. Try again.'))
     } finally {
       setUploading(false)
     }

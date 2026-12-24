@@ -3995,8 +3995,19 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.match(win, /constructionChanged \? 'Save the construction first/)
     // It can be saved only where it is not locked, and Upload picture is given only to whoever may attach.
     assert.match(win, /if \(!typed \|\| lock !== null\) return/)
-    assert.match(win, /constructionLock\(\{ canEdit: canAttach, roundState: round\.state, revision: round\.revision, specHeld: !!held \}\)/)
+    // The reason starts from the right to edit, never from "files are open": someone who may edit is never told they may not.
+    assert.match(win, /constructionLock\(\{ canEdit: canChange, roundState: round\.state, revision: round\.revision, specHeld: !!held \}\)/)
+    assert.doesNotMatch(win, /canEdit: canAttach/)
+    assert.match(win, /\(canAttach \? null : closedReason \|\|/) // a closed request with a draft round says why it is closed
+    // The order when several apply: the right, then the round, then the specification behind.
+    assert.equal(flow.constructionLock({ canEdit: false, roundState: 'RELEASED', revision: 2, specHeld: true }), 'Changing construction needs the right to edit samples.')
+    assert.equal(flow.constructionLock({ canEdit: true, roundState: 'RELEASED', revision: 2, specHeld: true }), 'Fixed for round 2; start a new round to change it.')
     assert.match(win, /onUpload=\{canAttach \? uploadPicture : undefined\}/)
+    // A refused upload is shown at the window's error line, which is scrolled into view.
+    assert.match(win, /const showError = \(message: string\) => \{\s*setError\(message\)\s*const body = top\.current\?\.closest\('\.sheet-body'\)\s*if \(body\) body\.scrollTo\(\{ top: 0, behavior: 'smooth' \}\)/)
+    assert.match(win, /if \(full\) return showError\(full\)/)
+    assert.match(win, /showError\(apiErrorMessage\(e, 'The picture could not be added\. Try again\.'\)\)/)
+    assert.doesNotMatch(win, /setError\(apiErrorMessage\(e, 'The picture could not be added/)
     assert.match(win, /sendSampleFile\(request\.id, file\)/)
     assert.match(win, /post\('ATTACH', \{ fileName: sent\.fileName, storagePath: sent\.storagePath \}, round\.id\)/)
     // The three fed sections and construction each open their own part.
@@ -4006,17 +4017,29 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.match(parts, /\{!readOnly && \(\s*<div className="flex flex-wrap items-center gap-2">\s*<button[\s\S]*?<Plus size=\{14\} \/> Add sketch[\s\S]*?\{onUpload && \([\s\S]*?Upload picture/)
     assert.match(parts, /accept="image\/\*"/)
     assert.match(parts, /Add a picture here or in Files to use it\./)
-    // The workspace switches to the Technical step, and unfolds the part only where there is an editor.
+    // With rows, the bill of materials still says it is the sample's BOM.
+    assert.match(parts, /<FromSpec part="Materials" source="the sample’s BOM"/)
+    assert.match(parts, /From \{source\}\. Change it in Specification → \{part\}\./)
+    // The workspace goes to the latest round first (its round change asks about unsaved edits itself), switches to
+    // the Technical step, and unfolds the part only where that round's specification has an editor.
     const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
-    assert.match(ws, /const openSpec = \(part: SpecTab\) => \{\s*setTab\('Technical'\)\s*if \(round\.state === 'DRAFT' && edit && latest\) setReveal\(\{ key: part, n: Date\.now\(\) \}\)/)
+    assert.match(ws, /const changeRound = \(id: string\): boolean => \{\s*if \(dirty && !window\.confirm\('Discard the unsaved specification changes\?'\)\) return false/)
+    assert.match(ws, /const openSpec = \(part: SpecTab\) => \{\s*const newest = request\.rounds\[0\]\s*if \(newest\.id !== round\.id && !changeRound\(newest\.id\)\) return\s*setTab\('Technical'\)\s*if \(newest\.state === 'DRAFT' && edit\) setReveal\(\{ key: part, n: Date\.now\(\) \}\)/)
     assert.match(ws, /onOpenSpec=\{openSpec\}/)
     assert.match(ws, /reveal=\{reveal\}/)
+    assert.match(ws, /onRevealed=\{\(\) => setReveal\(null\)\}/)
     const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
     assert.match(files, /canAttach=\{open\}/)
+    assert.match(files, /canChange=\{canEdit\}/) // the right itself, not "open"
+    assert.match(files, /closedReason=\{closedReason\}/)
     assert.match(files, /onSpecSaved=\{\(updated\) => onFilled\(updated\)\}/)
     assert.match(files, /onOpenSpec=\{onOpenSpec\}/)
-    // The editor does not show an old request again when it is reopened after a save.
-    assert.match(readSrc('apps/web/src/components/sampling/SampleSpecEditor.tsx'), /const revealed = useRef\(reveal\?\.n \?\? 0\)/)
+    // The editor shows a reveal whenever one is set, as it opens too (the round was just switched), and says it was
+    // shown so the page lets it go: a reopening after a save has none to show again.
+    const editor = readSrc('apps/web/src/components/sampling/SampleSpecEditor.tsx')
+    assert.match(editor, /useEffect\(\(\) => \{\s*if \(!reveal\) return\s*const key = reveal\.key\s*setOpen\(\(was\) => new Set\(\[\.\.\.was, key\]\)\)/)
+    assert.match(editor, /onRevealed\?\.\(\)/)
+    assert.doesNotMatch(editor, /revealed = useRef/)
   })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {

@@ -270,8 +270,11 @@ export function SampleFiles({
             request={request}
             lookups={lookups}
             canEdit={techPackEdit}
-            // Whoever may add files here: a picture to upload, and construction to change.
+            // Whoever may add files here (the right, and the request open): a picture to upload.
             canAttach={open}
+            // The right to edit alone, and why the request is closed: they give the reason construction is fixed.
+            canChange={canEdit}
+            closedReason={closedReason}
             held={held}
             post={post}
             onSpecSaved={(updated) => onFilled(updated)}

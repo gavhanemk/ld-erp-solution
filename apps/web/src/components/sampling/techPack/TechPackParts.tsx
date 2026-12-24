@@ -54,9 +54,9 @@ const OpenSpec = ({ part, onOpen }: { part: string; onOpen: () => void }) => (
     Open Specification → {part}
   </button>
 )
-const FromSpec = ({ part, onOpen }: { part: string; onOpen?: () => void }) => (
+const FromSpec = ({ part, onOpen, source = 'the sample’s specification' }: { part: string; onOpen?: () => void; source?: string }) => (
   <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-    <p className="text-muted-foreground text-xs">From the sample’s specification. Change it in Specification → {part}.</p>
+    <p className="text-muted-foreground text-xs">From {source}. Change it in Specification → {part}.</p>
     {onOpen && <OpenSpec part={part} onOpen={onOpen} />}
   </div>
 )
@@ -458,7 +458,8 @@ export function MaterialsPart({
   const shown = table.head.slice(0, -2)
   return (
     <div className="space-y-2">
-      <FromSpec part="Materials" onOpen={onOpen} />
+      {/* The bill of materials is the sample's BOM (LD-559), said with rows as without. */}
+      <FromSpec part="Materials" source="the sample’s BOM" onOpen={onOpen} />
       <div className="border-border overflow-x-auto rounded-lg border">
         <table className="w-full min-w-max text-sm">
           <thead className="bg-secondary/60">
