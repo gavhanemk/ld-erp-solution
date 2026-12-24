@@ -64,7 +64,7 @@ export const PLACE: Record<WipBucket, string> = {
   TRANSIT: 'on the way to',
   WIP: 'in hand at',
   DONE: 'done at',
-  REWORK: 'in rework at',
+  REWORK: 'under repair at',
   DAMAGED: 'damaged at',
   REJECTED: 'rejected at',
   SHORT: 'short at',

@@ -7,7 +7,7 @@ import { CuttingSheet } from './CuttingSheet'
 import { StageSheet } from './StageSheet'
 import { useJobCard } from './useFlow'
 import { RouteStrip } from './RouteStrip'
-import { isCheck, pcs } from './types'
+import { isCheck, pcs, type SheetIntent } from './types'
 import { moCustomer } from '@/components/production/moCustomer'
 import { moWithRef } from '@/components/production/moRef'
 
@@ -20,10 +20,13 @@ import { moWithRef } from '@/components/production/moRef'
 export function SheetView({
   jobCardId,
   stepId,
+  intent,
   onClose,
   onChanged,
 }: {
   jobCardId: string
+  /** What a link asks of the stage it opens at (Step 6). */
+  intent?: SheetIntent
   /** The stage to open at; the first one with work waiting when left out. */
   stepId?: string | null
   onClose: () => void
@@ -110,9 +113,9 @@ export function SheetView({
             <p className="text-muted-foreground text-sm">{d.mo.moNumber} has no stages yet. Load them on the manufacturing order once its materials are issued.</p>
           ) : step ? (
             step.kind === 'CUTTING' ? (
-              <CuttingSheet key={step.id} d={d} step={step} onChanged={changed} />
+              <CuttingSheet key={step.id} d={d} step={step} onChanged={changed} intent={step.id === stepId ? intent : undefined} />
             ) : (
-              <StageSheet key={step.id} d={d} step={step} onChanged={changed} />
+              <StageSheet key={step.id} d={d} step={step} onChanged={changed} intent={step.id === stepId ? intent : undefined} />
             )
           ) : null}
         </>

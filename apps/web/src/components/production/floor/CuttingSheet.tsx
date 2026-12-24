@@ -15,7 +15,7 @@ import { LayFabricDialog } from './LayFabricDialog'
 import { SendOnDialog } from './SendOnDialog'
 import { ConfirmStickersDialog } from './ConfirmStickersDialog'
 import { MoDetailsDialog } from '../MoDetailsDialog'
-import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobCardCutting, type JobCardDetail } from './types'
+import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobCardCutting, type JobCardDetail, type SheetIntent } from './types'
 
 /**
  * The cutting sheet of one job card: what the order wants by size, what has
@@ -30,7 +30,7 @@ import { fabricName, fabricQty, fabricRecordLines, pcs, type FlowStep, type JobC
  */
 
 type Open =
-  | { kind: 'issue' }
+  | { kind: 'issue'; replace?: NonNullable<SheetIntent['replace']> }
   /** Confirm the stickers by scanning them once stuck on (Step 1, 24 Dec 2026). */
   | { kind: 'confirm' }
   /** Its one Receive cut window: by roll, in total, or with other colours cut together (ReceiveCutDialog). */
@@ -66,8 +66,8 @@ const m3 = (n: number) => n.toLocaleString('en-IN', { maximumFractionDigits: 3 }
 const openWindow = (url: string) => window.open(url, '_blank', 'noopener')
 const day = (iso: string) => iso.slice(0, 10)
 
-export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void }) {
-  const [open, setOpen] = useState<Open | null>(null)
+export function CuttingSheet({ d, step, onChanged, intent }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void; intent?: SheetIntent }) {
+  const [open, setOpen] = useState<Open | null>(intent?.replace ? { kind: 'issue', replace: intent.replace } : null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [tab, setTab] = useState<'sizes' | 'lays' | 'days'>('sizes')
@@ -557,7 +557,7 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
         </div>
       </section>
 
-      {open?.kind === 'issue' && <CutterIssueDialog d={d} onClose={() => setOpen(null)} onSaved={done} />}
+      {open?.kind === 'issue' && <CutterIssueDialog d={d} replaces={open.replace} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'confirm' && (
         <ConfirmStickersDialog
           moId={d.mo.id}

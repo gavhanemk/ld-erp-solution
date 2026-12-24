@@ -5621,6 +5621,9 @@ model CuttingOrder {
   /// itself and on a cutting received in one go.
   receiptOfId     String?
   receiptOf       CuttingOrder?      @relation("CuttingReceipts", fields: [receiptOfId], references: [id])
+  /// A replacement cut (Step 6, 24 Dec 2026): the bundle whose rejected pieces it cuts again, and how many.
+  replacesBundleId String?
+  replacesQty      Int?
   receipts        CuttingOrder[]     @relation("CuttingReceipts")
 
   bundles   ProductionBundle[]
@@ -5958,6 +5961,8 @@ model ProductionBundle {
   moLine         MOLine             @relation(fields: [moLineId], references: [id], onDelete: Cascade)
   cuttingOrderId String
   cuttingOrder   CuttingOrder       @relation(fields: [cuttingOrderId], references: [id], onDelete: Cascade)
+  /// Cut again for another bundle's rejected pieces (Step 6, 24 Dec 2026): that bundle. Its pieces stay rejected.
+  replacesId     String?
   sizeId         String?
   size           Size?              @relation("BundleSize", fields: [sizeId], references: [id])
   /// Pieces tied into it when it was made.

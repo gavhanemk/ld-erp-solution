@@ -61,7 +61,12 @@ export interface BundlePage {
   }>
   lot: string | null
   rolls: string[]
-  rejected: Array<{ qty: number; step: string; causedAt?: string[] }>
+  rejected: Array<{ qty: number; step: string; stepId?: string; causedAt?: string[]; causedAtIds?: string[] }>
+  /** For Repair and Replace (Step 6). */
+  id?: string
+  card?: { jobCardId: string | null; cuttingStepId: string | null }
+  replacement?: { left: number; cutting: Array<{ cutOrderNumber: string; qty: number }>; bundles: Array<{ code: string; qty: number }> }
+  replaces?: string | null
   sticker: { how: 'SCANNED' | 'EXISTING' | null; words: string; at: string | null; by: string | null; printCount: number; lastPrintedAt: string | null }
   rebundledInto: Array<{ code: string; lot: string }>
 }

@@ -3,6 +3,7 @@ import { bundleTail } from '@ld-erp/shared'
 import { PLACE, TERMINAL } from '../wip.service'
 import { CONFIRM_WORDS, type ConfirmHow } from './confirm.service'
 import { CONTRACTOR_SELECT } from './floorCapture'
+import { replaceable } from './replaceCut.service'
 
 /*
  * The bundle page, on a phone (Step 1 of the after-cutting work, 24 Dec 2026; gaps G10, G18): for every place that
@@ -37,7 +38,15 @@ export interface BundlePage {
   lot: string | null
   rolls: string[]
   /** Rejected pieces where they wait, and the stages said to have caused them (Step 5). */
-  rejected: Array<{ qty: number; step: string; causedAt: string[] }>
+  rejected: Array<{ qty: number; step: string; stepId: string; causedAt: string[]; causedAtIds: string[] }>
+  /** The bundle itself, for Repair and Replace (Step 6). */
+  id: string
+  /** For Repair and Replace (Step 6): the bundle's work card and its order's cutting stage. */
+  card: { jobCardId: string | null; cuttingStepId: string | null }
+  /** Cut again for its rejected pieces: still with the cutter, or received as new bundles. */
+  replacement: { left: number; cutting: Array<{ cutOrderNumber: string; qty: number }>; bundles: Array<{ code: string; qty: number }> }
+  /** This bundle was cut to replace another's rejected pieces. */
+  replaces: string | null
   sticker: { how: ConfirmHow | null; words: string; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
   /** Re-bundled in a wash lot: the bundles its pieces went into. */
   rebundledInto: Array<{ code: string; lot: string }>
@@ -55,7 +64,7 @@ function ymd(d: Date): [number, number, number] {
 export async function bundlePage(db: Db, bundleId: string, now = new Date()): Promise<BundlePage> {
   const b = await db.productionBundle.findUniqueOrThrow({
     where: { id: bundleId },
-    select: { id: true, code: true, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
+    select: { id: true, code: true, moId: true, moLineId: true, replacesId: true, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
   })
   const rows = await db.wipEntry.groupBy({ by: ['stepId', 'vendorId', 'bucket'], where: { bundleId }, _sum: { qty: true } })
   const live = rows.filter((x) => n(x._sum.qty) > 0 && !TERMINAL.includes(x.bucket)).sort((a, z) => n(z._sum.qty) - n(a._sum.qty))
@@ -119,8 +128,19 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     .map((x) => ({
       qty: n(x._sum.qty),
       step: steps.get(x.stepId) ?? 'a step',
+      stepId: x.stepId,
       causedAt: [...new Set(causes.filter((c) => c.stepId === x.stepId).map((c) => steps.get(c.causedAtStepId!) ?? ''))].filter(Boolean),
+      causedAtIds: [...new Set(causes.filter((c) => c.stepId === x.stepId).map((c) => c.causedAtStepId!))],
     }))
+  // Repair and Replace (Step 6): the work card and the cutting stage they open, and what is being cut again for it.
+  const [jobCard, cuttingStep, again, madeAgain, original, replaceLeft] = await Promise.all([
+    db.jobCard.findFirst({ where: { moLineId: b.moLineId }, select: { id: true } }),
+    db.mOStep.findFirst({ where: { moId: b.moId, kind: 'CUTTING' }, select: { id: true } }),
+    db.cuttingOrder.findMany({ where: { replacesBundleId: b.id, receiptOfId: null, status: 'IN_PROGRESS' }, select: { cutOrderNumber: true, replacesQty: true } }),
+    db.productionBundle.findMany({ where: { replacesId: b.id }, select: { code: true, qty: true }, orderBy: { bundleNo: 'asc' } }),
+    b.replacesId ? db.productionBundle.findUnique({ where: { id: b.replacesId }, select: { code: true } }) : null,
+    replaceable(db as Prisma.TransactionClient, b.id),
+  ])
 
   // Mixed in a wash lot: the bundles its pieces were re-bundled into.
   const lots = await db.wipEntry.findMany({
@@ -136,10 +156,14 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
   const how = (b.confirmedHow as ConfirmHow | null) ?? null
   const by = b.confirmedById ? ((await db.user.findUnique({ where: { id: b.confirmedById }, select: { name: true } }))?.name ?? null) : null
   return {
+    id: b.id,
     places,
     lot: b.cuttingOrder.lotNo,
     rolls,
     rejected,
+    card: { jobCardId: jobCard?.id ?? null, cuttingStepId: cuttingStep?.id ?? null },
+    replacement: { left: replaceLeft.left, cutting: again.map((c) => ({ cutOrderNumber: c.cutOrderNumber, qty: c.replacesQty ?? 0 })), bundles: madeAgain },
+    replaces: original?.code ?? null,
     sticker: {
       how: b.confirmedAt ? (how ?? 'SCANNED') : null,
       words: b.confirmedAt ? CONFIRM_WORDS[how ?? 'SCANNED'] : 'Not confirmed yet: scan the sticker before the bundle is sent',

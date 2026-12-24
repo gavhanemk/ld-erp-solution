@@ -6,7 +6,7 @@ import { api, ApiError } from '@/lib/api'
 import { StageList } from './StageList'
 import { SheetView } from './SheetView'
 import { StageReport } from './StageReport'
-import type { Stage } from './types'
+import type { SheetIntent, Stage } from './types'
 
 /**
  * Production Floor's "By stage" tab (until 12 Nov 2026 the Production Stages
@@ -39,7 +39,7 @@ export function StagesPanel({
   onMessage,
 }: {
   /** What the page's address asks for: a stage's tab (op), or one job card's sheet at a stage (card + step). */
-  link: { op: string | null; card: string | null; step: string | null }
+  link: { op: string | null; card: string | null; step: string | null; intent?: SheetIntent }
   /** Bumped by the page (Refresh, a new transfer): read everything again. */
   refreshKey: number
   onMessage: (message: string) => void
@@ -47,7 +47,7 @@ export function StagesPanel({
   const [tabs, setTabs] = useState<Tab[] | null>(null)
   const [current, setCurrent] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
-  const [opened, setOpened] = useState<{ jobCardId: string; stepId: string } | null>(null)
+  const [opened, setOpened] = useState<{ jobCardId: string; stepId: string; intent?: SheetIntent } | null>(null)
   const [refreshKey, setRefreshKey] = useState(0)
   // Each stage two ways: its job cards to work on, or its report of what came, went and was damaged.
   const [view, setView] = useState<'cards' | 'report'>('cards')
@@ -69,7 +69,7 @@ export function StagesPanel({
   useEffect(() => {
     // A link from a transfer or a job card opens its tab, or its sheet straight away — here too when the page is open.
     if (link.op) setCurrent(link.op)
-    if (link.card && link.step) setOpened({ jobCardId: link.card, stepId: link.step })
+    if (link.card && link.step) setOpened({ jobCardId: link.card, stepId: link.step, intent: link.intent })
   }, [link.op, link.card, link.step])
 
   const choose = (id: string) => {
@@ -179,6 +179,7 @@ export function StagesPanel({
         <SheetView
           jobCardId={opened.jobCardId}
           stepId={opened.stepId}
+          intent={opened.intent}
           onClose={() => {
             setOpened(null)
             refresh()

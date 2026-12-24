@@ -40,7 +40,7 @@ import { SplitBundleDialog } from './SplitBundleDialog'
 import { WorkCardButton } from './WorkCardButton'
 import { sendsFromHand } from './useFlow'
 import { transferStatus } from './transferStatus'
-import { bundleShort, isCheck, pcs, revisedQty, sizeMovesText, type FlowStep, type FlowTransfer, type JobCardDetail, type JobWorkReturn, type LogEntry } from './types'
+import { bundleShort, isCheck, pcs, revisedQty, sizeMovesText, type FlowStep, type FlowTransfer, type JobCardDetail, type JobWorkReturn, type LogEntry, type SheetIntent } from './types'
 import { BundleTable, type SheetPiece } from './BundleTable'
 import { PieceList } from './PieceList'
 
@@ -59,7 +59,7 @@ type Open =
   | { kind: 'settle'; transfer: FlowTransfer }
   | { kind: 'work' }
   | { kind: 'send' }
-  | { kind: 'decide'; from?: 'SHORT' }
+  | { kind: 'decide'; from?: 'SHORT' | 'REJECTED'; repair?: NonNullable<SheetIntent['repair']> }
   | { kind: 'rework' }
   | { kind: 'return'; jwoId: string }
   | { kind: 'sendBack'; jwoId: string }
@@ -189,8 +189,8 @@ const EVENT_LABEL: Record<string, string> = {
   RECUT: 'Recut from an end-bit',
 }
 
-export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void }) {
-  const [open, setOpen] = useState<Open | null>(null)
+export function StageSheet({ d, step, onChanged, intent }: { d: JobCardDetail; step: FlowStep; onChanged: (message: string) => void; intent?: SheetIntent }) {
+  const [open, setOpen] = useState<Open | null>(intent?.repair ? { kind: 'decide', from: 'REJECTED', repair: intent.repair } : null)
   const [sizeId, setSizeId] = useState<string>('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -788,7 +788,7 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
           }}
         />
       )}
-      {open?.kind === 'decide' && <DecideDialog flow={d} stepId={step.id} start={open.from} onClose={() => setOpen(null)} onSaved={done} />}
+      {open?.kind === 'decide' && <DecideDialog flow={d} stepId={step.id} start={open.from} repair={open.repair} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'rework' && <ReworkDoneDialog flow={d} stepId={step.id} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'return' && <VendorReturnDialog flow={d} jobWorkOrderId={open.jwoId} onClose={() => setOpen(null)} onSaved={done} />}
       {open?.kind === 'sendBack' && (

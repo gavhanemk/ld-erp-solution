@@ -1,20 +1,26 @@
 'use client'
 
 import Link from 'next/link'
-import { AlertTriangle, BadgeCheck, CircleDashed, Layers, MapPin } from 'lucide-react'
+import { AlertTriangle, BadgeCheck, CircleDashed, Layers, MapPin, Scissors, Wrench } from 'lucide-react'
 import { shortBundleNo } from '@ld-erp/shared'
+import { can } from '@/lib/api'
 import type { BundlePage } from './stickerTypes'
 
 /*
  * A bundle on its page, phone first (Step 1 of the after-cutting work, 24 Dec 2026): each place that holds its
  * pieces — who has them, since when, the due date or "Out for N days", days late — then its lot and rolls, its
- * sticker, and the pieces rejected (Repair and Replace come with Step 6).
+ * sticker, and the pieces rejected — with Repair and Replace (Step 6), which open the floor's own windows.
  */
 
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : null)
 const days = (n: number) => `${n} ${n === 1 ? 'day' : 'days'}`
 
 export function BundleFacts({ b }: { b: BundlePage }) {
+  const id = b.id
+  // Repair: Decide on the check's sheet, set to repair; Replace: the cutting issue, for this bundle's size and pieces.
+  const floorLink = (stepId: string, ask: Record<string, string>) => `/production/floor?${new URLSearchParams({ card: b.card!.jobCardId!, step: stepId, ...ask })}`
+  const mayRepair = !!id && !!b.card?.jobCardId && can('production', 'edit')
+  const mayReplace = !!id && !!b.card?.jobCardId && !!b.card.cuttingStepId && can('production', 'approve') && (b.replacement?.left ?? 0) > 0
   return (
     <section className="glass-card space-y-4 p-4" aria-label="The bundle">
       {b.places.length > 0 && (
@@ -98,6 +104,15 @@ export function BundleFacts({ b }: { b: BundlePage }) {
         </div>
       </div>
 
+      {b.replaces && (
+        <p className="text-sm" data-bundle-replaces>
+          Cut to replace rejected pieces of{' '}
+          <Link className="text-primary underline" href={`/s/${encodeURIComponent(b.replaces)}`}>
+            {shortBundleNo(b.replaces)}
+          </Link>
+          .
+        </p>
+      )}
       {b.rejected.length > 0 && (
         <div className="border-border rounded-lg border p-3" data-bundle-rejected>
           <p className="warn-text flex items-center gap-1.5 text-sm font-medium">
@@ -105,12 +120,44 @@ export function BundleFacts({ b }: { b: BundlePage }) {
           </p>
           <ul className="mt-1 text-sm">
             {b.rejected.map((r) => (
-              <li key={r.step}>
+              <li key={r.step} className="py-0.5">
                 {r.qty} pcs at {r.step}
                 {r.causedAt?.length ? <span className="text-muted-foreground"> · caused at {r.causedAt.join(', ')}</span> : null}
+                {(mayRepair || mayReplace) && r.stepId && (
+                  <span className="mt-1.5 flex flex-wrap gap-2">
+                    {mayRepair && (
+                      <Link className="btn-secondary min-h-[40px] px-3 text-sm" href={floorLink(r.stepId, { repair: id!, ...(r.causedAtIds?.length === 1 ? { by: r.causedAtIds[0] } : {}) })}>
+                        <Wrench size={14} /> Repair
+                      </Link>
+                    )}
+                    {mayReplace && (
+                      <Link className="btn-secondary min-h-[40px] px-3 text-sm" href={floorLink(b.card!.cuttingStepId!, { replace: id!, qty: String(Math.min(r.qty, b.replacement!.left)) })}>
+                        <Scissors size={14} /> Replace
+                      </Link>
+                    )}
+                  </span>
+                )}
               </li>
             ))}
           </ul>
+          {!!b.replacement?.cutting.length && (
+            <p className="mt-1 text-sm">Being cut again: {b.replacement.cutting.map((c) => `${c.qty} pcs on ${c.cutOrderNumber}`).join(', ')}.</p>
+          )}
+          {!!b.replacement?.bundles.length && (
+            <p className="mt-1 text-sm">
+              Replaced by{' '}
+              {b.replacement.bundles.map((x, i) => (
+                <span key={x.code}>
+                  {i ? ', ' : ''}
+                  <Link className="text-primary underline" href={`/s/${encodeURIComponent(x.code)}`}>
+                    {shortBundleNo(x.code)}
+                  </Link>{' '}
+                  ({x.qty} pcs)
+                </span>
+              ))}
+              .
+            </p>
+          )}
           <p className="text-muted-foreground mt-1 text-xs">Rejected pieces stay rejected until someone repairs or replaces them.</p>
         </div>
       )}

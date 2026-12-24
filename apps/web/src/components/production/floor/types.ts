@@ -373,6 +373,12 @@ export interface FabricFigures {
 }
 
 /** A job card and everything its sheets show, as GET /production/job-cards/:id returns it. */
+/** A link's ask of a stage's sheet (Step 6): repair a bundle's rejected pieces, or cut them again. */
+export interface SheetIntent {
+  repair?: { bundleId: string; reworkStepId?: string | null }
+  replace?: { bundleId: string; qty: number }
+}
+
 export interface JobCardDetail extends Flow {
   card: JobCardHeader
   line: Flow['lines'][number]

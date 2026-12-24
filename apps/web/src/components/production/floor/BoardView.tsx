@@ -196,7 +196,7 @@ export function todosOf(c: BoardCard, h: Handlers): Todo[] {
     if (f.damagedNow + f.rejectedNow) {
       out.push({ key: `decide-${s.id}`, tone: 'warn', text: `${pcs(f.damagedNow + f.rejectedNow)} pcs ${isCheck(s) ? 'rejected or damaged' : 'damaged'} at ${s.name} — decide: rework, B-grade or write off`, action: { label: 'Decide', icon: Gavel, run: () => h.sheet(s.id) } })
     }
-    if (f.inRework) out.push({ key: `rework-${s.id}`, tone: 'info', text: `${pcs(f.inRework)} pcs in rework at ${s.name} — mark them when put right`, action: { label: 'Rework done', icon: Wrench, run: () => h.sheet(s.id) } })
+    if (f.inRework) out.push({ key: `rework-${s.id}`, tone: 'info', text: `${pcs(f.inRework)} pcs under repair at ${s.name} — mark them when put right`, action: { label: 'Rework done', icon: Wrench, run: () => h.sheet(s.id) } })
   }
   return out
 }

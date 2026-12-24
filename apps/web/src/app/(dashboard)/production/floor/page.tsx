@@ -150,7 +150,18 @@ function Floor() {
       )}
 
       {tab === 'cards' && <TransfersPanel mode="board" link={transferLink} refreshKey={refreshKey} onMessage={said} />}
-      {tab === 'stages' && <StagesPanel link={{ op: params.get('op'), card: params.get('card'), step: params.get('step') }} refreshKey={refreshKey} onMessage={said} />}
+      {tab === 'stages' && <StagesPanel
+          link={{
+            op: params.get('op'),
+            card: params.get('card'),
+            step: params.get('step'),
+            // From a bundle's page (Step 6): repair its rejected pieces, or cut them again.
+            intent: {
+              repair: params.get('repair') ? { bundleId: params.get('repair')!, reworkStepId: params.get('by') } : undefined,
+              replace: params.get('replace') ? { bundleId: params.get('replace')!, qty: Number(params.get('qty')) || 0 } : undefined,
+            },
+          }}
+          refreshKey={refreshKey} onMessage={said} />}
       {tab === 'transfers' && <TransfersPanel mode="cards" link={transferLink} refreshKey={refreshKey} onMessage={said} />}
 
       {creating && (
