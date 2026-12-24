@@ -8,6 +8,7 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { BundleQtyTable, overRows, type QtyValues } from './BundleQtyTable'
 import { bundleRows } from './useFlow'
+import { EmployeeField } from './EmployeeField'
 import { newClientKey, pcs, type Flow } from './types'
 
 /** Whether a consignment needs an e-way bill (R12), as Send out works it out. */
@@ -32,7 +33,8 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
   const columns = [{ key: 'qty', label: 'Sending back' }]
   const [values, setValues] = useState<QtyValues>({})
   const [reason, setReason] = useState('')
-  const [issuedBy, setIssuedBy] = useState('')
+  // Who hands them over, from Masters → Employees (24 Dec 2026).
+  const [issuedById, setIssuedById] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
   const [transporter, setTransporter] = useState('')
   const [lrNumber, setLrNumber] = useState('')
@@ -111,7 +113,7 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
         from,
         lines,
         reason: reason.trim(),
-        issuedBy: issuedBy.trim() || null,
+        issuedById: issuedById || null,
         vehicleNo: vehicleNo.trim() || null,
         transporter: transporter.trim() || null,
         lrNumber: lrNumber.trim() || null,
@@ -183,10 +185,9 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
             <span className="form-label">Vehicle no.</span>
             <input className="form-input" value={vehicleNo} maxLength={30} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} />
           </label>
-          <label className="block sm:col-span-2">
-            <span className="form-label">Issued by</span>
-            <input className="form-input" value={issuedBy} maxLength={120} onChange={(e) => setIssuedBy(e.target.value)} />
-          </label>
+          <div className="sm:col-span-2">
+            <EmployeeField label="Issued by" value={issuedById} onChange={setIssuedById} placeholder="Who hands them over" />
+          </div>
           <label className="block">
             <span className="form-label">Transporter</span>
             <input className="form-input" value={transporter} maxLength={120} placeholder="Own vehicle / none" onChange={(e) => setTransporter(e.target.value)} />

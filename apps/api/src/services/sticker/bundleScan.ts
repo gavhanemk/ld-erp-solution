@@ -33,7 +33,7 @@ const pcs = (n: number) => `${n.toLocaleString('en-IN')} ${n === 1 ? 'piece' : '
  * Ambika Embroidery, sent 3 Dec. It has not come back yet."
  */
 export function whereWords(code: string, places: BundlePlace[], opts: { cancelled?: boolean } = {}): string {
-  if (opts.cancelled) return `${code}: its cutting was cancelled, so it is not on the floor.`
+  if (opts.cancelled) return `${code} is cancelled: its cut receipt was undone, so it cannot be sent.`
   const live = places.filter((p) => !TERMINAL.includes(p.bucket) && p.qty > 0).sort((a, b) => b.qty - a.qty)
   if (!live.length) {
     const packed = places.find((p) => p.bucket === 'PACKED' || p.bucket === 'PACKED_B')
@@ -56,6 +56,23 @@ export function whereWords(code: string, places: BundlePlace[], opts: { cancelle
 }
 
 /** The bundle a scanned or typed code is, with every place that holds its pieces; null when no bundle has that code. */
+/**
+ * The bundles a short number fits (24 Dec 2026, the owner: "if someone types MO0001-B001 and more than one
+ * bundle matches, show the matches and let them choose"): codes ending in what was typed, newest first; within
+ * one order when the window says which. At most 20.
+ */
+export async function bundlesEndingWith(db: Db, input: string, moId?: string | null) {
+  const typed = input.trim().toUpperCase().replace(/\s+/g, '')
+  if (!/^(?:[A-Z0-9]+-)?B\d{1,6}$/.test(typed)) return []
+  const rows = await db.productionBundle.findMany({
+    where: { code: { endsWith: `-${typed}`, mode: 'insensitive' }, ...(moId ? { moId } : {}) },
+    orderBy: { createdAt: 'desc' },
+    take: 20,
+    select: { code: true, qty: true, mo: { select: { moNumber: true } }, moLine: { select: { color: true, style: { select: { code: true } } } }, size: { select: { code: true } } },
+  })
+  return rows.map((r) => ({ code: r.code, qty: r.qty, moNumber: r.mo.moNumber, style: r.moLine.style.code, color: r.moLine.color, size: r.size?.code ?? null }))
+}
+
 export async function bundleWhere(db: Db, input: string) {
   const r = resolveCode(input)
   if (!r.code) return null

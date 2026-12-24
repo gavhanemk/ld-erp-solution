@@ -127,7 +127,7 @@ export function BundleQtyTable({
   scan?: RowScan
 }) {
   const heldOf = (rowId: string) => held?.(rowId) ?? 0
-  // A scanned bundle that is here: all it has in the scan's column, and the cursor on that box.
+  // A scanned bundle that is here: all it has in the scan's column.
   const scanBox = scan ? (
     <BundleScanBox
       rows={rows}
@@ -140,12 +140,9 @@ export function BundleQtyTable({
         const col = scan.column ?? fill?.column ?? columns[0]?.key
         if (row && col && !rowTotal(values, rowId, columns)) onChange(rowId, col, String(Math.max(0, row.available - heldOf(rowId))))
         scan.onScanned(rowId)
-        window.setTimeout(() => {
-          const boxes = [...document.querySelectorAll<HTMLInputElement>(`[data-bundle-row="${rowId}"] input:not([type="checkbox"])`)]
-          const box = boxes.find((b) => b.offsetParent !== null)
-          box?.focus()
-          box?.select()
-        }, 0)
+        // The cursor stays in the scan box (24 Dec 2026): a handheld scanner's next sticker scans in, instead of
+        // typing into this row's quantity. The row is marked scanned; its pieces can still be changed by hand.
+        window.setTimeout(() => document.querySelector<HTMLElement>(`[data-bundle-row="${rowId}"]`)?.scrollIntoView({ block: 'nearest' }), 0)
       }}
     />
   ) : null

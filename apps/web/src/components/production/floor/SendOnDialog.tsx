@@ -10,6 +10,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
 import { ContractorField } from './FloorPicks'
+import { EmployeeField } from './EmployeeField'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
@@ -107,7 +108,8 @@ export function SendOnDialog({
   // Read again after the value is asked for, approved or rejected.
   const [termsKey, setTermsKey] = useState(0)
   const [expectedBy, setExpectedBy] = useState('')
-  const [issuedBy, setIssuedBy] = useState('')
+  // Who hands them over, from Masters → Employees (24 Dec 2026).
+  const [issuedById, setIssuedById] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
   const [transporter, setTransporter] = useState('')
   const [lrNumber, setLrNumber] = useState('')
@@ -326,7 +328,7 @@ export function SendOnDialog({
     toContractorId: outside ? null : givenTo || null,
     expectedBy: outside && expectedBy ? expectedBy : null,
     lines: chosen,
-    issuedBy: issuedBy.trim() || null,
+    issuedById: issuedById || null,
     vehicleNo: outside ? vehicleNo.trim() || null : null,
     transporter: outside ? transporter.trim() || null : null,
     lrNumber: outside ? lrNumber.trim() || null : null,
@@ -561,10 +563,7 @@ export function SendOnDialog({
               <span className="form-label">Sent on</span>
               <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
             </label>
-            <label className="block">
-              <span className="form-label">Issued by</span>
-              <input className="form-input" value={issuedBy} maxLength={120} placeholder="Who hands them over" onChange={(e) => setIssuedBy(e.target.value)} />
-            </label>
+            <EmployeeField label="Issued by" value={issuedById} onChange={setIssuedById} placeholder="Who hands them over" />
             <ContractorField operationId={from.operationId} planned={from.contractor} value={contractorId} onChange={setContractorId} label={`Contractor at ${from.name}`} />
             {!outside && (
               <ContractorField operationId={to.operationId} planned={to.contractor} value={givenTo} onChange={setGivenTo} label={`Given to (at ${to.name})`} ariaLabel="Given to" />

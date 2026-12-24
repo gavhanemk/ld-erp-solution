@@ -65,6 +65,14 @@ function Barcode({ text, height }: { text: string; height: string }) {
 
 const day = (d: string) => new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' })
 const bNo = (n: number) => `B${String(n).padStart(3, '0')}`
+/**
+ * The number printed large (24 Dec 2026, the owner): the order's short number and the bundle's, MO0001-B001,
+ * unique in the factory; the full code (LDCM-2627-MO0001-B001) stays small under the barcode, and the QR holds it.
+ */
+const bigNo = (code: string, n: number) => {
+  const parts = code.split('-')
+  return parts.length >= 2 ? `${parts[parts.length - 2]}-${bNo(n)}` : bNo(n)
+}
 const many = (n: number, one: string, more: string) => `${n} ${n === 1 ? one : more}`
 
 /** What was asked for and is not printed, in plain words; empty when everything asked for prints. */
@@ -82,8 +90,8 @@ function Sticker({ b, data, layout }: { b: Payload['bundles'][number]; data: Pay
   return (
     <div className="sticker">
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '2mm' }}>
-        <span style={{ fontSize: big ? '7.5pt' : '6pt', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{data.company}</span>
-        <span style={{ fontSize: big ? '15pt' : '12pt', fontWeight: 800, letterSpacing: '.02em' }}>{bNo(b.bundleNo)}</span>
+        <span style={{ fontSize: big ? '7pt' : '5.5pt', color: '#333', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>{data.company}</span>
+        <span style={{ fontSize: big ? '14pt' : '11pt', fontWeight: 800, letterSpacing: '.01em', whiteSpace: 'nowrap', flex: 'none' }}>{bigNo(b.code, b.bundleNo)}</span>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: '1.5mm' }}>
         <div style={{ flex: 'none' }}>
@@ -109,7 +117,7 @@ function Sticker({ b, data, layout }: { b: Payload['bundles'][number]; data: Pay
       </div>
       {b.parent && (
         <div style={{ fontSize: big ? '8pt' : '6.5pt', fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-          Made from {bNo(b.parent.bundleNo)}
+          Made from {bigNo(b.code, b.parent.bundleNo)}
           {b.parent.size ? ` (${b.parent.size.code})` : ''}
         </div>
       )}

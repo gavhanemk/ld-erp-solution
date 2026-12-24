@@ -6,7 +6,7 @@ import { z, ZodError } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { samplingEnabled } from '../lib/pilot'
 import { crudRouter, type DeleteUse } from '../lib/crud'
-import { nextBrandCode, nextMasterCode, peekStyleCode } from '../lib/masterCode'
+import { highestCodeNumber, nextBrandCode, nextMasterCode, peekStyleCode } from '../lib/masterCode'
 import { createRouting, deleteRouting, bomFabrics, fabricStock, routingInclude, updateRouting } from '../services/routing.service'
 import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
@@ -82,6 +82,8 @@ import {
   createBrokerSchema,
   createTransporterSchema,
   createSalespersonSchema,
+  createEmployeeSchema,
+  updateEmployeeSchema,
   createLossReasonSchema,
   createChargeTypeSchema,
   createCustomerSchema,
@@ -3441,6 +3443,47 @@ router.use(
     defaultSort: { field: 'name', order: 'asc' },
     include: { _count: { select: { customerGrns: true } } },
     permanentDelete: { customerGrns: { one: 'Job Work In receipt', many: 'Job Work In receipts', then: 'refuse' } },
+  }),
+)
+
+/*
+ * Employees (24 Dec 2026): who hands floor pieces over and who counts them in, picked on the floor's send
+ * and count-in windows. EMP-001 made up when no code is given; the join date is the day added (HR sets the
+ * rest later). Switched off rather than deleted: the hand-overs keep pointing at them.
+ */
+router.use(
+  '/employees',
+  crudRouter({
+    model: 'employee',
+    module: MODULE,
+    entityType: 'Employee',
+    createSchema: createEmployeeSchema,
+    updateSchema: updateEmployeeSchema,
+    // No two with the same name (ignoring capitals and spaces): the floor picks them by name.
+    uniqueFields: ['name'],
+    searchFields: ['name', 'employeeCode', 'phone', 'designation'],
+    sortableFields: ['name', 'employeeCode', 'createdAt'],
+    defaultSort: { field: 'name', order: 'asc' },
+    include: { department: { select: { id: true, name: true } } },
+    create: async ({ data }) => {
+      const given = typeof data.employeeCode === 'string' && data.employeeCode.trim() ? data.employeeCode.trim().toUpperCase() : null
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const rows = given ? [] : await prisma.employee.findMany({ where: { employeeCode: { startsWith: 'EMP-' } }, select: { employeeCode: true } })
+        const employeeCode = given ?? `EMP-${String(highestCodeNumber(rows.map((r) => r.employeeCode)) + 1).padStart(3, '0')}`
+        try {
+          const created = await prisma.employee.create({
+            data: { ...(data as Prisma.EmployeeUncheckedCreateInput), employeeCode, joinDate: new Date() },
+            include: { department: { select: { id: true, name: true } } },
+          })
+          return { created }
+        } catch (err) {
+          // Two people saving at the same instant: the loser takes the next number.
+          if (!given && (err as { code?: string }).code === 'P2002') continue
+          throw err
+        }
+      }
+      throw new Error('Could not make a code for the employee')
+    },
   }),
 )
 

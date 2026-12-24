@@ -36,9 +36,31 @@ export interface ScannedBundle {
   where: string
 }
 
-/** Looks a scanned bundle up. Refused with the server's words when the code is not a bundle's. */
-export async function lookUpBundle(code: string): Promise<ScannedBundle> {
-  return (await api.get<{ data: ScannedBundle }>(`/production/bundles/scan?code=${encodeURIComponent(code)}`)).data
+/** A bundle a short number fits (MO0001-B001, or B001 within the window's order), to pick from. */
+export interface BundleMatch {
+  code: string
+  qty: number
+  moNumber: string
+  style: string
+  color: string
+  size: string | null
+}
+
+/**
+ * Looks a scanned or typed bundle up. Typed short (MO0001-B001, as the sticker prints it large), the server
+ * finds the one it fits, or gives the ones it fits to pick from. Refused with the server's words when it is
+ * not a bundle's.
+ */
+export async function lookUpBundle(code: string, moId?: string): Promise<ScannedBundle> {
+  const r = await findBundle(code, moId)
+  if (r.bundle) return r.bundle
+  throw new ApiError(`${code} fits ${r.matches.length} bundles: scan the sticker, or type the full number.`, 409)
+}
+
+export async function findBundle(code: string, moId?: string): Promise<{ bundle: ScannedBundle | null; matches: BundleMatch[] }> {
+  const q = `code=${encodeURIComponent(code)}${moId ? `&moId=${encodeURIComponent(moId)}` : ''}`
+  const r = await api.get<{ data: ScannedBundle | null; matches?: BundleMatch[] }>(`/production/bundles/scan?${q}`)
+  return { bundle: r.data, matches: r.matches ?? [] }
 }
 
 type Note = { tone: 'ok' | 'info' | 'warn'; text: string }
@@ -73,20 +95,35 @@ export function BundleScanBox({
 }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<Note | null>(null)
+  // A short number that fits several bundles: the ones it fits, to pick from.
+  const [matches, setMatches] = useState<BundleMatch[]>([])
+  // After each scan the cursor goes back to the box, so the next sticker scans straight in (24 Dec 2026).
+  const [focusKey, setFocusKey] = useState(0)
 
   const handle = async (raw: string) => {
     const code = raw.trim().toUpperCase()
     if (!code) return
+    setMatches([])
+    setFocusKey((k) => k + 1)
     const add = (row: { id: string; code: string }) => {
       if (scanned.has(row.id)) return setNote({ tone: 'info', text: `${row.code} is already on ${what}: added once.` })
       onAdd(row.id)
       setNote({ tone: 'ok', text: `${row.code} added. Check its pieces below.` })
     }
-    const row = rows.find((r) => r.code.toUpperCase() === code)
+    // The full number, or the short one the sticker prints large (MO0001-B001, or B001) when it fits one row here.
+    const row = rows.find((r) => r.code.toUpperCase() === code) ?? (() => {
+      const fits = rows.filter((r) => r.code.toUpperCase().endsWith(`-${code}`))
+      return fits.length === 1 ? fits[0] : undefined
+    })()
     if (row) return add(row)
     setBusy(true)
     try {
-      const b = await lookUpBundle(code)
+      const found = await findBundle(code, moId)
+      if (!found.bundle) {
+        setMatches(found.matches)
+        return setNote({ tone: 'info', text: `${code} fits ${found.matches.length} bundles. Pick the one you mean.` })
+      }
+      const b = found.bundle
       const same = rows.find((r) => r.id === b.id)
       if (same) return add(same)
       const taken = onUnknown ? await onUnknown(b) : null
@@ -109,7 +146,34 @@ export function BundleScanBox({
   const Icon = note?.tone === 'ok' ? CheckCircle2 : note?.tone === 'warn' ? MapPin : Info
   return (
     <div className="space-y-1.5">
-      <Scanner compact onCode={onCode} busy={busy} autoFocus={false} placeholder="Scan a bundle sticker, or type its number" ariaLabel="Scan a bundle" />
+      {/* The store's scanner, as on Material Requisition (24 Dec 2026, the owner): the phone's camera, a handheld
+          scanner or typing; the cursor stays in the box, so one scan follows another. */}
+      <Scanner
+        onCode={onCode}
+        busy={busy}
+        focusKey={focusKey}
+        placeholder="Scan a bundle sticker, or type its number (MO0001-B001)"
+        ariaLabel="Scan a bundle"
+        cameraLabel="Scan bundle sticker"
+        hint="Point the camera at the bundle's sticker."
+        suggestions={
+          matches.length ? (
+            <ul className="border-border bg-card divide-border divide-y rounded-lg border text-sm" aria-label="Bundles that fit">
+              {matches.map((m) => (
+                <li key={m.code}>
+                  <button type="button" className="hover:bg-secondary flex w-full items-center justify-between gap-3 px-3 py-2 text-left" onClick={() => void latest.current(m.code)}>
+                    <span className="font-mono text-xs font-semibold">{m.code}</span>
+                    <span className="text-muted-foreground text-xs">
+                      {m.style} {m.color}
+                      {m.size ? ` · size ${m.size}` : ''} · {m.qty} pcs
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : undefined
+        }
+      />
       {note && (
         <p
           role="status"

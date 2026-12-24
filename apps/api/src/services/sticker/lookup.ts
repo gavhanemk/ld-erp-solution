@@ -284,7 +284,7 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
     code: b.code,
     title: `${b.moLine.style.code} · ${b.moLine.style.name}`,
     details: [b.moLine.color, b.size ? `Size ${b.size.code}` : null, `${b.qty} cut on ${b.cuttingOrder.cutOrderNumber}`].filter((x): x is string => !!x),
-    status: cancelled ? 'Cutting cancelled' : left ? (where[0] ?? 'On the floor') : 'Finished on the floor',
+    status: cancelled ? 'Cancelled' : left ? (where[0] ?? 'On the floor') : 'Finished on the floor',
     tone: cancelled ? 'neutral' : left ? 'info' : 'neutral',
     left: { qty: left, unit: 'pcs' },
     holder: where.length ? { name: where.join('; '), since: null } : null,

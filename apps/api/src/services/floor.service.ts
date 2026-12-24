@@ -50,6 +50,17 @@ const note = z.string().trim().max(1000).optional().nullable()
 const clientKey = z.string().trim().min(8).max(80).optional().nullable()
 const reasonText = z.string().trim().min(5, 'Say why, in a few words').max(500)
 
+/**
+ * Someone picked from Masters → Employees (24 Dec 2026): who handed pieces over, or counted them in. Their
+ * name is kept on the record as it was then, beside the link.
+ */
+async function employeeOf(tx: Tx, id: string | null | undefined) {
+  if (!id) return null
+  const e = await tx.employee.findUnique({ where: { id }, select: { id: true, name: true, isActive: true } })
+  if (!e || !e.isActive) throw new AppError('That person is not in Masters → Employees, or is no longer in use.', 400, 'BAD_EMPLOYEE')
+  return e
+}
+
 const stepSelect = {
   id: true,
   sequence: true,
@@ -184,6 +195,8 @@ export const dispatchSchema = z.object({
   expectedBy: z.coerce.date().optional().nullable(),
   lines: z.array(z.object({ bundleId: z.string().min(1), qty: pcs })).min(1, 'Pick the bundles going'),
   issuedBy: person,
+  /** Who hands them over, from Masters → Employees (24 Dec 2026); their name goes in issuedBy. */
+  issuedById: z.string().nullish(),
   ...transportFields,
   /** To a unit charged per 1,000 stitches: the stitches in one piece (one design per order). */
   stitchesPerPiece: z.number().int('Stitches are a whole number').min(1, 'Stitches are more than nothing').max(10_000_000).optional().nullable(),
@@ -245,6 +258,12 @@ export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient,
     }),
     db.wipEntry.groupBy({ by: ['bundleId', 'stepId'], where: { moId: mo.id, eventType: 'OPENING', event: { reversedAt: null } }, _sum: { qty: true } }),
   ])
+  // Short pieces settled as "never sent" went back to the sender (settleShort): they were not sent after all,
+  // and may go again (24 Dec 2026, audit G1). Read from the settlements themselves.
+  const notSent = await db.wipEntry.findMany({
+    where: { moId: mo.id, eventType: 'SETTLE', bucket: 'DONE', qty: { gt: 0 }, event: { reversedAt: null, transfer: { isRework: false, status: { not: 'CANCELLED' } } } },
+    select: { bundleId: true, qty: true, event: { select: { transfer: { select: { toStepId: true } } } } },
+  })
   // An opening bundle was placed at its stage having been through every stage before it, before
   // go-live (docs/superpowers/specs/2026-12-15-opening-wip-on-floor-design.md §7): it reads as sent
   // to each stage after cutting up to its own, though no transfer card was made. Worked out here,
@@ -257,6 +276,7 @@ export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient,
   })
   return destinationsFrom(mo.steps, fromId, bundles, [
     ...sent.map((l) => ({ bundleId: l.bundleId, toStepId: l.transfer.toStepId, qty: l.dispatchedQty })),
+    ...notSent.filter((x) => x.event.transfer).map((x) => ({ bundleId: x.bundleId, toStepId: x.event.transfer!.toStepId, qty: -x.qty })),
     ...passed,
   ])
 }
@@ -272,6 +292,8 @@ export async function destinationsOf<T extends RouteStep>(db: Tx | PrismaClient,
  */
 export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchSchema>, userId: string) {
   const mo = await openMo(tx, moId)
+  const issuer = await employeeOf(tx, d.issuedById)
+  if (issuer) d = { ...d, issuedBy: issuer.name }
   if (await seen(tx, d.clientKey)) {
     const dup = await tx.processTransfer.findUniqueOrThrow({ where: { clientKey: d.clientKey! } })
     return { transfer: dup, duplicate: true }
@@ -420,6 +442,7 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
       jobCardId: jobCard?.id ?? null,
       dispatchDate: when,
       issuedBy: d.issuedBy ?? null,
+      issuedById: issuer?.id ?? null,
       vehicleNo: d.vehicleNo ?? null,
       notes: d.notes ?? null,
       createdById: userId,
@@ -581,6 +604,13 @@ export const receiveSchema = z.object({
   /** Nothing more is coming: whatever has not been counted in is short. */
   close: z.boolean().default(false),
   receivedBy: person,
+  /** Who counted them, from Masters → Employees (24 Dec 2026); their name goes in receivedBy. */
+  receivedById: z.string().nullish(),
+  /**
+   * More counted in than was sent (24 Dec 2026, the owner: "blocked unless the production manager accepts it
+   * with a reason"): the manager's reason, which lets the extra in as excess.
+   */
+  excess: z.object({ reason: reasonText }).optional(),
   receivedAt: z.coerce.date().optional(),
   notes: note,
   clientKey,
@@ -615,7 +645,9 @@ export const receiveSchema = z.object({
  * the way; more than that is taken off the sender's count as excess. Closing
  * declares the rest short.
  */
-export async function receive(tx: Tx, transferId: string, d: z.infer<typeof receiveSchema>, userId: string) {
+export async function receive(tx: Tx, transferId: string, d: z.infer<typeof receiveSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
+  const counter = await employeeOf(tx, d.receivedById)
+  if (counter) d = { ...d, receivedBy: counter.name }
   const head = await tx.processTransfer.findUnique({ where: { id: transferId }, select: { moId: true } })
   if (!head) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
   const mo = await openMo(tx, head.moId)
@@ -669,6 +701,16 @@ export async function receive(tx: Tx, transferId: string, d: z.infer<typeof rece
     }
     if (c.received || c.short) change.set(line.id, c)
   }
+  // More counted in than was sent: refused, unless a production manager accepts it with a reason (24 Dec 2026).
+  const over = t.lines.filter((l) => (change.get(l.id)?.excess ?? 0) > 0)
+  if (over.length) {
+    const code = await bundleCodes(tx, over.map((l) => l.bundleId))
+    const l = over[0]
+    const pending = Math.max(0, l.dispatchedQty + l.excessQty - l.receivedQty - l.shortQty)
+    const words = `${code(l.bundleId)}: only ${pending} ${pending === 1 ? 'piece is' : 'pieces are'} pending, ${counted.get(l.id) ?? 0} counted.`
+    if (!d.excess) throw new AppError(`${words} More than was sent needs a production manager, with a reason.`, 400, 'MORE_THAN_SENT')
+    if (!opts.mayApprove) throw new AppError(`${words} Only a production manager can accept more than was sent.`, 403, 'NEEDS_APPROVAL')
+  }
 
   const when = d.receivedAt ?? new Date()
   const common = { moId: mo.id, stepId: t.toStepId, transferId: t.id, eventDate: when, personName: d.receivedBy, notes: d.notes, createdById: userId, ...captureOf(d) }
@@ -686,6 +728,7 @@ export async function receive(tx: Tx, transferId: string, d: z.infer<typeof rece
       type: 'EXCESS',
       clientKey: once(),
       moves: excessMoves,
+      reason: d.excess ? `More than was sent, accepted by a production manager: ${d.excess.reason}` : undefined,
       shortMessage: (detail) => `More was counted in than ${t.transferNumber} sent, and ${fromName} has no more of it done to account for the extra (${detail}). Count again.`,
     })
   }
@@ -710,6 +753,7 @@ export async function receive(tx: Tx, transferId: string, d: z.infer<typeof rece
     data: {
       status: allIn ? (open ? 'DISCREPANCY' : 'RECEIVED') : 'PARTLY_RECEIVED',
       receivedBy: d.receivedBy ?? t.receivedBy,
+      receivedById: counter?.id ?? t.receivedById,
       receivedAt: when,
     },
   })
@@ -1337,6 +1381,8 @@ export const sendBackSchema = z.object({
   lines: z.array(z.object({ bundleId: z.string().min(1), qty: pcs })).min(1),
   reason: reasonText,
   issuedBy: person,
+  /** Who hands them over, from Masters → Employees (24 Dec 2026). */
+  issuedById: z.string().nullish(),
   ...transportFields,
   dispatchDate: z.coerce.date().optional(),
   notes: note,
@@ -1349,6 +1395,8 @@ export const sendBackSchema = z.object({
  * to a unit, and stopped without the number as dispatch is.
  */
 export async function sendBack(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof sendBackSchema>, userId: string) {
+  const issuer = await employeeOf(tx, d.issuedById)
+  if (issuer) d = { ...d, issuedBy: issuer.name }
   const head = await floorOrderHead(tx, jobWorkOrderId)
   const stepId = head.stepId
   const mo = await openMo(tx, head.moId)
@@ -1382,6 +1430,7 @@ export async function sendBack(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof
       isRework: true,
       dispatchDate: when,
       issuedBy: d.issuedBy ?? null,
+      issuedById: issuer?.id ?? null,
       vehicleNo: d.vehicleNo ?? null,
       transporter: d.transporter || null,
       lrNumber: d.lrNumber || null,
@@ -1678,8 +1727,8 @@ export async function unpackForReceipt(tx: Tx, fgReceiptId: string, reason: stri
  * another size, by the same rules as Change sizes on the sheet. Inside the
  * caller's transaction, so anything refused takes the count back with it.
  */
-export async function receiveWithSizes(tx: Tx, transferId: string, d: z.infer<typeof receiveSchema>, userId: string) {
-  const r = await receive(tx, transferId, d, userId)
+export async function receiveWithSizes(tx: Tx, transferId: string, d: z.infer<typeof receiveSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
+  const r = await receive(tx, transferId, d, userId, opts)
   if (r.duplicate) return { ...r, sizes: null, damaged: 0 }
   const t = await tx.processTransfer.findUniqueOrThrow({ where: { id: transferId }, select: { moId: true, toStepId: true } })
   const hurt = d.damaged?.lines.filter((l) => l.qty > 0) ?? []

@@ -6204,6 +6204,12 @@ model ProcessTransfer {
   /// Names as signed on the card.
   issuedBy       String?
   receivedBy     String?
+  /// Who handed the pieces over and who counted them in, picked from Masters → Employees (24 Dec 2026). The
+  /// names above stay as they were saved; the logged-in user is createdBy, apart from both.
+  issuedById     String?
+  issuedByEmployee Employee?        @relation("TransferIssuedBy", fields: [issuedById], references: [id], onDelete: SetNull)
+  receivedById   String?
+  receivedByEmployee Employee?      @relation("TransferReceivedBy", fields: [receivedById], references: [id], onDelete: SetNull)
   receivedAt     DateTime?
   vehicleNo      String?
   /// To an outside unit: transport and the e-way bill, as on a store challan. The check
@@ -6249,6 +6255,8 @@ model ProcessTransfer {
   @@index([toStepId, status])
   @@index([jobCardId])
   @@index([contractorId])
+  @@index([issuedById])
+  @@index([receivedById])
   @@map("process_transfers")
 }
 
@@ -6936,6 +6944,9 @@ model Employee {
 
   attendance     Attendance[]
   payrollRecords PayrollRecord[]
+  /// Floor hand-overs they made and counts they took (24 Dec 2026).
+  transfersIssued   ProcessTransfer[] @relation("TransferIssuedBy")
+  transfersReceived ProcessTransfer[] @relation("TransferReceivedBy")
 
   @@index([employeeCode])
   @@map("employees")

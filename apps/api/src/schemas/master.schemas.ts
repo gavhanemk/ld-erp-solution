@@ -1255,6 +1255,23 @@ export const createSalespersonSchema = salespersonFields
 export const updateSalespersonSchema = salespersonFields.partial()
 
 /**
+ * An employee as Masters → Employees asks for it (24 Dec 2026, the owner: "make Issued by a dropdown, from a
+ * list under Masters"): who hands floor pieces over and who counts them in, picked on the floor's windows
+ * instead of typed each time. The table is the one HR will use; its pay and bank fields are left to HR.
+ */
+const employeeFields = z.object({
+  // Left out on a new record: the server makes one up (EMP-001).
+  employeeCode: z.string().trim().max(30).optional(),
+  name,
+  departmentId: z.string().min(1, 'Pick the department'),
+  designation: z.string().trim().max(100).optional().nullable(),
+  phone,
+  isActive,
+})
+export const createEmployeeSchema = employeeFields
+export const updateEmployeeSchema = employeeFields.partial()
+
+/**
  * A loss reason (docs/16 R33, R34): why fabric or pieces were lost, damaged,
  * rejected or short, and who bears it. Recorded only: no money moves from it.
  */
