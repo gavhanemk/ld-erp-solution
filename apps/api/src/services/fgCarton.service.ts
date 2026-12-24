@@ -644,6 +644,42 @@ export async function removeCartonFromChallan(tx: Prisma.TransactionClient, dcId
 }
 
 /**
+ * The Cartons list (Inventory → Finished Goods → Cartons): by status, store and order, and a search that reaches the
+ * carton, its order and customer, its owner (job work), its brand, its store, what is in it, and — a packing list's
+ * number typed in any case — the cartons named on that list, whatever has happened to them since (barcodes Phase 5).
+ */
+export async function cartonListWhere(
+  db: Prisma.TransactionClient,
+  f: { status: string; q: string; warehouseId?: string; soId?: string },
+): Promise<Prisma.FgCartonWhereInput> {
+  const q = f.q.trim()
+  const like = { contains: q, mode: 'insensitive' as const }
+  const listed = q ? await db.packingList.findFirst({ where: { plNumber: { equals: q, mode: 'insensitive' } }, select: { snapshot: true } }) : null
+  const onList = ((listed?.snapshot as { cartons?: Array<{ code: string }> } | null)?.cartons ?? []).map((c) => c.code)
+  return {
+    // In store: sealed, or open with pieces still inside (barcodes Phase 3).
+    ...(f.status === 'PACKED' ? { status: { in: ['PACKED', 'OPEN'] } } : f.status !== 'ALL' ? { status: f.status as 'PACKED' } : {}),
+    ...(f.warehouseId ? { warehouseId: f.warehouseId } : {}),
+    ...(f.soId ? { soId: f.soId } : {}),
+    ...(q
+      ? {
+          OR: [
+            { code: { in: cartonCodeCandidates(q) } },
+            { code: like },
+            { so: { soNumber: like } },
+            { so: { customer: { name: like } } },
+            { ownerCustomer: { name: like } },
+            { brand: { name: like } },
+            { warehouse: { name: like } },
+            { lines: { some: { item: { OR: [{ code: like }, { name: like }, { style: { code: like } }] } } } },
+            ...(onList.length ? [{ code: { in: onList } }] : []),
+          ],
+        }
+      : {}),
+  }
+}
+
+/**
  * Cartons free to load for an order (Cartons → Dispatch's pick list): packed for it, or for no order, holding only its
  * items and something still inside, and of its side — a job-work order that customer's goods, an own order ours.
  */

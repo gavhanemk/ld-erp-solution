@@ -505,6 +505,36 @@ async function main() {
           cardA?.status,
         )
         check(`carton card: current list — ${A.code} went out on ${list?.plNumber ?? 'a list'} (cancelled) before: only the list it is on now is named`, !!list && !!cardA && !cardA.status.includes(list.plNumber), cardA?.status)
+
+        // ── Phase 5, Task 3: the Cartons search reaches customer, brand, store and packing list ──
+        const listWhere = ((cartons as { cartonListWhere?: unknown }).cartonListWhere ?? missing) as (db: unknown, f: { status: string; q: string }) => Promise<object>
+        const found = async (status: string, q: string): Promise<Array<{ id: string; code: string }>> => {
+          try {
+            return await tx.fgCarton.findMany({ where: (await listWhere(tx, { status, q })) as never, select: { id: true, code: true } })
+          } catch (e) {
+            return [{ id: 'error', code: `${(e as { code?: string }).code}: ${(e as Error).message}` }]
+          }
+        }
+        const codesOf = (rows: Array<{ code: string }>) => rows.map((r) => r.code).sort()
+        const onList5 = list5 ? await found('ALL', list5.plNumber.toLowerCase()) : []
+        check(`search: by packing list — ${list5?.plNumber.toLowerCase() ?? 'its number'} finds exactly the cartons on it (${A.code})`, codesOf(onList5).join(',') === A.code, codesOf(onList5))
+        const orderCartons = await tx.fgCarton.findMany({ where: { soId: so.id }, select: { code: true } })
+        const customerName = (await tx.customer.findUniqueOrThrow({ where: { id: customer.id }, select: { name: true } })).name
+        const byCustomer = await found('ALL', customerName)
+        check(`search: by customer — "${customerName}" finds the order's ${orderCartons.length} cartons`, orderCartons.every((c) => byCustomer.some((r) => r.code === c.code)), { want: codesOf(orderCartons), got: codesOf(byCustomer) })
+        const brandRow = dShare ? await tx.brand.findUnique({ where: { id: dShare }, select: { name: true } }) : null
+        const brandCartons = dShare ? await tx.fgCarton.findMany({ where: { brandId: dShare }, select: { code: true } }) : []
+        const byBrand = brandRow ? await found('ALL', brandRow.name) : []
+        check(`search: by brand — "${brandRow?.name ?? 'the brand'}" finds its ${brandCartons.length} cartons`, brandCartons.length > 0 && brandCartons.every((c) => byBrand.some((r) => r.code === c.code)), { want: codesOf(brandCartons), got: codesOf(byBrand) })
+        const storeName = (await tx.warehouse.findUniqueOrThrow({ where: { id: store.id }, select: { name: true } })).name
+        const storeCartons = await tx.fgCarton.findMany({ where: { warehouseId: store.id }, select: { code: true } })
+        const byStore = await found('ALL', storeName)
+        check(`search: by store — "${storeName}" finds its ${storeCartons.length} cartons`, codesOf(byStore).join(',') === codesOf(storeCartons).join(','), { want: codesOf(storeCartons), got: codesOf(byStore) })
+        const both = await found('ALL', stamp)
+        check(`search: store and item together — "${stamp}" (in the store's name and the item's code) finds each carton once`, new Set(both.map((r) => r.id)).size === both.length && codesOf(both).join(',') === codesOf(storeCartons).join(','), { want: codesOf(storeCartons), got: codesOf(both) })
+        const inStore = list ? await found('PACKED', list.plNumber) : [{ id: 'x', code: 'no list' }]
+        const anyStatus = list ? await found('ALL', list.plNumber) : []
+        check(`search: status still applies — ${list?.plNumber ?? 'the list'}'s 2 cartons are both out again: none "In store", both under All`, inStore.length === 0 && anyStatus.length === 2, { inStore: codesOf(inStore), anyStatus: codesOf(anyStatus) })
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 20_000 },

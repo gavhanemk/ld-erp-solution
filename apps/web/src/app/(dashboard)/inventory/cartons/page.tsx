@@ -163,7 +163,7 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
           <Search size={14} className="text-muted-foreground" />
           <input
             className="text-foreground placeholder:text-muted-foreground flex-1 border-0 bg-transparent text-sm outline-none"
-            placeholder="Search carton, style, item or order…"
+            placeholder="Search carton, style, item, order, customer, store or packing list…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
             aria-label="Search cartons"

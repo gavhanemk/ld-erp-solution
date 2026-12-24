@@ -15,6 +15,7 @@ import { looseOnChallan } from '../services/fgCartonHooks.service'
 import { ownBrandOrder } from '../services/garment.service'
 import {
   cartonCodeCandidates,
+  cartonListWhere,
   cartonsFreeFor,
   cartonInclude,
   dispatchCartons,
@@ -92,24 +93,7 @@ function shape(c: CartonFull) {
 /** The cartons: in the store by default, or dispatched, opened, or all. */
 router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const str = (k: string) => (typeof req.query[k] === 'string' ? (req.query[k] as string).trim() : '')
-  const status = str('status') || 'PACKED'
-  const q = str('q')
-  const where: Prisma.FgCartonWhereInput = {
-    // In store: sealed, or open with pieces still inside (barcodes Phase 3).
-    ...(status === 'PACKED' ? { status: { in: ['PACKED', 'OPEN'] } } : status !== 'ALL' ? { status: status as 'PACKED' } : {}),
-    ...(str('warehouseId') ? { warehouseId: str('warehouseId') } : {}),
-    ...(str('soId') ? { soId: str('soId') } : {}),
-    ...(q
-      ? {
-          OR: [
-            { code: { in: cartonCodeCandidates(q) } },
-            { code: { contains: q, mode: 'insensitive' } },
-            { so: { soNumber: { contains: q, mode: 'insensitive' } } },
-            { lines: { some: { item: { OR: [{ code: { contains: q, mode: 'insensitive' } }, { name: { contains: q, mode: 'insensitive' } }, { style: { code: { contains: q, mode: 'insensitive' } } }] } } } },
-          ],
-        }
-      : {}),
-  }
+  const where = await cartonListWhere(prisma, { status: str('status') || 'PACKED', q: str('q'), warehouseId: str('warehouseId') || undefined, soId: str('soId') || undefined })
   const [rows, counts] = await Promise.all([
     prisma.fgCarton.findMany({ where, include: cartonInclude, orderBy: { createdAt: 'desc' }, take: 300 }),
     prisma.fgCarton.groupBy({ by: ['status'], _count: { _all: true } }),
