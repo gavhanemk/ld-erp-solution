@@ -975,7 +975,8 @@ export async function reverseChallanMoves(tx: Tx, dcId: string, userId: string, 
         ...(l.unitRate !== null ? { restoreAt: Number(l.unitRate) } : {}),
       })
       // Cartons it moved that are back in the store sealed go back to central too.
-      if (l.packageCodes.length) await tx.fgCarton.updateMany({ where: { code: { in: l.packageCodes }, status: 'PACKED' }, data: { brandId: null } })
+      // The cartons go back to central whatever they are now: a cancelled dispatch's are still Dispatched here (barcodes Phase 4).
+      if (l.packageCodes.length) await tx.fgCarton.updateMany({ where: { code: { in: l.packageCodes }, status: { in: ['PACKED', 'OPEN', 'DISPATCHED'] } }, data: { brandId: null } })
     }
     await tx.stockReallocation.update({ where: { id: doc.id }, data: { status: 'REVERSED', reversedById: userId, reversedAt: new Date(), reverseReason: reason } })
   }

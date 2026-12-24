@@ -2,7 +2,7 @@ import { normaliseBuyerBarcode } from '@ld-erp/shared'
 import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { customerBarcodeSteps } from './buyerBarcodeSteps'
-import { cartonSteps, movePieces } from './cartonSteps'
+import { cartonSteps, movePieces, packingListSteps } from './cartonSteps'
 import { normaliseGarmentCode } from './garment.service'
 import { stepFigures, type FigureStep } from './floor.service'
 import { netSizeChanges, sizeChangeHistory } from './sizeChanges.service'
@@ -1273,6 +1273,22 @@ export async function orderTrace(kind: 'SO' | 'MO', id: string) {
       })),
     ),
   )
+  // Its packing lists (barcodes Phase 4): issued at dispatch, cancelled with their challan.
+  if (so) {
+    const lists = await prisma.packingList.findMany({
+      where: { soId: so.id },
+      orderBy: { issuedAt: 'asc' },
+      select: { plNumber: true, snapshot: true, issuedAt: true, cancelledAt: true, cancelReason: true, issuedBy: { select: { name: true } }, cancelledBy: { select: { name: true } }, dc: { select: { dcNumber: true } } },
+    })
+    steps.push(
+      ...packingListSteps(
+        lists.map((l) => {
+          const t = (l.snapshot as { totals?: { cartons?: number; pieces?: number } } | null)?.totals
+          return { plNumber: l.plNumber, dcNumber: l.dc.dcNumber, cartons: t?.cartons ?? 0, pieces: t?.pieces ?? 0, issuedAt: l.issuedAt, issuedBy: l.issuedBy?.name ?? null, cancelledAt: l.cancelledAt, cancelledBy: l.cancelledBy?.name ?? null, cancelReason: l.cancelReason }
+        }),
+      ),
+    )
+  }
   // Customers' own barcodes for the order (23 Dec 2026): their stickers printed by us, or theirs linked.
   if (so) {
     const saved = await prisma.buyerBarcode.findMany({

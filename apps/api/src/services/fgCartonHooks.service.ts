@@ -30,9 +30,19 @@ export async function cartonsAfterDispatch(tx: Prisma.TransactionClient, dcId: s
   await writeLinks(tx, tags.map((g) => ({ parentKind: 'GARMENT' as const, parentCode: g.code, childKind: 'DOCUMENT' as const, childCode: dc.dcNumber, qty: 1, uom: 'pcs', eventType: 'DISPATCH', eventId: dcId })))
 }
 
-/** A challan cancelled: its cartons are back in the store, sealed, free for another. */
+/**
+ * A challan cancelled: its cartons are back in the store, free for another. A draft's simply come off it; a
+ * dispatched one's come back with their contents (barcodes Phase 4): sealed again (Open if pieces had been taken out),
+ * with their tags back inside them.
+ */
 export async function cartonsAfterCancel(tx: Prisma.TransactionClient, dcId: string) {
-  await tx.fgCarton.updateMany({ where: { dcId, status: 'PACKED' }, data: { dcId: null } })
+  await tx.fgCarton.updateMany({ where: { dcId, status: { in: ['PACKED', 'OPEN'] } }, data: { dcId: null, loadedAt: null } })
+  const back = await tx.fgCarton.findMany({ where: { dcId, status: 'DISPATCHED' }, select: { id: true, lines: { select: { outQty: true } } } })
+  for (const c of back) {
+    await tx.fgCarton.update({ where: { id: c.id }, data: { status: c.lines.some((l) => l.outQty > 0) ? 'OPEN' : 'PACKED', dcId: null, loadedAt: null, dispatchedAt: null } })
+  }
+  // The tags came back to the store loose (afterChallanCancelled): the ones of these cartons are back inside them.
+  if (back.length) await tx.garment.updateMany({ where: { cartonId: { in: back.map((c) => c.id) }, status: 'IN_STOCK' }, data: { status: 'PACKED', dcId: null } })
 }
 
 /** How many cartons a challan carries: its lines then come from them, not from typing. */

@@ -14,6 +14,7 @@ import { OPEN_ORDER_STATUSES } from '../services/salesOrder.service'
 import { closeCheck } from '../services/reconciliation.service'
 import { afterChallanCancelled, afterChallanDispatched } from '../services/garmentHooks.service'
 import { cartonsAfterCancel, cartonsAfterDispatch, cartonsOnChallan } from '../services/fgCartonHooks.service'
+import { cancelPackingList, issuePackingList } from '../services/packingList.service'
 import { netSizeChanges } from '../services/sizeChanges.service'
 import { orderBrand } from '../lib/orderBrand'
 import { dispatchShare, ownShare, reverseChallanMoves } from '../services/brandStock.service'
@@ -705,6 +706,8 @@ export async function dispatchChallan(tx: Prisma.TransactionClient, dcId: string
   await afterChallanDispatched(tx, dc.id, userId)
   // And the cartons loaded on it.
   await cartonsAfterDispatch(tx, dc.id, userId)
+  // Its packing list, issued with its own number (barcodes Phase 4): only a challan with cartons has one.
+  await issuePackingList(tx, dc.id, userId)
 }
 
 /** Writes a challan's header and lines; the number is the caller's. */
@@ -1009,6 +1012,8 @@ export async function cancelChallan(tx: Prisma.TransactionClient, dcId: string, 
   await reverseChallanMoves(tx, before.id, userId, `${before.dcNumber} cancelled: ${reason}`)
   // Its cartons stay sealed in the store, free for another challan.
   await cartonsAfterCancel(tx, before.id)
+  // Its packing list goes with it, keeping its number.
+  await cancelPackingList(tx, before.id, reason, userId)
   const after = await tx.deliveryChallan.update({
     where: { id: before.id },
     data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: reason },

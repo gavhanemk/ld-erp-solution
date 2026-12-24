@@ -3,6 +3,29 @@ import type { Step } from './trace.service'
 /** Pieces of a carton's take-out or move rows ([{ qty }, …] as saved). */
 export const movePieces = (lines: unknown) => (Array.isArray(lines) ? lines.reduce((s: number, l: { qty?: number }) => s + Number(l?.qty ?? 0), 0) : 0)
 
+/** One packing list of an order, as Track & Trace reads it (barcodes Phase 4). */
+export interface PackingListStory {
+  plNumber: string
+  dcNumber: string
+  cartons: number
+  pieces: number
+  issuedAt: Date
+  issuedBy: string | null
+  cancelledAt: Date | null
+  cancelledBy: string | null
+  cancelReason: string | null
+}
+
+/** An order's packing lists in its Track & Trace: each issued at dispatch, and cancelled with its challan. */
+export function packingListSteps(lists: PackingListStory[]): Step[] {
+  return lists.flatMap((l) => [
+    { at: l.issuedAt, phase: 'despatch' as const, title: `Packing list ${l.plNumber} issued`, detail: `${l.cartons} ${l.cartons === 1 ? 'carton' : 'cartons'}, ${l.pieces} pcs on ${l.dcNumber}`, ref: l.plNumber, by: l.issuedBy },
+    ...(l.cancelledAt
+      ? [{ at: l.cancelledAt, phase: 'despatch' as const, title: `Packing list ${l.plNumber} cancelled`, detail: l.cancelReason ? `With ${l.dcNumber}: ${l.cancelReason}` : `With ${l.dcNumber}`, ref: l.plNumber, by: l.cancelledBy }]
+      : []),
+  ])
+}
+
 /** One carton of an order, with what happened to it, as Track & Trace reads it. */
 export interface CartonStory {
   code: string

@@ -35,11 +35,20 @@ async function main() {
   const { createCutting, cuttingSchema } = await import('../apps/api/src/services/cutting.service')
   const { applyRouting } = await import('../apps/api/src/services/route.service')
   const { balancesOf } = await import('../apps/api/src/services/wip.service')
-  const { balanceOf } = await import('../apps/api/src/services/stock.service')
+  const { balanceOf, recordMovement: recordMovementFn } = await import('../apps/api/src/services/stock.service')
   const cartons = await import('../apps/api/src/services/fgCarton.service')
   const moves = await import('../apps/api/src/services/garmentMove.service')
   const { closeCarton } = await import('../apps/api/src/services/fgCartonPack.service')
   const { approvedBom } = await import('./testBom')
+  // Loaded here, so the checks that need it fail one by one while it is missing.
+  const pl = await import('../apps/api/src/services/packingList.service').catch((e: Error) => {
+    console.log(`(packingList.service not loaded: ${e.message.split('\n')[0]})`)
+    return null
+  })
+  const missing = async (..._args: unknown[]): Promise<never> => {
+    throw Object.assign(new Error('not written yet'), { code: 'MISSING' })
+  }
+  const steps = await import('../apps/api/src/services/cartonSteps')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: STYLE }, include: { sizeGroup: { include: { sizes: { orderBy: { sequence: 'asc' } } } } } })
   const template = await prisma.item.findFirstOrThrow({ where: { styleId: style.id, type: 'FINISHED_GOOD', isActive: true }, select: { categoryId: true, uomId: true, hsnCode: true, taxRateId: true } })
@@ -50,12 +59,21 @@ async function main() {
   const S1 = style.sizeGroup!.sizes[0]
   const stamp = Date.now().toString(36).slice(-5).toUpperCase()
 
+  // Track & Trace: a packing list issued, then cancelled.
+  const plSteps = (steps as { packingListSteps?: (l: unknown[]) => Array<{ phase: string; title: string; detail?: string | null }> }).packingListSteps
+  const made = plSteps?.([{ plNumber: 'PL-2627-0001', dcNumber: 'DC-2627-0009', cartons: 2, pieces: 9, issuedAt: new Date('2026-12-24T06:00:00Z'), issuedBy: 'Asha', cancelledAt: new Date('2026-12-24T09:00:00Z'), cancelledBy: 'Ravi', cancelReason: 'wrong truck' }]) ?? []
+  check(
+    'trace: a packing list issued then cancelled → "Packing list PL-2627-0001 issued" (2 cartons, 9 pcs on DC-2627-0009) and "… cancelled", on the despatch part',
+    made.length === 2 && made.every((x) => x.phase === 'despatch') && made[0].title === 'Packing list PL-2627-0001 issued' && /2 cartons, 9 pcs on DC-2627-0009/.test(made[0].detail ?? '') && made[1].title === 'Packing list PL-2627-0001 cancelled',
+    made,
+  )
+
   try {
     await prisma.$transaction(
       async (tx) => {
         // ── Task 1: the PL series and the packing list table ──
-        const pl = await nextDocumentNumber(tx, 'PL', new Date('2026-12-24T06:00:00Z')).catch((e: Error & { code?: string }) => `${e.code}: ${e.message}`)
-        check(`PL number series: the next packing list number reads PL-2627-nnnn (${pl})`, /^PL-2627-\d{4}$/.test(pl), pl)
+        const plNo = await nextDocumentNumber(tx, 'PL', new Date('2026-12-24T06:00:00Z')).catch((e: Error & { code?: string }) => `${e.code}: ${e.message}`)
+        check(`PL number series: the next packing list number reads PL-2627-nnnn (${plNo})`, /^PL-2627-\d{4}$/.test(plNo), plNo)
         const lists = await (tx as unknown as { packingList?: { count: () => Promise<number> } }).packingList?.count().catch(() => -1)
         check('packing lists: the table is there', typeof lists === 'number' && lists >= 0, lists)
 
@@ -187,6 +205,69 @@ async function main() {
           await challans.dispatchChallan(tx, d.id, user.id)
         })
         check("tags count as scanned: the loaded challan went without TAGS_NEEDED, while a typed challan of 2 tagged pieces nobody scanned is refused TAGS_NEEDED", typed.code === 'TAGS_NEEDED', typed)
+
+        // ── Task 3: the packing list issued at dispatch, and cancelled with its challan ──
+        type Doc = { number: string | null; status: string; cartons: Array<{ n: number; of: number; code: string; pieces: number }>; loose: Array<{ qty: number }>; totals: { cartons: number; pieces: number } }
+        const issue = ((pl as { issuePackingList?: unknown } | null)?.issuePackingList ?? missing) as (tx: unknown, dcId: string, userId: string) => Promise<{ plNumber: string } | null>
+        const docOf = ((pl as { packingListDoc?: unknown } | null)?.packingListDoc ?? missing) as (db: unknown, id: string) => Promise<Doc & { invoiceNumbers: string[] }>
+        const draftOf = ((pl as { draftPackingList?: unknown } | null)?.draftPackingList ?? missing) as (db: unknown, where: { soId?: string }) => Promise<Doc>
+        const list = dc2 ? await tx.packingList.findUnique({ where: { dcId: dc2 } }) : null
+        const doc = list ? await docOf(tx, list.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : { error: 'no list' }
+        check(
+          `issued: dispatching it issued ${list?.plNumber ?? 'a packing list'} — carton 1 of 2 = ${A.code} (6, loaded first), 2 of 2 = ${B.code} (2 inside), 1 loose piece, 9 pcs`,
+          !!list && /^PL-2627-\d{4}$/.test(list.plNumber) && list.status === 'ISSUED' && 'cartons' in doc &&
+            doc.cartons.length === 2 && doc.cartons[0].code === A.code && doc.cartons[0].n === 1 && doc.cartons[0].of === 2 && doc.cartons[0].pieces === 6 &&
+            doc.cartons[1].code === B.code && doc.cartons[1].pieces === 2 && doc.loose.reduce((t, l) => t + l.qty, 0) === 1 && doc.totals.pieces === 9 && doc.totals.cartons === 2,
+          { list, doc },
+        )
+        const again = dc2 ? await issue(tx, dc2, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : null
+        check('one list a challan: issuing again gives the same number', !!list && !!again && 'plNumber' in again && again.plNumber === list.plNumber, again)
+        // A preview runs the dispatch and rolls it back: no number is used.
+        const series = async () => (await tx.numberSeries.findFirst({ where: { docType: 'PL' }, orderBy: { financialYear: 'desc' }, select: { lastNumber: true } }))?.lastNumber ?? -1
+        const third = await load(C.code).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const dc3 = 'dcId' in third ? third.dcId : ''
+        const n0 = await series()
+        if (dc3) {
+          await tx.$executeRawUnsafe('SAVEPOINT preview')
+          await cartons.dispatchCartons(tx, dc3, {}, user.id).catch(() => null)
+          await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT preview')
+        }
+        check('preview takes no number: a dispatch rolled back (as the preview does) leaves the PL counter as it was', !!dc3 && (await series()) === n0, { n0, now: await series() })
+        // A challan of loose pieces only gets no packing list.
+        const looseB = (await tx.garment.findMany({ where: { id: { in: bTags.slice(0, 2).map((t) => t.id) } }, select: { id: true, code: true } }))
+        const lb = await moves.addToChallan(tx, { soId: so.id, code: looseB[0].code }, user.id).catch(() => null)
+        if (lb) {
+          await moves.addToChallan(tx, { soId: so.id, dcId: lb.dcId, code: looseB[1].code }, user.id)
+          await moves.dispatchScanned(tx, lb.dcId, {}, user.id).catch((e: Error) => console.log(`  (loose dispatch: ${e.message})`))
+        }
+        check('no cartons, no list: a challan of 2 scanned loose pieces dispatched → no packing list', !!lb && !(await tx.packingList.findUnique({ where: { dcId: lb.dcId } })))
+        // The draft, for an inspector: the order's cartons not yet dispatched, numbered by their place in the order.
+        const draftDoc = await draftOf(tx, { soId: so.id }).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        check(
+          `draft: the order's cartons not dispatched — ${C.code}, carton 3 of the order, 1 inside`,
+          'cartons' in draftDoc && draftDoc.status === 'DRAFT' && draftDoc.number === null && draftDoc.cartons.length === 1 && draftDoc.cartons[0].code === C.code && draftDoc.cartons[0].n === 3 && draftDoc.cartons[0].pieces === 1,
+          draftDoc,
+        )
+        // Cancelling the dispatched challan.
+        const shares = await tx.fgCarton.findMany({ where: { id: { in: [aId, bId] } }, select: { id: true, brandId: true } })
+        const stockBefore = (await balanceOf(tx, { itemId: fg.id, warehouseId: store.id, sizeId: S1.id, grade: 'A' })).qty
+        const cancelled = dc2 ? await challans.cancelChallan(tx, dc2, user.id, 'wrong truck').catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : { error: 'no challan' }
+        const listNow = dc2 ? await tx.packingList.findUnique({ where: { dcId: dc2 } }) : null
+        const back = await tx.fgCarton.findMany({ where: { id: { in: [aId, bId] } }, select: { id: true, status: true, dcId: true, brandId: true }, orderBy: { code: 'asc' } })
+        const backTags = await tx.garment.count({ where: { cartonId: { in: [aId, bId] }, status: 'PACKED', dcId: null } })
+        const looseBack = await tx.garment.findUniqueOrThrow({ where: { id: looseTag.id }, select: { status: true, dcId: true } })
+        const stockAfter = (await balanceOf(tx, { itemId: fg.id, warehouseId: store.id, sizeId: S1.id, grade: 'A' })).qty
+        const sealedOut = await refuses(() =>
+          recordMovementFn(tx, { itemId: fg.id, warehouseId: store.id, sizeId: S1.id, grade: 'A', transactionType: 'ADJUSTMENT', direction: 'OUT', qty: stockAfter, referenceType: 'ZZTEST', referenceId: `zz-${stamp}`, brandId: shares[0]?.brandId ?? null }),
+        )
+        check(
+          `cancel puts back: ${list?.plNumber ?? 'its list'} cancelled with its number kept; A Packed and B Open off the challan on their shares; their 8 tags back inside; the loose tag back in store; 9 back in stock; the cartons sealed again`,
+          !('error' in cancelled) && listNow?.status === 'CANCELLED' && listNow.plNumber === list?.plNumber &&
+            back.find((c) => c.id === aId)?.status === 'PACKED' && back.find((c) => c.id === bId)?.status === 'OPEN' && back.every((c) => c.dcId === null) &&
+            back.every((c) => c.brandId === shares.find((x) => x.id === c.id)?.brandId) && backTags === 8 && looseBack.status === 'IN_STOCK' && looseBack.dcId === null &&
+            stockAfter - stockBefore === 9 && sealedOut.code === 'PACKED_IN_CARTONS',
+          { cancelled, listNow, back, backTags, looseBack, stockBefore, stockAfter, sealedOut },
+        )
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 20_000 },

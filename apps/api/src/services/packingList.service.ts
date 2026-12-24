@@ -1,0 +1,145 @@
+import type { Prisma } from '@ld-erp/database'
+import { AppError } from '../middleware/errorHandler'
+import { financialYearOf, nextDocumentNumber } from '../lib/docNumber'
+
+/*
+ * The packing list (barcodes Phase 4, 24 Dec 2026; docs/superpowers/specs/2026-12-23-barcode-labelling-packing-design.md
+ * §9): a draft for an order any time (its cartons not yet dispatched, numbered by their place in the order), and, when a
+ * challan with cartons is dispatched, the issued list with its own number (PL-2627-0001), kept as it was then. A
+ * cancelled challan's list is cancelled and keeps its number.
+ */
+
+type Db = Prisma.TransactionClient
+type Row = { style: string; itemCode: string; color: string | null; size: string; qty: number }
+
+export type PackingListDoc = {
+  number: string | null
+  status: 'DRAFT' | 'ISSUED' | 'CANCELLED'
+  order: { soNumber: string; poRef: string | null; customer: string | null } | null
+  challan: { dcNumber: string; dcDate: Date | string } | null
+  cartons: Array<{ n: number; of: number; code: string; grade: string; grossKg: number | null; netKg: number | null; rows: Row[]; pieces: number }>
+  loose: Array<Row & { grade: string }>
+  totals: { cartons: number; pieces: number; grossKg: number | null; netKg: number | null; bySize: Row[] }
+}
+
+const cartonSelect = {
+  id: true,
+  code: true,
+  createdAt: true,
+  grossKg: true,
+  netKg: true,
+  lines: {
+    select: { qty: true, outQty: true, grade: true, item: { select: { code: true, color: true, style: { select: { code: true } } } }, size: { select: { code: true, sequence: true } } },
+    orderBy: [{ item: { code: 'asc' as const } }, { size: { sequence: 'asc' as const } }],
+  },
+} satisfies Prisma.FgCartonSelect
+type CartonRow = Prisma.FgCartonGetPayload<{ select: typeof cartonSelect }>
+
+const kg = (v: unknown) => (v == null ? null : Number(v))
+const sumKg = (vals: Array<number | null>) => (vals.some((v) => v != null) ? Math.round(vals.reduce((t: number, v) => t + (v ?? 0), 0) * 100) / 100 : null)
+
+/** One carton on the list: what is still inside it. */
+function entry(c: CartonRow, n: number, of: number): PackingListDoc['cartons'][number] {
+  const rows = c.lines
+    .filter((l) => l.qty > l.outQty)
+    .map((l) => ({ style: l.item.style?.code ?? '', itemCode: l.item.code, color: l.item.color, size: l.size.code, qty: l.qty - l.outQty }))
+  return { n, of, code: c.code, grade: c.lines[0]?.grade ?? 'A', grossKg: kg(c.grossKg), netKg: kg(c.netKg), rows, pieces: rows.reduce((t, r) => t + r.qty, 0) }
+}
+
+/** Totals by style, colour and size, and of cartons, pieces and weights. */
+function totalsOf(cartons: PackingListDoc['cartons'], loose: PackingListDoc['loose']): PackingListDoc['totals'] {
+  const by = new Map<string, Row>()
+  for (const r of [...cartons.flatMap((c) => c.rows), ...loose]) {
+    const k = `${r.style}|${r.itemCode}|${r.size}`
+    const had = by.get(k)
+    by.set(k, { style: r.style, itemCode: r.itemCode, color: r.color, size: r.size, qty: (had?.qty ?? 0) + r.qty })
+  }
+  return {
+    cartons: cartons.length,
+    pieces: [...by.values()].reduce((t, r) => t + r.qty, 0),
+    grossKg: sumKg(cartons.map((c) => c.grossKg)),
+    netKg: sumKg(cartons.map((c) => c.netKg)),
+    bySize: [...by.values()],
+  }
+}
+
+/** The draft for an order (by its sales order, or its MO with none): its cartons not yet dispatched. */
+export async function draftPackingList(db: Db, where: { soId?: string; moId?: string }): Promise<PackingListDoc> {
+  if (!where.soId && !where.moId) throw new AppError('Pick the order.', 400, 'NO_ORDER')
+  const all = await db.fgCarton.findMany({
+    where: where.soId ? { soId: where.soId } : { moId: where.moId },
+    orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+    select: { ...cartonSelect, status: true },
+  })
+  const order = where.soId
+    ? await db.salesOrder.findUnique({ where: { id: where.soId }, select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } })
+    : null
+  // Numbered by their place in the order: carton 3 of the order stays 3 on every print.
+  const cartons = all.flatMap((c, i) => (c.status === 'PACKED' || c.status === 'OPEN' ? [entry(c, i + 1, all.length)] : [])).filter((c) => c.pieces > 0)
+  return {
+    number: null,
+    status: 'DRAFT',
+    order: order ? { soNumber: order.soNumber, poRef: order.customerPORef, customer: order.customer?.name ?? null } : null,
+    challan: null,
+    cartons,
+    loose: [],
+    totals: totalsOf(cartons, []),
+  }
+}
+
+/**
+ * The packing list of a challan being dispatched, issued with its number: its cartons numbered 1 of n in the order
+ * they were loaded, with what was inside, and its loose pieces. Only for a challan with cartons; one a challan.
+ */
+export async function issuePackingList(tx: Db, dcId: string, userId: string): Promise<{ plNumber: string } | null> {
+  const had = await tx.packingList.findUnique({ where: { dcId }, select: { plNumber: true } })
+  if (had) return had
+  const dc = await tx.deliveryChallan.findUniqueOrThrow({
+    where: { id: dcId },
+    select: { dcNumber: true, dcDate: true, soId: true, so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } } },
+  })
+  const loaded = await tx.fgCarton.findMany({ where: { dcId }, orderBy: [{ loadedAt: { sort: 'asc', nulls: 'last' } }, { code: 'asc' }], select: cartonSelect })
+  if (!loaded.length) return null
+  const cartons = loaded.map((c, i) => entry(c, i + 1, loaded.length))
+  const pieces = await tx.garment.findMany({
+    where: { dcId, cartonId: null },
+    select: { grade: true, item: { select: { code: true, color: true, style: { select: { code: true } } } }, size: { select: { code: true } } },
+  })
+  const looseBy = new Map<string, PackingListDoc['loose'][number]>()
+  for (const g of pieces) {
+    const k = `${g.item.code}|${g.size?.code ?? ''}|${g.grade ?? 'A'}`
+    const was = looseBy.get(k)
+    looseBy.set(k, { style: g.item.style?.code ?? '', itemCode: g.item.code, color: g.item.color, size: g.size?.code ?? '', grade: g.grade ?? 'A', qty: (was?.qty ?? 0) + 1 })
+  }
+  const loose = [...looseBy.values()]
+  const plNumber = await nextDocumentNumber(tx, 'PL', dc.dcDate)
+  const doc: PackingListDoc = {
+    number: plNumber,
+    status: 'ISSUED',
+    order: dc.so ? { soNumber: dc.so.soNumber, poRef: dc.so.customerPORef, customer: dc.so.customer?.name ?? null } : null,
+    challan: { dcNumber: dc.dcNumber, dcDate: dc.dcDate },
+    cartons,
+    loose,
+    totals: totalsOf(cartons, loose),
+  }
+  await tx.packingList.create({
+    data: { plNumber, financialYear: financialYearOf(dc.dcDate), dcId, soId: dc.soId, snapshot: doc as unknown as Prisma.InputJsonValue, issuedById: userId },
+  })
+  return { plNumber }
+}
+
+/** A dispatched challan cancelled: its packing list too, keeping its number. */
+export async function cancelPackingList(tx: Db, dcId: string, reason: string, userId: string): Promise<void> {
+  await tx.packingList.updateMany({ where: { dcId, status: 'ISSUED' }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: reason } })
+}
+
+/** An issued packing list to print: as it was issued, its status now, and the challan's invoice numbers. */
+export async function packingListDoc(db: Db, id: string): Promise<PackingListDoc & { invoiceNumbers: string[]; cancelReason: string | null }> {
+  const pl = await db.packingList.findUnique({
+    where: { id },
+    select: { plNumber: true, status: true, snapshot: true, cancelReason: true, dc: { select: { invoices: { where: { status: { not: 'CANCELLED' } }, select: { invoiceNumber: true } } } } },
+  })
+  if (!pl) throw new AppError('That packing list does not exist.', 404, 'NOT_FOUND')
+  const doc = pl.snapshot as unknown as PackingListDoc
+  return { ...doc, number: pl.plNumber, status: pl.status, invoiceNumbers: pl.dc.invoices.map((i) => i.invoiceNumber), cancelReason: pl.cancelReason }
+}
