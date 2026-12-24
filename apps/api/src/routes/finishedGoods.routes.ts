@@ -209,6 +209,7 @@ const receiptInclude = {
   warehouse: { select: { id: true, name: true } },
   so: { select: { id: true, soNumber: true, customer: { select: { name: true } } } },
   mo: { select: { id: true, moNumber: true } },
+  fgCarton: { select: { id: true, code: true } },
   createdBy: { select: { id: true, name: true } },
   cancelledBy: { select: { id: true, name: true } },
   lines: {

@@ -28,6 +28,15 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
  * given. A page with a tall top (filters on two rows, tiles, a banner) on a
  * laptop screen passes less, so the bar still lands on screen.
  */
+/**
+ * The sideways bar, easy to find and to grab, as on Goods Receipt (owner, 10 Dec 2026): a little taller than the
+ * app's own, on a track you can see. With `fitScreen` the box is no taller than the screen, so the bar is in view
+ * without scrolling the page down first (owner, 24 Dec 2026: "keep the horizontal scroll bar accessible").
+ */
+export const EASY_SIDEWAYS_BAR = '[&::-webkit-scrollbar]:h-3 [&::-webkit-scrollbar-track]:bg-secondary [&::-webkit-scrollbar-track]:rounded-full'
+/** Room kept under a fitted table for the page numbers. */
+export const TABLE_FOOT_ROOM = 72
+
 export function ScrollableTable({
   children,
   className,

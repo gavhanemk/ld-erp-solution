@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   ChevronDown,
@@ -29,6 +29,8 @@ import { usePackCartons } from '@/lib/site'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Pagination } from '@/components/tables/Pagination'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
+import { RowPanel } from '@/components/tables/RowPanel'
 import { CountInDialog } from './CountInDialog'
 import { JobCardView } from './JobCardView'
 import { SettleDialog } from './SettleDialog'
@@ -275,101 +277,240 @@ function BoardRow({ c, h }: { c: BoardCard; h: Handlers }) {
   )
 }
 
-/** The job cards as a table: where the pieces are, the first thing to do, and its button. */
+/** A cell's first line, and the small grey line under it — the purchase lists' two. */
+const main = 'text-foreground text-[13px] leading-snug'
+const under = 'text-muted-foreground text-[11px] leading-tight mt-0.5'
+const ACTIONS_WIDTH = 236
+
+/**
+ * The job cards as a table, laid out as the purchase lists are (24 Dec 2026, the owner: "all important fields should be
+ * shown in separate columns … structured, well aligned, professional, clean and elegant, like our other modules"): one
+ * fact a column, the numbers right-aligned, the first thing to do with its button pinned at the right edge, and the
+ * work card's stages, fabric and everything else to do opening under its row.
+ */
 function RowsTable({ rows, handlers }: { rows: BoardCard[]; handlers: (c: BoardCard) => Handlers }) {
+  const [open, setOpen] = useState<string | null>(null)
+  const COLS = 14
   return (
-    <div className="border-border overflow-x-auto rounded-lg border">
-      <table className="data-table w-full min-w-[960px]">
-        <thead>
-          <tr className="bg-secondary">
-            <th>Work card</th>
-            <th>Order</th>
-            <th>Where the pieces are</th>
-            <th>Next to do</th>
-            <th style={{ textAlign: 'right' }}>Action</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((c, ri) => {
-            const h = handlers(c)
-            const todos = todosOf(c, h)
-            const first = todos[0]
-            const late = !!c.mo.due && c.mo.due.slice(0, 10) < todayIso() && c.state !== 'DONE'
-            const where = c.steps
-              .filter((s) => !s.skipped)
-              .map((s) => ({ s, note: stripNote(s, s.kind === 'CUTTING' ? c.withCutters : 0) }))
-              .filter((x) => x.note.tone === 'here' || x.note.tone === 'coming' || x.note.tone === 'warn')
-            return (
-              <tr key={c.id} className="cursor-pointer align-top" onClick={() => h.sheet(null)} data-row tabIndex={ri === 0 ? 0 : -1}>
-                <td>
-                  <span className="text-foreground block font-mono text-xs font-semibold">{c.jobCardNumber}</span>
-                  <span className="text-muted-foreground block text-[11px]">
-                    {c.line.style.code} · {c.line.color} · {pcs(c.line.totalQty)} pcs
-                  </span>
-                  {c.mo.held && <span className="badge-warning mt-0.5 inline-block">On hold</span>}
-                </td>
-                <td className="text-xs">
-                  <span className="text-foreground block">{moWithRef(c.mo)}</span>
-                  <span className="text-muted-foreground block text-[11px]">
-                    {moCustomer(c.mo) ?? ''}
-                    {c.mo.due ? `${moCustomer(c.mo) ? ' · ' : ''}due ${formatDate(c.mo.due)}` : ''}
-                  </span>
-                  {late && <span className="badge-danger mt-0.5 inline-block">Late</span>}
-                </td>
-                <td className="text-xs">
-                  {where.length ? (
-                    where.map((x) => (
-                      <span key={x.s.id} className="block whitespace-nowrap">
-                        <span className="text-foreground font-medium">{x.s.name}</span>
-                        <span className={x.note.tone === 'warn' ? 'text-amber-700' : 'text-muted-foreground'}>: {x.note.lines.join(', ')}</span>
-                      </span>
-                    ))
-                  ) : (
-                    <span className="text-muted-foreground">{c.state === 'DONE' ? 'All through' : '—'}</span>
-                  )}
-                  <span className="text-muted-foreground block text-[11px]">
-                    cut {pcs(c.cut)} · packed {pcs(c.packed)} of {pcs(c.line.totalQty)}
-                  </span>
-                  {/* Fabric by fabric, each design and colour its own line; the unit's total after two or more. */}
-                  {fabricRecordLines(c.fabric).map((r) => (
-                    <span key={r.key} className={`block text-[11px] ${r.warn ? 'warn-text' : 'text-muted-foreground'}`}>
-                      {r.total ? 'All fabric' : 'Fabric'}: {r.fabric ? `${r.fabric} — ` : ''}
-                      {r.text}
-                    </span>
-                  ))}
-                </td>
-                <td className="max-w-[360px] text-xs">
-                  {first ? (
-                    <span className={first.tone === 'warn' ? 'text-destructive' : first.tone === 'info' ? 'text-muted-foreground' : 'text-foreground'}>{first.text}</span>
-                  ) : (
-                    <span className="text-muted-foreground">{c.state === 'DONE' ? 'Nothing left to do.' : 'Nothing waiting right now.'}</span>
-                  )}
-                  {todos.length > 1 && (
-                    <span className="text-muted-foreground block text-[11px]">
-                      and {todos.length - 1} more — open the work card to see {todos.length === 2 ? 'it' : 'them'}
-                    </span>
-                  )}
-                </td>
-                <td onClick={(e) => e.stopPropagation()}>
-                  <span className="flex items-center justify-end gap-1">
-                    {first?.action && (
-                      <button type="button" className={`${first.action.primary ? 'btn-primary' : 'btn-secondary'} h-8 whitespace-nowrap px-3 text-xs`} onClick={first.action.run}>
-                        <first.action.icon size={14} /> {first.action.label}
+    <div className="border-border overflow-hidden rounded-lg border">
+      <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
+        <table className="data-table table-compact min-w-full">
+          <thead>
+            <tr className="bg-secondary">
+              <th style={{ width: 44 }} />
+              <th className="whitespace-nowrap">Work card</th>
+              <th className="whitespace-nowrap">MO</th>
+              <th>Customer</th>
+              <th>Style</th>
+              <th>Colour</th>
+              <th className="text-right whitespace-nowrap">Qty</th>
+              <th className="whitespace-nowrap">Stage now</th>
+              <th>Next to do</th>
+              <th className="text-right whitespace-nowrap">Cut</th>
+              <th className="text-right whitespace-nowrap">Packed</th>
+              <th>Fabric</th>
+              <th className="whitespace-nowrap">Due</th>
+              {/* Pinned to the right edge, as on Goods Receipt: a row can be acted on however far the table is scrolled. */}
+              <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: ACTIONS_WIDTH }} />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((c, ri) => {
+              const h = handlers(c)
+              const todos = todosOf(c, h)
+              const first = todos[0]
+              const late = !!c.mo.due && c.mo.due.slice(0, 10) < todayIso() && c.state !== 'DONE'
+              const where = c.steps
+                .filter((s) => !s.skipped)
+                .map((s) => ({ s, note: stripNote(s, s.kind === 'CUTTING' ? c.withCutters : 0) }))
+                .filter((x) => x.note.tone === 'here' || x.note.tone === 'coming' || x.note.tone === 'warn')
+              const fabric = fabricRecordLines(c.fabric)
+              const customer = c.mo.so?.customer.name ?? moCustomer(c.mo)
+              const expanded = open === c.id
+              return (
+                <Fragment key={c.id}>
+                  <tr data-row tabIndex={ri === 0 ? 0 : -1}>
+                    <td>
+                      <button
+                        type="button"
+                        className="bg-primary/10 text-primary hover:bg-primary/20 flex h-7 w-7 items-center justify-center rounded-lg transition-colors"
+                        onClick={() => setOpen(expanded ? null : c.id)}
+                        title={expanded ? 'Hide its stages' : 'Show its stages, fabric and everything to do'}
+                        aria-label={`${expanded ? 'Hide' : 'Show'} the stages of ${c.jobCardNumber}`}
+                        aria-expanded={expanded}
+                        data-row-open
+                      >
+                        {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                       </button>
-                    )}
-                    <button type="button" className="btn-ghost h-8 px-2" onClick={h.card} title="The work card: header, process forms, print" aria-label={`Open work card ${c.jobCardNumber}`}>
-                      <ClipboardList size={14} />
-                    </button>
-                    <button type="button" className="btn-ghost h-8 px-2" onClick={() => h.sheet(null)} title="Open the work card's sheets" aria-label={`Open ${c.jobCardNumber}`}>
-                      <ExternalLink size={14} />
-                    </button>
-                  </span>
-                </td>
-              </tr>
-            )
-          })}
-        </tbody>
-      </table>
+                    </td>
+                    <td className="whitespace-nowrap">
+                      <button type="button" className="teal-ink font-mono text-[12.5px] font-semibold hover:underline" onClick={h.card} title="The work card: header, process forms, print">
+                        {c.jobCardNumber}
+                      </button>
+                      {(c.mo.held || c.state === 'DONE') && (
+                        <div className="mt-0.5">{c.mo.held ? <span className="badge-warning">On hold</span> : <span className="badge-success">All through</span>}</div>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap">
+                      <div className="text-foreground font-mono text-[12.5px]">{moWithRef(c.mo)}</div>
+                      {c.mo.brand && <div className={under}>{c.mo.brand.name}</div>}
+                    </td>
+                    <td>
+                      <div className={`${main} max-w-[12rem] truncate`} title={customer ?? undefined}>
+                        {customer ?? <span className="text-muted-foreground">For stock</span>}
+                      </div>
+                      {c.mo.so && <div className={`${under} whitespace-nowrap font-mono`}>{c.mo.so.soNumber}</div>}
+                    </td>
+                    <td className="whitespace-nowrap">
+                      <div className="text-foreground font-mono text-[12.5px] font-semibold">{c.line.style.code}</div>
+                      <div className={`${under} max-w-[11rem] truncate`} title={c.line.style.name}>
+                        {c.line.style.name}
+                      </div>
+                    </td>
+                    <td className={`${main} whitespace-nowrap`}>{c.line.color}</td>
+                    <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">{pcs(c.line.totalQty)}</td>
+                    <td className="whitespace-nowrap">
+                      {where.length ? (
+                        <>
+                          <div className={`${main} font-medium`}>{where[0].s.name}</div>
+                          <div className={`${under} ${where[0].note.tone === 'warn' ? '!text-amber-700' : ''}`}>
+                            {where[0].note.lines.join(' · ')}
+                            {where.length > 1 ? ` · +${where.length - 1} more ${where.length === 2 ? 'stage' : 'stages'}` : ''}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground text-[13px]">{c.state === 'DONE' ? 'All through' : '—'}</span>
+                      )}
+                    </td>
+                    <td className="min-w-[14rem] max-w-[22rem]">
+                      {first ? (
+                        <div className={`line-clamp-2 text-[13px] leading-snug ${first.tone === 'warn' ? 'text-destructive' : first.tone === 'info' ? 'text-muted-foreground' : 'text-foreground'}`}>{first.text}</div>
+                      ) : (
+                        <span className="text-muted-foreground text-[13px]">{c.state === 'DONE' ? 'Nothing left to do.' : 'Nothing waiting right now.'}</span>
+                      )}
+                      {todos.length > 1 && (
+                        <button type="button" className={`${under} hover:text-foreground hover:underline`} onClick={() => setOpen(c.id)}>
+                          +{todos.length - 1} more to do
+                        </button>
+                      )}
+                    </td>
+                    <td className="text-right tabular-nums text-[13px] whitespace-nowrap">{pcs(c.cut)}</td>
+                    <td className="text-right tabular-nums whitespace-nowrap">
+                      <div className="text-[13px] font-semibold">{pcs(c.packed)}</div>
+                      <div className={under}>of {pcs(c.line.totalQty)}</div>
+                    </td>
+                    <td>
+                      {fabric.length ? (
+                        <>
+                          <div className={`${main} max-w-[12rem] truncate`} title={fabric[0].fabric || undefined}>
+                            {fabric[0].fabric || (fabric[0].total ? 'All fabric' : 'Fabric')}
+                          </div>
+                          <div className={`${under} max-w-[14rem] truncate ${fabric[0].warn ? 'warn-text' : ''}`} title={fabric.map((r) => r.text).join('\n')}>
+                            {fabric[0].text}
+                            {fabric.length > 1 ? ` · +${fabric.length - 1} more` : ''}
+                          </div>
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground text-[13px]">—</span>
+                      )}
+                    </td>
+                    <td className="whitespace-nowrap">
+                      <div className={main}>{c.mo.due ? formatDate(c.mo.due) : '—'}</div>
+                      {late && <span className="badge-danger mt-0.5 inline-block">Late</span>}
+                    </td>
+                    <td className="border-border bg-card sticky right-0 z-10 border-l">
+                      <span className="flex items-center justify-end gap-1">
+                        {first?.action && (
+                          <button type="button" className={`${first.action.primary ? 'btn-primary' : 'btn-secondary'} h-8 whitespace-nowrap px-3 text-xs`} onClick={first.action.run}>
+                            <first.action.icon size={14} /> {first.action.label}
+                          </button>
+                        )}
+                        <button type="button" className="btn-ghost h-8 px-2" onClick={h.card} title="The work card: header, process forms, print" aria-label={`Open work card ${c.jobCardNumber}`}>
+                          <ClipboardList size={14} />
+                        </button>
+                        <button type="button" className="btn-ghost h-8 px-2" onClick={() => h.sheet(null)} title="Open the work card's sheets" aria-label={`Open ${c.jobCardNumber}`}>
+                          <ExternalLink size={14} />
+                        </button>
+                      </span>
+                    </td>
+                  </tr>
+
+                  {expanded && (
+                    <tr>
+                      <td colSpan={COLS - 1} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                        {/* Kept on screen: as wide as the view, not the whole table, and staying put when it scrolls. */}
+                        <div className="sticky left-2 grid max-w-[64rem] gap-2 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
+                          <RowPanel icon={ListChecks} title="Stages" note={`${c.steps.filter((x) => !x.skipped).length} stages · cut ${pcs(c.cut)} · packed ${pcs(c.packed)} of ${pcs(c.line.totalQty)}`}>
+                            <table className="subtable w-full">
+                              <thead className="sticky top-0 z-10">
+                                <tr>
+                                  <th>Stage</th>
+                                  <th>Done by</th>
+                                  <th>Pieces</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {c.steps.map((x) => {
+                                  const note = stripNote(x, x.kind === 'CUTTING' ? c.withCutters : 0)
+                                  return (
+                                    <tr key={x.id}>
+                                      <td>
+                                        <button type="button" className="text-foreground font-medium hover:underline" onClick={() => h.sheet(x.id)}>
+                                          {x.name}
+                                        </button>
+                                      </td>
+                                      <td className="text-muted-foreground">{x.execution === 'OUTSOURCED' ? (x.unit?.name ?? 'Outside unit') : x.department.name}</td>
+                                      <td className={note.tone === 'warn' ? 'warn-text' : note.tone === 'here' ? 'text-foreground font-medium' : 'text-muted-foreground'}>{note.lines.join(' · ')}</td>
+                                    </tr>
+                                  )
+                                })}
+                              </tbody>
+                            </table>
+                          </RowPanel>
+                          <div className="space-y-2">
+                            <RowPanel icon={ListChecks} title="Next to do" note={todos.length ? `${todos.length} ${todos.length === 1 ? 'thing' : 'things'}` : undefined}>
+                              {!todos.length ? (
+                                <p className="text-muted-foreground px-3 py-2 text-xs">{c.state === 'DONE' ? 'Nothing left to do.' : 'Nothing waiting right now.'}</p>
+                              ) : (
+                                <ul className="divide-border divide-y">
+                                  {todos.map((t) => (
+                                    <li key={t.key} className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
+                                      <span className={`min-w-0 text-xs ${t.tone === 'warn' ? 'text-destructive' : t.tone === 'info' ? 'text-muted-foreground' : 'text-foreground'}`}>{t.text}</span>
+                                      {t.action && (
+                                        <button type="button" className={`${t.action.primary ? 'btn-primary' : 'btn-secondary'} h-7 px-2.5 text-xs`} onClick={t.action.run}>
+                                          <t.action.icon size={13} /> {t.action.label}
+                                        </button>
+                                      )}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </RowPanel>
+                            {fabric.length > 0 && (
+                              <RowPanel icon={Scissors} title="Fabric">
+                                <ul className="divide-border divide-y">
+                                  {fabric.map((r) => (
+                                    <li key={r.key} className={`px-3 py-1.5 text-xs ${r.warn ? 'warn-text' : 'text-foreground'}`}>
+                                      <span className="font-medium">{r.total ? 'All fabric' : r.fabric || 'Fabric'}</span>
+                                      <span className="text-muted-foreground"> · </span>
+                                      {r.text}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </RowPanel>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="border-border bg-card sticky right-0 z-10 border-l" />
+                    </tr>
+                  )}
+                </Fragment>
+              )
+            })}
+          </tbody>
+        </table>
+      </ScrollableTable>
     </div>
   )
 }
