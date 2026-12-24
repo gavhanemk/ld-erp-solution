@@ -323,6 +323,8 @@ function labelWhere(query: Record<string, unknown>): Prisma.GarmentWhereInput {
     ...(ids.length ? { id: { in: ids } } : {}),
     ...(bundles.length ? { bundleId: { in: bundles } } : {}),
     ...(str('moId') ? { moId: str('moId') } : {}),
+    // A carton's tags, from Pack cartons' Print tags (barcodes Phase 3).
+    ...(str('cartonId') ? { cartonId: str('cartonId') } : {}),
     // A carton's tags, printed with its label (Pack cartons, barcodes Phase 3).
     ...(str('cartonId') ? { cartonId: str('cartonId') } : {}),
     ...(str('itemId') ? { itemId: str('itemId') } : {}),
@@ -503,7 +505,7 @@ async function journeysOf(bundleIds: string[], moIds: string[]): Promise<Map<str
 /** For printing: every label the query names, with what goes on it. */
 router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   const where = labelWhere(req.query)
-  if (!req.query.ids && !req.query.moId && req.query.trace !== '1') throw new AppError('Choose the order or the pieces to print', 400, 'NO_FILTER')
+  if (!req.query.ids && !req.query.moId && !req.query.cartonId && req.query.trace !== '1') throw new AppError('Choose the order or the pieces to print', 400, 'NO_FILTER')
   const retail = req.query.retail === '1'
   // The full-detail tag: everything about the piece, its making included.
   const detail = req.query.detail === '1'
