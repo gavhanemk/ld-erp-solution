@@ -7413,6 +7413,21 @@ const paymentInclude = {
 } satisfies Prisma.SupplierPaymentInclude
 
 /**
+ * Payments made (GET /payments) only: `paymentInclude` plus the old bill a
+ * set-off cleared (Supplier Old Bills Part B, 24 Dec 2026), so an advance's
+ * set-offs can read "Old bill X" — a set-off row has either a purchase bill or
+ * an old bill number. Kept apart from `paymentInclude`, which also fills the
+ * audit trail and what saves return: those stay exactly as they were.
+ */
+const paymentListInclude = {
+  ...paymentInclude,
+  advanceSetOffs: {
+    ...paymentInclude.advanceSetOffs,
+    select: { ...paymentInclude.advanceSetOffs.select, openingBillNo: true },
+  },
+} satisfies Prisma.SupplierPaymentInclude
+
+/**
  * Re-reads a bill's paid total from its own payments and writes the balance
  * and status to match.
  *
@@ -7509,7 +7524,7 @@ router.get('/payments', requirePermission(MODULE, 'view'), async (req, res) => {
 
   const payments = await prisma.supplierPayment.findMany({
     where,
-    include: paymentInclude,
+    include: paymentListInclude,
     orderBy: { paymentDate: 'desc' },
   })
 
@@ -7712,7 +7727,7 @@ router.get('/payments/:id/print', requirePermission(MODULE, 'view'), async (req,
   // reads as wholly "to be set against bills to come". Added only for an
   // advance that has set-offs; any other payment's payload is as before.
   let advance: {
-    setOffs: Array<{ billNumber: string; supplierInvoiceNo: string | null; setOffDate: Date; amount: number }>
+    setOffs: Array<{ billNumber: string; supplierInvoiceNo: string | null; setOffDate: Date; amount: number; oldBill?: true }>
     left: number
   } | null = null
   // Only an advance (`isAdvance`): a payment of an old bill has no purchase bill either.
@@ -7735,6 +7750,9 @@ router.get('/payments/:id/print', requirePermission(MODULE, 'view'), async (req,
           supplierInvoiceNo: s.invoice?.supplierInvoiceNo ?? null,
           setOffDate: s.setOffDate,
           amount: Number(s.amount),
+          // Set off against an old bill (Part B): the voucher then reads "Old bill X", not
+          // the bare number. Only on such a row; a purchase bill's row is as before.
+          ...(!s.invoice && s.openingBillNo ? { oldBill: true as const } : {}),
         })),
         left,
       }
