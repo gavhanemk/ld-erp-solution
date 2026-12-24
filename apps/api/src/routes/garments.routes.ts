@@ -12,6 +12,7 @@ import { barcodesFor, skuKey } from '../services/barcode.service'
 import { piecesWhere } from '../services/trace.service'
 import { buyerLabelsOf, saveBuyerLabels, saveSchema } from '../services/buyerLabels.service'
 import { CONTRACTOR_SELECT, contractorLabel } from '../services/sticker/floorCapture'
+import { stickerAddressHere } from '../services/sticker/resolve'
 
 /*
  * Garment tags: one QR label per finished piece.
@@ -593,7 +594,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
       // Whether the retail tag carries an EAN-13 (a GS1 prefix is saved) or the piece's own code.
       gs1,
       // Where the QR points (docs/16 §9): <address>/s/<code>; empty, the bare code.
-      linkAddress: company?.stickerLinkAddress ?? null,
+      linkAddress: stickerAddressHere(company?.stickerLinkAddress),
       // Who made and sells it, for the retail label's legal lines.
       maker: retail || detail || standard
         ? {

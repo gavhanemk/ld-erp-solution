@@ -71,7 +71,7 @@ import {
   trackedCategoryIds,
   type PackageSource,
 } from '../services/package.service'
-import { printedQr } from '../services/sticker/resolve'
+import { printedQr, stickerAddressHere } from '../services/sticker/resolve'
 import { OUTWARD, OUTWARD_TYPES, loadOutward } from '../services/outward.service'
 import { INWARD_SOURCES, autoStickers, labelGroup, planStickers, restickStickers, sourceRefOf } from '../services/stickers.service'
 import { balanceOf, lockedBalanceOf } from '../services/stock.service'
@@ -835,7 +835,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
       // The company logo, for the kinds of sticker set to carry it.
       logo: company?.logoUrl ?? null,
       // Where the QR points (docs/16 §9): <address>/s/<code>; empty, the bare code.
-      linkAddress: company?.stickerLinkAddress ?? null,
+      linkAddress: stickerAddressHere(company?.stickerLinkAddress),
       templates,
       packages: rows.map((r) => {
         const g = fromGrn(r) ? grnOf.get(r.sourceId as string) : undefined
@@ -1469,7 +1469,7 @@ router.post('/printed', requirePermission(MODULE, 'view'), async (req: AuthReque
   // the roll. The page's own word is taken when it is the bare code or today's address — a page opened
   // before the address changed printed the old way; anything else, today's address. Never a link of
   // the page's own making.
-  const current = ((await prisma.company.findFirst({ select: { stickerLinkAddress: true } }))?.stickerLinkAddress ?? '').trim()
+  const current = (stickerAddressHere((await prisma.company.findFirst({ select: { stickerLinkAddress: true } }))?.stickerLinkAddress) ?? '').trim()
   const said = linkAddress == null ? null : linkAddress.trim()
   const printedWith = said !== null && (said === '' || said === current) ? said : current
   const updated = await prisma.$transaction(async (tx) => {

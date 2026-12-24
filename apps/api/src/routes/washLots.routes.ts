@@ -4,6 +4,7 @@ import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
+import { stickerAddressHere } from '../services/sticker/resolve'
 import {
   cancelWashLot,
   closeSchema,
@@ -93,7 +94,7 @@ router.get('/wash-lots/print', requirePermission(MODULE, 'view'), async (req, re
     success: true,
     data: {
       company: company?.name ?? '',
-      linkAddress: company?.stickerLinkAddress ?? null,
+      linkAddress: stickerAddressHere(company?.stickerLinkAddress),
       lots: lots.map(({ lot, bundles }) => ({
         id: lot.id,
         code: lot.code,

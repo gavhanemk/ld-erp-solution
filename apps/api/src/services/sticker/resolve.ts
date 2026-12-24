@@ -95,5 +95,36 @@ export function stickerLink(address: string | null | undefined, code: string): s
  * printed, it is what its first print will carry: today's address.
  */
 export function printedQr(pkg: { code: string; printedLinkAddress: string | null; printCount: number }, address: string | null | undefined): string {
+  // A test or local copy draws its own address (or the bare code), never the live one a copied package was printed with.
+  const own = ownStickerAddress()
+  if (own !== undefined) return stickerLink(own, pkg.code)
   return stickerLink(pkg.printedLinkAddress ?? (pkg.printCount > 0 ? '' : address), pkg.code)
 }
+
+/**
+ * The address this system's stickers carry, when it is not the one saved in
+ * Settings (24 Dec 2026, the owner: "make the sticker link follow the system
+ * it runs on, so test stickers never open live; live sticker links must not
+ * change"):
+ *
+ * - STICKER_LINK_ADDRESS, when this system names one (a test system's own
+ *   https address; "" for the bare code);
+ * - else, on a copy whose database is on this computer, the bare code — so a
+ *   copy of live never prints, or shows, a link to the live site;
+ * - else undefined: live (its database is not local, and it sets no such
+ *   variable) uses Settings exactly as before.
+ */
+export function ownStickerAddress(): string | undefined {
+  const named = process.env.STICKER_LINK_ADDRESS
+  if (named !== undefined) return named.trim().replace(/\/+$/, '')
+  try {
+    const host = new URL(process.env.DATABASE_URL ?? '').hostname
+    if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') return ''
+  } catch {
+    // No database address to read: as live.
+  }
+  return undefined
+}
+
+/** The sticker link address on this system: its own (see ownStickerAddress), else the one saved in Settings. */
+export const stickerAddressHere = (saved: string | null | undefined): string | null => ownStickerAddress() ?? saved ?? null

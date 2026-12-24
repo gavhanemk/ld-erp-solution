@@ -59,6 +59,7 @@ import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, cha
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import { reasonsRequired } from '../services/sticker/floorReasons'
 import { bundlesEndingWith, bundleWhere } from '../services/sticker/bundleScan'
+import { stickerAddressHere } from '../services/sticker/resolve'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -1324,7 +1325,7 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
   return {
     company: company?.name ?? '',
     // Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code.
-    linkAddress: company?.stickerLinkAddress ?? null,
+    linkAddress: stickerAddressHere(company?.stickerLinkAddress),
     mo,
     missing: { bundles: ids.filter((id) => !found.has(id)).length, cuttings: cuts.filter((id) => !cutsThere.has(id)).length, takenBack: takenBack.size },
     bundles: bundles

@@ -4,6 +4,7 @@ import { prisma, type Prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
+import { stickerAddressHere } from '../services/sticker/resolve'
 import {
   addCartonToChallan,
   cartonCodeCandidates,
@@ -180,7 +181,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma.company.findFirst({ select: { name: true, logoUrl: true, stickerLinkAddress: true } }),
     prisma.fgCarton.findMany({ where: { id: { in: ids }, status: 'PACKED' }, include: cartonInclude, orderBy: { code: 'asc' } }),
   ])
-  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: company?.stickerLinkAddress ?? null, cartons: rows.map(shape) } })
+  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: stickerAddressHere(company?.stickerLinkAddress), cartons: rows.map(shape) } })
 })
 
 router.post('/printed', requirePermission(MODULE, 'view'), async (req, res) => {
