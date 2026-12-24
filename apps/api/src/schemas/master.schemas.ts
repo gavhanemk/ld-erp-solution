@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { countryCode } from '../lib/phone'
+import { DOC_PREFIX_PATTERN, DOC_PREFIX_RULE } from '../lib/brandNumber'
 import { isWashSymbol, sameGarment } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
@@ -1029,7 +1030,7 @@ export const createBrandSchema = z.object({
     .string()
     .trim()
     .transform((v) => v.toUpperCase())
-    .refine((v) => v === '' || /^[A-Z0-9]{1,6}$/.test(v), 'A document prefix is up to 6 letters or digits, so the number stays within 16 characters')
+    .refine((v) => v === '' || DOC_PREFIX_PATTERN.test(v), DOC_PREFIX_RULE)
     .optional()
     .nullable(),
   type: BrandTypeEnum,

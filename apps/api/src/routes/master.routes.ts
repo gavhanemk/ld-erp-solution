@@ -1,5 +1,5 @@
 import { compareBomLines, type BomComparableLine, type ItemGroup } from '@ld-erp/shared'
-import { DOC_PREFIX_PATTERN } from '../lib/brandNumber'
+import { DOC_PREFIX_PATTERN, DOC_PREFIX_RULE } from '../lib/brandNumber'
 import { Router } from 'express'
 import type { Prisma } from '@prisma/client'
 import { z, ZodError } from 'zod'
@@ -2806,6 +2806,9 @@ async function brandBeforeSave(data: Record<string, unknown>, before?: Record<st
   if (out.docPrefix === '') out.docPrefix = null
   if (type === 'CUSTOM') out.docPrefix = null
   else if (!before && !out.docPrefix && DOC_PREFIX_PATTERN.test(String(out.code ?? ''))) out.docPrefix = out.code
+  // A new brand of our own numbers under its prefix: one its code cannot stand in for (too long, or with digits) is asked for.
+  if (type !== 'CUSTOM' && !before && !out.docPrefix)
+    throw new AppError(`Give ${name} a document prefix: its code ${String(out.code ?? '')} cannot be used. ${DOC_PREFIX_RULE}`, 400, 'DOC_PREFIX_NEEDED')
   if (out.docPrefix && out.docPrefix !== before?.docPrefix) {
     const clash = await prisma.brand.findFirst({
       where: { docPrefix: String(out.docPrefix), ...(before ? { id: { not: String(before.id) } } : {}) },

@@ -326,7 +326,7 @@ async function main() {
             data: { code: `ZZ-FGO${tag}-${stamp}`, name: 'Opening floor test shirt', type: 'FINISHED_GOOD', categoryId: fgTemplate.categoryId, uomId: fgTemplate.uomId, styleId: style.id, color: c, standardRate: 250, hsnCode: fgTemplate.hsnCode ?? '6205', taxRateId: fgTemplate.taxRateId ?? anyRate?.id ?? null },
           })
         }
-        const brandB = await tx.brand.create({ data: { companyId: company.id, name: `ZZ Opening B ${stamp}`, code: `ZB${stamp.slice(-5)}`, docPrefix: `ZB${stamp.slice(-3)}`, type: 'LD_COTTON_MILLS' } })
+        const brandB = await tx.brand.create({ data: { companyId: company.id, name: `ZZ Opening B ${stamp}`, code: `ZB${stamp.slice(-5)}`, docPrefix: `ZB${stamp.slice(-2)}`, type: 'LD_COTTON_MILLS' } })
         const entry1 = await tx.openingStock.create({ data: { number: `ZZ-OPS1-${stamp}`, createdById: user.id } })
         const entry2 = await tx.openingStock.create({ data: { number: `ZZ-OPS2-${stamp}`, createdById: user.id } })
         let rowNo = 0
