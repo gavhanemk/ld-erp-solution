@@ -28,6 +28,7 @@ import {
   type PaymentBankAccount,
   type PaymentWarehouse,
 } from '@/components/purchase/paymentFields'
+import { oldBillAgeing, oldBillPaid, sameNumberText, type OldBill } from '@/components/purchase/PayOldBillDialog'
 
 /**
  * Book Payment (owner, 10 Dec 2026): several bills of one supplier paid at
@@ -105,6 +106,14 @@ export function BookPaymentDialog({
   onClose: () => void
 }) {
   const [all, setAll] = useState<PayableRow[]>([])
+  /**
+   * Bills still unpaid from the old books (Supplier Old Bills Part B, 24 Dec
+   * 2026), listed with the supplier's purchase bills and paid in the same run.
+   * Empty until old bills are brought in — the window is then as it always was.
+   */
+  const [oldAll, setOldAll] = useState<OldBill[]>([])
+  /** The ticked old bills, by number, and their Pay now as typed. */
+  const [tickedOld, setTickedOld] = useState<Map<string, string>>(new Map())
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
@@ -183,8 +192,12 @@ export function BookPaymentDialog({
   useEffect(() => {
     let live = true
     api
-      .get<{ data: PayableRow[] }>('/purchase/payments/outstanding')
-      .then((res) => live && setAll(res.data ?? []))
+      .get<{ data: PayableRow[]; oldBills?: OldBill[] }>('/purchase/payments/outstanding')
+      .then((res) => {
+        if (!live) return
+        setAll(res.data ?? [])
+        setOldAll(res.oldBills ?? [])
+      })
       .catch((err) => live && setError(err instanceof ApiError ? err.message : 'Could not load the unpaid bills.'))
       .finally(() => live && setLoading(false))
     return () => {
@@ -199,12 +212,20 @@ export function BookPaymentDialog({
    */
   const reloadBills = async () => {
     try {
-      const res = await api.get<{ data: PayableRow[] }>('/purchase/payments/outstanding')
+      const res = await api.get<{ data: PayableRow[]; oldBills?: OldBill[] }>('/purchase/payments/outstanding')
       const fresh = res.data ?? []
       setAll(fresh)
       const still = new Set(fresh.map((b) => b.id))
       setTicked((prev) => {
         const next = new Map([...prev].filter(([id]) => still.has(id)))
+        return next.size === prev.size ? prev : next
+      })
+      // Old bills the same way: what is owed now, and an old bill no longer owed drops off.
+      const freshOld = res.oldBills ?? []
+      setOldAll(freshOld)
+      const stillOld = new Set(freshOld.filter((o) => o.supplierId === supplierId).map((o) => o.billNo))
+      setTickedOld((prev) => {
+        const next = new Map([...prev].filter(([no]) => stillOld.has(no)))
         return next.size === prev.size ? prev : next
       })
     } catch {
@@ -214,19 +235,23 @@ export function BookPaymentDialog({
 
   // "Untick the bills before changing the supplier" goes once they are unticked.
   useEffect(() => {
-    if (ticked.size === 0) setError((e) => (e?.startsWith('Untick the bills before changing the supplier') ? null : e))
-  }, [ticked.size])
+    if (ticked.size + tickedOld.size === 0)
+      setError((e) => (e?.startsWith('Untick the bills before changing the supplier') ? null : e))
+  }, [ticked.size, tickedOld.size])
 
-  /** Only suppliers something is owed to. */
+  /** Only suppliers something is owed to — on a purchase bill, or on an old bill only. */
   const suppliers = useMemo(() => {
     const seen = new Map<string, PayableRow['supplier']>()
     for (const b of all) seen.set(b.supplier.id, b.supplier)
+    for (const o of oldAll) if (!seen.has(o.supplierId)) seen.set(o.supplierId, { id: o.supplierId, name: o.supplierName })
     return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name))
-  }, [all])
+  }, [all, oldAll])
   const supplier = suppliers.find((s) => s.id === supplierId) ?? null
 
   /** This supplier's unpaid bills, oldest due first as the server sends them. */
   const theirs = useMemo(() => all.filter((b) => b.supplier.id === supplierId), [all, supplierId])
+  /** This supplier's old bills, oldest first as the server sends them. */
+  const theirsOld = useMemo(() => oldAll.filter((o) => o.supplierId === supplierId), [oldAll, supplierId])
 
   const matchesPo = (b: PayableRow) => !filterPo || ordersOf(b).some((o) => o.id === filterPo)
   const matchesGrn = (b: PayableRow) => !filterGrn || receiptsOf(b).some((r) => r.id === filterGrn)
@@ -259,10 +284,22 @@ export function BookPaymentDialog({
     [theirs, filterPo, filterGrn, filterBill]
   )
 
+  /** The old bills on screen: they have no order, receipt or supplier bill number, so any of those filters hides them. */
+  const rowsOld = filterPo || filterGrn || filterBill ? [] : theirsOld
+  /** The ones that can be ticked: never one that carries a purchase bill's number (paid from Accounts). */
+  const shownOldPayable = rowsOld.filter((o) => !o.sameAsBill)
+
   const tickedBills = useMemo(() => theirs.filter((b) => ticked.has(b.id)), [theirs, ticked])
-  const total = tickedBills.reduce((s, b) => s + (Number(ticked.get(b.id)) || 0), 0)
+  const tickedOldBills = useMemo(() => theirsOld.filter((o) => tickedOld.has(o.billNo)), [theirsOld, tickedOld])
+  const total =
+    tickedBills.reduce((s, b) => s + (Number(ticked.get(b.id)) || 0), 0) +
+    tickedOldBills.reduce((s, o) => s + (Number(tickedOld.get(o.billNo)) || 0), 0)
+  /** Every bill this run pays: purchase bills and old bills. */
+  const tickedCount = tickedBills.length + tickedOldBills.length
   const shownTicked = rows.filter((b) => ticked.has(b.id)).length
-  const allShownTicked = rows.length > 0 && shownTicked === rows.length
+  const shownTickedOld = shownOldPayable.filter((o) => tickedOld.has(o.billNo)).length
+  const shownCount = rows.length + shownOldPayable.length
+  const allShownTicked = shownCount > 0 && shownTicked + shownTickedOld === shownCount
 
   /** What is wrong with a ticked bill's Pay now, or null. */
   const rowProblem = (billId: string): string | null => {
@@ -276,6 +313,30 @@ export function BookPaymentDialog({
     if (amount > Number(b.balanceAmount) && !near(amount, Number(b.balanceAmount))) return 'More than is owed'
     return null
   }
+
+  /** The same for a ticked old bill. */
+  const oldRowProblem = (billNo: string): string | null => {
+    const o = theirsOld.find((x) => x.billNo === billNo)
+    const typed = tickedOld.get(billNo)
+    if (!o || typed === undefined) return null
+    const amount = Number(typed)
+    if (!typed.trim() || !(amount > 0)) return 'Put the amount'
+    if (Math.abs(amount * 100 - Math.round(amount * 100)) > 1e-6) return 'At most 2 decimals'
+    if (amount > o.owed && !near(amount, o.owed)) return 'More than is owed'
+    return null
+  }
+
+  const tickOld = (o: OldBill, on: boolean) => {
+    if (o.sameAsBill) return
+    setTickedOld((prev) => {
+      const next = new Map(prev)
+      // Ticking starts at what is owed, as for a purchase bill.
+      if (on) next.set(o.billNo, String(o.owed))
+      else next.delete(o.billNo)
+      return next
+    })
+  }
+  const setPayNowOld = (billNo: string, value: string) => setTickedOld((prev) => new Map(prev).set(billNo, value))
 
   const tick = (b: PayableRow, on: boolean) =>
     setTicked((prev) => {
@@ -291,7 +352,7 @@ export function BookPaymentDialog({
   /** The supplier is the payment's own — refused while their bills are ticked. */
   const chooseSupplier = (id: string) => {
     if (id === supplierId) return
-    if (ticked.size > 0) {
+    if (ticked.size + tickedOld.size > 0) {
       setError(
         `Untick the bills before changing the supplier — the ticked ones are ${supplier?.name ?? 'another supplier'}'s.`
       )
@@ -309,40 +370,58 @@ export function BookPaymentDialog({
     setFilterPo('')
     setFilterGrn('')
     setFilterBill('')
-    if (ticked.size === 0) setSupplierId('')
+    if (ticked.size + tickedOld.size === 0) setSupplierId('')
   }
 
-  /** Ticks every bill shown, or unticks them all when they all are. */
-  const selectAll = () =>
+  /** Ticks every bill shown, or unticks them all when they all are — old bills with them. */
+  const selectAll = () => {
     setTicked((prev) => {
       const next = new Map(prev)
       if (allShownTicked) for (const b of rows) next.delete(b.id)
       else for (const b of rows) if (!next.has(b.id)) next.set(b.id, String(Number(b.balanceAmount)))
       return next
     })
+    if (shownOldPayable.length)
+      setTickedOld((prev) => {
+        const next = new Map(prev)
+        if (allShownTicked) for (const o of shownOldPayable) next.delete(o.billNo)
+        else for (const o of shownOldPayable) if (!next.has(o.billNo)) next.set(o.billNo, String(o.owed))
+        return next
+      })
+  }
 
   /** Everything that stops the payment, in plain words — the same rules the server applies. */
   const problems = useMemo(() => {
     const out: string[] = []
-    if (tickedBills.length === 0) out.push('Tick at least one bill')
+    if (tickedBills.length === 0 && tickedOldBills.length === 0) out.push('Tick at least one bill')
     // The server's own ceiling, said here rather than as its bare "Validation error".
     if (tickedBills.length > MAX_BILLS) out.push(`Pay at most ${MAX_BILLS} bills at a time — ${tickedBills.length} are ticked`)
+    if (tickedOldBills.length > MAX_BILLS)
+      out.push(`Pay at most ${MAX_BILLS} old bills at a time — ${tickedOldBills.length} are ticked`)
     for (const b of tickedBills) {
       const p = rowProblem(b.id)
       if (p) out.push(`${b.billNumber}: ${p}`)
     }
+    for (const o of tickedOldBills) {
+      const p = oldRowProblem(o.billNo)
+      if (p) out.push(`Old bill ${o.billNo}: ${p}`)
+    }
     if (!paymentDate) out.push('Put the date it was paid')
     else if (paymentDate > todayValue()) out.push('A payment cannot be dated in the future')
-    else
+    else {
       for (const b of tickedBills)
         if (paymentDate < dayOf(b.billDate)) out.push(`${b.billNumber} is dated after this payment. Check the date.`)
+      // An old bill's date is already the 'YYYY-MM-DD' a date box holds.
+      for (const o of tickedOldBills)
+        if (paymentDate < o.billDate) out.push(`Old bill ${o.billNo} is dated after this payment. Check the date.`)
+    }
     if (NEEDS_REFERENCE.has(mode) && !referenceNo.trim()) out.push('Put the transaction reference in')
     if (isCheque && !chequeNo.trim()) out.push('Put the cheque number in')
     if (isCheque && !chequeDate) out.push('Put the date written on the cheque')
     if (!isCash && !bankAccountId) out.push('Say which account it was paid from')
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tickedBills, ticked, paymentDate, mode, referenceNo, chequeNo, chequeDate, bankAccountId])
+  }, [tickedBills, ticked, tickedOldBills, tickedOld, paymentDate, mode, referenceNo, chequeNo, chequeDate, bankAccountId])
   const shownProblems = tried ? problems : []
 
   /** Preview & Confirm Payment: says what is missing, or shows the voucher (the PO / GRN / Book Bill preview). */
@@ -433,9 +512,17 @@ export function BookPaymentDialog({
         chequeDate: isCheque ? chequeDate : null,
         notes: notes.trim() || null,
         bills: tickedBills.map((b) => ({ billId: b.id, amount: Number(ticked.get(b.id)) })),
+        // Old bills (Part B) only when one is ticked, with the supplier they are owed to — nothing
+        // else names whose they are when no purchase bill is ticked. Without them the request is as before.
+        ...(tickedOldBills.length
+          ? {
+              supplierId,
+              oldBills: tickedOldBills.map((o) => ({ billNo: o.billNo, amount: Number(tickedOld.get(o.billNo)) })),
+            }
+          : {}),
       })
       const fileNote = await attachFiles((res.data ?? []).map((p) => p.id))
-      onSaved(`${res.message ?? `${tickedBills.length} payments recorded.`}${fileNote}`)
+      onSaved(`${res.message ?? `${tickedCount} payments recorded.`}${fileNote}`)
     } catch (err) {
       // A refusal (4xx) or our timeout (nothing saved) can be shown as said. Anything else —
       // the connection dropping, the server failing — may have come after the save.
@@ -479,14 +566,24 @@ export function BookPaymentDialog({
           ? { accountName: account.accountName, bankName: account.bankName, accountNumber: account.accountNumber }
           : null,
         invoice: null,
-        bills: tickedBills.map((b) => ({
-          billNumber: b.billNumber,
-          supplierInvoiceNo: b.supplierInvoiceNo ?? null,
-          billDate: b.billDate,
-          totalAmount: b.totalAmount,
-          balanceBefore: b.balanceAmount,
-          amount: Number(ticked.get(b.id)),
-        })),
+        bills: [
+          ...tickedBills.map((b) => ({
+            billNumber: b.billNumber,
+            supplierInvoiceNo: b.supplierInvoiceNo ?? null,
+            billDate: b.billDate,
+            totalAmount: b.totalAmount,
+            balanceBefore: b.balanceAmount,
+            amount: Number(ticked.get(b.id)),
+          })),
+          ...tickedOldBills.map((o) => ({
+            billNumber: `Old bill ${o.billNo}`,
+            supplierInvoiceNo: null,
+            billDate: o.billDate,
+            totalAmount: o.billAmount,
+            balanceBefore: o.owed,
+            amount: Number(tickedOld.get(o.billNo)),
+          })),
+        ],
         createdBy: me?.name ? { name: me.name } : null,
       },
     }
@@ -499,6 +596,15 @@ export function BookPaymentDialog({
     if (problem) return problem
     const left = Number(b.balanceAmount) - Number(typed)
     return near(left, 0) ? 'Fully paid' : `Partly paid · ₹${money(left)} left`
+  }
+
+  const afterTextOld = (o: OldBill) => {
+    const typed = tickedOld.get(o.billNo)
+    if (typed === undefined) return '—'
+    const problem = oldRowProblem(o.billNo)
+    if (problem) return problem
+    const left = o.owed - Number(typed)
+    return near(left, 0) ? 'Fully paid' : `Partly paid · Balance ₹${money(left)}`
   }
 
   return createPortal(
@@ -570,7 +676,7 @@ export function BookPaymentDialog({
                       className="btn-secondary h-7 shrink-0 gap-1 px-2.5 text-xs"
                       onClick={clearFilters}
                       title={
-                        ticked.size > 0
+                        ticked.size + tickedOld.size > 0
                           ? 'Clears PO No, Receipt No and Supplier Bill No. The supplier stays while bills are ticked.'
                           : 'Clears Supplier Name, PO No, Receipt No and Supplier Bill No.'
                       }
@@ -644,13 +750,18 @@ export function BookPaymentDialog({
                   </p>
                 ) : (
                   <>
+                    {/* Counted with the old bills once the supplier has any; the same figures as before when not. */}
                     <p className="text-muted-foreground mt-2 text-[11px] tabular-nums">
-                      Showing {rows.length} of {theirs.length} {theirs.length === 1 ? 'bill' : 'bills'} ·{' '}
-                      <span className={ticked.size ? 'text-foreground font-medium' : ''}>{ticked.size} ticked</span>
-                      {ticked.size > shownTicked && (
+                      Showing {rows.length + rowsOld.length} of {theirs.length + theirsOld.length}{' '}
+                      {theirs.length + theirsOld.length === 1 ? 'bill' : 'bills'} ·{' '}
+                      <span className={ticked.size + tickedOld.size ? 'text-foreground font-medium' : ''}>
+                        {ticked.size + tickedOld.size} ticked
+                      </span>
+                      {ticked.size + tickedOld.size > shownTicked + shownTickedOld && (
                         <span className="warn-text font-medium">
                           {' '}
-                          ({ticked.size - shownTicked} hidden by the filters — still being paid)
+                          ({ticked.size + tickedOld.size - shownTicked - shownTickedOld} hidden by the filters — still being
+                          paid)
                         </span>
                       )}
                     </p>
@@ -665,9 +776,9 @@ export function BookPaymentDialog({
                                   className="accent-primary size-3.5"
                                   checked={allShownTicked}
                                   ref={(el) => {
-                                    if (el) el.indeterminate = shownTicked > 0 && !allShownTicked
+                                    if (el) el.indeterminate = shownTicked + shownTickedOld > 0 && !allShownTicked
                                   }}
-                                  disabled={rows.length === 0}
+                                  disabled={shownCount === 0}
                                   onChange={selectAll}
                                   aria-label="Select all bills shown"
                                 />
@@ -699,14 +810,15 @@ export function BookPaymentDialog({
                           </tr>
                         </thead>
                         <tbody>
-                          {rows.length === 0 ? (
+                          {rows.length === 0 && rowsOld.length === 0 ? (
                             <tr>
                               <td colSpan={12} className="text-muted-foreground px-2 py-6 text-center text-xs">
                                 Nothing matches those filters. Change one, or press Clear filters.
                               </td>
                             </tr>
                           ) : (
-                            rows.map((b, n) => {
+                            <>
+                            {rows.map((b, n) => {
                               const on = ticked.has(b.id)
                               const problem = on ? rowProblem(b.id) : null
                               return (
@@ -766,7 +878,76 @@ export function BookPaymentDialog({
                                   </td>
                                 </tr>
                               )
-                            })
+                            })}
+                            {/* The supplier's old bills (Part B), after their purchase bills. One that carries a
+                              purchase bill's number is shown, with the reason, but cannot be ticked. */}
+                            {rowsOld.map((o, i) => {
+                              const on = tickedOld.has(o.billNo)
+                              const problem = on ? oldRowProblem(o.billNo) : null
+                              const why = sameNumberText(o)
+                              const { daysOverdue } = oldBillAgeing(o)
+                              return (
+                                <tr
+                                  key={`old-${o.billNo}`}
+                                  onClick={() => tickOld(o, !on)}
+                                  className={`border-border/50 border-b last:border-0 ${why ? '' : 'cursor-pointer'} ${
+                                    on ? 'bg-primary/5' : (rows.length + i) % 2 === 1 ? 'zebra-row' : ''
+                                  }`}
+                                >
+                                  <td className="px-2 py-1.5">
+                                    <input
+                                      type="checkbox"
+                                      className="accent-primary size-3.5 align-middle"
+                                      checked={on}
+                                      disabled={Boolean(why)}
+                                      onChange={() => tickOld(o, !on)}
+                                      onClick={(e) => e.stopPropagation()}
+                                      aria-label={`Pay old bill ${o.billNo}`}
+                                    />
+                                  </td>
+                                  <td className="text-foreground px-2 py-1.5">
+                                    <span className="whitespace-nowrap font-mono">{o.billNo}</span>
+                                    <span className="badge-purple ml-1.5 whitespace-nowrap align-middle text-[10px]">Old Bill</span>
+                                    {why && <span className="warn-text mt-0.5 block text-[10px] leading-snug">{why}</span>}
+                                  </td>
+                                  <td className="text-muted-foreground px-2 py-1.5 font-mono">—</td>
+                                  <td className="text-muted-foreground px-2 py-1.5 font-mono">—</td>
+                                  <td className="text-muted-foreground px-2 py-1.5 font-mono">—</td>
+                                  <td className="text-muted-foreground whitespace-nowrap px-2 py-1.5">{formatDate(o.billDate)}</td>
+                                  <td className="whitespace-nowrap px-2 py-1.5">
+                                    {o.dueDate ? formatDate(o.dueDate) : 'No terms'}
+                                    {daysOverdue > 0 && <span className="warn-text block text-[10px]">{daysOverdue} days overdue</span>}
+                                  </td>
+                                  <td className="text-muted-foreground px-2 py-1.5 text-right tabular-nums">₹{money(o.billAmount)}</td>
+                                  {/* "—" for one with a purchase bill's number: the books' sum counts both (Ruling T4c). */}
+                                  <td className="text-muted-foreground px-2 py-1.5 text-right tabular-nums">
+                                    {why ? '—' : `₹${money(oldBillPaid(o))}`}
+                                  </td>
+                                  <td className="text-foreground px-2 py-1.5 text-right font-medium tabular-nums">
+                                    {why ? <span className="text-muted-foreground">—</span> : `₹${money(o.owed)}`}
+                                  </td>
+                                  <td className="w-32 px-2 py-1" onClick={(e) => e.stopPropagation()}>
+                                    <StepInput
+                                      value={on ? tickedOld.get(o.billNo) ?? '' : ''}
+                                      onValueChange={(v) => setPayNowOld(o.billNo, v)}
+                                      decimals
+                                      disabled={!on}
+                                      aria-label={`Pay now on old bill ${o.billNo}`}
+                                      aria-invalid={problem ? true : undefined}
+                                      className={`form-input h-7 text-right tabular-nums ${problem ? 'border-red-500/60' : ''}`}
+                                    />
+                                  </td>
+                                  <td
+                                    className={`whitespace-nowrap px-2 py-1.5 ${
+                                      problem ? 'font-medium text-red-500' : on ? 'text-foreground' : 'text-muted-foreground'
+                                    }`}
+                                  >
+                                    {afterTextOld(o)}
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                            </>
                           )}
                         </tbody>
                       </table>
@@ -955,7 +1136,7 @@ export function BookPaymentDialog({
           <div className="flex items-baseline gap-3">
             <span className="text-muted-foreground text-sm">Total payment</span>
             <span className="text-foreground text-lg font-semibold tabular-nums">
-              {tickedBills.length} {tickedBills.length === 1 ? 'bill' : 'bills'} · ₹{money(total)}
+              {tickedCount} {tickedCount === 1 ? 'bill' : 'bills'} · ₹{money(total)}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -985,7 +1166,7 @@ export function BookPaymentDialog({
         docType="SPAY"
         actionNote={
           <>
-            Saves one payment per bill — {tickedBills.length} {tickedBills.length === 1 ? 'payment' : 'payments'}, numbered
+            Saves one payment per bill — {tickedCount} {tickedCount === 1 ? 'payment' : 'payments'}, numbered
             when you save.
             {files.length > 0 && <> Attached to each: {files.map((f) => f.name).join(', ')}.</>}
           </>

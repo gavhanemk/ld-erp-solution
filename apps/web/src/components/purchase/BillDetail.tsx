@@ -370,6 +370,20 @@ export function BillDetailDialog({ bill, onClose }: { bill: PurchaseBill; onClos
   const balance = Number(bill.balanceAmount ?? 0)
   const tds = Number(bill.tdsAmount ?? 0)
   const payments = bill.payments ?? []
+  // Advances set off against the bill count in "Paid so far" just as payments
+  // do (Supplier Advances, 24 Dec 2026), so they are rows of the same history,
+  // newest first with the payments. A bill never set off against has none and
+  // its history is exactly the payments, as before.
+  const setOffs = bill.advanceSetOffs ?? []
+  type HistoryRow =
+    | { kind: 'payment'; p: (typeof payments)[number] }
+    | { kind: 'setOff'; s: (typeof setOffs)[number] }
+  const history: HistoryRow[] = setOffs.length
+    ? [
+        ...payments.map((p) => ({ kind: 'payment' as const, p, at: new Date(p.paymentDate).getTime() })),
+        ...setOffs.map((s) => ({ kind: 'setOff' as const, s, at: new Date(s.setOffDate).getTime() })),
+      ].sort((a, b) => b.at - a.at)
+    : payments.map((p) => ({ kind: 'payment' as const, p }))
   const notes = bill.adjustments ?? []
   const adjusted = Number(bill.noteAdjustment ?? 0)
 
@@ -660,8 +674,8 @@ export function BillDetailDialog({ bill, onClose }: { bill: PurchaseBill; onClos
               </dl>
             </Section>
 
-            <Section icon={Wallet} title={`Payment History (${payments.length})`}>
-              {payments.length ? (
+            <Section icon={Wallet} title={`Payment History (${history.length})`}>
+              {history.length ? (
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
@@ -675,31 +689,49 @@ export function BillDetailDialog({ bill, onClose }: { bill: PurchaseBill; onClos
                       </tr>
                     </thead>
                     <tbody>
-                      {payments.map((p) => (
-                        <tr key={p.id} className="border-border/50 border-b last:border-0">
-                          <td className="py-2 pr-3 font-mono teal-ink">{p.paymentNumber}</td>
-                          <td className="text-muted-foreground py-2 pr-3">
-                            {formatDate(p.paymentDate)}
-                          </td>
-                          <td className="text-foreground py-2 pr-3">
-                            {MODE_LABEL[p.mode] ?? p.mode}
-                            {p.chequeDate && (
-                              <div className="text-muted-foreground text-[10px]">
-                                dated {formatDate(p.chequeDate)}
-                              </div>
-                            )}
-                          </td>
-                          <td className="text-muted-foreground py-2 pr-3 font-mono">
-                            {p.referenceNo ?? '—'}
-                          </td>
-                          <td className="text-muted-foreground py-2 pr-3">
-                            {p.createdBy?.name ?? '—'}
-                          </td>
-                          <td className="text-foreground py-2 text-right font-medium tabular-nums">
-                            ₹{inr(p.amount)}
-                          </td>
-                        </tr>
-                      ))}
+                      {history.map((row) =>
+                        row.kind === 'setOff' ? (
+                          <tr key={`set-off-${row.s.id}`} className="border-border/50 border-b last:border-0">
+                            <td className="py-2 pr-3">
+                              <span className="font-mono teal-ink">{row.s.payment.paymentNumber}</span>
+                              <div className="text-muted-foreground text-[10px]">(advance set off)</div>
+                            </td>
+                            <td className="text-muted-foreground py-2 pr-3">
+                              {formatDate(row.s.setOffDate)}
+                            </td>
+                            <td className="text-foreground py-2 pr-3">Advance</td>
+                            <td className="text-muted-foreground py-2 pr-3 font-mono">—</td>
+                            <td className="text-muted-foreground py-2 pr-3">—</td>
+                            <td className="text-foreground py-2 text-right font-medium tabular-nums">
+                              ₹{inr(row.s.amount)}
+                            </td>
+                          </tr>
+                        ) : (
+                          <tr key={row.p.id} className="border-border/50 border-b last:border-0">
+                            <td className="py-2 pr-3 font-mono teal-ink">{row.p.paymentNumber}</td>
+                            <td className="text-muted-foreground py-2 pr-3">
+                              {formatDate(row.p.paymentDate)}
+                            </td>
+                            <td className="text-foreground py-2 pr-3">
+                              {MODE_LABEL[row.p.mode] ?? row.p.mode}
+                              {row.p.chequeDate && (
+                                <div className="text-muted-foreground text-[10px]">
+                                  dated {formatDate(row.p.chequeDate)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="text-muted-foreground py-2 pr-3 font-mono">
+                              {row.p.referenceNo ?? '—'}
+                            </td>
+                            <td className="text-muted-foreground py-2 pr-3">
+                              {row.p.createdBy?.name ?? '—'}
+                            </td>
+                            <td className="text-foreground py-2 text-right font-medium tabular-nums">
+                              ₹{inr(row.p.amount)}
+                            </td>
+                          </tr>
+                        )
+                      )}
                     </tbody>
                     <tfoot>
                       <tr className="border-border border-t">
