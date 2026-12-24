@@ -1,5 +1,6 @@
 'use client'
 
+import { bundleTail } from '@ld-erp/shared'
 import { useEffect, useMemo, useState } from 'react'
 import { Loader2, Truck, Undo2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
@@ -31,7 +32,7 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
   const has = (bucket: 'REJECTED' | 'DAMAGED') => bundleRows(flow.bundles, { stepId, bucket }).length > 0
   const [from, setFrom] = useState<'REJECTED' | 'DAMAGED'>(has('REJECTED') ? 'REJECTED' : 'DAMAGED')
   const rows = useMemo(() => bundleRows(flow.bundles, { stepId, bucket: from }), [flow, stepId, from])
-  const columns = [{ key: 'qty', label: 'Sending back' }]
+  const columns = [{ key: 'qty', label: 'Send back pcs' }]
   const [values, setValues] = useState<QtyValues>({})
   const [reason, setReason] = useState('')
   // Who hands them over, from Masters → Employees (24 Dec 2026).
@@ -99,7 +100,7 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
   const blocker = !lines.length
     ? 'Enter how many go back.'
     : over.length
-      ? `${over[0].code} has only ${over[0].available}.`
+      ? `Only ${pcs(over[0].available)} pcs available for ${bundleTail(over[0].code)}`
       : reason.trim().length < 5
         ? 'Say what they are to put right.'
         : eWayNoBad
@@ -237,7 +238,7 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
           columns={columns}
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
-          availableLabel="Here"
+          availableLabel="Available pcs"
           fill={{ label: 'All of them', column: 'qty' }}
           empty="None to send back."
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this send-back', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: undefined }}

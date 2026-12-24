@@ -48,6 +48,7 @@ export function CloseWashLotDialog({
           code: b.code,
           size: b.size?.code ?? null,
           line: b.line ? `${b.line.style}${b.line.color ? ` ${b.line.color}` : ''}` : null,
+          colour: b.line?.color ?? null,
           available: b.places.filter((p) => p.stepId === lot.stepId && p.bucket === 'WIP' && (p.vendorId ?? null) === (lot.vendor?.id ?? null)).reduce((s, p) => s + p.qty, 0),
           lineId: b.line?.id ?? '',
           sizeId: b.size?.id ?? '',
@@ -284,7 +285,7 @@ export function CloseWashLotDialog({
           columns={columns}
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
-          availableLabel="In the wash"
+          availableLabel="Pending pcs"
           fill={{ label: 'All out', column: 'out' }}
           empty="Nothing of this lot is left in the wash."
           scan={mixed ? undefined : { moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this lot', column: 'out', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}

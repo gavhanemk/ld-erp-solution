@@ -943,7 +943,7 @@ export function CountInDialog({
               return { ...x, [row]: { ...cur, damaged: v, qty: String(Math.max(0, (Number(cur.qty) || 0) - moved)) } }
             })
           }
-          availableLabel="Sent, not counted"
+          availableLabel="Pending pcs"
           fill={{ label: 'As sent', column: 'qty' }}
           allowOver
           empty="Everything on this card has been counted in."

@@ -274,7 +274,7 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
   )
   const where = live
     .sort((a, b) => n(b._sum.qty) - n(a._sum.qty))
-    .map((x) => `${n(x._sum.qty)} ${PLACE[x.bucket]} ${steps.get(x.stepId) ?? 'a step'}${x.vendorId ? ` (${vendors.get(x.vendorId) ?? 'an outside unit'})` : ''}`)
+    .map((x) => `${n(x._sum.qty)} pcs ${PLACE[x.bucket]} ${steps.get(x.stepId) ?? 'a step'}${x.vendorId ? ` (${vendors.get(x.vendorId) ?? 'an outside unit'})` : ''}`)
   const left = live.reduce((s, x) => s + n(x._sum.qty), 0)
   const cancelled = b.cuttingOrder.status === 'CANCELLED'
   return {
@@ -284,7 +284,8 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
     code: b.code,
     title: `${b.moLine.style.code} · ${b.moLine.style.name}`,
     details: [b.moLine.color, b.size ? `Size ${b.size.code}` : null, `${b.qty} cut on ${b.cuttingOrder.cutOrderNumber}`].filter((x): x is string => !!x),
-    status: cancelled ? 'Cancelled' : left ? (where[0] ?? 'On the floor') : 'Finished on the floor',
+    // Part of it sent on: every place, "10 pcs on the way to Fusing · 5 pcs done at Cutting" (24 Dec 2026, the owner).
+    status: cancelled ? 'Cancelled' : left ? (where.join(' · ') || 'On the floor') : 'Finished on the floor',
     tone: cancelled ? 'neutral' : left ? 'info' : 'neutral',
     left: { qty: left, unit: 'pcs' },
     holder: where.length ? { name: where.join('; '), since: null } : null,

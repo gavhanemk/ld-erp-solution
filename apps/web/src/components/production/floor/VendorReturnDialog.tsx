@@ -1,5 +1,6 @@
 'use client'
 
+import { bundleTail } from '@ld-erp/shared'
 import { useEffect, useMemo, useState } from 'react'
 import { Loader2, PackageOpen, Receipt, Truck } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
@@ -55,6 +56,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
             code: b.code,
             size: b.size?.code ?? null,
             line: b.line ? `${b.line.style} ${b.line.color}` : null,
+            colour: b.line?.color ?? null,
             available: work + rework,
             work,
             note: rework ? `${rework} sent back to put right` : null,
@@ -136,7 +138,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   const blocker = !lines.length
     ? 'Enter what came back.'
     : over.length
-      ? `${jwo.vendor.name} holds only ${over[0].available} of ${over[0].code}.`
+      ? `Only ${pcs(over[0].available)} pcs pending for ${bundleTail(over[0].code)}`
       : unexplained
         ? `${rows.find((r) => r.id === unexplained.bundleId)?.code ?? 'A bundle'}: say why the ${
             unexplained.rejected && !unexplained.rejectedReasonId
@@ -256,7 +258,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           columns={columns}
           values={values}
           onChange={(row, col, val) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: val } }))}
-          availableLabel="With them"
+          availableLabel="Pending pcs"
           fill={{ label: 'All accepted', column: 'accepted' }}
           empty={`${jwo.vendor.name} holds nothing of this order now.`}
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this return', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}

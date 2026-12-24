@@ -1,5 +1,6 @@
 'use client'
 
+import { bundleTail } from '@ld-erp/shared'
 import { useMemo, useState } from 'react'
 import { Boxes, Gavel, Loader2 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
@@ -106,7 +107,7 @@ export function DecideDialog({
   const blocker = !lines.length
     ? 'Enter how many pieces.'
     : over.length
-      ? `${over[0].code} has only ${over[0].available}.`
+      ? `Only ${pcs(over[0].available)} pcs available for ${bundleTail(over[0].code)}`
       : needsManager && !manager
         ? 'That needs a production manager.'
         : unexplained
@@ -221,7 +222,7 @@ export function DecideDialog({
           columns={columns}
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
-          availableLabel="Here"
+          availableLabel="Available pcs"
           fill={{ label: 'All of them', column: 'qty' }}
           empty="None here."
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this decision', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}

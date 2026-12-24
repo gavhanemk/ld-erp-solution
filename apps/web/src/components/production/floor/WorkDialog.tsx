@@ -1,5 +1,6 @@
 'use client'
 
+import { bundleTail } from '@ld-erp/shared'
 import { useEffect, useMemo, useState } from 'react'
 import { Boxes, ClipboardList, Hammer, Loader2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
@@ -113,7 +114,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const blocker = !lines.length
     ? 'Enter the pieces worked on.'
     : over.length
-      ? `${over[0].code} has only ${over[0].available} in hand.`
+      ? `Only ${pcs(over[0].available)} pcs available for ${bundleTail(over[0].code)}`
       : unexplained
         ? `${codeOf(unexplained.bundleId)}: say why the ${
             unexplained.damaged && !unexplained.damagedReasonId
@@ -207,7 +208,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
           columns={columns}
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
-          availableLabel="In hand"
+          availableLabel="Available pcs"
           fill={{ label: check ? 'All passed' : 'All done', column: 'done' }}
           empty={`Nothing is in hand at ${step.name}. Count in what has been sent here first.`}
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this entry', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}

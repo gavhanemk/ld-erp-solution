@@ -1,7 +1,7 @@
 'use client'
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Camera, CameraOff, Check, ChevronDown, ChevronRight, Loader2, ScanLine, Settings2, X } from 'lucide-react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FocusEvent, type MouseEvent, type ReactNode } from 'react'
+import { Camera, CameraOff, Check, ChevronDown, ChevronRight, Loader2, QrCode, ScanLine, Settings2, X } from 'lucide-react'
 import { bundleMoShort, bundleTail, shortBundleNo } from '@ld-erp/shared'
 import { ApiError } from '@/lib/api'
 import { codeFromScan } from '@/lib/stickerLink'
@@ -12,16 +12,22 @@ import type { BundleRow, ExtraColumn, QtyColumn, QtyValues } from './BundleQtyTa
 import { pcs } from './types'
 
 /*
- * The bundle picker (24 Dec 2026, the owner's prompt "Bundle picker (scan or tap)"): one compact row per size
- * in place of the bundle table, in every floor window that adds bundles. A bundle is added the easiest way:
+ * The bundle picker: one shared component for every window that picks bundles — the floor's send, count-in and
+ * receive windows now, Pack cartons next (24 Dec 2026, the owner's prompts "Bundle picker (scan or tap)" and
+ * "Bundle picker quantities"). It only picks bundles and their pieces; each window saves its own data.
  *
- * - scanned (a handheld scanner — anywhere in the window, without clicking the box — or the phone's camera),
- * - tapped on the screen (each bundle a small button; the size adds or removes all of that size),
- * - typed (B002, MO0001-B002; typing filters the buttons, Enter adds the one left).
+ * A bundle is picked the easiest way — scanned (a handheld scanner anywhere in the window, or the phone's camera),
+ * tapped (its button), typed (B002, MO0001-B002) — or by typing its pieces. One row per bundle, grouped by size:
  *
- * All three do the same, and the window keeps how each bundle came (shown in its history). The line under the
- * scan box shows the bundle just added — its pieces can be changed there — or, in the same place, why a scan was
- * refused, so the window never jumps. Its sticker opens on the screen exactly as printed.
+ *   Size  Bundle               Available pcs  Send pcs
+ *   38    [✓ B001] Scanned                15  [ 10 ]  QR
+ *
+ * Picking and pieces are kept apart and in step: picking fills all the bundle's pieces; typing pieces picks it;
+ * changing them leaves it picked; a box left empty or at 0 takes it off; the button takes it off. The line under
+ * the scan box says only the last thing done, or what is wrong. How each bundle came is kept for its history.
+ *
+ * For a window that needs it: whole bundles only (`allowPart`), one grade's pieces (`grade`), its own refusals
+ * (`check`, `onUnknown`, `unavailable`), and a control of its own beside the scan box (`besideScan`).
  */
 
 export type AddedHow = 'SCANNED' | 'PICKED' | 'TYPED'
@@ -36,18 +42,41 @@ type Note = { tone: 'ok' | 'info' | 'warn'; text: string }
 
 const HOW_WORDS: Record<AddedHow, string> = { SCANNED: 'Scanned', PICKED: 'Picked by hand', TYPED: 'Typed' }
 const SCANNER_MODE_KEY = 'scanner-mode'
-/** Keys a handheld scanner types closer together than this are a scan, not a person typing. */
-const BURST_GAP_MS = 35
+/**
+ * Two keys closer together than this may be a scan starting (a person typing fast can do it too: the whole run is
+ * judged at Enter, by SCAN_AVG_MS, and given back to its field when it was typing).
+ */
+const BURST_GAP_MS = 45
 /** Once a scan has started, a Bluetooth scanner may stop for a moment in the middle of a sticker: still the same scan. */
-const BURST_HOLD_MS = 100
+const BURST_HOLD_MS = 150
+/** A run with no key for this long was typing after all: what it held goes back to its field. */
+const GIVE_BACK_MS = 200
 /** A scan, taken as a whole, comes this fast per key on average; a person typing never does. */
 const SCAN_AVG_MS = 50
 const BURST_MIN = 4
-/** Past this many bundles, each size shows one line of buttons and "+N more". */
+/** Past this many bundles, each size opens and closes, its heading carrying its own totals. */
 const MANY = 40
-const ONE_LINE = 8
 const n = (v: string | undefined) => Number(v) || 0
 const day = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : null)
+/** "Available pcs" → "available", "Pending pcs" → "pending": for the messages. */
+const availWord = (label: string) => label.toLowerCase().replace(/\s*pcs$/, '').trim() || 'available'
+
+/** What stops a save, in the picker's words: more pieces than a bundle has, or (whole bundles only) part of one. */
+export function pickerProblem(
+  rows: BundleRow[],
+  values: QtyValues,
+  columns: QtyColumn[],
+  opts: { held?: (rowId: string) => number; allowOver?: boolean; allowPart?: boolean; availableLabel?: string; grade?: string } = {},
+): string | null {
+  for (const r of rows) {
+    const t = columns.reduce((s, c) => s + n(values[r.id]?.[c.key]), 0) + (opts.held?.(r.id) ?? 0)
+    if (!opts.allowOver && t > r.available) return overWords(r, opts.availableLabel ?? 'Available pcs', opts.grade)
+    if (opts.allowPart === false && t > 0 && t < r.available) return wholeWords(r, opts.grade)
+  }
+  return null
+}
+const overWords = (r: BundleRow, label: string, grade?: string) => `Only ${pcs(r.available)} ${grade ? `${grade} ` : ''}pcs ${availWord(label)} for ${bundleTail(r.code)}`
+const wholeWords = (r: BundleRow, grade?: string) => `Take all ${pcs(r.available)} ${grade ? `${grade} ` : ''}pcs of ${bundleTail(r.code)}, or none.`
 
 /** A short sound: one for a bundle added, a lower one for a problem. Quiet where the browser allows no sound. */
 function beep(ok: boolean) {
@@ -87,6 +116,21 @@ function restoreField(el: HTMLInputElement | HTMLTextAreaElement, snap: { value:
   }
 }
 
+/** Clicking into a pieces box selects its number, so typing replaces it (a click would otherwise drop the selection). */
+const selectOnFocus = (e: FocusEvent<HTMLInputElement>) => {
+  const el = e.currentTarget
+  el.dataset.justFocused = '1'
+  el.select()
+}
+const keepSelection = (e: MouseEvent<HTMLInputElement>) => {
+  if (e.currentTarget.dataset.justFocused) {
+    e.preventDefault()
+    delete e.currentTarget.dataset.justFocused
+  }
+}
+/** A button in a row that must not take the cursor from the pieces box being typed in. */
+const noFocus = (e: MouseEvent) => e.preventDefault()
+
 /** Only one picker on the screen listens for a scanner at a time: the newest. */
 let listening: symbol | null = null
 
@@ -99,6 +143,12 @@ export function BundlePicker({
   held,
   extraColumns = [],
   availableLabel,
+  empty,
+  allowOver = false,
+  allowPart = true,
+  check,
+  grade,
+  besideScan,
   moId,
   what = 'this window',
   stepName,
@@ -111,11 +161,24 @@ export function BundlePicker({
   columns: QtyColumn[]
   values: QtyValues
   onChange: (rowId: string, colKey: string, value: string) => void
-  /** The column a bundle added fills with all it has. */
+  /** The column a bundle picked fills with all it has. */
   fillColumn: string
   held?: (rowId: string) => number
   extraColumns?: ExtraColumn[]
+  /** The available column's heading: "Available pcs", or "Pending pcs" where pieces are waiting to be counted. */
   availableLabel: string
+  /** Said when there is no bundle to pick. */
+  empty?: string
+  /** More than a bundle has is marked but allowed (a count that comes out higher: the window asks for approval). */
+  allowOver?: boolean
+  /** Part of a bundle may be taken (the default). Off: all its pieces or none. */
+  allowPart?: boolean
+  /** The window's own refusal for a bundle about to be picked, in its own words; null lets it in. */
+  check?: (row: BundleRow, how: AddedHow) => string | null
+  /** One grade only: its name in the headings and messages ("B-grade"). The rows carry that grade's pieces. */
+  grade?: string
+  /** A control of the window's own beside the scan box (a grade switch). */
+  besideScan?: ReactNode
   /** The window's order: a bundle of another order is refused with its MO number. */
   moId?: string
   what?: string
@@ -129,20 +192,23 @@ export function BundlePicker({
 }) {
   const heldOf = (rowId: string) => held?.(rowId) ?? 0
   const total = (rowId: string) => columns.reduce((s, c) => s + n(values[rowId]?.[c.key]), 0)
-  const added = (rowId: string) => total(rowId) > 0
+  const fullOf = (row: BundleRow) => Math.max(0, row.available - heldOf(row.id))
   const [how, setHow] = useState<Record<string, AddedHow>>({})
-  const [current, setCurrent] = useState<string | null>(null)
+  // A picked bundle whose box was emptied while typing: still picked until the box is left.
+  const [holding, setHolding] = useState<string | null>(null)
+  const picked = (rowId: string) => total(rowId) > 0 || holding === rowId
   const [note, setNote] = useState<Note | null>(null)
   const [typed, setTyped] = useState('')
   const [busy, setBusy] = useState(false)
   const [flash, setFlash] = useState<string | null>(null)
-  const [openSizes, setOpenSizes] = useState<Set<string>>(new Set())
+  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set())
   const [showGone, setShowGone] = useState(false)
   const [preview, setPreview] = useState<string | null>(null)
   const [camera, setCamera] = useState(false)
   const [hasCamera, setHasCamera] = useState(false)
   const [scannerMode, setScannerMode] = useState(false)
   const [settings, setSettings] = useState(false)
+  const rootRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const rowsRef = useRef(rows)
@@ -182,31 +248,36 @@ export function BundlePicker({
     if (!touch || scannerMode) inputRef.current?.focus({ preventScroll: true })
   }, [scannerMode])
 
-  const bring = (rowId: string) => {
-    setCurrent(rowId)
-    setFlash(rowId)
-    window.setTimeout(() => setFlash((f) => (f === rowId ? null : f)), 1400)
-    window.setTimeout(() => document.querySelector(`[data-pick="${rowId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 0)
+  // Grouped by order (only when the window holds more than one), by colour (only when it holds more than one), then
+  // by size, in the bundles' own order.
+  const orders = useMemo(() => [...new Set(rows.map((r) => bundleMoShort(r.code)))], [rows])
+  const showColour = useMemo(() => new Set(rows.map((r) => r.colour ?? '').filter(Boolean)).size > 1, [rows])
+  const keyOf = (r: BundleRow) => `${bundleMoShort(r.code)}|${showColour ? (r.colour ?? '') : ''}|${r.size ?? '—'}`
+  const many = rows.length > MANY
+
+  const bring = (row: BundleRow) => {
+    setFlash(row.id)
+    window.setTimeout(() => setFlash((f) => (f === row.id ? null : f)), 1400)
+    if (many) setOpenGroups((s) => (s.has(keyOf(row)) ? s : new Set(s).add(keyOf(row))))
+    window.setTimeout(() => rootRef.current?.querySelector(`[data-pick="${row.id}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 0)
   }
   const refuse = (text: string, tone: Note['tone'] = 'warn') => {
     setNote({ tone, text })
     if (tone === 'warn') beep(false)
   }
-  const add = (row: BundleRow, way: AddedHow) => {
-    if (added(row.id)) {
-      // A repeat never takes it off or adds it twice: it only comes back to the line above.
-      refuse('Already added.', 'info')
-      bring(row.id)
-      return
-    }
-    for (const c of columns) onChange(row.id, c.key, c.key === fillColumn ? String(Math.max(0, row.available - heldOf(row.id))) : '')
+  const sizeWords = (row: BundleRow) => (row.size ? ` · size ${row.size}` : '')
+
+  /** Picks a bundle with all its pieces, quietly. The window's own refusal, if it has one, comes back instead. */
+  const pick = (row: BundleRow, way: AddedHow): string | null => {
+    const why = check?.(row, way)
+    if (why) return why
+    for (const c of columns) onChange(row.id, c.key, c.key === fillColumn ? String(fullOf(row)) : '')
     setHow((h) => ({ ...h, [row.id]: way }))
     onAdded(row.id, way)
-    setNote(null)
-    bring(row.id)
-    beep(true)
+    return null
   }
-  const remove = (row: BundleRow) => {
+  /** Takes a bundle off, quietly: its boxes emptied, how it came forgotten. */
+  const drop = (row: BundleRow) => {
     for (const c of columns) onChange(row.id, c.key, '')
     setHow((h) => {
       const next = { ...h }
@@ -214,10 +285,51 @@ export function BundlePicker({
       return next
     })
     onRemoved(row.id)
-    setNote(null)
-    if (current === row.id) setCurrent(null)
+    setHolding((x) => (x === row.id ? null : x))
   }
-  const toggle = (row: BundleRow) => (added(row.id) ? remove(row) : add(row, 'PICKED'))
+  const add = (row: BundleRow, way: AddedHow) => {
+    if (picked(row.id)) {
+      // A repeat never takes it off, adds it twice or changes its pieces.
+      refuse('Already added.', 'info')
+      bring(row)
+      return
+    }
+    const why = pick(row, way)
+    if (why) return refuse(why)
+    setNote({ tone: 'ok', text: `${bundleTail(row.code)}${sizeWords(row)} · ${HOW_WORDS[way]} · ${pcs(fullOf(row))} pcs` })
+    bring(row)
+    beep(true)
+  }
+  const remove = (row: BundleRow) => {
+    drop(row)
+    setNote({ tone: 'info', text: `${bundleTail(row.code)} taken off.` })
+  }
+  const toggle = (row: BundleRow) => (picked(row.id) ? remove(row) : add(row, 'PICKED'))
+
+  /** Pieces typed in a bundle's box: picks it if it was not, else only its pieces change. */
+  const typeQty = (row: BundleRow, key: string, v: string) => {
+    // A letter in a pieces box (a scanner's first key) changes nothing: nothing to do, nothing to redraw.
+    if (v === (values[row.id]?.[key] ?? '')) return
+    if (!picked(row.id)) {
+      if (!(Number(v) > 0)) return onChange(row.id, key, '')
+      const why = check?.(row, 'PICKED')
+      if (why) return refuse(why)
+      onChange(row.id, key, v)
+      setHow((h) => ({ ...h, [row.id]: 'PICKED' }))
+      onAdded(row.id, 'PICKED')
+      setNote({ tone: 'ok', text: `${bundleTail(row.code)}${sizeWords(row)} · Picked by hand` })
+      return
+    }
+    onChange(row.id, key, v)
+    const rest = columns.reduce((s, c) => s + (c.key === key ? Number(v) || 0 : n(values[row.id]?.[c.key])), 0)
+    setHolding((x) => (rest === 0 ? row.id : x === row.id ? null : x))
+  }
+  /** Left empty or at 0: taken off. */
+  const leave = (row: BundleRow) => {
+    if (holding !== row.id) return
+    setHolding(null)
+    if (total(row.id) === 0) remove(row)
+  }
 
   /** Where a scanned bundle is, as the reason it cannot be added here. */
   const notHere = (b: ScannedBundle): string => {
@@ -281,15 +393,17 @@ export function BundlePicker({
       el: null as Field | null,
       snap: null as Snap | null,
       timer: 0,
-      // The key just before, on its own: a scanner's first key can come a little late, and still be the scan's.
-      prev: null as { key: string; at: number; el: Field | null; snap: Snap | null } | null,
+      // The last few keys that reached the field one by one, each soon after the one before: a scanner's first keys
+      // can come a little late on a busy page, and still be the scan's. Each with the field as it was before it.
+      slow: [] as Array<{ key: string; at: number; snap: Snap | null }>,
     }
+    const SLOW_MAX = 6
     const reset = () => {
       st.buf = ''
       st.burst = false
       st.el = null
       st.snap = null
-      st.prev = null
+      st.slow = []
       window.clearTimeout(st.timer)
     }
     // A burst that never ended in Enter was fast typing after all: what it held goes back where it was typed.
@@ -303,7 +417,8 @@ export function BundlePicker({
     }
     const onKey = (e: KeyboardEvent) => {
       if (listening !== me || e.ctrlKey || e.metaKey || e.altKey) return
-      const now = performance.now()
+      // When the key was pressed, not when the page got round to it: a window busy drawing must not split a scan.
+      const now = e.timeStamp || performance.now()
       const target = e.target as HTMLElement | null
       const field = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ? target : null
       if (e.key === 'Enter') {
@@ -315,40 +430,45 @@ export function BundlePicker({
           const code = st.buf
           reset()
           void handleRef.current(code, 'SCANNED')
-          inputRef.current?.focus({ preventScroll: true })
+          // A scan while typing a bundle's pieces leaves the cursor in that box; else back to the scan box.
+          if (!rootRef.current?.querySelector('table')?.contains(document.activeElement)) inputRef.current?.focus({ preventScroll: true })
         } else if (st.burst) giveBack()
         else reset()
         return
       }
       if (e.key.length !== 1) return
       const gap = now - st.last
-      if (st.burst ? gap > BURST_HOLD_MS : gap > BURST_GAP_MS || !st.buf) {
-        // A new run: this key, and what its field held before it.
-        if (st.burst) giveBack()
-        st.prev = !st.burst && st.buf.length === 1 && gap <= BURST_HOLD_MS ? { key: st.buf, at: st.first, el: st.el, snap: st.snap } : null
-        st.buf = e.key
-        st.first = now
-        st.burst = false
-        st.el = field
-        st.snap = field ? { value: field.value, s: field.selectionStart, e: field.selectionEnd } : null
-      } else {
-        if (!st.burst) {
-          st.burst = true
-          // The key just before came a little late but belongs to this scan: it is taken back out of the field too.
-          if (st.prev && st.prev.el === st.el) {
-            st.buf = st.prev.key + st.buf
-            st.first = st.prev.at
-            st.snap = st.prev.snap
-          }
-          st.prev = null
-          if (st.el && st.snap) restoreField(st.el, st.snap)
-        }
-        st.buf += e.key
+      const keep = () => {
         e.preventDefault()
         e.stopPropagation()
         window.clearTimeout(st.timer)
-        st.timer = window.setTimeout(giveBack, 150)
+        st.timer = window.setTimeout(giveBack, GIVE_BACK_MS)
       }
+      // In a scan: the next key, held back from the field. A long pause, or another field, ends it as typing.
+      if (st.burst) {
+        if (gap <= BURST_HOLD_MS && field === st.el) {
+          st.buf += e.key
+          st.last = now
+          return keep()
+        }
+        giveBack()
+      }
+      if (field !== st.el || gap > BURST_HOLD_MS) st.slow = []
+      if (st.slow.length && gap <= BURST_GAP_MS) {
+        // A scan starting: the keys that reached the field just before were its first ones — taken back out of it.
+        st.burst = true
+        st.snap = st.slow[0].snap
+        st.first = st.slow[0].at
+        st.buf = st.slow.map((k) => k.key).join('') + e.key
+        st.slow = []
+        if (st.el && st.snap) restoreField(st.el, st.snap)
+        st.last = now
+        return keep()
+      }
+      // One more key that reaches its field as typed.
+      st.el = field
+      st.slow.push({ key: e.key, at: now, snap: field ? { value: field.value, s: field.selectionStart, e: field.selectionEnd } : null })
+      if (st.slow.length > SLOW_MAX) st.slow.shift()
       st.last = now
     }
     window.addEventListener('keydown', onKey, true)
@@ -390,7 +510,7 @@ export function BundlePicker({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [camera])
 
-  // Typing filters the buttons live: B00, 40, MO0001-B0.
+  // Typing filters the rows live: B00, 40, MO0001-B0.
   const f = typed.trim().toUpperCase()
   const matches = (r: BundleRow) => !f || r.code.toUpperCase().includes(f) || shortBundleNo(r.code).includes(f) || (r.size ?? '').toUpperCase() === f
   const shown = rows.filter(matches)
@@ -400,42 +520,74 @@ export function BundlePicker({
     void handle(f, 'TYPED')
   }
 
-  // Grouped by order (only when the window holds more than one), then by size in the bundles' own order.
-  const orders = useMemo(() => [...new Set(rows.map((r) => bundleMoShort(r.code)))], [rows])
   const groups = useMemo(() => {
-    const out: Array<{ mo: string; size: string; rows: BundleRow[] }> = []
+    const out: Array<{ key: string; mo: string; colour: string; size: string; rows: BundleRow[] }> = []
     for (const r of shown) {
-      const mo = bundleMoShort(r.code)
-      const size = r.size ?? '—'
-      const g = out.find((x) => x.mo === mo && x.size === size)
+      const key = keyOf(r)
+      const g = out.find((x) => x.key === key)
       if (g) g.rows.push(r)
-      else out.push({ mo, size, rows: [r] })
+      else out.push({ key, mo: bundleMoShort(r.code), colour: r.colour ?? '', size: r.size ?? '—', rows: [r] })
     }
     return out
-  }, [shown])
-  const many = rows.length > MANY
-  const addedRows = rows.filter((r) => added(r.id))
-  const addedPcs = addedRows.reduce((s, r) => s + total(r.id), 0)
-  const allPcs = rows.reduce((s, r) => s + r.available, 0)
-  const cur = current ? rows.find((r) => r.id === current) : undefined
-  const curAdded = !!cur && added(cur.id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [shown, showColour])
 
-  // Long press (a phone) or right click: the bundle's sticker, as printed.
+  const pickedRows = rows.filter((r) => picked(r.id))
+  const colSum = (key: string, list: BundleRow[] = rows) => list.reduce((s, r) => s + n(values[r.id]?.[key]), 0)
+  const availSum = (list: BundleRow[]) => list.reduce((s, r) => s + r.available, 0)
+  const isOver = (r: BundleRow) => total(r.id) + heldOf(r.id) > r.available
+  const isPart = (r: BundleRow) => !allowPart && total(r.id) > 0 && total(r.id) + heldOf(r.id) < r.available
+  // The line says what is wrong while it is wrong: more pieces than a bundle has, or part of a whole-only bundle.
+  const overRow = allowOver ? undefined : rows.find(isOver)
+  const partRow = rows.find(isPart)
+  const line: Note | null = overRow ? { tone: 'warn', text: overWords(overRow, availableLabel, grade) } : partRow ? { tone: 'warn', text: wholeWords(partRow, grade) } : note
+
+  const sizeTap = (list: BundleRow[], size: string) => {
+    if (list.every((r) => picked(r.id))) {
+      list.forEach(drop)
+      return setNote({ tone: 'info', text: `Size ${size} taken off.` })
+    }
+    let count = 0
+    let why: string | null = null
+    for (const r of list.filter((x) => !picked(x.id))) {
+      const no = pick(r, 'PICKED')
+      if (no) why ??= no
+      else count++
+    }
+    if (why) refuse(why)
+    else setNote({ tone: 'ok', text: `Size ${size}: ${count} ${count === 1 ? 'bundle' : 'bundles'} added, all their pieces.` })
+  }
+  // Pick all: the bundles not picked yet, with all their pieces; pieces already typed stay as they are.
+  const pickAll = () => {
+    let count = 0
+    let why: string | null = null
+    for (const r of rows.filter((x) => !picked(x.id))) {
+      const no = pick(r, 'PICKED')
+      if (no) why ??= no
+      else count++
+    }
+    if (why) refuse(why)
+    else setNote({ tone: 'ok', text: `${count} ${count === 1 ? 'bundle' : 'bundles'} added, all their pieces.` })
+  }
+  const clearAll = () => {
+    pickedRows.forEach(drop)
+    setNote({ tone: 'info', text: 'All taken off.' })
+  }
+
+  // Long press (a phone) or right click on a bundle: its sticker, as printed — as the QR at the row's end.
   const press = useRef<{ timer: number; fired: boolean }>({ timer: 0, fired: false })
   const pressHandlers = (row: BundleRow) => ({
     onPointerDown: () => {
       press.current.fired = false
       press.current.timer = window.setTimeout(() => {
         press.current.fired = true
-        setCurrent(row.id)
         setPreview(row.code)
       }, 550)
     },
     onPointerUp: () => window.clearTimeout(press.current.timer),
     onPointerLeave: () => window.clearTimeout(press.current.timer),
-    onContextMenu: (e: React.MouseEvent) => {
+    onContextMenu: (e: MouseEvent) => {
       e.preventDefault()
-      setCurrent(row.id)
       setPreview(row.code)
     },
     onClick: () => {
@@ -443,24 +595,20 @@ export function BundlePicker({
       toggle(row)
     },
   })
-  const label = (r: BundleRow) => {
-    const t = total(r.id)
-    return added(r.id) && t !== r.available ? `${bundleTail(r.code)} · ${t} of ${r.available}` : `${bundleTail(r.code)} · ${r.available}`
-  }
-  const sizeTap = (list: BundleRow[]) => {
-    if (list.every((r) => added(r.id))) list.forEach((r) => remove(r))
-    else list.filter((r) => !added(r.id)).forEach((r) => add(r, 'PICKED'))
-  }
-  const pickAll = () => rows.filter((r) => !added(r.id)).forEach((r) => add(r, 'PICKED'))
-  const clearAll = () => {
-    addedRows.forEach((r) => remove(r))
-    setCurrent(null)
-  }
+
+  const lead = showColour ? 3 : 2
+  const cols = lead + 1 + columns.length + extraColumns.length + 1
+  const availHead = grade ? `${availableLabel} · ${grade}` : availableLabel
+  // Tighter on a phone, so Size, Bundle, Available, Send pcs and the QR fit its width.
+  const cell = 'px-1.5 py-1 sm:px-2'
+  const foot = 'bg-secondary border-border sticky bottom-0 z-10 border-t px-1.5 py-2 sm:px-2'
+  // A window with several pieces columns (Work, Count in) is wider than a phone: there its table scrolls sideways.
+  const wide = columns.length + extraColumns.length > 1
 
   return (
-    <div className="border-border bg-card rounded-lg border" data-bundle-picker>
-      {/* The scan box: one line, the camera inside it, the scanner switch behind the small settings icon. */}
-      <div className="flex items-center gap-2 px-3 pt-3">
+    <div ref={rootRef} data-bundle-picker>
+      {/* The scan box: one line, the camera inside it, the window's own control beside it, the scanner switch behind the settings icon. */}
+      <div className="flex items-center gap-2">
         <div className="border-primary/40 bg-secondary focus-within:border-primary flex h-10 min-w-0 flex-1 items-center gap-2 rounded-lg border-2 px-3">
           {busy ? <Loader2 size={16} className="text-primary shrink-0 animate-spin" /> : <ScanLine size={16} className="text-primary shrink-0" aria-hidden />}
           <input
@@ -498,6 +646,7 @@ export function BundlePicker({
             </button>
           )}
         </div>
+        {besideScan}
         <div className="relative">
           <button type="button" className="btn-ghost h-10 w-10 justify-center p-0" onClick={() => setSettings((s) => !s)} aria-label="Scanner settings" title="Scanner settings" aria-expanded={settings}>
             <Settings2 size={16} />
@@ -516,145 +665,242 @@ export function BundlePicker({
         </div>
       </div>
       {camera && (
-        <div className="relative mx-3 mt-2 aspect-square max-w-xs overflow-hidden rounded-xl bg-black">
+        <div className="relative mt-2 aspect-square max-w-xs overflow-hidden rounded-xl bg-black">
           <video ref={videoRef} className="h-full w-full object-cover" muted playsInline />
           <div className="pointer-events-none absolute inset-[18%] rounded-lg border-4 border-white/80" />
         </div>
       )}
 
-      {/* The bundle just added, or why a scan was refused — always this one line, so the window does not jump. */}
-      <div className="flex min-h-[2.75rem] flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-sm" role="status" aria-live="polite" data-pick-line>
-        {note?.tone === 'warn' || (note && !(cur && curAdded)) ? (
-          <span className={note!.tone === 'warn' ? 'font-medium text-red-400' : note!.tone === 'ok' ? 'font-medium text-emerald-500' : 'text-muted-foreground'}>{note!.text}</span>
-        ) : cur && curAdded ? (
-          <>
-            {note && <span className="text-muted-foreground">{note.text}</span>}
-            <span className="font-semibold text-emerald-500">
-              {bundleTail(cur.code)}
-              {cur.size ? ` · size ${cur.size}` : ''}
-              {how[cur.id] ? ` · ${HOW_WORDS[how[cur.id]]}` : ''}
-            </span>
-            {columns.map((c) => (
-              <label key={c.key} className="flex items-center gap-1.5">
-                {columns.length > 1 && <span className={`text-xs ${c.bad ? 'warn-text' : 'text-muted-foreground'}`}>{c.label}</span>}
-                <StepInput
-                  className="form-input h-8 w-16 text-right text-sm tabular-nums"
-                  value={values[cur.id]?.[c.key] ?? ''}
-                  max={Math.max(0, cur.available - heldOf(cur.id))}
-                  placeholder="0"
-                  onValueChange={(v) => onChange(cur.id, c.key, v)}
-                  aria-label={`${cur.code} ${c.label}`}
-                />
-              </label>
-            ))}
-            <span className="text-muted-foreground">of {pcs(cur.available)} pcs</span>
-            {extraColumns.map((c) => (
-              <span key={c.key} className="flex items-center gap-1.5">
-                <span className="text-muted-foreground text-xs">{c.label}</span>
-                {c.cell(cur)}
-              </span>
-            ))}
-            <span className="ml-auto flex gap-2">
-              <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => setPreview(cur.code)}>
-                Sticker
-              </button>
-              <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={() => remove(cur)}>
-                Remove
-              </button>
-            </span>
-          </>
+      {/* The last thing done, or what is wrong — always this one line, so the window does not jump. */}
+      <div className="flex min-h-[2.25rem] items-center text-sm" role="status" aria-live="polite" data-pick-line>
+        {line ? (
+          <span className={line.tone === 'warn' ? 'font-medium text-red-400' : line.tone === 'ok' ? 'font-medium text-emerald-500' : 'text-muted-foreground'}>{line.text}</span>
         ) : (
-          <span className="text-muted-foreground">Scan a sticker, type its number, or tap a bundle.</span>
+          <span className="text-muted-foreground">Scan a sticker, type its number, tap a bundle, or type its pieces.</span>
         )}
       </div>
 
-      {/* One compact row per size: the size (tap: all of it) and its bundles as small buttons (tap: add or take off). */}
-      <div className="border-border border-t">
-        {!rows.length && <p className="text-muted-foreground px-3 py-3 text-sm">Nothing here for {what}.</p>}
-        {rows.length > 0 && !shown.length && <p className="text-muted-foreground px-3 py-3 text-sm">No bundle matches “{typed}”.</p>}
-        {groups.map((g, i) => {
-          const open = !many || openSizes.has(`${g.mo}|${g.size}`) || !!f
-          const visible = open ? g.rows : g.rows.slice(0, ONE_LINE)
-          const allOn = g.rows.every((r) => added(r.id))
-          const sizePcs = g.rows.reduce((s, r) => s + r.available, 0)
-          return (
-            <Fragment key={`${g.mo}|${g.size}`}>
-              {orders.length > 1 && (i === 0 || groups[i - 1].mo !== g.mo) && <div className="bg-secondary text-muted-foreground px-3 py-1 text-xs font-semibold uppercase tracking-wide">{g.mo}</div>}
-              <div className="border-border flex items-start gap-3 border-b px-3 py-1 last:border-b-0">
+      {/* One row per bundle, grouped by size: the bundle's button picks it, its box holds its pieces, both in step. */}
+      <div className={`border-border rounded-lg border ${wide ? 'max-sm:overflow-x-auto' : ''}`}>
+        <table className="w-full border-collapse text-sm" data-grid data-grid-arrows data-grid-end="next">
+          <thead>
+            <tr className="text-muted-foreground border-border border-b text-left text-xs">
+              {showColour && <th className={`${cell} font-medium`}>Colour</th>}
+              <th className={`${cell} w-10 font-medium sm:w-14`}>Size</th>
+              <th className={`${cell} font-medium`}>Bundle</th>
+              <th className={`${cell} text-right font-medium`}>{availHead}</th>
+              {columns.map((c) => (
+                <th key={c.key} className={`${cell} w-16 text-right font-medium sm:w-20 ${c.bad ? 'warn-text' : ''}`}>
+                  {c.label}
+                </th>
+              ))}
+              {extraColumns.map((c) => (
+                <th key={c.key} className={`${cell} font-medium ${c.width ?? ''}`}>
+                  {c.label}
+                </th>
+              ))}
+              <th className={`${cell} w-8 sm:w-10`}>
+                <span className="sr-only">Sticker</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {!rows.length && (
+              <tr>
+                <td colSpan={cols} className="text-muted-foreground px-3 py-3 text-sm">
+                  {empty ?? `Nothing here for ${what}.`}
+                </td>
+              </tr>
+            )}
+            {rows.length > 0 && !shown.length && (
+              <tr>
+                <td colSpan={cols} className="text-muted-foreground px-3 py-3 text-sm">
+                  No bundle matches “{typed}”.
+                </td>
+              </tr>
+            )}
+            {groups.map((g, gi) => {
+              const open = !many || openGroups.has(g.key) || !!f
+              const allOn = g.rows.every((r) => picked(r.id))
+              const moHead = orders.length > 1 && (gi === 0 || groups[gi - 1].mo !== g.mo)
+              const colourHead = showColour && (gi === 0 || groups[gi - 1].colour !== g.colour || groups[gi - 1].mo !== g.mo)
+              const sizeButton = (
                 <button
                   type="button"
-                  className={`flex h-10 w-24 shrink-0 items-baseline gap-2 rounded-md px-1 text-left sm:h-8 ${allOn ? 'text-primary' : ''}`}
-                  onClick={() => sizeTap(g.rows)}
-                  title={allOn ? `Take off every bundle of size ${g.size}` : `Add every bundle of size ${g.size}`}
+                  data-grid-skip
+                  onMouseDown={noFocus}
+                  className={`h-10 rounded-md px-1 text-base font-semibold sm:h-7 ${allOn ? 'text-primary' : 'text-foreground hover:text-primary'}`}
+                  onClick={() => sizeTap(g.rows, g.size)}
+                  title={allOn ? `Take off every bundle of size ${g.size}` : `Add every bundle of size ${g.size} not added yet`}
                   aria-label={`Size ${g.size}: ${allOn ? 'take off' : 'add'} all`}
                 >
-                  <span className="text-base font-semibold">{g.size}</span>
-                  <span className="text-muted-foreground text-xs">{pcs(sizePcs)} pcs</span>
+                  {g.size}
                 </button>
-                <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
-                  {visible.map((r) => {
-                    const on = added(r.id)
-                    return (
-                      <button
-                        key={r.id}
-                        type="button"
-                        data-pick={r.id}
-                        className={`inline-flex h-10 items-center gap-1 rounded-md border px-2.5 text-sm tabular-nums transition sm:h-8 ${
-                          on ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card hover:border-primary/60'
-                        } ${flash === r.id ? 'ring-primary ring-2 ring-offset-1' : ''}`}
-                        title={`${shortBundleNo(r.code)}${r.line ? ` · ${r.line}` : ''} · ${availableLabel} ${r.available} pcs. Right click or hold: its sticker.`}
-                        aria-pressed={on}
-                        aria-label={`${shortBundleNo(r.code)}, ${r.available} pieces${on ? ', added' : ''}`}
-                        {...pressHandlers(r)}
-                      >
-                        {on && <Check size={13} />}
-                        {label(r)}
-                      </button>
-                    )
-                  })}
-                  {visible.length < g.rows.length && (
-                    <button type="button" className="text-primary h-10 px-2 text-sm hover:underline sm:h-8" onClick={() => setOpenSizes((s) => new Set(s).add(`${g.mo}|${g.size}`))}>
-                      +{g.rows.length - visible.length} more
-                    </button>
+              )
+              return (
+                <Fragment key={g.key}>
+                  {moHead && (
+                    <tr>
+                      <td colSpan={cols} className="bg-secondary text-muted-foreground px-2 py-1 text-xs font-semibold uppercase tracking-wide">
+                        {g.mo}
+                      </td>
+                    </tr>
                   )}
-                </div>
-              </div>
-            </Fragment>
-          )
-        })}
-        {unavailable.length > 0 && (
-          <div className="border-border border-t px-3 py-1.5">
-            <button type="button" className="text-muted-foreground flex items-center gap-1 text-xs font-medium" onClick={() => setShowGone((v) => !v)} aria-expanded={showGone}>
-              {showGone ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Not available ({unavailable.length})
-            </button>
-            {showGone && (
-              <div className="mt-1.5 flex flex-wrap gap-1.5 pb-1">
-                {unavailable.map((u) => (
-                  <span key={u.id} className="border-border bg-secondary text-muted-foreground inline-flex h-8 items-center rounded-md border px-2.5 text-xs opacity-80" title={u.reason}>
-                    {bundleTail(u.code)}
-                    {u.size ? ` · ${u.size}` : ''} · {u.reason}
-                  </span>
+                  {many && (
+                    <tr className="bg-secondary/50 border-border border-b">
+                      {showColour && <td className={`${cell} text-xs`}>{colourHead ? g.colour : ''}</td>}
+                      <td className={cell}>{sizeButton}</td>
+                      <td className={cell}>
+                        <button
+                          type="button"
+                          className="text-muted-foreground hover:text-foreground flex items-center gap-1 text-xs"
+                          onClick={() => setOpenGroups((s) => {
+                            const next = new Set(s)
+                            if (next.has(g.key)) next.delete(g.key)
+                            else next.add(g.key)
+                            return next
+                          })}
+                          aria-expanded={open}
+                        >
+                          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          {g.rows.filter((r) => picked(r.id)).length} of {g.rows.length} {g.rows.length === 1 ? 'bundle' : 'bundles'}
+                        </button>
+                      </td>
+                      <td className={`${cell} text-right tabular-nums`}>{pcs(availSum(g.rows))}</td>
+                      {columns.map((c) => (
+                        <td key={c.key} className={`${cell} text-right font-medium tabular-nums`}>
+                          {pcs(colSum(c.key, g.rows))}
+                        </td>
+                      ))}
+                      {extraColumns.map((c) => (
+                        <td key={c.key} />
+                      ))}
+                      <td />
+                    </tr>
+                  )}
+                  {open &&
+                    g.rows.map((r, ri) => {
+                      const on = picked(r.id)
+                      const bad = (!allowOver && isOver(r)) || isPart(r)
+                      const warn = allowOver && isOver(r)
+                      return (
+                        <tr key={r.id} data-grid-row data-pick={r.id} className={`border-border border-b transition-colors ${flash === r.id ? 'bg-primary/10' : ''}`}>
+                          {showColour && <td className={`${cell} text-xs`}>{!many && ri === 0 && colourHead ? r.colour : ''}</td>}
+                          <td className={cell}>{!many && ri === 0 ? sizeButton : null}</td>
+                          <td className={cell}>
+                            <div className="flex items-center gap-2 whitespace-nowrap">
+                              <button
+                                type="button"
+                                data-grid-skip
+                                onMouseDown={noFocus}
+                                className={`inline-flex h-10 shrink-0 items-center gap-1 rounded-md border px-2 text-sm font-medium tabular-nums transition sm:h-7 sm:px-2.5 ${
+                                  on ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card hover:border-primary/60'
+                                }`}
+                                title={`${shortBundleNo(r.code)}${r.line ? ` · ${r.line}` : ''}. Tap to ${on ? 'take it off' : 'add it with all its pieces'}.`}
+                                aria-pressed={on}
+                                aria-label={`${shortBundleNo(r.code)}${on ? ', added' : ''}`}
+                                {...pressHandlers(r)}
+                              >
+                                {on && <Check size={13} />}
+                                {bundleTail(r.code)}
+                              </button>
+                              {on && how[r.id] && <span className="text-muted-foreground hidden text-xs sm:inline">{HOW_WORDS[how[r.id]]}</span>}
+                              {r.note && <span className="text-muted-foreground truncate text-xs">{r.note}</span>}
+                            </div>
+                          </td>
+                          <td className={`${cell} text-right tabular-nums`}>{pcs(r.available)}</td>
+                          {columns.map((c) => (
+                            <td key={c.key} className={`${cell} text-right`}>
+                              <StepInput
+                                wheel={false}
+                                className={`form-input ml-auto h-10 w-14 px-2 text-right tabular-nums sm:h-7 sm:w-16 ${bad ? 'border-red-500 text-red-400' : warn ? 'border-amber-500/70' : ''}`}
+                                value={values[r.id]?.[c.key] ?? ''}
+                                onValueChange={(v) => typeQty(r, c.key, v)}
+                                onFocus={selectOnFocus}
+                                onMouseUp={keepSelection}
+                                onBlur={() => leave(r)}
+                                aria-label={`${shortBundleNo(r.code)} ${c.label}`}
+                                aria-invalid={bad || undefined}
+                              />
+                            </td>
+                          ))}
+                          {extraColumns.map((c) => (
+                            <td key={c.key} className={`${cell} ${c.width ?? ''}`}>
+                              {c.cell(r)}
+                            </td>
+                          ))}
+                          <td className={`${cell} text-center`}>
+                            <button
+                              type="button"
+                              data-grid-skip
+                              onMouseDown={noFocus}
+                              className="btn-ghost text-muted-foreground hover:text-primary h-10 w-8 justify-center p-0 sm:h-7 sm:w-7"
+                              onClick={() => setPreview(r.code)}
+                              aria-label={`Sticker of ${shortBundleNo(r.code)}`}
+                              title="Its sticker, as printed"
+                            >
+                              <QrCode size={15} />
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                </Fragment>
+              )
+            })}
+          </tbody>
+          {rows.length > 0 && (
+            <tfoot>
+              {/* The totals, kept in view at the bottom while the list scrolls. The window's own button sends. */}
+              <tr>
+                <td colSpan={lead} className={`${foot} rounded-bl-lg`}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="tabular-nums" data-pick-count>
+                      {pickedRows.length} of {rows.length} {rows.length === 1 ? 'bundle' : 'bundles'}
+                    </span>
+                    <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onMouseDown={noFocus} onClick={pickAll} disabled={pickedRows.length === rows.length}>
+                      Pick all
+                    </button>
+                    <button type="button" className="btn-secondary h-7 px-2.5 text-xs" onMouseDown={noFocus} onClick={clearAll} disabled={!pickedRows.length}>
+                      Clear
+                    </button>
+                  </div>
+                </td>
+                <td className={`${foot} text-right font-semibold tabular-nums`}>{pcs(availSum(rows))}</td>
+                {columns.map((c) => (
+                  <td key={c.key} className={`${foot} text-right font-semibold tabular-nums`} data-pick-total={c.key}>
+                    {pcs(colSum(c.key))}
+                  </td>
                 ))}
-              </div>
-            )}
-          </div>
-        )}
+                {extraColumns.map((c) => (
+                  <td key={c.key} className={foot}>
+                    {c.total ?? null}
+                  </td>
+                ))}
+                <td className={`${foot} rounded-br-lg`} />
+              </tr>
+            </tfoot>
+          )}
+        </table>
       </div>
 
-      {/* The totals, kept in view at the bottom while the list scrolls. The window's own button sends. */}
-      <div className="border-border bg-secondary sticky bottom-0 z-10 flex flex-wrap items-center gap-2 rounded-b-lg border-t px-3 py-2 text-sm">
-        <span className="tabular-nums">
-          {addedRows.length} of {rows.length} {rows.length === 1 ? 'bundle' : 'bundles'} · {pcs(addedPcs)} of {pcs(allPcs)} pcs
-        </span>
-        <span className="ml-auto flex gap-2">
-          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={pickAll} disabled={!rows.length || addedRows.length === rows.length}>
-            Pick all
+      {unavailable.length > 0 && (
+        <div className="mt-2">
+          <button type="button" className="text-muted-foreground flex items-center gap-1 text-xs font-medium" onClick={() => setShowGone((v) => !v)} aria-expanded={showGone}>
+            {showGone ? <ChevronDown size={13} /> : <ChevronRight size={13} />} Not available ({unavailable.length})
           </button>
-          <button type="button" className="btn-secondary h-8 px-3 text-xs" onClick={clearAll} disabled={!addedRows.length}>
-            Clear
-          </button>
-        </span>
-      </div>
+          {showGone && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5 pb-1">
+              {unavailable.map((u) => (
+                <span key={u.id} className="border-border bg-secondary text-muted-foreground inline-flex h-8 items-center rounded-md border px-2.5 text-xs opacity-80" title={u.reason}>
+                  {bundleTail(u.code)}
+                  {u.size ? ` · ${u.size}` : ''} · {u.reason}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {preview && <BundleStickerPreview code={preview} onClose={() => setPreview(null)} />}
     </div>

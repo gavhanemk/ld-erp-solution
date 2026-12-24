@@ -20,6 +20,8 @@ export interface BundleRow {
   /** What this row can give. */
   available: number
   note?: string | null
+  /** Its colour: the bundle picker shows a Colour column when a window holds more than one. */
+  colour?: string | null
 }
 export interface QtyColumn {
   key: string
@@ -78,6 +80,14 @@ export interface RowScan {
   unavailable?: UnavailableBundle[]
   /** The stage the window works at, for the picker's refusals. */
   stepName?: string
+  /** Part of a bundle may be taken (the default). Off where a bundle goes whole or not at all. */
+  allowPart?: boolean
+  /** The window's own refusal for a bundle about to be picked, in its own words; null lets it in. */
+  check?: (row: BundleRow, how: AddedHow) => string | null
+  /** One grade only: its name in the headings and messages ("B-grade"). The rows carry that grade's pieces. */
+  grade?: string
+  /** A control of the window's own beside the scan box (a grade switch). */
+  besideScan?: React.ReactNode
 }
 
 /** Whether every bundle saved was scanned: the save's `scanned` (R23). */
@@ -136,12 +146,14 @@ export function BundleQtyTable({
   scan?: RowScan
 }) {
   const heldOf = (rowId: string) => held?.(rowId) ?? 0
-  // A window that adds bundles by scan: the bundle picker, one compact row per size (24 Dec 2026, the owner's
-  // "Bundle picker (scan or tap)"). Ticking bundles to act on several at once (the count-in's sizes) keeps the table.
+  // A window that adds bundles by scan: the bundle picker, a row per bundle grouped by size (24 Dec 2026, the owner's
+  // "Bundle picker (scan or tap)" and "Bundle picker quantities"). Ticking bundles to act on several at once (the
+  // count-in's sizes) keeps the table.
   if (scan && !select) {
     return (
       <BundlePicker
         rows={rows}
+        empty={empty}
         columns={columns}
         values={values}
         onChange={onChange}
@@ -149,6 +161,11 @@ export function BundleQtyTable({
         held={held}
         extraColumns={extraColumns}
         availableLabel={availableLabel}
+        allowOver={allowOver}
+        allowPart={scan.allowPart}
+        check={scan.check}
+        grade={scan.grade}
+        besideScan={scan.besideScan}
         moId={scan.moId}
         what={scan.what}
         stepName={scan.stepName}

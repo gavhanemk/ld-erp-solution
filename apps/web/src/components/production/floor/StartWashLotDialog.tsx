@@ -125,7 +125,7 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
           columns={columns}
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
-          availableLabel="In hand"
+          availableLabel="Available pcs"
           fill={{ label: 'All of them', column: 'in' }}
           empty={`No bundle is in hand at ${step.name}${where ? ' with that unit' : ''} outside a lot. Count in what was sent here first.`}
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this wash lot', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
