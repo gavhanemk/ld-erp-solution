@@ -40,6 +40,9 @@ const OUT_OF_LOT = 'REGROUP'
 const SPLIT_LINK = 'BUNDLE_SPLIT'
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString('en-IN')} ${n === 1 ? one : many}`
+/** A fabric lot as compared: "l-12 " and "L-12" are one lot; none recorded is a lot of its own. */
+const lotKey = (lotNo: string | null | undefined) => (lotNo ?? '').trim().toUpperCase()
+const lotWords = (lotNo: string | null | undefined) => (lotNo?.trim() ? `lot ${lotNo.trim()}` : 'no lot recorded')
 
 // ─── Start ─────────────────────────────────────────────────────
 
@@ -133,7 +136,7 @@ export async function lotWithBundles(tx: Tx, lotId: string) {
   const links = await tx.traceLink.findMany({ where: { parentKind: 'BUNDLE', childKind: 'WASH_LOT', childCode: lot.code, eventType: INTO_LOT, reversedAt: null }, select: { parentCode: true, qty: true } })
   const bundles = await tx.productionBundle.findMany({
     where: { moId: lot.moId, code: { in: links.map((l) => l.parentCode) } },
-    select: { id: true, code: true, bundleNo: true, moLineId: true, sizeId: true, cuttingOrderId: true, qty: true, cuttingOrder: { select: { bundleSize: true } } },
+    select: { id: true, code: true, bundleNo: true, moLineId: true, sizeId: true, cuttingOrderId: true, qty: true, cuttingOrder: { select: { bundleSize: true, lotNo: true } } },
     orderBy: { bundleNo: 'asc' },
   })
   const inOf = new Map(links.map((l) => [l.parentCode, Number(l.qty)]))
@@ -174,7 +177,8 @@ export const closeSchema = z.object({
   mixed: z
     .object({
       reason: reasonText,
-      sizes: z.array(z.object({ moLineId: z.string().min(1), sizeId: z.string().min(1), out: pcs.default(0), ...lossLine })).min(1),
+      /** One row per colour line, size and fabric lot: bundles of different fabric lots are never merged (G6). */
+      sizes: z.array(z.object({ moLineId: z.string().min(1), sizeId: z.string().min(1), lotNo: z.string().trim().max(60).nullish(), out: pcs.default(0), ...lossLine })).min(1),
     })
     .optional()
     .nullable(),
@@ -331,7 +335,7 @@ async function unitOrder(tx: Tx, lot: { moId: string; stepId: string; vendorId: 
 async function regroup(
   tx: Tx,
   lot: { id: string; code: string; moId: string; stepId: string; vendorId: string | null; mo: { moNumber: string } },
-  live: Array<{ id: string; code: string; moLineId: string; sizeId: string | null; cuttingOrderId: string; qty: number; cuttingOrder: { bundleSize: number | null }; now: number }>,
+  live: Array<{ id: string; code: string; moLineId: string; sizeId: string | null; cuttingOrderId: string; qty: number; cuttingOrder: { bundleSize: number | null; lotNo: string | null }; now: number }>,
   mixed: NonNullable<CloseInput['mixed']>,
   userId: string,
   key: string | null | undefined,
@@ -339,13 +343,15 @@ async function regroup(
   // What each bundle holds in the wash, size by size (a bundle can hold two sizes since a size change).
   const bySize = await sizeBalancesOf(tx, live.map((b) => b.id))
   const placeKey = (bundleId: string) => `${lot.stepId}|${lot.vendorId ?? ''}|WIP|${bundleId}|`
-  const inBySize = new Map<string, { moLineId: string; sizeId: string; qty: number; givers: Array<{ bundleId: string; qty: number }>; cuttingOrderId: string; bundleSize: number }>()
+  // One group per colour line, size and fabric lot (G6): bundles of different fabric lots are never merged, and each
+  // new bundle takes a cutting of its own lot.
+  const inBySize = new Map<string, { moLineId: string; sizeId: string; lotNo: string | null; qty: number; givers: Array<{ bundleId: string; qty: number }>; cuttingOrderId: string; bundleSize: number }>()
   for (const b of live) {
     const sizes = bySize.get(placeKey(b.id)) ?? new Map<string | null, number>([[b.sizeId, b.now]])
     for (const [sizeId, qty] of sizes) {
       if (!qty || !sizeId) continue
-      const k = `${b.moLineId}|${sizeId}`
-      const row = inBySize.get(k) ?? { moLineId: b.moLineId, sizeId, qty: 0, givers: [], cuttingOrderId: b.cuttingOrderId, bundleSize: b.cuttingOrder.bundleSize ?? b.qty }
+      const k = `${b.moLineId}|${sizeId}|${lotKey(b.cuttingOrder.lotNo)}`
+      const row = inBySize.get(k) ?? { moLineId: b.moLineId, sizeId, lotNo: b.cuttingOrder.lotNo?.trim() || null, qty: 0, givers: [], cuttingOrderId: b.cuttingOrderId, bundleSize: b.cuttingOrder.bundleSize ?? b.qty }
       row.qty += qty
       row.givers.push({ bundleId: b.id, qty })
       row.bundleSize = Math.max(row.bundleSize, b.cuttingOrder.bundleSize ?? 0)
@@ -353,16 +359,28 @@ async function regroup(
     }
   }
   const sizeNames = new Map((await tx.size.findMany({ where: { id: { in: [...inBySize.values()].map((r) => r.sizeId) } }, select: { id: true, code: true } })).map((s) => [s.id, s.code]))
-  const given = new Map(mixed.sizes.map((s) => [`${s.moLineId}|${s.sizeId}`, s]))
-  const strange = [...given.keys()].find((k) => !inBySize.has(k))
-  if (strange) throw new AppError('A size was given that is not in this lot: sizes do not change in a wash.', 400, 'SIZE_NOT_IN_LOT')
+  const given = new Map<string, (typeof mixed.sizes)[number]>()
+  for (const s of mixed.sizes) {
+    const same = [...inBySize.entries()].filter(([, r]) => r.moLineId === s.moLineId && r.sizeId === s.sizeId)
+    if (!same.length) throw new AppError('A size was given that is not in this lot: sizes do not change in a wash.', 400, 'SIZE_NOT_IN_LOT')
+    if (s.lotNo === undefined && same.length > 1) {
+      throw new AppError(
+        `Size ${sizeNames.get(s.sizeId) ?? ''}: its pieces come from ${same.map(([, r]) => lotWords(r.lotNo)).join(' and ')}. Bundles of different fabric lots are never merged: count each lot on its own row.`,
+        400,
+        'LOTS_APART',
+      )
+    }
+    const k = s.lotNo === undefined ? same[0][0] : `${s.moLineId}|${s.sizeId}|${lotKey(s.lotNo)}`
+    if (!inBySize.has(k)) throw new AppError(`Size ${sizeNames.get(s.sizeId) ?? ''}: nothing of ${lotWords(s.lotNo)} is in this lot.`, 400, 'LOT_NOT_IN_LOT')
+    given.set(k, s)
+  }
   // Per size: in = out + damaged + rejected + short (R26, E23).
   for (const [k, row] of inBySize) {
     const s = given.get(k) ?? { out: 0, damaged: 0, rejected: 0, short: 0 }
     const total = s.out + s.damaged + s.rejected + s.short
     if (total !== row.qty) {
       throw new AppError(
-        `Size ${sizeNames.get(row.sizeId) ?? ''}: ${plural(row.qty, 'piece')} went into the wash, but ${total} accounted for (${accounted(s)}). ${total > row.qty ? 'More cannot come out than went in.' : 'Every piece comes out, or is damaged, rejected or short.'}`,
+        `Size ${sizeNames.get(row.sizeId) ?? ''}${[...inBySize.values()].filter((r) => r.moLineId === row.moLineId && r.sizeId === row.sizeId).length > 1 ? `, ${lotWords(row.lotNo)}` : ''}: ${plural(row.qty, 'piece')} went into the wash, but ${total} accounted for (${accounted(s)}). ${total > row.qty ? 'More cannot come out than went in.' : 'Every piece comes out, or is damaged, rejected or short.'}`,
         400,
         total > row.qty ? 'MORE_THAN_IN' : 'NOT_ACCOUNTED',
       )
