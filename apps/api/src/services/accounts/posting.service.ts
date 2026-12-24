@@ -984,8 +984,13 @@ let savepoints = 0
  * keep a voucher that no longer matches it, and the old bill would read owed
  * when it is not. Only `planSupplierPayment` raises that code, and only for
  * such a payment, so nothing posted before Part B is affected.
+ *
+ * `strict` stops the save on any failure. Purchase reads what is owed on an
+ * old bill only from the books, so a payment or set-off of an old bill that
+ * saved without its voucher would leave the bill reading owed in full, and it
+ * could be paid twice. Only those saves pass it; every other caller is as before.
  */
-export async function postWithin(tx: Tx, sourceType: SourceType, sourceId: string, userId?: string | null): Promise<void> {
+export async function postWithin(tx: Tx, sourceType: SourceType, sourceId: string, userId?: string | null, opts?: { strict?: boolean }): Promise<void> {
   const name = `acc_post_${++savepoints}`
   await tx.$executeRawUnsafe(`SAVEPOINT ${name}`)
   try {
@@ -993,6 +998,10 @@ export async function postWithin(tx: Tx, sourceType: SourceType, sourceId: strin
     await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`)
   } catch (err) {
     if (err instanceof AppError && (err.code === 'PERIOD_LOCKED' || err.code === 'OLD_BILL_NOT_IN_BOOKS')) throw err
+    if (opts?.strict) {
+      logger.error(`Could not post ${sourceType} ${sourceId} to the books: ${(err as Error).message}`)
+      throw new AppError('This could not be recorded in the books, so it was not saved. Try again, or tell the accounts team.', 500, 'NOT_POSTED')
+    }
     await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${name}`)
     await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`)
     logger.error(`Could not post ${sourceType} ${sourceId} to the books: ${(err as Error).message}`)

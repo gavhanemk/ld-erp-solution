@@ -8107,9 +8107,9 @@ async function recordOldBillPayment(tx: Prisma.TransactionClient, data: OldBillP
     include: paymentInclude,
   })
 
-  // A closed period, or an old bill no longer in the books, refuses the save
-  // here (postWithin) rather than leaving a payment the books do not have.
-  await postWithin(tx, 'SUPPLIER_PAYMENT', created.id, userId)
+  // Strict: any failure to post refuses the save, rather than leaving a payment
+  // the books do not have — what is owed on an old bill is read from the books.
+  await postWithin(tx, 'SUPPLIER_PAYMENT', created.id, userId, { strict: true })
   return created
 }
 
@@ -8582,7 +8582,8 @@ router.post('/payments/:id/set-offs', requirePermission(MODULE, 'create'), async
     async (tx) => {
       const { billIds, oldBillNos } = await writeSetOffs(tx, advanceId, input, req.user!.id)
       for (const billId of billIds) await syncBillFromPayments(tx, billId)
-      await postWithin(tx, 'SUPPLIER_PAYMENT', advanceId, req.user!.id)
+      // Strict only when old bills are set off: their balance lives in the books alone.
+      await postWithin(tx, 'SUPPLIER_PAYMENT', advanceId, req.user!.id, { strict: oldBillNos.length > 0 })
 
       const payment = await tx.supplierPayment.findUniqueOrThrow({ where: { id: advanceId }, include: paymentInclude })
       const numberOf = new Map(
@@ -8659,7 +8660,8 @@ router.delete(
         // Refuses a row that is gone or belongs to another advance.
         const { billId } = await deleteSetOff(tx, advanceId, req.params.setOffId)
         const bill = billId ? await syncBillFromPayments(tx, billId) : null
-        await postWithin(tx, 'SUPPLIER_PAYMENT', advanceId, req.user!.id)
+        // Strict when the set-off was against an old bill, whose balance lives in the books alone.
+        await postWithin(tx, 'SUPPLIER_PAYMENT', advanceId, req.user!.id, { strict: !!removed?.openingBillNo })
 
         const payment = await tx.supplierPayment.findUniqueOrThrow({ where: { id: advanceId }, include: paymentInclude })
         // An old bill's set-off (Part B): what the books now show owed on it,
