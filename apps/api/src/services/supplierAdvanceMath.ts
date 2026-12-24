@@ -70,7 +70,12 @@ export function advanceRefs(
  * way (a refund entered in Accounts as a Receipt against the advance) — so
  * that money can never be set off a second time. Rounded to the paisa and
  * never reported below zero.
+ *
+ * Never more than the gross less the set-offs, either (final review, 24 Dec
+ * 2026): an entry in the books that pushes the other way — `settledElsewhere`
+ * below zero — cannot make an advance worth more than was paid. For a
+ * `settledElsewhere` of zero or more the cap changes nothing.
  */
 export function leftOnAdvance(gross: number, setOffTotal: number, settledElsewhere: number): number {
-  return Math.max(0, round2(gross - setOffTotal - settledElsewhere))
+  return Math.max(0, Math.min(round2(gross - setOffTotal), round2(gross - setOffTotal - settledElsewhere)))
 }

@@ -3,6 +3,7 @@ import { AppError } from '../middleware/errorHandler'
 import { lockRow } from '../lib/lockRow'
 import { istDay } from '../lib/cheques'
 import { leftOnAdvance } from './supplierAdvanceMath'
+import { booksSettings, dayText } from './accounts/books.service'
 import type { SetOffInput } from '../schemas/payment.schemas'
 
 export type { SetOffInput }
@@ -48,52 +49,105 @@ export async function billSetOffTotal(tx: Tx, billId: string, asOfEnd?: Date): P
   return round2(Number(agg._sum.amount ?? 0))
 }
 
+/** Who an advance is, as far as the books are concerned. */
+type AdvanceKey = { id: string; supplierId: string; paymentNumber: string }
+
+/** What the books show settled on one advance some other way, and by which entries. */
+export type SettledElsewhere = { amount: number; voucherNos: string[] }
+
 /**
- * How much of an advance the books already show settled some other way —
+ * How much of each advance the books already show settled some other way —
  * money refunded and entered in Accounts as a Receipt against it, say — so
- * that `leftOnAdvance` never lets the same money be set off twice.
+ * that `leftOnAdvance` never lets the same money be set off twice. With the
+ * voucher numbers of those entries, for a refusal that has to name them.
  *
  * The advance's own voucher carries the party's bill-wise reference for it
  * (an `ADVANCE` or `AGAINST_REF` line keyed on its own `paymentNumber`, as
  * `advanceRefs` in `supplierAdvanceMath.ts` writes it); any OTHER posted
- * voucher that settles against that same reference is what counts here. A
- * payment's own refs are positive (debit, money advanced); a settlement
- * against it is negative — hence the sign flip.
+ * voucher that settles against that same reference, on that supplier's
+ * ledger, is what counts here. A payment's own refs are positive (debit,
+ * money advanced); a settlement against it is negative — hence the sign flip.
  *
- * The advance's own voucher is excluded by its id, found with one lookup,
- * never by `sourceType`/`sourceId` in the main query's `NOT`: Prisma turns
+ * The advance's own voucher is left out by its id, never by
+ * `sourceType`/`sourceId` in a `NOT`: Prisma turns
  * `NOT: { sourceType: 'SUPPLIER_PAYMENT', sourceId: p.id }` into
  * `NOT (sourceType = $1 AND sourceId = $2)`, which is `NULL` — not `TRUE` —
  * for a voucher typed straight in Accounts, where both columns are `NULL`.
  * Postgres drops a row whose test is `NULL` instead of keeping it, so a
- * refund entered there as a Receipt against this advance was silently left
+ * refund entered there as a Receipt against an advance was silently left
  * out of the sum, and the same money could be set off a second time. A
  * voucher's own id is never `NULL`.
+ *
+ * Any number of advances in a fixed handful of queries (final review, 24 Dec
+ * 2026) — the suppliers' ledgers, the advances' own vouchers, then every
+ * bill reference against their numbers at once — instead of three for each
+ * advance, since the Outstanding and Payments made lists read every open
+ * advance on every load. One advance is simply a list of one, so
+ * `settledElsewhere` and `advanceLeft` give exactly what `openAdvances` does.
+ * Each advance's own voucher is left out for that advance alone, as the
+ * one-at-a-time read did.
  */
-export async function settledElsewhere(
-  tx: Tx,
-  p: { id: string; supplierId: string; paymentNumber: string }
-): Promise<number> {
-  const ledger = await tx.ledger.findUnique({ where: { supplierId: p.supplierId }, select: { id: true } })
-  if (!ledger) return 0
+async function settledElsewhereOf(tx: Tx, advances: AdvanceKey[]): Promise<Map<string, SettledElsewhere>> {
+  const out = new Map<string, SettledElsewhere>(advances.map((a) => [a.id, { amount: 0, voucherNos: [] }]))
+  if (!advances.length) return out
 
-  const own = await tx.voucher.findFirst({
-    where: { sourceType: 'SUPPLIER_PAYMENT', sourceId: p.id },
-    select: { id: true },
+  const ledgers = await tx.ledger.findMany({
+    where: { supplierId: { in: [...new Set(advances.map((a) => a.supplierId))] } },
+    select: { id: true, supplierId: true },
   })
+  const ledgerOf = new Map(ledgers.map((l) => [l.supplierId as string, l.id]))
+  // A supplier with no ledger yet has nothing in the books to settle against.
+  const inBooks = advances.filter((a) => ledgerOf.has(a.supplierId))
+  if (!inBooks.length) return out
+
+  const own = await tx.voucher.findMany({
+    where: { sourceType: 'SUPPLIER_PAYMENT', sourceId: { in: inBooks.map((a) => a.id) } },
+    select: { id: true, sourceId: true },
+  })
+  const ownVoucherOf = new Map(own.map((v) => [v.sourceId as string, v.id]))
 
   const refs = await tx.billRef.findMany({
     where: {
       kind: 'AGAINST_REF',
-      billNo: p.paymentNumber,
-      ledgerId: ledger.id,
-      line: { voucher: { status: 'POSTED', ...(own ? { id: { not: own.id } } : {}) } },
+      billNo: { in: [...new Set(inBooks.map((a) => a.paymentNumber))] },
+      ledgerId: { in: [...new Set(inBooks.map((a) => ledgerOf.get(a.supplierId) as string))] },
+      line: { voucher: { status: 'POSTED' } },
     },
-    select: { amount: true },
+    select: { ledgerId: true, billNo: true, amount: true, line: { select: { voucher: { select: { id: true, voucherNo: true } } } } },
   })
 
-  const total = refs.reduce((sum, r) => sum + Number(r.amount), 0)
-  return round2(-total)
+  // A reference counts for the advance whose number it carries on that
+  // advance's own supplier's ledger — never another supplier's.
+  const advanceAt = new Map(inBooks.map((a) => [`${ledgerOf.get(a.supplierId)}|${a.paymentNumber}`, a]))
+  const totals = new Map<string, number>()
+  for (const r of refs) {
+    const a = advanceAt.get(`${r.ledgerId}|${r.billNo}`)
+    const voucher = r.line?.voucher
+    if (!a || !voucher || voucher.id === ownVoucherOf.get(a.id)) continue
+    totals.set(a.id, (totals.get(a.id) ?? 0) + Number(r.amount))
+    const row = out.get(a.id) as SettledElsewhere
+    if (!row.voucherNos.includes(voucher.voucherNo)) row.voucherNos.push(voucher.voucherNo)
+  }
+  for (const [id, total] of totals) {
+    const row = out.get(id) as SettledElsewhere
+    row.amount = round2(-total)
+    row.voucherNos.sort()
+  }
+  return out
+}
+
+/** `settledElsewhereOf` for one advance: the amount only. */
+export async function settledElsewhere(tx: Tx, p: AdvanceKey): Promise<number> {
+  return ((await settledElsewhereOf(tx, [p])).get(p.id) as SettledElsewhere).amount
+}
+
+/**
+ * `settledElsewhereOf` for one advance, with the voucher numbers that settled
+ * it — what the reverse and delete guards need to tell the clerk which
+ * Accounts entry to cancel first.
+ */
+export async function settledElsewhereDetail(tx: Tx, p: AdvanceKey): Promise<SettledElsewhere> {
+  return (await settledElsewhereOf(tx, [p])).get(p.id) as SettledElsewhere
 }
 
 /**
@@ -125,33 +179,34 @@ export async function advanceLeft(
   return { gross, setOff, elsewhere, left }
 }
 
+/** One advance still carrying money, as `openAdvances` lists it. */
+export type OpenAdvance = {
+  id: string
+  paymentNumber: string
+  paymentDate: Date
+  supplier: { id: string; name: string }
+  purchaseOrder: { id: string; poNumber: string } | null
+  amount: number
+  tdsAmount: number
+  setOff: number
+  elsewhere: number
+  left: number
+}
+
 /**
  * Every advance still carrying money: posted payments on account, oldest
  * first, with what is left of each. `supplierId` narrows it to one
  * supplier's advances, for the set-off screen's bill picker.
  *
- * One query sums every advance's set-offs together (grouped by payment) to
- * avoid asking once per row; `settledElsewhere` still asks once per advance
- * — there are usually few open advances, and getting the figure right
- * matters more here than saving that one query.
+ * The same few queries however many advances there are (final review, 24
+ * Dec 2026): the advances, their set-offs summed together (grouped by
+ * payment), then what the books show settled elsewhere on all of them at
+ * once (`settledElsewhereOf`). An advance its set-offs have already used up
+ * is left out before that last read: nothing the books say can bring it back
+ * (`leftOnAdvance` never gives more than the gross less the set-offs), so
+ * the figures are exactly what `advanceLeft` gives one at a time.
  */
-export async function openAdvances(
-  tx: Tx,
-  supplierId?: string
-): Promise<
-  Array<{
-    id: string
-    paymentNumber: string
-    paymentDate: Date
-    supplier: { id: string; name: string }
-    purchaseOrder: { id: string; poNumber: string } | null
-    amount: number
-    tdsAmount: number
-    setOff: number
-    elsewhere: number
-    left: number
-  }>
-> {
+export async function openAdvances(tx: Tx, supplierId?: string): Promise<OpenAdvance[]> {
   const advances = await tx.supplierPayment.findMany({
     where: { status: 'POSTED', invoiceId: null, ...(supplierId ? { supplierId } : {}) },
     orderBy: [{ paymentDate: 'asc' }, { paymentNumber: 'asc' }],
@@ -175,23 +230,22 @@ export async function openAdvances(
   })
   const setOffByPayment = new Map(sums.map((s) => [s.paymentId, round2(Number(s._sum.amount ?? 0))]))
 
-  const open: Array<{
-    id: string
-    paymentNumber: string
-    paymentDate: Date
-    supplier: { id: string; name: string }
-    purchaseOrder: { id: string; poNumber: string } | null
-    amount: number
-    tdsAmount: number
-    setOff: number
-    elsewhere: number
-    left: number
-  }> = []
+  const figures = advances.map((a) => ({
+    a,
+    gross: round2(Number(a.amount) + Number(a.tdsAmount)),
+    setOff: setOffByPayment.get(a.id) ?? 0,
+  }))
+  const stillOpen = figures.filter((f) => round2(f.gross - f.setOff) > 0)
+  if (!stillOpen.length) return []
 
-  for (const a of advances) {
-    const gross = round2(Number(a.amount) + Number(a.tdsAmount))
-    const setOff = setOffByPayment.get(a.id) ?? 0
-    const elsewhere = await settledElsewhere(tx, { id: a.id, supplierId: a.supplierId, paymentNumber: a.paymentNumber })
+  const elsewhereOf = await settledElsewhereOf(
+    tx,
+    stillOpen.map(({ a }) => ({ id: a.id, supplierId: a.supplierId, paymentNumber: a.paymentNumber }))
+  )
+
+  const open: OpenAdvance[] = []
+  for (const { a, gross, setOff } of stillOpen) {
+    const elsewhere = (elsewhereOf.get(a.id) as SettledElsewhere).amount
     const left = leftOnAdvance(gross, setOff, elsewhere)
     if (left > 0) {
       open.push({
@@ -252,6 +306,19 @@ export async function writeSetOffs(
   }
   if (advance.status === 'REVERSED') {
     throw new AppError(`${advance.paymentNumber} has been reversed. It cannot be set off.`, 409, 'REVERSED')
+  }
+  // An advance dated before the books start never reached them (posting
+  // leaves out everything before that day), so clearing a bill that is in
+  // the books with it would put the bill and the books out of step. Pay
+  // advance refuses such a date; this catches one the books start was moved
+  // past after it was paid (final review, 24 Dec 2026).
+  const books = await booksSettings(tx)
+  if (books.booksStart && istDay(advance.paymentDate) < books.booksStart) {
+    throw new AppError(
+      `${advance.paymentNumber} is dated before the books start on ${dayText(books.booksStart)}. Money paid ahead before then belongs in Accounts → Opening, so it cannot be set off here.`,
+      400,
+      'BEFORE_BOOKS_START'
+    )
   }
 
   const setOffDate = input.setOffDate ?? new Date()
