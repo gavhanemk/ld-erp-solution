@@ -1,5 +1,6 @@
 'use client'
 
+import { bundleTail } from '@ld-erp/shared'
 import { useEffect, useMemo, useState } from 'react'
 import { Boxes, ClipboardList, Hammer, Loader2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
@@ -8,6 +9,7 @@ import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
 import { allScanned, BundleQtyTable, capturedNow, overRows, rowTotal, type QtyColumn, type QtyValues } from './BundleQtyTable'
+import { addedHowFor, useAddedHow } from './BundlePicker'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { StageSumCell } from './StageSumCell'
@@ -79,6 +81,8 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   // Who did it (R37), the bundles scanned (R20–R23), and why each lot is damaged or failed (§4.4).
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const loss = useLossReasons()
   const [why, setWhy] = useState<Record<string, { damaged?: string; rejected?: string; short?: string }>>({})
   // The process's own fields, asked with the work (docs/16 R31).
@@ -110,7 +114,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const blocker = !lines.length
     ? 'Enter the pieces worked on.'
     : over.length
-      ? `${over[0].code} has only ${over[0].available} in hand.`
+      ? `Only ${pcs(over[0].available)} pcs available for ${bundleTail(over[0].code)}`
       : unexplained
         ? `${codeOf(unexplained.bundleId)}: say why the ${
             unexplained.damaged && !unexplained.damagedReasonId
@@ -139,6 +143,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
         clientKey,
         contractorId: contractorId || undefined,
         scanned: allScanned(lines, scanned),
+        addedHow: addedHowFor(lines.map((l) => l.bundleId), added.how),
         capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Recorded.')
@@ -153,6 +158,8 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const inHand = rows.reduce((s, r) => s + r.available, 0)
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={check ? ClipboardList : Hammer}
       title={`${check ? 'Check' : 'Work'} at ${step.name}`}
       subtitle={`${flow.mo.moNumber} · ${pcs(inHand)} in hand at ${step.name}${step.instructions ? ` · ${step.instructions}` : ''}`}
@@ -201,10 +208,10 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
           columns={columns}
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
-          availableLabel="In hand"
+          availableLabel="Available pcs"
           fill={{ label: check ? 'All passed' : 'All done', column: 'done' }}
           empty={`Nothing is in hand at ${step.name}. Count in what has been sent here first.`}
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this entry' }}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this entry', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
           extraColumns={[
             // The stage sum, live (docs/16 R32): received = done + damaged + rejected + rework + short + in hand.
             {

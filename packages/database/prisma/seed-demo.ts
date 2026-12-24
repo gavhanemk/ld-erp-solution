@@ -49,6 +49,12 @@ async function wipe() {
   console.log('🧹 Clearing existing data...')
 
   const order: Array<[string, () => Promise<{ count: number }>]> = [
+    // Finished-goods cartons and packing lists (barcodes): ahead of the challans, orders and receipts they name.
+    ['packing lists', () => prisma.packingList.deleteMany()],
+    ['carton moves', () => prisma.fgCartonMove.deleteMany()],
+    ['carton lines', () => prisma.fgCartonLine.deleteMany()],
+    ['FG cartons', () => prisma.fgCarton.deleteMany()],
+
     // Production
     ['cartons', () => prisma.carton.deleteMany()],
     ['packing orders', () => prisma.packingOrder.deleteMany()],

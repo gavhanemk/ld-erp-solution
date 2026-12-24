@@ -20,6 +20,7 @@ import {
   Wrench,
 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
+import { usePackCartons } from '@/lib/site'
 import { formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
@@ -203,6 +204,12 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
   const check = isCheck(step)
   const outside = step.execution === 'OUTSOURCED'
   const fromHand = sendsFromHand(step)
+  // Packing: Pack cartons where it is switched on; on live, until its new bundle scanning is ready, Into finished goods.
+  const packOn = usePackCartons()
+  const packAction = (primary: boolean) =>
+    packOn
+      ? { label: 'Pack cartons', icon: PackageCheck, primary, onClick: () => window.location.assign(`/inventory/cartons?pack=${d.mo.id}`) }
+      : { label: 'Into finished goods', icon: PackageCheck, primary, onClick: () => window.location.assign(`/inventory/finished-goods?mo=${d.mo.id}`) }
   const f = step.figures
   const next = step.next ? d.steps.find((s) => s.id === step.next!.id) : null
   const sizes = d.line?.sizes ?? []
@@ -367,14 +374,14 @@ export function StageSheet({ d, step, onChanged }: { d: JobCardDetail; step: Flo
       key: 'ready',
       text: `${pcs(f!.waiting)} pcs ${check ? 'passed' : 'done'} and ready ${step.last ? 'to go into finished goods' : next ? `to send on to ${next.name}` : 'to send on'}`,
       actions: step.last
-        ? [{ label: 'Into finished goods', icon: PackageCheck, primary: true, onClick: () => window.location.assign(`/inventory/finished-goods?mo=${d.mo.id}`) }]
+        ? [packAction(true)]
         : mayCreate && sendOn
           ? [{ label: `Send to ${next!.name}`, icon: Send, primary: true, onClick: () => setOpen({ kind: 'send' }) }]
           : [],
     })
   }
   if (step.last && fromHand && (f?.inHand ?? 0) > 0) {
-    steps.push({ key: 'pack', text: 'Packed pieces go into finished goods straight from here.', tone: 'info', actions: [{ label: 'Into finished goods', icon: PackageCheck, onClick: () => window.location.assign(`/inventory/finished-goods?mo=${d.mo.id}`) }] })
+    steps.push({ key: 'pack', text: `Packed pieces go into finished goods straight from here${packOn ? ', carton by carton' : ''}.`, tone: 'info', actions: [packAction(false)] })
   }
   if (toDecide > 0) {
     steps.push({

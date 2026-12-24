@@ -41,6 +41,10 @@ const sizeList = (l: Snap) =>
 /** What changed between two snapshots of one order, in plain words; empty when nothing did. */
 export function moChanges(before: Snap, after: Snap): string[] {
   const out: string[] = []
+  // Our tags follow the order's brand (garment.service applyTagRule): switched by the edit, it says so.
+  if (typeof before.tagGarments === 'boolean' && typeof after.tagGarments === 'boolean' && before.tagGarments !== after.tagGarments) {
+    out.push(after.tagGarments ? 'Garment tags switched on (now our own brand)' : "Garment tags switched off (now a customer's brand or job work)")
+  }
   if (!sameDay(before.plannedStartDate, after.plannedStartDate)) out.push(`Planned start: ${day(before.plannedStartDate)} → ${day(after.plannedStartDate)}`)
   if (!sameDay(before.plannedEndDate, after.plannedEndDate)) out.push(`Planned finish: ${day(before.plannedEndDate)} → ${day(after.plannedEndDate)}`)
   const nb = String(before.notes ?? '').trim()

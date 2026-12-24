@@ -39,6 +39,7 @@ const KIND_WORDS: Record<Sticker['kind'], string> = {
   WASH_LOT: 'wash lots',
   DOCUMENT: 'that document',
   RETAIL: 'shop barcodes',
+  BUYER: 'customer barcodes',
 }
 
 const mayView = (req: AuthRequest) => (module: Module) => userCan(req.user, module, 'view')

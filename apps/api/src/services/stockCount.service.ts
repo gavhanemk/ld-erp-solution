@@ -126,8 +126,15 @@ const scanSelect = {
 
 type ScanRow = Prisma.StockCountScanGetPayload<{ select: typeof scanSelect }>
 
+/** The scanned codes shaped like a piece's that a piece really has (Phase 1 review: not every such code is a tag). */
+export async function realPieces(db: Db | Prisma.TransactionClient, scans: Array<{ code: string; result: string }>): Promise<Set<string>> {
+  const codes = [...new Set(scans.filter((s) => s.result === 'UNKNOWN' && READABLE_GARMENT.test(s.code.toUpperCase())).map((s) => s.code.toUpperCase()))]
+  if (!codes.length) return new Set()
+  return new Set((await db.garment.findMany({ where: { code: { in: codes } }, select: { code: true } })).map((g) => g.code))
+}
+
 /** A scan as the screen shows it, with one plain line saying what it means. */
-function shapeScan(s: ScanRow, warehouseId: string) {
+function shapeScan(s: ScanRow, warehouseId: string, pieces: Set<string> = new Set()) {
   const p = s.package
   const unit = p?.item.uom?.symbol ?? ''
   const qty = s.qty == null ? null : Number(s.qty)
@@ -142,9 +149,9 @@ function shapeScan(s: ScanRow, warehouseId: string) {
         ? `Booked to ${p?.warehouse.name ?? 'another store'}. Move it here with Scan → Move, or take it back where it belongs. It is not counted here.`
         : s.result === 'NOT_IN_STOCK'
           ? `The system shows it ${p?.status === 'SPLIT' ? 'split into smaller packages' : p?.status === 'MERGED' ? 'put together into another package' : p?.status === 'VOID' ? 'withdrawn' : 'empty — everything in it was issued'}. Check what is in it; it is not counted.`
-          : READABLE_GARMENT.test(s.code.toUpperCase())
+          : pieces.has(s.code.toUpperCase())
             ? 'That is a garment tag. Garments are counted on Garment In / Out.'
-            : 'No sticker with this number on the system. Check the label.'
+            : 'No sticker or garment tag with this number on the system. Check the label.'
   return {
     id: s.id,
     code: s.code,
@@ -189,7 +196,7 @@ export async function scanPackage(tx: Prisma.TransactionClient, countId: string,
     data: { countId, code, packageId: pkg?.id ?? null, result, qty: pkg ? pkg.qty : null, rack, scannedById: userId },
     select: scanSelect,
   })
-  return shapeScan(made, c.warehouseId)
+  return shapeScan(made, c.warehouseId, await realPieces(tx, [made]))
 }
 
 /** A scan taken back: the wrong sticker, or one scanned by mistake. */
@@ -333,7 +340,8 @@ export async function reviewOf(db: Db, c: { id: string; warehouseId: string; loo
     })
     // Rack by rack, so the list reads in the order the store is walked.
     .sort((a, b) => byRack(a.rack, b.rack) || a.code.localeCompare(b.code))
-  const shaped = scans.map((s) => shapeScan(s, c.warehouseId))
+  const pieces = await realPieces(db, scans)
+  const shaped = scans.map((s) => shapeScan(s, c.warehouseId, pieces))
   return {
     lines,
     stillToFind,
@@ -401,6 +409,7 @@ export async function countView(id: string) {
       : Promise.resolve([]),
     prisma.stockCountScan.findMany({ where: { countId: c.id }, orderBy: { scannedAt: 'desc' }, select: scanSelect }),
   ])
+  const viewPieces = await realPieces(prisma, scans)
   return {
     ...head,
     adjustment: c.adjustment
@@ -420,7 +429,7 @@ export async function countView(id: string) {
       : null,
     // Withdrawn once the adjustment was approved; still standing while it waits, or if it was refused.
     missing: missing.map((p) => ({ id: p.id, code: p.code, item: p.item.name, ...shadeOf(p.item), unit: p.item.uom?.symbol ?? '', qty: Number(p.qty), status: p.status, packType: p.packType, lotNo: p.lotNo, rack: p.rack })),
-    scans: scans.map((s) => shapeScan(s, c.warehouseId)),
+    scans: scans.map((s) => shapeScan(s, c.warehouseId, viewPieces)),
   }
 }
 

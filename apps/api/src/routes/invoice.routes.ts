@@ -684,6 +684,8 @@ const invoiceInclude = {
       dcNumber: true,
       dcDate: true,
       cartons: true,
+      // Its packing list's number, named on the invoice (barcodes Phase 4).
+      packingList: { select: { plNumber: true, status: true } },
       lines: {
         select: {
           soLineId: true,

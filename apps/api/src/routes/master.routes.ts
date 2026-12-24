@@ -1,12 +1,12 @@
 import { compareBomLines, type BomComparableLine, type ItemGroup } from '@ld-erp/shared'
-import { DOC_PREFIX_PATTERN } from '../lib/brandNumber'
+import { DOC_PREFIX_PATTERN, DOC_PREFIX_RULE } from '../lib/brandNumber'
 import { Router } from 'express'
 import type { Prisma } from '@prisma/client'
 import { z, ZodError } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { samplingEnabled } from '../lib/pilot'
 import { crudRouter, type DeleteUse } from '../lib/crud'
-import { nextBrandCode, nextMasterCode, peekStyleCode } from '../lib/masterCode'
+import { highestCodeNumber, nextBrandCode, nextMasterCode, peekStyleCode } from '../lib/masterCode'
 import { createRouting, deleteRouting, bomFabrics, fabricStock, routingInclude, updateRouting } from '../services/routing.service'
 import { similarRoutings } from '../services/routingSimilarity.service'
 import { styleOrderStages } from '../services/styleOrders.service'
@@ -82,6 +82,8 @@ import {
   createBrokerSchema,
   createTransporterSchema,
   createSalespersonSchema,
+  createEmployeeSchema,
+  updateEmployeeSchema,
   createLossReasonSchema,
   createChargeTypeSchema,
   createCustomerSchema,
@@ -2804,6 +2806,9 @@ async function brandBeforeSave(data: Record<string, unknown>, before?: Record<st
   if (out.docPrefix === '') out.docPrefix = null
   if (type === 'CUSTOM') out.docPrefix = null
   else if (!before && !out.docPrefix && DOC_PREFIX_PATTERN.test(String(out.code ?? ''))) out.docPrefix = out.code
+  // A new brand of our own numbers under its prefix: one its code cannot stand in for (too long, or with digits) is asked for.
+  if (type !== 'CUSTOM' && !before && !out.docPrefix)
+    throw new AppError(`Give ${name} a document prefix: its code ${String(out.code ?? '')} cannot be used. ${DOC_PREFIX_RULE}`, 400, 'DOC_PREFIX_NEEDED')
   if (out.docPrefix && out.docPrefix !== before?.docPrefix) {
     const clash = await prisma.brand.findFirst({
       where: { docPrefix: String(out.docPrefix), ...(before ? { id: { not: String(before.id) } } : {}) },
@@ -3441,6 +3446,47 @@ router.use(
     defaultSort: { field: 'name', order: 'asc' },
     include: { _count: { select: { customerGrns: true } } },
     permanentDelete: { customerGrns: { one: 'Job Work In receipt', many: 'Job Work In receipts', then: 'refuse' } },
+  }),
+)
+
+/*
+ * Employees (24 Dec 2026): who hands floor pieces over and who counts them in, picked on the floor's send
+ * and count-in windows. EMP-001 made up when no code is given; the join date is the day added (HR sets the
+ * rest later). Switched off rather than deleted: the hand-overs keep pointing at them.
+ */
+router.use(
+  '/employees',
+  crudRouter({
+    model: 'employee',
+    module: MODULE,
+    entityType: 'Employee',
+    createSchema: createEmployeeSchema,
+    updateSchema: updateEmployeeSchema,
+    // No two with the same name (ignoring capitals and spaces): the floor picks them by name.
+    uniqueFields: ['name'],
+    searchFields: ['name', 'employeeCode', 'phone', 'designation'],
+    sortableFields: ['name', 'employeeCode', 'createdAt'],
+    defaultSort: { field: 'name', order: 'asc' },
+    include: { department: { select: { id: true, name: true } } },
+    create: async ({ data }) => {
+      const given = typeof data.employeeCode === 'string' && data.employeeCode.trim() ? data.employeeCode.trim().toUpperCase() : null
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const rows = given ? [] : await prisma.employee.findMany({ where: { employeeCode: { startsWith: 'EMP-' } }, select: { employeeCode: true } })
+        const employeeCode = given ?? `EMP-${String(highestCodeNumber(rows.map((r) => r.employeeCode)) + 1).padStart(3, '0')}`
+        try {
+          const created = await prisma.employee.create({
+            data: { ...(data as Prisma.EmployeeUncheckedCreateInput), employeeCode, joinDate: new Date() },
+            include: { department: { select: { id: true, name: true } } },
+          })
+          return { created }
+        } catch (err) {
+          // Two people saving at the same instant: the loser takes the next number.
+          if (!given && (err as { code?: string }).code === 'P2002') continue
+          throw err
+        }
+      }
+      throw new Error('Could not make a code for the employee')
+    },
   }),
 )
 

@@ -13,6 +13,8 @@ export const captureFields = {
   contractorId: z.string().min(1).nullish(),
   /** The bundle was scanned, rather than picked or typed. */
   scanned: z.boolean().optional(),
+  /** How each bundle was added, by bundle id (24 Dec 2026): scanned, picked on the screen, or typed. */
+  addedHow: z.record(z.enum(['SCANNED', 'PICKED', 'TYPED'])).optional(),
   /** The phone's clock when it was recorded. */
   capturedAt: z.coerce.date().nullish(),
 }
@@ -36,6 +38,6 @@ export function contractorLabel(e: { contractor?: { code: string; name: string }
 }
 
 /** Spread into a postEvent call: what the action's input said about who, how and when. */
-export function captureOf(d: { contractorId?: string | null; scanned?: boolean; capturedAt?: Date | null }) {
-  return { contractorId: d.contractorId ?? undefined, scanned: d.scanned ?? false, capturedAt: d.capturedAt ?? null }
+export function captureOf(d: { contractorId?: string | null; scanned?: boolean; capturedAt?: Date | null; addedHow?: Record<string, 'SCANNED' | 'PICKED' | 'TYPED'> }) {
+  return { contractorId: d.contractorId ?? undefined, scanned: d.scanned ?? false, capturedAt: d.capturedAt ?? null, addedHow: d.addedHow }
 }

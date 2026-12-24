@@ -20,8 +20,9 @@ import {
   type SheetColumn,
   type TotalLine,
 } from '@/components/print/StoreSheet'
-import { Box, DocTable, HAIR, LINE, type DocColumn } from '@/components/print/doc'
+import { Box, DocTable, HAIR, LINE } from '@/components/print/doc'
 import { garmentTable } from '@/components/print/garmentLines'
+import { PackingListTable, packingListSize, type PackingListPrint } from '@/components/print/docs/PackingListDocument'
 
 /**
  * What GET /sales/challans/:id/print returns — and POST /sales/challans/preview,
@@ -43,6 +44,8 @@ export interface DeliveryChallanPrint {
   value: number
   gst: number
   valueInWords: string
+  /** Its packing list, carton by carton (barcodes Phase 4): the one issued at dispatch, else drawn from the cartons loaded. */
+  packingList?: PackingListPrint | null
   /** Job work: one row per customer receipt the garments' rolls came on. */
   reconciliation?: Array<{
     grnNumber: string
@@ -132,21 +135,8 @@ export interface DeliveryChallanPrint {
       } | null
       sizes: Array<{ id: string; qty: string; size: { code: string; sequence: number } }>
     }>
-    /** The cartons loaded on it, scanned or picked: its packing list. */
-    fgCartons?: Array<{
-      code: string
-      lines: Array<{ qty: number; grade: string; item: { code: string; name: string; color: string | null; style: { code: string } | null }; size: { code: string; sequence: number } }>
-    }>
   }
 }
-
-/** The packing list: one row per item in each carton. */
-const CARTON_COLUMNS: DocColumn[] = [
-  { key: 'carton', head: 'Carton', width: '15%' },
-  { key: 'item', head: 'Style · Item', width: '42%' },
-  { key: 'sizes', head: 'Sizes × pcs', width: '33%' },
-  { key: 'pcs', head: 'Pcs', width: '10%', align: 'right' },
-]
 
 /**
  * The job challan's goods, roll by roll, as the old ERP printed them: the
@@ -407,30 +397,8 @@ export function DeliveryChallanDocument({
   const pieces = dc.lines.reduce((s, l) => s + Number(l.qty), 0)
   const grossWeight = dc.grossWeight != null && Number(dc.grossWeight) > 0 ? Number(dc.grossWeight) : null
 
-  // Carton by carton: what is in each, by style, item and size.
-  const cartonRows = (dc.fgCartons ?? []).flatMap((carton) => {
-    const items = new Map<string, { label: string; sizes: string[]; pcs: number }>()
-    for (const l of carton.lines) {
-      const k = `${l.item.code}|${l.grade}`
-      const it = items.get(k) ?? {
-        label: `${l.item.style?.code ? `${l.item.style.code} · ` : ''}${l.item.code} ${l.item.color ?? ''}${l.grade === 'B' ? ' (B)' : ''}`,
-        sizes: [],
-        pcs: 0,
-      }
-      it.sizes.push(`${l.size.code}×${l.qty}`)
-      it.pcs += l.qty
-      items.set(k, it)
-    }
-    return [...items.values()].map((it, i) => ({
-      key: `${carton.code}-${i}`,
-      cells: {
-        carton: i === 0 ? <strong style={CODE}>{carton.code}</strong> : '',
-        item: it.label,
-        sizes: <span style={NUM}>{it.sizes.join('  ')}</span>,
-        pcs: it.pcs,
-      },
-    }))
-  })
+  // Carton by carton (barcodes Phase 4): the issued packing list, else the cartons loaded so far.
+  const packingList = data.packingList?.cartons.length ? data.packingList : null
 
   // What came in on each receipt beside what was packed from it on this challan.
   const recon = data.reconciliation ?? []
@@ -517,7 +485,8 @@ export function DeliveryChallanDocument({
           dc.so.isJobWork && ['Type', 'Job work (your fabric)'],
           !!dc.so.broker?.name && ['Broker', dc.so.broker?.name],
           bales.length > 0 && ['Bale No', `${bales.join(', ')} (${bales.length})`],
-          !!dc.packingListRef && ['Packing list', dc.packingListRef, true],
+          // The issued list's own number; the typed reference only when there is none.
+          packingList?.number ? ['Packing list', packingList.number, true] : !!dc.packingListRef && ['Packing list', dc.packingListRef, true],
           ['From store', dc.warehouse?.name ?? null],
         ],
       }}
@@ -542,12 +511,12 @@ export function DeliveryChallanDocument({
       rows={byRolls ? rollRows : garments.rows}
       after={
         <>
-          {cartonRows.length > 0 && (
+          {packingList && (
             <>
               <Eyebrow style={{ marginTop: '9px' }}>
-                Packing list — {dc.fgCartons!.length} carton{dc.fgCartons!.length === 1 ? '' : 's'}
+                Packing list{packingList.number ? ` ${packingList.number}` : ''} — {packingListSize(packingList)}
               </Eyebrow>
-              <DocTable columns={CARTON_COLUMNS} rows={cartonRows} fontSize={9} style={{ marginTop: '3px' }} />
+              <PackingListTable list={packingList} />
             </>
           )}
           <WordsAndTotals

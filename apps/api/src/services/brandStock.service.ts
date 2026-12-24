@@ -753,28 +753,46 @@ export async function returnShares(
  * brands first, approved. Cancelling the challan puts the move back.
  */
 
+/** Tags sealed in cartons that change share go with them, each with its event (barcodes Phase 4). */
+async function cartonTagsTo(tx: Tx, cartonCodes: string[], m: { from: Share; to: Share; referenceId: string; number: string; notes: string; userId: string | null }) {
+  if (!cartonCodes.length) return
+  const tags = await tx.garment.findMany({ where: { carton: { code: { in: cartonCodes } }, brandId: m.from }, select: { id: true } })
+  if (!tags.length) return
+  await tx.garment.updateMany({ where: { id: { in: tags.map((t) => t.id) } }, data: { brandId: m.to } })
+  await tx.garmentEvent.createMany({
+    data: tags.map((t) => ({ garmentId: t.id, type: 'EARMARKED' as const, referenceType: 'STOCK_REALLOCATION', referenceId: m.referenceId, referenceNumber: m.number, notes: m.notes, createdById: m.userId })),
+  })
+}
+
 /** The pieces of one item, size and grade a challan's cartons and scanned tags carry, by share. */
 async function loadedByShare(tx: Tx, dcId: string, k: { itemId: string; sizeId: string | null; grade: string }) {
   const cartons = await tx.fgCarton.findMany({
-    where: { dcId, status: 'PACKED', lines: { some: { itemId: k.itemId, sizeId: k.sizeId ?? undefined, grade: k.grade } } },
-    select: { id: true, code: true, brandId: true, lines: { where: { itemId: k.itemId, sizeId: k.sizeId ?? undefined, grade: k.grade }, select: { qty: true } } },
+    where: { dcId, status: { in: ['PACKED', 'OPEN'] }, lines: { some: { itemId: k.itemId, sizeId: k.sizeId ?? undefined, grade: k.grade } } },
+    select: { id: true, code: true, brandId: true, lines: { where: { itemId: k.itemId, sizeId: k.sizeId ?? undefined, grade: k.grade }, select: { qty: true, outQty: true } } },
   })
+  // Scanned loose, or sealed in a carton loaded on it: both count as scanned (barcodes Phase 4).
   const tags = await tx.garment.findMany({
-    where: { dcId, status: 'IN_STOCK', itemId: k.itemId, sizeId: k.sizeId, grade: k.grade },
-    select: { id: true, code: true, brandId: true },
+    where: { itemId: k.itemId, sizeId: k.sizeId, grade: k.grade, OR: [{ dcId, status: 'IN_STOCK' }, { status: 'PACKED', carton: { dcId } }] },
+    select: { id: true, code: true, brandId: true, status: true },
   })
-  return { cartons: cartons.map((c) => ({ ...c, qty: c.lines.reduce((t, l) => t + l.qty, 0) })), tags }
+  return {
+    cartons: cartons.map((c) => ({ ...c, qty: c.lines.reduce((t, l) => t + l.qty - l.outQty, 0) })),
+    // Loose: scanned by itself, not counted in a carton's pieces (a sealed one is moved with its carton).
+    tags: tags.map((t) => ({ ...t, loose: t.status === 'IN_STOCK' })),
+  }
 }
 
 /** Pieces of a share sealed in cartons not on this challan: not free to send on it. */
 async function sealedElsewhere(tx: Tx, k: { itemId: string; warehouseId: string; sizeId: string | null; grade: string }, brandId: Share, dcId: string) {
   if (!k.sizeId) return 0
   const [row] = await tx.$queryRaw<Array<{ qty: number }>>`
-    SELECT COALESCE(SUM(l.qty), 0)::float8 AS qty
+    SELECT COALESCE(SUM(l.qty - l."outQty"), 0)::float8 AS qty
     FROM ld_erp.fg_carton_lines l JOIN ld_erp.fg_cartons c ON c.id = l."cartonId"
-    WHERE c.status::text = 'PACKED' AND l."itemId" = ${k.itemId} AND c."warehouseId" = ${k.warehouseId}
+    WHERE c.status::text IN ('PACKED', 'OPEN') AND l."itemId" = ${k.itemId} AND c."warehouseId" = ${k.warehouseId}
       AND l."sizeId" = ${k.sizeId} AND l.grade = ${k.grade}
       AND c."brandId" IS NOT DISTINCT FROM ${brandId}::text
+      -- Our own goods only: a customer's sealed carton is theirs, not our stock held back (as the stock guard reads it).
+      AND c.ownership::text = 'OWNED' AND c."ownerCustomerId" IS NULL
       AND (c."dcId" IS NULL OR c."dcId" <> ${dcId})`
   return round3(Number(row?.qty ?? 0))
 }
@@ -820,13 +838,22 @@ export async function dispatchShare(
     )
   }
   const centralLoaded = round3(
-    loaded.cartons.filter((c) => c.brandId === null).reduce((t, c) => t + c.qty, 0) + loaded.tags.filter((t) => t.brandId === null).length,
+    loaded.cartons.filter((c) => c.brandId === null).reduce((t, c) => t + c.qty, 0) + loaded.tags.filter((t) => t.brandId === null && t.loose).length,
   )
 
   // The tagged part of what leaves must be the tags scanned onto the challan.
   const tagsAt = async (share: Share) =>
     tx.garment.count({
-      where: { itemId: a.itemId, sizeId: a.sizeId, grade: a.grade, warehouseId: a.dc.warehouseId, ownership: 'OWNED', status: 'IN_STOCK', brandId: share, OR: [{ dcId: null }, { dcId: a.dc.id }] },
+      where: {
+        itemId: a.itemId,
+        sizeId: a.sizeId,
+        grade: a.grade,
+        warehouseId: a.dc.warehouseId,
+        ownership: 'OWNED',
+        brandId: share,
+        // Loose in the store or on this challan, or sealed in a carton loaded on it (barcodes Phase 4).
+        OR: [{ status: 'IN_STOCK', OR: [{ dcId: null }, { dcId: a.dc.id }] }, { status: 'PACKED', carton: { dcId: a.dc.id } }],
+      },
     })
 
   if (!brand) {
@@ -856,7 +883,7 @@ export async function dispatchShare(
         if (sealed > 0.0005) {
           const codes = (
             await tx.fgCarton.findMany({
-              where: { status: 'PACKED', warehouseId: a.dc.warehouseId, OR: [{ dcId: null }, { dcId: { not: a.dc.id } }], lines: { some: { itemId: a.itemId, sizeId: a.sizeId ?? undefined, grade: a.grade } } },
+              where: { status: { in: ['PACKED', 'OPEN'] }, ownership: 'OWNED', warehouseId: a.dc.warehouseId, OR: [{ dcId: null }, { dcId: { not: a.dc.id } }], lines: { some: { itemId: a.itemId, sizeId: a.sizeId ?? undefined, grade: a.grade } } },
               select: { code: true },
               orderBy: { code: 'asc' },
               take: 7,
@@ -914,13 +941,14 @@ export async function dispatchShare(
       notes: `${a.dc.dcNumber} for ${a.so.soNumber}`,
       userId: a.userId,
       stickers: 'leave',
-      garmentCodes: loaded.tags.filter((t) => t.brandId === null).map((t) => t.code),
+      garmentCodes: loaded.tags.filter((t) => t.brandId === null && t.loose).map((t) => t.code),
       transactionDate: a.dc.dcDate,
       challanId: a.dc.id,
     })
     // Central cartons on the challan become the brand's with their pieces.
     const cartonCodes = loaded.cartons.filter((c) => c.brandId === null).map((c) => c.code)
     if (cartonCodes.length) await tx.fgCarton.updateMany({ where: { code: { in: cartonCodes } }, data: { brandId: brand } })
+    await cartonTagsTo(tx, cartonCodes, { from: null, to: brand, referenceId: doc.id, number, notes: `Central stock → ${brandName}, in its carton`, userId: a.userId })
     // Carton codes ride in the line's codes beside any stickers: a reversal names them.
     await tx.stockReallocationLine.update({ where: { id: doc.lines[0].id }, data: { unitRate: r.unitRate, packageCodes: cartonCodes, garmentCodes: r.garmentCodes } })
     moved = { number, qty: fromCentral }
@@ -947,6 +975,8 @@ export async function reverseChallanMoves(tx: Tx, dcId: string, userId: string, 
       const tags = l.garmentCodes.length
         ? await tx.garment.findMany({ where: { code: { in: l.garmentCodes }, status: 'IN_STOCK', brandId: doc.toBrandId, warehouseId: doc.warehouseId }, select: { code: true } })
         : []
+      // Tags sealed in its cartons first, so the move below does not count them among the brand's loose tags.
+      await cartonTagsTo(tx, l.packageCodes, { from: doc.toBrandId, to: null, referenceId: doc.id, number: `${doc.number}-R`, notes: `${reason}, in its carton`, userId })
       await moveShare(tx, {
         itemId: l.itemId,
         warehouseId: doc.warehouseId,
@@ -965,7 +995,8 @@ export async function reverseChallanMoves(tx: Tx, dcId: string, userId: string, 
         ...(l.unitRate !== null ? { restoreAt: Number(l.unitRate) } : {}),
       })
       // Cartons it moved that are back in the store sealed go back to central too.
-      if (l.packageCodes.length) await tx.fgCarton.updateMany({ where: { code: { in: l.packageCodes }, status: 'PACKED' }, data: { brandId: null } })
+      // The cartons go back to central whatever they are now: a cancelled dispatch's are still Dispatched here (barcodes Phase 4).
+      if (l.packageCodes.length) await tx.fgCarton.updateMany({ where: { code: { in: l.packageCodes }, status: { in: ['PACKED', 'OPEN', 'DISPATCHED'] } }, data: { brandId: null } })
     }
     await tx.stockReallocation.update({ where: { id: doc.id }, data: { status: 'REVERSED', reversedById: userId, reversedAt: new Date(), reverseReason: reason } })
   }

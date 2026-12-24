@@ -120,19 +120,20 @@ export const stockReconciliation: ReportDefinition = {
         AND l."brandId" IS NOT DISTINCT FROM g."brandId"
       WHERE g.claimed > COALESCE(l.ledger, 0) + 0.0005`
 
-    // Pieces sealed in cartons still in the store.
+    // Pieces still sealed in cartons in the store (packed or open, less taken out), ours or a customer's.
     const cartons = await tx.$queryRaw<Found[]>`
       WITH c AS (
-        SELECT cl."itemId", c."warehouseId", cl."sizeId", cl.grade, c."brandId", SUM(cl.qty)::float8 AS claimed
+        SELECT cl."itemId", c."warehouseId", cl."sizeId", cl.grade, c."brandId", c.ownership::text AS ownership, c."ownerCustomerId" AS owner,
+          SUM(cl.qty - cl."outQty")::float8 AS claimed
         FROM ld_erp.fg_carton_lines cl JOIN ld_erp.fg_cartons c ON c.id = cl."cartonId"
-        WHERE c.status::text = 'PACKED' ${inStore('c."warehouseId"')}
-        GROUP BY 1, 2, 3, 4, 5),
+        WHERE c.status::text IN ('PACKED', 'OPEN') ${inStore('c."warehouseId"')}
+        GROUP BY 1, 2, 3, 4, 5, 6, 7),
       l AS (
-        SELECT "itemId", "warehouseId", "sizeId", grade, "brandId", SUM("inQty" - "outQty")::float8 AS ledger
-        FROM ld_erp.stock_ledger WHERE ownership::text = 'OWNED' GROUP BY 1, 2, 3, 4, 5)
-      SELECT c."itemId", c."warehouseId", 'OWNED' AS ownership, NULL::text AS owner, c."sizeId", c.grade, c."brandId", COALESCE(l.ledger, 0) AS ledger, c.claimed
+        SELECT "itemId", "warehouseId", "sizeId", grade, "brandId", ownership::text AS ownership, "ownerCustomerId" AS owner, SUM("inQty" - "outQty")::float8 AS ledger
+        FROM ld_erp.stock_ledger GROUP BY 1, 2, 3, 4, 5, 6, 7)
+      SELECT c."itemId", c."warehouseId", c.ownership, c.owner, c."sizeId", c.grade, c."brandId", COALESCE(l.ledger, 0) AS ledger, c.claimed
       FROM c LEFT JOIN l ON l."itemId" = c."itemId" AND l."warehouseId" = c."warehouseId" AND l."sizeId" IS NOT DISTINCT FROM c."sizeId" AND l.grade = c.grade
-        AND l."brandId" IS NOT DISTINCT FROM c."brandId"
+        AND l."brandId" IS NOT DISTINCT FROM c."brandId" AND l.ownership = c.ownership AND l.owner IS NOT DISTINCT FROM c.owner
       WHERE c.claimed > COALESCE(l.ledger, 0) + 0.0005`
 
     // Holds for requisitions, against our good stock in the store.

@@ -45,6 +45,7 @@ import { winQuote } from '../services/quotation.service'
 import { workStarted } from '../services/manufacturing.service'
 import { closeMo } from './production.routes'
 import { assertNotCancelling, CANCELLABLE, cancellationImpact, requestCancellation, withdrawCancellation } from '../services/orderCancel.service'
+import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 
 const router = Router()
 const MODULE = 'sales'
@@ -1195,6 +1196,8 @@ async function defaultBrokerage(
 router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const data = amendSalesOrderSchema.parse(req.body)
 
+  // Manufacturing orders whose garment tags followed a new outside brand (garment.service applyTagRule).
+  const tagsSwitched: Array<{ id: string; moNumber: string; on: boolean }> = []
   const { before, after } = await prisma.$transaction(async (tx) => {
     await assertNotCancelling(tx, req.params.id, 'the order is not changed')
     const before = await tx.salesOrder.findUnique({
@@ -1385,7 +1388,16 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
     // manufacturing orders go with it, so every stage shows the one brand.
     // Its MOs that carried the order's outside brand carry the new one (a reference only).
     if (after.outsideBrandId !== before.outsideBrandId) {
+      const moving = await tx.manufacturingOrder.findMany({
+        where: { soId: before.id, outsideBrandId: before.outsideBrandId },
+        select: { id: true, moNumber: true, isJobWork: true, outsideBrandId: true },
+      })
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id, outsideBrandId: before.outsideBrandId }, data: { outsideBrandId: after.outsideBrandId } })
+      // Our tags follow (garment.service applyTagRule): off under a customer's brand, refused once its pieces carry them.
+      for (const mo of moving) {
+        const was = await applyTagRule(tx, mo.id, ownBrandOrder(mo))
+        if (was) tagsSwitched.push({ id: mo.id, moNumber: mo.moNumber, on: was === 'ON' })
+      }
     }
     if (after.brandId !== before.brandId) {
       await tx.manufacturingOrder.updateMany({ where: { soId: before.id }, data: { brandId: after.brandId } })
@@ -1409,10 +1421,15 @@ router.post('/orders/:id/amend', requirePermission(MODULE, 'edit'), async (req: 
     after,
   })
   await auditChargeOverrides(req, { id: after.id, number: after.soNumber }, after.charges, before.charges)
+  // Its manufacturing orders whose garment tags followed the new outside brand: in each one's History, and said here.
+  for (const m of tagsSwitched) await writeAuditLog(req, { module: 'production', action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: m.id, after: { tagGarments: m.on } })
+  const tagWords = tagsSwitched.length
+    ? ` Garment tags switched ${tagsSwitched.every((m) => m.on) ? 'on' : tagsSwitched.every((m) => !m.on) ? 'off' : 'on or off'} for ${tagsSwitched.map((m) => m.moNumber).join(', ')}.`
+    : ''
 
   res.json({
     success: true,
-    message: `${after.soNumber} amended — now version ${after.version}. Version ${before.version} is kept in its history.`,
+    message: `${after.soNumber} amended — now version ${after.version}. Version ${before.version} is kept in its history.${tagWords}`,
     data: after,
   })
 })

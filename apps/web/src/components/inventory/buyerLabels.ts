@@ -35,10 +35,15 @@ export interface LabelSize {
   packed: number
   text: string
   ref: string
+  /** This customer's barcodes already saved for this item and size: printed by us, or their own stickers linked. */
+  barcodes: string[]
+  /** The same, with what each is, so a wrong one can be taken off. */
+  saved: Array<{ id: string; barcode: string; source: 'PRINTED' | 'SENT' }>
 }
 
 export interface LabelLine {
   soLineId: string
+  itemId: string
   itemCode: string
   itemName: string
   style: string
@@ -67,41 +72,8 @@ export const PATTERN_PARTS: Array<{ token: string; means: string }> = [
   { token: '{sizecode}', means: 'our size, 38 or L' },
 ]
 
-/** One size's barcode: the customer's pattern with its parts filled in. */
-export function buyerBarcode(pattern: string, p: { position: number; code: string; article: string; colour: string; mfd: Date }) {
-  const parts: Record<string, string> = {
-    size: String(p.position).padStart(2, '0'),
-    sizecode: p.code,
-    article: p.article,
-    colour: p.colour,
-    color: p.colour,
-    yy: String(p.mfd.getFullYear()).slice(2),
-    yyyy: String(p.mfd.getFullYear()),
-    mm: String(p.mfd.getMonth() + 1).padStart(2, '0'),
-  }
-  return pattern.replace(/\{(\w+)\}/g, (whole, k: string) => parts[k.toLowerCase()] ?? whole)
-}
-
-/** Month and year of manufacture as the sticker prints it: 10/2026. */
-export const mfdText = (d: Date) => `${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`
-
-/** Stickers wanted for a size: one per garment, or one per pack, of what is packed. */
-export const defaultCount = (packed: number, packQty: number) => (packed > 0 ? Math.ceil(packed / Math.max(1, packQty)) : 0)
-
-/** The counts in the print address: line~size~count, comma between. */
-export const countsParam = (counts: Record<string, number>) =>
-  Object.entries(counts)
-    .filter(([, n]) => n > 0)
-    .map(([k, n]) => `${k}~${n}`)
-    .join(',')
-
-export const parseCounts = (raw: string | null): Record<string, number> =>
-  Object.fromEntries(
-    (raw ?? '')
-      .split(',')
-      .filter(Boolean)
-      .map((part) => {
-        const [line, size, n] = part.split('~')
-        return [`${line}~${size}`, Math.max(0, Math.floor(Number(n) || 0))]
-      }),
-  )
+/**
+ * One size's barcode: the customer's pattern with its parts filled in — the same function the server saves it with.
+ * mfdText: month and year of manufacture as the sticker prints it, 10/2026, in India time like the barcode.
+ */
+export { buyerBarcode, buyerMfdText as mfdText } from '@ld-erp/shared'

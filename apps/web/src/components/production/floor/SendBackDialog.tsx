@@ -1,13 +1,16 @@
 'use client'
 
+import { bundleTail } from '@ld-erp/shared'
 import { useEffect, useMemo, useState } from 'react'
 import { Loader2, Truck, Undo2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { BundleQtyTable, overRows, type QtyValues } from './BundleQtyTable'
+import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
+import { addedHowFor, useAddedHow } from './BundlePicker'
 import { bundleRows } from './useFlow'
+import { EmployeeField } from './EmployeeField'
 import { newClientKey, pcs, type Flow } from './types'
 
 /** Whether a consignment needs an e-way bill (R12), as Send out works it out. */
@@ -29,10 +32,14 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
   const has = (bucket: 'REJECTED' | 'DAMAGED') => bundleRows(flow.bundles, { stepId, bucket }).length > 0
   const [from, setFrom] = useState<'REJECTED' | 'DAMAGED'>(has('REJECTED') ? 'REJECTED' : 'DAMAGED')
   const rows = useMemo(() => bundleRows(flow.bundles, { stepId, bucket: from }), [flow, stepId, from])
-  const columns = [{ key: 'qty', label: 'Sending back' }]
+  const columns = [{ key: 'qty', label: 'Send back pcs' }]
   const [values, setValues] = useState<QtyValues>({})
   const [reason, setReason] = useState('')
-  const [issuedBy, setIssuedBy] = useState('')
+  // Who hands them over, from Masters → Employees (24 Dec 2026).
+  const [issuedById, setIssuedById] = useState('')
+  // Bundles added by scan, tap or typing, like every send (24 Dec 2026).
+  const [scanned, setScanned] = useState<Set<string>>(new Set())
+  const added = useAddedHow()
   const [vehicleNo, setVehicleNo] = useState('')
   const [transporter, setTransporter] = useState('')
   const [lrNumber, setLrNumber] = useState('')
@@ -93,7 +100,7 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
   const blocker = !lines.length
     ? 'Enter how many go back.'
     : over.length
-      ? `${over[0].code} has only ${over[0].available}.`
+      ? `Only ${pcs(over[0].available)} pcs available for ${bundleTail(over[0].code)}`
       : reason.trim().length < 5
         ? 'Say what they are to put right.'
         : eWayNoBad
@@ -111,7 +118,10 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
         from,
         lines,
         reason: reason.trim(),
-        issuedBy: issuedBy.trim() || null,
+        issuedById: issuedById || null,
+        scanned: allScanned(lines, scanned),
+        addedHow: addedHowFor(lines.map((l) => l.bundleId), added.how),
+        capturedAt: capturedNow(),
         vehicleNo: vehicleNo.trim() || null,
         transporter: transporter.trim() || null,
         lrNumber: lrNumber.trim() || null,
@@ -131,6 +141,8 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
 
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={Undo2}
       title={`Back to ${jwo.vendor.name} to put right`}
       subtitle={`${jwo.orderNumber} · ${jwo.step.name} for ${flow.mo.moNumber} · on a job-work challan`}
@@ -183,10 +195,9 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
             <span className="form-label">Vehicle no.</span>
             <input className="form-input" value={vehicleNo} maxLength={30} onChange={(e) => setVehicleNo(e.target.value.toUpperCase())} />
           </label>
-          <label className="block sm:col-span-2">
-            <span className="form-label">Issued by</span>
-            <input className="form-input" value={issuedBy} maxLength={120} onChange={(e) => setIssuedBy(e.target.value)} />
-          </label>
+          <div className="sm:col-span-2">
+            <EmployeeField label="Issued by" value={issuedById} onChange={setIssuedById} placeholder="Who hands them over" />
+          </div>
           <label className="block">
             <span className="form-label">Transporter</span>
             <input className="form-input" value={transporter} maxLength={120} placeholder="Own vehicle / none" onChange={(e) => setTransporter(e.target.value)} />
@@ -222,7 +233,16 @@ export function SendBackDialog({ flow, jobWorkOrderId, onClose, onSaved }: { flo
         </div>
       </Section>
       <Section icon={Undo2} title="Going back">
-        <BundleQtyTable rows={rows} columns={columns} values={values} onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))} availableLabel="Here" fill={{ label: 'All of them', column: 'qty' }} empty="None to send back." />
+        <BundleQtyTable
+          rows={rows}
+          columns={columns}
+          values={values}
+          onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
+          availableLabel="Available pcs"
+          fill={{ label: 'All of them', column: 'qty' }}
+          empty="None to send back."
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this send-back', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: undefined }}
+        />
       </Section>
     </FormFrame>
   )

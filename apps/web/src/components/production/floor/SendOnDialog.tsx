@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowRight, Boxes, Factory, Info, Loader2, MapPin, Send, Truck } from 'lucide-react'
+import { Boxes, Factory, Loader2, MapPin, Printer, Send, Truck } from 'lucide-react'
+import { bundleTail } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
 import { FormFrame } from '@/components/ui/FormFrame'
@@ -10,6 +11,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
 import { ContractorField } from './FloorPicks'
+import { addedHowFor, useAddedHow, type UnavailableBundle } from './BundlePicker'
+import { EmployeeField } from './EmployeeField'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
 import { newClientKey, pcs, type Flow } from './types'
@@ -91,6 +94,8 @@ export function SendOnDialog({
   // Who sends (R37) and the bundles scanned onto the card (R20–R23).
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const [dests, setDests] = useState<Destination[] | null>(null)
   // The next stage of the route: the only place they can go.
   const dest = dests?.[0] ?? null
@@ -107,7 +112,8 @@ export function SendOnDialog({
   // Read again after the value is asked for, approved or rejected.
   const [termsKey, setTermsKey] = useState(0)
   const [expectedBy, setExpectedBy] = useState('')
-  const [issuedBy, setIssuedBy] = useState('')
+  // Who hands them over, from Masters → Employees (24 Dec 2026).
+  const [issuedById, setIssuedById] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
   const [transporter, setTransporter] = useState('')
   const [lrNumber, setLrNumber] = useState('')
@@ -137,9 +143,34 @@ export function SendOnDialog({
   // A working step sends straight from in hand; a check or cutting what it has done or passed.
   const fromHand = sendsFromHand(from)
   const ready = useMemo(() => bundleRows(flow.bundles, { stepId: from.id, bucket: fromHand ? ['DONE', 'WIP'] : 'DONE' }), [flow, from.id, fromHand])
-  const columns = [{ key: 'qty', label: 'Sending' }]
+  const columns = [{ key: 'qty', label: 'Send pcs' }]
   // No more of a bundle than the next step still takes.
   const rows = useMemo(() => (dest ? ready.map((r) => ({ ...r, available: Math.min(r.available, dest.caps[r.id] ?? 0) })).filter((r) => r.available > 0) : []), [ready, dest])
+  // The order's bundles that cannot go from here, and why (24 Dec 2026): under the sizes, closed.
+  const unavailable = useMemo<UnavailableBundle[]>(() => {
+    const here = new Set(rows.map((r) => r.id))
+    const stepOf = new Map(flow.steps.map((s) => [s.id, s]))
+    return flow.bundles
+      .filter((b) => !here.has(b.id))
+      .map((b) => {
+        const live = b.places.filter((p) => p.qty > 0 && !['PACKED', 'PACKED_B', 'SCRAPPED'].includes(p.bucket))
+        const steps = live.map((p) => stepOf.get(p.stepId)).filter((s): s is NonNullable<typeof s> => !!s)
+        const ahead = steps.filter((s) => s.sequence > from.sequence).sort((x, y) => y.sequence - x.sequence)[0]
+        const behind = steps.some((s) => s.sequence < from.sequence)
+        const reason = b.cancelled
+          ? 'Cancelled'
+          : ahead
+            ? `Already at ${ahead.name}`
+            : behind
+              ? `Not at ${from.name} yet`
+              : live.length
+                ? `Not ready at ${from.name}`
+                : b.places.some((p) => p.bucket === 'PACKED' || p.bucket === 'PACKED_B')
+                  ? 'Packed'
+                  : 'Nothing left on the floor'
+        return { id: b.id, code: b.code, size: b.size?.code ?? null, reason }
+      })
+  }, [rows, flow, from])
   const heldBack = dest ? ready.length - rows.length : 0
 
   // The next stage, read fresh from the route and what has been sent already.
@@ -301,7 +332,7 @@ export function SendOnDialog({
         : !chosen.length
       ? 'Enter how many pieces of each bundle are going.'
       : over.length
-        ? `${over[0].code} has only ${over[0].available} ready.`
+        ? `Only ${pcs(over[0].available)} pcs available for ${bundleTail(over[0].code)}`
         : outside && !vendorId
           ? 'Say which unit they go to.'
           : outside && !terms
@@ -326,7 +357,7 @@ export function SendOnDialog({
     toContractorId: outside ? null : givenTo || null,
     expectedBy: outside && expectedBy ? expectedBy : null,
     lines: chosen,
-    issuedBy: issuedBy.trim() || null,
+    issuedById: issuedById || null,
     vehicleNo: outside ? vehicleNo.trim() || null : null,
     transporter: outside ? transporter.trim() || null : null,
     lrNumber: outside ? lrNumber.trim() || null : null,
@@ -340,9 +371,12 @@ export function SendOnDialog({
     clientKey,
     contractorId: contractorId || undefined,
     scanned: allScanned(chosen, scanned),
+    addedHow: addedHowFor(chosen.map((l) => l.bundleId), added.how),
     capturedAt: capturedNow(),
   })
   const preview = usePreviewConfirm<{ sheet: ProcessTransferPrint; body: ReturnType<typeof bodyOf> }>()
+  // Sent, with part of some bundles left here: the question whether to print a copy of their stickers.
+  const [leftHere, setLeftHere] = useState<{ ids: string[]; done: () => void } | null>(null)
 
   /**
    * Send: the card — to a unit, the job-work challan — as it will print (16
@@ -379,8 +413,13 @@ export function SendOnDialog({
     setSaving(true)
     setError(null)
     try {
-      const res = await api.post<{ message?: string; data: { id: string } }>(`/production/orders/${flow.mo.id}/transfers`, previewed ?? bodyOf())
-      onSaved(res.message ?? 'Sent.', sameDept ? '' : res.data.id)
+      const sent = previewed ?? bodyOf()
+      const res = await api.post<{ message?: string; data: { id: string } }>(`/production/orders/${flow.mo.id}/transfers`, sent)
+      const done = () => onSaved(res.message ?? 'Sent.', sameDept ? '' : res.data.id)
+      // Part of a bundle sent: the rest stays here under the same number (24 Dec 2026, the owner) — a copy of its sticker for it.
+      const partly = sent.lines.filter((l) => l.qty < (ready.find((r) => r.id === l.bundleId)?.available ?? 0)).map((l) => l.bundleId)
+      if (partly.length) setLeftHere({ ids: partly, done })
+      else done()
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not send them.')
     } finally {
@@ -390,19 +429,13 @@ export function SendOnDialog({
 
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={Send}
       title={`Process transfer from ${from.name}`}
       subtitle={
-        from.last ? (
-          `${from.name} is the last step`
-        ) : to ? (
-          <span className="inline-flex items-center gap-1.5">
-            {flow.mo.moNumber}: {from.name} <ArrowRight size={12} /> {to.name}
-            {outside ? ' at an outside unit, on a job-work challan' : sameDept ? ` — same department (${to.department.name}), so they go straight in` : ', to be counted in there'}
-          </span>
-        ) : (
-          `${flow.mo.moNumber}: from ${from.name} to the next stage`
-        )
+        // The order alone: the route is the first section's heading (24 Dec 2026, the owner: "remove unnecessary text").
+        from.last ? `${flow.mo.moNumber}: ${from.name} is the last step` : flow.mo.moNumber
       }
       width="max-w-4xl"
       primary={
@@ -428,49 +461,22 @@ export function SendOnDialog({
       onClose={onClose}
       busy={saving}
     >
-      {!from.last && (
+      {!from.last && !to && (
         <Section icon={MapPin} title="Where they go">
           {!dests ? (
             <p className="text-muted-foreground flex items-center gap-2 text-sm">
               <Loader2 size={14} className="animate-spin" /> Working out where they go next…
             </p>
-          ) : !to ? (
-            <p className="warn-text text-sm">There is no stage after {from.name} on this order&apos;s route.</p>
           ) : (
-            <>
-              <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                <div className="border-border bg-card rounded-lg border px-3 py-2">
-                  <span className="text-muted-foreground block text-[11px] uppercase tracking-wide">From</span>
-                  <span className="text-foreground block text-sm font-semibold">{from.name}</span>
-                  <span className="text-muted-foreground block text-xs">{from.department.name}</span>
-                </div>
-                <ArrowRight size={18} className="text-primary shrink-0" aria-hidden />
-                <div className="border-primary/50 bg-primary/10 rounded-lg border px-3 py-2">
-                  <span className="text-primary block text-[11px] uppercase tracking-wide">To — next on the route</span>
-                  <span className="text-foreground block text-sm font-semibold">{to.name}</span>
-                  <span className="text-muted-foreground block text-xs">{outside ? 'an outside unit, on a job-work challan' : to.department.name}</span>
-                </div>
-              </div>
-              <p className="text-muted-foreground mt-2 text-xs">
-                {outside
-                  ? `${to.name} is done outside: the pieces go to the unit on a job-work challan, and you record them on the ${to.name} sheet when they come back.`
-                  : sameDept
-                    ? `Both are ${to.department.name}, so the pieces move straight in: nothing to count in, no card to print.`
-                    : `${to.department.name} counts them in when they arrive. Print the card to go with them.`}
-              </p>
-              <p className="text-muted-foreground mt-1 flex items-start gap-1 text-xs">
-                <Info size={12} className="mt-px shrink-0" />
-                <span>
-                  Stages run in the routing&apos;s order, so none is passed by. To leave {to.name} out or change the order, change the style&apos;s routing in Masters → Routings, then
-                  take its new stages on the order.
-                </span>
-              </p>
-            </>
+            <p className="warn-text text-sm">There is no stage after {from.name} on this order&apos;s route.</p>
           )}
         </Section>
       )}
       {to && (
-        <Section icon={outside ? Truck : Factory} title={outside ? `To an outside unit for ${to.name}` : `To ${to.name} (${to.department.name})`}>
+        <Section
+          icon={outside ? Truck : Factory}
+          title={`${from.name} → ${to.name}${outside ? ' · at an outside unit, on a job-work challan' : sameDept ? ' · same department, they go straight in' : to.department.name !== to.name ? ` · ${to.department.name}` : ' · next on the route'}`}
+        >
           <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
             {to.execution !== 'OUTSOURCED' && (
               <label className="flex items-center gap-2 text-xs sm:col-span-2 lg:col-span-4">
@@ -561,17 +567,14 @@ export function SendOnDialog({
               <span className="form-label">Sent on</span>
               <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
             </label>
-            <label className="block">
-              <span className="form-label">Issued by</span>
-              <input className="form-input" value={issuedBy} maxLength={120} placeholder="Who hands them over" onChange={(e) => setIssuedBy(e.target.value)} />
-            </label>
+            <EmployeeField label="Issued by" value={issuedById} onChange={setIssuedById} placeholder="Who hands them over" />
             <ContractorField operationId={from.operationId} planned={from.contractor} value={contractorId} onChange={setContractorId} label={`Contractor at ${from.name}`} />
             {!outside && (
               <ContractorField operationId={to.operationId} planned={to.contractor} value={givenTo} onChange={setGivenTo} label={`Given to (at ${to.name})`} ariaLabel="Given to" />
             )}
-            <label className="block">
+            <label className="block sm:col-span-2 lg:col-span-4">
               <span className="form-label">Note</span>
-              <input className="form-input" value={notes} maxLength={1000} onChange={(e) => setNotes(e.target.value)} />
+              <input className="form-input" value={notes} maxLength={1000} placeholder="Optional" onChange={(e) => setNotes(e.target.value)} />
             </label>
           </div>
           {outside && terms && (
@@ -639,7 +642,7 @@ export function SendOnDialog({
           <ProcessFieldsForm fields={closeFields} values={fieldValues} onChange={(k, x) => setFieldValues((f) => ({ ...f, [k]: x }))} idPrefix="close" />
         </Section>
       )}
-      <Section icon={Boxes} title={to ? `Bundles ready at ${from.name} that can go to ${to.name}` : `Bundles ready at ${from.name}`}>
+      <Section icon={Boxes} title={`Bundles at ${from.name}`}>
         {heldBack > 0 && to && (
           <p className="warn-text mb-2 text-xs">
             {heldBack} more {heldBack === 1 ? 'bundle is' : 'bundles are'} here but cannot go to {to.name}
@@ -653,9 +656,9 @@ export function SendOnDialog({
           columns={columns}
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
-          availableLabel="Ready"
+          availableLabel="Available pcs"
           fill={{ label: 'Send all', column: 'qty' }}
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card' }}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: from.name }}
           empty={fromHand ? `Nothing is at ${from.name} to send. Count in what was sent here first.` : `Nothing is ${from.kind === 'CUTTING' ? 'cut' : 'passed'} at ${from.name} yet.`}
         />
       </Section>
@@ -672,6 +675,44 @@ export function SendOnDialog({
       >
         {(_header, a) => <ProcessTransferDocument data={a.sheet} />}
       </PreviewConfirmDialog>
+      {leftHere && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4" role="dialog" aria-label="Pieces left here">
+          <div className="bg-card border-border w-full max-w-md rounded-xl border p-5 shadow-xl">
+            <h3 className="text-base font-semibold">
+              {leftHere.ids.length} {leftHere.ids.length === 1 ? 'bundle has' : 'bundles have'} pieces left here
+            </h3>
+            <p className="text-muted-foreground mt-1 text-sm">
+              Print a copy sticker for {leftHere.ids.length === 1 ? 'it' : 'them'}? The copy has the same number and QR, so both lots can be scanned.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  const done = leftHere.done
+                  setLeftHere(null)
+                  done()
+                }}
+              >
+                Not now
+              </button>
+              <button
+                type="button"
+                className="btn-primary"
+                autoFocus
+                onClick={() => {
+                  window.open(`/print/bundles?mo=${encodeURIComponent(flow.mo.id)}&ids=${encodeURIComponent(leftHere.ids.join(','))}`, '_blank', 'noopener')
+                  const done = leftHere.done
+                  setLeftHere(null)
+                  done()
+                }}
+              >
+                <Printer size={15} /> Print copy {leftHere.ids.length === 1 ? 'sticker' : 'stickers'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </FormFrame>
   )
 }

@@ -113,8 +113,9 @@ function CartonStickers() {
         .ct-table td { border-bottom: 0.2mm solid #ccc; padding: 0.8mm 0.5mm; vertical-align: top; }
         .ct-table .n { text-align: right; font-weight: 700; }
         .ct-sizes { font-family: ui-monospace, Consolas, monospace; }
-        .ct-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: baseline; border-top: 0.4mm solid #000; padding-top: 1.5mm; font-size: 8pt; }
-        .ct-total { font-size: 14pt; font-weight: 800; }
+        .ct-foot { margin-top: auto; display: flex; justify-content: space-between; align-items: baseline; gap: 3mm; border-top: 0.4mm solid #000; padding-top: 1.5mm; font-size: 8pt; }
+        /* The total stays on one line; the words beside it wrap instead. */
+        .ct-total { flex-shrink: 0; white-space: nowrap; font-size: 14pt; font-weight: 800; }
         @media print {
           .no-print { display: none !important; }
           html, body { background: #fff !important; }
@@ -161,6 +162,10 @@ function CartonStickers() {
 }
 
 function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: string; logo: string | null; linkAddress: string | null }) {
+  // An opened carton reprinted: what is still inside, not what was first packed (Phase 3 review).
+  const opened = c.status === 'OPEN' && (c.out ?? 0) > 0
+  const inSize = (s: { qty: number; inside?: number }) => (opened ? (s.inside ?? s.qty) : s.qty)
+  const inItem = (it: Carton['items'][number]) => it.sizes.reduce((t, s) => t + inSize(s), 0)
   return (
     <div className="ct" data-carton={c.code}>
       <div className="ct-head">
@@ -192,6 +197,18 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
         ) : (
           <>For any buyer</>
         )}
+        {c.position ? (
+          <>
+            <br />
+            Carton <b>{c.position}</b> of the order
+          </>
+        ) : null}
+        {c.items.length > 0 && c.items.every((it) => it.grade === 'B') && (
+          <>
+            <br />
+            <b style={{ fontSize: '11pt', letterSpacing: '0.08em' }}>GRADE B</b>
+          </>
+        )}
       </div>
       <table className="ct-table">
         <thead>
@@ -215,11 +232,11 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
               <td className="ct-sizes">
                 {it.sizes.map((s) => (
                   <div key={s.sizeId}>
-                    {s.code} × {s.qty}
+                    {s.code} × {inSize(s)}
                   </div>
                 ))}
               </td>
-              <td className="n">{it.pieces}</td>
+              <td className="n">{opened ? inItem(it) : it.pieces}</td>
             </tr>
           ))}
         </tbody>
@@ -227,9 +244,12 @@ function CartonSticker({ c, company, logo, linkAddress }: { c: Carton; company: 
       <div className="ct-foot">
         <span>
           {c.store.name} · packed {day(c.createdAt)}
+          {c.grossKg != null ? ` · gross ${c.grossKg} kg` : ''}
+          {c.netKg != null ? ` · net ${c.netKg} kg` : ''}
           {c.notes ? ` · ${c.notes}` : ''}
+          {opened ? ` · opened: ${c.inside ?? 0} of ${c.pieces} still inside` : ''}
         </span>
-        <span className="ct-total">{c.pieces} pcs</span>
+        <span className="ct-total">{opened ? (c.inside ?? 0) : c.pieces} pcs</span>
       </div>
     </div>
   )

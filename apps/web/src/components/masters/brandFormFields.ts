@@ -31,7 +31,7 @@ export const inHouseBrandFormFields = (company: string): FormField[] => [
     name: 'docPrefix',
     label: 'Document prefix',
     placeholder: 'LDC',
-    help: 'Its sales orders, quotations and MOs are numbered under it: LDC-2627-0001. Up to 6 letters or digits; the brand code when left blank. Every brand shares one running count, so no number repeats.',
+    help: 'Its sales orders, quotations and MOs are numbered under it: LDCM-2627-MO0001. At most 4 letters, so the number stays within 16 characters; the brand code when left blank and it is 4 letters or fewer. Every brand shares one running count, so no number repeats.',
   },
   {
     name: 'company',

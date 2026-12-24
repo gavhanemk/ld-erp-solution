@@ -378,6 +378,8 @@ export async function seedCore(prisma: PrismaClient) {
     { docType: 'SP', prefix: 'SP' },
     { docType: 'MR', prefix: 'MR' },
     { docType: 'DC', prefix: 'DC' },
+    // A dispatch's packing list (barcodes Phase 4).
+    { docType: 'PL', prefix: 'PL' },
     { docType: 'JW', prefix: 'JW' },
     { docType: 'CN', prefix: 'CN' },
     // The four adjustment series, one per kind of document.

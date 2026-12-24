@@ -14,6 +14,7 @@ import { OPEN_ORDER_STATUSES } from '../services/salesOrder.service'
 import { closeCheck } from '../services/reconciliation.service'
 import { afterChallanCancelled, afterChallanDispatched } from '../services/garmentHooks.service'
 import { cartonsAfterCancel, cartonsAfterDispatch, cartonsOnChallan } from '../services/fgCartonHooks.service'
+import { cancelPackingList, challanPackingList, issuePackingList } from '../services/packingList.service'
 import { netSizeChanges } from '../services/sizeChanges.service'
 import { orderBrand } from '../lib/orderBrand'
 import { dispatchShare, ownShare, reverseChallanMoves } from '../services/brandStock.service'
@@ -155,16 +156,17 @@ async function defaultStore(itemIds: string[], owner: ReturnType<typeof ownerFor
  * stock check refuses them on a typed challan — so the form counts them apart
  * from the loose pieces rather than offering what cannot go.
  */
-async function sealedInCartons(itemIds: string[], warehouseId: string) {
+async function sealedInCartons(itemIds: string[], warehouseId: string, owner: { ownership: 'OWNED' | 'CUSTOMER_OWNED'; ownerCustomerId: string | null }) {
   const lines = await prisma.fgCartonLine.findMany({
-    where: { itemId: { in: itemIds }, carton: { status: 'PACKED', warehouseId } },
-    select: { itemId: true, sizeId: true, grade: true, qty: true, carton: { select: { code: true } } },
+    where: { itemId: { in: itemIds }, carton: { status: { in: ['PACKED', 'OPEN'] }, warehouseId, ownership: owner.ownership, ownerCustomerId: owner.ownerCustomerId } },
+    select: { itemId: true, sizeId: true, grade: true, qty: true, outQty: true, carton: { select: { code: true } } },
   })
   const held = new Map<string, { qty: number; codes: string[] }>()
   for (const l of lines) {
+    if (l.qty <= l.outQty) continue
     const key = `${l.itemId}|${l.sizeId}|${l.grade}`
     const hit = held.get(key) ?? { qty: 0, codes: [] }
-    hit.qty += l.qty
+    hit.qty += l.qty - l.outQty
     if (!hit.codes.includes(l.carton.code)) hit.codes.push(l.carton.code)
     held.set(key, hit)
   }
@@ -239,11 +241,8 @@ router.get('/prepare', requirePermission(MODULE, 'view'), async (req, res) => {
   const moLines = await prisma.mOLine.findMany({ where: { soLineId: { in: order.lines.map((l) => l.id) } }, select: { id: true, soLineId: true } })
   const net = moLines.length ? await netSizeChanges(prisma, { moLineId: { in: moLines.map((m) => m.id) } }) : () => 0
   const gainedOf = (soLineId: string, sizeId: string) => Math.max(0, moLines.filter((m) => m.soLineId === soLineId).reduce((t, m) => t + net(m.id, sizeId), 0))
-  // Only our own pieces are held by a carton, as in the stock check.
-  const sealed =
-    warehouseId && owner.ownership === 'OWNED'
-      ? await sealedInCartons(order.lines.map((l) => l.itemId), warehouseId)
-      : () => ({ qty: 0, codes: [] as string[] })
+  // Pieces held by a carton, ours or the customer's, as in the stock check.
+  const sealed = warehouseId ? await sealedInCartons(order.lines.map((l) => l.itemId), warehouseId, owner) : () => ({ qty: 0, codes: [] as string[] })
   const held = warehouseId ? await heldOnDrafts(order.lines.map((l) => l.itemId), warehouseId, owner, dcId) : () => ({ qty: 0, on: [] as string[] })
 
   // Job work: which of the customer's rolls each garment was made from, from production.
@@ -447,7 +446,7 @@ async function draftReady(dc: {
   if (!dc.warehouseId || !dc.lines.length) return false
   const owner = ownerFor({ isJobWork: dc.so.isJobWork, customerId: dc.customerId ?? '' })
   const itemIds = dc.lines.map((l) => l.itemId).filter((x): x is string => !!x)
-  const sealed = owner.ownership === 'OWNED' ? await sealedInCartons(itemIds, dc.warehouseId) : () => ({ qty: 0, codes: [] as string[] })
+  const sealed = await sealedInCartons(itemIds, dc.warehouseId, owner)
   for (const l of dc.lines) {
     if (!l.itemId) continue
     const grade = l.grade === 'B' ? 'B' : 'A'
@@ -706,7 +705,9 @@ export async function dispatchChallan(tx: Prisma.TransactionClient, dcId: string
   // Tagged pieces scanned onto it are gone with it.
   await afterChallanDispatched(tx, dc.id, userId)
   // And the cartons loaded on it.
-  await cartonsAfterDispatch(tx, dc.id)
+  await cartonsAfterDispatch(tx, dc.id, userId)
+  // Its packing list, issued with its own number (barcodes Phase 4): only a challan with cartons has one.
+  await issuePackingList(tx, dc.id, userId)
 }
 
 /** Writes a challan's header and lines; the number is the caller's. */
@@ -878,37 +879,45 @@ router.post('/preview', requirePermission(MODULE, 'view'), async (req: AuthReque
   res.json({ success: true, data: sheet && { ...sheet, challan: { ...sheet.challan, dcNumber: id ? sheet.challan.dcNumber : null } } })
 })
 
+/**
+ * The Sales list's Dispatch on a saved draft, inside the caller's transaction. A draft loaded with cartons goes as it
+ * did before barcodes Phase 4, its lines first checked against what its cartons and scanned pieces hold.
+ */
+export async function dispatchDraft(tx: Prisma.TransactionClient, id: string, userId: string) {
+  // Locked first: a double click or a second tab must find it already gone,
+  // not send the same goods out twice.
+  await tx.$queryRaw`SELECT id FROM ld_erp.delivery_challans WHERE id = ${id} FOR UPDATE`
+  const before = await tx.deliveryChallan.findUnique({ where: { id }, include: challanInclude })
+  if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
+  if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has already gone`, 409, 'NOT_DRAFT')
+  if (await cartonsOnChallan(tx, before.id)) {
+    // Loaded here, not at the top: the carton service builds challans with this file.
+    const { assertLoadedMatches } = await import('../services/fgCarton.service')
+    await assertLoadedMatches(tx, before.id)
+  }
+  const order = await loadOpenOrder(tx, before.soId)
+  // A draft does not move what is pending, so one checked when it was saved may now go past what the line still wants.
+  shapeLines(order, {
+    soId: before.soId,
+    warehouseId: before.warehouseId ?? '',
+    lines: before.lines
+      .filter((l) => l.soLineId)
+      .map((l) => ({
+        soLineId: l.soLineId!,
+        grade: l.grade === 'B' ? ('B' as const) : ('A' as const),
+        sizes: l.sizes.filter((z) => z.sizeId).map((z) => ({ sizeId: z.sizeId!, qty: Number(z.qty) })),
+        qty: Number(l.qty),
+        overNote: l.overNote,
+      })),
+  })
+  await dispatchChallan(tx, before.id, userId)
+  const after = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: before.id }, include: challanInclude })
+  return { before, after }
+}
+
 // POST /api/sales/challans/:id/dispatch — send a saved draft.
 router.post('/:id/dispatch', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const { before, after } = await prisma.$transaction(
-    async (tx) => {
-      // Locked first: a double click or a second tab must find it already gone,
-      // not send the same goods out twice.
-      await tx.$queryRaw`SELECT id FROM ld_erp.delivery_challans WHERE id = ${req.params.id} FOR UPDATE`
-      const before = await tx.deliveryChallan.findUnique({ where: { id: req.params.id }, include: challanInclude })
-      if (!before) throw new AppError('Delivery challan not found', 404, 'NOT_FOUND')
-      if (before.status !== 'DRAFT') throw new AppError(`${before.dcNumber} has already gone`, 409, 'NOT_DRAFT')
-      const order = await loadOpenOrder(tx, before.soId)
-      // A draft does not move what is pending, so one checked when it was saved may now go past what the line still wants.
-      shapeLines(order, {
-        soId: before.soId,
-        warehouseId: before.warehouseId ?? '',
-        lines: before.lines
-          .filter((l) => l.soLineId)
-          .map((l) => ({
-            soLineId: l.soLineId!,
-            grade: l.grade === 'B' ? ('B' as const) : ('A' as const),
-            sizes: l.sizes.filter((z) => z.sizeId).map((z) => ({ sizeId: z.sizeId!, qty: Number(z.qty) })),
-            qty: Number(l.qty),
-            overNote: l.overNote,
-          })),
-      })
-      await dispatchChallan(tx, before.id, req.user!.id)
-      const after = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: before.id }, include: challanInclude })
-      return { before, after }
-    },
-    { timeout: 30_000 },
-  )
+  const { before, after } = await prisma.$transaction((tx) => dispatchDraft(tx, req.params.id, req.user!.id), { timeout: 30_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'DeliveryChallan', entityId: after.id, before, after })
   res.json({ success: true, message: dispatchedMessage(after.dcNumber, after.lines), data: after })
 })
@@ -1007,7 +1016,9 @@ export async function cancelChallan(tx: Prisma.TransactionClient, dcId: string, 
   // Central stock moved to the order's brand for it goes back to central (multi-brand phase 5).
   await reverseChallanMoves(tx, before.id, userId, `${before.dcNumber} cancelled: ${reason}`)
   // Its cartons stay sealed in the store, free for another challan.
-  await cartonsAfterCancel(tx, before.id)
+  await cartonsAfterCancel(tx, before.id, userId)
+  // Its packing list goes with it, keeping its number.
+  await cancelPackingList(tx, before.id, reason, userId)
   const after = await tx.deliveryChallan.update({
     where: { id: before.id },
     data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: reason },
@@ -1121,6 +1132,8 @@ export async function challanPrintData(db: Db, id: string) {
     gst,
     valueInWords: amountInWords(round2(value + gst)),
     ...(await printTrace(db, dc.so.isJobWork, dc.lines.map((l) => l.soLineId).filter((x): x is string => !!x))),
+    // Its packing list (barcodes Phase 4): carton by carton, with its number once dispatched.
+    packingList: await challanPackingList(db, dc.id),
   }
 }
 
