@@ -59,6 +59,28 @@ export function rollFigures(rolls: RollIn[], marker: number, endAllowanceCm: num
   })
 }
 
+/**
+ * Per roll, entered in metres (23 Dec 2026, the owner: "remove confusing terminology like layers; users enter
+ * the actual quantity received in metres and pieces"): the metres used as entered, with the same balance as a
+ * lay by plies — used + left over + damaged + short comes to what the cutter held of it. No plies, no ply range.
+ */
+export function rollFiguresByMetres(rolls: Array<RollIn & { used: number }>, tolerance: number, unit = 'm'): RollFigures[] {
+  return rolls.map((r, i) => {
+    const used = r3(r.used)
+    const total = r3(used + r.endBit + r.damage + r.short)
+    const balanced = used >= 0 && Math.abs(total - r.received) <= tolerance + 1e-9
+    const parts = [`${metres(used)} used`, `${metres(r.endBit)} left over`]
+    if (r.damage > 0) parts.push(`${metres(r.damage)} damaged`)
+    if (r.short > 0) parts.push(`${metres(r.short)} short`)
+    const sum = balanced
+      ? `${r.code}: ${parts.join(' + ')} = ${metres(total)} ${unit} ✓`
+      : used < 0
+        ? `${r.code}: more is left over, damaged and short than the ${metres(r.received)} ${unit} given`
+        : `${r.code}: ${parts.join(' + ')} = ${metres(total)} ${unit}, but ${metres(r.received)} ${unit} was given`
+    return { ...r, plies: 0, seq: i + 1, plyFrom: 0, plyTo: 0, used, total, balanced, sum }
+  })
+}
+
 export interface SizeIn {
   sizeId: string | null
   code: string
@@ -91,6 +113,18 @@ export function sizeFigures(totalPlies: number, sizes: SizeIn[]): { sizes: SizeF
     if (cut > planned) errors.push(`${label}: ${totalPlies} plies × ${z.perPly} = ${planned} pieces at most, not ${cut}.`)
     if (rejected > cut) errors.push(`${label}: ${rejected} rejected is more than the ${cut} cut.`)
     return { ...z, planned, cut, rejected, good: Math.max(0, cut - rejected) }
+  })
+  return { sizes: out, errors }
+}
+
+/** Pieces per size as received, with no plies to check them against: what was cut and what was rejected, as entered. */
+export function sizesAsReceived(sizes: SizeIn[]): { sizes: SizeFigures[]; errors: string[] } {
+  const errors: string[] = []
+  const out = sizes.map((z) => {
+    const cut = z.cut ?? 0
+    const rejected = z.rejected ?? 0
+    if (rejected > cut) errors.push(`${z.code ? `Size ${z.code}` : 'Pieces'}: ${rejected} rejected is more than the ${cut} received.`)
+    return { ...z, planned: cut, cut, rejected, good: Math.max(0, cut - rejected) }
   })
   return { sizes: out, errors }
 }

@@ -301,8 +301,11 @@ export function CuttingSheet({ d, step, onChanged }: { d: JobCardDetail; step: F
       ...(can('production', 'edit') && d.mo.status !== 'CLOSED' && c.status === 'COMPLETED'
         ? [{ key: 'fabric', label: 'Fabric given, used, waste', icon: <Ruler size={14} />, onClick: () => setOpen({ kind: 'fabric', issue: c }) }]
         : []),
-      // The lay sheet, for the cutter to fill in by hand (docs/16 §22): while the lay is still to come.
-      ...(c.status === 'PENDING' || withThem ? [{ key: 'lay-sheet', label: 'Print lay sheet', icon: <FileSpreadsheet size={14} />, onClick: () => openWindow(`/print/lay-sheet/${c.id}`) }] : []),
+      // The issue's Cutting Sheet, for the cutter to fill in by hand while pieces are still to come (24 Dec 2026: one
+      // standard document, the lay sheet folded in).
+      ...(!c.receiptOfId && (c.status === 'PENDING' || withThem)
+        ? [{ key: 'sheet', label: 'Print cutting sheet', icon: <FileSpreadsheet size={14} />, onClick: () => openWindow(`/print/sheet/${d.card.id}?step=${step.id}&issue=${c.id}`) }]
+        : []),
       ...(c._count.bundles > 0 ? [{ key: 'stickers', label: 'Print bundle stickers', icon: <Boxes size={14} />, onClick: () => openWindow(`/print/bundles?mo=${d.mo.id}&cutting=${c.id}`) }] : []),
       ...(c.status === 'COMPLETED' ? [{ key: 'print', label: 'Print the lay', icon: <Printer size={14} />, onClick: () => openWindow(`/print/cutting/${c.id}`) }] : []),
       ...(can('production', 'edit') && live && c.status !== 'CANCELLED'
