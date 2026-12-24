@@ -4,7 +4,13 @@
  * off against bills, every refusal, two clerks at once, money already settled
  * in Accounts, a closed period, undoing a set-off, reversing and deleting, the
  * bill guards, Accounts → Outstanding agreeing with Purchase after each step,
- * and paying an ordinary bill exactly as before.
+ * and paying an ordinary bill exactly as before. The final review's fix wave
+ * (24 Dec 2026) adds: paying the rest of a set-off bill, a debit note after a
+ * set-off, "as on" with a set-off, the TDS register's advance row, the
+ * prints, a bill's own set-off rows, openAdvances against advanceLeft and its
+ * query count, and the refusals for money settled in Accounts, dates before
+ * the books start and an order an advance names (with a test order and a test
+ * debit note, both removed again).
  *
  * It makes its own test bills straight in the database (the bill route needs a
  * whole GRN chain) and posts them to the books the way the bill route does,
@@ -28,8 +34,11 @@
  */
 import { readFileSync } from 'node:fs'
 import jwt from 'jsonwebtoken'
-import { prisma } from '../packages/database/src/index'
+import { PrismaClient, prisma, type Prisma } from '../packages/database/src/index'
 import { postDocument } from '../apps/api/src/services/accounts/posting.service'
+import { dayText } from '../apps/api/src/services/accounts/books.service'
+import { syncBillAdjustments } from '../apps/api/src/services/purchaseNote.service'
+import { advanceLeft, openAdvances } from '../apps/api/src/services/supplierAdvance.service'
 
 const API = (process.env.API_URL || 'http://localhost:5171/api').replace(/\/+$/, '')
 const RUN = Date.now().toString(36).toUpperCase()
@@ -87,11 +96,21 @@ function jwtSecret(): string {
 }
 
 // ── What this run made, for the clean-up ────────────────────────────────────
-const made = { billIds: [] as string[], paymentIds: new Set<string>(), voucherIds: new Set<string>() }
+const made = {
+  billIds: [] as string[],
+  paymentIds: new Set<string>(),
+  voucherIds: new Set<string>(),
+  // Final fix wave (24 Dec 2026): a test order and a test debit note.
+  orderIds: [] as string[],
+  noteIds: [] as string[],
+}
 let started = new Date()
 let ledgersBefore = new Set<string>()
 let lockBefore: Date | null = null
 let lockChanged = false
+// The books' start day, when a check moves it later for a moment (final fix wave).
+let startBefore: Date | null = null
+let startChanged = false
 let companyId = ''
 let supplierIds: string[] = []
 
@@ -202,6 +221,7 @@ async function main() {
   const company = await prisma.company.findFirstOrThrow({ select: { id: true, booksLockedUpTo: true, booksStartDate: true } })
   companyId = company.id
   lockBefore = company.booksLockedUpTo
+  startBefore = company.booksStartDate
   if (!company.booksStartDate || istDay(company.booksStartDate) > OLD_ADV_DAY) throw new Error(`the books must start on or before ${OLD_ADV_DAY}`)
   if (lockBefore && istDay(lockBefore) >= OLD_ADV_DAY) throw new Error(`the books are closed up to ${istDay(lockBefore)}; this check needs ${OLD_ADV_DAY} open`)
 
@@ -247,6 +267,11 @@ async function run({ S, S2, admin, item, section, otherPo, cash }: Ctx) {
     { key: 'K', supplierId: S.id, total: 12000, day: BILL_DAY, post: true },
     { key: 'L', supplierId: S.id, total: 2000, day: TODAY, post: true }, // the closed-period set-off
     { key: 'X', supplierId: S2.id, total: 1000, day: BILL_DAY, post: false }, // another supplier's
+    // Final fix wave (24 Dec 2026):
+    { key: 'M', supplierId: S.id, total: 5000, day: BILL_DAY, post: true }, // set off, then the rest paid
+    { key: 'N', supplierId: S.id, total: 5000, day: BILL_DAY, post: true }, // set off, then a debit note
+    { key: 'P', supplierId: S.id, total: 3000, day: BILL_DAY, post: true }, // set off on a past day ("as on")
+    { key: 'Q', supplierId: S.id, total: 2000, day: BILL_DAY, post: true }, // the books-start refusal
   ]
   for (const b of spec) {
     const no = `${TAG}-${b.key}`
@@ -285,7 +310,7 @@ async function run({ S, S2, admin, item, section, otherPo, cash }: Ctx) {
     { timeout: 60_000, maxWait: 10_000 },
   )
   check('setup: the test bills post to the books', posted.every((r) => r === 'created'), posted)
-  const { A, B, C, D, E, F, G, H, K, L, X } = bills
+  const { A, B, C, D, E, F, G, H, K, L, X, M, N, P, Q } = bills
   const seen = await call('GET', `/purchase/bills/${A.id}`)
   if (seen.status !== 200) throw new Error(`the API at ${API} cannot see the test bills — is it on this database? (${seen.status})`)
 
@@ -533,8 +558,11 @@ async function run({ S, S2, admin, item, section, otherPo, cash }: Ctx) {
     { check: delCheck.body?.data?.blockers, delete: short(delBill) },
   )
   await refused('bill edit with a set-off → BILL_PAID with the new wording', await call('PATCH', `/purchase/bills/${C.id}`, {}), 409, 'BILL_PAID', `${C.billNumber} has already been paid against, or an advance set off against it, and can no longer be edited. Raise a debit note instead.`)
-  await refused('bill cancel with a set-off → BILL_PAID with the new wording', await call('PATCH', `/purchase/bills/${C.id}/cancel`, { reason: `TEST ${TAG}` }), 409, 'BILL_PAID', `${C.billNumber} has payments against it, or an advance set off against it. Reverse those first, or raise a debit note.`)
+  await refused('bill cancel with a set-off → BILL_PAID with the new wording', await call('PATCH', `/purchase/bills/${C.id}/cancel`, { reason: `TEST ${TAG}` }), 409, 'BILL_PAID', `${C.billNumber} has payments against it, or an advance set off against it. Reverse those payments or remove the set-off first, or raise a debit note.`)
   check('…and C is untouched', JSON.stringify(await billNow(C.id)) === JSON.stringify({ paid: 3000, balance: 1000, status: 'PARTIAL' }))
+  // A bill paid only the ordinary way keeps the words it always had (final fix wave).
+  await refused('bill edit of an ordinarily paid bill → BILL_PAID with the old wording, as before', await call('PATCH', `/purchase/bills/${H.id}`, {}), 409, 'BILL_PAID', `${H.billNumber} has already been paid against and can no longer be edited. Raise a debit note instead.`)
+  await refused('bill cancel of an ordinarily paid bill → BILL_PAID with the old wording, as before', await call('PATCH', `/purchase/bills/${H.id}/cancel`, { reason: `TEST ${TAG}` }), 409, 'BILL_PAID', `${H.billNumber} has payments against it. Reverse those first, or raise a debit note.`)
 
   // ── Reverse and delete an advance with set-offs ─────────────────────────────
   const rev = await call('POST', `/purchase/payments/${adv1.id}/reverse`, { reason: `TEST ${TAG} reverse` })
@@ -547,15 +575,267 @@ async function run({ S, S2, admin, item, section, otherPo, cash }: Ctx) {
   const rev2 = await call('POST', `/purchase/payments/${adv1.id}/reverse`, { reason: `TEST ${TAG} reverse` })
   v = await paymentVoucher(adv1.id)
   check('after removing them, reverse works: REVERSED, voucher cancelled, no longer listed', rev2.status === 200 && rev2.body?.data?.status === 'REVERSED' && v?.status === 'CANCELLED' && (await leftOf(adv1.id)) === null, short(rev2))
+  check('…and its message is an advance\'s, not "the bill is owed again"', rev2.body?.message === `${adv1.paymentNumber} reversed. It no longer counts as an advance to ${S.name}.`, short(rev2))
   const [bBack, cBack] = [await billNow(B.id), await billNow(C.id)]
   check('B and C owed in full again', bBack.balance === 3000 && bBack.status === 'UNPAID' && cBack.balance === 4000 && cBack.status === 'UNPAID', { bBack, cBack })
   await sameOutstanding('the advance reversed')
+
+  await finalFixChecks({ S, S2, admin, section, receipt, adv2, leftOf, sameOutstanding, advance, setOff, refused, bills: { H, M, N, P, Q } })
+}
+
+type TestBill = { id: string; billNumber: string; no: string; total: number }
+type FinalCtx = {
+  S: Ctx['S']
+  S2: Ctx['S2']
+  admin: { id: string }
+  section: Ctx['section']
+  receipt: { id: string }
+  adv2: { id: string; paymentNumber: string }
+  leftOf: (paymentId: string) => Promise<any>
+  sameOutstanding: (step: string) => Promise<void>
+  advance: (body: Record<string, unknown>) => Promise<Res>
+  setOff: (paymentId: string, lines: Array<[TestBill, number]>, extra?: Record<string, unknown>) => Promise<Res>
+  refused: (name: string, r: Res, status: number, code: string, message?: string) => Promise<void>
+  bills: Record<'H' | 'M' | 'N' | 'P' | 'Q', TestBill>
+}
+
+/**
+ * The final review's fix wave (24 Dec 2026): paying the rest of a set-off
+ * bill, a debit note after a set-off, "as on" with a set-off, the TDS
+ * register's advance row, the prints, the bill's own set-off rows, the
+ * openAdvances batch, and the three new refusals (settled in Accounts, before
+ * the books start, an order an advance names).
+ */
+async function finalFixChecks({ S, S2, admin, section, receipt, adv2, leftOf, sameOutstanding, advance, setOff, refused, bills }: FinalCtx) {
+  const { H, M, N, P, Q } = bills
+
+  // ── The TDS register's row for an advance with TDS ──────────────────────────
+  const tdsReg = await call('GET', `/reports/tds-register/run?supplierId=${S.id}&source=PAYMENT`)
+  const advRow = (tdsReg.body?.data?.rows ?? []).find((r: any) => r.document === adv2.paymentNumber)
+  check(
+    `TDS register: the advance with TDS has its own row — on 10,000 (amount + TDS), under ${section.section}, TDS 100, no bill`,
+    tdsReg.status === 200 && !!advRow && n(advRow.amount) === 10000 && advRow.section === section.section && n(advRow.tds) === 100 && advRow.billNumber === '',
+    { status: tdsReg.status, advRow },
+  )
+
+  // ── Pay the rest of a bill that already has a set-off; a paisa over refused ─
+  const a6 = await advance({ amount: 4000, paymentDate: ADV_DAY })
+  const adv6 = a6.body?.data
+  if (!adv6?.id) throw new Error('the fourth advance did not save')
+  const s6 = await setOff(adv6.id, [[M, 2000], [N, 1000]])
+  const mSet = await billNow(M.id)
+  check('set off 2,000 against M and 1,000 against N → M paid 2,000, owes 3,000', s6.status === 200 && mSet.paid === 2000 && mSet.balance === 3000 && mSet.status === 'PARTIAL', { s6: short(s6), mSet })
+  const paisaOver = await call('POST', '/purchase/payments', { billId: M.id, amount: 3000.01, mode: 'CASH', paymentDate: TODAY, notes: `TEST ${TAG}` })
+  if (paisaOver.body?.data?.id) made.paymentIds.add(paisaOver.body.data.id)
+  await refused('paying one paisa more than a set-off bill still owes (3,000.01 of 3,000) → OVERPAYMENT', paisaOver, 400, 'OVERPAYMENT', `That is more than is owed — only ₹3000.00 is left on ${M.billNumber}.`)
+  const rest = await call('POST', '/purchase/payments', { billId: M.id, amount: 3000, mode: 'CASH', paymentDate: TODAY, notes: `TEST ${TAG}` })
+  const restPay = rest.body?.data
+  if (restPay?.id) made.paymentIds.add(restPay.id)
+  const mPaid = await billNow(M.id)
+  check('paying the rest (3,000) of a bill that has a set-off works: 201, M PAID, paid 5,000, owes 0', rest.status === 201 && mPaid.paid === 5000 && mPaid.balance === 0 && mPaid.status === 'PAID', { rest: short(rest), mPaid })
+  const restPrint = restPay?.id ? await call('GET', `/purchase/payments/${restPay.id}/print`) : null
+  const restPrinted = restPrint?.body?.data?.payment
+  check(
+    "the rest payment's print: owed just before it 3,000 (5,000 less the 2,000 set off earlier), and no advance block",
+    restPrint?.status === 200 && n(restPrinted?.invoice?.balanceBefore) === 3000 && !('advance' in (restPrinted ?? {})),
+    { balanceBefore: restPrinted?.invoice?.balanceBefore, keys: Object.keys(restPrinted ?? {}) },
+  )
+  await sameOutstanding('the rest of a set-off bill paid')
+
+  // ── The advance's print, with set-offs and without ──────────────────────────
+  const advPrint = await call('GET', `/purchase/payments/${adv6.id}/print`)
+  const block = advPrint.body?.data?.payment?.advance
+  const listedSetOffs = (block?.setOffs ?? []).map((s: any) => `${s.billNumber} ${n(s.amount)}`).sort()
+  check(
+    "an advance's print with set-offs names the bills (M 2,000, N 1,000) and what is left (1,000)",
+    advPrint.status === 200 && block?.left === 1000 && JSON.stringify(listedSetOffs) === JSON.stringify([`${M.billNumber} 2000`, `${N.billNumber} 1000`].sort()),
+    block,
+  )
+  const plainPrint = await call('GET', `/purchase/payments/${adv2.id}/print`)
+  check("an advance with no set-offs prints as before: no advance block", plainPrint.status === 200 && !('advance' in (plainPrint.body?.data?.payment ?? {})))
+
+  // ── The bill's own screen: its set-offs, beside its payments ────────────────
+  const list = await call('GET', `/purchase/bills?supplierId=${S.id}&limit=100`)
+  const rowOf = (id: string) => (list.body?.data ?? []).find((b: any) => b.id === id)
+  const mRow = rowOf(M.id)
+  const hRow = rowOf(H.id)
+  check(
+    'bills list: a set-off bill carries its set-off (M: the advance, 2,000), an ordinary bill an empty list (H)',
+    list.status === 200 && mRow?.advanceSetOffs?.length === 1 && mRow.advanceSetOffs[0].payment?.paymentNumber === adv6.paymentNumber && n(mRow.advanceSetOffs[0].amount) === 2000 && Array.isArray(hRow?.advanceSetOffs) && hRow.advanceSetOffs.length === 0,
+    { m: mRow?.advanceSetOffs, h: hRow?.advanceSetOffs },
+  )
+  check(
+    "…and the rows add up: M's payment (3,000) + set-off (2,000) = its paid 5,000",
+    r2((mRow?.payments ?? []).reduce((t: number, p: any) => t + n(p.amount), 0) + (mRow?.advanceSetOffs ?? []).reduce((t: number, s: any) => t + n(s.amount), 0)) === n(mRow?.paidAmount) && n(mRow?.paidAmount) === 5000,
+  )
+  const one = await call('GET', `/purchase/bills/${M.id}`)
+  check('GET /bills/:id carries the same set-off', one.status === 200 && one.body?.data?.advanceSetOffs?.length === 1 && n(one.body.data.advanceSetOffs[0].amount) === 2000)
+
+  // ── A posted debit note after a set-off ─────────────────────────────────────
+  const note = await prisma.purchaseNote.create({
+    data: {
+      noteNumber: `${TAG}-DN`,
+      status: 'POSTED',
+      reason: 'WRONG_RATE',
+      effect: 'REDUCES_PAYABLE',
+      supplierId: S.id,
+      billId: N.id,
+      taxableAmount: 500,
+      totalAmount: 500,
+      notes: `TEST ${TAG}`,
+      createdById: admin.id,
+      postedById: admin.id,
+      postedAt: new Date(),
+    },
+    select: { id: true },
+  })
+  made.noteIds.push(note.id)
+  await prisma.$transaction((tx) => syncBillAdjustments(tx, N.id))
+  const nNoted = await billNow(N.id)
+  check('a posted debit note of 500 after a 1,000 set-off on N: the set-off stays in paid (1,000), owes 5,000 − 500 − 1,000 = 3,500', nNoted.paid === 1000 && nNoted.balance === 3500 && nNoted.status === 'PARTIAL', nNoted)
+  // Taken away again (it was never posted to the books), so the next steps compare like with like.
+  await prisma.purchaseNote.delete({ where: { id: note.id } })
+  await prisma.$transaction((tx) => syncBillAdjustments(tx, N.id))
+  const nBack = await billNow(N.id)
+  check('…and with the note gone again N is back to paid 1,000, owes 4,000', nBack.paid === 1000 && nBack.balance === 4000 && nBack.status === 'PARTIAL', nBack)
+  made.noteIds = made.noteIds.filter((id) => id !== note.id)
+
+  // ── Supplier outstanding "as on", with a set-off on a past day ──────────────
+  const SET_OFF_DAY = addDays(TODAY, -5)
+  const s7 = await setOff(adv6.id, [[P, 1000]], { setOffDate: SET_OFF_DAY })
+  check(`set off the last 1,000 of the advance against P, dated ${SET_OFF_DAY}`, s7.status === 200, short(s7))
+  const asOn = async (ymd: string) => {
+    const r = await call('GET', `/reports/supplier-outstanding/run?supplierId=${S.id}&asOn=${ymd}`)
+    return { status: r.status, row: (r.body?.data?.rows ?? []).find((x: any) => x.billNumber === P.billNumber) }
+  }
+  const dayBefore = await asOn(addDays(SET_OFF_DAY, -1))
+  const onTheDay = await asOn(SET_OFF_DAY)
+  check(`supplier outstanding as on ${addDays(SET_OFF_DAY, -1)}, the day before the set-off: not counted (P paid 0, outstanding 3,000)`, dayBefore.status === 200 && n(dayBefore.row?.paid) === 0 && n(dayBefore.row?.balance) === 3000, dayBefore.row)
+  check(`…as on ${SET_OFF_DAY}, the set-off day: counted (P paid 1,000, outstanding 2,000)`, onTheDay.status === 200 && n(onTheDay.row?.paid) === 1000 && n(onTheDay.row?.balance) === 2000, onTheDay.row)
+  await sameOutstanding('a set-off dated on a past day')
+
+  // ── An order an advance names cannot be deleted ─────────────────────────────
+  const po = await prisma.purchaseOrder.create({
+    data: { poNumber: `${TAG}-PO`, supplierId: S.id, createdById: admin.id, remark: `TEST ${TAG}` },
+    select: { id: true, poNumber: true },
+  })
+  made.orderIds.push(po.id)
+  const a8 = await advance({ amount: 300, paymentDate: ADV_DAY, purchaseOrderId: po.id })
+  const adv8 = a8.body?.data
+  check('an advance against the test order saves (201)', a8.status === 201 && adv8?.purchaseOrderId === po.id, short(a8))
+  if (adv8?.id) {
+    await refused(
+      'deleting that order permanently → PO_HAS_ADVANCE, naming the advance',
+      await call('DELETE', `/purchase/orders/${po.id}?permanent=1`),
+      409,
+      'PO_HAS_ADVANCE',
+      `${adv8.paymentNumber} (an advance) was paid against ${po.poNumber}, so it cannot be deleted. Cancel the order instead, or delete that advance first.`,
+    )
+    await refused('moving it to the recycle bin → the same refusal', await call('DELETE', `/purchase/orders/${po.id}`), 409, 'PO_HAS_ADVANCE')
+    const still = await prisma.purchaseOrder.findUnique({ where: { id: po.id }, select: { deletedAt: true } })
+    check('…and the order is still there, not in the bin', !!still && still.deletedAt === null)
+  }
+  await sameOutstanding('an advance against an order')
+
+  // ── openAdvances: one at a time agrees, and the queries do not grow ─────────
+  const posted = await prisma.supplierPayment.findMany({ where: { invoiceId: null, status: 'POSTED' }, select: { id: true, paymentNumber: true } })
+  const listed = new Map((await openAdvances(prisma)).map((a) => [a.id, a]))
+  const disagree: unknown[] = []
+  let withElsewhere = 0
+  let usedUp = 0
+  for (const p of posted) {
+    const single = await advanceLeft(prisma, p.id)
+    const row = listed.get(p.id)
+    if (single.elsewhere !== 0) withElsewhere++
+    if (single.left === 0) usedUp++
+    const same = single.left > 0 ? !!row && row.left === single.left && row.setOff === single.setOff && row.elsewhere === single.elsewhere : row === undefined
+    if (!same) disagree.push({ number: p.paymentNumber, single, row })
+  }
+  check(
+    `openAdvances gives what advanceLeft gives, one at a time, for every posted advance on the database (${posted.length}: ${usedUp} used up, ${withElsewhere} settled partly in Accounts)`,
+    disagree.length === 0 && posted.length >= 5 && usedUp >= 1 && withElsewhere >= 1,
+    disagree,
+  )
+  const counter = new PrismaClient({ log: [{ emit: 'event', level: 'query' }] })
+  let queries = 0
+  counter.$on('query', () => {
+    queries++
+  })
+  const queriesFor = async (supplierId: string) => {
+    queries = 0
+    const rows = await openAdvances(counter as unknown as Prisma.TransactionClient, supplierId)
+    return { queries, open: rows.length }
+  }
+  try {
+    await advance({ supplierId: S2.id, amount: 100, paymentDate: ADV_DAY })
+    const withOne = await queriesFor(S2.id)
+    for (let i = 0; i < 4; i++) await advance({ supplierId: S2.id, amount: 100, paymentDate: ADV_DAY })
+    const withFive = await queriesFor(S2.id)
+    check(
+      `openAdvances reads the same number of queries for 1 open advance as for 5 (${withOne.queries} and ${withFive.queries})`,
+      withOne.open === 1 && withFive.open === 5 && withOne.queries === withFive.queries && withOne.queries > 0 && withOne.queries <= 10,
+      { withOne, withFive },
+    )
+  } finally {
+    await counter.$disconnect()
+  }
+
+  // ── Reverse or delete an advance Accounts has partly settled ────────────────
+  const settledMsg = `${inr(1000)} of ${adv2.paymentNumber} was settled in Accounts by ${TAG}-R. Cancel or reverse that entry first.`
+  await refused('reverse an advance an Accounts Receipt has partly settled → SETTLED_IN_ACCOUNTS, naming the receipt', await call('POST', `/purchase/payments/${adv2.id}/reverse`, { reason: `TEST ${TAG} reverse` }), 409, 'SETTLED_IN_ACCOUNTS', settledMsg)
+  await refused('delete it → SETTLED_IN_ACCOUNTS, the same words', await call('DELETE', `/purchase/payments/${adv2.id}`, { reason: `TEST ${TAG} delete` }), 409, 'SETTLED_IN_ACCOUNTS', settledMsg)
+  const adv2Still = await prisma.supplierPayment.findUnique({ where: { id: adv2.id }, select: { status: true } })
+  check('…and the advance is untouched: still POSTED, still 9,000 left', adv2Still?.status === 'POSTED' && (await leftOf(adv2.id))?.left === 9000)
+  const cancelled = await call('POST', `/accounts/vouchers/${receipt.id}/cancel`, { reason: `TEST ${TAG} undo the refund` })
+  check('the Receipt is cancelled in Accounts → the advance has its 10,000 back', cancelled.status === 200 && (await leftOf(adv2.id))?.left === 10000, short(cancelled))
+  const revAfter = await call('POST', `/purchase/payments/${adv2.id}/reverse`, { reason: `TEST ${TAG} reverse` })
+  check('…and now the reverse works, with an advance\'s message', revAfter.status === 200 && revAfter.body?.data?.status === 'REVERSED' && revAfter.body?.message === `${adv2.paymentNumber} reversed. It no longer counts as an advance to ${S.name}.`, short(revAfter))
+  await sameOutstanding('a settled advance reversed after its Accounts entry was cancelled')
+
+  // ── Before the books start ──────────────────────────────────────────────────
+  const startDay = istDay(startBefore as Date)
+  const early = await advance({ amount: 100, paymentDate: addDays(startDay, -1) })
+  await refused(
+    `Pay advance dated ${addDays(startDay, -1)}, the day before the books start → BEFORE_BOOKS_START`,
+    early,
+    400,
+    'BEFORE_BOOKS_START',
+    `The books start on ${dayText(startDay)}. Money paid ahead before then belongs in Accounts → Opening.`,
+  )
+  const a9 = await advance({ amount: 500, paymentDate: ADV_DAY })
+  const adv9 = a9.body?.data
+  if (!adv9?.id) throw new Error('the books-start advance did not save')
+  const qBefore = JSON.stringify(await billNow(Q.id))
+  const LATER_START = addDays(ADV_DAY, 1)
+  startChanged = true
+  await prisma.company.update({ where: { id: companyId }, data: { booksStartDate: dayValue(LATER_START) } })
+  try {
+    await refused(
+      `set off an advance dated ${ADV_DAY} once the books start is moved to ${LATER_START} → BEFORE_BOOKS_START`,
+      await setOff(adv9.id, [[Q, 500]]),
+      400,
+      'BEFORE_BOOKS_START',
+      `${adv9.paymentNumber} is dated before the books start on ${dayText(LATER_START)}. Money paid ahead before then belongs in Accounts → Opening, so it cannot be set off here.`,
+    )
+    check('…and nothing was set off: Q unchanged, no set-off row', JSON.stringify(await billNow(Q.id)) === qBefore && (await prisma.supplierAdvanceSetOff.count({ where: { paymentId: adv9.id } })) === 0)
+  } finally {
+    await prisma.company.update({ where: { id: companyId }, data: { booksStartDate: startBefore } })
+    startChanged = false
+  }
+  const restored = await prisma.company.findUniqueOrThrow({ where: { id: companyId }, select: { booksStartDate: true } })
+  check('the books start is back exactly as it was', (restored.booksStartDate?.getTime() ?? null) === (startBefore?.getTime() ?? null))
+  const s9 = await setOff(adv9.id, [[Q, 500]])
+  check('…and with it back, the same set-off saves', s9.status === 200, short(s9))
+  await sameOutstanding('the books-start checks')
 }
 
 /** Only what this run made, even after a failure. */
 async function cleanUp(countsBefore: Map<string, number>) {
   if (lockChanged) {
     await prisma.company.update({ where: { id: companyId }, data: { booksLockedUpTo: lockBefore } }).catch((e) => console.error('could not reopen the books:', e))
+  }
+  if (startChanged) {
+    await prisma.company.update({ where: { id: companyId }, data: { booksStartDate: startBefore } }).catch((e) => console.error('could not put the books start back:', e))
   }
   // Every payment of the two test suppliers since the run began is this run's: they had none before.
   for (const p of await prisma.supplierPayment.findMany({ where: { supplierId: { in: supplierIds }, createdAt: { gte: started } }, select: { id: true } })) made.paymentIds.add(p.id)
@@ -569,7 +849,10 @@ async function cleanUp(countsBefore: Map<string, number>) {
       { voucherNo: { startsWith: TAG } },
     ],
   }
-  const audits = { entityId: { in: [...paymentIds, ...billIds] }, createdAt: { gte: started } }
+  // The test notes made straight in the database, the test orders, and the Receipt Accounts cancelled.
+  const noteWhere = { OR: [{ id: { in: made.noteIds } }, { noteNumber: { startsWith: TAG } }] }
+  const orderWhere = { OR: [{ id: { in: made.orderIds } }, { poNumber: { startsWith: TAG } }] }
+  const audits = { entityId: { in: [...paymentIds, ...billIds, ...made.voucherIds, ...made.orderIds, ...made.noteIds] }, createdAt: { gte: started } }
   try {
     await prisma.$transaction(
       async (tx) => {
@@ -582,6 +865,9 @@ async function cleanUp(countsBefore: Map<string, number>) {
         await tx.pendingTds.deleteMany({ where: { OR: [{ paymentId: { in: paymentIds } }, { billId: { in: billIds } }] } })
         await tx.voucher.deleteMany({ where: { id: { in: vouchers.map((v) => v.id) } } })
         await tx.supplierPayment.deleteMany({ where: { id: { in: paymentIds } } })
+        // The orders after the advances that name them; the notes before the bills they adjust.
+        await tx.purchaseOrder.deleteMany({ where: orderWhere })
+        await tx.purchaseNote.deleteMany({ where: noteWhere })
         await tx.purchaseInvoice.deleteMany({ where: { id: { in: billIds } } })
         for (const id of touched) {
           const used = (await tx.voucherLine.count({ where: { ledgerId: id } })) + (await tx.billRef.count({ where: { ledgerId: id } }))
@@ -600,6 +886,8 @@ async function cleanUp(countsBefore: Map<string, number>) {
     payments: await prisma.supplierPayment.count({ where: { OR: [{ id: { in: paymentIds } }, { supplierId: { in: supplierIds }, createdAt: { gte: started } }] } }),
     setOffs: await prisma.supplierAdvanceSetOff.count({ where: { OR: [{ paymentId: { in: paymentIds } }, { invoiceId: { in: billIds } }] } }),
     vouchers: await prisma.voucher.count({ where: voucherWhere }),
+    orders: await prisma.purchaseOrder.count({ where: orderWhere }),
+    notes: await prisma.purchaseNote.count({ where: noteWhere }),
     newLedgers: await prisma.ledger.count({ where: { id: { notIn: [...ledgersBefore] } } }),
     audits: await prisma.auditLog.count({ where: audits }),
   }
@@ -609,8 +897,9 @@ async function cleanUp(countsBefore: Map<string, number>) {
   const countsAfter = await tableCounts()
   const changed = [...new Set([...countsBefore.keys(), ...countsAfter.keys()])].filter((t) => countsBefore.get(t) !== countsAfter.get(t)).map((t) => `${t} ${countsBefore.get(t)} → ${countsAfter.get(t)}`)
   check('clean-up: every table has the rows it had before the run', changed.length === 0, changed)
-  const lock = await prisma.company.findUnique({ where: { id: companyId }, select: { booksLockedUpTo: true } })
+  const lock = await prisma.company.findUnique({ where: { id: companyId }, select: { booksLockedUpTo: true, booksStartDate: true } })
   check('clean-up: the books closing date is as it was', (lock?.booksLockedUpTo?.getTime() ?? null) === (lockBefore?.getTime() ?? null))
+  check('clean-up: the books start date is as it was', (lock?.booksStartDate?.getTime() ?? null) === (startBefore?.getTime() ?? null))
 }
 
 main()

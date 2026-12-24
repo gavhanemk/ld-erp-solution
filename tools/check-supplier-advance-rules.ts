@@ -7,8 +7,8 @@
  * 1. advanceRefs: how an advance's voucher is rewritten after a set-off — one
  *    AGAINST_REF per bill it cleared, then an ADVANCE for what is left (same
  *    idea as Sales applying a receipt).
- * 2. leftOnAdvance: how much of an advance is left, rounded to the paisa and
- *    never below zero.
+ * 2. leftOnAdvance: how much of an advance is left, rounded to the paisa,
+ *    never below zero and never above the gross less its set-offs.
  * 3. advancePaymentSchema / setOffSchema: the new forms' own rules, built on
  *    the same private helpers createPaymentSchema already uses.
  */
@@ -69,6 +69,10 @@ check(
 check('leftOnAdvance(10000, 2500, 0) = 7500', leftOnAdvance(10000, 2500, 0) === 7500)
 check('leftOnAdvance(10000, 2500, 1000) = 6500', leftOnAdvance(10000, 2500, 1000) === 6500)
 check('leftOnAdvance(100, 100.004, 0) = 0, never negative', leftOnAdvance(100, 100.004, 0) === 0)
+// Final review (24 Dec 2026): never more than the gross less the set-offs, even
+// when the books push the other way (settled elsewhere below zero).
+check('leftOnAdvance(10000, 2500, -1000) = 7500, capped at gross less set-offs', leftOnAdvance(10000, 2500, -1000) === 7500)
+check('leftOnAdvance(100, 100, -50) = 0, a used-up advance stays used up', leftOnAdvance(100, 100, -50) === 0)
 
 // ── advancePaymentSchema ────────────────────────────────────────────────
 const advanceOk = advancePaymentSchema.safeParse({ supplierId: 's', amount: 5000, mode: 'CASH' })
