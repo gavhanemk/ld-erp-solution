@@ -17,6 +17,7 @@ import { cleanEWayNo, eWayFor } from './jobWork/eway'
 import { assertTheirChallanNew } from './jobWork/theirChallan'
 import { givenTo } from './sticker/givenTo'
 import { confirmOnSend } from './sticker/confirm.service'
+import { attachTrims, trimLinesField } from './sticker/challanTrims.service'
 
 /**
  * The floor: what happens to an order's pieces between cutting and packing.
@@ -196,6 +197,8 @@ export const dispatchSchema = z.object({
   expectedBy: z.coerce.date().optional().nullable(),
   /** Only some parts of each piece go (collar and cuff to fusing): printed on the card or challan. Optional. */
   partsSent: z.string().trim().max(200).nullish(),
+  /** Trims that go with the bundles to the contractor (Step 3), out of what was issued to the department. Optional. */
+  trims: trimLinesField,
   lines: z.array(z.object({ bundleId: z.string().min(1), qty: pcs })).min(1, 'Pick the bundles going'),
   issuedBy: person,
   /** Who hands them over, from Masters → Employees (24 Dec 2026); their name goes in issuedBy. */
@@ -470,6 +473,8 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
       lines: { create: lines.map((l) => ({ bundleId: l.bundleId, sizeId: sizeOf.get(l.bundleId) ?? null, dispatchedQty: l.qty })) },
     },
   })
+  // Trims with the bundles (Step 3): out of what the store issued to the receiving department, checked here.
+  await attachTrims(tx, { id: transfer.id, moId, toStepId: to.id, vendorId }, d.trims)
   await postEvent(tx, {
     ...captureOf(d),
     ...closeData,
@@ -858,6 +863,9 @@ export async function cancelTransfer(tx: Tx, transferId: string, reason: string,
   await openMo(tx, head.moId)
   const t0 = await tx.processTransfer.findUniqueOrThrow({ where: { id: transferId }, include: { lines: true, toStep: { select: { name: true } } } })
   if (t0.status === 'CANCELLED') throw new AppError(`${t0.transferNumber} is already cancelled.`, 409, 'ALREADY_CANCELLED')
+  // Its trims partly accounted for (used, returned, damaged, short): it stands (Step 3).
+  const settledTrims = await tx.processTransferTrim.count({ where: { transferId, OR: [{ usedQty: { gt: 0 } }, { returnedQty: { gt: 0 } }, { damagedQty: { gt: 0 } }, { shortQty: { gt: 0 } }] } })
+  if (settledTrims) throw new AppError(`${t0.transferNumber} cannot be cancelled: its trims have been partly settled with the contractor.`, 409, 'TRIMS_SETTLED')
   // Counted in on our floor, and nobody there has touched the pieces yet: the
   // count-in is taken back first, then it is cancelled like one on its way.
   if (!t0.vendorId && t0.lines.some((l) => l.receivedQty > 0)) await takeBackCount(tx, t0, reason, userId)

@@ -76,6 +76,19 @@ interface EWayCheck {
 
 const RATE_WORDS: Record<string, string> = { PER_DOZEN: 'a dozen', PER_KG: 'a kg', PER_1000_STITCHES: 'per 1,000 stitches' }
 
+/** A trim a send can take (POST /orders/:id/trims-suggest). */
+interface TrimRow {
+  itemId: string
+  code: string
+  name: string
+  unit: string | null
+  places: number
+  suggested: number
+  available: number
+  mrLineId: string | null
+  mrNumber: string | null
+}
+
 export function SendOnDialog({
   flow,
   fromStepId,
@@ -115,6 +128,11 @@ export function SendOnDialog({
   // The due date as the person set it; until then it follows the sent date and the process's normal days.
   const [dueTouched, setDueTouched] = useState(false)
   const [partsSent, setPartsSent] = useState('')
+  // Trims with the bundles (Step 3): from the BOM for the pieces going, out of what the store issued to the next
+  // department; our own floor only (to an outside unit they go on a store job-work challan, for GST).
+  const [trims, setTrims] = useState<TrimRow[]>([])
+  const [trimQty, setTrimQty] = useState<Record<string, string>>({})
+  const [trimTouched, setTrimTouched] = useState<Set<string>>(new Set())
   // Who hands them over, from Masters → Employees (24 Dec 2026).
   const [issuedById, setIssuedById] = useState('')
   const [vehicleNo, setVehicleNo] = useState('')
@@ -306,6 +324,35 @@ export function SendOnDialog({
   const askValue = () => void valueAction(`/production/orders/${flow.mo.id}/challan-values`, { bundleId: firstBundle, fromStepId: from.id, valuePerPiece: Number(typedValue) })
 
   const chosen = rows.map((r) => ({ bundleId: r.id, qty: Number(values[r.id]?.qty) || 0 })).filter((l) => l.qty > 0)
+  const chosenKey = chosen.map((l) => `${l.bundleId}:${l.qty}`).join(',')
+  useEffect(() => {
+    if (!to || !chosen.length) {
+      setTrims([])
+      return
+    }
+    let live = true
+    const t = setTimeout(() => {
+      api
+        .post<{ data: TrimRow[] }>(`/production/orders/${flow.mo.id}/trims-suggest`, { toStepId: to.id, lines: chosen })
+        .then((r) => {
+          if (!live) return
+          setTrims(r.data)
+          setTrimQty((q) => {
+            const next = { ...q }
+            for (const x of r.data) if (!trimTouched.has(x.itemId)) next[x.itemId] = x.available > 0 ? String(Math.min(x.suggested, x.available)) : ''
+            return next
+          })
+        })
+        .catch(() => live && setTrims([]))
+    }, 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chosenKey, to?.id, flow.mo.id])
+  const trimsGoing = outside ? [] : trims.filter((x) => x.mrLineId && Number(trimQty[x.itemId]) > 0).map((x) => ({ mrLineId: x.mrLineId!, qty: Number(trimQty[x.itemId]), suggested: x.suggested }))
+  const trimOver = outside ? undefined : trims.find((x) => Number(trimQty[x.itemId]) > x.available + 1e-9)
   const total = chosen.reduce((s, l) => s + l.qty, 0)
   const over = overRows(rows, values, columns)
 
@@ -371,6 +418,8 @@ export function SendOnDialog({
                     ? `${eWay!.reason}. Type the e-way bill number to send it out.`
                     : dueBad
                       ? 'The due date is before the sent date.'
+                      : trimOver
+                        ? `${trimOver.name}: only ${trimOver.available} ${trimOver.unit ?? ''} issued to ${to?.name ?? 'the next stage'} is left to give.`
                       : fieldProblem(closeFields, fieldValues, true)
 
   /** The send as the server is sent it: by the preview, and by the save. */
@@ -381,6 +430,7 @@ export function SendOnDialog({
     toContractorId: outside ? null : givenTo || null,
     expectedBy: expectedBy || null,
     partsSent: partsSent.trim() || null,
+    trims: trimsGoing,
     lines: chosen,
     issuedById: issuedById || null,
     vehicleNo: outside ? vehicleNo.trim() || null : null,
@@ -723,6 +773,64 @@ export function SendOnDialog({
           empty={fromHand ? `Nothing is at ${from.name} to send. Count in what was sent here first.` : `Nothing is ${from.kind === 'CUTTING' ? 'cut' : 'passed'} at ${from.name} yet.`}
         />
       </Section>
+      {to && trims.length > 0 && (
+        <Section icon={Boxes} title={outside ? 'Trims' : 'Trims going with it'}>
+          {outside ? (
+            <p className="text-muted-foreground text-sm">Trims to an outside unit go on a store job-work challan (Job Work Out), so GST counts them as the unit's inputs.</p>
+          ) : (
+            <div className="border-border rounded-lg border">
+              <table className="w-full border-collapse text-sm">
+                <thead>
+                  <tr className="text-muted-foreground border-border border-b text-left text-xs">
+                    <th className="px-2 py-1.5 font-medium">Item</th>
+                    <th className="px-2 py-1.5 text-right font-medium">From the BOM</th>
+                    <th className="px-2 py-1.5 text-right font-medium">Issued, left to give</th>
+                    <th className="w-28 px-2 py-1.5 text-right font-medium">Giving</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {trims.map((x) => {
+                    const over = Number(trimQty[x.itemId]) > x.available + 1e-9
+                    return (
+                      <tr key={x.itemId} className="border-border h-9 border-b last:border-b-0">
+                        <td className="px-2 py-1">
+                          {x.name} <span className="text-muted-foreground text-xs">{x.code}</span>
+                          {x.available <= 0 && (
+                            <span className="text-muted-foreground block text-[11px]">
+                              Nothing issued to {to.name} yet{x.mrNumber ? ` — issue ${x.mrNumber} from the store` : ''}, or send without it.
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-2 py-1 text-right tabular-nums">
+                          {x.suggested} {x.unit ?? ''}
+                        </td>
+                        <td className="px-2 py-1 text-right tabular-nums">
+                          {x.available} {x.unit ?? ''}
+                        </td>
+                        <td className="px-2 py-1 text-right">
+                          <StepInput
+                            wheel={false}
+                            decimals={x.places > 0}
+                            disabled={x.available <= 0}
+                            className={`form-input ml-auto h-8 w-24 text-right tabular-nums ${over ? 'border-red-500 text-red-400' : ''}`}
+                            value={trimQty[x.itemId] ?? ''}
+                            onValueChange={(v) => {
+                              setTrimTouched((s) => new Set(s).add(x.itemId))
+                              setTrimQty((q) => ({ ...q, [x.itemId]: v }))
+                            }}
+                            aria-label={`${x.name} giving`}
+                          />
+                          {over && <span className="mt-0.5 block text-[11px] text-red-400">Only {x.available} left</span>}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Section>
+      )}
       <PreviewConfirmDialog
         preview={preview}
         docName={outside ? 'Job Work Challan' : 'Process Transfer'}

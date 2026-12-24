@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, Handshake, Loader2 } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { AcknowledgeDialog, type AckView } from '@/components/production/floor/AcknowledgeDialog'
+import { TrimsSettleDialog } from '@/components/production/floor/TrimsSettleDialog'
 
 /*
  * A transfer card or job-work challan opened from its QR (Step 2 of the after-cutting work, 24 Dec 2026): what
@@ -17,6 +18,7 @@ export function TransferFacts({ id }: { id: string }) {
   const [v, setV] = useState<AckView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
+  const [settling, setSettling] = useState(false)
   const [done, setDone] = useState<string | null>(null)
   const load = useCallback(() => {
     api
@@ -82,6 +84,60 @@ export function TransferFacts({ id }: { id: string }) {
         ) : (
           <p className="text-muted-foreground text-sm">Not acknowledged yet.</p>
         ))}
+      {(v.trims ?? []).length > 0 && (
+        <div className="space-y-2" data-card-trims>
+          <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">Trims with {v.contractor ?? 'the contractor'}</p>
+          <div className="border-border overflow-x-auto rounded-lg border">
+            <table className="w-full border-collapse text-sm">
+              <thead>
+                <tr className="text-muted-foreground border-border border-b text-left text-xs">
+                  <th className="px-2 py-1.5 font-medium">Item</th>
+                  <th className="px-2 py-1.5 text-right font-medium">Issued</th>
+                  <th className="px-2 py-1.5 text-right font-medium">Used</th>
+                  <th className="px-2 py-1.5 text-right font-medium">Returned</th>
+                  <th className="px-2 py-1.5 text-right font-medium">Damaged</th>
+                  <th className="px-2 py-1.5 text-right font-medium">Short</th>
+                  <th className="px-2 py-1.5 text-right font-medium">With them</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(v.trims ?? []).map((x) => (
+                  <tr key={x.id} className="border-border border-b last:border-b-0">
+                    <td className="px-2 py-1.5">
+                      {x.name} <span className="text-muted-foreground text-xs">{x.unit ?? ''}</span>
+                    </td>
+                    {[x.issued, x.used, x.returned, x.damaged, x.short].map((q, i) => (
+                      <td key={i} className="px-2 py-1.5 text-right tabular-nums">
+                        {q}
+                      </td>
+                    ))}
+                    <td className={`px-2 py-1.5 text-right font-semibold tabular-nums ${x.withContractor > 0 ? 'warn-text' : 'text-emerald-500'}`}>{x.withContractor}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {v.status !== 'CANCELLED' && can('production', 'create') && (v.trims ?? []).some((x) => x.withContractor > 0) && (
+            <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setSettling(true)}>
+              Settle trims
+            </button>
+          )}
+        </div>
+      )}
+      {settling && (
+        <TrimsSettleDialog
+          transferId={v.id}
+          card={v.transferNumber}
+          contractor={v.contractor ?? null}
+          trims={v.trims ?? []}
+          onClose={() => setSettling(false)}
+          onSaved={(m) => {
+            setSettling(false)
+            setDone(m)
+            load()
+          }}
+        />
+      )}
       {open && (
         <AcknowledgeDialog
           view={v}

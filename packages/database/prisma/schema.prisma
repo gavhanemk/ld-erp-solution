@@ -4099,6 +4099,8 @@ model MaterialRequisitionLine {
   @@index([fulfilment])
   reservations StockReservation[]
   floorReturnLines FloorReturnLine[] @relation("FloorReturnLines")
+  /// Given to contractors with the bundles' cards (Step 3, 24 Dec 2026).
+  transferTrims ProcessTransferTrim[]
   @@map("material_requisition_lines")
 }
 
@@ -6267,6 +6269,8 @@ model ProcessTransfer {
   wipEvents      WipEvent[]
   /// Its work cards, each print a new version (docs/16 §22).
   floorCards     FloorCard[]
+  /// The trims that went with it to the contractor (Step 3, 24 Dec 2026).
+  trims          ProcessTransferTrim[]
 
   @@index([moId])
   @@index([toStepId, status])
@@ -6275,6 +6279,32 @@ model ProcessTransfer {
   @@index([issuedById])
   @@index([receivedById])
   @@map("process_transfers")
+}
+
+/// Trims (buttons, thread, labels) that went with a card to its contractor (Step 3 of the after-cutting work, 24
+/// Dec 2026; the owner's decision 9). Drawn from what the store issued to the department on the order's
+/// requisition — no second stock record: issued trims are already out of stock — and accounted for by card and
+/// contractor: issued = used + returned + damaged + short + still with the contractor. Returned ones go back to the
+/// store through the requisition's floor return, at the rate they went out at.
+model ProcessTransferTrim {
+  id           String                  @id @default(cuid())
+  transferId   String
+  transfer     ProcessTransfer         @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  mrLineId     String
+  mrLine       MaterialRequisitionLine @relation(fields: [mrLineId], references: [id], onDelete: Restrict)
+  /// From the BOM for the pieces sent, when the send was made.
+  suggestedQty Decimal?                @db.Decimal(12, 3)
+  issuedQty    Decimal                 @db.Decimal(12, 3)
+  usedQty      Decimal                 @default(0) @db.Decimal(12, 3)
+  returnedQty  Decimal                 @default(0) @db.Decimal(12, 3)
+  damagedQty   Decimal                 @default(0) @db.Decimal(12, 3)
+  shortQty     Decimal                 @default(0) @db.Decimal(12, 3)
+  createdAt    DateTime                @default(now())
+  updatedAt    DateTime                @updatedAt
+
+  @@index([transferId])
+  @@index([mrLineId])
+  @@map("process_transfer_trims")
 }
 
 model ProcessTransferLine {

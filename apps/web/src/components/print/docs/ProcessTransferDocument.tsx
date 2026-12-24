@@ -47,6 +47,8 @@ export interface ProcessTransferPrint {
   company: Record<string, string | null>
   /** This system's sticker link address: the card's QR opens it in the ERP (Step 2, 24 Dec 2026). */
   linkAddress?: string | null
+  /** The trims that went with it to the contractor (Step 3). */
+  trims?: Array<{ code: string; name: string; unit: string | null; issued: number }>
   template: { title: string; footerNote: string | null; declaration: string | null }
   goods: Array<{ style: string; color: string; item: string | null; hsnCode: string | null; rate: number }>
   /** A rework challan: the first challan its pieces went to the unit on, which its GST year runs from. */
@@ -421,11 +423,37 @@ export function ProcessTransferDocument({
       columns={CARD_COLS}
       rows={rows}
       after={
-        <WordsAndTotals
-          words={null}
-          left={<Note title="Note">{t.notes || <Dash />}</Note>}
-          totals={<TotalsBox rows={totals} totalLabel="Pieces sent" total={qty(sent)} />}
-        />
+        <>
+          {(data.trims ?? []).length > 0 && (
+            <Box title="Trims with this card" style={{ marginBottom: '7px' }}>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9px' }}>
+                <thead>
+                  <tr>
+                    <th style={{ textAlign: 'left', padding: '2px 4px', borderBottom: '1px solid #000' }}>Item</th>
+                    <th style={{ textAlign: 'left', padding: '2px 4px', borderBottom: '1px solid #000' }}>Code</th>
+                    <th style={{ textAlign: 'right', padding: '2px 4px', borderBottom: '1px solid #000' }}>Given</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(data.trims ?? []).map((x) => (
+                    <tr key={x.code}>
+                      <td style={{ padding: '2px 4px' }}>{x.name}</td>
+                      <td style={{ padding: '2px 4px' }}>{x.code}</td>
+                      <td style={{ padding: '2px 4px', textAlign: 'right' }}>
+                        {qty(x.issued)} {x.unit ?? ''}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </Box>
+          )}
+          <WordsAndTotals
+            words={null}
+            left={<Note title="Note">{t.notes || <Dash />}</Note>}
+            totals={<TotalsBox rows={totals} totalLabel="Pieces sent" total={qty(sent)} />}
+          />
+        </>
       }
       signatures={[
         { role: `Issued by — ${t.fromStep.department.name}`, who: t.issuedBy },

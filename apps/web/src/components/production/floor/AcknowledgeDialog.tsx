@@ -8,6 +8,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import { pcs } from './types'
+import type { CardTrim } from './TrimsSettleDialog'
 
 /*
  * Acknowledge a challan at handover (Step 2 of the after-cutting work, 24 Dec 2026; the owner's decision 3): the
@@ -30,6 +31,10 @@ export interface AckView {
   issuedBy: string | null
   lines: Array<{ id: string; code: string; size: string | null; sent: number; acknowledged: number | null; received: number }>
   acknowledged: { at: string; by: string | null; signedBy: string | null; how: string | null; photo: boolean } | null
+  /** The contractor the card gave its bundles to (our own floor). */
+  contractor?: string | null
+  /** The trims that went with it (Step 3). */
+  trims?: CardTrim[]
 }
 
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Kolkata' }) : '—')

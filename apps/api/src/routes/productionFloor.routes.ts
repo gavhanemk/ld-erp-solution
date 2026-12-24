@@ -63,6 +63,8 @@ import { stickerAddressHere } from '../services/sticker/resolve'
 import { confirmSticker } from '../services/sticker/confirm.service'
 import { ackPhotoFolder, acknowledgeSchema, acknowledgeTransfer } from '../services/sticker/acknowledge.service'
 import { notifyProductionManagers } from '../services/sticker/flagPm.service'
+import { settleTrimsSchema, trimsFor, trimsOn } from '../services/sticker/challanTrims.service'
+import { settleTrims } from '../services/sticker/trimSettle.service'
 import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
 import type { NextFunction, Response } from 'express'
@@ -528,6 +530,8 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
   return {
     ...header,
     linkAddress,
+    // The trims that went with it (Step 3), printed under the bundles.
+    trims: await trimsOn(db, t.id),
     brand: await orderBrand(db, { moId: t.moId }),
     transfer: { ...t, lines: t.lines.map((l) => ({ ...l, sizesNow: sizesOf(l.bundle.id) })) },
     goods,
@@ -564,6 +568,8 @@ router.get('/transfers/:id/acknowledge-view', requirePermission(MODULE, 'view'),
   })
   if (!t) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
   const by = t.acknowledgedById ? ((await prisma.user.findUnique({ where: { id: t.acknowledgedById }, select: { name: true } }))?.name ?? null) : null
+  const trims = await trimsOn(prisma, t.id)
+  const given = await prisma.processTransfer.findUnique({ where: { id: t.id }, select: { contractor: { select: { name: true } } } })
   res.json({
     success: true,
     data: {
@@ -580,8 +586,31 @@ router.get('/transfers/:id/acknowledge-view', requirePermission(MODULE, 'view'),
       issuedBy: t.issuedBy,
       lines: t.lines.map((l) => ({ id: l.id, code: l.bundle.code, size: l.bundle.size?.code ?? null, sent: l.dispatchedQty, acknowledged: l.acknowledgedQty, received: l.receivedQty })),
       acknowledged: t.acknowledgedAt ? { at: t.acknowledgedAt, by, signedBy: t.acknowledgedName, how: t.acknowledgedHow, photo: !!t.acknowledgedPhoto } : null,
+      contractor: given?.contractor?.name ?? null,
+      trims,
     },
   })
+})
+
+/**
+ * POST /orders/:id/trims-suggest — the trims a send of these pieces to the next step takes, from the BOM (the
+ * receiving process's own materials, not fabric), with what was issued to that department and is left to give.
+ */
+router.post('/orders/:id/trims-suggest', requirePermission(MODULE, 'view'), async (req, res) => {
+  const d = z.object({ toStepId: z.string().min(1), lines: z.array(z.object({ bundleId: z.string().min(1), qty: z.coerce.number().int().min(0) })).max(1000) }).parse(req.body)
+  res.json({ success: true, data: await trimsFor(prisma, req.params.id, d.toStepId, d.lines) })
+})
+
+/**
+ * POST /transfers/:id/trims/settle — what became of a card's trims with its contractor (Step 3): used, returned,
+ * damaged, short. Returned ones go back into the store on the requisition's floor return, at the rate they went
+ * out at; the rest were out of stock already. Never more than the contractor still has.
+ */
+router.post('/transfers/:id/trims/settle', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const d = settleTrimsSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => settleTrims(tx, req.params.id, d, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: req.params.id, after: { trimsSettled: d, floorReturns: out.backs } })
+  res.json({ success: true, message: `${out.transferNumber}: trims settled with ${out.who}.${out.backs.length ? ` Returned into the store on ${out.backs.join(', ')}.` : ''}` })
 })
 
 /** POST /transfers/:id/acknowledge — the unit's count at handover and who signed; a difference is flagged. */
