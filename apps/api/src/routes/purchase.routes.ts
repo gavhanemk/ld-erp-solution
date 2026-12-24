@@ -76,7 +76,16 @@ import { GRN_ORDER_SELECT, ordersOfReceipt, poNumbersText, receiptOnOrder } from
 import { assertChallanFree, challanKey, findChallanBooking, loadReceiptOrders, receiptOrderIds, syncReceiptOrders } from '../services/grnOrders.service'
 import { lotsForReceipt } from '../services/grnLots.service'
 import { lockBillSources } from '../services/billLocks.service'
-import { advanceLeft, billSetOffTotal, deleteSetOff, hasSetOffs, openAdvances, writeSetOffs } from '../services/supplierAdvance.service'
+import {
+  advanceLeft,
+  billSetOffTotal,
+  deleteSetOff,
+  hasSetOffs,
+  openAdvances,
+  settledElsewhereDetail,
+  writeSetOffs,
+} from '../services/supplierAdvance.service'
+import { booksSettings, dayText, istDay } from '../services/accounts/books.service'
 import { rateFor, sectionTermsOn, tdsOn } from '../services/tds.service'
 import { withHsnRates } from '../lib/hsn'
 import { qcSummaryOf, refuseIfInspected } from '../services/grnQc.service'
@@ -2479,6 +2488,29 @@ async function refuseIfUndeletable(
         : `${number} has ${against.join(' and ')} against it now, so it cannot be deleted permanently. Restore it instead.`,
       409,
       'PO_HAS_DOCUMENTS',
+    )
+  }
+
+  // An advance paid against the order names it (Supplier Advances, final
+  // review 24 Dec 2026) — reversed or not, since a reversed advance stays on
+  // record with its order — and the database keeps that link, so the order
+  // stays until the advance goes. Said here by number rather than left to the
+  // database's own refusal. None for an order no advance was paid against.
+  const advances = await prisma.supplierPayment.findMany({
+    where: { purchaseOrderId: order.id },
+    orderBy: { paymentNumber: 'asc' },
+    select: { paymentNumber: true },
+  })
+  if (advances.length) {
+    const many = advances.length > 1
+    const paid = `${advances.map((a) => a.paymentNumber).join(', ')} (${many ? 'advances' : 'an advance'}) ${many ? 'were' : 'was'} paid against ${number}`
+    const those = many ? 'those advances' : 'that advance'
+    throw new AppError(
+      from === 'list'
+        ? `${paid}, so it cannot be deleted. Cancel the order instead, or delete ${those} first.`
+        : `${paid}, so it cannot be deleted permanently. Restore it instead, or delete ${those} first.`,
+      409,
+      'PO_HAS_ADVANCE',
     )
   }
   return { sent }
@@ -5286,6 +5318,22 @@ const billInclude = {
 } satisfies Prisma.PurchaseInvoiceInclude
 
 /**
+ * Advances set off against a bill (Supplier Advances, final review 24 Dec
+ * 2026), for the bill's own screen: its Payment History lists each beside the
+ * payments, so the rows there account for all of "Paid so far". Added only
+ * where a bill is read to be shown — the bills list the screen opens a bill
+ * from, and one bill on its own — never to what a save returns or the audit
+ * trail keeps, which stay as they were. An empty list on a bill never set off
+ * against.
+ */
+const billSetOffsInclude = {
+  advanceSetOffs: {
+    select: { id: true, amount: true, setOffDate: true, payment: { select: { paymentNumber: true } } },
+    orderBy: { setOffDate: 'asc' as const },
+  },
+} satisfies Prisma.PurchaseInvoiceInclude
+
+/**
  * Prices a bill, with the one shared calculation the purchase order and the
  * bill screen use (`priceDocument`), so an order and the bill raised from it
  * come to the same figures for the same goods and charges.
@@ -5699,7 +5747,7 @@ router.get('/bills', requirePermission(MODULE, 'view'), async (req, res) => {
   const [rows, total] = await Promise.all([
     prisma.purchaseInvoice.findMany({
       where,
-      include: billInclude,
+      include: { ...billInclude, ...billSetOffsInclude },
       orderBy,
       skip: (page - 1) * limit,
       take: limit,
@@ -5736,7 +5784,7 @@ router.get('/bills/invoice-check', requirePermission(MODULE, 'view'), async (req
 router.get('/bills/:id', requirePermission(MODULE, 'view'), async (req, res) => {
   const bill = await prisma.purchaseInvoice.findUnique({
     where: { id: req.params.id },
-    include: billInclude,
+    include: { ...billInclude, ...billSetOffsInclude },
   })
   if (!bill) throw new AppError('Purchase bill not found', 404, 'NOT_FOUND')
 
@@ -6629,9 +6677,13 @@ router.patch('/bills/:id', requirePermission(MODULE, 'edit'), async (req: AuthRe
     throw new AppError('A cancelled bill cannot be edited', 409, 'BILL_CANCELLED')
   }
   // Once money has moved against it the bill is part of the payment record.
+  // A bill an advance was set off against says so (Supplier Advances); every
+  // other bill keeps the words it always had.
   if (Number(before.paidAmount) > 0) {
     throw new AppError(
-      `${before.billNumber} has already been paid against, or an advance set off against it, and can no longer be edited. Raise a debit note instead.`,
+      (await billSetOffTotal(prisma, before.id)) > 0
+        ? `${before.billNumber} has already been paid against, or an advance set off against it, and can no longer be edited. Raise a debit note instead.`
+        : `${before.billNumber} has already been paid against and can no longer be edited. Raise a debit note instead.`,
       409,
       'BILL_PAID'
     )
@@ -6922,9 +6974,14 @@ router.patch(
     if (before.status === 'CANCELLED') {
       throw new AppError('That bill is already cancelled', 409, 'BILL_CANCELLED')
     }
+    // A bill an advance was set off against says how to undo that too
+    // (Supplier Advances, final review 24 Dec 2026); every other bill keeps
+    // the words it always had.
     if (Number(before.paidAmount) > 0) {
       throw new AppError(
-        `${before.billNumber} has payments against it, or an advance set off against it. Reverse those first, or raise a debit note.`,
+        (await billSetOffTotal(prisma, before.id)) > 0
+          ? `${before.billNumber} has payments against it, or an advance set off against it. Reverse those payments or remove the set-off first, or raise a debit note.`
+          : `${before.billNumber} has payments against it. Reverse those first, or raise a debit note.`,
         409,
         'BILL_PAID'
       )
@@ -7143,9 +7200,11 @@ router.delete('/payments/:id', requirePermission(MODULE, 'delete'), async (req: 
     await lockRow(tx, 'supplierPayment', req.params.id)
     const before = await tx.supplierPayment.findUnique({ where: { id: req.params.id }, include: paymentInclude })
     if (!before) throw new AppError('That payment no longer exists', 404, 'NOT_FOUND')
-    // An advance still set off against bills goes only once those are removed.
+    // An advance still set off against bills goes only once those are removed,
+    // and one Accounts has partly settled only once that entry is undone.
     // Never the case for a payment against a bill.
     await refuseIfSetOff(tx, before)
+    await refuseIfSettledInAccounts(tx, before)
     // Pending TDS it took is pending again, as on a reversal.
     await undoPendingTds(tx, { paymentId: before.id }, before.paymentNumber)
     await tx.supplierPayment.delete({ where: { id: before.id } })
@@ -7621,13 +7680,46 @@ router.get('/payments/:id/print', requirePermission(MODULE, 'view'), async (req,
     }
   }
 
+  // An advance set off since it was paid (final review, 24 Dec 2026): which
+  // bills it cleared, and what is still on account, so its voucher no longer
+  // reads as wholly "to be set against bills to come". Added only for an
+  // advance that has set-offs; any other payment's payload is as before.
+  let advance: {
+    setOffs: Array<{ billNumber: string; supplierInvoiceNo: string | null; setOffDate: Date; amount: number }>
+    left: number
+  } | null = null
+  if (payment.invoiceId === null) {
+    const setOffs = await prisma.supplierAdvanceSetOff.findMany({
+      where: { paymentId: payment.id },
+      orderBy: [{ setOffDate: 'asc' }, { createdAt: 'asc' }],
+      select: {
+        amount: true,
+        setOffDate: true,
+        openingBillNo: true,
+        invoice: { select: { billNumber: true, supplierInvoiceNo: true } },
+      },
+    })
+    if (setOffs.length) {
+      const { left } = await advanceLeft(prisma, payment.id)
+      advance = {
+        setOffs: setOffs.map((s) => ({
+          billNumber: s.invoice?.billNumber ?? s.openingBillNo ?? '',
+          supplierInvoiceNo: s.invoice?.supplierInvoiceNo ?? null,
+          setOffDate: s.setOffDate,
+          amount: Number(s.amount),
+        })),
+        left,
+      }
+    }
+  }
+
   const header = await getPrintHeader('SPAY')
   res.json({
     success: true,
     data: {
       ...header,
       amountInWords: amountInWords(Number(payment.amount)),
-      payment: { ...payment, invoice },
+      payment: { ...payment, invoice, ...(advance ? { advance } : {}) },
     },
   })
 })
@@ -7971,6 +8063,20 @@ router.post('/payments/advance', requirePermission(MODULE, 'create'), async (req
       }
 
       const when = data.paymentDate ?? new Date()
+
+      // An advance dated before the books start would never reach them —
+      // posting leaves out everything before that day — yet could still clear
+      // a bill that is in them (final review, 24 Dec 2026). Money paid ahead
+      // before the books start is an opening balance, entered in Accounts.
+      const books = await booksSettings(tx)
+      if (books.booksStart && istDay(when) < books.booksStart) {
+        throw new AppError(
+          `The books start on ${dayText(books.booksStart)}. Money paid ahead before then belongs in Accounts → Opening.`,
+          400,
+          'BEFORE_BOOKS_START'
+        )
+      }
+
       const paymentNumber = await nextDocumentNumber(tx, 'SP', when)
 
       const created = await tx.supplierPayment.create({
@@ -8051,15 +8157,17 @@ router.post(
       await lockRow(tx, 'supplierPayment', req.params.id)
       const before = await tx.supplierPayment.findUnique({
         where: { id: req.params.id },
-        select: { id: true, paymentNumber: true, status: true, invoiceId: true },
+        select: { id: true, paymentNumber: true, status: true, invoiceId: true, supplierId: true },
       })
       if (!before) throw new AppError('That payment no longer exists', 404, 'NOT_FOUND')
       if (before.status === 'REVERSED') {
         throw new AppError(`${before.paymentNumber} is already reversed.`, 409, 'ALREADY_REVERSED')
       }
       // An advance still set off against bills is reversed only once those are
-      // removed. Never the case for a payment against a bill.
+      // removed, and one Accounts has partly settled only once that entry is
+      // undone. Never the case for a payment against a bill.
       await refuseIfSetOff(tx, before)
+      await refuseIfSettledInAccounts(tx, before)
 
       // What pending TDS it took is pending again.
       await undoPendingTds(tx, { paymentId: before.id }, before.paymentNumber)
@@ -8091,7 +8199,12 @@ router.post(
     res.json({
       success: true,
       data: payment,
-      message: `${payment.paymentNumber} reversed. ${payment.invoice?.billNumber ?? 'The bill'} is owed again.`,
+      // An advance paid no bill, so none is owed again (final review, 24 Dec
+      // 2026). A payment against a bill keeps its words.
+      message:
+        payment.invoiceId === null
+          ? `${payment.paymentNumber} reversed. It no longer counts as an advance to ${payment.supplier.name}.`
+          : `${payment.paymentNumber} reversed. ${payment.invoice?.billNumber ?? 'The bill'} is owed again.`,
     })
   }
 )
@@ -8119,6 +8232,31 @@ async function refuseIfSetOff(tx: Prisma.TransactionClient, payment: { id: strin
     `Remove the set-offs of ${payment.paymentNumber} first (${bills.join(', ')}).`,
     409,
     'HAS_SET_OFFS'
+  )
+}
+
+/**
+ * Refuses to reverse or delete an advance that Accounts has partly settled
+ * (final review, 24 Dec 2026) — a refund typed in Accounts as a Receipt
+ * against it, say. Undoing the advance would leave that entry settling money
+ * that was never advanced, so the entry is cancelled or reversed first, and
+ * the message names it. Only an advance is asked about: a payment against a
+ * bill returns at once, with no read at all.
+ *
+ * Called after `refuseIfSetOff`, under the same payment lock.
+ */
+async function refuseIfSettledInAccounts(
+  tx: Prisma.TransactionClient,
+  payment: { id: string; paymentNumber: string; supplierId: string; invoiceId: string | null }
+) {
+  if (payment.invoiceId !== null) return
+  const settled = await settledElsewhereDetail(tx, payment)
+  if (Math.abs(settled.amount) < 0.005) return
+  const many = settled.voucherNos.length > 1
+  throw new AppError(
+    `${inr(Math.abs(settled.amount))} of ${payment.paymentNumber} was settled in Accounts by ${settled.voucherNos.join(', ')}. Cancel or reverse ${many ? 'those entries' : 'that entry'} first.`,
+    409,
+    'SETTLED_IN_ACCOUNTS'
   )
 }
 
