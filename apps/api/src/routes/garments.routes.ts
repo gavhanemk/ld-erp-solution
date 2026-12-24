@@ -13,6 +13,7 @@ import { piecesWhere } from '../services/trace.service'
 import { buyerLabelsOf, saveBuyerLabels, saveSchema } from '../services/buyerLabels.service'
 import { linkBuyerBarcodes, removeBuyerBarcode } from '../services/buyerBarcodes.service'
 import { CONTRACTOR_SELECT, contractorLabel } from '../services/sticker/floorCapture'
+import { stickerAddress } from '../services/sticker/site'
 
 /*
  * Garment tags: one QR label per finished piece.
@@ -593,7 +594,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
     data: {
       company: company?.name ?? '',
       // Where the QR points (docs/16 §9): <address>/s/<code>; empty, the bare code.
-      linkAddress: company?.stickerLinkAddress ?? null,
+      linkAddress: stickerAddress(company?.stickerLinkAddress),
       // Who made and sells it, for the retail label's legal lines.
       maker: retail || detail || standard
         ? {

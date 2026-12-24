@@ -1,3 +1,4 @@
+import { isTestSite, stickerAddress } from './site'
 import { linkTail, normaliseCode } from '../package.service'
 import { READABLE_GARMENT } from '../garment.service'
 
@@ -96,6 +97,8 @@ export function stickerLink(address: string | null | undefined, code: string): s
  * printed, it is what its first print will carry: today's address.
  */
 export function printedQr(pkg: { code: string; printedLinkAddress: string | null; printCount: number }, address: string | null | undefined): string {
+  // A test system never prints live's address, not even the one a roll copied from live was first printed with.
+  if (isTestSite()) return stickerLink(stickerAddress(null), pkg.code)
   return stickerLink(pkg.printedLinkAddress ?? (pkg.printCount > 0 ? '' : address), pkg.code)
 }
 

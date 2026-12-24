@@ -1,3 +1,4 @@
+import { stickerAddress } from '../services/sticker/site'
 import { Router } from 'express'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
@@ -93,7 +94,7 @@ router.get('/wash-lots/print', requirePermission(MODULE, 'view'), async (req, re
     success: true,
     data: {
       company: company?.name ?? '',
-      linkAddress: company?.stickerLinkAddress ?? null,
+      linkAddress: stickerAddress(company?.stickerLinkAddress),
       lots: lots.map(({ lot, bundles }) => ({
         id: lot.id,
         code: lot.code,

@@ -43,6 +43,7 @@ import garmentRoutes from './routes/garments.routes'
 import fgCartonRoutes from './routes/fgCartons.routes'
 import traceRoutes from './routes/trace.routes'
 import scanRoutes from './routes/scan.routes'
+import siteRoutes from './routes/site.routes'
 import myWorkRoutes from './routes/myWork.routes'
 import searchRoutes from './routes/search.routes'
 import stockCountRoutes from './routes/stockCount.routes'
@@ -357,6 +358,8 @@ app.use('/api/fg-cartons', authMiddleware, fgCartonRoutes)
 app.use('/api/trace', authMiddleware, traceRoutes)
 // Any sticker or document number, one scan (docs/16, Phase 1). Each answer checks the module of what it found.
 app.use('/api/scan', authMiddleware, scanRoutes)
+// Whether this is a test system, for the TEST on its stickers (24 Dec 2026).
+app.use('/api/site', authMiddleware, siteRoutes)
 // A contractor's home (docs/16 §8.3).
 app.use('/api/my-work', authMiddleware, myWorkRoutes)
 // The Ctrl+K palette's record search, across every module the user may see.

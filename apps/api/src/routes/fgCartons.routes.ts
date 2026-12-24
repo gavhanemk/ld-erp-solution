@@ -9,6 +9,7 @@ import { closeCarton, closeCartonSchema, closedCarton, positionInOrder, undoCart
 import { readyToPack, sendsFromHand } from '../services/floor.service'
 import { isLastStep } from '../services/route.service'
 import { getPrintHeader } from '../lib/printData'
+import { stickerAddress } from '../services/sticker/site'
 import { draftPackingList, packingListDoc } from '../services/packingList.service'
 import { scanOntoChallan } from '../services/garmentMove.service'
 import { looseOnChallan } from '../services/fgCartonHooks.service'
@@ -316,7 +317,7 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
     prisma.fgCarton.findMany({ where: { id: { in: ids }, status: { in: ['PACKED', 'OPEN'] } }, include: cartonInclude, orderBy: { code: 'asc' } }),
   ])
   const cartons = await Promise.all(rows.map(async (c) => ({ ...shape(c), position: await positionInOrder(prisma, c.id) })))
-  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: company?.stickerLinkAddress ?? null, cartons } })
+  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: stickerAddress(company?.stickerLinkAddress), cartons } })
 })
 
 router.post('/printed', requirePermission(MODULE, 'view'), async (req, res) => {

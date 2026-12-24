@@ -1,5 +1,6 @@
 'use client'
 
+import { isTestSite } from '@/lib/site'
 import { Code128 } from '@/components/packages/Code128'
 
 /*
@@ -58,6 +59,11 @@ export function addressLines(address: string, width = 34, lines = 3): string[] {
 export function BarcodeSticker({ s }: { s: StickerFace }) {
   return (
     <div className="bl">
+      {isTestSite() && (
+        <span className="bl-test" data-test-mark="">
+          TEST
+        </span>
+      )}
       <div className="bl-top">
         <div className="bl-code">
           <Code128 text={s.code} height="9mm" />
@@ -116,6 +122,9 @@ export function BarcodeSticker({ s }: { s: StickerFace }) {
 
 /** The sticker's look and the A4 sheet it sits on, nine to a page. */
 export const BARCODE_STICKER_CSS = `
+  /* A sticker made outside live says TEST in its corner (24 Dec 2026). */
+  .bl { position: relative; }
+  .bl-test { position: absolute; top: 1.2mm; right: 1.5mm; background: #000; color: #fff; font: 800 8pt Arial, Helvetica, sans-serif; letter-spacing: .08em; padding: .4mm 1.6mm; border-radius: 1mm; }
   .bl-sheet { width: 297mm; height: 210mm; margin: 0 auto 12px; background: #fff; display: grid;
               grid-template-columns: repeat(3, 99mm); grid-template-rows: repeat(3, 70mm); box-sizing: border-box; }
   .bl { box-sizing: border-box; width: 99mm; height: 70mm; padding: 4.5mm 4mm 3mm 4.5mm; overflow: hidden; color: #000; background: #fff;
