@@ -3,7 +3,7 @@
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
-import { AlertTriangle, ArrowRightLeft, Boxes, CheckCircle2, Loader2, PackageMinus, PackageOpen, Printer, Search, Truck, X } from 'lucide-react'
+import { AlertTriangle, ArrowRightLeft, Boxes, CheckCircle2, Loader2, PackageMinus, PackageOpen, Printer, ScanLine, Search, Truck, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import { Scanner } from '@/components/packages/Scanner'
@@ -14,6 +14,9 @@ import { PackAtStepDialog } from '@/components/inventory/cartons/PackAtStepDialo
 import { TakeOutDialog } from '@/components/inventory/cartons/TakeOutDialog'
 import { MoveCartonDialog } from '@/components/inventory/cartons/MoveCartonDialog'
 import { printCartons, sizesLine, STATUS_LABEL, type Carton, type CartonOrder } from '@/components/inventory/cartons/cartonTypes'
+import { Section } from '@/components/purchase/Section'
+import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
+import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
 /*
  * Inventory → Finished Goods → Cartons: finished garments packed in the
@@ -114,9 +117,10 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
   // Beside today's Open (barcodes Phase 3): take some pieces out, or move the carton whole.
   const [takingOut, setTakingOut] = useState<Carton | null>(null)
   const [moving, setMoving] = useState<Carton | null>(null)
-  const [reason, setReason] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const [openingBusy, setOpeningBusy] = useState(false)
   const mayPack = can('inventory', 'create')
+  const mayEdit = can('inventory', 'edit')
 
   const load = useCallback(async () => {
     try {
@@ -135,17 +139,33 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
     return () => clearTimeout(t)
   }, [load, q])
 
-  const open = async () => {
+  const open = async (reason: string) => {
     if (!opening) return
+    setOpeningBusy(true)
     try {
       const r = await api.post<{ message: string }>(`/fg-cartons/${opening.id}/open`, { reason })
       setOpening(null)
-      setReason('')
       onDone({ message: r.message })
       void load()
     } catch (err) {
+      setOpening(null)
       setError(err instanceof ApiError ? err.message : 'Could not open the carton.')
+    } finally {
+      setOpeningBusy(false)
     }
+  }
+  // What can be done to a carton still in the store, as the list pages offer it.
+  const actionsFor = (c: Carton): RowAction[] => {
+    if (c.status !== 'PACKED' && c.status !== 'OPEN') return []
+    const items: RowAction[] = [{ key: 'print', label: 'Print its sticker', icon: <Printer size={15} />, onClick: () => printCartons([c.id], openPrintTab()) }]
+    if (!c.challan && mayEdit) {
+      items.push(
+        { key: 'take-out', label: 'Take some pieces out', icon: <PackageMinus size={15} />, onClick: () => setTakingOut(c) },
+        { key: 'move', label: 'Move to another store', icon: <ArrowRightLeft size={15} />, onClick: () => setMoving(c) },
+        { key: 'open', label: 'Open the carton', icon: <PackageOpen size={15} />, danger: true, onClick: () => setOpening(c) },
+      )
+    }
+    return items
   }
 
   const shown = rows ?? []
@@ -188,20 +208,22 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
           </button>
         )}
       </div>
-      {error && <p className="px-4 pt-3 text-sm text-red-400">{error}</p>}
+      {error && (
+        <p className="mx-3 mt-3 flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-500" role="alert">
+          <AlertTriangle size={16} className="mt-0.5 shrink-0" /> {error}
+        </p>
+      )}
       {opening && (
-        <div className="border-border flex flex-wrap items-center gap-2 border-b bg-amber-500/5 px-4 py-2 text-sm" role="dialog" aria-label="Open carton">
-          <span className="text-foreground">
-            Open <b>{opening.code}</b>: its {opening.pieces} pcs go back loose in {opening.store.name}.
-          </span>
-          <input className="form-input h-8 w-64" placeholder="Why, e.g. repacked by size" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Why the carton is opened" />
-          <button className="btn-ghost h-8" onClick={() => setOpening(null)}>
-            Cancel
-          </button>
-          <button className="btn-primary h-8" disabled={reason.trim().length < 3} onClick={() => void open()}>
-            <PackageOpen size={14} /> Open carton
-          </button>
-        </div>
+        <ReasonDialog
+          title={`Open ${opening.code}?`}
+          description={`Its ${opening.inside ?? opening.pieces} pcs go back loose in ${opening.store.name}, and the carton is done with.`}
+          confirmLabel="Open carton"
+          placeholder="Why, e.g. repacked by size"
+          minLength={3}
+          busy={openingBusy}
+          onCancel={() => setOpening(null)}
+          onConfirm={(reason) => void open(reason)}
+        />
       )}
       {rows === null ? (
         <p className="text-muted-foreground p-8 text-center text-sm">Loading…</p>
@@ -220,7 +242,9 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
                 <th>What is in it</th>
                 <th style={{ textAlign: 'right' }}>Pcs</th>
                 <th>Status</th>
-                <th />
+                <th>
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -268,26 +292,7 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
                       {c.challan && <div className="text-muted-foreground mt-0.5 font-mono text-xs">{c.challan.dcNumber}</div>}
                     </td>
                     <td className="whitespace-nowrap text-right">
-                      {(c.status === 'PACKED' || c.status === 'OPEN') && (
-                        <>
-                          <button className="btn-ghost p-1.5" title="Print its sticker" onClick={() => printCartons([c.id], openPrintTab())} aria-label={`Print ${c.code}`}>
-                            <Printer size={15} />
-                          </button>
-                          {!c.challan && can('inventory', 'edit') && (
-                            <>
-                              <button className="btn-ghost p-1.5" title="Take some pieces out" onClick={() => setTakingOut(c)} aria-label={`Take out of ${c.code}`}>
-                                <PackageMinus size={15} />
-                              </button>
-                              <button className="btn-ghost p-1.5" title="Move the carton to another store" onClick={() => setMoving(c)} aria-label={`Move ${c.code}`}>
-                                <ArrowRightLeft size={15} />
-                              </button>
-                              <button className="btn-ghost p-1.5" title="Open the carton: its pieces back loose" onClick={() => setOpening(c)} aria-label={`Open ${c.code}`}>
-                                <PackageOpen size={15} />
-                              </button>
-                            </>
-                          )}
-                        </>
-                      )}
+                      {actionsFor(c).length > 0 && <ActionMenu label={`Actions for ${c.code}`} items={actionsFor(c)} />}
                     </td>
                   </tr>
                 )
@@ -462,142 +467,184 @@ function DispatchCartons({ onDone }: { onDone: (d: Done) => void }) {
   }
 
   return (
-    <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-      <div className="glass-card space-y-3 p-4">
-        <div>
-          <label className="form-label">Sales order</label>
-          <SmartSelect className="form-input h-11" value={soId} onChange={(e) => void pickOrder(e.target.value)} aria-label="Sales order">
-            <option value="">{orders.length ? 'Pick the order to send…' : 'No open order'}</option>
-            {orders.map((o) => (
-              <option key={o.soId} value={o.soId} data-sub={[o.customer, o.packed ? `${o.packed} packed for it` : '', o.poRef ? `PO ${o.poRef}` : ''].filter(Boolean).join(' · ')}>
-                {o.soNumber}
-              </option>
-            ))}
-          </SmartSelect>
-        </div>
-        {soId && (
-          // The draft, for an inspector before dispatch: the order's cartons not yet sent.
-          <a className="btn-secondary h-8 w-fit" href={`/print/packing-list?soId=${soId}`} target="_blank" rel="noreferrer">
-            <Printer size={14} /> Print packing list
-          </a>
-        )}
-        {order && order.drafts.length > 0 && !load && (
-          <div className="flex flex-wrap items-center gap-2 text-sm">
-            <span className="text-muted-foreground">Being loaded:</span>
-            {order.drafts.map((d) => (
-              <button key={d.dcId} className="btn-secondary h-8" onClick={() => void openDraft(d.dcId)}>
-                {d.dcNumber} · {plural(d.cartons, 'carton', 'cartons')}
-                {d.loose ? ` + ${d.loose} loose` : ''}
-              </button>
-            ))}
-          </div>
-        )}
-        <Scanner onCode={(c) => void add(c)} busy={busy} placeholder={soId ? 'Scan a carton or a piece onto the challan' : 'Pick the order first'} />
-        {error && (
-          <p className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-400" role="alert">
-            <AlertTriangle size={16} className="mt-0.5 shrink-0" /> {error}
-          </p>
-        )}
-        {soId && (
-          <div className="space-y-1.5">
-            <p className="text-foreground text-sm font-medium">Or pick from the cartons for it ({available.length})</p>
-            {!available.length ? (
-              <p className="text-muted-foreground text-xs">No carton in the store holds only this order&apos;s items. Pack one on the Cartons tab.</p>
-            ) : (
-              <ul className="border-border divide-border max-h-72 divide-y overflow-y-auto rounded-lg border">
-                {available.map((c) => (
-                  <li key={c.id} className="flex items-center gap-2 px-3 py-2 text-sm">
-                    <div className="min-w-0 flex-1">
-                      <span className="font-mono font-semibold">{c.code}</span> <span className="text-muted-foreground">· {c.store.name} · {c.inside ?? c.pieces} pcs</span>
-                      <div className="text-muted-foreground truncate text-xs">{c.items.map((it) => `${it.code} ${it.colour ?? ''} ${sizesLine(it.sizes)}`).join(' | ')}</div>
-                    </div>
-                    <button className="btn-secondary h-8 shrink-0" disabled={busy} onClick={() => void add(c.code)} aria-label={`Load ${c.code}`}>
-                      Load
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
-        )}
-        {load && (
-          <div className="space-y-2 border-t border-border pt-3">
-            <div className="grid grid-cols-3 gap-2">
-              <input className="form-input h-10" placeholder="Vehicle no." value={vehicle} onChange={(e) => setVehicle(e.target.value)} aria-label="Vehicle number" />
-              <input className="form-input h-10" placeholder="LR no." value={lr} onChange={(e) => setLr(e.target.value)} aria-label="LR number" />
-              <input className="form-input h-10" placeholder="Transporter" value={transporter} onChange={(e) => setTransporter(e.target.value)} aria-label="Transporter" />
-            </div>
-            <button className="btn-primary h-12 w-full justify-center text-base" disabled={busy} onClick={() => void dispatch()}>
-              {busy ? <Loader2 size={18} className="animate-spin" /> : <Truck size={18} />}
-              Dispatch {plural(load.cartons.length, 'carton', 'cartons')}
-              {load.loose.length ? ` + ${load.loose.length} loose` : ''} on {load.dcNumber}
-            </button>
-            <p className="text-xs text-muted-foreground">The stock drops by exactly what is inside these cartons and the pieces scanned. Until then they stay in the store, held for this challan.</p>
-          </div>
-        )}
-      </div>
-
-      <div className="glass-card overflow-hidden p-0">
-        {load ? (
-          <>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border px-4 py-2 text-sm">
-              <span className="font-mono font-semibold text-foreground">{load.dcNumber}</span>
-              <span className="text-muted-foreground">
-                {order?.soNumber} · {order?.customer} · from {load.store?.name}
-              </span>
-              <span className="ml-auto font-bold text-foreground" aria-label="Loaded in all">
-                {plural(load.cartons.length, 'carton', 'cartons')}
-                {load.loose.length ? ` · ${load.loose.length} loose` : ''} · {load.pieces} pcs
-              </span>
-            </div>
-            <div className="flex flex-wrap gap-2 border-b border-border px-4 py-2">
-              {load.bySize.map((s) => (
-                <span key={s.code} className="rounded-lg border border-border bg-secondary px-2.5 py-1 text-sm">
-                  <span className="font-semibold">{s.code}</span> <span className="font-bold text-primary">× {s.qty}</span>
-                </span>
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+      <Section
+        icon={ScanLine}
+        title="Load the challan"
+        actions={
+          soId && (
+            // The draft, for an inspector before dispatch: the order's cartons not yet sent.
+            <a className="btn-secondary h-8" href={`/print/packing-list?soId=${soId}`} target="_blank" rel="noreferrer">
+              <Printer size={14} /> Print packing list
+            </a>
+          )
+        }
+      >
+        <div className="space-y-3">
+          <label className="block">
+            <span className="form-label">Sales order</span>
+            <SmartSelect className="form-input" value={soId} onChange={(e) => void pickOrder(e.target.value)} aria-label="Sales order">
+              <option value="">{orders.length ? 'Pick the order to send…' : 'No open order'}</option>
+              {orders.map((o) => (
+                <option key={o.soId} value={o.soId} data-sub={[o.customer, o.packed ? `${o.packed} packed for it` : '', o.poRef ? `PO ${o.poRef}` : ''].filter(Boolean).join(' · ')}>
+                  {o.soNumber}
+                </option>
+              ))}
+            </SmartSelect>
+          </label>
+          {order && order.drafts.length > 0 && !load && (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <span className="text-muted-foreground">Being loaded:</span>
+              {order.drafts.map((d) => (
+                <button key={d.dcId} className="btn-secondary h-8" onClick={() => void openDraft(d.dcId)}>
+                  {d.dcNumber} · {plural(d.cartons, 'carton', 'cartons')}
+                  {d.loose ? ` + ${d.loose} loose` : ''}
+                </button>
               ))}
             </div>
-            <ol className="divide-border divide-y" aria-label="Loaded on the challan">
+          )}
+          <Scanner onCode={(c) => void add(c)} busy={busy} placeholder={soId ? 'Scan a carton or a piece onto the challan' : 'Pick the order first'} />
+          {error && (
+            <p className="flex items-start gap-2 rounded-lg border border-red-500/40 bg-red-500/5 p-3 text-sm text-red-500" role="alert">
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" /> {error}
+            </p>
+          )}
+          {soId && (
+            <div className="space-y-1.5">
+              <p className="form-label">Or pick from the cartons for it ({available.length})</p>
+              {!available.length ? (
+                <p className="text-muted-foreground text-[13px]">No carton in the store holds only this order&apos;s items. Pack one on the Cartons tab.</p>
+              ) : (
+                <div className="border-border max-h-80 overflow-auto rounded-lg border">
+                  <table className="sheet-table w-full text-sm tabular-nums">
+                    <thead className="bg-secondary/60 text-muted-foreground sticky top-0 text-[11px] uppercase tracking-wide">
+                      <tr>
+                        <th className="px-3 py-2 text-left font-semibold">Carton</th>
+                        <th className="px-3 py-2 text-left font-semibold">Store</th>
+                        <th className="px-3 py-2 text-right font-semibold">Pcs</th>
+                        <th className="px-3 py-2">
+                          <span className="sr-only">Load</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {available.map((c) => (
+                        <tr key={c.id} className="border-border border-t">
+                          <td className="px-3 py-2">
+                            <span className="text-foreground font-mono font-semibold">{c.code}</span>
+                            <div className="text-muted-foreground truncate text-xs">{c.items.map((it) => `${it.code} ${it.colour ?? ''} ${sizesLine(it.sizes)}`).join(' | ')}</div>
+                          </td>
+                          <td className="px-3 py-2">{c.store.name}</td>
+                          <td className="text-foreground px-3 py-2 text-right font-semibold">{c.inside ?? c.pieces}</td>
+                          <td className="px-3 py-1.5 text-right">
+                            <button className="btn-secondary h-8" disabled={busy} onClick={() => void add(c.code)} aria-label={`Load ${c.code}`}>
+                              Load
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </Section>
+
+      <Section
+        icon={Truck}
+        title={load ? `On the challan · ${load.dcNumber}` : 'On the challan'}
+        actions={
+          load && (
+            <span className="text-foreground text-sm font-semibold tabular-nums" aria-label="Loaded in all">
+              {plural(load.cartons.length, 'carton', 'cartons')}
+              {load.loose.length ? ` · ${load.loose.length} loose` : ''} · {load.pieces} pcs
+            </span>
+          )
+        }
+      >
+        {load ? (
+          <div className="space-y-3">
+            <p className="text-muted-foreground text-[13px]">
+              {order?.soNumber} · {order?.customer} · from {load.store?.name}
+            </p>
+            {load.bySize.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {load.bySize.map((s) => (
+                  <span key={s.code} className="border-border bg-secondary rounded-lg border px-2.5 py-1 text-sm tabular-nums">
+                    <span className="font-semibold">{s.code}</span> <span className="text-primary font-bold">× {s.qty}</span>
+                  </span>
+                ))}
+              </div>
+            )}
+            <ol className="border-border divide-border divide-y rounded-lg border" aria-label="Loaded on the challan">
               {load.cartons.map((c) => (
-                <li key={c.id} className="flex items-start gap-3 px-4 py-2 text-sm">
-                  <span className="bg-secondary text-foreground mt-0.5 inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 text-xs font-bold" title="Carton number on the packing list">
+                <li key={c.id} className="grid grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-center gap-3 px-3 py-2 text-sm">
+                  <span className="bg-secondary text-foreground inline-flex h-7 w-7 items-center justify-center rounded-md text-xs font-bold tabular-nums" title="Carton number on the packing list">
                     {c.n}
-                  </span>{' '}
-                  <div className="min-w-0 flex-1">
-                    <span className="font-mono font-semibold">{c.code}</span> <span className="text-muted-foreground">· {c.inside ?? c.pieces} pcs</span>
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-foreground font-mono font-semibold">{c.code}</div>
                     {c.items.map((it) => (
-                      <div key={`${it.itemId}|${it.grade}`} className="text-muted-foreground text-xs">
+                      <div key={`${it.itemId}|${it.grade}`} className="text-muted-foreground truncate text-xs">
                         {it.style} · {it.code} {it.colour ?? it.name}
                         {it.grade === 'B' ? ' (B)' : ''} · {sizesLine(it.sizes.map((s) => ({ code: s.code, qty: s.inside ?? s.qty })).filter((s) => s.qty > 0))}
                       </div>
                     ))}
                   </div>
-                  <button className="btn-ghost p-1.5" disabled={busy} onClick={() => void takeOff(c.id)} aria-label={`Take ${c.code} off`}>
+                  <span className="text-foreground font-semibold tabular-nums">{c.inside ?? c.pieces} pcs</span>
+                  <button className="btn-ghost h-8 px-2" disabled={busy} onClick={() => void takeOff(c.id)} aria-label={`Take ${c.code} off`}>
                     <X size={15} />
                   </button>
                 </li>
               ))}
               {load.loose.map((g) => (
-                <li key={g.id} className="flex items-start gap-3 px-4 py-2 text-sm">
-                  <span className="badge-neutral mt-0.5 shrink-0 text-xs">Loose</span>{' '}
-                  <div className="min-w-0 flex-1">
-                    <span className="font-mono font-semibold">{g.code}</span>
-                    <div className="text-muted-foreground text-xs">
+                <li key={g.id} className="grid grid-cols-[2rem_minmax(0,1fr)_auto_auto] items-center gap-3 px-3 py-2 text-sm">
+                  <span className="badge-neutral justify-self-start text-[10px]">Loose</span>
+                  <div className="min-w-0">
+                    <div className="text-foreground truncate font-mono font-semibold">{g.code}</div>
+                    <div className="text-muted-foreground truncate text-xs">
                       {g.what} · {g.size}
                       {g.grade === 'B' ? ' (B)' : ''}
                     </div>
                   </div>
-                  <button className="btn-ghost p-1.5" disabled={busy} onClick={() => void takePieceOff(g.id)} aria-label={`Take ${g.code} off`}>
+                  <span className="text-foreground font-semibold tabular-nums">1 pc</span>
+                  <button className="btn-ghost h-8 px-2" disabled={busy} onClick={() => void takePieceOff(g.id)} aria-label={`Take ${g.code} off`}>
                     <X size={15} />
                   </button>
                 </li>
               ))}
             </ol>
-          </>
+            <div className="border-border space-y-3 border-t pt-3">
+              <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+                <label className="block min-w-0">
+                  <span className="form-label">Vehicle no.</span>
+                  <input className="form-input" value={vehicle} onChange={(e) => setVehicle(e.target.value)} aria-label="Vehicle number" placeholder="Optional" />
+                </label>
+                <label className="block min-w-0">
+                  <span className="form-label">LR no.</span>
+                  <input className="form-input" value={lr} onChange={(e) => setLr(e.target.value)} aria-label="LR number" placeholder="Optional" />
+                </label>
+                <label className="block min-w-0">
+                  <span className="form-label">Transporter</span>
+                  <input className="form-input" value={transporter} onChange={(e) => setTransporter(e.target.value)} aria-label="Transporter" placeholder="Optional" />
+                </label>
+              </div>
+              <div className="flex flex-wrap items-center justify-end gap-3">
+                <p className="text-muted-foreground mr-auto max-w-md text-xs">The stock drops by exactly what is inside these cartons and the pieces scanned. Until then they stay in the store, held for this challan.</p>
+                <button className="btn-primary" disabled={busy} onClick={() => void dispatch()}>
+                  {busy ? <Loader2 size={15} className="animate-spin" /> : <Truck size={15} />}
+                  Dispatch {plural(load.cartons.length, 'carton', 'cartons')}
+                  {load.loose.length ? ` + ${load.loose.length} loose` : ''} on {load.dcNumber}
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
-          <p className="p-10 text-center text-muted-foreground">Pick the order, then scan or pick each carton (or a loose piece) as it is loaded. The first one starts the challan.</p>
+          <p className="text-muted-foreground py-8 text-center text-sm">Pick the order, then scan or pick each carton (or a loose piece) as it is loaded. The first one starts the challan.</p>
         )}
-      </div>
+      </Section>
     </div>
   )
 }

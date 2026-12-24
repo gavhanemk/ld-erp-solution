@@ -1,9 +1,10 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { Link2, Loader2, Save, X } from 'lucide-react'
+import { ClipboardList, Link2, Loader2, Save, X } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { Section } from '@/components/purchase/Section'
 import type { BuyerLabelData } from './buyerLabels'
 
 /** The longest scan saved: longer is refused with a message, never cut off. */
@@ -78,6 +79,7 @@ export function LinkBuyerStickersDialog({
     }
   }
 
+  // In the purchase windows' look (owner, 24 Dec 2026).
   return (
     <FormFrame
       icon={Link2}
@@ -86,43 +88,64 @@ export function LinkBuyerStickersDialog({
       onClose={onClose}
       busy={busy}
       error={error}
-      width="max-w-3xl"
+      width="max-w-4xl"
       layer="z-[60]"
+      sheet
+      primaryInHeader={false}
       primary={
         <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy}>
-          {busy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save {filled.length ? filled.length : ''}
+          {busy ? <Loader2 size={15} className="animate-spin" /> : <Save size={15} />} Save{filled.length ? ` · ${filled.length} ${filled.length === 1 ? 'sticker' : 'stickers'}` : ''}
         </button>
       }
       footer={
         <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
-          Close
+          Cancel
         </button>
       }
-      footerNote={filled.length ? `${filled.length} ${filled.length === 1 ? 'sticker' : 'stickers'} to link` : 'Each sticker scanned stands for its colour and size from then on'}
+      footerNote="Each sticker scanned stands for its colour and size from then on"
     >
-      <div className="space-y-3">
-        <p className="text-muted-foreground text-xs">
-          {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
-          {user ? ` · linked by ${user}` : ''}
-        </p>
+      <Section icon={ClipboardList} title="Details">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+          <label className="block min-w-0">
+            <span className="form-label">Date</span>
+            <input className="form-input" value={new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} readOnly aria-label="Date" />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Linked by</span>
+            <input className="form-input" value={user ?? '—'} readOnly aria-label="Linked by" />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Customer</span>
+            <input className="form-input" value={data.customer.name} readOnly aria-label="Customer" />
+          </label>
+        </div>
+      </Section>
+      <Section icon={Link2} title="Their stickers" actions={<span className="text-muted-foreground text-[13px]">A scanner&apos;s Enter moves to the next row</span>}>
         <div className="border-border overflow-x-auto rounded-lg border">
-          <table className="data-table table-compact w-full">
-            <thead>
-              <tr className="bg-secondary">
-                <th>Colour</th>
-                <th>Item</th>
-                <th>Size</th>
-                <th>Already saved</th>
-                <th>Scan one sticker</th>
+          <table className="sheet-table w-full min-w-[640px] table-fixed text-sm">
+            <colgroup>
+              <col className="w-[20%]" />
+              <col className="w-[20%]" />
+              <col className="w-[9%]" />
+              <col className="w-[24%]" />
+              <col />
+            </colgroup>
+            <thead className="bg-secondary/60 text-muted-foreground text-[11px] uppercase tracking-wide">
+              <tr>
+                <th className="px-3 py-2 text-left font-semibold">Colour</th>
+                <th className="px-3 py-2 text-left font-semibold">Item</th>
+                <th className="px-3 py-2 text-left font-semibold">Size</th>
+                <th className="px-3 py-2 text-left font-semibold">Already saved</th>
+                <th className="px-3 py-2 text-left font-semibold">Scan one sticker</th>
               </tr>
             </thead>
             <tbody>
               {rows.map((r, i) => (
-                <tr key={r.key}>
-                  <td className="whitespace-nowrap">{r.line.color}</td>
-                  <td className="whitespace-nowrap font-mono text-xs">{r.line.itemCode}</td>
-                  <td className="whitespace-nowrap font-semibold">{r.size.code}</td>
-                  <td className="text-muted-foreground font-mono text-[11px]">
+                <tr key={r.key} className="border-border border-t">
+                  <td className="text-foreground truncate px-3 py-2">{r.line.color}</td>
+                  <td className="truncate px-3 py-2 font-mono text-xs">{r.line.itemCode}</td>
+                  <td className="text-foreground px-3 py-2 font-semibold">{r.size.code}</td>
+                  <td className="px-3 py-2 font-mono text-[12px]">
                     {r.size.saved?.length ? (
                       <span className="flex flex-wrap gap-1">
                         {r.size.saved.map((b) => (
@@ -141,15 +164,15 @@ export function LinkBuyerStickersDialog({
                         ))}
                       </span>
                     ) : (
-                      '—'
+                      <span className="text-muted-foreground font-sans">—</span>
                     )}
                   </td>
-                  <td>
+                  <td className="px-3 py-1.5">
                     <input
                       ref={(el) => {
                         boxes.current[i] = el
                       }}
-                      className="form-input h-8 w-56 font-mono text-xs"
+                      className="form-input h-8 font-mono"
                       value={typed[r.key] ?? ''}
                       placeholder="Scan their barcode"
                       autoComplete="off"
@@ -167,7 +190,7 @@ export function LinkBuyerStickersDialog({
             </tbody>
           </table>
         </div>
-      </div>
+      </Section>
     </FormFrame>
   )
 }

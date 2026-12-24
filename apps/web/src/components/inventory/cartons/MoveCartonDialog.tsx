@@ -1,15 +1,19 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { ArrowRightLeft, Loader2 } from 'lucide-react'
+import { ArrowRightLeft, ClipboardList, Loader2, Warehouse } from 'lucide-react'
 import { api, ApiError, currentUser } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { SmartSelect } from '@/components/ui/SmartSelect'
+import { Section } from '@/components/purchase/Section'
+import { CheckPanel } from './CheckPanel'
 import type { Carton } from './cartonTypes'
+
+const todayText = () => new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
 
 /**
  * A carton moved whole to another store, without opening it (barcodes Phase 3, §8.5): what is still inside moves
- * store with it; pieces already taken out stay where they are.
+ * store with it; pieces already taken out stay where they are. In the purchase windows' look (owner, 24 Dec 2026).
  */
 export function MoveCartonDialog({ carton, onClose, onDone }: { carton: Carton; onClose: () => void; onDone: (message: string) => void }) {
   const [stores, setStores] = useState<Array<{ id: string; name: string }>>([])
@@ -51,7 +55,9 @@ export function MoveCartonDialog({ carton, onClose, onDone }: { carton: Carton; 
       onClose={onClose}
       busy={busy}
       error={error}
-      width="max-w-xl"
+      width="max-w-2xl"
+      sheet
+      primaryInHeader={false}
       primary={
         preview ? (
           <button type="button" className="btn-primary" onClick={() => void save()} disabled={busy}>
@@ -70,7 +76,7 @@ export function MoveCartonDialog({ carton, onClose, onDone }: { carton: Carton; 
             }}
             disabled={busy}
           >
-            <ArrowRightLeft size={15} /> Move
+            <ArrowRightLeft size={15} /> Move carton · {inside} pcs
           </button>
         )
       }
@@ -81,13 +87,43 @@ export function MoveCartonDialog({ carton, onClose, onDone }: { carton: Carton; 
       }
       footerNote="It stays sealed; its pieces move store with it"
     >
-      <div className="space-y-3">
-        <p className="text-muted-foreground text-sm">
-          {new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
-          {who ? ` · ${who}` : ''}
-        </p>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label className="block">
+      <Section icon={ClipboardList} title="Details">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
+          <label className="block min-w-0">
+            <span className="form-label">Date</span>
+            <input className="form-input" value={todayText()} readOnly aria-label="Date" />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Moved by</span>
+            <input className="form-input" value={who ?? '—'} readOnly aria-label="Moved by" />
+          </label>
+          <label className="block min-w-0">
+            <span className="form-label">Note</span>
+            <input className="form-input" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
+          </label>
+        </div>
+      </Section>
+
+      {preview && (
+        <CheckPanel
+          facts={[
+            ['Carton', <span key="c" className="font-mono">{carton.code}</span>],
+            ['Pieces', `${inside} pcs`],
+            ['From', carton.store.name],
+            ['To', toName],
+          ]}
+          onBack={() => setPreview(false)}
+          busy={busy}
+        />
+      )}
+
+      <Section icon={Warehouse} title="Where it goes">
+        <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
+          <label className="block min-w-0">
+            <span className="form-label">From store</span>
+            <input className="form-input" value={carton.store.name} readOnly aria-label="From store" />
+          </label>
+          <label className="block min-w-0">
             <span className="form-label">To store</span>
             <SmartSelect
               className="form-input"
@@ -106,23 +142,8 @@ export function MoveCartonDialog({ carton, onClose, onDone }: { carton: Carton; 
               ))}
             </SmartSelect>
           </label>
-          <label className="block">
-            <span className="form-label">Note</span>
-            <input className="form-input" value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} placeholder="Optional" />
-          </label>
         </div>
-        {preview && (
-          <div className="border-primary/40 bg-primary/5 rounded-lg border p-3 text-sm" role="status">
-            <p className="text-foreground font-semibold">Check before saving</p>
-            <p className="text-muted-foreground mt-1">
-              {carton.code} and its {inside} pcs move from {carton.store.name} to {toName}.
-            </p>
-            <button type="button" className="btn-ghost mt-2" onClick={() => setPreview(false)} disabled={busy}>
-              Back
-            </button>
-          </div>
-        )}
-      </div>
+      </Section>
     </FormFrame>
   )
 }

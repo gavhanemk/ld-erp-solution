@@ -6,6 +6,7 @@ import { api, ApiError } from '@/lib/api'
 import { cn, newRequestId } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
+import { CheckPanel } from './CheckPanel'
 import { StepInput } from '@/components/ui/StepInput'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { BundleScanBox, type ScannedBundle } from '@/components/production/floor/BundleScanBox'
@@ -296,32 +297,22 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
           )}
 
           {preview && !closed && (
-            <div className="border-primary/40 bg-primary/5 rounded-xl border px-4 py-3" role="status">
-              <div className="flex flex-wrap items-center gap-2">
-                <p className="text-foreground mr-auto text-sm font-semibold">Check before closing</p>
-                <button type="button" className="btn-ghost h-8" onClick={() => setPreview(false)} disabled={busy}>
-                  Back to the carton
-                </button>
-              </div>
-              <dl className="mt-2 grid grid-cols-2 gap-x-6 gap-y-2 text-sm sm:grid-cols-3 lg:grid-cols-6">
-                {(
-                  [
-                    ['Carton', `${nextPosition} of the order`],
-                    ['Grade', grade],
-                    ['Pieces', `${total} pcs`],
-                    ['Kind', kind ?? '—'],
-                    ['Tags', tagWord],
-                    ['Weight', weights || '—'],
-                  ] as const
-                ).map(([k, v]) => (
-                  <div key={k} className="min-w-0">
-                    <dt className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wide">{k}</dt>
-                    <dd className="text-foreground truncate font-medium">{v}</dd>
-                  </div>
-                ))}
-              </dl>
-              <p className="text-muted-foreground mt-2 text-[13px]">{lines.map((x) => `${x.line.itemCode ?? x.line.color} ${x.size.code} × ${x.n}`).join(' · ')}</p>
-            </div>
+            <CheckPanel
+              title="Check before closing"
+              facts={[
+                ['Carton', `${nextPosition} of the order`],
+                ['Grade', grade],
+                ['Pieces', `${total} pcs`],
+                ['Kind', kind ?? '—'],
+                ['Tags', tagWord],
+                ['Weight', weights || '—'],
+              ]}
+              onBack={() => setPreview(false)}
+              backLabel="Back to the carton"
+              busy={busy}
+            >
+              {lines.map((x) => `${x.line.itemCode ?? x.line.color} ${x.size.code} × ${x.n}`).join(' · ')}
+            </CheckPanel>
           )}
 
           <Section
