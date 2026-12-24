@@ -421,10 +421,10 @@ function Figure({ value, label }: { value: number; label: string }) {
   )
 }
 
-/** An on/off switch. */
 /** Why a customer-brand or job-work order's switch stays off (23 Dec 2026, the owner). */
 const NOT_OURS = "Customer's brand or job work: the customer's stickers, not our tags."
 
+/** An on/off switch. */
 function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) {
   return (
     <button

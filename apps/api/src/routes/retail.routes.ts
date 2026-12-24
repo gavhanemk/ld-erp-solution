@@ -7,8 +7,8 @@ import { writeAuditLog } from '../lib/audit'
 import { barcodesFor, skuKey } from '../services/barcode.service'
 
 /*
- * A style's retail barcodes: every colour and size of it, its EAN-13 and the
- * MRP a size carries when it differs from the style's.
+ * A style's MRP by size: every colour and size of it, and the MRP a size carries when it differs from the style's.
+ * Each size's row keeps the hidden number it was given (no GS1 barcode is shown or printed since 23 Dec 2026).
  */
 
 const router = Router()

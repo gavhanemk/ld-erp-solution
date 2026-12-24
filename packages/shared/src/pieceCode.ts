@@ -19,12 +19,14 @@ export function cleanCodePart(s: string | null | undefined): string {
  * The migration 20261223130000 fills existing styles by these same rules.
  */
 export function productCodeFor(styleCode: string, takeOff: readonly string[], taken: ReadonlySet<string>): string {
-  const whole = styleCode
-    .toUpperCase()
-    .replace(/\s+/g, '')
-    .replace(/[^A-Z0-9-]/g, '')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
+  // A code of only punctuation cleans to nothing: a fixed word then, never an empty part (LDCM--2-…).
+  const whole =
+    styleCode
+      .toUpperCase()
+      .replace(/\s+/g, '')
+      .replace(/[^A-Z0-9-]/g, '')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'STYLE'
   const dash = whole.indexOf('-')
   const front = dash > 0 ? whole.slice(0, dash) : ''
   const short = front && takeOff.some((t) => t.toUpperCase() === front) ? whole.slice(dash + 1) : whole

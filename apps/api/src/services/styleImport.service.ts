@@ -324,7 +324,7 @@ export async function runImport(plans: Resolved[]) {
       for (const p of plans) {
         if (!p.create) continue
         // Coded under the brand of ours it belongs to, with its product code made once (lib/productCode).
-        const inHouseBrandId = await resolveInHouseBrand(tx, { brandId: p.create.brandId as string | null | undefined }, null)
+        const inHouseBrandId = await resolveInHouseBrand(tx, { brandId: p.create.brandId as string | null | undefined, brandType: p.create.brandType as string | null | undefined }, null)
         const s = await tx.style.create({
           data: { ...p.create, inHouseBrandId } as Parameters<typeof tx.style.create>[0]['data'],
           select: { id: true, code: true, name: true },

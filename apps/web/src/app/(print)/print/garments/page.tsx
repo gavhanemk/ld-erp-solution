@@ -183,8 +183,8 @@ const money = (n: number) => n.toLocaleString('en-IN', { minimumFractionDigits: 
 
 /**
  * The retail tag a customer reads in the shop: brand, style, colour and size,
- * the MRP inclusive of all taxes, the EAN-13 the billing counter scans, the
- * piece's own QR for the warehouse, and the lines the law asks for — month
+ * the MRP inclusive of all taxes, the piece's own code and its QR (our own codes, no GS1 EAN since 23 Dec 2026),
+ * and the lines the law asks for — month
  * and year of manufacture, country of origin, net quantity, who made and sells
  * it, and where to complain — with the wash-care symbols.
  */
@@ -578,7 +578,7 @@ function Labels() {
             ))}
           </select>
         </label>
-        {/* The retail tag has its own barcode, the EAN-13 the billing counter scans; the full-detail tag carries both codes. */}
+        {/* The shop tag and the full-detail tag carry the piece's own code and QR; this choice is for the plain tags. */}
         {!retail && !detail && !standard && (
           <label>
             Codes

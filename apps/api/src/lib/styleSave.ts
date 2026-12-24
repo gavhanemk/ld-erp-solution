@@ -52,8 +52,8 @@ export async function prepareStyleInput(
   const inHouse = () =>
     resolveInHouseBrand(
       db,
-      { brandId: data.brandId as string | null | undefined, inHouseBrandId: data.inHouseBrandId as string | null | undefined },
-      before ? { brandId: before.brandId as string | null, inHouseBrandId: before.inHouseBrandId as string | null } : null,
+      { brandId: data.brandId as string | null | undefined, inHouseBrandId: data.inHouseBrandId as string | null | undefined, brandType: data.brandType as string | null | undefined },
+      before ? { brandId: before.brandId as string | null, inHouseBrandId: before.inHouseBrandId as string | null, brandType: before.brandType as string | null } : null,
     )
   if (typeof data.brandId === 'string' && data.brandId) {
     const brand = await db.brand.findUnique({ where: { id: data.brandId }, select: { type: true, isActive: true } })

@@ -1465,9 +1465,10 @@ export async function linkMoToOrder(tx: Prisma.TransactionClient, moId: string, 
   // A customer's brand on the sales order comes with it, as it does on an order made from that sales order; our
   // tags follow: switched off, or the link refused once its pieces carry them (garment.service applyTagRule).
   const theirs = (await tx.salesOrder.findUnique({ where: { id: so.id }, select: { outsideBrandId: true } }))?.outsideBrandId ?? null
+  let tags: 'ON' | 'OFF' | null = null
   if (theirs && !mo.outsideBrandId) {
     await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { outsideBrandId: theirs } })
-    await applyTagRule(tx, mo.id, ownBrandOrder(mo))
+    tags = await applyTagRule(tx, mo.id, ownBrandOrder(mo))
   }
   // Still a draft, it takes the order's brand's prefix too.
   await rebrandDraftMos(tx, { id: mo.id }, so.brandId)
@@ -1475,7 +1476,7 @@ export async function linkMoToOrder(tx: Prisma.TransactionClient, moId: string, 
   const kept = await tx.garment.updateMany({ where: { moId: mo.id, soId: null, status: { in: ['IN_STOCK', 'PACKED'] } }, data: { soId: so.id } })
   if (mo.status !== 'DRAFT') await tx.salesOrder.updateMany({ where: { id: so.id, status: 'CONFIRMED' }, data: { status: 'IN_PRODUCTION' } })
   const extra = matched.reduce((t, { l, line }) => t + Math.max(0, l.totalQty - line.remaining), 0)
-  return { mo, so, kept: kept.count, extra, brandChanged: mo.brandId !== so.brandId, brand: so.brand.name }
+  return { mo, so, kept: kept.count, extra, brandChanged: mo.brandId !== so.brandId, brand: so.brand.name, tags }
 }
 
 /**
@@ -1489,12 +1490,14 @@ router.post('/orders/:id/link', requirePermission(MODULE, 'edit'), async (req: A
   const { soId } = z.object({ soId: z.string().min(1, 'Pick the sales order') }).parse(req.body)
   const out = await prisma.$transaction((tx) => linkMoToOrder(tx, req.params.id, soId), { timeout: 30_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: out.mo.id, after: { linkedTo: out.so.soNumber, garmentsKept: out.kept } })
+  if (out.tags) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: out.mo.id, after: { tagGarments: out.tags === 'ON' } })
   res.json({
     success: true,
     message:
       `${out.mo.moNumber} is now made for ${out.so.soNumber} (${out.so.customer.name})` +
       `${out.brandChanged ? `, under ${out.brand}` : ''}` +
       `${out.kept ? `; ${out.kept} ${out.kept === 1 ? 'piece' : 'pieces'} already tagged kept for it` : ''}` +
+      `${out.tags === 'OFF' ? "; garment tags switched off (the order's customer brand)" : ''}` +
       `${out.extra ? `. ${out.extra.toLocaleString('en-IN')} pcs more than the order still needs go to stock` : ''}.`,
   })
 })

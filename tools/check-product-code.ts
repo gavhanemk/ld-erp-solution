@@ -48,6 +48,9 @@ function pure() {
   is('cleans odd style codes: spaces and a slash', productCodeFor('sh 2701/a', [], new Set()), 'SH2701A')
   is('cleans odd style codes: no dash at all', productCodeFor('RTAA00140', ['LDCM'], new Set()), 'RTAA00140')
   is('cleans odd style codes: doubled and loose dashes', productCodeFor('--LDCM--SH--2701-', ['LDCM'], new Set()), 'SH-2701')
+  // Phase 1 review: a code of only punctuation cleaned to nothing (LDCM--2-…); a fixed word instead.
+  is('a style code of only punctuation takes a fixed word', productCodeFor('-- / --', [], new Set()), 'STYLE')
+  is('a second such style: STYLE-2', productCodeFor('///', [], new Set(['STYLE'])), 'STYLE-2')
   is('cleanCodePart: a size typed loosely', cleanCodePart(' 2xl '), '2XL')
   is('cleanCodePart: nothing', cleanCodePart(null), '')
 
@@ -67,7 +70,7 @@ function pure() {
 async function database() {
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
-  if (!['lderp_restore_thread_test', 'lderp_demo'].includes(db)) {
+  if (!['lderp_restore_thread_test', 'lderp_restore_picker_test', 'lderp_demo'].includes(db)) {
     console.error(`Refusing to run: ${db} is not a test copy.`)
     process.exitCode = 2
     return
@@ -141,6 +144,9 @@ async function database() {
           [`an edit sending nothing keeps ${ours.name}`, {}, { brandId: outside.id, inHouseBrandId: ours.id }, ours.id],
           [`an edit sending none → ${def.name}`, { inHouseBrandId: null }, { brandId: outside.id, inHouseBrandId: ours.id }, def.id],
         ]
+        // Phase 1 review: a style saved with one of our brand types but no Brand (older data) takes that type's brand.
+        const typed = await tx.brand.findFirst({ where: { type: 'LD_COTTON_MILLS', isActive: true }, orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }], select: { id: true, name: true } })
+        if (typed) rules.push([`no Brand, brand type LD Cotton Mills → ${typed.name}`, { brandType: 'LD_COTTON_MILLS' }, null, typed.id])
         for (const [label, data, was, want] of rules) {
           const got = lib ? await lib.resolveInHouseBrand(tx, data, was) : null
           check(`In-house brand rules: ${label}`, got === want, got)

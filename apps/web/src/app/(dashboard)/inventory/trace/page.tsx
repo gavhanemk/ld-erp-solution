@@ -112,6 +112,8 @@ function TraceScreen() {
   const [error, setError] = useState<string | null>(null)
   const [recent, setRecent] = useState<Recent[]>([])
   const boxRef = useRef<HTMLDivElement>(null)
+  // A piece read while deciding what a typed code is: opened from this, not read again.
+  const readAhead = useRef<{ url: string; body: unknown } | null>(null)
 
   // The filters live in the address, so Back from a piece comes back to the same list.
   const [options, setOptions] = useState<FilterOptions | null>(null)
@@ -202,8 +204,13 @@ function TraceScreen() {
     setHits(null)
     if (looksLikeGarment(q)) {
       // A piece opens at once; a code shaped like one that no piece has (a customer's barcode) is searched instead.
-      const piece = await api.get(urlOf({ kind: 'g', id: q })).then(
-        () => true,
+      const url = urlOf({ kind: 'g', id: q })
+      const piece = await api.get<{ data: unknown }>(url).then(
+        (r) => {
+          // Kept for the opening below, so the piece is not read a second time.
+          readAhead.current = { url, body: r.data }
+          return true
+        },
         (err) => !(err instanceof ApiError && err.status === 404),
       )
       if (piece) return open({ kind: 'g', id: q })
@@ -232,8 +239,10 @@ function TraceScreen() {
     let live = true
     setLoading(true)
     setError(null)
-    api
-      .get<{ data: unknown }>(urlOf(target))
+    const url = urlOf(target)
+    const ahead = readAhead.current?.url === url ? readAhead.current.body : undefined
+    readAhead.current = null
+    ;(ahead !== undefined ? Promise.resolve({ data: ahead }) : api.get<{ data: unknown }>(url))
       .then((r) => {
         if (!live) return
         const l = { kind: target.kind, body: r.data } as Loaded
@@ -391,7 +400,7 @@ function TraceScreen() {
         <div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-3">
             {[
-              { icon: ScanLine, title: 'Scan a tag', text: 'Every garment’s own code — LDCM-SH-2701-BL-M-2612-000457 — from its QR or barcode. See where that piece is and everything it went through, from cutting to the customer.' },
+              { icon: ScanLine, title: 'Scan a tag', text: 'Every garment’s own code — LDCM-SH-2701-BL-M-000457 — from its QR or barcode. See where that piece is and everything it went through, from cutting to the customer.' },
               { icon: ClipboardList, title: 'Look up an order', text: 'Our order or MO number, the buyer’s PO, a challan or a finished-goods receipt. See every step’s progress, every piece, and every date.' },
               { icon: User, title: 'A customer or a style', text: 'All their orders and how far each has got, or every order a style was made on and where its pieces are.' },
             ].map((t) => (

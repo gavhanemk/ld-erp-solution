@@ -22,7 +22,7 @@ export const STICKER_PATH = '/s/'
 export type CodeShape = 'PACKAGE' | 'GARMENT' | 'CARTON' | 'RETAIL' | 'ANY'
 
 export interface Resolved {
-  /** The code as the lookup will use it: PK-0057, LDCM-SH-2701-BL-M-2612-000457, CT-0012, or the text tidied. */
+  /** The code as the lookup will use it: PK-0057, LDCM-SH-2701-BL-M-000457, CT-0012, or the text tidied. */
   code: string
   shape: CodeShape
   /** What was scanned or typed, trimmed: kept for messages and for barcodes stored as typed. */

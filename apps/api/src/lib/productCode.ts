@@ -27,13 +27,23 @@ export async function defaultInHouseBrand(db: Db): Promise<{ id: string; code: s
  */
 export async function resolveInHouseBrand(
   db: Db,
-  data: { brandId?: string | null; inHouseBrandId?: string | null },
-  before?: { brandId?: string | null; inHouseBrandId?: string | null } | null,
+  data: { brandId?: string | null; inHouseBrandId?: string | null; brandType?: string | null },
+  before?: { brandId?: string | null; inHouseBrandId?: string | null; brandType?: string | null } | null,
 ): Promise<string> {
   const brandId = data.brandId ?? before?.brandId
   if (brandId) {
     const brand = await db.brand.findUnique({ where: { id: brandId }, select: { id: true, type: true } })
     if (brand && brand.type !== 'CUSTOM') return brand.id
+  }
+  // Saved with one of our brand types but no Brand (older data): that type's brand, not the default.
+  const type = brandId ? null : (data.brandType ?? before?.brandType)
+  if (!data.inHouseBrandId && type && type !== 'CUSTOM') {
+    const own = await db.brand.findFirst({
+      where: { type: type as 'LD_COTTON_MILLS' | 'VHAGAR', isActive: true },
+      orderBy: [{ isDefault: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+      select: { id: true },
+    })
+    if (own) return own.id
   }
   if (data.inHouseBrandId) {
     const picked = await db.brand.findUnique({ where: { id: data.inHouseBrandId }, select: { id: true, name: true, type: true } })
@@ -52,9 +62,9 @@ export async function resolveInHouseBrand(
  * when that is one of ours, else the default — the same rule as a save (resolveInHouseBrand). Kept from then on.
  */
 export async function ensureInHouseBrand(tx: Prisma.TransactionClient, styleId: string): Promise<{ id: string; code: string | null }> {
-  const style = await tx.style.findUniqueOrThrow({ where: { id: styleId }, select: { brandId: true, inHouseBrand: { select: { id: true, code: true } } } })
+  const style = await tx.style.findUniqueOrThrow({ where: { id: styleId }, select: { brandId: true, brandType: true, inHouseBrand: { select: { id: true, code: true } } } })
   if (style.inHouseBrand) return style.inHouseBrand
-  const id = await resolveInHouseBrand(tx, { brandId: style.brandId }, null)
+  const id = await resolveInHouseBrand(tx, { brandId: style.brandId, brandType: style.brandType }, null)
   const saved = await tx.style.update({ where: { id: styleId }, data: { inHouseBrandId: id }, select: { inHouseBrand: { select: { id: true, code: true } } } })
   return saved.inHouseBrand ?? { id, code: null }
 }
@@ -64,6 +74,10 @@ export async function ensureInHouseBrand(tx: Prisma.TransactionClient, styleId: 
  * without one (seed data, older tools) get theirs the first time it is needed.
  */
 export async function ensureProductCode(tx: Prisma.TransactionClient, styleId: string): Promise<string> {
+  // A style that has its code (nearly always) is read without waiting, so two people tagging different orders do not
+  // queue behind each other; only one without a code takes the lock, and reads again under it.
+  const had = await tx.style.findUniqueOrThrow({ where: { id: styleId }, select: { productCode: true } })
+  if (had.productCode) return had.productCode
   // One at a time, so two styles saved together never take the same code.
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('style-product-code'))`
   const style = await tx.style.findUniqueOrThrow({ where: { id: styleId }, select: { code: true, productCode: true } })

@@ -155,6 +155,13 @@ async function main() {
         check('4c. Read off its QR link too', link?.kind === 'GARMENT' && link.code === code, link)
         check('4d. The piece is shown with its colour and size', JSON.stringify(found?.details ?? []).includes(String(A.color)) && JSON.stringify(found?.details ?? []).includes(S1.code), found?.details)
         check('4e. Every code counts as a piece code', [...a1b, ...a2, ...b1, ...moved].every((c) => isGarmentCode(c)))
+        // Phase 1 review: a tag printed before the month left the code still scans as a piece.
+        check('4f. An old tag with the month (LDCM-SH-2701-BL-M-2612-000457) still counts as a piece code', isGarmentCode('LDCM-SH-2701-BL-M-2612-000457') && isGarmentCode('ldcm-sh-2701-bl-m-2612-000457'))
+        // Phase 1 review: the stock count says "a garment tag" only for a code a piece really has.
+        const { realPieces } = await import('../apps/api/src/services/stockCount.service')
+        const real = a1b[0]
+        const seen = await realPieces(tx, [{ code: real.toLowerCase(), result: 'UNKNOWN' }, { code: 'LDCM-ZZ-NOT-2612-123456', result: 'UNKNOWN' }])
+        check(`4g. Stock count: ${real} is a garment tag; LDCM-ZZ-NOT-2612-123456 (shaped like one, no such piece) is not`, seen.has(real) && !seen.has('LDCM-ZZ-NOT-2612-123456'), [...seen])
 
         // 4f. Lookup falls back: shaped like a piece's code, but a customer's barcode on a package.
         const pkgs = await tx.stockPackage.findMany({ select: { id: true, code: true }, orderBy: { code: 'asc' }, take: 2 })

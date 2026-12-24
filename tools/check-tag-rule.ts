@@ -39,7 +39,7 @@ async function refusal(run: () => Promise<unknown>): Promise<{ code?: string; me
 
 async function main() {
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
-  if (!['lderp_restore_thread_test', 'lderp_demo'].includes(db)) {
+  if (!['lderp_restore_thread_test', 'lderp_restore_picker_test', 'lderp_demo'].includes(db)) {
     console.error(`Refusing to run: ${db} is not a test copy.`)
     process.exitCode = 2
     return
@@ -60,7 +60,7 @@ async function main() {
   const mosBefore = await prisma.manufacturingOrder.count()
   const { setTagGarments, applyTagRule, generateGarments } = garments as typeof garments & {
     setTagGarments?: (tx: unknown, moId: string, on: boolean) => Promise<unknown>
-    applyTagRule?: (tx: unknown, moId: string, wasOwn: boolean) => Promise<void>
+    applyTagRule?: (tx: unknown, moId: string, wasOwn: boolean) => Promise<'ON' | 'OFF' | null | void>
   }
   const missing = async () => {
     throw Object.assign(new Error('not written yet'), { code: 'MISSING' })
@@ -93,8 +93,13 @@ async function main() {
         // Changing an order's brand.
         const plain = await order({})
         await tx.manufacturingOrder.update({ where: { id: plain.id }, data: { tagGarments: true, outsideBrandId: outside.id } })
-        await (applyTagRule ?? missing)(tx, plain.id, true).catch((e: Error) => console.log(`  (${e.message})`))
+        const offSaid = await (applyTagRule ?? missing)(tx, plain.id, true).catch((e: Error) => console.log(`  (${e.message})`))
         check(`Changing an order's brand: ${plain.moNumber}, no tags yet, given ${outside.name} → our tags switched off`, !(await tagsOn(plain.id)))
+        // Phase 1 review: the switch is said, so the edit's reply and the order's history can say it.
+        check('Changing an order\'s brand: the rule says it switched the tags OFF', offSaid === 'OFF', offSaid)
+        const { moChanges } = await import('../apps/api/src/services/moHistory.service')
+        const said = moChanges({ tagGarments: true } as never, { tagGarments: false } as never)
+        check('An order edit that switched the tags off says so in its changes (reply and History)', said.some((c) => /Garment tags switched off/.test(c)), said)
 
         const tagged = await order({})
         await tx.manufacturingOrder.update({ where: { id: tagged.id }, data: { tagGarments: true } })
@@ -109,8 +114,9 @@ async function main() {
         )
 
         await tx.manufacturingOrder.update({ where: { id: theirs.id }, data: { outsideBrandId: null } })
-        await (applyTagRule ?? missing)(tx, theirs.id, false).catch((e: Error) => console.log(`  (${e.message})`))
+        const onSaid = await (applyTagRule ?? missing)(tx, theirs.id, false).catch((e: Error) => console.log(`  (${e.message})`))
         check(`Changing an order's brand: ${theirs.moNumber}, ${outside.name} taken off → our tags switched on`, await tagsOn(theirs.id))
+        check('Changing an order\'s brand: the rule says it switched the tags ON', onSaid === 'ON', onSaid)
 
         // Linking a direct order to a sales order: a customer's brand on the sales order comes with it, as it does on an
         // order made from that sales order, and our tags follow.

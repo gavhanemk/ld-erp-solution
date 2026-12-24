@@ -125,6 +125,8 @@ const taggedPieces = (tx: Prisma.TransactionClient, moId: string) => tx.garment.
 
 /** Our tags switched on or off for an order: on only for an own-brand order, off only while none of its pieces is tagged. */
 export async function setTagGarments(tx: Prisma.TransactionClient, moId: string, on: boolean): Promise<{ moNumber: string; tagGarments: boolean }> {
+  // Held first, so Generate cannot tag pieces between the count below and the switch.
+  await lockOrder(tx, moId)
   const mo = await tx.manufacturingOrder.findUnique({ where: { id: moId }, select: { moNumber: true, isJobWork: true, outsideBrandId: true } })
   if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
   if (on && !ownBrandOrder(mo)) throw notOwnBrand(mo.moNumber)
@@ -140,10 +142,10 @@ export async function setTagGarments(tx: Prisma.TransactionClient, moId: string,
  * After an order's brand or job work changes: one no longer own-brand has our tags switched off, refused while any of
  * its pieces carries one; one that has become own-brand has them switched on, as a new own-brand order does.
  */
-export async function applyTagRule(tx: Prisma.TransactionClient, moId: string, wasOwn: boolean): Promise<void> {
+export async function applyTagRule(tx: Prisma.TransactionClient, moId: string, wasOwn: boolean): Promise<'ON' | 'OFF' | null> {
   const mo = await tx.manufacturingOrder.findUniqueOrThrow({ where: { id: moId }, select: { moNumber: true, isJobWork: true, outsideBrandId: true, tagGarments: true } })
   const own = ownBrandOrder(mo)
-  if (own === wasOwn) return
+  if (own === wasOwn) return null
   if (!own) {
     const n = await taggedPieces(tx, moId)
     if (n) {
@@ -154,7 +156,10 @@ export async function applyTagRule(tx: Prisma.TransactionClient, moId: string, w
       )
     }
   }
-  if (mo.tagGarments !== own) await tx.manufacturingOrder.update({ where: { id: moId }, data: { tagGarments: own } })
+  if (mo.tagGarments === own) return null
+  await tx.manufacturingOrder.update({ where: { id: moId }, data: { tagGarments: own } })
+  // Said back, so the save's reply and the order's history can say it.
+  return own ? 'ON' : 'OFF'
 }
 
 const sameColour = (a: string | null | undefined, b: string | null | undefined) =>
