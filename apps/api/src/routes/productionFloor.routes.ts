@@ -61,6 +61,9 @@ import { reasonsRequired } from '../services/sticker/floorReasons'
 import { bundlesEndingWith, bundleWhere } from '../services/sticker/bundleScan'
 import { stickerAddressHere } from '../services/sticker/resolve'
 import { confirmSticker } from '../services/sticker/confirm.service'
+import { ackPhotoFolder, acknowledgeSchema, acknowledgeTransfer } from '../services/sticker/acknowledge.service'
+import { notifyProductionManagers } from '../services/sticker/flagPm.service'
+import { MAX_FILE_BYTES, signedDownloadUrl, signedUploadUrl, statObject, storagePathFor } from '../lib/storage'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -520,8 +523,11 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
     t.isRework && t.vendorId
       ? await firstChallanOf(db as Prisma.TransactionClient, { id: t.id, moId: t.moId, toStepId: t.toStepId, vendorId: t.vendorId, dispatchDate: t.dispatchDate, bundleIds: t.lines.map((l) => l.bundle.id) })
       : null
+  // The card's QR opens it in the ERP (Step 2): this system's sticker link address, as every QR.
+  const linkAddress = stickerAddressHere((await db.company.findFirst({ select: { stickerLinkAddress: true } }))?.stickerLinkAddress)
   return {
     ...header,
+    linkAddress,
     brand: await orderBrand(db, { moId: t.moId }),
     transfer: { ...t, lines: t.lines.map((l) => ({ ...l, sizesNow: sizesOf(l.bundle.id) })) },
     goods,
@@ -529,6 +535,93 @@ async function processTransferPrintData(db: Prisma.TransactionClient | typeof pr
     gstFrom: first ? { challan: first.transferNumber, date: first.dispatchDate } : null,
   }
 }
+
+/**
+ * GET /transfers/:id/acknowledge-view — a challan as the phone shows it once its QR is scanned (Step 2, 24 Dec
+ * 2026): to whom it went, each bundle and what was sent, and whether the unit's count was taken.
+ */
+router.get('/transfers/:id/acknowledge-view', requirePermission(MODULE, 'view'), async (req, res) => {
+  const t = await prisma.processTransfer.findUnique({
+    where: { id: req.params.id },
+    select: {
+      id: true,
+      transferNumber: true,
+      status: true,
+      dispatchDate: true,
+      expectedBackOn: true,
+      partsSent: true,
+      issuedBy: true,
+      vendor: { select: { name: true } },
+      toStep: { select: { name: true } },
+      mo: { select: { id: true, moNumber: true } },
+      acknowledgedAt: true,
+      acknowledgedById: true,
+      acknowledgedName: true,
+      acknowledgedHow: true,
+      acknowledgedPhoto: true,
+      lines: { select: { id: true, dispatchedQty: true, acknowledgedQty: true, receivedQty: true, bundle: { select: { code: true, bundleNo: true, size: { select: { code: true } } } } }, orderBy: { bundle: { bundleNo: 'asc' } } },
+    },
+  })
+  if (!t) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
+  const by = t.acknowledgedById ? ((await prisma.user.findUnique({ where: { id: t.acknowledgedById }, select: { name: true } }))?.name ?? null) : null
+  res.json({
+    success: true,
+    data: {
+      id: t.id,
+      transferNumber: t.transferNumber,
+      status: t.status,
+      outside: !!t.vendor,
+      vendor: t.vendor?.name ?? null,
+      toStep: t.toStep.name,
+      mo: t.mo,
+      dispatchDate: t.dispatchDate,
+      expectedBackOn: t.expectedBackOn,
+      partsSent: t.partsSent,
+      issuedBy: t.issuedBy,
+      lines: t.lines.map((l) => ({ id: l.id, code: l.bundle.code, size: l.bundle.size?.code ?? null, sent: l.dispatchedQty, acknowledged: l.acknowledgedQty, received: l.receivedQty })),
+      acknowledged: t.acknowledgedAt ? { at: t.acknowledgedAt, by, signedBy: t.acknowledgedName, how: t.acknowledgedHow, photo: !!t.acknowledgedPhoto } : null,
+    },
+  })
+})
+
+/** POST /transfers/:id/acknowledge — the unit's count at handover and who signed; a difference is flagged. */
+router.post('/transfers/:id/acknowledge', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const d = acknowledgeSchema.parse(req.body)
+  const out = await prisma.$transaction((tx) => acknowledgeTransfer(tx, req.params.id, d, req.user!.id), T)
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: req.params.id, after: { acknowledged: out } })
+  res.json({
+    success: true,
+    message: out.differs
+      ? `${out.transferNumber}: the unit counted ${pcs(out.counted)} of ${pcs(out.sent)} pcs. Saved, and the production manager is told; what was sent stays ${pcs(out.sent)}.`
+      : `${out.transferNumber}: acknowledged, ${pcs(out.counted)} pcs as sent.`,
+    data: out,
+  })
+})
+
+/** POST /transfers/:id/ack-photo-url — where to put a photo of the signed challan (optional). */
+router.post('/transfers/:id/ack-photo-url', requirePermission(MODULE, 'create'), async (req, res) => {
+  const { fileName } = z
+    .object({
+      fileName: z.string().min(1, 'The photo needs a name').max(255),
+      sizeBytes: z.number().int().positive('That file is empty').max(MAX_FILE_BYTES, `Photos have to be ${MAX_FILE_BYTES / 1024 / 1024}MB or smaller`),
+    })
+    .parse(req.body)
+  const t = await prisma.processTransfer.findUnique({ where: { id: req.params.id }, select: { id: true } })
+  if (!t) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
+  // challan-acks/<transfer id>/…: the acknowledgement takes only a photo in this challan's own folder.
+  const path = storagePathFor('challan-acks', t.id, fileName)
+  if (!path.startsWith(ackPhotoFolder(t.id))) throw new AppError('Could not place that photo.', 500, 'BAD_PHOTO_PATH')
+  const { uploadUrl } = await signedUploadUrl(path)
+  res.json({ success: true, data: { uploadUrl, storagePath: path, fileName } })
+})
+
+/** GET /transfers/:id/ack-photo — the photo of the signed challan. */
+router.get('/transfers/:id/ack-photo', requirePermission(MODULE, 'view'), async (req, res) => {
+  const t = await prisma.processTransfer.findUnique({ where: { id: req.params.id }, select: { acknowledgedPhoto: true } })
+  if (!t?.acknowledgedPhoto) throw new AppError('No photo was kept for that challan.', 404, 'NOT_FOUND')
+  await statObject(t.acknowledgedPhoto)
+  res.json({ success: true, data: { url: await signedDownloadUrl(t.acknowledgedPhoto) } })
+})
 
 router.get('/transfers/:id/print', requirePermission(MODULE, 'view'), async (req, res) => {
   const data = await processTransferPrintData(prisma, req.params.id)
@@ -683,6 +776,16 @@ router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: 
   const got = t.lines.reduce((s, l) => s + l.receivedQty, 0)
   const short = t.lines.reduce((s, l) => s + l.shortQty - l.settledQty, 0)
   const excess = t.lines.reduce((s, l) => s + l.excessQty, 0)
+  // Closed short, or more than was sent accepted: flagged to the production manager (Step 2, the owner's decision 7).
+  if (!out.duplicate && ((data.close && short > 0) || (data.excess && excess > 0))) {
+    const sentAll = t.lines.reduce((s, l) => s + l.dispatchedQty, 0)
+    await notifyProductionManagers(prisma, {
+      type: 'COUNT_IN_DIFFERS',
+      title: `${t.transferNumber}: ${pcs(got)} of ${pcs(sentAll)} pcs counted in at ${t.toStep.name}`,
+      message: `${short ? `${pcs(short)} pcs short, to be settled. ` : ''}${data.excess && excess ? `${pcs(excess)} pcs more than was sent, accepted: ${data.excess.reason}. ` : ''}Counted in by ${t.receivedBy ?? 'the desk'}.`,
+      href: `/s/${encodeURIComponent(t.transferNumber)}`,
+    })
+  }
   res.json({
     success: true,
     message: out.duplicate

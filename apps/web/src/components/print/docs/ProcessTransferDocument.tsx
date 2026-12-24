@@ -18,6 +18,8 @@ import {
 } from '@/components/print/StoreSheet'
 import { Box, DocTable, SubLine } from '@/components/print/doc'
 import { moCustomer } from '@/components/production/moCustomer'
+import { QrCode } from '@/components/packages/QrCode'
+import { stickerLink } from '@/lib/stickerLink'
 
 interface Line {
   id: string
@@ -43,6 +45,8 @@ export interface ProcessTransferPrint {
   /** The own brand the order is made under, carried from start to end. */
   brand?: { name: string; type: string } | null
   company: Record<string, string | null>
+  /** This system's sticker link address: the card's QR opens it in the ERP (Step 2, 24 Dec 2026). */
+  linkAddress?: string | null
   template: { title: string; footerNote: string | null; declaration: string | null }
   goods: Array<{ style: string; color: string; item: string | null; hsnCode: string | null; rate: number }>
   /** A rework challan: the first challan its pieces went to the unit on, which its GST year runs from. */
@@ -64,6 +68,8 @@ export interface ProcessTransferPrint {
     eWayRequired?: boolean | null
     eWayReason?: string | null
     expectedBackOn?: string | null
+    /** Only some parts of each piece went (Step 2). */
+    partsSent?: string | null
     notes: string | null
     cancelReason: string | null
     mo: { moNumber: string; so: { soNumber: string; customerPORef: string | null; customer: { name: string } } | null }
@@ -151,6 +157,19 @@ export function ProcessTransferDocument({
   const sent = lines.reduce((s, l) => s + l.dispatchedQty, 0)
   const banner = t.status === 'CANCELLED' ? `CANCELLED${t.cancelReason ? ` — ${t.cancelReason}` : ''}. The bundles did not go on this card.` : null
   const order = mo.so ? `${mo.so.soNumber}${mo.so.customerPORef ? ` · PO ${mo.so.customerPORef}` : ''}` : null
+  // Its QR opens it in the ERP (Step 2, 24 Dec 2026): staff scan it on a phone to count it in or acknowledge it.
+  const qrBand = {
+    label: 'Scan this card',
+    body: (
+      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div style={{ width: '60px', height: '60px', flex: 'none' }}>
+          {/* doc-qr: drawn as filled squares (an outlined QR will not scan). */}
+          <QrCode text={stickerLink(data.linkAddress, t.transferNumber)} className="doc-qr" />
+        </div>
+        <div>{t.vendor ? 'At handover, staff scan this to record what the unit counted and who signed.' : 'Scan to open this card in the ERP and count the bundles in.'}</div>
+      </div>
+    ),
+  }
 
   if (t.vendor) {
     // One row per style and colour, its sizes and pieces, at what it is carried at.
@@ -243,7 +262,8 @@ export function ProcessTransferDocument({
             ['Process', `${t.toStep.name}${t.isRework ? ' — to put right' : ''}`],
             ['Job order', t.jobWorkOrder?.orderNumber ?? null, true],
             ['Stitches', stitches ? `${stitches.toLocaleString('en-IN')} a piece · per 1,000 stitches` : null],
-            ['Due back', t.expectedBackOn ? shortDate(t.expectedBackOn) : null, true],
+            ['Due date', t.expectedBackOn ? shortDate(t.expectedBackOn) : null, true],
+            ['Parts sent', t.partsSent ?? null],
             ['Mfg. order', t.jobCard ? `${mo.moNumber} · ${t.jobCard.jobCardNumber}` : mo.moNumber, true],
             ['Order', order],
             ['Brand', data.brand?.name ?? null],
@@ -251,6 +271,7 @@ export function ProcessTransferDocument({
           ],
         }}
         bands={[
+          qrBand,
           {
             icon: 'truck',
             label: 'From process',
@@ -379,9 +400,12 @@ export function ProcessTransferDocument({
           ['Sent on', shortDate(t.dispatchDate), true],
           ['Work card', t.jobCard ? `${t.jobCard.jobCardNumber} · ${mo.moNumber}` : mo.moNumber, true],
           ['Ref no.', t.jobCard ? [t.jobCard.orderNo, t.jobCard.projectId, t.jobCard.designNo].filter(Boolean).join('/') || null : null, true],
+          ['Due date', t.expectedBackOn ? shortDate(t.expectedBackOn) : null, true],
+          ['Parts sent', t.partsSent ?? null],
         ],
       }}
       bands={[
+        qrBand,
         {
           label: 'From process',
           body: (
