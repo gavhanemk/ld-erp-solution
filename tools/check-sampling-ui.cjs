@@ -4041,6 +4041,49 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.match(editor, /onRevealed\?\.\(\)/)
     assert.doesNotMatch(editor, /revealed = useRef/)
   })
+  // Final review (24 Dec 2026): what Edit details keeps, the brand on a switch, and the average over all use.
+  check('Edit details: the buyer fields are cleared only on a switch to In-house', () => {
+    const refs = { customerId: null, buyerRef: 'PO 7', buyerStyleRef: 'VH-FT26A', title: 't' }
+    // Already in-house, with a style ref the reader filled: kept on any other edit.
+    assert.deepEqual(flow.partyEdits(null, 'IN_HOUSE', refs), refs)
+    // Switched from a client: the buyer, its reference and style reference go.
+    assert.deepEqual(flow.partyEdits('c', 'IN_HOUSE', { ...refs, customerId: 'c' }), { customerId: null, buyerRef: '', buyerStyleRef: '', title: 't' })
+    const client = { customerId: 'c', buyerRef: 'PO 7', buyerStyleRef: 'BY-1' }
+    assert.deepEqual(flow.partyEdits('c', 'CLIENT', client), client)
+    assert.deepEqual(flow.partyEdits(null, 'CLIENT', client), client)
+    const editor = readSrc('apps/web/src/components/sampling/SampleRequestEditor.tsx')
+    assert.match(editor, /save\(partyEdits\(request\.customerId, sampleFor, draft\)\)/)
+    assert.doesNotMatch(editor, /save\(partyFields\(/)
+    assert.doesNotMatch(editor, /text-amber-500/)
+    assert.match(editor, /warn-text/)
+  })
+  check('Edit details: an outside brand stays only where it cannot or need not change', () => {
+    const brands = [{ id: 'own', name: 'LD', type: 'LD_COTTON_MILLS' }, { id: 'out', name: 'MILANGE', type: 'CUSTOM' }, { id: 'out2', name: 'Other', type: 'CUSTOM' }]
+    // Locked, or saved in-house: the saved outside brand stays offered and kept.
+    assert.deepEqual(flow.editBrands(brands, 'IN_HOUSE', { id: 'out', keep: true }).map((b) => b.id), ['own', 'out'])
+    assert.equal(flow.editBrandAfter('out', brands, 'IN_HOUSE', { id: 'out', keep: true }), 'out')
+    assert.equal(flow.editBrandAfter('out2', brands, 'IN_HOUSE', { id: 'out', keep: true }), 'out')
+    // A free switch from a client to in-house: only our own brands, and Save asks for one.
+    assert.deepEqual(flow.editBrands(brands, 'IN_HOUSE', { id: 'out', keep: false }).map((b) => b.id), ['own'])
+    assert.equal(flow.editBrandAfter('out', brands, 'IN_HOUSE', { id: 'out', keep: false }), '')
+    assert.equal(flow.editBrandAfter('own', brands, 'IN_HOUSE', { id: 'out', keep: false }), 'own')
+    assert.deepEqual(flow.editBrands(brands, 'CLIENT', { id: 'out', keep: false }).map((b) => b.id), ['own', 'out', 'out2'])
+    const editor = readSrc('apps/web/src/components/sampling/SampleRequestEditor.tsx')
+    assert.match(editor, /editBrandAfter\(/)
+    assert.match(editor, /Choose a brand for this request\./)
+  })
+  check('Average per piece: over everything the line used, earlier use included', () => {
+    assert.equal(flow.averageAfterUse({ usedQty: '1' }, 4, 2), 2.5)
+    assert.equal(flow.averageAfterUse({ usedQty: '0' }, 2.7, 2), 1.35)
+    assert.equal(flow.averageAfterUse({ usedQty: '1' }, 0, 2), 0.5)
+    assert.equal(flow.averageAfterUse({ usedQty: '1' }, 1, 0), null)
+    assert.match(readSrc('apps/web/src/components/sampling/SampleMaterialBatch.tsx'), /averageAfterUse\(m, used, p\.pieces\)/)
+    const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    // The table's average says when it is over planned pieces, as the window does.
+    assert.match(ws, /on planned pieces/)
+    // The "did not upload" note goes once a file is added.
+    assert.match(ws, /setWarnings\(\(w\) => w\.filter\(\(x\) => x !== initialNote\)\)/)
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)

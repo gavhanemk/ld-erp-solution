@@ -159,6 +159,12 @@ export function SampleWorkspace({
     [message, setMessage] = useState(''),
     // What the server allowed but wants said, such as a route with no check; or what the page opened with.
     [warnings, setWarnings] = useState<string[]>(() => (initialNote ? [initialNote] : []))
+  // The "did not upload" note goes once a file is added in Files: the merchandiser did what it asked.
+  const filesAtOpen = useRef(initial.attachments?.length ?? 0)
+  useEffect(() => {
+    if (initialNote && (request.attachments?.length ?? 0) > filesAtOpen.current)
+      setWarnings((w) => w.filter((x) => x !== initialNote))
+  }, [initialNote, request.attachments?.length])
   // The file to start reading on opening: offered to Files once, then let go, so coming back to this step opens nothing.
   const [readFirst, setReadFirst] = useState(initialRead ?? '')
   // A "saved" line fades after a few seconds (owner, 12 Dec 2026: less text): the
@@ -1140,6 +1146,7 @@ export function SampleWorkspace({
                       <tbody>
                         {round.materials.map((m, i) => {
                           const allowed = materialActions(round, m)
+                          const share = piecesForLine(round, m.colour)
                           return (
                             // A list row of the ERP: ↑/↓ move between lines, Enter issues.
                             <tr key={m.id} data-row tabIndex={i === 0 ? 0 : -1}>
@@ -1192,9 +1199,16 @@ export function SampleWorkspace({
                               <td className="text-right tabular-nums">{+m.issuedQty}</td>
                               <td className="text-right tabular-nums">{+m.usedQty}</td>
                               <td className="whitespace-nowrap text-right tabular-nums">
-                                {+m.usedQty > 0
-                                  ? averageText(averagePerPiece(+m.usedQty, piecesForLine(round, m.colour).pieces), m.item?.uom?.symbol ?? '')
-                                  : '—'}
+                                {+m.usedQty > 0 ? (
+                                  <>
+                                    {averageText(averagePerPiece(+m.usedQty, share.pieces), m.item?.uom?.symbol ?? '')}
+                                    {share.planned && (
+                                      <span className="text-muted-foreground block text-xs">on planned pieces</span>
+                                    )}
+                                  </>
+                                ) : (
+                                  '—'
+                                )}
                               </td>
                               {withWaste && <td className="text-right tabular-nums">{+m.wasteQty}</td>}
                               <td className="text-right tabular-nums">{+m.returnedQty}</td>

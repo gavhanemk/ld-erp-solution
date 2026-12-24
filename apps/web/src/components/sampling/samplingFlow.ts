@@ -1547,6 +1547,10 @@ export function piecesForLine(round: MakingRoundView, colour: string | null): { 
 export function averagePerPiece(used: number, pieces: number): number | null {
   return pieces > 0 && used >= 0 ? Math.round((used / pieces) * 1000) / 1000 : null
 }
+/** A line's average once this use is saved: everything it used, earlier use included, over its pieces. */
+export function averageAfterUse(line: Pick<SampleMaterial, 'usedQty'>, used: number, pieces: number): number | null {
+  return averagePerPiece(round3((+line.usedQty || 0) + used), pieces)
+}
 /** An average as the merchandiser reads it: "1.35 m/pc", or "—" without one. */
 export function averageText(avg: number | null, unit: string): string {
   return avg === null ? '—' : `${avg} ${unit}/pc`
@@ -2082,6 +2086,36 @@ export function partyFields<T extends { customerId: string | null; buyerRef: str
   fields: T
 ): T {
   return sampleFor === 'IN_HOUSE' ? { ...fields, customerId: null, buyerRef: '', buyerStyleRef: '' } : fields
+}
+/**
+ * What Edit request details saves for the party: the buyer fields are cleared
+ * only when a client request is switched to In-house. A request already in-house
+ * keeps its buyer reference and style reference (the tech pack reader's Fill
+ * writes the style reference), so an unrelated edit never drops them.
+ */
+export function partyEdits<T extends { customerId: string | null; buyerRef: string; buyerStyleRef: string }>(
+  savedCustomerId: string | null,
+  sampleFor: SampleFor,
+  fields: T
+): T {
+  if (sampleFor === 'CLIENT') return fields
+  return sampleForOf(savedCustomerId) === 'CLIENT' ? partyFields('IN_HOUSE', fields) : { ...fields, customerId: null }
+}
+/**
+ * The brands Edit request details offers. The saved brand stays offered when it
+ * cannot change (a style is set, or the request is released) or the request was
+ * already in-house; otherwise an in-house request offers our own brands only.
+ */
+export function editBrands(brands: BrandChoice[], sampleFor: SampleFor, saved: { id: string; keep: boolean }): BrandChoice[] {
+  const offered = brandsFor(brands, sampleFor)
+  return saved.keep && !offered.some((b) => b.id === saved.id)
+    ? [...offered, ...brands.filter((b) => b.id === saved.id)]
+    : offered
+}
+/** The brand after Sample for changes in Edit request details: kept while offered, else the saved one where it stays, else none (Save then asks). */
+export function editBrandAfter(brandId: string, brands: BrandChoice[], sampleFor: SampleFor, saved: { id: string; keep: boolean }): string {
+  if (editBrands(brands, sampleFor, saved).some((b) => b.id === brandId)) return brandId
+  return saved.keep ? saved.id : ''
 }
 
 /*

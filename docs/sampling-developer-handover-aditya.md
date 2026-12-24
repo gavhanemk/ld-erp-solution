@@ -341,26 +341,26 @@ The owner tested SMP-2627-0002 (MILANGE) with the merchandiser and brought back 
 **In-house or client, before the brand**
 - New sample request and Edit request details ask **Sample for: In-house / Client or party** first. Both use `SampleForChoice` (in `SampleRequestEditor.tsx`).
 - In-house is stored as it always was: `customerId` null. In-house hides Buyer, Buyer reference and Buyer style reference, and offers only our own brands (brand type not `CUSTOM`). A client sample needs its buyer.
-- The rules are in `samplingFlow.ts`: `IN_HOUSE_LABEL`, `sampleForOf`, `brandsFor`, `keptBrand`, `partyProblem`, `partyFields`. `partyFields` clears the buyer fields when the request is saved in-house.
+- The rules are in `samplingFlow.ts`: `IN_HOUSE_LABEL`, `sampleForOf`, `brandsFor`, `keptBrand`, `partyProblem`, `partyFields`, `partyEdits`, `editBrands`, `editBrandAfter`. New sample request saves in-house with no buyer fields. In Edit request details, `partyEdits` clears the buyer, buyer reference and buyer style reference **only when a client request is switched to In-house**. A request already in-house keeps them, because the tech pack reader's Fill writes the style reference.
 - `/lookups` brands and `request.brand` now carry `type`.
-- Edit request details always keeps the request's saved brand in its list, so an older in-house request with an outside brand can still be edited. The server does not refuse that combination.
+- Edit request details keeps the saved brand in its list when the brand cannot change (a style is set, or the request is released) or the request was already in-house, so an older in-house request with an outside brand can still be edited. The server does not refuse that combination. A client request switched to In-house while its brand can change offers only our own brands, and Save asks for one.
 - Every screen, print and the sample bin say "In-house" where they said "Internal development".
 
 **The tech pack in the New sample request window**
 - An optional **Tech pack** box takes one PDF, JPG or PNG of up to 50 MB. Only users with `sampling:edit` see it. The window makes the request first, then calls `attachSampleFile` (`sampleUpload.ts`: send, then `ATTACH`).
-- Uploads go through `sendRecordFile(basePath, recordId, file, body?)`, now exported from `purchase/AttachmentsBox.tsx` (a shared file: Purchase uses it too, unchanged). `sendSampleFile` is that call for `/sampling`, and TechPackWindow's Make tech pack uses it too.
+- Uploads go through `sendRecordFile(basePath, recordId, file, body?)`, now exported from `purchase/AttachmentsBox.tsx` (a shared file: Purchase uses it too, unchanged). `sendSampleFile` is that call for `/sampling`, and the tech pack window's Make PDF uses it too.
 - The new request opens at `sampleHref(number, { step: 'Brief', read, uploadFailed })`.
   - `read=<attachmentId>` opens the Read window on that file.
   - The read **starts by itself only** when the same tab's Create window left a one-time mark in sessionStorage (`markReadOnOpen` / `takeReadOnOpen`, key `sampling.readOnOpen`). A link with `?read=` alone opens the window, and someone must press Read. This stops a shared link spending on OpenRouter.
-  - `uploadFailed=1` shows a lasting note: "The request was made, but the tech pack did not upload. Upload it in Files."
+  - `uploadFailed=1` shows a note, "The request was made, but the tech pack did not upload. Upload it in Files.", which stays until a file is added.
   - The page then removes both from the address.
 - The Files line now reads "Add the buyer's tech pack when you have it, or create our own. Add photos, patterns or anything else the sample needs."
 
 **Average per piece instead of waste**
-- Record what was used has no Waste box: what is not returned counts as used. Its **Average per piece** column shows the use over the line's pieces, beside the planned `qtyPerPiece`.
+- Record what was used has no Waste box: what is not returned counts as used. Its **Average per piece** column shows the use over the line's pieces, beside the planned `qtyPerPiece`. The average is over everything the line used, earlier use included (`averageAfterUse`).
 - Pieces are counted with `piecesForLine` the way the sample cost counts them: the last step's done count for the line's colour, or for the whole round on a line for every colour. Until any are made, the pieces planned are used, marked "on planned pieces".
 - Other helpers: `averagePerPiece`, `averageText`, `roundHasWaste`.
-- The round's materials table shows **Average**. Its Waste column shows only on a round that already has waste recorded.
+- The round's materials table shows **Average**, marked "on planned pieces" until making has recorded pieces. Its Waste column shows only on a round that already has waste recorded.
 - `materialActions` no longer offers WASTE, and `usageBatch` sends only USE.
 - **The server still accepts a WASTE movement**, and the sample cost still counts recorded waste. Nothing on screen offers it.
 

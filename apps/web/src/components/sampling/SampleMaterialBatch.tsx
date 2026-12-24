@@ -10,7 +10,7 @@ import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
 import type { Lookups, SampleMaterial, SampleRequest, SampleRound } from './types'
 import {
-  averagePerPiece,
+  averageAfterUse,
   averageText,
   issueAllRows,
   issueBatch,
@@ -357,7 +357,7 @@ export function UseAllWindow({
                           />
                         </td>
                         <td className="whitespace-nowrap text-right tabular-nums">
-                          {averageText(averagePerPiece(used, p.pieces), unit)}
+                          {averageText(averageAfterUse(m, used, p.pieces), unit)}
                           {(+m.qtyPerPiece > 0 || p.planned) && (
                             <span className="text-muted-foreground block text-xs">
                               {[

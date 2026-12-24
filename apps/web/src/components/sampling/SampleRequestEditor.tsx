@@ -8,10 +8,11 @@ import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
 import { FORM_GRID_3 } from './spec/parts'
 import {
-  brandsFor,
   distinctValues,
+  editBrandAfter,
+  editBrands,
   IN_HOUSE_LABEL,
-  partyFields,
+  partyEdits,
   partyProblem,
   sampleForOf,
   type BrandChoice,
@@ -201,23 +202,22 @@ export function SampleRequestEditor({
   const allBrands: BrandChoice[] = lookups.brands.some((b) => b.id === request.brandId)
     ? lookups.brands
     : [...lookups.brands, { id: request.brandId, name: request.brand.name, type: request.brand.type }]
-  // In-house offers our own brands; the request's saved brand stays offered,
+  // In-house offers our own brands. The saved brand stays offered where it
+  // cannot change (a style, or released) or the request was already in-house,
   // so an older in-house request with an outside brand can still be edited.
-  const brandsOf = (f: SampleFor) => {
-    const offered = brandsFor(allBrands, f)
-    return offered.some((b) => b.id === request.brandId)
-      ? offered
-      : [...offered, ...allBrands.filter((b) => b.id === request.brandId)]
+  const savedBrand = {
+    id: request.brandId,
+    keep: identityLocked || styleSelected || sampleForOf(request.customerId) === 'IN_HOUSE',
   }
-  const brands = brandsOf(sampleFor)
+  const brands = editBrands(allBrands, sampleFor, savedBrand)
   const choose = (next: SampleFor) => {
     setSampleFor(next)
     setProblem('')
-    if (!brandsOf(next).some((b) => b.id === draft.brandId)) set('brandId', request.brandId)
+    set('brandId', editBrandAfter(draft.brandId, allBrands, next, savedBrand))
   }
   const client = sampleFor === 'CLIENT'
-  // Saving in-house drops what only a client sample has: said before Save.
-  const clears = !client && !!(request.customerId || request.buyerRef || request.buyerStyleRef)
+  // Switching a client request to In-house drops what only a client sample has: said before Save.
+  const clears = !client && sampleForOf(request.customerId) === 'CLIENT'
   const buyers =
     !request.customerId || lookups.customers.some((c) => c.id === request.customerId)
       ? lookups.customers
@@ -248,10 +248,10 @@ export function SampleRequestEditor({
         id="edit-sample-request"
         onSubmit={async (e) => {
           e.preventDefault()
-          const missing = partyProblem(sampleFor, draft.customerId ?? '')
+          const missing = draft.brandId ? partyProblem(sampleFor, draft.customerId ?? '') : 'Choose a brand for this request.'
           setProblem(missing)
           if (missing) return
-          const saved = await save(partyFields(sampleFor, draft))
+          const saved = await save(partyEdits(request.customerId, sampleFor, draft))
           if (saved) close()
         }}
       >
@@ -273,6 +273,7 @@ export function SampleRequestEditor({
                   value={draft.brandId}
                   onChange={(e) => set('brandId', e.target.value)}
                 >
+                  {!draft.brandId && <option value="">Pick brand</option>}
                   {brands.map((b) => (
                     <option key={b.id} value={b.id}>
                       {b.name}
@@ -378,7 +379,7 @@ export function SampleRequestEditor({
             </Field>
           </Section>
           {clears && (
-            <p className="text-sm text-amber-500">Saving clears the buyer, buyer reference and buyer style reference.</p>
+            <p className="warn-text text-sm">Saving clears the buyer, buyer reference and buyer style reference.</p>
           )}
         </fieldset>
       </form>
