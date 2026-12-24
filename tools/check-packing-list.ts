@@ -50,6 +50,7 @@ async function main() {
     throw Object.assign(new Error('not written yet'), { code: 'MISSING' })
   }
   const steps = await import('../apps/api/src/services/cartonSteps')
+  const { SALES_REPORTS } = await import('../apps/api/src/reports/definitions/sales')
 
   const style = await prisma.style.findUniqueOrThrow({ where: { code: STYLE }, include: { sizeGroup: { include: { sizes: { orderBy: { sequence: 'asc' } } } } } })
   const template = await prisma.item.findFirstOrThrow({ where: { styleId: style.id, type: 'FINISHED_GOOD', isActive: true }, select: { categoryId: true, uomId: true, hsnCode: true, taxRateId: true } })
@@ -446,6 +447,41 @@ async function main() {
         const againD = await scanOnto(tx, { soId: so.id, dcId: null, code: D.code }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
         const sentAgain = 'dcId' in againD ? await refuses(() => cartons.dispatchCartons(tx, againD.dcId, {}, user.id)) : { message: againD.error }
         check(`our central stock: ${D.code} (central, 3) dispatched although the customer's ${theirs.code} is sealed in the same store`, sentAgain.message === 'not refused', sentAgain)
+
+        // ── Phase 5, Task 1: the Packing Lists Register ──
+        type RegRow = { plNumber: string; dcNumber: string; cartons: number; pieces: number; status: string; printLink: string }
+        const reg = SALES_REPORTS.find((r) => r.id === 'sales-packing-list-register')
+        const runReg = async (params: Record<string, string>) =>
+          reg ? ((await reg.run({ tx, prisma, params, rowCap: 500 })) as unknown as { rows: RegRow[]; analysis: { headline: string } }) : null
+        const mine = await tx.packingList.findMany({ where: { soId: so.id }, select: { id: true, plNumber: true, status: true, snapshot: true, dc: { select: { dcNumber: true } } } })
+        const totalsOfList = (m: (typeof mine)[number]) => (m.snapshot as { totals: { cartons: number; pieces: number } }).totals
+        const all = await runReg({ q: so.soNumber })
+        check(
+          `register: one row per list — the order's ${mine.length} packing lists, each with its challan, cartons, pieces and print`,
+          !!all && all.rows.length === mine.length &&
+            mine.every((m) => all.rows.some((r) => r.plNumber === m.plNumber && r.dcNumber === m.dc.dcNumber && r.cartons === totalsOfList(m).cartons && r.pieces === totalsOfList(m).pieces && r.printLink === `/print/packing-list?id=${m.id}`)),
+          all?.rows ?? 'no report',
+        )
+        const cancelledRow = all?.rows.find((r) => r.plNumber === list?.plNumber)
+        check(`register: cancelled stays — ${list?.plNumber ?? ''} is listed "Cancelled — wrong truck"`, !!cancelledRow && cancelledRow.status.startsWith('Cancelled — wrong truck'), cancelledRow)
+        const byNumber = list ? await runReg({ q: list.plNumber }) : null
+        const byChallan = list ? await runReg({ q: mine.find((m) => m.id === list.id)!.dc.dcNumber }) : null
+        check(
+          'register: search by list or challan — its number finds it, and so does its challan',
+          byNumber?.rows.length === 1 && byNumber.rows[0].plNumber === list?.plNumber && !!byChallan?.rows.some((r) => r.plNumber === list?.plNumber),
+          { byNumber: byNumber?.rows, byChallan: byChallan?.rows },
+        )
+        const late = mine.find((m) => m.status === 'ISSUED')
+        if (late) await tx.packingList.update({ where: { id: late.id }, data: { issuedAt: new Date('2026-12-24T19:00:00Z') } })
+        const on25 = late ? await runReg({ from: '2026-12-25', to: '2026-12-25', q: late.plNumber }) : null
+        const on24 = late ? await runReg({ to: '2026-12-24', q: late.plNumber }) : null
+        check(`register: IST day — ${late?.plNumber ?? 'a list'} issued at 00:30 on 25 Dec (India time) is in 25 Dec, not 24 Dec`, on25?.rows.length === 1 && on24?.rows.length === 0, { on25: on25?.rows.length, on24: on24?.rows.length })
+        const cancelledCount = mine.filter((m) => m.status === 'CANCELLED').length
+        check(
+          `register: headline — "${mine.length - cancelledCount} packing lists · … cartons · … pieces · ${cancelledCount} cancelled" (the cancelled ones counted apart, as the cartons and pieces are)`,
+          !!all && new RegExp(`^${mine.length - cancelledCount} packing lists · [\\d,]+ cartons · [\\d,]+ pieces · ${cancelledCount} cancelled`).test(all.analysis.headline),
+          all?.analysis.headline,
+        )
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 20_000 },
