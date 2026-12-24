@@ -108,15 +108,15 @@ export function LinkBuyerStickersDialog({
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
           <label className="block min-w-0">
             <span className="form-label">Date</span>
-            <input className="form-input" value={new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} readOnly aria-label="Date" />
+            <input className="form-input" value={new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })} readOnly tabIndex={-1} aria-label="Date" />
           </label>
           <label className="block min-w-0">
             <span className="form-label">Linked by</span>
-            <input className="form-input" value={user ?? '—'} readOnly aria-label="Linked by" />
+            <input className="form-input" value={user ?? '—'} readOnly tabIndex={-1} aria-label="Linked by" />
           </label>
           <label className="block min-w-0">
             <span className="form-label">Customer</span>
-            <input className="form-input" value={data.customer.name} readOnly aria-label="Customer" />
+            <input className="form-input" value={data.customer.name} readOnly tabIndex={-1} aria-label="Customer" />
           </label>
         </div>
       </Section>
@@ -175,6 +175,7 @@ export function LinkBuyerStickersDialog({
                       className="form-input h-8 font-mono"
                       value={typed[r.key] ?? ''}
                       placeholder="Scan their barcode"
+                      autoFocus={i === 0}
                       autoComplete="off"
                       onChange={(e) => setTyped((t) => ({ ...t, [r.key]: e.target.value }))}
                       onKeyDown={(e) => {

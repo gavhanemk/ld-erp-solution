@@ -109,11 +109,11 @@ export function TakeOutDialog({ carton, onClose, onDone }: { carton: Carton; onC
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
           <label className="block min-w-0">
             <span className="form-label">Date</span>
-            <input className="form-input" value={todayText()} readOnly aria-label="Date" />
+            <input className="form-input" value={todayText()} readOnly tabIndex={-1} aria-label="Date" />
           </label>
           <label className="block min-w-0">
             <span className="form-label">Taken out by</span>
-            <input className="form-input" value={who ?? '—'} readOnly aria-label="Taken out by" />
+            <input className="form-input" value={who ?? '—'} readOnly tabIndex={-1} aria-label="Taken out by" />
           </label>
           <label className="block min-w-0">
             <span className="form-label">Note</span>
@@ -173,6 +173,7 @@ export function TakeOutDialog({ carton, onClose, onDone }: { carton: Carton; onC
                 addCode()
               }}
               placeholder="Scan a tag, or type its code and press Enter"
+              autoFocus
               aria-label="Scan a tag"
               disabled={preview}
             />

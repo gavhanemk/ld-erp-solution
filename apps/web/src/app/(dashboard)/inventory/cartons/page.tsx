@@ -41,6 +41,7 @@ interface Loading {
 
 type Done = { message: string; links?: Array<{ href: string; label: string }> }
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`
+const pcs = (n: number) => plural(n, 'pc', 'pcs')
 
 const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: '2-digit' }) : '—')
 
@@ -520,7 +521,6 @@ function DispatchCartons({ onDone }: { onDone: (d: Done) => void }) {
                     <thead className="bg-secondary/60 text-muted-foreground sticky top-0 text-[11px] uppercase tracking-wide">
                       <tr>
                         <th className="px-3 py-2 text-left font-semibold">Carton</th>
-                        <th className="px-3 py-2 text-left font-semibold">Store</th>
                         <th className="px-3 py-2 text-right font-semibold">Pcs</th>
                         <th className="px-3 py-2">
                           <span className="sr-only">Load</span>
@@ -530,11 +530,11 @@ function DispatchCartons({ onDone }: { onDone: (d: Done) => void }) {
                     <tbody>
                       {available.map((c) => (
                         <tr key={c.id} className="border-border border-t">
-                          <td className="px-3 py-2">
+                          <td className="max-w-0 px-3 py-2">
                             <span className="text-foreground font-mono font-semibold">{c.code}</span>
+                            <span className="text-muted-foreground"> · {c.store.name}</span>
                             <div className="text-muted-foreground truncate text-xs">{c.items.map((it) => `${it.code} ${it.colour ?? ''} ${sizesLine(it.sizes)}`).join(' | ')}</div>
                           </td>
-                          <td className="px-3 py-2">{c.store.name}</td>
                           <td className="text-foreground px-3 py-2 text-right font-semibold">{c.inside ?? c.pieces}</td>
                           <td className="px-3 py-1.5 text-right">
                             <button className="btn-secondary h-8" disabled={busy} onClick={() => void add(c.code)} aria-label={`Load ${c.code}`}>
@@ -559,7 +559,7 @@ function DispatchCartons({ onDone }: { onDone: (d: Done) => void }) {
           load && (
             <span className="text-foreground text-sm font-semibold tabular-nums" aria-label="Loaded in all">
               {plural(load.cartons.length, 'carton', 'cartons')}
-              {load.loose.length ? ` · ${load.loose.length} loose` : ''} · {load.pieces} pcs
+              {load.loose.length ? ` · ${load.loose.length} loose` : ''} · {pcs(load.pieces)}
             </span>
           )
         }
@@ -593,7 +593,7 @@ function DispatchCartons({ onDone }: { onDone: (d: Done) => void }) {
                       </div>
                     ))}
                   </div>
-                  <span className="text-foreground font-semibold tabular-nums">{c.inside ?? c.pieces} pcs</span>
+                  <span className="text-foreground font-semibold tabular-nums">{pcs(c.inside ?? c.pieces)}</span>
                   <button className="btn-ghost h-8 px-2" disabled={busy} onClick={() => void takeOff(c.id)} aria-label={`Take ${c.code} off`}>
                     <X size={15} />
                   </button>

@@ -91,11 +91,11 @@ export function MoveCartonDialog({ carton, onClose, onDone }: { carton: Carton; 
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-3">
           <label className="block min-w-0">
             <span className="form-label">Date</span>
-            <input className="form-input" value={todayText()} readOnly aria-label="Date" />
+            <input className="form-input" value={todayText()} readOnly tabIndex={-1} aria-label="Date" />
           </label>
           <label className="block min-w-0">
             <span className="form-label">Moved by</span>
-            <input className="form-input" value={who ?? '—'} readOnly aria-label="Moved by" />
+            <input className="form-input" value={who ?? '—'} readOnly tabIndex={-1} aria-label="Moved by" />
           </label>
           <label className="block min-w-0">
             <span className="form-label">Note</span>
@@ -121,7 +121,7 @@ export function MoveCartonDialog({ carton, onClose, onDone }: { carton: Carton; 
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2">
           <label className="block min-w-0">
             <span className="form-label">From store</span>
-            <input className="form-input" value={carton.store.name} readOnly aria-label="From store" />
+            <input className="form-input" value={carton.store.name} readOnly tabIndex={-1} aria-label="From store" />
           </label>
           <label className="block min-w-0">
             <span className="form-label">To store</span>
