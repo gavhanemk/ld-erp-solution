@@ -3952,6 +3952,72 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.match(ws, /roundHasWaste\(/)
     assert.match(ws, /<th className="text-right">Average<\/th>/)
   })
+  check('Tech pack construction: editable only where it can be saved', () => {
+    assert.equal(flow.constructionLock({ canEdit: false, roundState: 'DRAFT', revision: 1, specHeld: false }), 'Changing construction needs the right to edit samples.')
+    assert.equal(flow.constructionLock({ canEdit: true, roundState: 'RELEASED', revision: 2, specHeld: false }), 'Fixed for round 2; start a new round to change it.')
+    assert.equal(flow.constructionLock({ canEdit: true, roundState: 'DRAFT', revision: 1, specHeld: true }), 'Save or discard the specification first.')
+    assert.equal(flow.constructionLock({ canEdit: true, roundState: 'DRAFT', revision: 1, specHeld: false }), null)
+    assert.deepEqual(flow.SPEC_PART_OF, { construction: 'style', materials: 'materials', colourways: 'style', measurements: 'measurements' })
+    const parts = readSrc('apps/web/src/components/sampling/techPack/TechPackParts.tsx')
+    assert.match(parts, /Upload picture/)
+    assert.match(parts, /Save construction/)
+    assert.match(parts, /Open Specification → /)
+    assert.match(parts, /The bill of materials is the sample’s BOM/)
+    const win = readSrc('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+    assert.match(win, /canAttach/) // Upload picture only for people who may attach
+    assert.match(win, /'SAVE_DRAFT'/)
+    assert.match(win, /onSpecSaved/)
+    assert.match(readSrc('apps/web/src/components/sampling/SampleSpecEditor.tsx'), /reveal/)
+  })
+  check('Tech pack construction: what counts as an unsaved change, and where each button leads', () => {
+    const row = (area, seam = '') => ({ area, seam, spi: null, finish: '', notes: '' })
+    const saved = { rows: [row('Collar'), row('Sleeve', '301 lockstitch')], notes: 'Top-stitch all round' }
+    // Typed the same as saved: nothing to save, whatever keys the rows carry.
+    assert.equal(flow.constructionEdited({ rows: saved.rows.map((r, i) => ({ ...r, key: `k${i}` })), notes: saved.notes }, saved), false)
+    // A stitch, a row, a row less, the notes: each is a change.
+    assert.equal(flow.constructionEdited({ rows: [row('Collar', '401 chainstitch'), saved.rows[1]], notes: saved.notes }, saved), true)
+    assert.equal(flow.constructionEdited({ rows: [...saved.rows, row('Cuff')], notes: saved.notes }, saved), true)
+    assert.equal(flow.constructionEdited({ rows: [saved.rows[0]], notes: saved.notes }, saved), true)
+    assert.equal(flow.constructionEdited({ rows: saved.rows, notes: 'Top-stitch 1/16 in' }, saved), true)
+    assert.equal(flow.constructionEdited({ rows: [{ ...saved.rows[0], spi: 12 }, saved.rows[1]], notes: saved.notes }, saved), true)
+    const win = readSrc('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+    // Sent to the latest round's specification, as a draft save, and the page reopens its editor on it.
+    assert.match(win, /post\(\s*'SAVE_DRAFT',\s*\{ constructionRows: .*construction: typed\.notes \},\s*round\.id\s*\)/)
+    assert.match(win, /onSpecSaved\(updated\)/)
+    // A refusal keeps what was typed and says the server's sentence.
+    assert.match(win, /setConstructionError\(apiErrorMessage\(e,/)
+    assert.match(win, /setTyped\(null\)\s*\n?\s*\/\/[^\n]*\n?\s*onSpecSaved/) // typed is let go only after the save went through
+    // Unsaved construction counts as unsaved: Close and the Open Specification buttons ask first; a PDF waits for it.
+    assert.match(win, /const dirty = \(!!content && JSON\.stringify\(content\) !== saved\) \|\| constructionChanged/)
+    assert.match(win, /const leave = \(then: \(\) => void\) =>/)
+    assert.match(win, /const close = \(\) => leave\(onClose\)/)
+    assert.match(win, /leave\(\(\) => \{\s*onClose\(\)\s*onOpenSpec\(SPEC_PART_OF\[s\]\)/)
+    assert.match(win, /constructionChanged \? 'Save the construction first/)
+    // It can be saved only where it is not locked, and Upload picture is given only to whoever may attach.
+    assert.match(win, /if \(!typed \|\| lock !== null\) return/)
+    assert.match(win, /constructionLock\(\{ canEdit: canAttach, roundState: round\.state, revision: round\.revision, specHeld: !!held \}\)/)
+    assert.match(win, /onUpload=\{canAttach \? uploadPicture : undefined\}/)
+    assert.match(win, /sendSampleFile\(request\.id, file\)/)
+    assert.match(win, /post\('ATTACH', \{ fileName: sent\.fileName, storagePath: sent\.storagePath \}, round\.id\)/)
+    // The three fed sections and construction each open their own part.
+    for (const s of ['construction', 'materials', 'colourways', 'measurements']) assert.match(win, new RegExp(`onOpen=\\{openIn\\('${s}'\\)\\}`))
+    const parts = readSrc('apps/web/src/components/sampling/techPack/TechPackParts.tsx')
+    // Upload picture sits inside the part's `!readOnly` branch, beside Add sketch: never on a read-only part
+    assert.match(parts, /\{!readOnly && \(\s*<div className="flex flex-wrap items-center gap-2">\s*<button[\s\S]*?<Plus size=\{14\} \/> Add sketch[\s\S]*?\{onUpload && \([\s\S]*?Upload picture/)
+    assert.match(parts, /accept="image\/\*"/)
+    assert.match(parts, /Add a picture here or in Files to use it\./)
+    // The workspace switches to the Technical step, and unfolds the part only where there is an editor.
+    const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    assert.match(ws, /const openSpec = \(part: SpecTab\) => \{\s*setTab\('Technical'\)\s*if \(round\.state === 'DRAFT' && edit && latest\) setReveal\(\{ key: part, n: Date\.now\(\) \}\)/)
+    assert.match(ws, /onOpenSpec=\{openSpec\}/)
+    assert.match(ws, /reveal=\{reveal\}/)
+    const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
+    assert.match(files, /canAttach=\{open\}/)
+    assert.match(files, /onSpecSaved=\{\(updated\) => onFilled\(updated\)\}/)
+    assert.match(files, /onOpenSpec=\{onOpenSpec\}/)
+    // The editor does not show an old request again when it is reopened after a save.
+    assert.match(readSrc('apps/web/src/components/sampling/SampleSpecEditor.tsx'), /const revealed = useRef\(reveal\?\.n \?\? 0\)/)
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)

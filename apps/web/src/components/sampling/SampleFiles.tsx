@@ -12,6 +12,7 @@ import { filesFullText } from './samplingFlow'
 import { styleColours, techPackChangedSince, techPackMaterials } from './techPackForm'
 import { techPackPrinted } from './techPackPages'
 import { takeReadOnOpen } from './sampleUpload'
+import type { SpecTab } from './specRules'
 import { TechPackWindow, type TechPackState } from './techPack/TechPackWindow'
 import { TechPackReadWindow, readableFile } from './techPack/TechPackReadWindow'
 import type { Lookups, SampleRequest } from './types'
@@ -43,6 +44,7 @@ export function SampleFiles({
   held = '',
   initialReading,
   onInitialReadingOpened,
+  onOpenSpec,
 }: {
   request: SampleRequest
   /** The page's lists: the tech pack names sizes, materials and processes from them. */
@@ -67,6 +69,8 @@ export function SampleFiles({
   initialReading?: string
   /** Said once that file has been dealt with, so the page does not offer it again on a later visit to this step. */
   onInitialReadingOpened?: () => void
+  /** Opens that part of the specification (LD-559), for the tech pack's sections that are fed from it. */
+  onOpenSpec?: (part: SpecTab) => void
 }) {
   const [error, setError] = useState('')
   const [removing, setRemoving] = useState<SampleAttachment | null>(null)
@@ -266,8 +270,12 @@ export function SampleFiles({
             request={request}
             lookups={lookups}
             canEdit={techPackEdit}
+            // Whoever may add files here: a picture to upload, and construction to change.
+            canAttach={open}
             held={held}
             post={post}
+            onSpecSaved={(updated) => onFilled(updated)}
+            onOpenSpec={onOpenSpec}
             onClose={() => {
               setTechPackOpen(false)
               setReloadPacks((n) => n + 1)

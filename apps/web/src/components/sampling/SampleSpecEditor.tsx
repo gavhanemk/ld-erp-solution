@@ -67,6 +67,7 @@ export function SampleSpecEditor({
   bomsById = {},
   makeBom,
   saveBoms,
+  reveal = null,
 }: {
   /** A round of typed lines made into Masters BOMs (MAKE_SAMPLE_BOM); the saved specification back. */
   makeBom?: () => Promise<SampleSpecification | null>
@@ -96,6 +97,12 @@ export function SampleSpecEditor({
   hasBuyer: boolean
   /** The materials the round's own lines name that are still in use (roundItems). */
   roundItems: SampleItemOption[]
+  /**
+   * A part to open from outside (LD-559: the tech pack's Open Specification buttons): when `n`
+   * changes, that part unfolds and scrolls into view. One already set when the editor opens
+   * (it is reopened after a save) is not shown again.
+   */
+  reveal?: { key: SpecTab; n: number } | null
   /**
    * Materials found or added from a line, kept with the page's lists so they
    * stay offered when the editor opens again (a style change, another round,
@@ -173,6 +180,16 @@ export function SampleSpecEditor({
   useEffect(() => {
     if (!gaps.length) setReleaseNote('')
   }, [gaps.length])
+
+  const revealed = useRef(reveal?.n ?? 0)
+  useEffect(() => {
+    if (!reveal || reveal.n === revealed.current) return
+    revealed.current = reveal.n
+    setOpen((was) => new Set([...was, reveal.key]))
+    // After the part has unfolded, as tryRelease does below.
+    const t = setTimeout(() => partRefs.current[reveal.key]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+    return () => clearTimeout(t)
+  }, [reveal])
 
   const [confirming, setConfirming] = useState(false)
   const tryRelease = () => {

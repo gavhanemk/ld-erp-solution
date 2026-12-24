@@ -78,7 +78,7 @@ import {
   type StepDoneResult,
   type SampleSection,
 } from './samplingFlow'
-import { limitDecimals, materialCost, MATERIAL_COST_LABEL, plural, rateFigure } from './specRules'
+import { limitDecimals, materialCost, MATERIAL_COST_LABEL, plural, rateFigure, type SpecTab } from './specRules'
 import { SampleRequestEditor } from './SampleRequestEditor'
 import { SampleFiles } from './SampleFiles'
 import { IssueAllWindow, UseAllWindow, type BatchLine } from './SampleMaterialBatch'
@@ -136,6 +136,8 @@ export function SampleWorkspace({
   // Bumped when the style changes, so the draft specification reopens as the
   // server refitted it rather than as it was on screen.
   const [specEpoch, setSpecEpoch] = useState(0)
+  // The part of the draft specification to unfold and scroll to, asked for by the tech pack window (LD-559).
+  const [reveal, setReveal] = useState<{ key: SpecTab; n: number } | null>(null)
   // The version every action is sent with. Read from here, not from the
   // request on screen: several files are filed one after another, each
   // moving the version on before the screen has drawn the last.
@@ -215,6 +217,15 @@ export function SampleWorkspace({
     setError('')
     setMessage('')
     setWarnings([])
+  }
+  /**
+   * The tech pack's Open Specification buttons (LD-559): the Technical step, with that part unfolded.
+   * A specification shown to read (SpecView: released, not the latest round, or no right to edit) has no
+   * parts to unfold, so only the step is shown.
+   */
+  const openSpec = (part: SpecTab) => {
+    setTab('Technical')
+    if (round.state === 'DRAFT' && edit && latest) setReveal({ key: part, n: Date.now() })
   }
   /**
    * One action on the request, with the latest version, and the warnings the
@@ -737,6 +748,7 @@ export function SampleWorkspace({
                     held={dirty ? 'Save the technical draft first: the tech pack is made from the saved specification.' : ''}
                     initialReading={readFirst || undefined}
                     onInitialReadingOpened={() => setReadFirst('')}
+                    onOpenSpec={openSpec}
                   />
                   <SampleStyleCard
                     request={request}
@@ -842,6 +854,7 @@ export function SampleWorkspace({
                     onItemsFound={onItemsFound}
                     busy={busy}
                     onDirtyChange={setDirty}
+                    reveal={reveal}
                     save={async (s) => {
                       const updated = await act('SAVE_DRAFT', s)
                       return updated?.rounds.find((r) => r.id === round.id)?.specification ?? null

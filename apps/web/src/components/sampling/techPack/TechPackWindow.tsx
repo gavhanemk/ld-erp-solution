@@ -17,6 +17,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import {
+  TECH_PACK_MAX_SKETCHES,
   TECH_PACK_SECTIONS,
   constructionFilled,
   TECH_PACK_SECTION_LABEL,
@@ -31,6 +32,8 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { isPicture, pictureForPdf } from '@/components/ui/FilePreview'
 import { useConfirm } from '../spec/parts'
+import { constructionEdited, constructionLock, filesFullText, SPEC_PART_OF } from '../samplingFlow'
+import type { ConstructionEditRow, SpecTab } from '../specRules'
 import { longDay, type TechPackPicture } from '../techPack'
 import {
   buyerComments,
@@ -60,6 +63,8 @@ import {
   QualityPart,
   RevisionsPart,
   SketchesPart,
+  sketchOn,
+  type ConstructionEdit,
 } from './TechPackParts'
 
 const LINKS = '/sampling/attachments'
@@ -114,26 +119,37 @@ const indianDate = (d: Date) => new Date(d.getTime() + 5.5 * 3600 * 1000).toISOS
  * holds. Save draft (Ctrl+S) keeps it to finish later, apart from the sample;
  * Make PDF saves it, draws the PDF one section a page, files it in Files and
  * makes it the next version. Materials, measurements and colours are the
- * sample's, changed in its specification.
+ * sample's, changed in its specification, which each of those sections opens
+ * (LD-559). Construction is the specification's too, but is changed here while
+ * the latest round is a draft; and a picture can be uploaded for a sketch.
  */
 export function TechPackWindow({
   request,
   lookups,
   canEdit,
+  canAttach,
   held,
   post,
   onClose,
   onMade,
+  onSpecSaved,
+  onOpenSpec,
 }: {
   request: SampleRequest
   lookups: Lookups
   /** Whoever may make or edit a sample, on a request that is not cancelled. */
   canEdit: boolean
-  /** Why Make PDF waits: unsaved specification changes it would leave out. */
+  /** Whoever may add files to the request (sampling edit, open): a picture to upload, and construction to change. */
+  canAttach: boolean
+  /** Why Make PDF waits, and construction cannot be changed: unsaved specification changes behind. */
   held: string
   post: (action: string, data: unknown, roundId?: string) => Promise<SampleRequest>
   onClose: () => void
   onMade: (message: string) => void
+  /** The request as the server has it after construction was saved: the page shows it, and reopens its specification editor on it. */
+  onSpecSaved: (request: SampleRequest) => void
+  /** Opens that part of the specification, once this window has closed. */
+  onOpenSpec?: (part: SpecTab) => void
 }) {
   const round = request.rounds[0]
   const files = useMemo(() => (request.attachments ?? []) as SampleAttachment[], [request.attachments])
@@ -148,6 +164,12 @@ export function TechPackWindow({
   const [error, setError] = useState('')
   const [stale, setStale] = useState(false)
   const [note, setNote] = useState('')
+  // Construction typed here: null until something is changed, then the rows and notes as typed (held here, not
+  // in its card, which is not drawn while folded).
+  const [typed, setTyped] = useState<{ rows: ConstructionEditRow[]; notes: string } | null>(null)
+  const [constructionSaving, setConstructionSaving] = useState(false)
+  const [constructionError, setConstructionError] = useState('')
+  const [uploading, setUploading] = useState(false)
   const top = useRef<HTMLDivElement>(null)
   const { ask, dialog } = useConfirm()
   const userName = (currentUser() as { name?: string } | null)?.name ?? ''
@@ -207,9 +229,22 @@ export function TechPackWindow({
   const nextVersion = (state?.versions[0]?.version ?? 0) + 1
   const readOnly = !canEdit || !!busy
   const set = (change: (c: TechPackContent) => TechPackContent) => setContent((c) => (c ? change(c) : c))
-  const dirty = !!content && JSON.stringify(content) !== saved
+  const spec = useMemo(() => normaliseSpec(round.specification), [round.specification])
+  // Construction is changed here only where its save cannot clash with anything.
+  const lock = constructionLock({ canEdit: canAttach, roundState: round.state, revision: round.revision, specHeld: !!held })
+  const savedConstruction = useMemo(
+    () => ({ rows: spec.constructionRows.map((r, i): ConstructionEditRow => ({ ...r, key: `spec-${i}` })), notes: spec.construction }),
+    [spec]
+  )
+  const constructionChanged = lock === null && typed !== null && constructionEdited(typed, savedConstruction)
+  // Unsaved construction counts: Close and the Open Specification buttons ask first.
+  const dirty = (!!content && JSON.stringify(content) !== saved) || constructionChanged
   const changedIn = (s: TechPackSection) =>
-    !!content && !!saved && JSON.stringify(sectionSlice[s](content)) !== JSON.stringify(sectionSlice[s](JSON.parse(saved) as TechPackContent))
+    (s === 'construction' && constructionChanged) ||
+    (!!content && !!saved && JSON.stringify(sectionSlice[s](content)) !== JSON.stringify(sectionSlice[s](JSON.parse(saved) as TechPackContent)))
+  // What the tech pack holds now, for what an upload answers after the window has moved on.
+  const latest = useRef(content)
+  latest.current = content
 
   /** Saves the draft; false when it could not be (said in the window). */
   const saveDraft = async (): Promise<boolean> => {
@@ -233,7 +268,12 @@ export function TechPackWindow({
   const save = async () => {
     setBusy('saving')
     setNote('')
-    if (await saveDraft()) setNote('Draft saved. Open it again from Files to carry on.')
+    if (await saveDraft())
+      setNote(
+        constructionChanged
+          ? 'Draft saved. The construction is not saved yet: use Save construction.'
+          : 'Draft saved. Open it again from Files to carry on.'
+      )
     setBusy('')
   }
 
@@ -252,7 +292,8 @@ export function TechPackWindow({
   const make = async () => {
     if (!content) return
     // Save stays pressable; what is missing is said where it is typed.
-    const problem = makeProblem(content, nextVersion)
+    // The PDF prints the specification as saved: construction typed and not saved would be left out of it.
+    const problem = constructionChanged ? 'Save the construction first: the PDF prints the saved construction.' : makeProblem(content, nextVersion)
     if (problem) {
       setError(problem)
       top.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -308,14 +349,86 @@ export function TechPackWindow({
       setBusy('')
     }
   }
-  const close = () => {
-    if (!dirty || !canEdit) return onClose()
+  /** Goes on with `then`, asking first if anything here is not saved. */
+  const leave = (then: () => void) => {
+    if (!dirty || !canEdit) return then()
     ask({
       title: 'Close without saving?',
       description: 'The changes made since the draft was last saved are not kept.',
       confirmLabel: 'Close without saving',
-      run: onClose,
+      run: then,
     })
+  }
+  const close = () => leave(onClose)
+  /** A fed-from-elsewhere section's button: closes this window and opens that part of the specification. */
+  const openIn = (s: keyof typeof SPEC_PART_OF) =>
+    onOpenSpec
+      ? () =>
+          leave(() => {
+            onClose()
+            onOpenSpec(SPEC_PART_OF[s])
+          })
+      : undefined
+
+  /** Construction to the latest round's specification, as Make PDF files to it: the request's version rides with it. */
+  const saveConstruction = async () => {
+    if (!typed || lock !== null) return
+    setConstructionSaving(true)
+    setConstructionError('')
+    setError('')
+    setNote('')
+    try {
+      const updated = await post(
+        'SAVE_DRAFT',
+        { constructionRows: typed.rows.map(({ key: _key, ...r }) => r), construction: typed.notes },
+        round.id
+      )
+      setTyped(null)
+      // The page reopens its specification editor on what was saved, so the editor behind never saves its old copy over it.
+      onSpecSaved(updated)
+      setNote('Construction saved to the specification.')
+    } catch (e) {
+      // The server's sentence; what was typed stays.
+      setConstructionError(apiErrorMessage(e, 'The construction could not be saved. Try again.'))
+    } finally {
+      setConstructionSaving(false)
+    }
+  }
+  const construction: ConstructionEdit = {
+    rows: (typed ?? savedConstruction).rows,
+    notes: (typed ?? savedConstruction).notes,
+    changed: constructionChanged,
+    saving: constructionSaving,
+    error: constructionError,
+    onChange: (rows, notes) => {
+      setConstructionError('')
+      setTyped({ rows, notes })
+    },
+    onSave: () => void saveConstruction(),
+  }
+
+  /** A picture for a sketch: into the sample's Files as Files does, then a sketch on it. */
+  const uploadPicture = async (file: File) => {
+    setError('')
+    setNote('')
+    const full = filesFullText(files.filter((f) => !f.techPack))
+    if (full) return setError(full)
+    setUploading(true)
+    try {
+      const sent = await sendSampleFile(request.id, file)
+      const updated = await post('ATTACH', { fileName: sent.fileName, storagePath: sent.storagePath }, round.id)
+      const added = updated.attachments?.find((a) => a.storagePath === sent.storagePath)
+      if (!added || !isPicture(added)) return setError(`${sent.fileName} was added to Files, but a sketch cannot show it. Upload a JPG or PNG picture.`)
+      if ((latest.current?.sketches.length ?? 0) >= TECH_PACK_MAX_SKETCHES) {
+        setNote(`Picture added to Files. The tech pack already has ${TECH_PACK_MAX_SKETCHES} sketches, so none was added for it.`)
+        return
+      }
+      set((c) => (c.sketches.length >= TECH_PACK_MAX_SKETCHES ? c : { ...c, sketches: [...c.sketches, sketchOn(added.id, c.sketches.length)] }))
+    } catch (e) {
+      setError(apiErrorMessage(e, 'The picture could not be added. Try again.'))
+    } finally {
+      setUploading(false)
+    }
   }
 
   // Every page as the PDF would print it, for the parts that only show what the sample says.
@@ -325,7 +438,6 @@ export function TechPackWindow({
     [content, colours, materials, lookups, round, style, care]
   )
   const table = (s: TechPackSection, i = 0) => pages.find((p) => p.section === s)?.tables[i] ?? { title: '', head: [], widths: [], rows: [], empty: 'None yet.' }
-  const spec = normaliseSpec(round.specification)
   const label = (s: TechPackSection) => `${TECH_PACK_SECTIONS.indexOf(s) + 1}. ${TECH_PACK_SECTION_LABEL[s]}`
   const jump = (s: TechPackSection) => document.getElementById(`tech-pack-${s}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
@@ -353,15 +465,44 @@ export function TechPackWindow({
       case 'cover':
         return <CoverPart facts={coverFacts(request, round, colours)} content={content} set={set} readOnly={readOnly} />
       case 'sketches':
-        return <SketchesPart content={content} set={set} pictures={pictures} readOnly={readOnly} />
+        return (
+          <SketchesPart
+            content={content}
+            set={set}
+            pictures={pictures}
+            readOnly={readOnly}
+            // Only for someone who may add files to the sample.
+            onUpload={canAttach ? uploadPicture : undefined}
+            uploading={uploading}
+          />
+        )
       case 'construction':
-        return <ConstructionPart rows={spec.constructionRows.filter(constructionFilled)} notes={spec.construction} />
+        return (
+          <ConstructionPart
+            rows={spec.constructionRows.filter(constructionFilled)}
+            notes={spec.construction}
+            lock={lock}
+            edit={construction}
+            readOnly={readOnly}
+            onOpen={openIn('construction')}
+          />
+        )
       case 'materials':
-        return <MaterialsPart rows={materials} table={table('materials')} content={content} set={set} readOnly={readOnly} />
+        return <MaterialsPart rows={materials} table={table('materials')} content={content} set={set} readOnly={readOnly} onOpen={openIn('materials')} />
       case 'colourways':
-        return <ColourwaysPart grid={colourwayGrid(content, materials, colours, lookups.items)} colours={colours} pieces={table('colourways', 1)} content={content} set={set} readOnly={readOnly} />
+        return (
+          <ColourwaysPart
+            grid={colourwayGrid(content, materials, colours, lookups.items)}
+            colours={colours}
+            pieces={table('colourways', 1)}
+            content={content}
+            set={set}
+            readOnly={readOnly}
+            onOpen={openIn('colourways')}
+          />
+        )
       case 'measurements':
-        return <MeasurementsPart table={table('measurements')} />
+        return <MeasurementsPart table={table('measurements')} onOpen={openIn('measurements')} />
       case 'artwork':
         return <ArtworkPart content={content} set={set} pictures={pictures} readOnly={readOnly} />
       case 'labels':
@@ -385,7 +526,7 @@ export function TechPackWindow({
             : 'A new tech pack, filled from the sample and its style.'
       }
       width="max-w-6xl"
-      busy={!!busy}
+      busy={!!busy || uploading || constructionSaving}
       error={error || null}
       onClose={close}
       primary={

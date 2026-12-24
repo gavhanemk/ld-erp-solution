@@ -29,6 +29,7 @@ import {
   sizesInUse,
   totalPieces,
   type SampleAttachment,
+  type SampleConstructionRow,
   type BrandType,
   type SampleItemOption,
   type SampleMaterialType,
@@ -44,7 +45,7 @@ import type {
   SampleRequest,
   SampleRound,
 } from './types'
-import { gapsByTab, joinAnd, plural, pointsOf, releaseGaps, SPEC_PARTS } from './specRules'
+import { gapsByTab, joinAnd, plural, pointsOf, releaseGaps, SPEC_PARTS, type SpecTab } from './specRules'
 
 export const SAMPLE_SECTIONS = [
   {
@@ -2081,4 +2082,43 @@ export function partyFields<T extends { customerId: string | null; buyerRef: str
   fields: T
 ): T {
   return sampleFor === 'IN_HOUSE' ? { ...fields, customerId: null, buyerRef: '', buyerStyleRef: '' } : fields
+}
+
+/*
+ * The tech pack window, from scratch (LD-559, 24 Dec 2026). Construction is the
+ * specification's, so it can be changed in the tech pack only where the save
+ * cannot clash with anything: a draft round, by someone who may edit samples,
+ * with no unsaved specification changes open in the workspace behind.
+ */
+/** Why construction cannot be changed in the tech pack; null when it can. */
+export function constructionLock(o: { canEdit: boolean; roundState: string; revision: number; specHeld: boolean }): string | null {
+  if (!o.canEdit) return 'Changing construction needs the right to edit samples.'
+  if (o.roundState !== 'DRAFT') return `Fixed for round ${o.revision}; start a new round to change it.`
+  if (o.specHeld) return 'Save or discard the specification first.'
+  return null
+}
+/**
+ * Whether construction typed in the tech pack differs from the specification's:
+ * every row as the specification keeps it (a new round starts with rows that
+ * name only an area), and the notes as typed.
+ */
+export function constructionEdited(
+  typed: { rows: SampleConstructionRow[]; notes: string },
+  saved: { rows: SampleConstructionRow[]; notes: string }
+): boolean {
+  return (
+    typed.notes !== saved.notes ||
+    typed.rows.length !== saved.rows.length ||
+    typed.rows.some((r, i) => {
+      const s = saved.rows[i]
+      return r.area !== s.area || r.seam !== s.seam || r.spi !== s.spi || r.finish !== s.finish || r.notes !== s.notes
+    })
+  )
+}
+/** The part of the specification each fed-from-elsewhere tech pack section is changed in. */
+export const SPEC_PART_OF: Record<'construction' | 'materials' | 'colourways' | 'measurements', SpecTab> = {
+  construction: 'style',
+  materials: 'materials',
+  colourways: 'style',
+  measurements: 'measurements',
 }
