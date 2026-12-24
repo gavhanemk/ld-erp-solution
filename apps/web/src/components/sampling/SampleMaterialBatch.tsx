@@ -10,11 +10,14 @@ import { Section } from '@/components/purchase/Section'
 import { Field } from './SampleSpecEditor'
 import type { Lookups, SampleMaterial, SampleRequest, SampleRound } from './types'
 import {
+  averagePerPiece,
+  averageText,
   issueAllRows,
   issueBatch,
   issueCap,
   issueRowAt,
   lineColour,
+  piecesForLine,
   usageRows,
   usageBatch,
   type IssueRow,
@@ -264,7 +267,9 @@ export function IssueAllWindow({
 
 /**
  * What every line used, in one window: all it holds is used unless typed
- * otherwise, with any waste beside it. What is left stays on the line.
+ * otherwise, and what is not returned counts as used. Beside it, the average
+ * per piece the use works out to (LD-559), against the plan. What is left
+ * stays on the line.
  */
 export function UseAllWindow({
   round,
@@ -322,7 +327,7 @@ export function UseAllWindow({
                     <th>Colour</th>
                     <th className="text-right">Holds</th>
                     <th className="text-right">Used</th>
-                    <th className="text-right">Waste</th>
+                    <th className="text-right">Average per piece</th>
                     <th className="text-right">Left</th>
                   </tr>
                 </thead>
@@ -330,7 +335,9 @@ export function UseAllWindow({
                   {rows.map((r, i) => {
                     const m = r.line
                     const unit = unitOf(m)
-                    const left = Math.round((r.held - (Number(r.used) || 0) - (Number(r.waste) || 0)) * 1000) / 1000
+                    const used = Number(r.used) || 0
+                    const left = Math.round((r.held - used) * 1000) / 1000
+                    const p = piecesForLine(round, m.colour)
                     return (
                       <tr key={m.id}>
                         <td>{m.component || '—'}</td>
@@ -339,18 +346,29 @@ export function UseAllWindow({
                         <td className="whitespace-nowrap text-right tabular-nums">
                           {r.held} <span className="text-muted-foreground text-xs">{unit}</span>
                         </td>
-                        {(['used', 'waste'] as const).map((k) => (
-                          <td key={k} className="w-32">
-                            <StepInput
-                              className="form-input h-9 text-right"
-                              aria-label={`${k === 'used' ? 'Used' : 'Waste'}, ${m.component || m.item?.name}`}
-                              decimals
-                              max={r.held}
-                              value={r[k]}
-                              onValueChange={(v) => change(i, { [k]: limitDecimals(v, 3) })}
-                            />
-                          </td>
-                        ))}
+                        <td className="w-32">
+                          <StepInput
+                            className="form-input h-9 text-right"
+                            aria-label={`Used, ${m.component || m.item?.name}`}
+                            decimals
+                            max={r.held}
+                            value={r.used}
+                            onValueChange={(v) => change(i, { used: limitDecimals(v, 3) })}
+                          />
+                        </td>
+                        <td className="whitespace-nowrap text-right tabular-nums">
+                          {averageText(averagePerPiece(used, p.pieces), unit)}
+                          {(+m.qtyPerPiece > 0 || p.planned) && (
+                            <span className="text-muted-foreground block text-xs">
+                              {[
+                                +m.qtyPerPiece > 0 ? `planned ${+m.qtyPerPiece} ${unit}/pc` : '',
+                                p.planned ? 'on planned pieces' : '',
+                              ]
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </span>
+                          )}
+                        </td>
                         <td className={`whitespace-nowrap text-right tabular-nums ${left < 0 ? 'text-destructive' : ''}`}>
                           {left < 0 ? `${-left} ${unit} too many` : left}
                         </td>
@@ -361,7 +379,7 @@ export function UseAllWindow({
               </table>
             </div>
             <p className="text-muted-foreground mt-2 text-xs">
-              What is left stays on the line, to return to the store from its own Record button.
+              What is not used stays on the line, to return to the store from its own Record button.
             </p>
           </Section>
         </fieldset>

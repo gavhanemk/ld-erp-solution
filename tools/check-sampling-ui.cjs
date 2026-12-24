@@ -1749,7 +1749,7 @@ check('what each material line can record, and why not', () => {
   // Issued in part: the store is fixed, the rest is issued from there, and returns go back.
   Object.assign(line, { issuedQty: '3', warehouseId: 'w1', warehouse: { name: 'Example Store' } })
   a = flow.materialActions(set, line)
-  assert.deepEqual(a.kinds, ['ISSUE', 'USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(a.kinds, ['ISSUE', 'USE', 'RETURN'])
   assert.deepEqual([a.remaining, a.held, a.needsStore], [2.2, 3, false])
   assert.equal(
     flow.storeNote(line),
@@ -1761,7 +1761,7 @@ check('what each material line can record, and why not', () => {
   )
   // Making has started: no more issues, only what is held.
   set.stages[0].completedAt = '2026-11-16'
-  assert.deepEqual(flow.materialActions(set, line).kinds, ['USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(set, line).kinds, ['USE', 'RETURN'])
   assert.match(
     flow.materialActions(set, { ...line, issuedQty: '0' }).why,
     /^Issue materials before making starts/
@@ -2419,11 +2419,11 @@ check('leftovers are closed out once the buyer has decided or the request is can
   // A line returned before making is issued again; a waived one counts as prepared.
   const back = { id: 'm', itemId: 'fab', plannedQty: '5', issuedQty: '5', usedQty: '0', wasteQty: '0', returnedQty: '1' }
   const open = { state: 'RELEASED', stages: [{ completedAt: null }], handover: null, materials: [] }
-  assert.deepEqual(flow.materialActions(open, back).kinds, ['ISSUE', 'USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(open, back).kinds, ['ISSUE', 'USE', 'RETURN'])
   assert.equal(flow.materialActions(open, back).remaining, 1)
   // A line issued from a general store before sample stores is not issued from it again.
   const legacy = { ...back, issuedQty: '2', returnedQty: '0', warehouseId: 'g', warehouse: { name: 'Example Store', purpose: 'GENERAL' } }
-  assert.deepEqual(flow.materialActions(open, legacy).kinds, ['USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(open, legacy).kinds, ['USE', 'RETURN'])
   assert.match(flow.materialActions(open, { ...legacy, issuedQty: '2', usedQty: '2' }).why, /^Issued from Example Store/)
   // Once nothing of it is out, it is issued again, from a sample store it picks.
   const settled = flow.materialActions(open, { ...legacy, returnedQty: '2' })
@@ -2553,9 +2553,9 @@ check('a store line issues again from its main store', () => {
     id: 's1', itemId: 'fab', source: 'STORE', plannedQty: '5', issuedQty: '2', returnedQty: '0', usedQty: '0', wasteQty: '0',
     warehouseId: 'main', warehouse: { id: 'main', name: 'Main Store', purpose: 'GENERAL' }, waivedAt: null,
   }
-  assert.deepEqual(flow.materialActions(released, line).kinds, ['ISSUE', 'USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(released, line).kinds, ['ISSUE', 'USE', 'RETURN'])
   // An old bought line tied to a general store still returns there first.
-  assert.deepEqual(flow.materialActions(released, { ...line, source: 'PURCHASE' }).kinds, ['USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(released, { ...line, source: 'PURCHASE' }).kinds, ['USE', 'RETURN'])
 })
 check('a store line needs nothing bought', () => {
   const s = flow.lineSourcing({ source: 'STORE', itemId: 'fab', plannedQty: '2', issuedQty: '0', orders: [] })
@@ -2920,16 +2920,15 @@ check('Record use: every line holding material, all of it used unless typed othe
   assert.deepEqual(flow.usageRows({ ...bulkOpen, materials: [held, empty] }), [])
   const making = { ...bulkOpen, stages: [{ completedAt: '2026-12-12' }] }
   const rows = flow.usageRows({ ...making, materials: [held, empty] })
-  assert.deepEqual(rows.map((r) => [r.line.id, r.held, r.used, r.waste]), [['b', 4, '4', '']])
-  assert.deepEqual(flow.usageBatch([{ line: held, held: 4, used: '3.5', waste: '0.5' }]), {
-    lines: [
-      { materialId: 'b', kind: 'USE', qty: 3.5 },
-      { materialId: 'b', kind: 'WASTE', qty: 0.5 },
-    ],
+  // LD-559: no waste box; what is not returned counts as used.
+  assert.deepEqual(rows.map((r) => [r.line.id, r.held, r.used]), [['b', 4, '4']])
+  assert.equal('waste' in rows[0], false)
+  assert.deepEqual(flow.usageBatch([{ line: held, held: 4, used: '3.5' }]), {
+    lines: [{ materialId: 'b', kind: 'USE', qty: 3.5 }],
     problem: '',
   })
-  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '4', waste: '1' }]).problem, 'Body: no more than the 4 m it holds.')
-  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '', waste: '' }]).problem, 'Fill in what was used.')
+  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '5' }]).problem, 'Body: no more than the 4 m it holds.')
+  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '' }]).problem, 'Fill in what was used.')
 })
 // Step done (12 Dec 2026): what one click does at a step of our own floor.
 check('Step done: what one click takes in, works and hands on at each step', () => {
@@ -3903,6 +3902,38 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.match(files, /startNow=\{/)
     const reader = readSrc('apps/web/src/components/sampling/techPack/TechPackReadWindow.tsx')
     assert.match(reader, /startNow\?: boolean/)
+  })
+  check('Average per piece: what was used over the pieces made, else planned', () => {
+    const spec = { colours: [{ colour: 'Navy', sizes: [{ sizeId: 'M', qty: 2 }] }, { colour: 'White', sizes: [{ sizeId: 'M', qty: 3 }] }] }
+    const stitching = { id: 'st', sequence: 1, name: 'Stitching', execution: 'IN_HOUSE', departmentId: null, vendorId: null, completedAt: null, doneQty: null, rejectedQty: null }
+    const fresh = { specification: spec, stages: [stitching], works: [], transfers: [], jobWorks: [] }
+    // Nothing made yet: the pieces planned, the colour matched however it is spelt.
+    assert.deepEqual(flow.piecesForLine(fresh, 'navy '), { pieces: 2, planned: true })
+    assert.deepEqual(flow.piecesForLine(fresh, null), { pieces: 5, planned: true })
+    // The last step recorded 2 Navy pieces done: those count, as the sample cost counts them.
+    const made = { ...fresh, works: [{ id: 'w', stageId: 'st', cells: [{ colour: 'Navy', sizeId: 'M', done: 2, rejected: 0 }] }] }
+    assert.deepEqual(flow.piecesForLine(made, 'Navy'), { pieces: 2, planned: false })
+    assert.deepEqual(flow.piecesForLine(made, null), { pieces: 2, planned: false })
+    // No White made yet: White still divides by its planned pieces.
+    assert.deepEqual(flow.piecesForLine(made, 'White'), { pieces: 3, planned: true })
+    // A round with no pieces at all.
+    assert.deepEqual(flow.piecesForLine({ ...fresh, specification: { colours: [] } }, null), { pieces: 0, planned: true })
+    assert.equal(flow.averagePerPiece(2.7, 2), 1.35)
+    assert.equal(flow.averagePerPiece(1, 3), 0.333)
+    assert.equal(flow.averagePerPiece(2, 0), null)
+    assert.equal(flow.averagePerPiece(-1, 2), null)
+    assert.equal(flow.averageText(1.35, 'm'), '1.35 m/pc')
+    assert.equal(flow.averageText(1.35, ''), '1.35 /pc')
+    assert.equal(flow.averageText(null, 'm'), '—')
+    assert.equal(flow.roundHasWaste({ materials: [{ wasteQty: '0' }, { wasteQty: '0.5' }] }), true)
+    assert.equal(flow.roundHasWaste({ materials: [{ wasteQty: '0' }] }), false)
+    const batch = readSrc('apps/web/src/components/sampling/SampleMaterialBatch.tsx')
+    assert.match(batch, /Average per piece/)
+    assert.doesNotMatch(batch, /'waste'/)
+    assert.match(batch, /What is not used stays on the line, to return to the store from its own Record button\./)
+    const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    assert.match(ws, /roundHasWaste\(/)
+    assert.match(ws, /<th className="text-right">Average<\/th>/)
   })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {

@@ -25,6 +25,7 @@ import {
   sampleToBuy,
   type SampleLineCover,
   type SampleOrderLine,
+  sameColour,
   sizesInUse,
   totalPieces,
   type SampleAttachment,
@@ -1211,7 +1212,9 @@ export const MATERIAL_KIND_LABEL: Record<MaterialKind, string> = {
 /**
  * What can be recorded against one line now, by the rules MATERIAL applies:
  * an issue up to the plan while the round is released and making has not
- * started; use, waste or a return of what the line still holds. `why` says
+ * started; use or a return of what the line still holds. Waste is not offered
+ * (LD-559): what is not returned counts as used, and the average per piece
+ * shows it; the server still takes a WASTE from an older client. `why` says
  * why nothing can, for the line's row; `needsStore` that this issue is the
  * line's first and names its store.
  */
@@ -1235,7 +1238,7 @@ export function materialActions(
   const kinds: MaterialKind[] = []
   if (!round.handover) {
     if (m.itemId && issueOpen && remaining > 0 && !m.waivedAt && !generalStore) kinds.push('ISSUE')
-    if (held > 0) kinds.push('USE', 'WASTE', 'RETURN')
+    if (held > 0) kinds.push('USE', 'RETURN')
   }
   const why = kinds.length
     ? ''
@@ -1354,7 +1357,7 @@ export type IssueRow = {
   hint: string
 }
 /** A row of the Record use window: one line holding material. */
-export type UseRow = { line: SampleMaterial; held: number; used: string; waste: string }
+export type UseRow = { line: SampleMaterial; held: number; used: string }
 /** Batch lines for POST /sampling/:id/materials, or why they cannot be saved yet. */
 type MaterialBatch = {
   lines: Array<{ materialId: string; kind: MaterialKind; qty: number; warehouseId?: string }>
@@ -1507,24 +1510,49 @@ export function usageRows(
     .filter((m) => materialActions(round, m).kinds.includes('USE'))
     .map((m) => {
       const held = materialHeld(m)
-      return { line: m, held, used: String(held), waste: '' }
+      return { line: m, held, used: String(held) }
     })
 }
-/** The Record use rows as batch lines: a use and a waste per line, nothing for a blank. */
+/** The Record use rows as batch lines: a use per line, nothing for a blank. */
 export function usageBatch(rows: UseRow[]): MaterialBatch {
   const lines: MaterialBatch['lines'] = []
   for (const r of rows) {
     const used = Number(r.used) || 0
-    const waste = Number(r.waste) || 0
-    if (round3(used + waste) > r.held + 1e-9)
+    if (round3(used) > r.held + 1e-9)
       return {
         lines: [],
         problem: `${partOf(r.line)}: no more than the ${r.held} ${unitOf(r.line)} it holds.`,
       }
     if (used > 0) lines.push({ materialId: r.line.id, kind: 'USE', qty: used })
-    if (waste > 0) lines.push({ materialId: r.line.id, kind: 'WASTE', qty: waste })
   }
   return lines.length ? { lines, problem: '' } : { lines, problem: 'Fill in what was used.' }
+}
+/**
+ * The pieces a line's use is spread over, counted as the sample cost counts
+ * them (LD-559): what the last step finished in the line's colour, or in the
+ * whole round for a line for every colour. Until making has recorded any, the
+ * pieces planned, and said so.
+ */
+export function piecesForLine(round: MakingRoundView, colour: string | null): { pieces: number; planned: boolean } {
+  const last = makingOf(round).at(-1)
+  const made = !last
+    ? 0
+    : colour?.trim()
+      ? last.cells.filter((c) => sameColour(c.colour, colour)).reduce((t, c) => t + c.done, 0)
+      : last.total.done
+  return made > 0 ? { pieces: made, planned: false } : { pieces: piecesFor(round.specification, colour), planned: true }
+}
+/** What a piece took: the quantity used over the pieces, to 3 places; none without pieces. */
+export function averagePerPiece(used: number, pieces: number): number | null {
+  return pieces > 0 && used >= 0 ? Math.round((used / pieces) * 1000) / 1000 : null
+}
+/** An average as the merchandiser reads it: "1.35 m/pc", or "—" without one. */
+export function averageText(avg: number | null, unit: string): string {
+  return avg === null ? '—' : `${avg} ${unit}/pc`
+}
+/** A round with waste already recorded keeps its Waste column, so old records are not hidden. */
+export function roundHasWaste(round: Pick<SampleRound, 'materials'>): boolean {
+  return round.materials.some((m) => +m.wasteQty > 0)
 }
 
 // ── Sourcing (phase 3) ────────────────────────────────────────────────────────

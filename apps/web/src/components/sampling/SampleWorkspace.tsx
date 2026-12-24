@@ -57,9 +57,13 @@ import {
   MATERIAL_KIND_LABEL,
   groupEntry,
   groupOf,
+  averagePerPiece,
+  averageText,
   groupStanding,
   IN_HOUSE_LABEL,
   openingStep,
+  piecesForLine,
+  roundHasWaste,
   roundIdFor,
   SAMPLE_GROUPS,
   STEP_SHORT,
@@ -404,6 +408,7 @@ export function SampleWorkspace({
     // Once making has started (usageRows): before then what is held is still to be made with.
     canUseAll = canRecord && usageRows(round).length > 0
   const showValue = round.materials.some((m) => m.issuedValue !== undefined)
+  const withWaste = roundHasWaste(round)
   const sizeRunName = (id: string) => lookups.sizeGroups.find((g) => g.id === id)?.name ?? id
   const sizeName = (id: string) => lookups.sizes.find((z) => z.id === id)?.code ?? 'Size no longer in use'
   // Each colour of the round: QC, what went to the buyer, the buyer's word (colourOutcomes).
@@ -1099,7 +1104,9 @@ export function SampleWorkspace({
                           <th className="text-right">Required</th>
                           <th className="text-right">Issued</th>
                           <th className="text-right">Used</th>
-                          <th className="text-right">Waste</th>
+                          {/* What a piece took, worked out from the use (LD-559); Waste only where some was recorded before. */}
+                          <th className="text-right">Average</th>
+                          {withWaste && <th className="text-right">Waste</th>}
                           <th className="text-right">Returned</th>
                           <th className="text-right">Held</th>
                           <th>Store</th>
@@ -1165,7 +1172,12 @@ export function SampleWorkspace({
                               </td>
                               <td className="text-right tabular-nums">{+m.issuedQty}</td>
                               <td className="text-right tabular-nums">{+m.usedQty}</td>
-                              <td className="text-right tabular-nums">{+m.wasteQty}</td>
+                              <td className="whitespace-nowrap text-right tabular-nums">
+                                {+m.usedQty > 0
+                                  ? averageText(averagePerPiece(+m.usedQty, piecesForLine(round, m.colour).pieces), m.item?.uom?.symbol ?? '')
+                                  : '—'}
+                              </td>
+                              {withWaste && <td className="text-right tabular-nums">{+m.wasteQty}</td>}
                               <td className="text-right tabular-nums">{+m.returnedQty}</td>
                               <td className="text-right font-semibold tabular-nums">{held(m)}</td>
                               <td>
