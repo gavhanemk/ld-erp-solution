@@ -82,20 +82,7 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
       },
     })
     const ev = into?.event
-    // Who has them: the unit; on the way, the contractor the card gives them to (a send's own contractor is the
-    // sender's); at a stage, the one named when they came in — "planned, not confirmed" when nobody was named.
-    const given = ev?.transfer?.contractor
-    const holder = x.vendorId
-      ? (vendors.get(x.vendorId) ?? 'an outside unit')
-      : ev?.type === 'DISPATCH'
-        ? given
-          ? given.id === ev.transfer?.toStep.contractorId
-            ? `${given.name} (planned, not confirmed)`
-            : given.name
-          : null
-        : ev?.contractor
-          ? `${ev.contractor.name}${ev.contractorSource === 'PICKED' || ev.contractorSource === 'SIGNED_IN' ? '' : ' (planned, not confirmed)'}`
-          : null
+    const holder = x.vendorId ? (vendors.get(x.vendorId) ?? 'an outside unit') : namedHolder(ev ?? null)
     const away = x.bucket === 'TRANSIT' || (!!x.vendorId && (x.bucket === 'WIP' || x.bucket === 'REWORK'))
     const due = ev?.transfer?.expectedBackOn ?? null
     const since = ev?.eventDate ?? null
@@ -157,6 +144,37 @@ export async function bundlePage(db: Db, bundleId: string, now = new Date()): Pr
     },
     rebundledInto,
   }
+}
+
+/** What is read of the entry that put pieces in a place, to say who has them (namedHolder). */
+export const HOLDER_EVENT_SELECT = {
+  type: true,
+  contractor: { select: { name: true } },
+  contractorSource: true,
+  transfer: { select: { contractor: { select: { id: true, name: true } }, toStep: { select: { contractorId: true } } } },
+} as const
+
+/**
+ * Who has pieces on our floor (Step 1–2, gap G2): from the entry that put them there — on the way, the contractor
+ * the card gives them to (a send's own contractor is the sender's); at a stage, the one named when they came in.
+ * Only the routing's planned contractor, nobody having named one: "(planned, not confirmed)". Null: nobody.
+ */
+export function namedHolder(
+  ev: {
+    type: string
+    contractor: { name: string } | null
+    contractorSource: string | null
+    transfer: { contractor: { id: string; name: string } | null; toStep: { contractorId: string | null } } | null
+  } | null,
+): string | null {
+  if (!ev) return null
+  if (ev.type === 'DISPATCH') {
+    const given = ev.transfer?.contractor
+    if (!given) return null
+    return given.id === ev.transfer?.toStep.contractorId ? `${given.name} (planned, not confirmed)` : given.name
+  }
+  if (!ev.contractor) return null
+  return `${ev.contractor.name}${ev.contractorSource === 'PICKED' || ev.contractorSource === 'SIGNED_IN' ? '' : ' (planned, not confirmed)'}`
 }
 
 /** The status line of a bundle whose pieces were all re-bundled in a wash lot (G18). */

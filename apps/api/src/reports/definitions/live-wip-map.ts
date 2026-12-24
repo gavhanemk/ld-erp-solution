@@ -2,6 +2,7 @@ import type { Panel, ReportDefinition } from '../types'
 import { PLACE, TERMINAL } from '../../services/wip.service'
 import { holderNames } from '../../services/sticker/custody.service'
 import { days, oldAfterDays } from './floor-shared'
+import { HOLDER_EVENT_SELECT, namedHolder } from '../../services/sticker/bundlePage.service'
 
 const r3 = (n: number) => Math.round(n * 1000) / 1000
 
@@ -55,7 +56,7 @@ export const liveWipMap: ReportDefinition = {
     // Bundles: the floor ledger's balances, place by place, leaving out what is packed or written off.
     const balances = await tx.wipEntry.groupBy({ by: ['bundleId', 'stepId', 'vendorId', 'bucket'], _sum: { qty: true } })
     const open = balances.filter((b) => (b._sum.qty ?? 0) > 0 && !TERMINAL.includes(b.bucket))
-    const [bundles, steps, vendors, lastIn] = await Promise.all([
+    const [bundles, steps, vendors, lastIn, cameIn] = await Promise.all([
       tx.productionBundle.findMany({ where: { id: { in: [...new Set(open.map((b) => b.bundleId))] } }, select: { id: true, code: true, mo: { select: { moNumber: true, status: true } } } }),
       tx.mOStep.findMany({
         where: { id: { in: [...new Set(open.map((b) => b.stepId))] } },
@@ -67,23 +68,32 @@ export const liveWipMap: ReportDefinition = {
         where: { bundleId: { in: [...new Set(open.map((b) => b.bundleId))] }, qty: { gt: 0 }, event: { reversedAt: null } },
         _max: { createdAt: true },
       }),
+      // The entry that put the pieces in each place on our floor: who was named there (G2, 24 Dec 2026).
+      tx.wipEntry.findMany({
+        where: { bundleId: { in: [...new Set(open.map((b) => b.bundleId))] }, vendorId: null, qty: { gt: 0 }, event: { reversedAt: null } },
+        orderBy: { createdAt: 'desc' },
+        select: { bundleId: true, stepId: true, vendorId: true, bucket: true, event: { select: HOLDER_EVENT_SELECT } },
+      }),
     ])
     const bundleOf = new Map(bundles.map((b) => [b.id, b]))
     const stepOf = new Map(steps.map((s) => [s.id, s]))
     const vendorOf = new Map(vendors.map((v) => [v.id, v.name]))
     const key = (x: { bundleId: string; stepId: string; vendorId: string | null; bucket: string }) => `${x.bundleId}|${x.stepId}|${x.vendorId ?? ''}|${x.bucket}`
     const sinceOf = new Map(lastIn.map((x) => [key(x), x._max.createdAt]))
+    const eventOf = new Map<string, (typeof cameIn)[number]['event']>()
+    for (const x of cameIn) if (!eventOf.has(key(x))) eventOf.set(key(x), x.event)
     const bundleRows = open.map((b) => {
       const bundle = bundleOf.get(b.bundleId)!
       const step = stepOf.get(b.stepId)
       const since = sinceOf.get(key(b)) ?? null
+      // Who has them: the unit; else the contractor actually named on the send or count-in, never only the
+      // stage's planned one (G2) — that one is said as "planned, not confirmed"; else the department.
+      const named = b.vendorId ? null : namedHolder(eventOf.get(key(b)) ?? null)
       const holder = b.vendorId
         ? (vendorOf.get(b.vendorId) ?? 'An outside unit')
         : b.bucket === 'TRANSIT'
-          ? `On its way to ${step?.department.name ?? step?.name ?? 'the next stage'}`
-          : step?.contractor
-            ? `${step.contractor.code} ${step.contractor.name}`
-            : (step?.department.name ?? '—')
+          ? `On its way to ${step?.department.name ?? step?.name ?? 'the next stage'}${named ? `, given to ${named}` : ''}`
+          : (named ?? step?.department.name ?? '—')
       const held = since ? days(since, now) : null
       return {
         old: held != null && held > norm ? 'OLD' : 'OK',
