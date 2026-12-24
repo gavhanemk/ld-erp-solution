@@ -3,7 +3,7 @@
 import { bundleTail } from '@ld-erp/shared'
 import { useEffect, useMemo, useState } from 'react'
 import { Loader2, PackageOpen, Receipt, Truck } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
@@ -68,10 +68,16 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
     [flow, step.id, jwo.vendor.id],
   )
   const columns: QtyColumn[] = [
-    { key: 'accepted', label: 'Accepted' },
-    { key: 'rejected', label: 'Failed', bad: true },
-    { key: 'damaged', label: 'Damaged / lost', bad: true },
+    { key: 'accepted', label: 'Good' },
+    { key: 'rejected', label: 'Rejected', bad: true },
+    { key: 'damaged', label: 'Damaged', bad: true },
+    // Not come back and not accounted for (24 Dec 2026, G5).
+    { key: 'short', label: 'Short', bad: true },
   ]
+  // More back than they held: only a production manager accepts it, with a reason (G5), as at the count-in.
+  const manager = can('production', 'approve')
+  const [excessOk, setExcessOk] = useState(false)
+  const [excessWhy, setExcessWhy] = useState('')
   const [values, setValues] = useState<QtyValues>({})
   const [theirChallanNo, setTheirChallanNo] = useState('')
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
@@ -102,10 +108,11 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
       accepted: v(r.id, 'accepted'),
       rejected: v(r.id, 'rejected'),
       damaged: v(r.id, 'damaged'),
+      short: v(r.id, 'short'),
       rejectedReasonId: why[r.id]?.rejected || null,
       damagedReasonId: why[r.id]?.damaged || null,
     }))
-    .filter((l) => l.accepted + l.rejected + l.damaged > 0)
+    .filter((l) => l.accepted + l.rejected + l.damaged + l.short > 0)
   // Who pays for failed or damaged pieces, by their loss reason (as the save works it out): ones we pay
   // for earn the unit its charge, ones it pays for go on a debit note. With no reason, damaged is theirs.
   const paidByOf = new Map(loss.reasons.map((r) => [r.id, (r as { paidBy?: string }).paidBy ?? null]))
@@ -137,8 +144,12 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   const unexplained = loss.required ? lines.find((l) => (l.rejected && !l.rejectedReasonId) || (l.damaged && !l.damagedReasonId)) : undefined
   const blocker = !lines.length
     ? 'Enter what came back.'
-    : over.length
-      ? `Only ${pcs(over[0].available)} pcs pending for ${bundleTail(over[0].code)}`
+    : over.length && !manager
+      ? `More back than they held for ${bundleTail(over[0].code)} (${pcs(over[0].available)} pending): only a production manager can accept it.`
+      : over.length && !excessOk
+        ? `More back than they held for ${bundleTail(over[0].code)} (${pcs(over[0].available)} pending): tick “Accept more than they held” and say why.`
+        : over.length && excessWhy.trim().length < 3
+          ? 'Say why more came back than they held.'
       : unexplained
         ? `${rows.find((r) => r.id === unexplained.bundleId)?.code ?? 'A bundle'}: say why the ${
             unexplained.rejected && !unexplained.rejectedReasonId
@@ -189,6 +200,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
         billNo: billNo.trim() || null,
         billDate: billDate || null,
         reason: reason.trim() || null,
+        excess: over.length && excessOk ? { reason: excessWhy.trim() } : null,
         personName: personName.trim() || null,
         data: fieldData(backFields, fieldValues),
         clientKey,
@@ -205,7 +217,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
     }
   }
 
-  const back = lines.reduce((s, l) => s + l.accepted + l.rejected + l.damaged, 0)
+  const back = lines.reduce((s, l) => s + l.accepted + l.rejected + l.damaged + l.short, 0)
   return (
     <FormFrame
       // The main button once, in the footer (24 Dec 2026, the owner).
@@ -253,13 +265,31 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
         </Section>
       )}
       <Section icon={PackageOpen} title="Counted back, bundle by bundle">
+        {over.length > 0 && (
+          <div className="border-border mb-2 rounded-lg border p-3 text-sm" data-excess>
+            <p className="warn-text">
+              More back than {jwo.vendor.name} held for {over.map((r) => bundleTail(r.code)).join(', ')}.{' '}
+              {manager ? 'Accept it only if more really came back, and say why.' : 'Only a production manager can accept more back than they held: count again, or ask the production manager.'}
+            </p>
+            {manager && (
+              <div className="mt-2 grid gap-2 sm:grid-cols-[auto_1fr] sm:items-center">
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" className="accent-primary h-4 w-4" checked={excessOk} onChange={(e) => setExcessOk(e.target.checked)} />
+                  Accept more than they held (production manager)
+                </label>
+                <input className="form-input" value={excessWhy} maxLength={300} placeholder="Why more came back" disabled={!excessOk} onChange={(e) => setExcessWhy(e.target.value)} aria-label="Why more came back than they held" />
+              </div>
+            )}
+          </div>
+        )}
         <BundleQtyTable
           rows={rows}
           columns={columns}
           values={values}
           onChange={(row, col, val) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: val } }))}
           availableLabel="Pending pcs"
-          fill={{ label: 'All accepted', column: 'accepted' }}
+          allowOver
+          fill={{ label: 'All good', column: 'accepted' }}
           empty={`${jwo.vendor.name} holds nothing of this order now.`}
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this return', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
           extraColumns={

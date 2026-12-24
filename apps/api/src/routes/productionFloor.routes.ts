@@ -1065,11 +1065,22 @@ router.get('/job-work-orders/:id/terms', requirePermission(MODULE, 'view'), asyn
 })
 router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = vendorReturnSchema.parse(req.body)
-  const out = await prisma.$transaction((tx) => vendorReturn(tx, req.params.id, data, req.user!.id), T)
+  // More back than the unit held needs a production manager (24 Dec 2026, G5): the server decides who that is.
+  const out = await prisma.$transaction((tx) => vendorReturn(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
   if (!('event' in out)) return res.json({ success: true, message: 'That return was already saved.' })
   const ev = out.event
   await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'WipEvent', entityId: ev.id, after: data })
-  const t = (k: 'accepted' | 'rejected' | 'damaged') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
+  const t = (k: 'accepted' | 'rejected' | 'damaged' | 'short') => data.lines.reduce((s, l) => s + (l[k] ?? 0), 0)
+  // Short at the unit, or more back than they held: flagged to the production manager (Step 2).
+  if (t('short') || data.excess) {
+    const j = await prisma.jobWorkOrder.findUnique({ where: { id: req.params.id }, select: { orderNumber: true, vendor: { select: { name: true } } } })
+    await notifyProductionManagers(prisma, {
+      type: 'RETURN_DIFFERS',
+      title: `${j?.orderNumber ?? 'A job work order'}: ${j?.vendor.name ?? 'the unit'} returned ${t('short') ? `${pcs(t('short'))} pcs short` : 'more than they held'}`,
+      message: `${t('short') ? `${pcs(t('short'))} pcs short at the unit. ` : ''}${data.excess ? `More back than they held, accepted: ${data.excess.reason}. ` : ''}Entered by ${data.personName || 'the desk'}.`,
+      href: '/production/floor',
+    })
+  }
   const charged = ev.chargeQty ?? 0
   const charge = !charged
     ? ' Nothing charged.'
@@ -1078,7 +1089,7 @@ router.post('/job-work-orders/:id/return', requirePermission(MODULE, 'create'), 
       : ` Charged: ${pcs(charged)} pcs${out.chargeAmount != null ? `, ₹${out.chargeAmount.toLocaleString('en-IN', { maximumFractionDigits: 2 })}` : ''}.`
   res.status(201).json({
     success: true,
-    message: `Back from the unit: ${pcs(t('accepted'))} accepted${t('rejected') ? `, ${pcs(t('rejected'))} failed` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}.${charge}${
+    message: `Back from the unit: ${pcs(t('accepted'))} good${t('rejected') ? `, ${pcs(t('rejected'))} rejected` : ''}${t('damaged') ? `, ${pcs(t('damaged'))} damaged` : ''}${t('short') ? `, ${pcs(t('short'))} short` : ''}${data.excess ? ' (more than they held, accepted by a production manager)' : ''}.${charge}${
       out.proposed ? ` ${pcs(out.proposed)} they pay for: a debit note to them is proposed under Job Work Out → Settle & bills.` : ''
     }${out.warning ? ` ${out.warning}` : ''}`,
   })

@@ -1189,12 +1189,17 @@ export const vendorReturnSchema = z.object({
         rejected: pcs.default(0),
         /** Spoiled or lost at the unit: chargeable to them. */
         damaged: pcs.default(0),
+        /** Not come back and not accounted for (24 Dec 2026, G5): short at the unit. */
+        short: pcs.default(0),
         // Why, from Masters → Loss Reasons (docs/16 §4.4).
         rejectedReasonId: lossReasonField,
         damagedReasonId: lossReasonField,
+        shortReasonId: lossReasonField,
       }),
     )
     .min(1, 'Pick the bundles that came back'),
+  /** More back than the unit held (Excess): only a production manager accepts it, with a reason (24 Dec 2026, G5). */
+  excess: z.object({ reason: z.string().trim().min(3, 'Say why more came back than they held').max(300) }).nullish(),
   theirChallanNo: z.string().trim().max(60).optional().nullable(),
   eventDate: z.coerce.date().optional(),
   /**
@@ -1254,7 +1259,7 @@ function kgPerPieceOf(data: unknown, entries: Array<{ bucket: WipBucket; qty: nu
  * and their loss reason says who pays. Pieces sent back for rework come off
  * what they hold for rework; fresh work comes off the rest first.
  */
-export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof vendorReturnSchema>, userId: string) {
+export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<typeof vendorReturnSchema>, userId: string, opts: { mayApprove?: boolean } = {}) {
   const head = await floorOrderHead(tx, jobWorkOrderId)
   const mo = await openMo(tx, head.moId)
   if (await seen(tx, d.clientKey)) return { duplicate: true }
@@ -1275,9 +1280,9 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
   const step = stepOf(mo, head.stepId)
   const lines = byBundle(
     d.lines,
-    (a, b) => ({ ...a, accepted: a.accepted + b.accepted, rejected: a.rejected + b.rejected, damaged: a.damaged + b.damaged }),
-    (l) => `${l.bundleId}|${l.rejected ? (l.rejectedReasonId ?? '') : ''}|${l.damaged ? (l.damagedReasonId ?? '') : ''}`,
-  ).filter((l) => l.accepted + l.rejected + l.damaged > 0)
+    (a, b) => ({ ...a, accepted: a.accepted + b.accepted, rejected: a.rejected + b.rejected, damaged: a.damaged + b.damaged, short: a.short + b.short }),
+    (l) => `${l.bundleId}|${l.rejected ? (l.rejectedReasonId ?? '') : ''}|${l.damaged ? (l.damagedReasonId ?? '') : ''}|${l.short ? (l.shortReasonId ?? '') : ''}`,
+  ).filter((l) => l.accepted + l.rejected + l.damaged + l.short > 0)
   if (!lines.length) throw new AppError('Enter what came back.', 400, 'NOTHING_BACK')
   const code = await bundleCodes(tx, lines.map((l) => l.bundleId))
   const why = await checkFloorReasons(
@@ -1287,6 +1292,8 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
       { id: l.damagedReasonId, qty: l.damaged, code: code(l.bundleId), what: 'damaged' as const },
     ]),
   )
+  // A reason named for a short is checked; none is needed (as at the count-in).
+  await checkFloorReasons(tx, lines.map((l) => ({ id: l.shortReasonId, qty: l.short, code: code(l.bundleId), what: 'short' as const })), { optional: true })
   if (lines.some((l) => l.rejected + l.damaged > 0) && !why.required && !d.reason?.trim()) throw new AppError('Say what was wrong with the rejected or damaged pieces.', 400, 'NO_REASON')
   // Their challan is entered once (shared with Receive back).
   await assertTheirChallanNew(tx, { jobWorkerId: j.vendorId, theirChallanNo: d.theirChallanNo, on: d.eventDate ?? new Date(), orderIds: [j.id] })
@@ -1298,9 +1305,52 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
   const kgPerPiece = terms.basis === 'PER_KG' && d.weightKg && weighed > 0 ? d.weightKg / weighed : null
   const payer = await payersOf(tx, lines.flatMap((l) => [l.rejectedReasonId, l.damagedReasonId]))
 
-  const held = await balancesOf(tx, mo.id)
+  let held = await balancesOf(tx, mo.id)
   const at = (bundleId: string, bucket: WipBucket) =>
     held.filter((r) => r.stepId === step.id && r.vendorId === j.vendorId && r.bucket === bucket && r.bundleId === bundleId).reduce((s, r) => s + r.qty, 0)
+  // More back than the unit holds (G5): refused, unless a production manager accepts it with a reason; the extra
+  // is the sender's miscount, taken off what the step that sent it has done (then, at a working step, in hand).
+  const wanted = new Map<string, number>()
+  for (const l of lines) wanted.set(l.bundleId, (wanted.get(l.bundleId) ?? 0) + l.accepted + l.rejected + l.damaged + l.short)
+  const over = [...wanted].map(([bundleId, qty]) => ({ bundleId, extra: qty - at(bundleId, 'WIP') - at(bundleId, 'REWORK') })).filter((x) => x.extra > 0)
+  if (over.length) {
+    const first = over[0]
+    const words = `${code(first.bundleId)}: ${j.vendor.name} holds ${first.extra > 0 ? at(first.bundleId, 'WIP') + at(first.bundleId, 'REWORK') : 0}, ${wanted.get(first.bundleId)} entered.`
+    if (!d.excess) throw new AppError(`${words} More back than they held needs a production manager, with a reason.`, 400, 'MORE_THAN_HELD')
+    if (!opts.mayApprove) throw new AppError(`${words} Only a production manager can accept more back than they held.`, 403, 'NEEDS_APPROVAL')
+    const excessMoves: Move[] = []
+    for (const x of over) {
+      const via = await tx.processTransferLine.findFirst({
+        where: { bundleId: x.bundleId, transfer: { jobWorkOrderId: j.id, vendorId: j.vendorId, status: { not: 'CANCELLED' } } },
+        orderBy: { transfer: { dispatchDate: 'desc' } },
+        select: { transfer: { select: { fromStepId: true } } },
+      })
+      const sender = via ? stepOf(mo, via.transfer.fromStepId) : null
+      if (!sender) throw new AppError(`${code(x.bundleId)} did not go to ${j.vendor.name} on ${j.orderNumber}.`, 409, 'NOT_SENT_HERE')
+      const senderDone = held.filter((r) => r.stepId === sender.id && r.bundleId === x.bundleId && r.bucket === 'DONE' && !r.vendorId).reduce((s, r) => s + r.qty, 0)
+      const done = sendsFromHand(sender) ? Math.min(x.extra, Math.max(0, senderDone)) : x.extra
+      excessMoves.push(
+        { stepId: sender.id, bundleId: x.bundleId, bucket: 'DONE', qty: -done },
+        { stepId: sender.id, bundleId: x.bundleId, bucket: 'WIP', qty: -(x.extra - done) },
+        { stepId: step.id, bundleId: x.bundleId, bucket: 'WIP', qty: x.extra, vendorId: j.vendorId },
+      )
+    }
+    await postEvent(tx, {
+      ...captureOf(d),
+      moId: mo.id,
+      type: 'EXCESS',
+      stepId: step.id,
+      vendorId: j.vendorId,
+      jobWorkOrderId: j.id,
+      eventDate: d.eventDate,
+      personName: d.personName,
+      reason: `More back from ${j.vendor.name} than they held, accepted by a production manager: ${d.excess.reason}`,
+      createdById: userId,
+      moves: excessMoves,
+      shortMessage: (detail) => `More came back than ${j.vendor.name} held, and the step that sent it has no more done to account for the extra (${detail}). Count again.`,
+    })
+    held = await balancesOf(tx, mo.id)
+  }
   let fresh = 0
   let earnable = 0
   const theyPay: Array<{ bundleId: string; kind: 'REJECTED' | 'DAMAGED'; qty: number; reasonId: string | null }> = []
@@ -1308,7 +1358,7 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
   // One bundle on two lines (two reasons) takes from what the unit holds once, in turn.
   const taken = new Map<string, number>()
   for (const l of lines) {
-    const total = l.accepted + l.rejected + l.damaged
+    const total = l.accepted + l.rejected + l.damaged + l.short
     const fromWork = Math.min(total, Math.max(0, at(l.bundleId, 'WIP') - (taken.get(l.bundleId) ?? 0)))
     taken.set(l.bundleId, (taken.get(l.bundleId) ?? 0) + fromWork)
     const fromRework = total - fromWork
@@ -1327,6 +1377,8 @@ export async function vendorReturn(tx: Tx, jobWorkOrderId: string, d: z.infer<ty
       { stepId: step.id, bundleId: l.bundleId, bucket: 'DONE', qty: l.accepted },
       { stepId: step.id, bundleId: l.bundleId, bucket: 'REJECTED', qty: l.rejected, lossReasonId: l.rejected ? (l.rejectedReasonId ?? null) : null },
       { stepId: step.id, bundleId: l.bundleId, bucket: 'DAMAGED', qty: l.damaged, lossReasonId: l.damaged ? (l.damagedReasonId ?? null) : null },
+      // Short at the unit: kept against it (its vendor), so its losses and stock show it.
+      { stepId: step.id, bundleId: l.bundleId, bucket: 'SHORT', qty: l.short, vendorId: j.vendorId, lossReasonId: l.short ? (l.shortReasonId ?? null) : null },
     )
   }
   const charged = d.chargeQty ?? fresh
