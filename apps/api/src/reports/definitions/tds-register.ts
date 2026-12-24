@@ -125,6 +125,8 @@ export const tdsRegister: ReportDefinition = {
             OR: [
               { paymentNumber: contains(q) },
               { invoice: { supplierInvoiceNo: contains(q) } },
+              // The old bill a payment settled (Part B); empty on every other payment, so it finds nothing more for them.
+              { openingBillNo: contains(q) },
               { supplier: { name: contains(q) } },
             ],
           }
@@ -166,6 +168,8 @@ export const tdsRegister: ReportDefinition = {
               amount: true,
               tdsAmount: true,
               invoice: { select: { billNumber: true, supplierInvoiceNo: true, taxableAmount: true, totalAmount: true } },
+              // The old bill it settled, for a payment of one (Supplier Old Bills Part B, 24 Dec 2026).
+              openingBillNo: true,
               // An advance has no bill: its section is its own, else the supplier's, as the books take it.
               supplier: { select: { name: true, pan: true, tdsSection: { select: { section: true, label: true } } } },
               tdsSectionRef: { select: { section: true, label: true } },
@@ -221,17 +225,20 @@ export const tdsRegister: ReportDefinition = {
     }
 
     for (const p of payments) {
-      const head = { date: p.paymentDate, month: MONTH.format(p.paymentDate), document: p.paymentNumber, billNumber: p.invoice?.billNumber ?? '', theirBillNo: p.invoice?.supplierInvoiceNo ?? '', supplier: p.supplier.name, pan: p.supplier.pan ?? '', deducteeType: deducteeTypeOf(p.supplier.pan) }
+      // The bill a payment settled: its purchase bill, else the old bill it paid ("Old bill 2627/0012"); an advance has neither.
+      const settled = p.invoice?.billNumber ?? (p.openingBillNo != null ? `Old bill ${p.openingBillNo}` : '')
+      const head = { date: p.paymentDate, month: MONTH.format(p.paymentDate), document: p.paymentNumber, billNumber: settled, theirBillNo: p.invoice?.supplierInvoiceNo ?? '', supplier: p.supplier.name, pan: p.supplier.pan ?? '', deducteeType: deducteeTypeOf(p.supplier.pan) }
       const mine = takenOn('paymentId', p.id)
       const own = round2(Number(p.tdsAmount) + mine.reduce((s, t) => s + Number(t.amount), 0))
       if (own > 0.005) {
         // The bill's taxable value this payment settled: (cash + TDS) out of the bill total.
         const total = Number(p.invoice?.totalAmount ?? 0)
-        // An advance has no bill to take a base or section from: TDS is on the
-        // whole of it (cash + TDS), under its own section, else the supplier's.
-        const advance = !p.invoice
-        const base = advance ? round2(Number(p.amount) + Number(p.tdsAmount)) : total > 0 ? round2(Number(p.invoice?.taxableAmount ?? 0) * ((Number(p.amount) + Number(p.tdsAmount)) / total)) : null
-        const section = advance ? (p.tdsSectionRef ?? p.supplier.tdsSection) : null
+        // An advance, or a payment of an old bill (Part B), has no purchase bill
+        // to take a base or section from: TDS is on the whole of it (cash +
+        // TDS), under its own section, else the supplier's.
+        const noPurchaseBill = !p.invoice
+        const base = noPurchaseBill ? round2(Number(p.amount) + Number(p.tdsAmount)) : total > 0 ? round2(Number(p.invoice?.taxableAmount ?? 0) * ((Number(p.amount) + Number(p.tdsAmount)) / total)) : null
+        const section = noPurchaseBill ? (p.tdsSectionRef ?? p.supplier.tdsSection) : null
         rows.push({ ...head, source: SOURCE_WORDS.PAYMENT, section: section?.section ?? '', sectionLabel: section?.label ?? '', amount: base, rate: base ? round2((own / base) * 10000) / 10000 : null, tds: own })
       }
       pendingRows(head, 'At payment — pending TDS taken', mine)
