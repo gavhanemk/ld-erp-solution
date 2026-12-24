@@ -56,7 +56,7 @@ export interface CartonOrder {
   customer: string
   itemIds: string[]
   packed: number
-  drafts: Array<{ dcId: string; dcNumber: string; store: string; cartons: number }>
+  drafts: Array<{ dcId: string; dcNumber: string; store: string; cartons: number; loose?: number }>
 }
 
 export const STATUS_LABEL: Record<Carton['status'], { label: string; cls: string }> = {

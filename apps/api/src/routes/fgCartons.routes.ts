@@ -10,6 +10,7 @@ import { readyToPack, sendsFromHand } from '../services/floor.service'
 import { isLastStep } from '../services/route.service'
 import { getPrintHeader } from '../lib/printData'
 import { draftPackingList, packingListDoc } from '../services/packingList.service'
+import { addToChallan as addPieceToChallan } from '../services/garmentMove.service'
 import { ownBrandOrder } from '../services/garment.service'
 import {
   addCartonToChallan,
@@ -364,10 +365,10 @@ router.get('/dispatch/orders', requirePermission('sales', 'view'), async (_req, 
       orderBy: { soNumber: 'desc' },
       take: 500,
     }),
-    prisma.fgCarton.groupBy({ by: ['soId'], where: { status: 'PACKED', dcId: null, soId: { not: null } }, _count: { _all: true } }),
+    prisma.fgCarton.groupBy({ by: ['soId'], where: { status: { in: ['PACKED', 'OPEN'] }, dcId: null, soId: { not: null } }, _count: { _all: true } }),
     prisma.deliveryChallan.findMany({
-      where: { status: 'DRAFT', fgCartons: { some: {} } },
-      select: { id: true, dcNumber: true, soId: true, warehouse: { select: { name: true } }, _count: { select: { fgCartons: true } } },
+      where: { status: 'DRAFT', OR: [{ fgCartons: { some: {} } }, { garments: { some: {} } }] },
+      select: { id: true, dcNumber: true, soId: true, warehouse: { select: { name: true } }, _count: { select: { fgCartons: true, garments: true } } },
     }),
   ])
   res.json({
@@ -380,7 +381,7 @@ router.get('/dispatch/orders', requirePermission('sales', 'view'), async (_req, 
       // Its items, so a carton packed for it offers only them.
       itemIds: [...new Set(o.lines.map((l) => l.itemId).filter(Boolean))],
       packed: packedFor.find((p) => p.soId === o.id)?._count._all ?? 0,
-      drafts: drafts.filter((d) => d.soId === o.id).map((d) => ({ dcId: d.id, dcNumber: d.dcNumber, store: d.warehouse?.name ?? '', cartons: d._count.fgCartons })),
+      drafts: drafts.filter((d) => d.soId === o.id).map((d) => ({ dcId: d.id, dcNumber: d.dcNumber, store: d.warehouse?.name ?? '', cartons: d._count.fgCartons, loose: d._count.garments })),
     })),
   })
 })
@@ -393,25 +394,34 @@ router.get('/dispatch/available', requirePermission('sales', 'view'), async (req
   if (!order) throw new AppError('Sales order not found', 404, 'NOT_FOUND')
   const onOrder = new Set(order.lines.map((l) => l.itemId).filter(Boolean) as string[])
   const rows = await prisma.fgCarton.findMany({
-    where: { status: 'PACKED', dcId: null, OR: [{ soId }, { soId: null }], lines: { some: { itemId: { in: [...onOrder] } } } },
+    where: { status: { in: ['PACKED', 'OPEN'] }, dcId: null, OR: [{ soId }, { soId: null }], lines: { some: { itemId: { in: [...onOrder] } } } },
     include: cartonInclude,
     orderBy: { code: 'asc' },
     take: 500,
   })
-  res.json({ success: true, data: rows.filter((c) => c.lines.every((l) => onOrder.has(l.itemId))).map(shape) })
+  res.json({ success: true, data: rows.filter((c) => c.lines.every((l) => onOrder.has(l.itemId))).map(shape).filter((c) => c.inside > 0) })
 })
 
-/** What is loaded on a challan: its cartons and pieces by size. */
+/** What is loaded on a challan: its cartons in loading order (1, 2, …) with what is inside, its loose pieces, and pieces by size. */
 async function loading(dcId: string) {
   const dc = await prisma.deliveryChallan.findUnique({
     where: { id: dcId },
     select: { id: true, dcNumber: true, status: true, soId: true, warehouse: { select: { id: true, name: true } } },
   })
   if (!dc) return null
-  const cartons = await prisma.fgCarton.findMany({ where: { dcId }, include: cartonInclude, orderBy: { code: 'asc' } })
-  const shaped = cartons.map(shape)
+  const [cartons, pieces] = await Promise.all([
+    prisma.fgCarton.findMany({ where: { dcId }, include: cartonInclude, orderBy: [{ loadedAt: { sort: 'asc', nulls: 'last' } }, { code: 'asc' }] }),
+    prisma.garment.findMany({
+      where: { dcId, cartonId: null },
+      select: { id: true, code: true, grade: true, size: { select: { code: true } }, item: { select: { code: true, name: true, color: true, style: { select: { code: true } } } } },
+      orderBy: { code: 'asc' },
+    }),
+  ])
+  const shaped = cartons.map((c, i) => ({ ...shape(c), n: i + 1 }))
+  const loose = pieces.map((g) => ({ id: g.id, code: g.code, grade: g.grade, size: g.size?.code ?? '', what: `${g.item.style?.code ?? g.item.name} · ${g.item.code} ${g.item.color ?? ''}`.trim() }))
   const bySize = new Map<string, number>()
-  for (const c of shaped) for (const it of c.items) for (const s of it.sizes) bySize.set(s.code, (bySize.get(s.code) ?? 0) + s.qty)
+  for (const c of shaped) for (const it of c.items) for (const s of it.sizes) if (s.inside > 0) bySize.set(s.code, (bySize.get(s.code) ?? 0) + s.inside)
+  for (const g of loose) bySize.set(g.size, (bySize.get(g.size) ?? 0) + 1)
   return {
     dcId: dc.id,
     dcNumber: dc.dcNumber,
@@ -419,7 +429,8 @@ async function loading(dcId: string) {
     soId: dc.soId,
     store: dc.warehouse,
     cartons: shaped,
-    pieces: shaped.reduce((t, c) => t + c.pieces, 0),
+    loose,
+    pieces: shaped.reduce((t, c) => t + c.inside, 0) + loose.length,
     bySize: [...bySize].map(([code, qty]) => ({ code, qty })),
   }
 }
@@ -430,10 +441,22 @@ router.get('/dispatch/:dcId', requirePermission('sales', 'view'), async (req, re
   res.json({ success: true, data: out })
 })
 
+/** A scan onto the challan: a carton's code, or a piece's tag (loose, not sealed in a carton). */
 router.post('/dispatch/scan', requirePermission('sales', 'create'), async (req: AuthRequest, res) => {
   const data = z.object({ soId: z.string().min(1, 'Pick the order'), dcId: z.string().nullable().optional(), code: z.string().trim().min(1) }).parse(req.body)
-  const r = await prisma.$transaction((tx) => addCartonToChallan(tx, data, req.user!.id), { timeout: 60_000, maxWait: 20_000 })
-  res.json({ success: true, message: `${r.carton.code} on the challan.`, data: await loading(r.dcId) })
+  const r = await prisma.$transaction(
+    async (tx) => {
+      const carton = await tx.fgCarton.findFirst({ where: { code: { in: cartonCodeCandidates(data.code) } }, select: { id: true } })
+      if (carton) {
+        const c = await addCartonToChallan(tx, data, req.user!.id)
+        return { dcId: c.dcId, code: c.carton.code }
+      }
+      const p = await addPieceToChallan(tx, data, req.user!.id)
+      return { dcId: p.dcId, code: p.piece.code }
+    },
+    { timeout: 60_000, maxWait: 20_000 },
+  )
+  res.json({ success: true, message: `${r.code} on the challan.`, data: await loading(r.dcId) })
 })
 
 router.delete('/dispatch/:dcId/cartons/:cartonId', requirePermission('sales', 'create'), async (req: AuthRequest, res) => {
@@ -451,7 +474,13 @@ router.post('/dispatch/:dcId/dispatch', requirePermission('sales', 'create'), as
     .parse(req.body ?? {})
   const r = await prisma.$transaction((tx) => dispatchCartons(tx, req.params.dcId, data, req.user!.id), { timeout: 120_000, maxWait: 20_000 })
   await writeAuditLog(req, { module: 'sales', action: 'UPDATE', entityType: 'DeliveryChallan', entityId: req.params.dcId, after: { dispatched: true, cartons: r.cartons, pieces: r.pieces } })
-  res.json({ success: true, message: `${r.dcNumber} dispatched: ${r.cartons} ${r.cartons === 1 ? 'carton' : 'cartons'}, ${r.pieces} pcs.`, data: { dcId: req.params.dcId, dcNumber: r.dcNumber } })
+  // Its packing list, issued with the dispatch.
+  const packingList = await prisma.packingList.findUnique({ where: { dcId: req.params.dcId }, select: { id: true, plNumber: true } })
+  res.json({
+    success: true,
+    message: `${r.dcNumber} dispatched: ${r.cartons} ${r.cartons === 1 ? 'carton' : 'cartons'}, ${r.pieces} pcs${packingList ? `; packing list ${packingList.plNumber}` : ''}.`,
+    data: { dcId: req.params.dcId, dcNumber: r.dcNumber, packingList },
+  })
 })
 
 export default router

@@ -13,7 +13,7 @@ import { ContractorField } from '@/components/production/floor/FloorPicks'
 type ReadyLine = { moLineId: string; itemId: string | null; itemCode: string | null; color: string; style: string; sizes: Array<{ sizeId: string; code: string; a: number; b: number }> }
 type PackedCarton = { id: string; code: string; status: string; packedAtStep: boolean; grade: string; pieces: number; tags: number; canUndo: boolean; position: number }
 type Ready = {
-  mo: { id: string; moNumber: string; soNumber: string | null; poRef: string | null; customer: string | null; brand: string; ownBrand: boolean; tags: boolean; isJobWork: boolean }
+  mo: { id: string; moNumber: string; soId?: string | null; soNumber: string | null; poRef: string | null; customer: string | null; brand: string; ownBrand: boolean; tags: boolean; isJobWork: boolean }
   lines: ReadyLine[]
   cartons: PackedCarton[]
   lastStepIds: string[]
@@ -222,6 +222,10 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
         <>
           <a className="btn-ghost text-xs" href={`/inventory/finished-goods?mo=${moId}`}>
             Put into stock without a carton
+          </a>
+          {/* The order's draft packing list, for an inspector (barcodes Phase 4). */}
+          <a className="btn-ghost text-xs" href={`/print/packing-list?${data?.mo.soId ? `soId=${data.mo.soId}` : `moId=${moId}`}`} target="_blank" rel="noreferrer">
+            <Printer size={13} /> Print packing list
           </a>
           <button type="button" className="btn-secondary" onClick={onClose} disabled={busy}>
             Close

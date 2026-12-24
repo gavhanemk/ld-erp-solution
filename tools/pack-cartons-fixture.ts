@@ -4,11 +4,13 @@
  * with --owner-copy, the owner's local copy lderp_restore_live (asked for by the owner, 23 Dec 2026), and only on
  * this machine. Everything it makes is named ZZ… so it can be found and removed.
  *
- *   npx tsx ../../tools/pack-cartons-fixture.ts make <file.json> [--owner-copy]   (from apps/api)
+ *   npx tsx ../../tools/pack-cartons-fixture.ts make <file.json> [--owner-copy] [--cartons]   (from apps/api)
  *
  * Two orders of a TE-TS-2601 colour of its own, each routed Cut → Final QC → Packing and released:
  *   own:     20 cut, 18 passed Final QC and in hand at Packing, 2 set aside as B-grade (our tags on);
  *   outside: 10 cut, all in hand at Packing, made under an outside brand (no tags).
+ * With --cartons (the packing list browser check, barcodes Phase 4): the own order's cartons A (6), B (4) and C (2)
+ * closed in the store, and one tag taken out of C, loose in the store.
  */
 import { writeFileSync } from 'node:fs'
 
@@ -107,14 +109,36 @@ async function main() {
         await send(FQC, await at(FQC, 'DONE'))
         if (outsideBrandId) await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { outsideBrandId, tagGarments: false } })
         const card = await tx.jobCard.findFirstOrThrow({ where: { moId: mo.id }, select: { id: true } })
-        return { soId: so.id, soNumber: so.soNumber, moId: mo.id, moNumber: mo.moNumber, itemCode: fg.code, jobCardId: card.id, packStepId: PKG }
+        return { soId: so.id, soNumber: so.soNumber, moId: mo.id, moNumber: mo.moNumber, itemId: fg.id, itemCode: fg.code, jobCardId: card.id, packStepId: PKG }
       }
 
       return { own: await order('OWN', 20, 2, null), outside: { ...(await order('OUT', 10, 0, outside.id)), brand: outside.name } }
     },
     { timeout: 180_000, maxWait: 20_000 },
   )
-  const fx = { at: new Date().toISOString(), size: S1.code, storeId: store.id, store: store.name, ...out }
+  // The own order's cartons, for the packing list check.
+  let packed: Record<string, unknown> = {}
+  if (process.argv.includes('--cartons')) {
+    const { closeCarton } = await import('../apps/api/src/services/fgCartonPack.service')
+    const { takeOut } = await import('../apps/api/src/services/fgCarton.service')
+    packed = await prisma.$transaction(
+      async (tx) => {
+        const box = async (qty: number) => {
+          const c = (await closeCarton(tx, { moId: out.own.moId, warehouseId: store.id, lines: [{ itemId: out.own.itemId, sizeId: S1.id, grade: 'A', qty }] }, user.id)) as { cartonId: string; code: string }
+          return { id: c.cartonId, code: c.code }
+        }
+        const A = await box(6)
+        const B = await box(4)
+        const C = await box(2)
+        const loose = await tx.garment.findFirstOrThrow({ where: { cartonId: C.id }, orderBy: { code: 'asc' }, select: { id: true, code: true } })
+        await takeOut(tx, C.id, { garmentCodes: [loose.code] }, user.id)
+        const bTags = await tx.garment.findMany({ where: { cartonId: B.id }, orderBy: { code: 'asc' }, select: { code: true } })
+        return { cartons: { A, B, C }, looseTag: loose, bTags: bTags.map((t) => t.code) }
+      },
+      { timeout: 120_000, maxWait: 20_000 },
+    )
+  }
+  const fx = { at: new Date().toISOString(), size: S1.code, storeId: store.id, store: store.name, ...out, ...packed }
   writeFileSync(file, JSON.stringify(fx, null, 2))
   console.log(`made ${out.own.moNumber} (own) and ${out.outside.moNumber} (${out.outside.brand}) → ${file}`)
   await prisma.$disconnect()
