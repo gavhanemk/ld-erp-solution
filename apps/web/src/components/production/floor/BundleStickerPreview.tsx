@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Loader2, Printer, X } from 'lucide-react'
+import { Camera, Loader2, Printer, ScanLine, X } from 'lucide-react'
 import { shortBundleNo } from '@ld-erp/shared'
 import { api, ApiError } from '@/lib/api'
 import { StickerFace, STICKER_FACE_CSS, type StickerPayload } from './BundleStickerFace'
@@ -13,7 +13,19 @@ import { findBundle } from './BundleScanBox'
  * phone can scan its QR from the screen. "Print again" opens the print page for it alone: the same number, and
  * the print counted as a reprint when the print box opens.
  */
-export function BundleStickerPreview({ code, onClose }: { code: string; onClose: () => void }) {
+export function BundleStickerPreview({
+  code,
+  onClose,
+  ask,
+}: {
+  code: string
+  onClose: () => void
+  /**
+   * Shown to be scanned (24 Dec 2026): a bundle picked on the screen goes in only once this sticker — or the one on the
+   * bundle — is scanned. "2 of 8" when several were picked; Skip leaves this one out; the camera reads the bundle's own.
+   */
+  ask?: { step: string | null; onSkip?: () => void; onCamera?: () => void }
+}) {
   const [data, setData] = useState<{ moId: string; id: string; payload: StickerPayload } | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -36,7 +48,7 @@ export function BundleStickerPreview({ code, onClose }: { code: string; onClose:
     <div
       className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4"
       role="dialog"
-      aria-label={`Sticker ${shortBundleNo(code)}`}
+      aria-label={ask ? `Scan the sticker of ${shortBundleNo(code)}` : `Sticker ${shortBundleNo(code)}`}
       onClick={onClose}
       onKeyDown={(e) => {
         // Only this preview closes, not the window behind it.
@@ -48,8 +60,19 @@ export function BundleStickerPreview({ code, onClose }: { code: string; onClose:
     >
       <div className="bg-card border-border w-full max-w-md rounded-xl border p-4 shadow-xl" onClick={(e) => e.stopPropagation()}>
         <div className="mb-3 flex items-center justify-between gap-3">
-          <h3 className="text-base font-semibold">Sticker {shortBundleNo(code)}</h3>
-          <button type="button" className="btn-ghost h-8 w-8 justify-center p-0" onClick={onClose} aria-label="Close the sticker" autoFocus>
+          {ask ? (
+            <div className="min-w-0">
+              <h3 className="text-primary flex items-center gap-2 text-base font-semibold">
+                <ScanLine size={16} /> Scan this sticker to add {shortBundleNo(code)}
+              </h3>
+              <p className="text-muted-foreground text-xs">
+                {ask.step ? `${ask.step} · ` : ''}Scan it here on the screen, or the sticker on the bundle.
+              </p>
+            </div>
+          ) : (
+            <h3 className="text-base font-semibold">Sticker {shortBundleNo(code)}</h3>
+          )}
+          <button type="button" className="btn-ghost h-8 w-8 shrink-0 justify-center p-0" onClick={onClose} aria-label={ask ? 'Stop: add nothing more' : 'Close the sticker'} autoFocus>
             <X size={16} />
           </button>
         </div>
@@ -68,6 +91,20 @@ export function BundleStickerPreview({ code, onClose }: { code: string; onClose:
                 <StickerFace b={b} data={data.payload} layout="roll" />
               </div>
             </div>
+            {ask && (ask.onSkip || ask.onCamera) && (
+              <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+                {ask.onCamera && (
+                  <button type="button" className="btn-primary h-9" onClick={ask.onCamera}>
+                    <Camera size={14} /> Use camera
+                  </button>
+                )}
+                {ask.onSkip && (
+                  <button type="button" className="btn-secondary h-9" onClick={ask.onSkip}>
+                    Skip this one
+                  </button>
+                )}
+              </div>
+            )}
             <div className="mt-3 flex items-center justify-between gap-3">
               <span className="text-muted-foreground text-xs">
                 {b.printCount ? `Printed ${b.printCount} ${b.printCount === 1 ? 'time' : 'times'} so far.` : 'Not printed yet.'} Printing again keeps the same number.
