@@ -378,6 +378,11 @@ export async function postEvent(tx: Db, e: EventInput) {
   const plannedAt = e.plannedStepId ?? e.stepId
   const planned = signedIn || e.contractorId !== undefined || !plannedAt ? null : ((await tx.mOStep.findUnique({ where: { id: plannedAt }, select: { contractorId: true } }))?.contractorId ?? null)
   const contractorId = signedIn ?? (e.contractorId !== undefined ? e.contractorId : planned)
+  // A contractor picked must be one still in use (24 Dec 2026, audit G23).
+  if (!signedIn && e.contractorId) {
+    const c = await tx.contractor.findUnique({ where: { id: e.contractorId }, select: { isActive: true, name: true } })
+    if (!c?.isActive) throw new AppError(`${c?.name ?? 'That contractor'} is not in use: pick another, or leave it as not said.`, 400, 'BAD_CONTRACTOR')
+  }
   const contractorSource = !contractorId
     ? null
     : signedIn
