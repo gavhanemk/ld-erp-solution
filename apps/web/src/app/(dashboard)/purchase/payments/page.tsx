@@ -543,7 +543,7 @@ export default function SupplierPaymentsPage() {
             label: 'Delete',
             icon: <Trash2 size={14} />,
             danger: true,
-            onClick: () => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber }),
+            onClick: () => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber, advance: !p.invoice }),
           },
         ]
       : []),
@@ -1404,7 +1404,7 @@ export default function SupplierPaymentsPage() {
                     {canDelete && (
                       <button
                         className="btn-ghost mt-2 h-7 px-2 text-xs text-red-400"
-                        onClick={() => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber })}
+                        onClick={() => setDeleting({ kind: 'payment', id: p.id, number: p.paymentNumber, advance: !p.invoice })}
                         disabled={busy}
                       >
                         <Trash2 size={13} /> Delete

@@ -91,6 +91,15 @@ export interface SupplierPaymentPayload extends PrintHeader {
      * still gets its own payment and number when saved.
      */
     bills?: Array<VoucherBill>
+    /**
+     * An advance set off against bills since it was paid (Supplier Advances,
+     * 24 Dec 2026): which bills, how much of each, and what is still on
+     * account. Sent only for an advance that has set-offs.
+     */
+    advance?: {
+      setOffs: Array<{ billNumber: string; supplierInvoiceNo: string | null; setOffDate: string; amount: string | number }>
+      left: number
+    }
     createdBy: { name: string } | null
   }
 }
@@ -136,6 +145,9 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
   const settles = amount + tds
   const billTds = Number(bill?.tdsAmount ?? 0)
   const many = p.bills ?? []
+  /** An advance's set-offs since it was paid; none on any other voucher. */
+  const setOffs = p.advance?.setOffs ?? []
+  const advanceLeft = Number(p.advance?.left ?? 0)
 
   const rows: DocRow[] = many.length
     ? many.map((b, i) => ({
@@ -194,7 +206,27 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
           key: 'on-account',
           cells: {
             sn: <Dash />,
-            bill: 'Paid on account, to be set against bills to come.',
+            // Once it has been set off against bills, the voucher says which
+            // and what is still on account; until then, as it always read.
+            bill: setOffs.length ? (
+              <>
+                <div>Paid on account. Since set off against:</div>
+                {setOffs.map((s, i) => (
+                  <SubLine key={`set-off-${i}`}>
+                    {s.billNumber}
+                    {s.supplierInvoiceNo ? ` (your invoice ${s.supplierInvoiceNo})` : ''} — ₹{money(s.amount)} on{' '}
+                    {shortDate(s.setOffDate)}
+                  </SubLine>
+                ))}
+                <SubLine>
+                  {advanceLeft > 0
+                    ? `₹${money(advanceLeft)} still on account, to be set against bills to come.`
+                    : 'Nothing is left on account.'}
+                </SubLine>
+              </>
+            ) : (
+              'Paid on account, to be set against bills to come.'
+            ),
             date: <Dash />,
             total: <Dash />,
             before: <Dash />,

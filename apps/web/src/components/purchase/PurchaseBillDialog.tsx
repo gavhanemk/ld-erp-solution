@@ -259,6 +259,17 @@ export interface PurchaseBill {
     createdBy?: { id: string; name: string } | null
   }>
   /**
+   * Advances set off against this bill (Supplier Advances, 24 Dec 2026) — they
+   * count in its paid amount just as payments do. Sent by the bills list and
+   * the bill read; empty on a bill never set off against.
+   */
+  advanceSetOffs?: Array<{
+    id: string
+    amount: string | number
+    setOffDate: string
+    payment: { paymentNumber: string }
+  }>
+  /**
    * The debit and credit notes standing against this bill.
    *
    * Cancelled and rejected ones are left out by the API — they claim nothing,
