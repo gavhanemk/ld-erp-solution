@@ -74,10 +74,17 @@ export function RecordPaymentDialog({
   bill,
   onSaved,
   onClose,
+  onSetOffInstead,
 }: {
   bill: PayableBill
   onSaved: (message: string) => void
   onClose: () => void
+  /**
+   * Supplier Advances (23 Dec 2026): given by a page that can open the set-off
+   * window. Only then is the supplier's advance read, and only when they have
+   * one does a line under the amount offer to set it off instead.
+   */
+  onSetOffInstead?: () => void
 }) {
   const owing = Number(bill.balanceAmount)
   /** What the bill already withholds. Non-zero means this payment must not withhold again. */
@@ -136,6 +143,24 @@ export function RecordPaymentDialog({
       live = false
     }
   }, [bill.id])
+
+  // What the supplier still has with them as advance, for "Set off instead" —
+  // read only when the page offers it. Failing, the line simply does not show.
+  const offersSetOff = Boolean(onSetOffInstead)
+  const [advanceLeft, setAdvanceLeft] = useState(0)
+  useEffect(() => {
+    if (!offersSetOff) return
+    let live = true
+    api
+      .get<{ data: Array<{ left: number | string }> }>(`/purchase/payments/advances?supplierId=${bill.supplier.id}`)
+      .then((res) => {
+        if (live) setAdvanceLeft(Math.round(res.data.reduce((s, a) => s + Number(a.left), 0) * 100) / 100)
+      })
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [offersSetOff, bill.supplier.id])
 
   // Escape closes this window only — not the ones behind it.
   useEscape(onClose)
@@ -463,6 +488,18 @@ export function RecordPaymentDialog({
                       ₹{money(owing - settles)} would still be owed.
                     </span>
                   )
+                )}
+                {onSetOffInstead && advanceLeft > 0 && (
+                  <span className="form-help">
+                    ₹{money(advanceLeft)} advance with this supplier —{' '}
+                    <button
+                      type="button"
+                      className="text-primary font-medium hover:underline"
+                      onClick={onSetOffInstead}
+                    >
+                      Set off instead
+                    </button>
+                  </span>
                 )}
               </div>
             </div>

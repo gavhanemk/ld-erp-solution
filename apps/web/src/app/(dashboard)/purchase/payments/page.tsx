@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   AlertCircle,
+  ArrowLeftRight,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -15,10 +16,17 @@ import {
   Printer,
   Wallet,
 } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, apiErrorMessage } from '@/lib/api'
 import { RecordPaymentDialog, type PayableBill } from '@/components/purchase/RecordPaymentDialog'
 import { BookPaymentDialog } from '@/components/purchase/BookPaymentDialog'
 import { PayAdvanceDialog } from '@/components/purchase/PayAdvanceDialog'
+import { SetOffAdvanceDialog } from '@/components/purchase/SetOffAdvanceDialog'
+import {
+  AdvanceBillText,
+  AdvanceSetOffsPanel,
+  AdvancesWithSuppliers,
+  type AdvanceSetOff,
+} from '@/components/purchase/AdvanceSetOffs'
 import { BillFilesDialog, billFiles } from '@/components/purchase/BillDetail'
 import { FilesCell } from '@/components/tables/FilesCell'
 import { RowPanel } from '@/components/tables/RowPanel'
@@ -104,6 +112,16 @@ interface Payment {
   reversedBy?: { id: string; name: string } | null
   invoice?: ({ id: string; billNumber: string; supplierInvoiceNo?: string | null } & BillTrail) | null
   createdBy?: { id: string; name: string } | null
+  /** An advance — a payment with no bill: what is left of it, and the bills it is set off against (23 Dec 2026). */
+  advanceLeft?: number
+  advanceSetOffs?: AdvanceSetOff[]
+}
+
+/** A supplier's advance still with them, from GET /purchase/payments/outstanding. */
+interface SupplierAdvance {
+  supplierId: string
+  supplierName: string
+  left: number
 }
 
 /**
@@ -383,6 +401,10 @@ export default function SupplierPaymentsPage() {
   const [paying, setPaying] = useState<OutstandingBill | null>(null)
   const [booking, setBooking] = useState(false)
   const [payingAdvance, setPayingAdvance] = useState(false)
+  /** Advances still with each supplier, for Outstanding (Supplier Advances, 23 Dec 2026). */
+  const [advances, setAdvances] = useState<SupplierAdvance[]>([])
+  /** The Set off window: from an advance, from a bill's Pay window, or from Outstanding. */
+  const [settingOff, setSettingOff] = useState<{ advanceId?: string; billId?: string; supplierId: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const canDelete = useCanDeletePurchase()
 
@@ -463,7 +485,44 @@ export default function SupplierPaymentsPage() {
       setBusy(false)
     }
   }
-  /** The Actions menu of a payment: View / Print its voucher, Reverse, Delete. */
+  /**
+   * Undoes one set-off of an advance (Supplier Advances, 23 Dec 2026), with a
+   * reason, as Reverse asks for one: the bill is owed that amount again and
+   * the advance has it back.
+   */
+  const removeSetOff = async (p: Payment, s: AdvanceSetOff) => {
+    const bill = s.invoice?.billNumber ?? 'the bill'
+    const reason = prompt(
+      `Remove the set-off of ₹${money(s.amount)} against ${bill}?\n\n` +
+        `${bill} is owed that amount again, and ${p.paymentNumber} has it back to set off. ` +
+        `Why is it being removed? (set against the wrong bill, wrong amount)`
+    )
+    if (reason === null) return
+    if (reason.trim().length < 3) {
+      setMessage(null)
+      setError('Say why the set-off is being removed, in a few words. Nothing was changed.')
+      return
+    }
+
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await api.delete<{ message?: string }>(`/purchase/payments/${p.id}/set-offs/${s.id}`, {
+        reason: reason.trim(),
+      })
+      await load()
+      if (res.message) setMessage(res.message)
+    } catch (err) {
+      setError(err instanceof ApiError ? apiErrorMessage(err) : 'Could not remove that set-off.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  /** An advance with money left can be set off; one against a bill, reversed or used up cannot. */
+  const canSetOff = (p: Payment) => !p.invoice && p.status !== 'REVERSED' && Number(p.advanceLeft ?? 0) > 0
+
+  /** The Actions menu of a payment: View / Print its voucher, Set off (an advance), Reverse, Delete. */
   const paymentActions = (p: Payment): RowAction[] => [
     {
       key: 'print',
@@ -472,6 +531,16 @@ export default function SupplierPaymentsPage() {
       href: `/print/supplier-payment/${p.id}`,
       newTab: true,
     },
+    ...(canSetOff(p)
+      ? [
+          {
+            key: 'set-off',
+            label: 'Set off',
+            icon: <ArrowLeftRight size={14} />,
+            onClick: () => setSettingOff({ advanceId: p.id, supplierId: p.supplier.id }),
+          },
+        ]
+      : []),
     ...(p.status !== 'REVERSED'
       ? [{ key: 'reverse', label: 'Reverse', icon: <Undo2 size={14} />, onClick: () => void reverse(p) }]
       : []),
@@ -501,11 +570,12 @@ export default function SupplierPaymentsPage() {
     setError(null)
     try {
       const [owed, paid] = await Promise.all([
-        api.get<{ data: OutstandingBill[]; summary: Summary }>('/purchase/payments/outstanding'),
+        api.get<{ data: OutstandingBill[]; summary: Summary; advances?: SupplierAdvance[] }>('/purchase/payments/outstanding'),
         api.get<{ data: Payment[] }>('/purchase/payments'),
       ])
       setBills(owed.data)
       setSummary(owed.summary)
+      setAdvances(owed.advances ?? [])
       setPayments(paid.data)
     } catch (err) {
       setError(
@@ -793,6 +863,17 @@ export default function SupplierPaymentsPage() {
             </p>
           </div>
         </div>
+      )}
+
+      {/* Advances still with a supplier who is owed something here, with Set off beside each
+        (Supplier Advances, 23 Dec 2026) — a line of its own; the tiles above are as they were. */}
+      {tab === 'outstanding' && (
+        <AdvancesWithSuppliers
+          advances={advances.filter(
+            (a) => (!supplierId || a.supplierId === supplierId) && bills.some((b) => b.supplier.id === a.supplierId)
+          )}
+          onSetOff={(id) => setSettingOff({ supplierId: id })}
+        />
       )}
 
       <div className="glass-card overflow-hidden p-0">
@@ -1219,7 +1300,9 @@ export default function SupplierPaymentsPage() {
             <div className="list-cards divide-border divide-y">
               {visiblePayments.map((p) => {
                 const grns = p.invoice ? grnsOn(p.invoice) : []
-                const canExpand = grns.length > 0 || Boolean(p.invoice?.po?.attachments?.length)
+                /** An advance's set-offs open under it instead of a bill's receipts; a bill's payment has none. */
+                const setOffs = p.invoice ? [] : p.advanceSetOffs ?? []
+                const canExpand = grns.length > 0 || Boolean(p.invoice?.po?.attachments?.length) || setOffs.length > 0
                 const pOpen = expanded === p.id
                 return (
                   <div key={p.id} className="p-3">
@@ -1253,7 +1336,7 @@ export default function SupplierPaymentsPage() {
                             {p.invoice.billNumber}
                           </a>
                         ) : (
-                          '—'
+                          <AdvanceBillText left={Number(p.advanceLeft ?? 0)} reversed={p.status === 'REVERSED'} />
                         )}
                       </dd>
                       <dt className="text-muted-foreground">PO No</dt>
@@ -1308,6 +1391,15 @@ export default function SupplierPaymentsPage() {
                     >
                       <Printer size={13} /> View / Print
                     </a>
+                    {canSetOff(p) && (
+                      <button
+                        className="btn-ghost mt-2 h-7 px-2 text-xs"
+                        onClick={() => setSettingOff({ advanceId: p.id, supplierId: p.supplier.id })}
+                        disabled={busy}
+                      >
+                        <ArrowLeftRight size={13} /> Set off
+                      </button>
+                    )}
                     {p.status !== 'REVERSED' && (
                       <button
                         className="btn-ghost mt-2 h-7 px-2 text-xs"
@@ -1335,7 +1427,9 @@ export default function SupplierPaymentsPage() {
                           aria-expanded={pOpen}
                         >
                           {pOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                          {pOpen ? 'Hide receipts' : 'Receipts & files'}
+                          {p.invoice
+                            ? pOpen ? 'Hide receipts' : 'Receipts & files'
+                            : pOpen ? 'Hide set-offs' : 'Set-offs'}
                         </button>
                         {pOpen && p.invoice && (
                           <div className="mt-2.5">
@@ -1343,6 +1437,16 @@ export default function SupplierPaymentsPage() {
                               billNumber={p.invoice.billNumber}
                               po={p.invoice.po}
                               lines={p.invoice.lines}
+                            />
+                          </div>
+                        )}
+                        {pOpen && !p.invoice && (
+                          <div className="mt-2.5">
+                            <AdvanceSetOffsPanel
+                              paymentNumber={p.paymentNumber}
+                              setOffs={setOffs}
+                              onRemove={(s) => void removeSetOff(p, s)}
+                              busy={busy}
                             />
                           </div>
                         )}
@@ -1382,7 +1486,9 @@ export default function SupplierPaymentsPage() {
                   <tbody>
                     {visiblePayments.map((p, i) => {
                       const grns = p.invoice ? grnsOn(p.invoice) : []
-                      const canExpand = grns.length > 0 || Boolean(p.invoice?.po?.attachments?.length)
+                      /** An advance's set-offs open under it instead of a bill's receipts; a bill's payment has none. */
+                      const setOffs = p.invoice ? [] : p.advanceSetOffs ?? []
+                      const canExpand = grns.length > 0 || Boolean(p.invoice?.po?.attachments?.length) || setOffs.length > 0
                       const pOpen = expanded === p.id
                       const isCheque = p.mode === 'CHEQUE' || p.mode === 'PDC'
                       const dash = <span className="text-muted-foreground">—</span>
@@ -1410,7 +1516,7 @@ export default function SupplierPaymentsPage() {
                                 {p.invoice.billNumber}
                               </a>
                             ) : (
-                              <span className="text-muted-foreground">On account</span>
+                              <AdvanceBillText left={Number(p.advanceLeft ?? 0)} reversed={p.status === 'REVERSED'} />
                             )
                           case 'supplierBill':
                             return p.invoice?.supplierInvoiceNo || dash
@@ -1485,8 +1591,12 @@ export default function SupplierPaymentsPage() {
                                 }`}
                                 onClick={() => setExpanded(pOpen ? null : p.id)}
                                 disabled={!canExpand}
-                                title={pOpen ? 'Hide receipts' : 'Show receipts and files'}
-                                aria-label={`${pOpen ? 'Hide' : 'Show'} receipts on ${p.paymentNumber}`}
+                                title={
+                                  p.invoice
+                                    ? pOpen ? 'Hide receipts' : 'Show receipts and files'
+                                    : pOpen ? 'Hide set-offs' : 'Show the bills this advance is set off against'
+                                }
+                                aria-label={`${pOpen ? 'Hide' : 'Show'} ${p.invoice ? 'receipts' : 'set-offs'} on ${p.paymentNumber}`}
                                 aria-expanded={pOpen}
                                 data-row-open
                               >
@@ -1519,6 +1629,18 @@ export default function SupplierPaymentsPage() {
                                   billNumber={p.invoice.billNumber}
                                   po={p.invoice.po}
                                   lines={p.invoice.lines}
+                                />
+                              </td>
+                            </tr>
+                          )}
+                          {pOpen && canExpand && !p.invoice && (
+                            <tr>
+                              <td colSpan={shownCols.length + 2} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                                <AdvanceSetOffsPanel
+                                  paymentNumber={p.paymentNumber}
+                                  setOffs={setOffs}
+                                  onRemove={(s) => void removeSetOff(p, s)}
+                                  busy={busy}
                                 />
                               </td>
                             </tr>
@@ -1572,6 +1694,25 @@ export default function SupplierPaymentsPage() {
           onClose={() => setPaying(null)}
           onSaved={(msg) => {
             setPaying(null)
+            setMessage(msg)
+            void load()
+          }}
+          onSetOffInstead={() => {
+            setPaying(null)
+            setSettingOff({ billId: paying.id, supplierId: paying.supplier.id })
+          }}
+        />
+      )}
+
+      {settingOff && (
+        <SetOffAdvanceDialog
+          advanceId={settingOff.advanceId}
+          billId={settingOff.billId}
+          supplierId={settingOff.supplierId}
+          onClose={() => setSettingOff(null)}
+          onSaved={(msg) => {
+            setSettingOff(null)
+            setError(null)
             setMessage(msg)
             void load()
           }}
