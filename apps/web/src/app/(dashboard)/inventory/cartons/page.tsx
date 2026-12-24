@@ -16,7 +16,7 @@ import { MoveCartonDialog } from '@/components/inventory/cartons/MoveCartonDialo
 import { printCartons, sizesLine, STATUS_LABEL, type Carton, type CartonOrder } from '@/components/inventory/cartons/cartonTypes'
 import { Section } from '@/components/purchase/Section'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
-import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { RowPanel } from '@/components/tables/RowPanel'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
@@ -271,7 +271,7 @@ function CartonList({ onDone }: { onDone: (d: { message: string }) => void }) {
           {q ? noMatch : status !== 'PACKED' ? 'No carton matches that.' : 'No cartons in the store yet. Pack one from the finished pieces in a store.'}
         </p>
       ) : (
-        <ScrollableTable>
+        <ScrollableTable fitScreen={16} className={EASY_SIDEWAYS_BAR}>
           <table className="data-table table-compact min-w-full">
             <thead>
               <tr className="bg-secondary">

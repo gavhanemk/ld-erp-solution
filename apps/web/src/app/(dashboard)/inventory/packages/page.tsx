@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation'
 import { AlertTriangle, Boxes, CheckCircle2, Printer, RefreshCw, ScanLine, Search, Settings2, Tags, Warehouse, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { itemShade, type ShadeFields } from '@/lib/items'
-import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { InwardStickers, type LabelTarget } from '@/components/packages/InwardStickers'
 import { printLabels, qtyText } from '@/components/packages/packageTypes'
@@ -534,7 +534,7 @@ function ChangedView({ rows, loading }: { rows: ChangedRow[] | null; loading: bo
           </li>
         ))}
       </ul>
-      <ScrollableTable className="hidden md:block">
+      <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`hidden md:block ${EASY_SIDEWAYS_BAR}`}>
         <table className="data-table table-compact min-w-full">
           <thead>
             <tr className="bg-secondary">
@@ -699,7 +699,7 @@ function ReadyView({ ready, loading, onChanged }: { ready: ReadyList | null; loa
           </li>
         ))}
       </ul>
-      <ScrollableTable className="hidden md:block">
+      <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`hidden md:block ${EASY_SIDEWAYS_BAR}`}>
         <table className="data-table table-compact min-w-full">
           <thead>
             <tr className="bg-secondary">
@@ -900,7 +900,7 @@ function ToLabelView({
               </li>
             ))}
           </ul>
-          <ScrollableTable className="hidden md:block">
+          <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`hidden md:block ${EASY_SIDEWAYS_BAR}`}>
             <table className="data-table table-compact min-w-full">
               <thead>
                 <tr className="bg-secondary">
@@ -992,7 +992,7 @@ function ToLabelView({
             </li>
           ))}
         </ul>
-        <ScrollableTable className="hidden md:block">
+        <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`hidden md:block ${EASY_SIDEWAYS_BAR}`}>
           <table className="data-table table-compact min-w-full">
             <thead>
               <tr className="bg-secondary">

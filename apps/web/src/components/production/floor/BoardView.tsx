@@ -29,7 +29,7 @@ import { usePackCartons } from '@/lib/site'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Pagination } from '@/components/tables/Pagination'
-import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { RowPanel } from '@/components/tables/RowPanel'
 import { CountInDialog } from './CountInDialog'
 import { JobCardView } from './JobCardView'
@@ -293,7 +293,7 @@ function RowsTable({ rows, handlers }: { rows: BoardCard[]; handlers: (c: BoardC
   const COLS = 14
   return (
     <div className="border-border overflow-hidden rounded-lg border">
-      <ScrollableTable>
+      <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
         <table className="data-table table-compact min-w-full">
           <thead>
             <tr className="bg-secondary">

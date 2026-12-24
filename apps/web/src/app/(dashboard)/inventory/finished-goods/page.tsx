@@ -6,7 +6,7 @@ import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { RowPanel } from '@/components/tables/RowPanel'
-import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { useAppSettings } from '@/lib/appSettings'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -321,7 +321,7 @@ export default function FinishedGoodsPage() {
             </div>
 
             <div className="list-rows w-full">
-              <ScrollableTable>
+              <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
                 <table className="data-table table-compact min-w-full">
                   <thead>
                     <tr className="bg-secondary">

@@ -6,7 +6,7 @@ import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { formatDate } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
-import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { Pagination } from '@/components/tables/Pagination'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { CountInDialog } from '@/components/production/floor/CountInDialog'
@@ -485,7 +485,7 @@ export function TransfersPanel({
             {/* Wide screens: a table laid out as the purchase lists are (24 Dec 2026, the owner: "all important fields in
                 separate columns … like our other modules"), the status and the buttons pinned at the right edge. */}
             <div className="hidden md:block">
-              <ScrollableTable>
+              <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
               <table className="data-table table-compact min-w-full">
                 <thead>
                   <tr className="bg-secondary">

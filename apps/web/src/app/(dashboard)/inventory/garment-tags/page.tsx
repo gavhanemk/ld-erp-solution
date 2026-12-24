@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { AlertTriangle, Barcode, CheckCircle2, ChevronDown, ChevronRight, Loader2, Printer, RefreshCw, ScanLine, Search, Shirt, Tags, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
-import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { BuyerLabelsDialog } from '@/components/inventory/BuyerLabelsDialog'
 
 interface Order {
@@ -192,7 +192,7 @@ export default function GarmentTagsPage() {
             {loading ? 'Loading…' : q ? 'No order matches that.' : 'No order has pieces in finished goods yet. Pieces are tagged once they are received there.'}
           </div>
         ) : (
-          <ScrollableTable>
+          <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
             <table className="data-table table-compact min-w-full">
               <thead>
                 <tr className="bg-secondary">

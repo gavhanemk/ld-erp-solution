@@ -6,6 +6,7 @@ import { api, ApiError, type Paginated } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
 import { Pagination } from '@/components/tables/Pagination'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { pcs, type Stage, type StepFigures } from './types'
 import { moCustomer } from '@/components/production/moCustomer'
@@ -198,7 +199,7 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
         <>
           {/* Wide screens: a table laid out as the purchase lists are (24 Dec 2026, the owner: "all important fields in
               separate columns … like our other modules"), its column names kept in view while it scrolls. */}
-          <div className="hidden max-h-[65vh] overflow-auto md:block">
+          <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`hidden md:block ${EASY_SIDEWAYS_BAR}`}>
             <table className="data-table table-compact min-w-full">
               <thead className="sticky top-0 z-20 [&_th]:whitespace-nowrap [&_th]:bg-secondary">
                 <tr>
@@ -282,7 +283,7 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
                 })}
               </tbody>
             </table>
-          </div>
+          </ScrollableTable>
 
           {/* Phones: a card each. */}
           <div className="divide-border/60 divide-y md:hidden">
