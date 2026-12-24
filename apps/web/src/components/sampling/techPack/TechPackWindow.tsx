@@ -46,6 +46,7 @@ import {
   withLogLine,
 } from '../techPackForm'
 import { buildTechPackFormPdf, techPackPages, techPackPrinted, techPackVersionFileName, type TechPackPagesInput } from '../techPackPages'
+import { sendSampleFile } from '../sampleUpload'
 import type { Lookups, SampleRequest } from '../types'
 import { logoPicture, washSymbolPictures } from './pdfPictures'
 import {
@@ -290,17 +291,11 @@ export function TechPackWindow({
         washSymbols,
       })
       const fileName = techPackVersionFileName(request.number, round.revision, version, madeOn)
-      const signed = await api.post<{ data: { uploadUrl: string; storagePath: string } }>(`/sampling/${request.id}/attachments/upload-url`, {
-        fileName,
-        sizeBytes: bytes.byteLength,
-        forTechPack: true,
-      })
-      // The token is in the link itself: no header of ours goes with it.
-      const sent = await fetch(signed.data.uploadUrl, { method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: new Blob([bytes], { type: 'application/pdf' }) })
-      if (!sent.ok) throw new Error('The tech pack could not be sent. Check your connection and try again.')
+      // Sent as every sample file is (the link, then the file to it); forTechPack keeps it apart from the 20 files.
+      const sent = await sendSampleFile(request.id, new File([bytes], fileName, { type: 'application/pdf' }), { forTechPack: true })
       // On the latest round, whichever round the page shows; with the number printed on every page.
       await post('MAKE_TECH_PACK', {
-        storagePath: signed.data.storagePath,
+        storagePath: sent.storagePath,
         fileName,
         version,
         content: made,

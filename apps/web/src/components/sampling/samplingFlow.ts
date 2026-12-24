@@ -141,12 +141,19 @@ export function groupEntry(group: (typeof SAMPLE_GROUPS)[number], steps: StepSta
 }
 /**
  * A sample's own address (11 Dec 2026): its number, and optionally the step
- * and the round to open on, as the Sampling tabs link to it.
+ * and the round to open on, as the Sampling tabs link to it. `read` names a
+ * file to open the tech pack reader on, and `uploadFailed` says the file chosen
+ * while making the request did not upload (LD-559): the request opens either way.
  */
-export function sampleHref(number: string, opts: { step?: SampleSection; round?: number } = {}) {
+export function sampleHref(
+  number: string,
+  opts: { step?: SampleSection; round?: number; read?: string; uploadFailed?: boolean } = {}
+) {
   const query = new URLSearchParams()
   if (opts.step) query.set('step', opts.step)
   if (opts.round) query.set('round', String(opts.round))
+  if (opts.read) query.set('read', opts.read)
+  if (opts.uploadFailed) query.set('uploadFailed', '1')
   const q = query.toString()
   return `/sampling/requests/${encodeURIComponent(number)}${q ? `?${q}` : ''}`
 }

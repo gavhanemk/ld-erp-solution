@@ -106,6 +106,8 @@ export function SampleWorkspace({
   onItemsFound,
   initialStep,
   initialRound,
+  initialRead,
+  initialNote,
 }: {
   initial: SampleRequest
   lookups: Lookups
@@ -115,6 +117,10 @@ export function SampleWorkspace({
   /** The step and round the address names (`?step=`, `&round=`); else where the flow says. */
   initialStep?: SampleSection | null
   initialRound?: number | null
+  /** The file a new request was made with (`?read=`): its tech pack reader opens on it, once (LD-559). */
+  initialRead?: string
+  /** What the page has to say on opening, such as a file that did not upload; stays until the next action. */
+  initialNote?: string
 }) {
   const [request, setRequest] = useState(initial),
     [selected, setSelected] = useState(() => roundIdFor(initial, initialRound)),
@@ -145,8 +151,10 @@ export function SampleWorkspace({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [message, setMessage] = useState(''),
-    // What the server allowed but wants said, such as a route with no check.
-    [warnings, setWarnings] = useState<string[]>([])
+    // What the server allowed but wants said, such as a route with no check; or what the page opened with.
+    [warnings, setWarnings] = useState<string[]>(() => (initialNote ? [initialNote] : []))
+  // The file to start reading on opening: offered to Files once, then let go, so coming back to this step opens nothing.
+  const [readFirst, setReadFirst] = useState(initialRead ?? '')
   // A "saved" line fades after a few seconds (owner, 12 Dec 2026: less text): the
   // Next bar and the badges already show what changed. Errors and warnings stay.
   useEffect(() => {
@@ -722,6 +730,8 @@ export function SampleWorkspace({
                       setSpecEpoch((n) => n + 1)
                     }}
                     held={dirty ? 'Save the technical draft first: the tech pack is made from the saved specification.' : ''}
+                    initialReading={readFirst || undefined}
+                    onInitialReadingOpened={() => setReadFirst('')}
                   />
                   <SampleStyleCard
                     request={request}

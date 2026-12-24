@@ -3843,6 +3843,67 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     assert.match(editor, /Saving clears the buyer, buyer reference and buyer style reference\./)
     assert.match(editor, /hideBuyerStyleRef/)
   })
+  check('New request: opens on the tech pack it was given', () => {
+    // sampleHref writes step, round, read, uploadFailed in that order (URLSearchParams in insertion order).
+    assert.equal(flow.sampleHref('SMP-2627-0009', { step: 'Brief', read: 'att-1' }), '/sampling/requests/SMP-2627-0009?step=Brief&read=att-1')
+    assert.equal(flow.sampleHref('SMP-2627-0009', { step: 'Brief', uploadFailed: true }), '/sampling/requests/SMP-2627-0009?step=Brief&uploadFailed=1')
+    assert.equal(flow.sampleHref('SMP-2627-0009', { step: 'Brief', round: 2, read: 'att-1' }), '/sampling/requests/SMP-2627-0009?step=Brief&round=2&read=att-1')
+    assert.equal(flow.sampleHref('SMP-2627-0009', { read: '', uploadFailed: false }), '/sampling/requests/SMP-2627-0009')
+    const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
+    assert.match(files, /Add the buyer's tech pack when you have it, or create our own\./)
+    assert.match(files, /initialReading/)
+    const register = readSrc('apps/web/src/components/sampling/SampleRegister.tsx')
+    assert.match(register, /'Create request'/)
+    assert.doesNotMatch(register, /Create & add tech pack/)
+    assert.doesNotMatch(register, /The tech pack is attached in the next step/)
+    assert.match(register, /Or leave them for Read to fill from the tech pack\./)
+    assert.match(register, /attachSampleFile/)
+    assert.match(register, /can\('sampling', 'edit'\)/) // the upload box only for people who may attach
+    assert.match(readSrc('apps/web/src/components/sampling/techPack/TechPackReadWindow.tsx'), /startNow/)
+  })
+  check('New request: one upload path, the failed-upload note, and a read that starts once', () => {
+    // The two steps of a file's upload are written once, in the shared box, and the sampling pieces call them.
+    const box = readSrc('apps/web/src/components/purchase/AttachmentsBox.tsx')
+    assert.match(box, /export async function sendRecordFile\(/)
+    assert.match(box, /sendRecordFile\(basePath, id, file, uploadBody\)/)
+    assert.doesNotMatch(box, /sendSampleFile|attachSampleFile/) // Purchase shares this box: nothing of Sampling in it
+    const upload = readSrc('apps/web/src/components/sampling/sampleUpload.ts')
+    assert.match(upload, /export async function sendSampleFile\(/)
+    assert.match(upload, /sendRecordFile\('\/sampling', requestId, file, body\)/)
+    assert.match(upload, /export async function attachSampleFile\(/)
+    assert.match(upload, /action: 'ATTACH'/)
+    const win = readSrc('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+    assert.match(win, /sendSampleFile\(request\.id, new File\(\[bytes\], fileName, \{ type: 'application\/pdf' \}\), \{ forTechPack: true \}\)/)
+    assert.doesNotMatch(win, /attachments\/upload-url/)
+    // The register keeps Create busy through the upload, and a failed upload still opens the request.
+    const register = readSrc('apps/web/src/components/sampling/SampleRegister.tsx')
+    assert.match(register, /attachSampleFile\(r\.data, pack\)[\s\S]*?done\(r\.data, \{ readId, uploadError \}\)/) // done only after the upload settles
+    assert.match(register, /const canAttach = can\('sampling', 'edit'\)/)
+    assert.match(register, /\{canAttach && \(\s*<Section icon=\{Paperclip\} title="Tech pack">/) // no box without edit
+    assert.match(register, /if \(pack && canAttach\)/) // and no upload; Create still works
+    assert.match(register, /accept="\.pdf,\.jpg,\.jpeg,\.png"/)
+    assert.match(register, /readId/)
+    assert.match(register, /uploadError/)
+    assert.match(register, /uploadFailed: !!uploadError/)
+    assert.match(register, /lookups\.readerOn && readableFile\(/)
+    // The address carries only the file's id and a flag; the workspace says the sentence.
+    const page = readSrc('apps/web/src/app/(dashboard)/sampling/requests/[ref]/page.tsx')
+    assert.match(page, /search\.get\('read'\)/)
+    assert.match(page, /search\.get\('uploadFailed'\) === '1'/)
+    assert.match(page, /The request was made, but the tech pack did not upload\. Upload it in Files\./)
+    // Taken once, then let go of the address, so a reload neither reads again nor repeats the note.
+    assert.match(page, /q\.delete\('read'\)/)
+    assert.match(page, /window\.history\.replaceState\(/)
+    const workspace = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    assert.match(workspace, /initialRead/)
+    assert.match(workspace, /initialNote/)
+    assert.match(workspace, /initialReading=\{/)
+    const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
+    assert.match(files, /canEdit && lookups\.readerOn && readableFile\(/)
+    assert.match(files, /startNow=\{/)
+    const reader = readSrc('apps/web/src/components/sampling/techPack/TechPackReadWindow.tsx')
+    assert.match(reader, /startNow\?: boolean/)
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)
