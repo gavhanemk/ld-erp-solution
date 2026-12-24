@@ -12,13 +12,15 @@ export type { SetOffInput }
  * An advance's own reads, and the write that sets it off against a
  * supplier's bills (Supplier Advances Part A, 23 Dec 2026).
  *
- * An advance is a `SupplierPayment` with no bill (`invoiceId` null) — the
- * model and the books already allow it. What is left of one is never stored:
- * it is always its gross amount, less its own `SupplierAdvanceSetOff` rows,
- * less whatever the books already show settled some other way (a refund
- * entered in Accounts as a Receipt against it) — see `leftOnAdvance` in
- * `supplierAdvanceMath.ts`, which stays free of Prisma so this file is the
- * only place that reads the database for it.
+ * An advance is a `SupplierPayment` with no purchase bill (`invoiceId` null)
+ * and no old bill number (`openingBillNo` null, Part B) — `advanceWhere` and
+ * `isAdvance` below; every advance rule asks one of them, never "no bill"
+ * alone, since a payment of an old bill has no purchase bill either. What is
+ * left of one is never stored: it is always its gross amount, less its own
+ * `SupplierAdvanceSetOff` rows, less whatever the books already show settled
+ * some other way (a refund entered in Accounts as a Receipt against it) —
+ * see `leftOnAdvance` in `supplierAdvanceMath.ts`, which stays free of
+ * Prisma so this file is the only place that reads the database for it.
  *
  * This file writes `supplier_advance_set_offs` rows only. It does not sync a
  * bill's own totals and does not rewrite the advance's voucher — the route
@@ -33,6 +35,29 @@ const round2 = (n: number): number => Math.round((n + Number.EPSILON) * 100) / 1
 
 /** "₹7,500.00" — how every figure in a set-off message is written. */
 const inr = (n: number): string => `₹${n.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+
+/**
+ * The advance test, as a query: a payment with no purchase bill and no old
+ * bill number (Supplier Old Bills Part B, 24 Dec 2026). A payment of an old
+ * bill has no purchase bill either, so "`invoiceId` null" alone would take it
+ * for an advance. Both are plain `IS NULL` tests — nothing here is a `NOT` on
+ * a nullable column.
+ */
+export const advanceWhere = { invoiceId: null, openingBillNo: null } satisfies Prisma.SupplierPaymentWhereInput
+
+/** The advance test, on a payment already read: `advanceWhere` in code. */
+export function isAdvance(p: { invoiceId: string | null; openingBillNo: string | null }): boolean {
+  return p.invoiceId == null && p.openingBillNo == null
+}
+
+/**
+ * The refusal for a payment that is not an advance. A purchase-bill payment
+ * keeps Part A's words exactly; a payment of an old bill names that bill.
+ */
+function notAnAdvance(p: { paymentNumber: string; openingBillNo: string | null }): AppError {
+  const what = p.openingBillNo ? `old bill ${p.openingBillNo}` : 'a bill'
+  return new AppError(`${p.paymentNumber} already settles ${what} — it is not an advance.`, 409, 'NOT_AN_ADVANCE')
+}
 
 /**
  * Σ `amount` of a bill's set-off rows — the same figure every place that
@@ -154,8 +179,8 @@ export async function settledElsewhereDetail(tx: Tx, p: AdvanceKey): Promise<Set
  * What is left of one advance: its gross amount (what it was paid, tax
  * deducted on it counted in — the same way `recordPayment` treats a
  * payment's own TDS as money that left the bill), less its set-offs, less
- * what is settled elsewhere. Refuses an ordinary bill payment passed in by
- * mistake.
+ * what is settled elsewhere. Refuses a bill payment or an old-bill payment
+ * passed in by mistake (`isAdvance`).
  */
 export async function advanceLeft(
   tx: Tx,
@@ -163,12 +188,10 @@ export async function advanceLeft(
 ): Promise<{ gross: number; setOff: number; elsewhere: number; left: number }> {
   const payment = await tx.supplierPayment.findUnique({
     where: { id: paymentId },
-    select: { id: true, paymentNumber: true, supplierId: true, invoiceId: true, amount: true, tdsAmount: true },
+    select: { id: true, paymentNumber: true, supplierId: true, invoiceId: true, openingBillNo: true, amount: true, tdsAmount: true },
   })
   if (!payment) throw new AppError('That advance no longer exists.', 404, 'NOT_FOUND')
-  if (payment.invoiceId) {
-    throw new AppError(`${payment.paymentNumber} already settles a bill — it is not an advance.`, 409, 'NOT_AN_ADVANCE')
-  }
+  if (!isAdvance(payment)) throw notAnAdvance(payment)
 
   const gross = round2(Number(payment.amount) + Number(payment.tdsAmount))
   const setOffAgg = await tx.supplierAdvanceSetOff.aggregate({ where: { paymentId }, _sum: { amount: true } })
@@ -194,9 +217,10 @@ export type OpenAdvance = {
 }
 
 /**
- * Every advance still carrying money: posted payments on account, oldest
- * first, with what is left of each. `supplierId` narrows it to one
- * supplier's advances, for the set-off screen's bill picker.
+ * Every advance still carrying money: posted payments on account
+ * (`advanceWhere` — no purchase bill, no old bill), oldest first, with what
+ * is left of each. `supplierId` narrows it to one supplier's advances, for
+ * the set-off screen's bill picker.
  *
  * The same few queries however many advances there are (final review, 24
  * Dec 2026): the advances, their set-offs summed together (grouped by
@@ -208,7 +232,7 @@ export type OpenAdvance = {
  */
 export async function openAdvances(tx: Tx, supplierId?: string): Promise<OpenAdvance[]> {
   const advances = await tx.supplierPayment.findMany({
-    where: { status: 'POSTED', invoiceId: null, ...(supplierId ? { supplierId } : {}) },
+    where: { status: 'POSTED', ...advanceWhere, ...(supplierId ? { supplierId } : {}) },
     orderBy: [{ paymentDate: 'asc' }, { paymentNumber: 'asc' }],
     select: {
       id: true,
@@ -294,6 +318,7 @@ export async function writeSetOffs(
       paymentNumber: true,
       supplierId: true,
       invoiceId: true,
+      openingBillNo: true,
       paymentDate: true,
       amount: true,
       tdsAmount: true,
@@ -301,9 +326,7 @@ export async function writeSetOffs(
     },
   })
   if (!advance) throw new AppError('That advance no longer exists.', 404, 'NOT_FOUND')
-  if (advance.invoiceId) {
-    throw new AppError(`${advance.paymentNumber} already settles a bill — it is not an advance.`, 409, 'NOT_AN_ADVANCE')
-  }
+  if (!isAdvance(advance)) throw notAnAdvance(advance)
   if (advance.status === 'REVERSED') {
     throw new AppError(`${advance.paymentNumber} has been reversed. It cannot be set off.`, 409, 'REVERSED')
   }

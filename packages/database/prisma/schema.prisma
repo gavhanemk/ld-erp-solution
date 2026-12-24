@@ -3808,6 +3808,15 @@ model SupplierPayment {
   /// to reconcile it to.
   invoiceId      String?
   invoice        PurchaseInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// The old bill this settles (Supplier Old Bills Part B, 24 Dec 2026): the
+  /// number of a supplier's bill still unpaid from the old books, brought in
+  /// through Accounts → Opening as an opening bill reference — not a row in
+  /// this database. Set only on a payment with no `invoiceId`; such a payment
+  /// settles that bill number in the books instead of being an advance.
+  ///
+  /// An advance is now a payment with neither this nor `invoiceId` set —
+  /// `advanceWhere` / `isAdvance` in `supplierAdvance.service.ts`.
+  openingBillNo  String?
   /// The purchase order an advance is for (Supplier Advances Part A, 23 Dec 2026).
   /// Reference and suggestion only — it does not reserve or settle anything;
   /// a set-off still names the bill it clears, never this order directly.
@@ -3867,6 +3876,7 @@ model SupplierPayment {
 
   pendingTds PendingTds[] @relation("PendingTds")
   @@index([supplierId])
+  @@index([supplierId, openingBillNo])
   @@map("supplier_payments")
 }
 
