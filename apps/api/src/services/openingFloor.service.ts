@@ -570,6 +570,9 @@ async function putOnFloor(tx: Tx, moId: string, ds: Decision[], entry: { id: str
           sizeId: d.row.sizeId,
           qty: d.row.qty,
           oldRef: d.row.bundleRef?.trim() || null,
+          // Already on the floor before the ERP (Step 1, the owner's decision 6): an existing bundle, not scanned.
+          confirmedAt: new Date(),
+          confirmedHow: 'EXISTING',
         },
       })
       // The bundle's first link, as a lay's bundles have (docs/16 §2.2).

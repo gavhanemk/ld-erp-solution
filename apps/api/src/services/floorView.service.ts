@@ -104,6 +104,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         splitAtStepId: true,
         sizeChangeIn: { select: { undoneAt: true } },
         cuttingOrder: { select: { cutOrderNumber: true, status: true, lotNo: true } },
+        confirmedAt: true,
+        confirmedHow: true,
       },
     }),
     db.processTransfer.findMany({
@@ -271,6 +273,8 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
         cutting: b.cuttingOrder.cutOrderNumber,
         lotNo: b.cuttingOrder.lotNo,
         cancelled: b.cuttingOrder.status === 'CANCELLED',
+        /** Its sticker confirmed (Step 1): scanned, or an existing bundle; null while not confirmed. */
+        confirmed: b.confirmedAt ? { at: b.confirmedAt, how: b.confirmedHow ?? 'SCANNED' } : null,
         /** Made from this bundle at this step by a size change; undone when the change was taken back. */
         parent: b.parent ? { id: b.parent.id, code: b.parent.code, size: b.parent.size?.code ?? null } : null,
         madeAtStepId: b.splitAtStepId,

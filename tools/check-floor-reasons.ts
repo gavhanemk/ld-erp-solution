@@ -24,7 +24,6 @@ import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.s
 import {
   decide,
   decideSchema,
-  dispatch,
   dispatchSchema,
   packForReceipt,
   receive,
@@ -38,6 +37,8 @@ import {
   vendorReturnSchema,
   workSchema,
 } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { postEvent, reverseEvent } from '../apps/api/src/services/wip.service'
 import { FLOOR_LOSS_REASONS, RETIRED_DEMO_LOSS_REASONS } from '../packages/database/prisma/lossReasons'
 import { JOB_WORK_LOSS_REASONS } from '../packages/database/prisma/jobWorkLossReasons'

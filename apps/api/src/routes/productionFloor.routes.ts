@@ -8,7 +8,7 @@ import { requirePermission, userCan, type AuthRequest } from '../middleware/auth
 import { writeAuditLog } from '../lib/audit'
 import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
-import { PREVIEW_NUMBER } from '@ld-erp/shared'
+import { PREVIEW_NUMBER, shortBundleNo } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { applyRouting, assertSameStages, editRoute, editRouteSchema, passedBy, routeFromRouting, routeStepSchema, routingsFor } from '../services/route.service'
 import {
@@ -60,6 +60,7 @@ import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import { reasonsRequired } from '../services/sticker/floorReasons'
 import { bundlesEndingWith, bundleWhere } from '../services/sticker/bundleScan'
 import { stickerAddressHere } from '../services/sticker/resolve'
+import { confirmSticker } from '../services/sticker/confirm.service'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -1376,6 +1377,23 @@ router.post('/bundles/printed', requirePermission(MODULE, 'view'), async (req: A
     await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: b.id, before: { printCount: b.printCount }, after: { reprinted: b.code, printCount: b.printCount + 1 } })
   }
   res.json({ success: true, reprinted: before.filter((x) => x.printCount > 0).map((x) => x.code) })
+})
+
+/**
+ * POST /bundles/confirm — a bundle's sticker confirmed by a scan once stuck on (Step 1, 24 Dec 2026): only a
+ * confirmed bundle is sent on. The window takes a scanner or the camera only, never typing. A sticker of another
+ * order (when the window says which), a cancelled bundle and a code that is no bundle are refused in so many words;
+ * one confirmed already changes nothing.
+ */
+router.post('/bundles/confirm', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const d = z.object({ code: z.string().trim().min(1).max(300), moId: z.string().min(1).optional() }).parse(req.body)
+  const out = await prisma.$transaction((tx) => confirmSticker(tx, d, req.user!.id))
+  if (!out.already) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: out.bundle.id, after: { stickerConfirmed: out.bundle.code, how: 'SCANNED' } })
+  res.json({
+    success: true,
+    message: out.already ? 'Already confirmed.' : `${shortBundleNo(out.bundle.code)} confirmed.`,
+    data: { id: out.bundle.id, code: out.bundle.code, size: out.bundle.size?.code ?? null, qty: out.bundle.qty, confirmedAt: out.bundle.confirmedAt, confirmedHow: out.bundle.confirmedHow, already: out.already },
+  })
 })
 
 /** GET /cutting/:id/print — the cutting document: the lay, sizes planned and cut, the bundles, and any made from them later as another size. */

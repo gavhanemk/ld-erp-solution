@@ -23,7 +23,6 @@ import {
   closeJobWorkOrder,
   decide,
   decideSchema,
-  dispatch,
   dispatchSchema,
   holdMo,
   receive,
@@ -48,6 +47,8 @@ import {
   vendorReturnSchema,
   workSchema,
 } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { applyRouting, checkRouteSteps, editRoute, editRouteSchema, restoreStep, routingsFor, skipStep } from '../apps/api/src/services/route.service'
 import { flowSummary } from '../apps/api/src/services/floorView.service'
 import { stageSheets } from '../apps/api/src/services/jobCard.service'

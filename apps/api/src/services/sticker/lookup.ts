@@ -5,6 +5,7 @@ import { PACKAGE_STATUS } from '../trace.service'
 import { PLACE, TERMINAL } from '../wip.service'
 import { resolveCode, type Resolved } from './resolve'
 import { holderNames } from './custody.service'
+import { bundlePage, rebundledWords, type BundlePage } from './bundlePage.service'
 
 /*
  * The scan resolver's second half (R27): the record a code is, and what its
@@ -39,6 +40,8 @@ export interface Sticker {
   screen: string | null
   /** Its own label can be printed again (the label pages print only what is still in store). */
   printable: boolean
+  /** A bundle's page on a phone (Step 1, 24 Dec 2026): each place, who has it, since when, late; lot, rolls, sticker. */
+  bundle?: BundlePage
 }
 
 /** PARTLY_BACK → "Partly back". */
@@ -277,7 +280,11 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
     .map((x) => `${n(x._sum.qty)} pcs ${PLACE[x.bucket]} ${steps.get(x.stepId) ?? 'a step'}${x.vendorId ? ` (${vendors.get(x.vendorId) ?? 'an outside unit'})` : ''}`)
   const left = live.reduce((s, x) => s + n(x._sum.qty), 0)
   const cancelled = b.cuttingOrder.status === 'CANCELLED'
+  const page = await bundlePage(db, b.id)
+  // Mixed in a wash lot, nothing of it left: which bundles it went into, not "Finished" (G18).
+  const into = !left ? rebundledWords(page.rebundledInto) : null
   return {
+    bundle: page,
     kind: 'BUNDLE',
     traceKind: 'BUNDLE',
     id: b.id,
@@ -285,7 +292,7 @@ async function bundleOf(db: Db, code: string): Promise<Sticker | null> {
     title: `${b.moLine.style.code} · ${b.moLine.style.name}`,
     details: [b.moLine.color, b.size ? `Size ${b.size.code}` : null, `${b.qty} cut on ${b.cuttingOrder.cutOrderNumber}`].filter((x): x is string => !!x),
     // Part of it sent on: every place, "10 pcs on the way to Fusing · 5 pcs done at Cutting" (24 Dec 2026, the owner).
-    status: cancelled ? 'Cancelled' : left ? (where.join(' · ') || 'On the floor') : 'Finished on the floor',
+    status: cancelled ? 'Cancelled' : left ? (where.join(' · ') || 'On the floor') : (into ?? 'Finished on the floor'),
     tone: cancelled ? 'neutral' : left ? 'info' : 'neutral',
     left: { qty: left, unit: 'pcs' },
     holder: where.length ? { name: where.join('; '), since: null } : null,

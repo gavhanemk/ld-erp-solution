@@ -142,7 +142,13 @@ export function SendOnDialog({
 
   // A working step sends straight from in hand; a check or cutting what it has done or passed.
   const fromHand = sendsFromHand(from)
-  const ready = useMemo(() => bundleRows(flow.bundles, { stepId: from.id, bucket: fromHand ? ['DONE', 'WIP'] : 'DONE' }), [flow, from.id, fromHand])
+  // A bundle whose sticker is not confirmed yet says so on its row, and is added by a scan only (Step 1, 24 Dec 2026).
+  const unconfirmed = useMemo(() => new Set(flow.bundles.filter((b) => !b.cancelled && !b.confirmed).map((b) => b.id)), [flow])
+  const ready = useMemo(
+    () =>
+      bundleRows(flow.bundles, { stepId: from.id, bucket: fromHand ? ['DONE', 'WIP'] : 'DONE' }).map((r) => (unconfirmed.has(r.id) ? { ...r, note: 'Sticker not confirmed: scan it' } : r)),
+    [flow, from.id, fromHand, unconfirmed],
+  )
   const columns = [{ key: 'qty', label: 'Send pcs' }]
   // No more of a bundle than the next step still takes.
   const rows = useMemo(() => (dest ? ready.map((r) => ({ ...r, available: Math.min(r.available, dest.caps[r.id] ?? 0) })).filter((r) => r.available > 0) : []), [ready, dest])
@@ -658,7 +664,7 @@ export function SendOnDialog({
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
           availableLabel="Available pcs"
           fill={{ label: 'Send all', column: 'qty' }}
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: from.name }}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: from.name, check: (row, how) => (how !== 'SCANNED' && unconfirmed.has(row.id) ? `Scan ${bundleTail(row.code)}'s sticker: it has not been confirmed yet, and a scan confirms it.` : null) }}
           empty={fromHand ? `Nothing is at ${from.name} to send. Count in what was sent here first.` : `Nothing is ${from.kind === 'CUTTING' ? 'cut' : 'passed'} at ${from.name} yet.`}
         />
       </Section>

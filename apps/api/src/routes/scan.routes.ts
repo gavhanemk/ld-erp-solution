@@ -50,7 +50,8 @@ async function stickerFor(req: AuthRequest, raw: string) {
   // A contractor's login opens only what it holds or what is on its way to it (docs/16 R36, E28).
   if (req.user?.contractorId) {
     if (!(await contractorMaySee(prisma, req.user.contractorId, s))) throw new AppError(NOT_YOURS, 403, 'NOT_YOURS')
-    return s
+    // Not the names of others who hold its pieces, nor of the staff who confirmed its sticker.
+    return s.bundle ? { ...s, bundle: { ...s.bundle, places: s.bundle.places.map((p) => ({ ...p, holder: null })), sticker: { ...s.bundle.sticker, by: null } } } : s
   }
   if (!userCan(req.user, s.module, 'view')) {
     throw new AppError(`Your role does not allow you to open ${KIND_WORDS[s.kind]}. Ask an administrator to change it in Settings → People.`, 403, 'FORBIDDEN')

@@ -16,7 +16,9 @@ import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sal
 import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
-import { dispatch, dispatchSchema, receive, receiveSchema } from '../apps/api/src/services/floor.service'
+import { dispatchSchema, receive, receiveSchema } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { contractorLabel } from '../apps/api/src/services/sticker/floorCapture'
 import { runAs } from '../apps/api/src/lib/requestContext'
 import { approvedBom } from './testBom'

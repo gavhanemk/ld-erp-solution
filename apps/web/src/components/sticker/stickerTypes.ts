@@ -40,6 +40,30 @@ export interface Sticker {
   printable: boolean
   cameFrom: StepView[]
   wentTo: StepView[]
+  /** A bundle's page (Step 1, 24 Dec 2026): each place, who has it, since when, late; lot, rolls, sticker. */
+  bundle?: BundlePage
+}
+
+/** The API's services/sticker/bundlePage.service.ts. */
+export interface BundlePage {
+  places: Array<{
+    qty: number
+    place: string
+    step: string
+    bucket: string
+    holder: string | null
+    card: string | null
+    since: string | null
+    days: number | null
+    away: boolean
+    due: string | null
+    daysLate: number | null
+  }>
+  lot: string | null
+  rolls: string[]
+  rejected: Array<{ qty: number; step: string }>
+  sticker: { how: 'SCANNED' | 'EXISTING' | null; words: string; at: string | null; by: string | null; printCount: number; lastPrintedAt: string | null }
+  rebundledInto: Array<{ code: string; lot: string }>
 }
 
 /** How each kind is named on screen. */

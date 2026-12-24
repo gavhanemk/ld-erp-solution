@@ -54,7 +54,9 @@ import { createMo, createMoSchema, cuttingList, moEditBlock, moInclude, moListBl
 import { bundleStickers } from '../apps/api/src/routes/productionFloor.routes'
 import { closeSchema, closeWashLot, markWashed, splitBundle, splitSchema, startSchema, startWashLot } from '../apps/api/src/services/sticker/washLot.service'
 import { applyRouting } from '../apps/api/src/services/route.service'
-import { changeSizes, destinationsOf, dispatch, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress, workFigures } from '../apps/api/src/services/floor.service'
+import { changeSizes, destinationsOf, dispatchSchema, figuresFrom, sizeChangeSchema, stepFigures, syncProgress, workFigures } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { approveChangeIn, requestChangeIn, setOpeningRateIn } from '../apps/api/src/services/openingControl.service'
 import { postEvent, reverseEvent } from '../apps/api/src/services/wip.service'
 import { closedPeriodWords, recordMovement } from '../apps/api/src/services/stock.service'

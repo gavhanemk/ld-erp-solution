@@ -1,0 +1,163 @@
+import type { Prisma, PrismaClient } from '@prisma/client'
+import { bundleTail } from '@ld-erp/shared'
+import { PLACE, TERMINAL } from '../wip.service'
+import { CONFIRM_WORDS, type ConfirmHow } from './confirm.service'
+import { CONTRACTOR_SELECT } from './floorCapture'
+
+/*
+ * The bundle page, on a phone (Step 1 of the after-cutting work, 24 Dec 2026; gaps G10, G18): for every place that
+ * holds its pieces — who has them (the contractor actually named, never only the one planned), since when, the due
+ * date or "Out for N days", and days late; its lot and rolls; its sticker; and the pieces rejected (Repair and
+ * Replace come with Step 6). A bundle mixed in a wash lot says which bundles it was re-bundled into. Reads only.
+ */
+
+type Db = Prisma.TransactionClient | PrismaClient
+
+export interface BundlePlaceView {
+  qty: number
+  /** "on the way to Fusing", "in hand at Stitching", "done at Cutting", "rejected at Final QC". */
+  place: string
+  step: string
+  bucket: string
+  /** Who has them: the outside unit, or the contractor named when they were sent or counted in. */
+  holder: string | null
+  /** The card or challan they went on. */
+  card: string | null
+  since: Date | null
+  /** Whole days since then, counted in Indian time. */
+  days: number | null
+  /** Away from our floor (on the way, or at an outside unit): "Out for N days", or late past its due date. */
+  away: boolean
+  due: Date | null
+  daysLate: number | null
+}
+
+export interface BundlePage {
+  places: BundlePlaceView[]
+  lot: string | null
+  rolls: string[]
+  rejected: Array<{ qty: number; step: string }>
+  sticker: { how: ConfirmHow | null; words: string; at: Date | null; by: string | null; printCount: number; lastPrintedAt: Date | null }
+  /** Re-bundled in a wash lot: the bundles its pieces went into. */
+  rebundledInto: Array<{ code: string; lot: string }>
+}
+
+const n = (v: unknown) => Number(v ?? 0)
+const IST = 5.5 * 3600 * 1000
+/** Whole days between two moments, by the Indian calendar date. */
+const daysBetween = (from: Date, to: Date) => Math.floor((Date.UTC(...ymd(to)) - Date.UTC(...ymd(from))) / 86_400_000)
+function ymd(d: Date): [number, number, number] {
+  const x = new Date(d.getTime() + IST)
+  return [x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate()]
+}
+
+export async function bundlePage(db: Db, bundleId: string, now = new Date()): Promise<BundlePage> {
+  const b = await db.productionBundle.findUniqueOrThrow({
+    where: { id: bundleId },
+    select: { id: true, code: true, printCount: true, lastPrintedAt: true, confirmedAt: true, confirmedHow: true, confirmedById: true, cuttingOrder: { select: { cutOrderNumber: true, lotNo: true } } },
+  })
+  const rows = await db.wipEntry.groupBy({ by: ['stepId', 'vendorId', 'bucket'], where: { bundleId }, _sum: { qty: true } })
+  const live = rows.filter((x) => n(x._sum.qty) > 0 && !TERMINAL.includes(x.bucket)).sort((a, z) => n(z._sum.qty) - n(a._sum.qty))
+  const stepIds = [...new Set(rows.map((x) => x.stepId))]
+  const steps = new Map((await db.mOStep.findMany({ where: { id: { in: stepIds } }, select: { id: true, name: true } })).map((s) => [s.id, s.name]))
+  const vendorIds = [...new Set(live.map((x) => x.vendorId).filter((v): v is string => !!v))]
+  const vendors = new Map((await db.supplier.findMany({ where: { id: { in: vendorIds } }, select: { id: true, name: true } })).map((s) => [s.id, s.name]))
+
+  const places: BundlePlaceView[] = []
+  for (const x of live) {
+    // The latest entry that put pieces in this place: when, on which card, and who was named.
+    const into = await db.wipEntry.findFirst({
+      where: { bundleId, stepId: x.stepId, bucket: x.bucket, vendorId: x.vendorId, qty: { gt: 0 }, event: { reversedAt: null } },
+      orderBy: { event: { eventDate: 'desc' } },
+      select: {
+        event: {
+          select: {
+            type: true,
+            eventDate: true,
+            ...CONTRACTOR_SELECT,
+            transfer: { select: { transferNumber: true, expectedBackOn: true, contractor: { select: { id: true, name: true } }, toStep: { select: { contractorId: true } } } },
+            jobWorkOrder: { select: { orderNumber: true } },
+          },
+        },
+      },
+    })
+    const ev = into?.event
+    // Who has them: the unit; on the way, the contractor the card gives them to (a send's own contractor is the
+    // sender's); at a stage, the one named when they came in — "planned, not confirmed" when nobody was named.
+    const given = ev?.transfer?.contractor
+    const holder = x.vendorId
+      ? (vendors.get(x.vendorId) ?? 'an outside unit')
+      : ev?.type === 'DISPATCH'
+        ? given
+          ? given.id === ev.transfer?.toStep.contractorId
+            ? `${given.name} (planned, not confirmed)`
+            : given.name
+          : null
+        : ev?.contractor
+          ? `${ev.contractor.name}${ev.contractorSource === 'PICKED' || ev.contractorSource === 'SIGNED_IN' ? '' : ' (planned, not confirmed)'}`
+          : null
+    const away = x.bucket === 'TRANSIT' || (!!x.vendorId && (x.bucket === 'WIP' || x.bucket === 'REWORK'))
+    const due = ev?.transfer?.expectedBackOn ?? null
+    const since = ev?.eventDate ?? null
+    const late = due ? daysBetween(due, now) : null
+    places.push({
+      qty: n(x._sum.qty),
+      place: `${PLACE[x.bucket]} ${steps.get(x.stepId) ?? 'a step'}`,
+      step: steps.get(x.stepId) ?? 'a step',
+      bucket: x.bucket,
+      holder,
+      card: ev?.transfer?.transferNumber ?? ev?.jobWorkOrder?.orderNumber ?? null,
+      since,
+      days: since ? daysBetween(since, now) : null,
+      away,
+      due,
+      daysLate: away && late != null && late > 0 ? late : null,
+    })
+  }
+
+  // The rolls its lay was cut from, as the lay recorded them.
+  const rolls = (
+    await db.traceLink.findMany({
+      where: { parentKind: 'PACKAGE', childKind: 'LAY', childCode: b.cuttingOrder.cutOrderNumber, reversedAt: null },
+      select: { parentCode: true },
+      orderBy: { parentCode: 'asc' },
+      distinct: ['parentCode'],
+    })
+  ).map((r) => r.parentCode)
+
+  const rejected = rows
+    .filter((x) => x.bucket === 'REJECTED' && n(x._sum.qty) > 0)
+    .map((x) => ({ qty: n(x._sum.qty), step: steps.get(x.stepId) ?? 'a step' }))
+
+  // Mixed in a wash lot: the bundles its pieces were re-bundled into.
+  const lots = await db.wipEntry.findMany({
+    where: { bundleId, qty: { lt: 0 }, event: { washLotId: { not: null }, reversedAt: null } },
+    select: { event: { select: { washLot: { select: { code: true, bundles: { select: { code: true }, orderBy: { bundleNo: 'asc' } } } } } } },
+  })
+  const rebundledInto = [
+    ...new Map(
+      lots.flatMap((l) => (l.event.washLot?.bundles ?? []).filter((x) => x.code !== b.code).map((x) => [x.code, { code: x.code, lot: l.event.washLot!.code }] as const)),
+    ).values(),
+  ]
+
+  const how = (b.confirmedHow as ConfirmHow | null) ?? null
+  const by = b.confirmedById ? ((await db.user.findUnique({ where: { id: b.confirmedById }, select: { name: true } }))?.name ?? null) : null
+  return {
+    places,
+    lot: b.cuttingOrder.lotNo,
+    rolls,
+    rejected,
+    sticker: {
+      how: b.confirmedAt ? (how ?? 'SCANNED') : null,
+      words: b.confirmedAt ? CONFIRM_WORDS[how ?? 'SCANNED'] : 'Not confirmed yet: scan the sticker before the bundle is sent',
+      at: b.confirmedAt,
+      by,
+      printCount: b.printCount,
+      lastPrintedAt: b.lastPrintedAt,
+    },
+    rebundledInto,
+  }
+}
+
+/** The status line of a bundle whose pieces were all re-bundled in a wash lot (G18). */
+export const rebundledWords = (into: BundlePage['rebundledInto']) => (into.length ? `Re-bundled into ${into.map((x) => bundleTail(x.code)).join(', ')}` : null)

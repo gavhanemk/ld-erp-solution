@@ -16,6 +16,7 @@ import { dropCharges, earnsCharge, orderChargeTerms, propose, recordCharge, undo
 import { cleanEWayNo, eWayFor } from './jobWork/eway'
 import { assertTheirChallanNew } from './jobWork/theirChallan'
 import { givenTo } from './sticker/givenTo'
+import { confirmOnSend } from './sticker/confirm.service'
 
 /**
  * The floor: what happens to an order's pieces between cutting and packing.
@@ -340,8 +341,10 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
       'TAKE_BACK_FIRST',
     )
   }
-  const bundles = await tx.productionBundle.findMany({ where: { id: { in: lines.map((l) => l.bundleId) }, moId }, select: { id: true, code: true, sizeId: true, moLineId: true } })
+  const bundles = await tx.productionBundle.findMany({ where: { id: { in: lines.map((l) => l.bundleId) }, moId }, select: { id: true, code: true, sizeId: true, moLineId: true, confirmedAt: true } })
   if (bundles.length !== lines.length) throw new AppError('One of those bundles is not on this order.', 400, 'BAD_BUNDLE')
+  // Only a bundle whose sticker is confirmed is sent on (Step 1, 24 Dec 2026): a scan here confirms it.
+  await confirmOnSend(tx, bundles, d.addedHow, userId)
   const sizeOf = new Map(bundles.map((b) => [b.id, b.sizeId]))
   const codeOf = new Map(bundles.map((b) => [b.id, b.code]))
   if (new Set(bundles.map((b) => b.moLineId)).size > 1) throw new AppError('A transfer carries one work card’s bundles: send each colour on its own transfer.', 400, 'ONE_JOB_CARD')

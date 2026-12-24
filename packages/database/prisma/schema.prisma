@@ -5975,6 +5975,11 @@ model ProductionBundle {
   /// How often its sticker has been printed. A lost one is printed again under the same code (R19).
   printCount     Int                @default(0)
   lastPrintedAt  DateTime?
+  /// Its sticker confirmed by a scan once stuck on (Step 1, 24 Dec 2026): only a confirmed bundle is sent on.
+  /// confirmedHow: SCANNED, or EXISTING — on the floor before confirming began, marked once, not scanned.
+  confirmedAt    DateTime?
+  confirmedById  String?
+  confirmedHow   String?
   /// The wash lot it was made out of, when the washer mixed the bundles (docs/16 §4.0, R26).
   washLotId      String?
   washLot        WashLot?           @relation("WashLotBundles", fields: [washLotId], references: [id], onDelete: Restrict)
