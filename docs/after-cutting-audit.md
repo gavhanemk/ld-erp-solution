@@ -278,3 +278,26 @@ Branch `feat/after-cutting-flow`, commit ecf1b0966, local only. Migration `20261
 | A bundle of an undone receipt reads "Cancelled" | `lookup.ts`, `bundleScan.ts` |
 
 Checks, all on the test copy: Step 0 server check 16/16 (the re-send and over-count checks failed on the old code first), receipts in batches 29/29, receive rules 21/21, roll figures 28/28 and 28/28, floor capture 9/9, floor reasons 27/27, Step 0 browser check 12/12 (nothing saved). The project's sticker-tracking check has 4 failures from its own old code formats (PK-000123, G-123) on this copy's newer readable codes; they are not from Step 0.
+
+---
+
+## 9. Bundle picker as built (24 Dec 2026, test system only)
+
+Built after Step 0 and before Step 1, from the owner's "Bundle picker (scan or tap)" prompt. Branch `feat/after-cutting-flow`, commit 850533ec5, local only. Migration `20261224150000_wip_event_added_how` (one nullable column on wip_events) applied on `lderp_restore_production` only; not on live.
+
+| What | Where |
+|---|---|
+| One picker in every window that adds bundles: Send on, Send back, Count in, Back from the unit, Work, Decide, Start / Close wash lot. Scan, camera, tap and typing all add the same way | `BundlePicker.tsx`; `BundleQtyTable.tsx` hands over to it when the window scans |
+| Compact rows per size ("B001 · 15", "B001 · 14 of 15" when changed); tap the size for all of it; grouped by MO when there are several; typing filters live, Enter adds the one match; "+N more" past 40 | `BundlePicker.tsx` |
+| Scan box on one line, camera icon only where there is a camera, "This device has a scanner" remembered on the device | `BundlePicker.tsx` |
+| Handheld scan without clicking the box; nothing lands in Note or quantity boxes, also when a scan pauses up to 100 ms or its first key is late; fast typing by a person stays typing | `BundlePicker.tsx` (keys within 35 ms start a scan; the whole run must average 50 ms or less) |
+| Refusals: "Already added.", "This bundle is from MO0002, not this order.", "Already sent to Fusing on 24 Dec.", "Cancelled bundle.", "Not a bundle sticker."; two sounds; the bundle highlighted and scrolled to | `BundlePicker.tsx`; `bundleScan.ts` returns `cancelled` |
+| "Not available (n)", folded, with reasons; Count in and Receive list only pending bundles; Count in starts empty (Pick all instead of "As sent") | `SendOnDialog.tsx`, `CountInDialog.tsx` |
+| Sticker preview from the Sticker button, a long press or a right click: the printed sticker itself; Print again keeps the number and counts as a reprint | `BundleStickerFace.tsx` (moved out of the print page, unchanged), `BundleStickerPreview.tsx` |
+| Footer: "x of y bundles · a of b pcs", Pick all, Clear; the window's Send button once, in the footer | `BundlePicker.tsx`; `primaryInHeader={false}` on each window |
+| How each bundle was added (Scanned / Picked by hand / Typed) saved by bundle on the event and shown in its history | `wip_events.addedHow`; `floorCapture.ts`, `wip.service.ts` postEvent, `stories.ts` |
+| The short number helper for every screen and the barcode session: `shortBundleNo` (LDCM-2627-MO0001-B001 → MO0001-B001), `bundleTail` (→ B001), `bundleMoShort` (→ MO0001) | `packages/shared/src/bundleNumber.ts`, from `@ld-erp/shared` |
+
+Not changed, for the barcode session: `packForReceipt`, `balancesOf`, the PACKED / PACKED_B buckets, the PACK trace links; nothing in `floor.service.ts`, `finishedGoods.routes.ts` or `production.routes.ts`; one field in `schema.prisma`; no `prisma format`.
+
+Checks, all on the test copy: picker browser check 33/33, three runs (nothing saved); picker server check 11/11 (rolled back); sticker-tracking check updated to today's codes (ITEMCODE-FY-SERIAL packages, old PK- stickers still scanning, LDCM-… pieces) 106/106; Step 0 16/16; batches 29/29; receive rules 21/21; lay figures 28/28, lay groups 28/28; floor capture 9/9, reasons 27/27, reports 16/16; sticker resolve 45/45. Opening floor 27/28: its own test brand prefix makes an MO number one character too long (ZBZSH-2627-MO0006), not from this work. Production floor and move-opening-WIP checks need the demo database and do not run on this copy.
