@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { Loader2, Scissors } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -31,6 +32,7 @@ export function SplitBundleDialog({ flow, step, onClose, onSaved }: { flow: Flow
   const [qty, setQty] = useState('')
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
   const pick = options.find((o) => o.key === key)
@@ -74,8 +76,8 @@ export function SplitBundleDialog({ flow, step, onClose, onSaved }: { flow: Flow
       subtitle={`${flow.mo.moNumber} · part of a bundle goes ahead; a production manager's decision`}
       width="max-w-2xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Scissors size={15} />} Split
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Scissors size={15} />} Split{q ? ` · ${pcs(q)} pcs` : ''}
         </button>
       }
       footer={
@@ -83,7 +85,7 @@ export function SplitBundleDialog({ flow, step, onClose, onSaved }: { flow: Flow
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : `${pcs(q)} go ahead as a new bundle; ${pcs((pick?.qty ?? 0) - q)} stay in ${pick?.code}.`}
+      footerNote={blocker ? <ProblemNote problem={blocker} tried={saveTry.tried} /> : `${pcs(q)} go ahead as a new bundle; ${pcs((pick?.qty ?? 0) - q)} stay in ${pick?.code}.`}
       error={error}
       onClose={onClose}
       busy={saving}

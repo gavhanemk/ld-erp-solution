@@ -789,8 +789,8 @@ router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async 
       : t.vendor
         ? `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent to ${t.vendor.name} for ${t.toStep.name}, on ${t.jobWorkOrder?.orderNumber}. Print the job-work challan to go with them.`
         : t.fromStep.departmentId === t.toStep.departmentId
-          ? `${pcs(total)} pieces moved on to ${t.toStep.name}. Both are ${t.toStep.department.name}, so they are there now: nothing to count in, no card to print.`
-          : `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent from ${t.fromStep.name} to ${t.toStep.name}, waiting to be counted in.`,
+          ? `${pcs(total)} pieces moved on to ${t.toStep.name}. Both are ${t.toStep.department.name}, so they are there now: nothing to receive, no card to print.`
+          : `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent from ${t.fromStep.name} to ${t.toStep.name}, waiting to be received.`,
     data: t,
   })
 })
@@ -810,8 +810,8 @@ router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: 
     const sentAll = t.lines.reduce((s, l) => s + l.dispatchedQty, 0)
     await notifyProductionManagers(prisma, {
       type: 'COUNT_IN_DIFFERS',
-      title: `${t.transferNumber}: ${pcs(got)} of ${pcs(sentAll)} pcs counted in at ${t.toStep.name}`,
-      message: `${short ? `${pcs(short)} pcs short, to be settled. ` : ''}${data.excess && excess ? `${pcs(excess)} pcs more than was sent, accepted: ${data.excess.reason}. ` : ''}Counted in by ${t.receivedBy ?? 'the desk'}.`,
+      title: `${t.transferNumber}: ${pcs(got)} of ${pcs(sentAll)} pcs received at ${t.toStep.name}`,
+      message: `${short ? `${pcs(short)} pcs short, to be settled. ` : ''}${data.excess && excess ? `${pcs(excess)} pcs more than was sent, accepted: ${data.excess.reason}. ` : ''}Received by ${t.receivedBy ?? 'the desk'}.`,
       href: `/s/${encodeURIComponent(t.transferNumber)}`,
     })
   }
@@ -819,7 +819,7 @@ router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: 
     success: true,
     message: out.duplicate
       ? 'That count was already saved.'
-      : `${t.transferNumber}: ${pcs(got)} counted in at ${t.toStep.name}.${excess ? ` ${pcs(excess)} more than was sent — taken off ${t.fromStep.name}.` : ''}${short ? ` ${pcs(short)} short, to be settled.` : t.status === 'PARTLY_RECEIVED' ? ' The rest is still on its way.' : ''}${
+      : `${t.transferNumber}: ${pcs(got)} received at ${t.toStep.name}.${excess ? ` ${pcs(excess)} more than was sent — taken off ${t.fromStep.name}.` : ''}${short ? ` ${pcs(short)} short, to be settled.` : t.status === 'PARTLY_RECEIVED' ? ' The rest is still on its way.' : ''}${
           out.damaged ? ` ${pcs(out.damaged)} arrived damaged: decide on the ${t.toStep.name} sheet — rework, B-grade or write off.` : ''
         }${
           out.sizes?.moves?.length ? ` Sizes changed: ${sizeMoves(out.sizes.moves)}, in their own bundles.${wholeNote(out.sizes.whole)}` : ''

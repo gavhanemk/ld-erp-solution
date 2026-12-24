@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Loader2, PackageOpen, Receipt, Truck } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyColumn, type QtyValues } from './BundleQtyTable'
@@ -88,6 +89,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   const [reason, setReason] = useState('')
   const [personName, setPersonName] = useState('')
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
   // Who counted for the step (R37), the bundles scanned (R20–R23), and why each lot failed or is damaged (§4.4).
@@ -153,11 +155,11 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
       : unexplained
         ? `${rows.find((r) => r.id === unexplained.bundleId)?.code ?? 'A bundle'}: say why the ${
             unexplained.rejected && !unexplained.rejectedReasonId
-              ? `${unexplained.rejected} ${unexplained.rejected === 1 ? 'piece' : 'pieces'} failed`
+              ? `${unexplained.rejected} ${unexplained.rejected === 1 ? 'piece is' : 'pieces are'} rejected`
               : `${unexplained.damaged} ${unexplained.damaged === 1 ? 'piece is' : 'pieces are'} damaged or lost`
           }.`
         : bad && !loss.required && reason.trim().length < 3
-          ? 'Say what was wrong with the failed or damaged pieces.'
+          ? 'Say what was wrong with the rejected or damaged pieces.'
           : byKg && weighed > 0 && !(kg > 0)
             ? `${jwo.orderNumber} is charged by the kg: enter what the ${pcs(weighed)} pieces back weigh.`
             : charge > earnable
@@ -227,8 +229,8 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
       subtitle={`${jwo.orderNumber} · ${step.name} for ${flow.mo.moNumber} · they hold ${pcs(jwo.held)}`}
       width="max-w-4xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <PackageOpen size={15} />} Record {back ? `${pcs(back)} back` : 'return'}
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <PackageOpen size={15} />} Receive{back ? ` · ${pcs(back)} pcs` : ''}
         </button>
       }
       footer={
@@ -236,7 +238,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : chargeWords}
+      footerNote={blocker ? <ProblemNote problem={blocker} tried={saveTry.tried} /> : chargeWords}
       error={error}
       onClose={onClose}
       busy={saving}
@@ -297,7 +299,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
               ? [
                   {
                     key: 'why',
-                    label: 'Why failed / damaged',
+                    label: 'Why rejected / damaged',
                     width: 'w-48',
                     cell: (r) => {
                       const rej = v(r.id, 'rejected')
@@ -310,7 +312,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
                               reasons={loss.reasons}
                               value={why[r.id]?.rejected ?? ''}
                               onChange={(id) => setWhy((w) => ({ ...w, [r.id]: { ...w[r.id], rejected: id } }))}
-                              label={`${r.code} failed: why`}
+                              label={`${r.code} rejected: why`}
                               missing={loss.required && !why[r.id]?.rejected}
                             />
                           )}
@@ -365,7 +367,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
                 onValueChange={setWeightKg}
                 aria-label="Weight in kg"
               />
-              <span className="text-muted-foreground mt-1 block text-[11px]">The accepted and failed pieces, as they came back.</span>
+              <span className="text-muted-foreground mt-1 block text-[11px]">The good and rejected pieces, as they came back.</span>
             </label>
           )}
           <label className="block">
@@ -378,7 +380,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           </label>
         </div>
         <p className="text-muted-foreground mt-2 text-xs">
-          Pieces charged starts at the good ones from fresh work, with failed or damaged ones whose reason says we pay; pieces sent back to put right are not paid for again. Their bill is booked
+          Pieces charged starts at the good ones from fresh work, with rejected or damaged ones whose reason says we pay; pieces sent back to put right are not paid for again. Their bill is booked
           from this charge under Inventory → Job Work Out → Settle &amp; bills; pieces whose reason says they pay are proposed there as a debit note to them
           {theyPay ? ` (${pcs(theyPay)} on this return)` : ''}.
         </p>

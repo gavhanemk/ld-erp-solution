@@ -169,7 +169,7 @@ export function JobCardView({ jobCardId, onClose, onChanged }: { jobCardId: stri
                         <th style={{ textAlign: 'right' }}>Processed</th>
                         <th style={{ textAlign: 'right' }}>Out</th>
                         <th style={{ textAlign: 'right' }}>Damaged</th>
-                        <th style={{ textAlign: 'right' }}>Balance</th>
+                        <th style={{ textAlign: 'right' }}>Pending</th>
                         <th />
                       </tr>
                     </thead>

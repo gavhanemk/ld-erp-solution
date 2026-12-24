@@ -24,7 +24,9 @@ import { createSalesOrderSchema, prepareOrder } from '../apps/api/src/routes/sal
 import { createMo, createMoSchema, releaseMo } from '../apps/api/src/routes/production.routes'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.service'
-import { dispatch, dispatchSchema, receive, receiveSchema, recordWork, workSchema } from '../apps/api/src/services/floor.service'
+import { dispatchSchema, receive, receiveSchema, recordWork, workSchema } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { postEvent } from '../apps/api/src/services/wip.service'
 import { lineage, writeLinks } from '../apps/api/src/services/sticker/traceLinks.service'
 import { findSticker } from '../apps/api/src/services/sticker/lookup'
@@ -320,8 +322,9 @@ async function main() {
         // ── A lot at a wash unit: closed through the unit's return ──
         // A unit is marked a job worker (Masters → Suppliers) before bundles go to it (Job Work Out, on main).
         await tx.supplier.update({ where: { id: unit.id }, data: { isJobWorker: true } })
-        // Due yesterday: anything back from the unit today is late against its job work order.
-        await move(ids3, wash.id, unitWash.id, { vendorId: unit.id, rate: 4, expectedBy: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10) })
+        // Sent two days ago, due yesterday (a due date is never before the sent date, Step 2): anything back from the unit
+        // today is late against its job work order.
+        await move(ids3, wash.id, unitWash.id, { vendorId: unit.id, rate: 4, dispatchDate: new Date(Date.now() - 2 * 86_400_000).toISOString().slice(0, 10), expectedBy: new Date(Date.now() - 86_400_000).toISOString().slice(0, 10) })
         const l3 = (await startWashLot(tx, mo.id, startSchema.parse({ stepId: unitWash.id, bundleIds: ids3 }), user.id)).lot
         check('a lot at a wash unit names the unit', l3.vendorId === unit.id)
         await closeWashLot(

@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { Loader2, Scale } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { BundleQtyTable, overRows, type QtyColumn, type QtyValues } from './BundleQtyTable'
 import { newClientKey, pcs, type FlowTransfer } from './types'
@@ -31,6 +32,7 @@ export function SettleDialog({ transfer, onClose, onSaved }: { transfer: FlowTra
   const [values, setValues] = useState<QtyValues>({})
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
 
@@ -60,7 +62,7 @@ export function SettleDialog({ transfer, onClose, onSaved }: { transfer: FlowTra
       subtitle={`${pcs(open)} pieces short between ${transfer.fromStep.name} and ${transfer.toStep.name}.`}
       width="max-w-3xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
           {saving ? <Loader2 size={15} className="animate-spin" /> : <Scale size={15} />} Settle
         </button>
       }
@@ -69,7 +71,7 @@ export function SettleDialog({ transfer, onClose, onSaved }: { transfer: FlowTra
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : manager ? null : 'Writing pieces off needs a production manager.'}
+      footerNote={blocker ? <ProblemNote problem={blocker} tried={saveTry.tried} /> : manager ? null : 'Writing pieces off needs a production manager.'}
       error={error}
       onClose={onClose}
       busy={saving}

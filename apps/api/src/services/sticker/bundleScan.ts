@@ -45,7 +45,7 @@ export function whereWords(code: string, places: BundlePlace[], opts: { cancelle
     if (p.vendorId && (p.bucket === 'WIP' || p.bucket === 'REWORK')) {
       return `${who} is at ${p.step} with ${p.vendor ?? 'an outside unit'}${on ? `, sent ${on}` : ''}. It has not come back yet.`.trim()
     }
-    if (p.bucket === 'TRANSIT') return `${who} is on its way to ${p.step}${on ? `, sent ${on}` : ''}. It has not been counted in yet.`.trim()
+    if (p.bucket === 'TRANSIT') return `${who} is on its way to ${p.step}${on ? `, sent ${on}` : ''}. It has not been received yet.`.trim()
     if (p.bucket === 'WIP') return `${who} is in hand at ${p.step}${on ? ` since ${on}` : ''}.`.trim()
     if (p.bucket === 'DONE') return `${who} is done at ${p.step}${on ? ` since ${on}` : ''}, waiting to be sent on.`.trim()
     return `${first ? `${code}: ` : ''}${pcs(p.qty)} ${PLACE[p.bucket]} ${p.step}${p.vendor ? ` (${p.vendor})` : ''}${on ? ` since ${on}` : ''}.`

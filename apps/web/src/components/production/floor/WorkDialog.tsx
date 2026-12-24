@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Boxes, ClipboardList, Hammer, Loader2 } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { SuggestInput } from '@/components/ui/SuggestInput'
@@ -32,9 +33,9 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const rows = useMemo(() => bundleRows(flow.bundles, { stepId, bucket: 'WIP' }), [flow, stepId])
   const columns: QtyColumn[] = check
     ? [
-        { key: 'done', label: 'Passed' },
+        { key: 'done', label: 'Good' },
         { key: 'rework', label: 'Rework' },
-        { key: 'rejected', label: 'Failed', bad: true },
+        { key: 'rejected', label: 'Rejected', bad: true },
         { key: 'damaged', label: 'Damaged', bad: true },
         { key: 'bGrade', label: 'B-grade' },
         { key: 'short', label: 'Short', bad: true },
@@ -76,6 +77,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
   // Who did it (R37), the bundles scanned (R20–R23), and why each lot is damaged or failed (§4.4).
@@ -120,11 +122,11 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
             unexplained.damaged && !unexplained.damagedReasonId
               ? `${unexplained.damaged} ${unexplained.damaged === 1 ? 'piece is' : 'pieces are'} damaged`
               : unexplained.rejected && !unexplained.rejectedReasonId
-                ? `${unexplained.rejected} ${unexplained.rejected === 1 ? 'piece' : 'pieces'} ${check ? 'failed' : unexplained.rejected === 1 ? 'was rejected' : 'were rejected'}`
+                ? `${unexplained.rejected} ${unexplained.rejected === 1 ? 'piece' : 'pieces'} ${unexplained.rejected === 1 ? 'was rejected' : 'were rejected'}`
                 : `${unexplained.short} ${unexplained.short === 1 ? 'piece is' : 'pieces are'} short`
           }.`
         : bad && !loss.required && reason.trim().length < 3
-          ? `Say what was wrong with the ${check ? 'failed' : 'damaged'} pieces${sum('short') ? ', or why pieces are short' : ''}.`
+          ? `Say what was wrong with the ${check ? 'rejected' : 'damaged'} pieces${sum('short') ? ', or why pieces are short' : ''}.`
           : fieldsWrong
 
   const save = async () => {
@@ -165,8 +167,8 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       subtitle={`${flow.mo.moNumber} · ${pcs(inHand)} in hand at ${step.name}${step.instructions ? ` · ${step.instructions}` : ''}`}
       width="max-w-5xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Hammer size={15} />} Record {entered ? `${pcs(entered)} pcs` : ''}
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Hammer size={15} />} Record{entered ? ` · ${pcs(entered)} pcs` : ''}
         </button>
       }
       footer={
@@ -174,7 +176,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : `${pcs(inHand - entered)} stay in hand.`}
+      footerNote={blocker ? <ProblemNote problem={blocker} tried={saveTry.tried} /> : `${pcs(inHand - entered)} stay in hand.`}
       error={error}
       onClose={onClose}
       busy={saving}
@@ -209,8 +211,8 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
           availableLabel="Available pcs"
-          fill={{ label: check ? 'All passed' : 'All done', column: 'done' }}
-          empty={`Nothing is in hand at ${step.name}. Count in what has been sent here first.`}
+          fill={{ label: check ? 'All good' : 'All done', column: 'done' }}
+          empty={`Nothing is in hand at ${step.name}. Receive what has been sent here first.`}
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this entry', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
           extraColumns={[
             // The stage sum, live (docs/16 R32): received = done + damaged + rejected + rework + short + in hand.
@@ -235,7 +237,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
               ? [
                   {
                     key: 'why',
-                    label: check ? 'Why failed / damaged / short' : 'Why damaged / short',
+                    label: check ? 'Why rejected / damaged / short' : 'Why damaged / short',
                     width: 'w-48',
                     cell: (r: (typeof rows)[number]) => {
                       const dmg = Number(values[r.id]?.damaged) || 0
@@ -249,7 +251,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
                               reasons={loss.reasons}
                               value={why[r.id]?.rejected ?? ''}
                               onChange={(id) => setWhy((w) => ({ ...w, [r.id]: { ...w[r.id], rejected: id } }))}
-                              label={`${r.code} ${check ? 'failed' : 'rejected'}: why`}
+                              label={`${r.code} rejected: why`}
                               missing={loss.required && !why[r.id]?.rejected}
                             />
                           )}
@@ -306,7 +308,7 @@ export function WorkDialog({ flow, stepId, onClose, onSaved }: { flow: Flow; ste
       </Section>
       <p className="text-muted-foreground text-xs">
         {check
-          ? 'Passed pieces can go on. Rework goes to the step you pick and comes back here to be checked again. Failed and damaged pieces wait for a decision: rework, B-grade, or written off.'
+          ? 'Good pieces can go on. Rework goes to the step you pick and comes back here to be checked again. Rejected and damaged pieces wait for a decision: rework, B-grade, or written off.'
           : 'Done pieces can go on. Rework is put right and counted done then — not twice. Damaged pieces wait for a decision: rework, B-grade, or written off.'}{' '}
         Short pieces wait to be found or written off.
       </p>

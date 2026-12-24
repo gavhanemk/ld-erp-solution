@@ -64,8 +64,8 @@ function what(r: Row, check: boolean) {
   if (r.type === 'SIZE_CHANGE') return r.sizeChange?.length === 1 ? `Size changed: ${moveText(r.sizeChange[0])}` : 'Size changed'
   if (r.type === 'CUT') return 'Cut'
   if (r.type === 'OPENING') return 'Opening stock'
-  if (r.type === 'RECEIVE') return `Counted in${r.from ? ` from ${r.from}` : ''}`
-  if (r.type === 'EXCESS') return `Counted in, more than sent${r.from ? `, from ${r.from}` : ''}`
+  if (r.type === 'RECEIVE') return `Received${r.from ? ` from ${r.from}` : ''}`
+  if (r.type === 'EXCESS') return `Received, more than sent${r.from ? `, from ${r.from}` : ''}`
   if (r.type === 'SETTLE') return 'Short settled'
   if (r.type === 'DISPATCH') {
     if (r.sentOn) return `Sent on to ${r.to ?? 'the next step'}`
@@ -155,9 +155,9 @@ export function StageReport({ operationId, name, check }: { operationId: string;
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
         <KpiTile icon={name.toLowerCase().includes('cut') ? Scissors : ArrowDownToLine} tone={TONE.sky} label={t.in && rows.some((r) => r.cut) ? 'Cut' : 'Received in'} value={pcs(t.in)} sub="pieces" />
-        <KpiTile icon={CheckCircle2} tone={TONE.emerald} label={check ? 'Passed' : 'Done'} value={pcs(t.done)} sub="pieces" />
+        <KpiTile icon={CheckCircle2} tone={TONE.emerald} label={check ? 'Good' : 'Done'} value={pcs(t.done)} sub="pieces" />
         <KpiTile icon={rows.some((r) => r.packed) ? PackageCheck : ArrowUpFromLine} tone={TONE.violet} label={rows.some((r) => r.packed) ? 'Sent on / into FG' : 'Sent on'} value={pcs(t.out)} sub="pieces" />
-        <KpiTile icon={AlertTriangle} tone={TONE.rose} label={check ? 'Failed / damaged' : 'Damaged'} value={pcs(t.bad)} valueClass={t.bad ? 'text-red-500' : 'text-foreground'} sub="with the reason below" />
+        <KpiTile icon={AlertTriangle} tone={TONE.rose} label={check ? 'Rejected / damaged' : 'Damaged'} value={pcs(t.bad)} valueClass={t.bad ? 'text-red-500' : 'text-foreground'} sub="with the reason below" />
         <KpiTile icon={Wrench} tone={TONE.amber} label="For rework" value={pcs(t.rework)} sub="pieces" />
       </div>
 
@@ -174,9 +174,9 @@ export function StageReport({ operationId, name, check }: { operationId: string;
                   <th>Work card</th>
                   <th>Bundles · sizes</th>
                   <th style={{ textAlign: 'right' }}>In</th>
-                  <th style={{ textAlign: 'right' }}>{check ? 'Passed' : 'Done'}</th>
+                  <th style={{ textAlign: 'right' }}>{check ? 'Good' : 'Done'}</th>
                   <th style={{ textAlign: 'right' }}>Out</th>
-                  <th style={{ textAlign: 'right' }}>Damaged / failed</th>
+                  <th style={{ textAlign: 'right' }}>Damaged / rejected</th>
                   <th>Reason</th>
                   <th>By</th>
                   <th>Document</th>

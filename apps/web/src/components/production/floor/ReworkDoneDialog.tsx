@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react'
 import { Boxes, Loader2, Wrench } from 'lucide-react'
 import { api, ApiError } from '@/lib/api'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { BundleQtyTable, overRows, type QtyValues } from './BundleQtyTable'
 import { isCheck, newClientKey, pcs, type Flow } from './types'
@@ -43,6 +44,7 @@ export function ReworkDoneDialog({ flow, stepId, onClose, onSaved }: { flow: Flo
   const [personName, setPersonName] = useState('')
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
 
@@ -77,8 +79,8 @@ export function ReworkDoneDialog({ flow, stepId, onClose, onSaved }: { flow: Flo
       subtitle={isCheck(step) ? `Back to ${step.name} to be checked again.` : `Done at ${step.name} once put right.`}
       width="max-w-3xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || !!blocker}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Wrench size={15} />} Put right {total ? `${pcs(total)} pcs` : ''}
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void save())} disabled={saving}>
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Wrench size={15} />} Put right{total ? ` · ${pcs(total)} pcs` : ''}
         </button>
       }
       footer={
@@ -86,7 +88,7 @@ export function ReworkDoneDialog({ flow, stepId, onClose, onSaved }: { flow: Flo
           Cancel
         </button>
       }
-      footerNote={blocker ? <span className="warn-text">{blocker}</span> : null}
+      footerNote={blocker ? <ProblemNote problem={blocker} tried={saveTry.tried} /> : null}
       error={error}
       onClose={onClose}
       busy={saving}

@@ -6,6 +6,7 @@ import { bundleTail } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { fetchEveryPage } from '@/lib/export'
 import { FormFrame } from '@/components/ui/FormFrame'
+import { ProblemNote, useSaveAttempt } from './saveAttempt'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
@@ -151,6 +152,7 @@ export function SendOnDialog({
   const [suppliers, setSuppliers] = useState<Supplier[]>([])
   const [cards, setCards] = useState<WorkerProcess[]>([])
   const [saving, setSaving] = useState(false)
+  const saveTry = useSaveAttempt()
   /** The card (or challan) is being drawn on the server for the preview. */
   const [drawing, setDrawing] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -507,15 +509,15 @@ export function SendOnDialog({
       // The main button once, in the footer (24 Dec 2026, the owner).
       primaryInHeader={false}
       icon={Send}
-      title={`Process transfer from ${from.name}`}
+      title={`Send from ${from.name}`}
       subtitle={
         // The order alone: the route is the first section's heading (24 Dec 2026, the owner: "remove unnecessary text").
         from.last ? `${flow.mo.moNumber}: ${from.name} is the last step` : flow.mo.moNumber
       }
       width="max-w-4xl"
       primary={
-        <button type="button" className="btn-primary" onClick={() => void attempt()} disabled={saving || drawing || !!blocker}>
-          {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} {outside ? 'Send out' : sameDept ? 'Move' : 'Send'} {total ? `${pcs(total)} pcs` : ''}
+        <button type="button" className="btn-primary" onClick={(e) => saveTry.run(e, blocker, () => void attempt())} disabled={saving || drawing}>
+          {saving || drawing ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />} {outside ? 'Send out' : sameDept ? 'Move' : 'Send'}{total ? ` · ${pcs(total)} pcs` : ''}
         </button>
       }
       footer={
@@ -525,9 +527,9 @@ export function SendOnDialog({
       }
       footerNote={
         blocker ? (
-          <span className="warn-text">{blocker}</span>
+          <ProblemNote problem={blocker} tried={saveTry.tried} />
         ) : sameDept ? (
-          `${chosen.length} ${chosen.length === 1 ? 'bundle' : 'bundles'} — the same department does both, so nothing to count in and no card to print`
+          `${chosen.length} ${chosen.length === 1 ? 'bundle' : 'bundles'} — the same department does both, so nothing to receive and no card to print`
         ) : (
           `${chosen.length} ${chosen.length === 1 ? 'bundle' : 'bundles'} on one card`
         )
@@ -770,7 +772,7 @@ export function SendOnDialog({
           availableLabel="Available pcs"
           fill={{ label: 'Send all', column: 'qty' }}
           scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: from.name, check: (row, how) => (how !== 'SCANNED' && unconfirmed.has(row.id) ? `Scan ${bundleTail(row.code)}'s sticker: it has not been confirmed yet, and a scan confirms it.` : null) }}
-          empty={fromHand ? `Nothing is at ${from.name} to send. Count in what was sent here first.` : `Nothing is ${from.kind === 'CUTTING' ? 'cut' : 'passed'} at ${from.name} yet.`}
+          empty={fromHand ? `Nothing is at ${from.name} to send. Receive what was sent here first.` : from.kind === 'CUTTING' ? `Nothing is cut at ${from.name} yet.` : `Nothing at ${from.name} is ready to send yet.`}
         />
       </Section>
       {to && trims.length > 0 && (

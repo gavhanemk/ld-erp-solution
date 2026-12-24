@@ -38,7 +38,7 @@ type Tab = 'cards' | 'stages' | 'transfers'
 const TABS: Array<{ key: Tab; label: string; icon: React.ElementType; hint: string }> = [
   { key: 'cards', label: 'Work cards', icon: LayoutGrid, hint: 'Each work card from cutting to packing: where its pieces are, and the one thing to do next. Click a stage to open its sheet.' },
   { key: 'stages', label: 'By stage', icon: Layers, hint: "Each department's queue: pick a stage to see the work cards waiting there, or its report." },
-  { key: 'transfers', label: 'Transfer cards', icon: ArrowLeftRight, hint: 'The cards handed from one department to the next: to count in where they arrive, short, out at a unit, received.' },
+  { key: 'transfers', label: 'Transfer cards', icon: ArrowLeftRight, hint: 'The cards handed from one department to the next: to receive where they arrive, short, out at a unit, received.' },
 ]
 
 export default function ProductionFloorPage() {
@@ -132,7 +132,7 @@ function Floor() {
               {t.key === 'transfers' && waiting && (waiting.count > 0 || waiting.short > 0) && (
                 <span
                   className={cn('rounded-full px-1.5 text-[11px] font-semibold tabular-nums', waiting.short ? 'bg-destructive text-white' : 'bg-primary text-primary-foreground')}
-                  title={[waiting.count ? `${waiting.count} to count in` : null, waiting.short ? `${waiting.short} short` : null].filter(Boolean).join(', ')}
+                  title={[waiting.count ? `${waiting.count} to receive` : null, waiting.short ? `${waiting.short} short` : null].filter(Boolean).join(', ')}
                 >
                   {waiting.count + waiting.short}
                 </span>

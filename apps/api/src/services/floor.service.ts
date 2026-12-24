@@ -241,7 +241,7 @@ type TakeBackFacts = {
  */
 async function takeBackCount(tx: Tx, t: TakeBackFacts, reason: string, userId: string) {
   if (t.lines.some((l) => l.shortQty > 0 || l.excessQty > 0)) {
-    throw new AppError(`${t.transferNumber} was counted in with a difference, so it stands. Send the pieces on from ${t.toStep.name} instead.`, 409, 'ALREADY_RECEIVED')
+    throw new AppError(`${t.transferNumber} was received with a difference, so it stands. Send the pieces on from ${t.toStep.name} instead.`, 409, 'ALREADY_RECEIVED')
   }
   const counts = await tx.wipEvent.findMany({ where: { transferId: t.id, type: 'RECEIVE', reversedAt: null }, select: { id: true }, orderBy: { createdAt: 'desc' } })
   for (const ev of counts) {
@@ -680,7 +680,7 @@ export async function receive(tx: Tx, transferId: string, d: z.infer<typeof rece
   const t = await tx.processTransfer.findUniqueOrThrow({ where: { id: transferId }, include: { lines: true } })
   if (t.vendorId) throw new AppError(`${t.transferNumber} went to an outside unit: record what comes back on its job work order.`, 409, 'AT_VENDOR')
   if (t.status === 'CANCELLED') throw new AppError(`${t.transferNumber} was cancelled.`, 409, 'CANCELLED')
-  if (t.status === 'RECEIVED' || t.status === 'DISCREPANCY') throw new AppError(`${t.transferNumber} has already been counted in.`, 409, 'ALREADY_RECEIVED')
+  if (t.status === 'RECEIVED' || t.status === 'DISCREPANCY') throw new AppError(`${t.transferNumber} has already been received.`, 409, 'ALREADY_RECEIVED')
 
   const lineById = new Map(t.lines.map((l) => [l.id, l]))
   const counted = new Map<string, number>()
@@ -690,7 +690,7 @@ export async function receive(tx: Tx, transferId: string, d: z.infer<typeof rece
     if (l.qty > 0) counted.set(l.lineId, (counted.get(l.lineId) ?? 0) + l.qty)
     if (l.shortReasonId) shortWhy.set(l.lineId, l.shortReasonId)
   }
-  if (!counted.size && !d.close) throw new AppError('Enter what was counted in, or close it as short.', 400, 'NOTHING_COUNTED')
+  if (!counted.size && !d.close) throw new AppError('Enter what was received, or close it as short.', 400, 'NOTHING_COUNTED')
 
   const inMoves: Move[] = []
   const excessMoves: Move[] = []
@@ -754,7 +754,7 @@ export async function receive(tx: Tx, transferId: string, d: z.infer<typeof rece
       clientKey: once(),
       moves: excessMoves,
       reason: d.excess ? `More than was sent, accepted by a production manager: ${d.excess.reason}` : undefined,
-      shortMessage: (detail) => `More was counted in than ${t.transferNumber} sent, and ${fromName} has no more of it done to account for the extra (${detail}). Count again.`,
+      shortMessage: (detail) => `More was received than ${t.transferNumber} sent, and ${fromName} has no more of it done to account for the extra (${detail}). Count again.`,
     })
   }
   if (shortMoves.length) {
@@ -874,7 +874,7 @@ export async function cancelTransfer(tx: Tx, transferId: string, reason: string,
     throw new AppError(
       t.vendorId
         ? `${t.transferNumber} cannot be cancelled: the unit has already returned some of it.`
-        : `${t.transferNumber} has been counted in, so it stands. Send the pieces back on a new transfer if they went wrong.`,
+        : `${t.transferNumber} has been received, so it stands. Send the pieces back on a new transfer if they went wrong.`,
       409,
       'ALREADY_RECEIVED',
     )

@@ -65,7 +65,7 @@ try {
 
   // ── No signal: both saves are kept on the phone ──
   await ctx.setOffline(true)
-  await coming.getByRole('button', { name: /Count in/ }).click()
+  await coming.getByRole('button', { name: /^Receive/ }).click()
   check('with no signal, a count-in is kept on the phone', (await visible(coming.locator('[data-kept-save]'))) && (await visible(page.getByText('1 save is kept on this phone, waiting for the signal.'))))
   await held.getByRole('button', { name: /Record work/ }).click()
   await held.getByRole('button', { name: /^Record/ }).click()

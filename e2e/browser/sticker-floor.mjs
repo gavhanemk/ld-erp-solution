@@ -53,7 +53,7 @@ try {
     check(`${floor.transit} opens on its count-in: on its way to the cutting department`, await visible(page.getByText(/On its way from/)))
     check('  … nothing spills sideways at 360 px', await noSideways(page))
     await shot(page, 'floor-count-in-phone-dark')
-    await page.getByRole('button', { name: 'Count in', exact: true }).last().click()
+    await page.getByRole('button', { name: 'Receive', exact: true }).last().click()
     check(`${floor.transit} counted in from the card`, await visible(page.getByText(new RegExp(`${floor.transit} counted in`))))
     await page.context().close()
   }

@@ -21,7 +21,6 @@ import { createCutting, cuttingSchema } from '../apps/api/src/services/cutting.s
 import {
   decide,
   decideSchema,
-  dispatch,
   dispatchSchema,
   receive,
   receiveSchema,
@@ -33,6 +32,8 @@ import {
   vendorReturnSchema,
   workSchema,
 } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { approvedBom } from './testBom'
 
 let pass = 0, fail = 0

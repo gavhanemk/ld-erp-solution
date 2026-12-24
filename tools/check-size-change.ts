@@ -36,7 +36,6 @@ import {
   decide,
   decideSchema,
   destinationsOf,
-  dispatch,
   dispatchSchema,
   holdMo,
   receive,
@@ -49,6 +48,8 @@ import {
   unpackForReceipt,
   workSchema,
 } from '../apps/api/src/services/floor.service'
+// Stickers scanned before each send, as on the floor (Step 1): this check is not about stickers.
+import { dispatchScanned as dispatch } from './testStickers'
 import { applyRouting } from '../apps/api/src/services/route.service'
 import { jobCardDetail } from '../apps/api/src/services/jobCard.service'
 import { netSizeChanges, orderSizes, sizeChangeHistory } from '../apps/api/src/services/sizeChanges.service'
@@ -439,6 +440,8 @@ async function main() {
 
         // ═══ 5. Counted in at stitching with a size change: the blue card, 4 of B1 made as size 2 ═══
         const blueLines = await tx.processTransferLine.findMany({ where: { transferId: toStiBlue.id } })
+        // Damaged pieces carry their reason from Masters → Loss Reasons once the master has any (docs/16 §4.4); inside the rollback.
+        const torn = await tx.lossReason.create({ data: { name: `ZZ Arrived torn ${Date.now()}`, appliesTo: 'PIECES', paidBy: 'VENDOR' } })
         const r5 = await receiveWithSizes(
           tx,
           toStiBlue.id,
@@ -446,7 +449,7 @@ async function main() {
             lines: blueLines.map((l) => ({ lineId: l.id, qty: l.dispatchedQty })),
             sizeChanges: { lines: [{ bundleId: B1.id, toSizeId: S2.id, qty: 4 }], reason: 'Counted in: 4 made as size 2' },
             // 2 of B2 arrived damaged: counted in and put among the damaged in the same save.
-            damaged: { lines: [{ bundleId: B2.id, qty: 2 }], reason: 'Arrived torn' },
+            damaged: { lines: [{ bundleId: B2.id, qty: 2, lossReasonId: torn.id }], reason: 'Arrived torn' },
           }),
           user.id,
         )

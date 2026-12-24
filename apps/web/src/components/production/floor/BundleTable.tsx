@@ -37,9 +37,9 @@ const STATUS = (s: string) =>
 const said = (r: SheetRow, check: boolean, last: boolean) =>
   [
     r.in ? `In ${pcs(r.in)}` : '',
-    r.processed ? `${check ? 'Passed' : 'Processed'} ${pcs(r.processed)}` : '',
+    r.processed ? `${check ? 'Good' : 'Processed'} ${pcs(r.processed)}` : '',
     r.out ? `${last ? 'Into finished goods' : 'Out'} ${pcs(r.out)}` : '',
-    r.damaged + r.rejected ? `${check ? 'Failed / damaged' : 'Damaged'} ${pcs(r.damaged + r.rejected)}` : '',
+    r.damaged + r.rejected ? `${check ? 'Rejected / damaged' : 'Damaged'} ${pcs(r.damaged + r.rejected)}` : '',
     r.rework ? `Rework ${pcs(r.rework)}` : '',
     r.short ? `Short ${pcs(r.short)}` : '',
     r.sizeIn || r.sizeOut ? (r.sizeNote ?? 'Size changed') : '',
@@ -138,10 +138,10 @@ export function BundleTable({
             <th>Size</th>
             <th style={{ textAlign: 'right' }}>Pieces</th>
             <th style={{ textAlign: 'right' }}>In</th>
-            <th style={{ textAlign: 'right' }}>{check ? 'Passed' : 'Processed'}</th>
+            <th style={{ textAlign: 'right' }}>{check ? 'Good' : 'Processed'}</th>
             <th style={{ textAlign: 'right' }}>{last ? 'Into finished goods' : 'Sent on'}</th>
             <th style={{ textAlign: 'right' }} className="warn-text">
-              {check ? 'Failed / damaged' : 'Damaged'}
+              {check ? 'Rejected / damaged' : 'Damaged'}
             </th>
             <th style={{ textAlign: 'right' }}>Here now</th>
             <th>Status</th>

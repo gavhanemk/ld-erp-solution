@@ -49,7 +49,7 @@ const takesTransport = (t: TransferRow) => !!t.vendor && t.status !== 'CANCELLED
 type View = 'board' | 'count' | 'short' | 'units' | 'received' | 'all'
 const VIEWS: Array<{ key: View; label: string; empty: string }> = [
   { key: 'board', label: 'Work cards', empty: '' },
-  { key: 'count', label: 'To count in', empty: 'Nothing is waiting to be counted in. Transfers sent from one department to the next show here until the receiving department counts them in.' },
+  { key: 'count', label: 'To receive', empty: 'Nothing is waiting to be received. Transfers sent from one department to the next show here until the receiving department receives them.' },
   { key: 'short', label: 'Short', empty: 'No transfer is short. One that arrived with fewer pieces than were sent shows here until it is settled.' },
   { key: 'units', label: 'At outside units', empty: 'Nothing is with an outside unit.' },
   { key: 'received', label: 'Received', empty: 'Nothing received yet.' },
@@ -85,7 +85,7 @@ const NO_FILTERS: Filters = { customerId: '', moId: '', stage: '', needs: '', st
 const BOARD_KEYS = ['customerId', 'moId', 'stage', 'needs', 'styleId', 'due'] as const
 const CARD_KEYS = ['customerId', 'moId', 'fromOp', 'toOp', 'unit', 'from', 'to'] as const
 const NEEDS: Array<[string, string]> = [
-  ['count', 'To count in'],
+  ['count', 'To receive'],
   ['send', 'Ready to send on'],
   ['check', 'To check'],
   ['outside', 'At an outside unit'],
@@ -252,7 +252,7 @@ export function TransfersPanel({
     if (!t.vendor && (t.status === 'DISPATCHED' || t.status === 'PARTLY_RECEIVED') && can('production', 'create')) {
       return (
         <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => void countIn(t)}>
-          <ClipboardCheck size={14} /> Count in
+          <ClipboardCheck size={14} /> Receive
         </button>
       )
     }

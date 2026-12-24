@@ -28,9 +28,9 @@ interface Tab {
 
 const HOW: Record<Stage, string> = {
   CUTTING: 'Issue sizes to a cutting contractor, receive the cut pieces back — the bundles and their stickers are made then — and transfer them to the next stage.',
-  STITCHING: 'Count in the bundles transferred here, record any damaged pieces, and transfer the finished pieces to the next stage.',
-  OTHER: 'Count in what was transferred here, record the work and any damaged pieces, and transfer the pieces on. At an outside unit, the pieces go on a job-work challan and you record what comes back.',
-  QC: 'Count in the pieces sent for checking, record what passed, failed or needs rework, and send the passed pieces on.',
+  STITCHING: 'Receive the bundles transferred here, record any damaged pieces, and transfer the finished pieces to the next stage.',
+  OTHER: 'Receive what was transferred here, record the work and any damaged pieces, and transfer the pieces on. At an outside unit, the pieces go on a job-work challan and you record what comes back.',
+  QC: 'Receive the pieces sent for checking, record what is good, rejected or needs rework, and send the good pieces on.',
 }
 
 export function StagesPanel({
@@ -127,9 +127,9 @@ export function StagesPanel({
                   {t.active > 0 && (
                     <span
                       className={`whitespace-nowrap rounded-full px-2 text-[11px] font-semibold ${t.toCountIn ? 'bg-primary text-primary-foreground' : 'bg-amber-500/15 text-amber-700'}`}
-                      title={`${t.active} job ${t.active === 1 ? 'card has' : 'cards have'} work waiting here${t.toCountIn ? `, ${t.toCountIn} to count in` : ''}`}
+                      title={`${t.active} job ${t.active === 1 ? 'card has' : 'cards have'} work waiting here${t.toCountIn ? `, ${t.toCountIn} to receive` : ''}`}
                     >
-                      {t.toCountIn ? `${t.toCountIn} to count in` : `${t.active} to do`}
+                      {t.toCountIn ? `${t.toCountIn} to receive` : `${t.active} to do`}
                     </span>
                   )}
                 </button>

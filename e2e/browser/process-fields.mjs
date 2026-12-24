@@ -176,7 +176,7 @@ try {
     // ── The short at washing: found ──
     check('the stage asks for the short to be decided', await visible(page.getByText(/1 pcs short when counted here/)))
     await page.getByRole('button', { name: 'Decide', exact: true }).first().click()
-    check('Decide opens on the short, found or written off', await shown(page.getByText('Short when counted here', { exact: true })) && (await shown(page.getByText('Found: back in hand'))))
+    check('Decide opens on the short, found or written off', await shown(page.getByText('Short when received here', { exact: true })) && (await shown(page.getByText('Found: back in hand'))))
     await shot(page, 'p4-decide-short-light')
     await type(page, `${B1.code} Pieces`, '1')
     await page.getByPlaceholder('Found under the table').fill('Found under the table')
