@@ -14,7 +14,7 @@ import { OPEN_ORDER_STATUSES } from '../services/salesOrder.service'
 import { closeCheck } from '../services/reconciliation.service'
 import { afterChallanCancelled, afterChallanDispatched } from '../services/garmentHooks.service'
 import { cartonsAfterCancel, cartonsAfterDispatch, cartonsOnChallan } from '../services/fgCartonHooks.service'
-import { cancelPackingList, issuePackingList } from '../services/packingList.service'
+import { cancelPackingList, challanPackingList, issuePackingList } from '../services/packingList.service'
 import { netSizeChanges } from '../services/sizeChanges.service'
 import { orderBrand } from '../lib/orderBrand'
 import { dispatchShare, ownShare, reverseChallanMoves } from '../services/brandStock.service'
@@ -1127,6 +1127,8 @@ export async function challanPrintData(db: Db, id: string) {
     gst,
     valueInWords: amountInWords(round2(value + gst)),
     ...(await printTrace(db, dc.so.isJobWork, dc.lines.map((l) => l.soLineId).filter((x): x is string => !!x))),
+    // Its packing list (barcodes Phase 4): carton by carton, with its number once dispatched.
+    packingList: await challanPackingList(db, dc.id),
   }
 }
 

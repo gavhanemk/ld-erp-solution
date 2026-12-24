@@ -15,7 +15,7 @@ type Row = { style: string; itemCode: string; color: string | null; size: string
 export type PackingListDoc = {
   number: string | null
   status: 'DRAFT' | 'ISSUED' | 'CANCELLED'
-  order: { soNumber: string; poRef: string | null; customer: string | null } | null
+  order: { soNumber: string | null; moNumber?: string | null; poRef: string | null; customer: string | null } | null
   challan: { dcNumber: string; dcDate: Date | string } | null
   cartons: Array<{ n: number; of: number; code: string; grade: string; grossKg: number | null; netKg: number | null; rows: Row[]; pieces: number }>
   loose: Array<Row & { grade: string }>
@@ -71,15 +71,15 @@ export async function draftPackingList(db: Db, where: { soId?: string; moId?: st
     orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
     select: { ...cartonSelect, status: true },
   })
-  const order = where.soId
-    ? await db.salesOrder.findUnique({ where: { id: where.soId }, select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } })
-    : null
+  const orderSelect = { soNumber: true, customerPORef: true, customer: { select: { name: true } } } as const
+  const mo = where.soId ? null : await db.manufacturingOrder.findUnique({ where: { id: where.moId }, select: { moNumber: true, so: { select: orderSelect } } })
+  const so = where.soId ? await db.salesOrder.findUnique({ where: { id: where.soId }, select: orderSelect }) : (mo?.so ?? null)
   // Numbered by their place in the order: carton 3 of the order stays 3 on every print.
   const cartons = all.flatMap((c, i) => (c.status === 'PACKED' || c.status === 'OPEN' ? [entry(c, i + 1, all.length)] : [])).filter((c) => c.pieces > 0)
   return {
     number: null,
     status: 'DRAFT',
-    order: order ? { soNumber: order.soNumber, poRef: order.customerPORef, customer: order.customer?.name ?? null } : null,
+    order: so || mo ? { soNumber: so?.soNumber ?? null, moNumber: mo?.moNumber ?? null, poRef: so?.customerPORef ?? null, customer: so?.customer?.name ?? null } : null,
     challan: null,
     cartons,
     loose: [],
@@ -87,13 +87,8 @@ export async function draftPackingList(db: Db, where: { soId?: string; moId?: st
   }
 }
 
-/**
- * The packing list of a challan being dispatched, issued with its number: its cartons numbered 1 of n in the order
- * they were loaded, with what was inside, and its loose pieces. Only for a challan with cartons; one a challan.
- */
-export async function issuePackingList(tx: Db, dcId: string, userId: string): Promise<{ plNumber: string } | null> {
-  const had = await tx.packingList.findUnique({ where: { dcId }, select: { plNumber: true } })
-  if (had) return had
+/** A challan's list as it stands: its cartons numbered 1 of n in the order they were loaded, with what is inside, and its loose pieces. Null without cartons. */
+async function fromChallan(tx: Db, dcId: string): Promise<PackingListDoc | null> {
   const dc = await tx.deliveryChallan.findUniqueOrThrow({
     where: { id: dcId },
     select: { dcNumber: true, dcDate: true, soId: true, so: { select: { soNumber: true, customerPORef: true, customer: { select: { name: true } } } } },
@@ -112,16 +107,29 @@ export async function issuePackingList(tx: Db, dcId: string, userId: string): Pr
     looseBy.set(k, { style: g.item.style?.code ?? '', itemCode: g.item.code, color: g.item.color, size: g.size?.code ?? '', grade: g.grade ?? 'A', qty: (was?.qty ?? 0) + 1 })
   }
   const loose = [...looseBy.values()]
-  const plNumber = await nextDocumentNumber(tx, 'PL', dc.dcDate)
-  const doc: PackingListDoc = {
-    number: plNumber,
-    status: 'ISSUED',
+  return {
+    number: null,
+    status: 'DRAFT',
     order: dc.so ? { soNumber: dc.so.soNumber, poRef: dc.so.customerPORef, customer: dc.so.customer?.name ?? null } : null,
     challan: { dcNumber: dc.dcNumber, dcDate: dc.dcDate },
     cartons,
     loose,
     totals: totalsOf(cartons, loose),
   }
+}
+
+/**
+ * The packing list of a challan being dispatched, issued with its number and kept as it was then. Only for a
+ * challan with cartons; one a challan.
+ */
+export async function issuePackingList(tx: Db, dcId: string, userId: string): Promise<{ plNumber: string } | null> {
+  const had = await tx.packingList.findUnique({ where: { dcId }, select: { plNumber: true } })
+  if (had) return had
+  const draft = await fromChallan(tx, dcId)
+  if (!draft) return null
+  const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcDate: true, soId: true } })
+  const plNumber = await nextDocumentNumber(tx, 'PL', dc.dcDate)
+  const doc: PackingListDoc = { ...draft, number: plNumber, status: 'ISSUED' }
   await tx.packingList.create({
     data: { plNumber, financialYear: financialYearOf(dc.dcDate), dcId, soId: dc.soId, snapshot: doc as unknown as Prisma.InputJsonValue, issuedById: userId },
   })
@@ -133,13 +141,32 @@ export async function cancelPackingList(tx: Db, dcId: string, reason: string, us
   await tx.packingList.updateMany({ where: { dcId, status: 'ISSUED' }, data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: reason } })
 }
 
-/** An issued packing list to print: as it was issued, its status now, and the challan's invoice numbers. */
-export async function packingListDoc(db: Db, id: string): Promise<PackingListDoc & { invoiceNumbers: string[]; cancelReason: string | null }> {
-  const pl = await db.packingList.findUnique({
-    where: { id },
-    select: { plNumber: true, status: true, snapshot: true, cancelReason: true, dc: { select: { invoices: { where: { status: { not: 'CANCELLED' } }, select: { invoiceNumber: true } } } } },
-  })
-  if (!pl) throw new AppError('That packing list does not exist.', 404, 'NOT_FOUND')
+export type PackingListPrint = PackingListDoc & { id: string | null; invoiceNumbers: string[]; cancelReason: string | null }
+
+const issuedSelect = {
+  id: true,
+  plNumber: true,
+  status: true,
+  snapshot: true,
+  cancelReason: true,
+  dc: { select: { invoices: { where: { status: { not: 'CANCELLED' as const } }, select: { invoiceNumber: true } } } },
+} satisfies Prisma.PackingListSelect
+function issuedDoc(pl: Prisma.PackingListGetPayload<{ select: typeof issuedSelect }>): PackingListPrint {
   const doc = pl.snapshot as unknown as PackingListDoc
-  return { ...doc, number: pl.plNumber, status: pl.status, invoiceNumbers: pl.dc.invoices.map((i) => i.invoiceNumber), cancelReason: pl.cancelReason }
+  return { ...doc, id: pl.id, number: pl.plNumber, status: pl.status, invoiceNumbers: pl.dc.invoices.map((i) => i.invoiceNumber), cancelReason: pl.cancelReason }
+}
+
+/** An issued packing list to print: as it was issued, its status now, and the challan's invoice numbers. */
+export async function packingListDoc(db: Db, id: string): Promise<PackingListPrint> {
+  const pl = await db.packingList.findUnique({ where: { id }, select: issuedSelect })
+  if (!pl) throw new AppError('That packing list does not exist.', 404, 'NOT_FOUND')
+  return issuedDoc(pl)
+}
+
+/** A challan's packing list for its print: the issued one, else (a draft being loaded) drawn from its cartons; null without cartons. */
+export async function challanPackingList(db: Db, dcId: string): Promise<PackingListPrint | null> {
+  const pl = await db.packingList.findUnique({ where: { dcId }, select: issuedSelect })
+  if (pl) return issuedDoc(pl)
+  const draft = await fromChallan(db, dcId)
+  return draft ? { ...draft, id: null, invoiceNumbers: [], cancelReason: null } : null
 }

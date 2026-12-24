@@ -222,6 +222,20 @@ async function main() {
         )
         const again = dc2 ? await issue(tx, dc2, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : null
         check('one list a challan: issuing again gives the same number', !!list && !!again && 'plNumber' in again && again.plNumber === list.plNumber, again)
+
+        // ── Task 4: what the prints read ──
+        check(
+          `print: the issued list reads ${list?.plNumber ?? 'its number'}, "1 of 2" and "2 of 2", the loose piece, and no invoice yet`,
+          'cartons' in doc && doc.number === list?.plNumber && doc.cartons.map((c) => `${c.n} of ${c.of}`).join(',') === '1 of 2,2 of 2' &&
+            doc.loose.length === 1 && Array.isArray(doc.invoiceNumbers) && doc.invoiceNumbers.length === 0,
+          doc,
+        )
+        const sheet = dc2 ? ((await challans.challanPrintData(tx, dc2)) as { packingList?: { number: string | null; cartons: unknown[] } | null } | null) : null
+        check(
+          `challan print: the dispatched challan's sheet carries its packing list ${list?.plNumber ?? ''} with its 2 cartons`,
+          !!sheet && sheet.packingList?.number === list?.plNumber && sheet.packingList?.cartons.length === 2,
+          sheet?.packingList,
+        )
         // A preview runs the dispatch and rolls it back: no number is used.
         const series = async () => (await tx.numberSeries.findFirst({ where: { docType: 'PL' }, orderBy: { financialYear: 'desc' }, select: { lastNumber: true } }))?.lastNumber ?? -1
         const third = await load(C.code).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))

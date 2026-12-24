@@ -138,6 +138,8 @@ const DEFAULT_TITLES: Record<string, string> = {
   ENQ: 'PURCHASE REQUISITION',
   // Goods going to the customer, job-work orders included: one title for all.
   DC: 'DELIVERY CHALLAN',
+  // What is in each carton of a dispatch (barcodes Phase 4): travels with the challan.
+  PL: 'PACKING LIST',
   // Our goods going out to a job worker (section 143, rule 55): a different
   // document from the delivery challan, and named so it is never taken for
   // one (the user, 28 Nov 2026). Tally calls it "Job Work Out".

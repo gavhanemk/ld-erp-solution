@@ -8,6 +8,8 @@ import { createOnce, requestIdOf } from '../lib/onceFor'
 import { closeCarton, closeCartonSchema, closedCarton, positionInOrder, undoCarton } from '../services/fgCartonPack.service'
 import { readyToPack, sendsFromHand } from '../services/floor.service'
 import { isLastStep } from '../services/route.service'
+import { getPrintHeader } from '../lib/printData'
+import { draftPackingList, packingListDoc } from '../services/packingList.service'
 import { ownBrandOrder } from '../services/garment.service'
 import {
   addCartonToChallan,
@@ -334,6 +336,21 @@ router.post('/printed', requirePermission(MODULE, 'view'), async (req, res) => {
   const { ids } = z.object({ ids: z.array(z.string().min(1)).min(1).max(300) }).parse(req.body)
   await prisma.fgCarton.updateMany({ where: { id: { in: ids } }, data: { printCount: { increment: 1 }, lastPrintedAt: new Date() } })
   res.json({ success: true })
+})
+
+// ── The packing list (barcodes Phase 4) ─────────────────────────────────
+
+/** The draft for an order, for an inspector before dispatch: its cartons not yet dispatched. */
+router.get('/packing-list', requirePermission(MODULE, 'view'), async (req, res) => {
+  const where = z.object({ soId: z.string().min(1).optional(), moId: z.string().min(1).optional() }).parse(req.query)
+  const [header, list] = await Promise.all([getPrintHeader('PL'), draftPackingList(prisma, where)])
+  res.json({ success: true, data: { ...header, list: { ...list, id: null, invoiceNumbers: [], cancelReason: null } } })
+})
+
+/** An issued packing list, as it was at dispatch. */
+router.get('/packing-lists/:id', requirePermission(MODULE, 'view'), async (req, res) => {
+  const [header, list] = await Promise.all([getPrintHeader('PL'), packingListDoc(prisma, req.params.id)])
+  res.json({ success: true, data: { ...header, list } })
 })
 
 // ── Loading cartons onto a delivery challan ──────────────────────────────
