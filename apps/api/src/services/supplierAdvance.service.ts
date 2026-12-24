@@ -1,9 +1,10 @@
 import type { Prisma } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
-import { lockRow } from '../lib/lockRow'
+import { lockRow, lockRowNoKey } from '../lib/lockRow'
 import { istDay } from '../lib/cheques'
 import { leftOnAdvance } from './supplierAdvanceMath'
 import { booksSettings, dayText } from './accounts/books.service'
+import { oldBillOwed, refuseSameNumber } from './oldBills.service'
 import type { SetOffInput } from '../schemas/payment.schemas'
 
 export type { SetOffInput }
@@ -300,16 +301,25 @@ export async function openAdvances(tx: Tx, supplierId?: string): Promise<OpenAdv
  * bill, from two advances) at the same moment queue up instead of both
  * reading the figures before either writes and between them clearing more
  * than either bill or advance actually has (Review Focus 1).
+ *
+ * Old bills too (Supplier Old Bills Part B, 24 Dec 2026): `oldBills` names
+ * bills still unpaid from the old books by number. What each owes is read
+ * from the books (`oldBillOwed`), so the supplier is locked before they are
+ * read — after the advance and the bills, since every old-bill write takes
+ * the supplier last — and only when the call names an old bill. A call
+ * without `oldBills` reads, checks and writes exactly as before. Returns the
+ * old bill numbers as the books spell them, in the order sent.
  */
 export async function writeSetOffs(
   tx: Tx,
   advanceId: string,
   input: SetOffInput,
   userId: string
-): Promise<{ billIds: string[] }> {
+): Promise<{ billIds: string[]; oldBillNos: string[] }> {
   await lockRow(tx, 'supplierPayment', advanceId)
   const sortedBillIds = [...new Set(input.bills.map((b) => b.billId))].sort()
   for (const id of sortedBillIds) await lockRow(tx, 'purchaseBill', id)
+  const oldLines = input.oldBills ?? []
 
   const advance = await tx.supplierPayment.findUnique({
     where: { id: advanceId },
@@ -406,12 +416,42 @@ export async function writeSetOffs(
     }
   }
 
+  // Old bills (Part B), after the purchase bills: none in a call made the way
+  // Part A makes it, so nothing here runs for one.
+  const oldBillNos: string[] = []
+  if (oldLines.length) {
+    // An old bill goes down only in the books, so a set-off that cannot reach
+    // them would leave it owed in full and let it be cleared again.
+    if (!books.booksStart) {
+      throw new AppError('Set the books start date in Accounts first.', 400, 'BOOKS_NOT_STARTED')
+    }
+    await lockRowNoKey(tx, 'supplier', advance.supplierId)
+    for (const line of oldLines) {
+      const bill = await oldBillOwed(tx, advance.supplierId, line.billNo)
+      refuseSameNumber(bill)
+      if (setOffDay < bill.billDate) {
+        throw new AppError(`Old bill ${bill.billNo} is dated after this set-off. Check the date.`, 400, 'SET_OFF_BEFORE_BILL')
+      }
+      if (line.amount > bill.owed) {
+        throw new AppError(
+          `Only ${inr(bill.owed)} is owed on old bill ${bill.billNo}; ${inr(round2(line.amount))} was asked to be set off.`,
+          400,
+          'OVER_BILL'
+        )
+      }
+      oldBillNos.push(bill.billNo)
+    }
+  }
+
   if (setOffDay < istDay(advance.paymentDate)) {
     throw new AppError(`${advance.paymentNumber} is dated after this set-off. Check the date.`, 400, 'SET_OFF_BEFORE_ADVANCE')
   }
 
   const { left } = await advanceLeft(tx, advanceId)
-  const askedTotal = round2(input.bills.reduce((sum, b) => sum + b.amount, 0))
+  // Purchase bills and old bills together come out of what is left.
+  const askedTotal = round2(
+    input.bills.reduce((sum, b) => sum + b.amount, 0) + oldLines.reduce((sum, b) => sum + b.amount, 0)
+  )
   if (askedTotal > left) {
     throw new AppError(
       `Only ${inr(left)} of ${advance.paymentNumber} is left to set off; ${inr(askedTotal)} was asked for.`,
@@ -441,8 +481,28 @@ export async function writeSetOffs(
       },
     })
   }
+  // An old bill the same way, by its number as the books spell it.
+  for (const [i, line] of oldLines.entries()) {
+    const openingBillNo = oldBillNos[i]
+    await tx.supplierAdvanceSetOff.upsert({
+      where: { paymentId_openingBillNo: { paymentId: advanceId, openingBillNo } },
+      create: {
+        paymentId: advanceId,
+        invoiceId: null,
+        openingBillNo,
+        amount: round2(line.amount),
+        setOffDate,
+        note,
+        createdById: userId,
+      },
+      update: {
+        amount: { increment: round2(line.amount) },
+        ...(note ? { note } : {}),
+      },
+    })
+  }
 
-  return { billIds: input.bills.map((b) => b.billId) }
+  return { billIds: input.bills.map((b) => b.billId), oldBillNos }
 }
 
 /**

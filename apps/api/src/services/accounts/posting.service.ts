@@ -977,6 +977,13 @@ let savepoints = 0
  * wrong is rolled back to just before posting began and logged, and the
  * document saves without its voucher; Accounts then shows it as not yet in
  * the books, to be posted again once the fault is put right.
+ *
+ * An old bill missing from the books stops the save too (Supplier Old Bills
+ * Part B, 24 Dec 2026): a payment of an old bill, or an advance set off
+ * against one, that cannot be posted would otherwise save with no voucher, or
+ * keep a voucher that no longer matches it, and the old bill would read owed
+ * when it is not. Only `planSupplierPayment` raises that code, and only for
+ * such a payment, so nothing posted before Part B is affected.
  */
 export async function postWithin(tx: Tx, sourceType: SourceType, sourceId: string, userId?: string | null): Promise<void> {
   const name = `acc_post_${++savepoints}`
@@ -985,7 +992,7 @@ export async function postWithin(tx: Tx, sourceType: SourceType, sourceId: strin
     await postDocument(tx, sourceType, sourceId, userId)
     await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`)
   } catch (err) {
-    if (err instanceof AppError && err.code === 'PERIOD_LOCKED') throw err
+    if (err instanceof AppError && (err.code === 'PERIOD_LOCKED' || err.code === 'OLD_BILL_NOT_IN_BOOKS')) throw err
     await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${name}`)
     await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`)
     logger.error(`Could not post ${sourceType} ${sourceId} to the books: ${(err as Error).message}`)

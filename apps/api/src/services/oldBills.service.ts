@@ -210,3 +210,20 @@ export async function oldBillOwed(tx: Tx, supplierId: string, billNo: string): P
   }
   return { ...bill, owed: Math.max(0, bill.owed) }
 }
+
+/**
+ * Refuses settling from Purchase — a payment, a Book Payment row or an
+ * advance set off — an old bill that carries the number of one of the
+ * supplier's purchase bills (`sameAsBill`). The books match bills by number,
+ * so they would take the two for one bill: what is owed is then the two
+ * together, and a payment could clear the wrong one. Such an old bill is paid
+ * from Accounts, where the entry says which it settles.
+ */
+export function refuseSameNumber(bill: OldBill): void {
+  if (!bill.sameAsBill) return
+  throw new AppError(
+    `${bill.billNo} is also the number of purchase bill ${bill.sameAsBill.billNumber}. Pay this old bill from Accounts → Payment.`,
+    400,
+    'SAME_NUMBER_AS_BILL',
+  )
+}

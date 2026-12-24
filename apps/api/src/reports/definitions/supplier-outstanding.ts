@@ -454,7 +454,7 @@ export const supplierOutstanding: ReportDefinition = {
         caveats: [
           'As on today unless "As on" is set; as on a past day, payments and notes made after it are not counted yet, and bills paid since show what was owed then.',
           'Cancelled bills are excluded, and so is anything already paid in full. A bill paid more than it came to after a note shows below nothing, as owed to us; so does a posted note with no bill behind it.',
-          'Purchase bills only: unpaid bills brought in from the old books and money paid on account through Accounts are in Accounts → Outstanding, which is the whole picture from the ledger.',
+          'Purchase bills only. Old bills from the old books are listed under Purchase → Supplier Payments; Accounts → Outstanding shows the whole picture from the ledger, including money paid on account through Accounts.',
           'A bill with no due date is aged from its bill date, so it reads as due now rather than as not yet due.',
           'Outstanding is net of posted debit and credit notes. One that has been raised and not posted has not come off — the Purchase Adjustment Report lists those, and they are what turns a payment here into an overpayment.',
         ],
