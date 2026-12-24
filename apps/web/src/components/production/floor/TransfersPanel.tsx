@@ -6,6 +6,7 @@ import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { formatDate } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
+import { ScrollableTable } from '@/components/tables/ScrollableTable'
 import { Pagination } from '@/components/tables/Pagination'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { CountInDialog } from '@/components/production/floor/CountInDialog'
@@ -30,6 +31,11 @@ type WithTransport = TransferRow & {
 }
 const transportOf = (t: TransferRow) => t as WithTransport
 /** A challan to a unit that has not been cancelled: its transport and e-way bill can be added or put right. */
+/** A cell's first line, and the small grey line under it — the purchase lists' two. */
+const tMain = 'text-foreground text-[13px] leading-snug'
+const tUnder = 'text-muted-foreground text-[11px] leading-tight mt-0.5'
+const TRANSFER_ACTIONS = 220
+
 const takesTransport = (t: TransferRow) => !!t.vendor && t.status !== 'CANCELLED' && can('production', 'edit')
 
 /**
@@ -476,17 +482,30 @@ export function TransfersPanel({
           <p className="text-muted-foreground px-4 py-10 text-center text-sm">{debounced || anyFilter ? 'No transfer matches that search and these filters.' : current.empty}</p>
         ) : (
           <>
-            {/* Wide screens: a table. */}
-            <div className="hidden overflow-x-auto md:block">
-              <table className="data-table w-full">
+            {/* Wide screens: a table laid out as the purchase lists are (24 Dec 2026, the owner: "all important fields in
+                separate columns … like our other modules"), the status and the buttons pinned at the right edge. */}
+            <div className="hidden md:block">
+              <ScrollableTable>
+              <table className="data-table table-compact min-w-full">
                 <thead>
                   <tr className="bg-secondary">
-                    <th>Transfer</th>
-                    <th>Work card</th>
-                    <th>From → to</th>
-                    <th style={{ textAlign: 'right' }}>Pieces</th>
-                    <th>Status</th>
-                    <th style={{ textAlign: 'right' }}>Action</th>
+                    <th className="whitespace-nowrap">Transfer</th>
+                    <th>Date</th>
+                    <th className="whitespace-nowrap">Issued by</th>
+                    <th className="whitespace-nowrap">Work card</th>
+                    <th>MO</th>
+                    <th>Customer</th>
+                    <th>Style</th>
+                    <th>Colour</th>
+                    <th>From</th>
+                    <th>To</th>
+                    <th className="text-right">Sent</th>
+                    <th className="text-right">Received</th>
+                    <th className="text-right">Short</th>
+                    <th className="border-border bg-secondary sticky z-10 border-l" style={{ right: TRANSFER_ACTIONS }}>
+                      Status
+                    </th>
+                    <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: TRANSFER_ACTIONS }} />
                   </tr>
                 </thead>
                 <tbody>
@@ -495,48 +514,51 @@ export function TransfersPanel({
                     const sent = t.lines.reduce((s, l) => s + l.dispatchedQty, 0)
                     const got = t.lines.reduce((s, l) => s + l.receivedQty, 0)
                     const short = t.lines.reduce((s, l) => s + l.shortQty - l.settledQty, 0)
+                    const customer = moCustomer(t.mo)
                     return (
                       <tr key={t.id} className={`cursor-pointer ${t.status === 'CANCELLED' ? 'opacity-60' : ''}`} onClick={() => setDetail(t)} data-row tabIndex={i === 0 ? 0 : -1}>
-                        <td>
-                          <span className="text-foreground font-mono text-xs font-semibold">{t.transferNumber}</span>
-                          <span className="text-muted-foreground block text-[11px]">
-                            {formatDate(t.dispatchDate)}
-                            {t.issuedBy ? ` · by ${t.issuedBy}` : ''}
-                          </span>
+                        <td className="whitespace-nowrap">
+                          <span className="teal-ink font-mono text-[12.5px] font-semibold">{t.transferNumber}</span>
+                          <div className={tUnder}>
+                            {pcs(sent)} pcs in {t.lines.length} {t.lines.length === 1 ? 'bundle' : 'bundles'}
+                          </div>
+                        </td>
+                        <td className={`${tMain} whitespace-nowrap`}>{formatDate(t.dispatchDate)}</td>
+                        <td className={`${tMain} whitespace-nowrap`}>{t.issuedBy ?? <span className="text-muted-foreground">—</span>}</td>
+                        <td className="whitespace-nowrap">
+                          <span className="text-foreground font-mono text-[12.5px]">{t.jobCard?.jobCardNumber ?? '—'}</span>
+                        </td>
+                        <td className="whitespace-nowrap">
+                          <span className="text-foreground font-mono text-[12.5px]">{t.mo.moNumber}</span>
+                          {t.mo.brand && (
+                            <div className="mt-0.5">
+                              <BrandTag brand={t.mo.brand} />
+                            </div>
+                          )}
                         </td>
                         <td>
-                          <span className="text-primary font-mono text-xs">{t.jobCard?.jobCardNumber ?? t.mo.moNumber}</span>
-                          <BrandTag brand={t.mo.brand} className="ml-1.5" />
-                          <span className="text-muted-foreground block text-[11px]">
-                            {t.jobCard ? `${t.jobCard.moLine.style.code} · ${t.jobCard.moLine.color}` : ''}
-                            {moCustomer(t.mo) ? ` · ${moCustomer(t.mo)}` : ''}
-                          </span>
+                          <div className={`${tMain} max-w-[12rem] truncate`} title={customer ?? undefined}>
+                            {customer ?? <span className="text-muted-foreground">For stock</span>}
+                          </div>
                         </td>
-                        <td className="text-xs">
-                          <span className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-foreground font-medium">{t.fromStep.name}</span>
-                            <ArrowRight size={12} className="text-muted-foreground" />
-                            <span className="text-foreground font-medium">{t.toStep.name}</span>
-                          </span>
-                          {t.vendor && <span className="text-muted-foreground block text-[11px]">at {t.vendor.name} (outside unit)</span>}
+                        <td className="text-foreground whitespace-nowrap font-mono text-[12.5px] font-semibold">{t.jobCard?.moLine.style.code ?? '—'}</td>
+                        <td className={`${tMain} whitespace-nowrap`}>{t.jobCard?.moLine.color ?? '—'}</td>
+                        <td className={`${tMain} whitespace-nowrap font-medium`}>{t.fromStep.name}</td>
+                        <td className="whitespace-nowrap">
+                          <div className={`${tMain} font-medium`}>{t.toStep.name}</div>
+                          {t.vendor && <div className={tUnder}>at {t.vendor.name} (outside unit)</div>}
                           {t.vendor && t.status !== 'CANCELLED' && transportOf(t).eWayRequired && !transportOf(t).eWayBillNo && (
-                            <span className="warn-text block text-[11px]">E-way bill needed: add its number</span>
+                            <div className="warn-text mt-0.5 text-[11px]">E-way bill needed: add its number</div>
                           )}
-                          {!!t.passed?.length && <span className="warn-text block text-[11px]">Passed {t.passed.join(', ')}: take it back</span>}
+                          {!!t.passed?.length && <div className="warn-text mt-0.5 text-[11px]">Passed {t.passed.join(', ')}: take it back</div>}
                         </td>
-                        <td className="text-right text-xs tabular-nums">
-                          <span className="text-foreground font-semibold">{pcs(sent)}</span>
-                          <span className="text-muted-foreground"> in {t.lines.length}</span>
-                          {(got > 0 || short > 0) && (
-                            <span className={`block text-[11px] ${short ? 'text-destructive' : 'text-muted-foreground'}`}>
-                              {short ? `${pcs(short)} short` : `${pcs(got)} ${t.vendor ? 'back' : 'counted in'}`}
-                            </span>
-                          )}
-                        </td>
-                        <td>
+                        <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">{pcs(sent)}</td>
+                        <td className="text-right tabular-nums text-[13px] whitespace-nowrap">{got ? pcs(got) : <span className="text-muted-foreground">—</span>}</td>
+                        <td className="text-right tabular-nums text-[13px] whitespace-nowrap">{short ? <span className="text-destructive font-semibold">{pcs(short)}</span> : <span className="text-muted-foreground">—</span>}</td>
+                        <td className="border-border bg-card sticky z-10 whitespace-nowrap border-l" style={{ right: TRANSFER_ACTIONS }}>
                           <span className={st.cls}>{st.label}</span>
                         </td>
-                        <td onClick={(e) => e.stopPropagation()}>
+                        <td className="border-border bg-card sticky right-0 z-10 border-l" onClick={(e) => e.stopPropagation()}>
                           <span className="flex items-center justify-end gap-1">
                             {actionOf(t)}
                             <button type="button" className="btn-ghost h-8 px-2 text-xs" onClick={() => print(t)} aria-label={`Print ${t.transferNumber}`} title="Print the card">
@@ -570,6 +592,7 @@ export function TransfersPanel({
                   })}
                 </tbody>
               </table>
+              </ScrollableTable>
             </div>
 
             {/* Phones: a card each. */}

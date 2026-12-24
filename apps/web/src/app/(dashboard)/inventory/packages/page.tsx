@@ -542,12 +542,16 @@ function ChangedView({ rows, loading }: { rows: ChangedRow[] | null; loading: bo
                 <input type="checkbox" aria-label="Select all" checked={all} onChange={(e) => setPicked(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())} />
               </th>
               <th>Sticker</th>
+              <th>Lot</th>
               <th>Item</th>
+              <th>Design · Colour</th>
               <th>Store</th>
-              <th style={{ textAlign: 'right' }}>Holds now</th>
-              <th>What changed</th>
-              <th>Printed</th>
-              <th />
+              <th>Rack</th>
+              <th className="text-right whitespace-nowrap">Holds now</th>
+              <th className="text-right whitespace-nowrap">Printed with</th>
+              <th className="whitespace-nowrap">What changed</th>
+              <th className="whitespace-nowrap">Last printed</th>
+              <th className={pinnedHead} />
             </tr>
           </thead>
           <tbody>
@@ -569,27 +573,27 @@ function ChangedView({ rows, loading }: { rows: ChangedRow[] | null; loading: bo
                   />
                 </td>
                 <td className="whitespace-nowrap">
-                  <Link href={`/inventory/scan?code=${r.code}`} className="font-mono text-sm font-semibold text-primary hover:underline">
+                  <Link href={`/inventory/scan?code=${r.code}`} className="teal-ink font-mono text-[12.5px] font-semibold hover:underline">
                     {r.code}
                   </Link>
-                  {r.lotNo && <div className="text-xs text-muted-foreground">Lot {r.lotNo}</div>}
                 </td>
+                <td className={`${cCode} whitespace-nowrap`}>{r.lotNo ?? none}</td>
                 <td>
-                  <div className="font-medium text-foreground">{r.item.name}</div>
-                  {itemShade(r.item) && <div className="text-xs text-muted-foreground">{itemShade(r.item)}</div>}
-                  <div className="font-mono text-xs text-muted-foreground">{r.item.code}</div>
+                  <div className={`${cMain} max-w-[14rem] truncate font-medium`} title={r.item.name}>{r.item.name}</div>
+                  <div className={`${cUnder} font-mono`}>{r.item.code}</div>
                 </td>
-                <td className="whitespace-nowrap text-sm">
-                  {r.warehouse.name}
-                  {r.rack ? <span className="text-muted-foreground"> · {r.rack}</span> : null}
+                <td className={`${cMain} max-w-[14rem] truncate`} title={itemShade(r.item) || undefined}>{itemShade(r.item) || none}</td>
+                <td className={`${cMain} whitespace-nowrap`}>{r.warehouse.name}</td>
+                <td className={`${cMain} whitespace-nowrap`}>{r.rack ?? none}</td>
+                <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">
+                  {qtyText(r.qty)} <span className="text-muted-foreground text-[11px] font-normal">{r.unit}</span>
                 </td>
-                <td className="whitespace-nowrap text-right tabular-nums">
-                  <span className="font-semibold">{qtyText(r.qty)}</span> <span className="text-xs text-muted-foreground">{r.unit}</span>
-                  {Math.abs(r.qty - r.initialQty) > 0.0005 && <div className="text-[11px] text-muted-foreground">of {qtyText(r.initialQty)}</div>}
+                <td className="text-right tabular-nums text-[13px] whitespace-nowrap">
+                  {qtyText(r.initialQty)} <span className="text-muted-foreground text-[11px]">{r.unit}</span>
                 </td>
-                <td className="text-sm">{r.changed.join(', ')}</td>
-                <td className="whitespace-nowrap text-sm">{r.lastPrintedAt ? day(r.lastPrintedAt) : '—'}</td>
-                <td className="whitespace-nowrap text-right">
+                <td className={`${cMain} max-w-[16rem]`}>{r.changed.join(', ')}</td>
+                <td className={`${cMain} whitespace-nowrap`}>{r.lastPrintedAt ? day(r.lastPrintedAt) : '—'}</td>
+                <td className={pinned}>
                   <button className="btn-secondary h-8" onClick={() => printLabels([r.id])}>
                     <Printer size={14} /> Print again
                   </button>
@@ -602,6 +606,15 @@ function ChangedView({ rows, loading }: { rows: ChangedRow[] | null; loading: bo
     </>
   )
 }
+/** A cell's first line, and the small grey line under it — the purchase lists' two (24 Dec 2026, the owner: "all
+ * important fields in separate columns … like our other modules"). */
+const cMain = 'text-foreground text-[13px] leading-snug'
+const cUnder = 'text-muted-foreground text-[11px] leading-tight mt-0.5'
+const cCode = 'text-foreground font-mono text-[12.5px]'
+const pinned = 'border-border bg-card sticky right-0 z-10 border-l text-right whitespace-nowrap'
+const pinnedHead = 'border-border bg-secondary sticky right-0 z-10 border-l'
+const none = <span className="text-muted-foreground">—</span>
+
 /** Stickers made by themselves when stock came in, not printed yet: a group a document and item. */
 interface ReadyList {
   count: number
@@ -690,38 +703,46 @@ function ReadyView({ ready, loading, onChanged }: { ready: ReadyList | null; loa
         <table className="data-table table-compact min-w-full">
           <thead>
             <tr className="bg-secondary">
-              <th>Came in on</th>
+              <th className="whitespace-nowrap">Came in on</th>
+              <th>Date</th>
               <th>Item</th>
+              <th>Design · Colour</th>
+              <th>Lot</th>
               <th>Store</th>
-              <th style={{ textAlign: 'right' }}>Stickers</th>
-              <th />
+              <th className="text-right">Stickers</th>
+              <th className="text-right whitespace-nowrap">On each</th>
+              <th className="text-right">In all</th>
+              <th className={pinnedHead} />
             </tr>
           </thead>
           <tbody>
             {ready.groups.map((g) => (
               <tr key={g.key}>
                 <td className="whitespace-nowrap">
-                  <div className="font-mono text-sm font-semibold text-foreground">{g.sourceRef ?? '—'}</div>
-                  <div className="text-xs text-muted-foreground">{day(g.date)}</div>
+                  <span className="teal-ink font-mono text-[12.5px] font-semibold">{g.sourceRef ?? '—'}</span>
                 </td>
+                <td className={`${cMain} whitespace-nowrap`}>{day(g.date)}</td>
                 <td>
-                  <div className="font-medium text-foreground">{g.item}</div>
-                  {itemShade(g) && <div className="text-xs text-muted-foreground">{itemShade(g)}</div>}
-                  <div className="text-xs text-muted-foreground">
-                    <span className="font-mono">{g.itemCode}</span>
-                    {g.lots?.length ? ` · Lot ${g.lots.join(', ')}` : ''}
-                  </div>
+                  <div className={`${cMain} max-w-[14rem] truncate font-medium`} title={g.item}>{g.item}</div>
+                  <div className={`${cUnder} font-mono`}>{g.itemCode}</div>
                 </td>
-                <td className="whitespace-nowrap text-sm">{g.store}</td>
-                <td className="whitespace-nowrap text-right text-sm tabular-nums">
-                  <span className="font-semibold">{g.ids.length}</span>{' '}
-                  <span className="text-muted-foreground">
-                    {g.ids.length === 1 || g.each != null
-                      ? `× ${qtyText(g.ids.length === 1 ? g.qty : (g.each ?? 0))} ${g.unit}`
-                      : `stickers, ${qtyText(g.qty)} ${g.unit} in all`}
-                  </span>
+                <td className={`${cMain} max-w-[14rem] truncate`} title={itemShade(g) || undefined}>{itemShade(g) || none}</td>
+                <td className={`${cCode} max-w-[14rem] truncate`} title={g.lots?.join(', ')}>{g.lots?.length ? g.lots.join(', ') : none}</td>
+                <td className={`${cMain} whitespace-nowrap`}>{g.store}</td>
+                <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">{g.ids.length}</td>
+                <td className="text-right tabular-nums text-[13px] whitespace-nowrap">
+                  {g.ids.length === 1 || g.each != null ? (
+                    <>
+                      {qtyText(g.ids.length === 1 ? g.qty : (g.each ?? 0))} <span className="text-muted-foreground text-[11px]">{g.unit}</span>
+                    </>
+                  ) : (
+                    <span className="text-muted-foreground">varies</span>
+                  )}
                 </td>
-                <td className="whitespace-nowrap text-right">
+                <td className="text-right tabular-nums text-[13px] whitespace-nowrap">
+                  {qtyText(g.qty)} <span className="text-muted-foreground text-[11px]">{g.unit}</span>
+                </td>
+                <td className={pinned}>
                   <button className="btn-secondary mr-2 h-9" onClick={() => setChanging(g)} title="Make more or fewer stickers, or change how much is on each">
                     Change
                   </button>
@@ -884,37 +905,39 @@ function ToLabelView({
               <thead>
                 <tr className="bg-secondary">
                   <th>GRN</th>
+                  <th>Date</th>
+                  <th>Supplier</th>
                   <th>Item</th>
-                  <th>Store</th>
+                  <th>Design · Colour</th>
                   <th>Lot</th>
-                  <th style={{ textAlign: 'right' }}>Received</th>
-                  <th style={{ textAlign: 'right' }}>To label</th>
-                  <th />
+                  <th>Store</th>
+                  <th className="text-right">Received</th>
+                  <th className="text-right whitespace-nowrap">To label</th>
+                  <th className={pinnedHead} />
                 </tr>
               </thead>
               <tbody>
                 {grnRows.map((l, i) => (
                   <tr key={l.grnLineId} data-row tabIndex={i === 0 ? 0 : -1}>
                     <td className="whitespace-nowrap">
-                      <div className="font-mono text-sm font-semibold text-foreground">{l.grnNumber}</div>
-                      <div className="text-xs text-muted-foreground">
-                        {day(l.grnDate)} · {l.supplier}
-                      </div>
+                      <span className="teal-ink font-mono text-[12.5px] font-semibold">{l.grnNumber}</span>
                     </td>
+                    <td className={`${cMain} whitespace-nowrap`}>{day(l.grnDate)}</td>
+                    <td className={`${cMain} max-w-[12rem] truncate`} title={l.supplier ?? undefined}>{l.supplier ?? none}</td>
                     <td>
-                      <div className="font-medium text-foreground">{l.item}</div>
-                      {itemShade(l) && <div className="text-xs text-muted-foreground">{itemShade(l)}</div>}
-                      <div className="font-mono text-xs text-muted-foreground">{l.itemCode}</div>
+                      <div className={`${cMain} max-w-[14rem] truncate font-medium`} title={l.item}>{l.item}</div>
+                      <div className={`${cUnder} font-mono`}>{l.itemCode}</div>
                     </td>
-                    <td className="whitespace-nowrap text-sm">{l.store}</td>
-                    <td className="whitespace-nowrap text-sm">{l.lotNo ?? <span className="text-muted-foreground">—</span>}</td>
-                    <td className="whitespace-nowrap text-right text-sm tabular-nums">
-                      {qtyText(l.accepted)} {l.unit}
+                    <td className={`${cMain} max-w-[14rem] truncate`} title={itemShade(l) || undefined}>{itemShade(l) || none}</td>
+                    <td className={`${cCode} whitespace-nowrap`}>{l.lotNo ?? none}</td>
+                    <td className={`${cMain} whitespace-nowrap`}>{l.store}</td>
+                    <td className="text-right tabular-nums text-[13px] whitespace-nowrap">
+                      {qtyText(l.accepted)} <span className="text-muted-foreground text-[11px]">{l.unit}</span>
                     </td>
-                    <td className="whitespace-nowrap text-right font-semibold tabular-nums">
-                      {qtyText(l.toLabel)} {l.unit}
+                    <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">
+                      {qtyText(l.toLabel)} <span className="text-muted-foreground text-[11px] font-normal">{l.unit}</span>
                     </td>
-                    <td className="text-right">
+                    <td className={pinned}>
                       {creator && (
                         <button data-row-open className="btn-primary h-9" onClick={() => onLabel(grnTarget(l))}>
                           <Tags size={14} /> Make stickers
@@ -974,28 +997,29 @@ function ToLabelView({
             <thead>
               <tr className="bg-secondary">
                 <th>Item</th>
+                <th>Design · Colour</th>
                 <th>Store</th>
                 <th>Owner</th>
-                <th>Came in</th>
-                <th style={{ textAlign: 'right' }}>Without a sticker</th>
-                <th />
+                <th className="whitespace-nowrap">Came in</th>
+                <th className="text-right whitespace-nowrap">Without a sticker</th>
+                <th className={pinnedHead} />
               </tr>
             </thead>
             <tbody>
               {rackRows.map((l, i) => (
                 <tr key={`${l.itemId}-${l.warehouseId}-${l.ownerCustomerId ?? ''}`} data-row tabIndex={i === 0 ? 0 : -1}>
                   <td>
-                    <div className="font-medium text-foreground">{l.item}</div>
-                    {itemShade(l) && <div className="text-xs text-muted-foreground">{itemShade(l)}</div>}
-                    <div className="font-mono text-xs text-muted-foreground">{l.itemCode}</div>
+                    <div className={`${cMain} max-w-[14rem] truncate font-medium`} title={l.item}>{l.item}</div>
+                    <div className={`${cUnder} font-mono`}>{l.itemCode}</div>
                   </td>
-                  <td className="whitespace-nowrap text-sm">{l.store}</td>
-                  <td className="whitespace-nowrap text-sm">{l.owner ?? 'Ours'}</td>
-                  <td className="whitespace-nowrap text-sm text-muted-foreground">{l.lastIn ? day(l.lastIn) : '—'}</td>
-                  <td className="whitespace-nowrap text-right font-semibold tabular-nums">
-                    {qtyText(l.qty)} {l.unit}
+                  <td className={`${cMain} max-w-[14rem] truncate`} title={itemShade(l) || undefined}>{itemShade(l) || none}</td>
+                  <td className={`${cMain} whitespace-nowrap`}>{l.store}</td>
+                  <td className={`${cMain} whitespace-nowrap`}>{l.owner ?? 'Ours'}</td>
+                  <td className={`${cMain} whitespace-nowrap`}>{l.lastIn ? day(l.lastIn) : '—'}</td>
+                  <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">
+                    {qtyText(l.qty)} <span className="text-muted-foreground text-[11px] font-normal">{l.unit}</span>
                   </td>
-                  <td className="text-right">
+                  <td className={pinned}>
                     {creator && (
                       <button data-row-open className="btn-secondary h-9" onClick={() => onLabel(rackTarget(l))}>
                         <Tags size={14} /> Make stickers
