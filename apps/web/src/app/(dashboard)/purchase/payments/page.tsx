@@ -699,8 +699,15 @@ export default function SupplierPaymentsPage() {
         a.supplierName.localeCompare(b.supplierName) ||
         b.billNo.localeCompare(a.billNo, 'en', { numeric: true })
     )
-  /** Old bills owed, for their own tile: shown only when there are any. */
-  const oldTotal = Math.round(oldBills.reduce((s, o) => s + o.owed, 0) * 100) / 100
+  /**
+   * Old bills owed, for their own tile: shown only when there are any. One with
+   * a purchase bill's number is left out of the count and the amount (Ruling
+   * T4c): the books add the two under that number, so its figure would count
+   * the purchase bill a second time. Such bills are named apart, "to pay from Accounts".
+   */
+  const payableOld = oldBills.filter((o) => !o.sameAsBill)
+  const sameNumberCount = oldBills.length - payableOld.length
+  const oldTotal = Math.round(payableOld.reduce((s, o) => s + o.owed, 0) * 100) / 100
 
   const visiblePayments = payments.filter(
     (p) =>
@@ -754,8 +761,9 @@ export default function SupplierPaymentsPage() {
     'Days Overdue': (o) => o.daysOverdue,
     'Bill Total': (o) => o.billAmount,
     'TDS on Bill': () => null,
-    Paid: (o) => oldBillPaid(o),
-    Outstanding: (o) => o.owed,
+    // Left empty for an old bill with a purchase bill's number: the books' figure counts both (Ruling T4c).
+    Paid: (o) => (o.sameAsBill ? null : oldBillPaid(o)),
+    Outstanding: (o) => (o.sameAsBill ? null : o.owed),
     Status: (o) => (o.sameAsBill ? `Old bill — same number as ${o.sameAsBill.billNumber}` : 'Old bill'),
   }
 
@@ -946,12 +954,15 @@ export default function SupplierPaymentsPage() {
             <div className="glass-card col-span-2 p-3 lg:col-span-1">
               <p className="text-muted-foreground text-xs">Old Bills</p>
               <p className="text-foreground mt-1 text-lg font-semibold tabular-nums">
-                {oldBills.length}
+                {payableOld.length}
                 <span className="text-muted-foreground mx-1.5 text-sm font-normal">
-                  {oldBills.length === 1 ? 'bill' : 'bills'} ·
+                  {payableOld.length === 1 ? 'bill' : 'bills'} ·
                 </span>
                 ₹{money(oldTotal)}
               </p>
+              {sameNumberCount > 0 && (
+                <p className="warn-text mt-0.5 text-[11px]">+{sameNumberCount} to pay from Accounts</p>
+              )}
             </div>
           )}
         </div>
@@ -1261,8 +1272,9 @@ export default function SupplierPaymentsPage() {
                             </span>
                           </div>
                         </div>
+                        {/* No figure for one with a purchase bill's number: the books' sum counts both (Ruling T4c). */}
                         <span className="text-foreground shrink-0 text-right font-semibold tabular-nums">
-                          ₹{money(o.owed)}
+                          {o.sameAsBill ? <span className="text-muted-foreground">—</span> : `₹${money(o.owed)}`}
                         </span>
                       </div>
 
@@ -1278,7 +1290,9 @@ export default function SupplierPaymentsPage() {
                         <dt className="text-muted-foreground">Bill total</dt>
                         <dd className="text-foreground min-w-0 tabular-nums">₹{money(o.billAmount)}</dd>
                         <dt className="text-muted-foreground">Paid</dt>
-                        <dd className="text-foreground min-w-0 tabular-nums">₹{money(oldBillPaid(o))}</dd>
+                        <dd className="text-foreground min-w-0 tabular-nums">
+                          {o.sameAsBill ? <span className="text-muted-foreground">—</span> : `₹${money(oldBillPaid(o))}`}
+                        </dd>
                       </dl>
 
                       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
@@ -1459,8 +1473,14 @@ export default function SupplierPaymentsPage() {
                             {o.dueDate ? formatDate(o.dueDate) : <span className="text-muted-foreground">—</span>}
                           </td>
                           <td className="col-wide text-right tabular-nums">₹{money(o.billAmount)}</td>
-                          <td className="col-wide text-right tabular-nums">₹{money(oldBillPaid(o))}</td>
-                          <td className="text-foreground text-right font-medium tabular-nums">₹{money(o.owed)}</td>
+                          {/* Paid and Outstanding stay blank ("—") for one with a purchase bill's number:
+                            the books add the two bills under that number (Ruling T4c). */}
+                          <td className="col-wide text-right tabular-nums">
+                            {o.sameAsBill ? <span className="text-muted-foreground">—</span> : `₹${money(oldBillPaid(o))}`}
+                          </td>
+                          <td className="text-foreground text-right font-medium tabular-nums">
+                            {o.sameAsBill ? <span className="text-muted-foreground">—</span> : `₹${money(o.owed)}`}
+                          </td>
                           <td>
                             <span className={bucketClass(o.bucket)}>
                               {o.bucket}

@@ -516,7 +516,10 @@ export function SetOffAdvanceDialog({
                             <span className="text-foreground whitespace-nowrap font-mono">{o.billNo}</span>
                             <span className="badge-purple ml-1.5 whitespace-nowrap align-middle text-[10px]">Old Bill</span>
                             <span className="text-muted-foreground block text-[10px] sm:hidden">{formatDate(o.billDate)}</span>
-                            <span className="text-muted-foreground block text-[10px] sm:hidden">Owed ₹{money(o.owed)}</span>
+                            {/* "—" for one with a purchase bill's number: the books' sum counts both (Ruling T4c). */}
+                            <span className="text-muted-foreground block text-[10px] sm:hidden">
+                              Owed {why ? '—' : `₹${money(o.owed)}`}
+                            </span>
                             {why && <span className="warn-text mt-0.5 block text-[10px] leading-snug">{why}</span>}
                           </td>
                           <td className="text-muted-foreground hidden whitespace-nowrap px-2 py-1.5 align-top font-mono sm:table-cell">
@@ -526,7 +529,7 @@ export function SetOffAdvanceDialog({
                             {formatDate(o.billDate)}
                           </td>
                           <td className="text-foreground hidden whitespace-nowrap px-2 py-1.5 text-right align-top font-medium tabular-nums sm:table-cell">
-                            ₹{money(o.owed)}
+                            {why ? <span className="text-muted-foreground">—</span> : `₹${money(o.owed)}`}
                           </td>
                           <td className="w-28 min-w-[6rem] px-2 py-1 align-top sm:w-32 sm:min-w-[6.5rem]">
                             <StepInput

@@ -919,8 +919,13 @@ export function BookPaymentDialog({
                                     {daysOverdue > 0 && <span className="warn-text block text-[10px]">{daysOverdue} days overdue</span>}
                                   </td>
                                   <td className="text-muted-foreground px-2 py-1.5 text-right tabular-nums">₹{money(o.billAmount)}</td>
-                                  <td className="text-muted-foreground px-2 py-1.5 text-right tabular-nums">₹{money(oldBillPaid(o))}</td>
-                                  <td className="text-foreground px-2 py-1.5 text-right font-medium tabular-nums">₹{money(o.owed)}</td>
+                                  {/* "—" for one with a purchase bill's number: the books' sum counts both (Ruling T4c). */}
+                                  <td className="text-muted-foreground px-2 py-1.5 text-right tabular-nums">
+                                    {why ? '—' : `₹${money(oldBillPaid(o))}`}
+                                  </td>
+                                  <td className="text-foreground px-2 py-1.5 text-right font-medium tabular-nums">
+                                    {why ? <span className="text-muted-foreground">—</span> : `₹${money(o.owed)}`}
+                                  </td>
                                   <td className="w-32 px-2 py-1" onClick={(e) => e.stopPropagation()}>
                                     <StepInput
                                       value={on ? tickedOld.get(o.billNo) ?? '' : ''}
