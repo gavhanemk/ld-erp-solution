@@ -2,6 +2,7 @@
 
 import { StepInput } from '@/components/ui/StepInput'
 import { BundleScanBox, type ScannedBundle } from './BundleScanBox'
+import { BundlePicker, type AddedHow, type UnavailableBundle } from './BundlePicker'
 import { pcs } from './types'
 
 /**
@@ -19,6 +20,8 @@ export interface BundleRow {
   /** What this row can give. */
   available: number
   note?: string | null
+  /** Its colour: the bundle picker shows a Colour column when a window holds more than one. */
+  colour?: string | null
 }
 export interface QtyColumn {
   key: string
@@ -69,6 +72,22 @@ export interface RowScan {
   /** "this card", "this count": in the scan box's messages. */
   what?: string
   onUnknown?: (b: ScannedBundle) => { tone: 'ok' | 'info' | 'warn'; text: string } | null | Promise<{ tone: 'ok' | 'info' | 'warn'; text: string } | null>
+  /** How each bundle was added (24 Dec 2026): scanned, picked on the screen or typed — for the save. */
+  onAdded?: (rowId: string, how: AddedHow) => void
+  /** A bundle taken off again: not scanned, not added. */
+  onRemoved?: (rowId: string) => void
+  /** Bundles of the order that cannot be added here, and why ("Already at Fusing"). */
+  unavailable?: UnavailableBundle[]
+  /** The stage the window works at, for the picker's refusals. */
+  stepName?: string
+  /** Part of a bundle may be taken (the default). Off where a bundle goes whole or not at all. */
+  allowPart?: boolean
+  /** The window's own refusal for a bundle about to be picked, in its own words; null lets it in. */
+  check?: (row: BundleRow, how: AddedHow) => string | null
+  /** One grade only: its name in the headings and messages ("B-grade"). The rows carry that grade's pieces. */
+  grade?: string
+  /** A control of the window's own beside the scan box (a grade switch). */
+  besideScan?: React.ReactNode
 }
 
 /** Whether every bundle saved was scanned: the save's `scanned` (R23). */
@@ -127,7 +146,40 @@ export function BundleQtyTable({
   scan?: RowScan
 }) {
   const heldOf = (rowId: string) => held?.(rowId) ?? 0
-  // A scanned bundle that is here: all it has in the scan's column, and the cursor on that box.
+  // A window that adds bundles by scan: the bundle picker, a row per bundle grouped by size (24 Dec 2026, the owner's
+  // "Bundle picker (scan or tap)" and "Bundle picker quantities"). Ticking bundles to act on several at once (the
+  // count-in's sizes) keeps the table.
+  if (scan && !select) {
+    return (
+      <BundlePicker
+        rows={rows}
+        empty={empty}
+        columns={columns}
+        values={values}
+        onChange={onChange}
+        fillColumn={scan.column ?? fill?.column ?? columns[0]?.key ?? 'qty'}
+        held={held}
+        extraColumns={extraColumns}
+        availableLabel={availableLabel}
+        allowOver={allowOver}
+        allowPart={scan.allowPart}
+        check={scan.check}
+        grade={scan.grade}
+        besideScan={scan.besideScan}
+        moId={scan.moId}
+        what={scan.what}
+        stepName={scan.stepName}
+        unavailable={scan.unavailable}
+        onUnknown={scan.onUnknown}
+        onAdded={(rowId, how) => {
+          if (how === 'SCANNED') scan.onScanned(rowId)
+          scan.onAdded?.(rowId, how)
+        }}
+        onRemoved={(rowId) => scan.onRemoved?.(rowId)}
+      />
+    )
+  }
+  // A scanned bundle that is here: all it has in the scan's column.
   const scanBox = scan ? (
     <BundleScanBox
       rows={rows}
@@ -140,12 +192,9 @@ export function BundleQtyTable({
         const col = scan.column ?? fill?.column ?? columns[0]?.key
         if (row && col && !rowTotal(values, rowId, columns)) onChange(rowId, col, String(Math.max(0, row.available - heldOf(rowId))))
         scan.onScanned(rowId)
-        window.setTimeout(() => {
-          const boxes = [...document.querySelectorAll<HTMLInputElement>(`[data-bundle-row="${rowId}"] input:not([type="checkbox"])`)]
-          const box = boxes.find((b) => b.offsetParent !== null)
-          box?.focus()
-          box?.select()
-        }, 0)
+        // The cursor stays in the scan box (24 Dec 2026): a handheld scanner's next sticker scans in, instead of
+        // typing into this row's quantity. The row is marked scanned; its pieces can still be changed by hand.
+        window.setTimeout(() => document.querySelector<HTMLElement>(`[data-bundle-row="${rowId}"]`)?.scrollIntoView({ block: 'nearest' }), 0)
       }}
     />
   ) : null

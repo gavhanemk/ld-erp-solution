@@ -11,6 +11,8 @@ type Props = Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 
   max?: number
   /** Accept a decimal point when typed (a rate); pieces are whole numbers. */
   decimals?: boolean
+  /** The mouse wheel moves it (the default). Off where a list of boxes is scrolled through: the bundle picker. */
+  wheel?: boolean
 }
 
 const round2 = (n: number) => Math.round(n * 100) / 100
@@ -32,6 +34,7 @@ export function StepInput({
   min = 0,
   max,
   decimals = false,
+  wheel = true,
   disabled,
   onKeyDown,
   ...rest
@@ -52,7 +55,7 @@ export function StepInput({
   bumpRef.current = bump
   useEffect(() => {
     const el = ref.current
-    if (!el) return
+    if (!el || !wheel) return
     const onWheel = (e: WheelEvent) => {
       if (document.activeElement !== el || e.deltaY === 0) return
       e.preventDefault()
@@ -60,7 +63,7 @@ export function StepInput({
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [])
+  }, [wheel])
 
   const keys = (e: KeyboardEvent<HTMLInputElement>) => {
     // In a grid that moves like a spreadsheet (data-grid-arrows), ↑ ↓ go up and down the column instead.

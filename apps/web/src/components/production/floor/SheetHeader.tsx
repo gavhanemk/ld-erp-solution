@@ -3,8 +3,8 @@
 import { FileText, Pencil } from 'lucide-react'
 import { cn, formatDate } from '@/lib/utils'
 import { Section } from '@/components/purchase/Section'
-import { holderOf, isCheck, lotOf, pcs, refNo, type FlowStep, type JobCardDetail } from './types'
-import { moWithRef } from '@/components/production/moRef'
+import { isCheck, pcs, type FlowStep, type JobCardDetail } from './types'
+import { workCardGroups, type WorkCardFact } from './workCardFacts'
 
 /**
  * The top of a department's sheet: the order, the style and its fabric, and
@@ -41,30 +41,13 @@ export function SheetHeader({
   onEdit?: () => void
 }) {
   const c = d.card
-  const cutting = d.steps.find((s) => s.kind === 'CUTTING')
-  const cut = cutting?.figures?.completed ?? 0
-  const lot = lotOf(d)
-  const atCutting = step?.kind === 'CUTTING'
-  const colour = d.line?.color ?? ''
-  const so = d.mo.so
-  // The numbers already given by name; another field with one of them is left out.
-  const key = (v: string) => v.trim().toLowerCase()
-  const shown = new Set([c.jobCardNumber, d.mo.moNumber, so?.soNumber, c.so?.customerPORef].filter((v): v is string => !!v?.trim()).map(key))
-  const extra = (v: string | null | undefined) => {
-    if (!v?.trim() || shown.has(key(v))) return null
-    shown.add(key(v))
-    return v.trim()
-  }
-  const orderNo = extra(c.orderNo)
-  const projectId = extra(c.projectId)
-  // The paper's ref no. joins the order no., project ID and design no.: shown only when it says more than they do.
-  const ref = refNo(c)
-  const refShown = ref.split('/').every((part) => shown.has(key(part)) || key(part) === key(c.designNo ?? '')) ? null : ref
-  const due = (() => {
-    if (!c.due)
+  const none = (text: string) => <span className="text-muted-foreground font-normal">{text}</span>
+  /** A fact's value as the panel shows it: quiet when empty, amber when a warning, its note after it. */
+  const shownValue = (f: WorkCardFact): React.ReactNode => {
+    if (f.label === 'Due' && f.empty) {
       return (
         <span className="text-muted-foreground">
-          No due date
+          {f.value}
           {onSetDue && (
             <>
               {' · '}
@@ -75,113 +58,25 @@ export function SheetHeader({
           )}
         </span>
       )
-    const day = (x: Date) => Date.UTC(x.getFullYear(), x.getMonth(), x.getDate())
-    const left = Math.round((day(new Date(c.due)) - day(new Date())) / 86_400_000)
+    }
+    if (f.empty) return none(f.value)
+    const value = f.warn ? (
+      <span className="warn-text font-semibold" title="Set the BOM's fabric by colour if this is not meant">
+        {f.value}
+      </span>
+    ) : f.wrap ? (
+      <span className="block whitespace-normal">{f.value}</span>
+    ) : (
+      f.value
+    )
+    if (!f.note) return value
     return (
       <>
-        {formatDate(c.due)}{' '}
-        <span className={left < 0 ? 'text-red-500' : 'text-muted-foreground'}>
-          · {left < 0 ? `${-left} ${left === -1 ? 'day' : 'days'} late` : left === 0 ? 'today' : `${left} ${left === 1 ? 'day' : 'days'} left`}
-        </span>
+        {value} <span className={f.late ? 'text-red-500' : 'text-muted-foreground font-normal'}>{f.note}</span>
       </>
     )
-  })()
-  // The fabric's name without its colour and design no.: each has a row of its own.
-  const fabric = c.fabricQuality
-    ? c.fabricQuality
-        .split(' · ')
-        .filter((p) => !/^(colour|design no):/i.test(p.trim()))
-        .join(' · ')
-    : null
-  const fabricDesign = c.fabricQuality?.split(' · ').find((p) => /^design no:/i.test(p.trim()))?.replace(/^design no:\s*/i, '').trim() ?? ''
-  /*
-   * Two colours, each named (22 Dec 2026, the owner: "WHITE belongs to fabric colour or style colour?"): the
-   * garment's (the style's colour this work card makes) and the fabric's (the fabric item's own). A fabric of
-   * another colour on this colour's line (a BOM still "all colours") is said on the fabric's colour.
-   */
-  const fabricColour = fabricColours?.trim() || (c.fabricQuality?.split(' · ').find((p) => /^colour:/i.test(p.trim()))?.replace(/^colour:\s*/i, '').trim() ?? '')
-  const otherColour = !!colour && !!fabricColour && !fabricColour.split(',').some((x) => key(x) === key(colour))
-  const fabricShown = fabric ? (
-    <span className="block whitespace-normal">
-      {fabricCodes ? `${fabricCodes} · ` : ''}
-      {fabric}
-    </span>
-  ) : null
-  const fabricColourShown = !fabricColour ? (
-    <span className="text-muted-foreground">Not given on the fabric</span>
-  ) : otherColour ? (
-    <span className="warn-text font-semibold" title="Set the BOM's fabric by colour if this is not meant">
-      {fabricColour}, not the garment&apos;s {colour}
-    </span>
-  ) : (
-    fabricColour
-  )
-  const style = d.line ? `${d.line.style.code} · ${d.line.style.name}` : null
-  const description = c.description?.trim() && ![d.line?.style.name, d.line?.style.code].some((v) => v && key(v) === key(c.description!)) ? c.description.trim() : null
-  const num = (v: number, places: number) => v.toLocaleString('en-IN', { maximumFractionDigits: places })
-  const holder = step ? holderOf(step) : null
-  /** A row: its name, its value, and where the value comes from (shown on pointing at the row). */
-  type Fact = [string, React.ReactNode, string?]
-  const facts = (list: Array<Fact | null | false>) => list.filter((f): f is Fact => !!f && f[1] != null && f[1] !== '')
-  const none = (text: string) => <span className="text-muted-foreground font-normal">{text}</span>
-  const groups: Array<{ title: string; facts: Fact[] }> = [
-    {
-      title: 'Order',
-      facts: facts([
-        ['Work card', c.jobCardNumber, "Made when the order's stages were loaded: the order's number, then JC and this colour's number"],
-        ['Manufacturing order', moWithRef(d.mo), 'The manufacturing order this work card is for'],
-        ['Sales order', so ? `${so.soNumber} · ${so.customer.name}${so.isJobWork ? ' · job work' : ''}` : none('None, made for stock'), 'The sales order the manufacturing order is linked to'],
-        !!c.so?.customerPORef?.trim() && ['Buyer PO', c.so.customerPORef.trim(), "The customer's PO no. on the sales order"],
-        !!orderNo && ['Order no.', orderNo, "Typed in the order's details (shown only when it is not the order's own number)"],
-        !!projectId && ['Project ID', projectId, "Typed in the order's details (shown only when it is not the order's own number)"],
-        !!refShown && ['Ref no.', refShown, 'Order no. / project ID / print, as printed on the paper sheet'],
-        ['Due', due, "The order's planned end date, set in the order's details"],
-      ]),
-    },
-    {
-      title: 'Style & fabric',
-      facts: facts([
-        ['Style', style ?? '—', "The style on the order's line: its code and name"],
-        !!description && ['Description', description, "The sales order line's description; for an order without one, the style's category"],
-        ['Garment colour', colour || '—', 'The colour of the order line this work card makes'],
-        ['Fabric', fabricShown ?? none('Not on the BOM'), "The fabric on the style's BOM for this colour (code: the fabric issued to the order)"],
-        !!fabric && ['Fabric colour', fabricColourShown, "The fabric item's own colour, in Masters → Items"],
-        [
-          'Print / design',
-          c.designNo?.trim() ? (
-            c.designNo.trim()
-          ) : fabricDesign ? (
-            <>
-              {fabricDesign} {none("· the fabric's design no.")}
-            </>
-          ) : (
-            none('Not given')
-          ),
-          "The print name on the sales order line, or typed in the order's details; else the fabric's own design no.",
-        ],
-        [
-          'Lot no.',
-          lot ? lot.lot : none('Not given yet'),
-          lot?.fromLays
-            ? 'As written on the lays issued for cutting'
-            : 'The lot on the fabric rolls issued to the order, or typed on a lay when it is issued to the cutting contractor',
-        ],
-        !!c.notes?.trim() && ['Note', c.notes.trim(), "The order's note, or typed in the order's details"],
-      ]),
-    },
-    {
-      title: atCutting ? 'Cutting plan' : step ? 'This stage' : 'Quantities',
-      facts: facts([
-        // Who does it, only when that is not just the stage's own name.
-        !!step && !!holder && key(holder) !== key(step.name) && ['Done by', `${holder}${step.execution === 'OUTSOURCED' ? ' · outside unit' : ''}`, "The stage's outside unit, contractor or department, from the routing"],
-        // The tiles above give the order qty and the cut at cutting; elsewhere they give the stage's own figures.
-        !atCutting && ['Order qty', `${pcs(d.line?.totalQty ?? 0)} pcs`, "This colour's pieces on the order"],
-        !atCutting && ['Cut', `${pcs(cut)} pcs`, 'Pieces cut so far, from the cutting sheet'],
-        ['Fabric needed', c.meters != null ? `${num(c.meters, 3)} ${fabricUnit || 'm'}${c.average != null ? ` · ${num(c.average, 4)} ${fabricUnit || 'm'} a piece` : ''}` : '—', "The BOM's fabric for one piece (with its wastage) × this colour's pieces"],
-        ['Ratio', c.ratio ? c.ratio.replace(/\s+/g, ' · ') : '—', "This colour's sizes in their smallest whole ratio, from the order"],
-      ]),
-    },
-  ]
+  }
+  const groups = workCardGroups(d, { step, fabricCodes, fabricUnit, fabricColours })
   return (
     <Section
       icon={FileText}
@@ -204,12 +99,12 @@ export function SheetHeader({
           <div key={g.title} className={cn('min-w-0', i > 0 && 'md:pl-6', i < groups.length - 1 && 'md:pr-6')}>
             <p className="text-muted-foreground mb-2.5 text-xs font-semibold uppercase tracking-wide">{g.title}</p>
             <dl className="space-y-2 text-sm">
-              {g.facts.map(([label, value, source]) => (
-                <div key={label} className="grid grid-cols-[9.5rem_minmax(0,1fr)] items-baseline gap-3" title={source ? `${label}: ${source}` : undefined}>
-                  <dt className="text-muted-foreground">{label}</dt>
+              {g.facts.map((f) => (
+                <div key={f.label} className="grid grid-cols-[9.5rem_minmax(0,1fr)] items-baseline gap-3" title={`${f.label}: ${f.source}`}>
+                  <dt className="text-muted-foreground">{f.label}</dt>
                   {/* Cut short to fit, in full on hover. */}
-                  <dd className="text-foreground truncate font-medium" title={typeof value === 'string' ? value : undefined}>
-                    {value}
+                  <dd className="text-foreground truncate font-medium" title={f.empty ? undefined : f.value}>
+                    {shownValue(f)}
                   </dd>
                 </div>
               ))}

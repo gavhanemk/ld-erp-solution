@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useEffect, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState } from 'react'
 import { useParams, useSearchParams } from 'next/navigation'
 import { api, ApiError } from '@/lib/api'
 import {
@@ -22,7 +22,9 @@ import {
 } from '@/components/print/StoreSheet'
 import { HAIR, LINE } from '@/components/print/doc'
 import { sheetRows } from '@/components/production/floor/StageSheet'
-import { isCheck, lotOf, refNo, type JobCardDetail } from '@/components/production/floor/types'
+import { isCheck, refNo, type JobCardDetail } from '@/components/production/floor/types'
+import { cardFabrics, workCardGroups, type CardFabric, type CardPrep, type WorkCardFact, type WorkCardGroup } from '@/components/production/floor/workCardFacts'
+import { CuttingIssueSheet, type IssueSheetData } from './CuttingIssueSheet'
 
 interface Payload {
   company: Record<string, string | null>
@@ -59,10 +61,15 @@ function Facts({ items }: { items: Array<[string, React.ReactNode, boolean?] | n
  * Laid out like the purchase order (27 Nov 2026): the department the sheet is
  * for in the "To," block with the order's facts under it and the sheet's
  * number, date and references beside it, the lay or the stage in a band.
+ *
+ * At cutting it is the sheet of an issue to a cutting contractor while one is with them (24 Dec 2026, the owner:
+ * "can't we keep one standard doc" — the lay sheet folded in): `?issue=` says which, else the first still with its
+ * cutter, and several are picked from above the sheet. With none, the department's own sheet, as before.
  */
 function Sheet() {
   const { id } = useParams<{ id: string }>()
-  const stepId = useSearchParams().get('step') ?? ''
+  const params = useSearchParams()
+  const stepId = params.get('step') ?? ''
   const [data, setData] = useState<Payload | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -72,6 +79,44 @@ function Sheet() {
       .then((res) => setData(res.data))
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not open that sheet.'))
   }, [id, stepId])
+  // The order's fabrics, as the cutting sheet on screen reads them: the fabric's code and colour on the paper too.
+  const [prep, setPrep] = useState<CardPrep<CardFabric> | null>(null)
+  const moId = data?.detail.mo.id
+  useEffect(() => {
+    if (!moId) return
+    let on = true
+    api
+      .get<{ data: CardPrep<CardFabric> }>(`/production/orders/${moId}/cutting`)
+      .then((r) => on && setPrep(r.data))
+      .catch(() => on && setPrep(null))
+    return () => {
+      on = false
+    }
+  }, [moId])
+
+  // The issue the cutting sheet is for: the one asked for, else the first still with its cutter.
+  const [pick, setPick] = useState(params.get('issue') ?? '')
+  const openIssues = useMemo(
+    () => (data?.detail.cuttings ?? []).filter((x) => !x.receiptOfId && !x.layGroup && (x.status === 'PENDING' || x.status === 'IN_PROGRESS')),
+    [data],
+  )
+  const atCuttingStep = data ? (data.detail.steps.find((s) => s.id === stepId) ?? data.detail.steps[0])?.kind === 'CUTTING' : false
+  const chosen = atCuttingStep ? (openIssues.find((x) => x.id === pick) ?? openIssues[0] ?? null) : null
+  const chosenId = chosen?.id ?? null
+  const [issueSheet, setIssueSheet] = useState<(IssueSheetData & { id: string }) | null>(null)
+  const [issueError, setIssueError] = useState<string | null>(null)
+  useEffect(() => {
+    if (!chosenId) return
+    let on = true
+    setIssueError(null)
+    api
+      .get<{ data: IssueSheetData }>(`/production/cards/lay-sheet/${chosenId}`)
+      .then((r) => on && setIssueSheet({ ...r.data, id: chosenId }))
+      .catch((err) => on && setIssueError(err instanceof ApiError ? err.message : 'Could not open that issue’s sheet.'))
+    return () => {
+      on = false
+    }
+  }, [chosenId])
 
   if (error) return <p style={{ padding: 48, color: INK }}>{error}</p>
   if (!data) return <p style={{ padding: 48, color: MUTED }}>Opening the sheet…</p>
@@ -85,31 +130,72 @@ function Sheet() {
   const next = step.next?.name ?? 'Finished goods'
   const number = data.series ?? refNo(c)
 
-  // The department the sheet is for, the order's facts under it; the sheet's
-  // own number, date and references beside it.
+  // The Work card details, read as the sheet on screen reads them (23 Dec 2026, the owner: "show only the details
+  // we have on work card details"): the style and its fabric under the department, the order beside it.
+  const atCutting = step.kind === 'CUTTING'
+  const fabric = atCutting ? cardFabrics(prep, d) : null
+  const groups = workCardGroups(d, { step, fabricCodes: fabric?.codes, fabricUnit: fabric?.unit, fabricColours: fabric?.colours })
+  const group = (key: WorkCardGroup['key']) => groups.find((g) => g.key === key)?.facts ?? []
+  // On paper a fact is its value only: an empty one is left blank to write in, and a day count would go stale.
+  const paper = (f: WorkCardFact) => (f.empty ? null : f.value)
+  const NUMBERS = new Set(['Work card', 'Buyer PO', 'Order no.', 'Project ID', 'Ref no.', 'Lot no.', 'Print / design'])
   const party: SheetParty = {
     heading: 'To,',
     name: `${step.department.name} department`,
     code: step.execution === 'OUTSOURCED' ? '(outside unit)' : null,
     lines: (
       <>
-        <PartyLine label="Order no." value={c.orderNo ?? c.so?.customerPORef ?? null} />
-        <PartyLine label="Description" value={c.description} />
-        <PartyLine label="Fabric quality" value={c.fabricQuality} />
-        <PartyLine label="Colour" value={d.line?.color ?? null} />
-        <PartyLine label="Print / design" value={c.designNo} mono />
-        <PartyLine label="Lot no." value={lotOf(d)?.lot ?? null} />
+        {group('style').map((f) => (
+          <PartyLine key={f.label} label={f.label} value={paper(f)} mono={NUMBERS.has(f.label)} />
+        ))}
       </>
     ),
     meta: [
       ['Sheet No', number, true],
       ['Date', shortDate(new Date()), true],
-      // The reference is the number when the department has no challan run yet.
-      !!data.series && ['Ref no.', refNo(c), true],
-      ['Project ID', c.projectId],
-      ['Mfg. order', d.mo.moNumber, true],
-      ['Work card', c.jobCardNumber, true],
+      // The manufacturing order is in the work card's own number (LDCM-2627-MO0001-JC1), so it is not said again.
+      ...group('order')
+        .filter((f) => f.label !== 'Manufacturing order')
+        .map((f): [string, React.ReactNode, boolean] => [f.label, paper(f), NUMBERS.has(f.label)]),
     ],
+  }
+
+  if (step.kind === 'CUTTING' && chosen) {
+    if (issueError) return <p style={{ padding: 48, color: INK }}>{issueError}</p>
+    if (!issueSheet || issueSheet.id !== chosen.id) return <p style={{ padding: 48, color: MUTED }}>Opening the sheet…</p>
+    // To the contractor it is issued to, under the issue's own number and date.
+    const issueParty: SheetParty = {
+      ...party,
+      name: issueSheet.cut.cutter ?? chosen.cutterName ?? 'Cutting department',
+      code: null,
+      meta: [['Sheet No', chosen.cutOrderNumber, true], ['Issued', shortDate(chosen.cutDate), true], ...party.meta.slice(2)],
+    }
+    const options =
+      openIssues.length > 1 ? (
+        <label style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '13px' }}>
+          This colour is with {openIssues.length} cutters, a sheet each:
+          <select value={chosen.id} onChange={(e) => setPick(e.target.value)} style={{ padding: '4px 8px', border: '1px solid #999', borderRadius: '6px' }} aria-label="Which issue">
+            {openIssues.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.cutOrderNumber} · {x.cutterName ?? 'Cutting'}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : undefined
+    return (
+      <CuttingIssueSheet
+        company={company}
+        title={data.template.title}
+        d={d}
+        issue={chosen}
+        sheet={issueSheet}
+        party={issueParty}
+        plan={<Facts items={group('plan').map((f) => [f.label, paper(f)])} />}
+        options={options}
+        footerNote={data.template.footerNote}
+      />
+    )
   }
 
   if (step.kind === 'CUTTING') {
@@ -195,16 +281,8 @@ function Sheet() {
         party={party}
         bands={[
           {
-            label: 'The lay',
-            body: (
-              <Facts
-                items={[
-                  ['Metres', c.meters != null ? qty(c.meters) : null],
-                  ['Average', c.average != null ? `${qty(c.average)} m a piece` : null],
-                  ['Ratio', c.ratio],
-                ]}
-              />
-            ),
+            label: 'Cutting plan',
+            body: <Facts items={group('plan').map((f) => [f.label, paper(f)])} />,
           },
         ]}
         columns={columns}

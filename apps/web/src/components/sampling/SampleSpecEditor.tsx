@@ -4,6 +4,7 @@ import { CheckCircle2, ChevronDown, Save, Send } from 'lucide-react'
 import type {
   SampleItemOption,
   SampleRequestStyle,
+  SampleRoundBom,
   SampleSpecContext,
   SampleSpecification,
 } from '@ld-erp/shared'
@@ -65,9 +66,16 @@ export function SampleSpecEditor({
   techPackShown = '',
   bomsById = {},
   makeBom,
+  saveBoms,
 }: {
   /** A round of typed lines made into Masters BOMs (MAKE_SAMPLE_BOM); the saved specification back. */
   makeBom?: () => Promise<SampleSpecification | null>
+  /**
+   * Saves the round's BOM list on its own (LD-547), so a BOM made or picked joins
+   * the round however unfinished the rest of the draft is; the saved
+   * specification back. Throws the server's refusal.
+   */
+  saveBoms: (boms: SampleRoundBom[]) => Promise<SampleSpecification | null>
   /** The Masters BOMs the request's rounds are made from (16 Dec 2026, part 2). */
   bomsById?: Record<string, SampleBomInfo>
   /** The newest tech pack made or uploaded (techPackRefFrom), shown in Round details. */
@@ -178,11 +186,15 @@ export function SampleSpecEditor({
     const result = await save(spec)
     if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
   }
-  // Saved with a change made elsewhere: the round's BOMs (16 Dec 2026, part 2).
-  const saveWith = async (next: SpecDraft) => {
-    setDraft(next)
-    const result = await save(toSpec(next))
-    if (result) setDraft((d) => fromSpec(result, { runSizeIds, previous: d, operations }))
+  // The round's BOMs saved on their own (LD-547): its rows come back built from them,
+  // and everything else typed and not saved yet stays as it is.
+  const changeBoms = async (boms: SampleRoundBom[]) => {
+    const result = await saveBoms(boms)
+    if (!result) return
+    setDraft((d) => {
+      const fresh = fromSpec(result, { runSizeIds, previous: d, operations })
+      return { ...d, boms: fresh.boms, lines: fresh.lines }
+    })
   }
 
   /*
@@ -245,7 +257,7 @@ export function SampleSpecEditor({
             {(draft.boms.length > 0 || !draft.lines.some(lineHasData)) && (
               <SampleBoms
                 draft={draft}
-                saveWith={saveWith}
+                changeBoms={changeBoms}
                 requestStyle={requestStyle}
                 bomsById={bomsById}
                 madeColours={draft.colours.filter((r) => Object.values(r.qty).some((q) => Number(q) > 0)).map((r) => r.colour)}
@@ -281,6 +293,7 @@ export function SampleSpecEditor({
                 hasBuyer={hasBuyer}
                 gaps={byTab.materials}
                 fromBom={draft.boms.length > 0}
+                bomsById={bomsById}
               />
             )}
           </div>

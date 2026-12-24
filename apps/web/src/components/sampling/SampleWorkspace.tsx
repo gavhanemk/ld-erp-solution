@@ -714,6 +714,12 @@ export function SampleWorkspace({
                     // The tech pack is made on the latest round, whichever round is shown.
                     post={(action, data, roundId) => post(action, data, roundId)}
                     onBusyChange={setFiling}
+                    onFilled={(updated) => {
+                      versionRef.current = updated.version
+                      setRequest(updated)
+                      // A Fill can write construction rows into the draft: its editor reopens as the server has it.
+                      setSpecEpoch((n) => n + 1)
+                    }}
                     held={dirty ? 'Save the technical draft first: the tech pack is made from the saved specification.' : ''}
                   />
                   <SampleStyleCard
@@ -805,6 +811,12 @@ export function SampleWorkspace({
                     makeBom={async () => {
                       const updated = await act('MAKE_SAMPLE_BOM', {})
                       return updated?.rounds.find((r) => r.id === round.id)?.specification ?? null
+                    }}
+                    // The BOM list on its own (LD-547): the rest of the draft, typed and
+                    // not saved, stays as it is and still shows as not saved.
+                    saveBoms={async (boms) => {
+                      const updated = await post('SAVE_DRAFT', { boms })
+                      return updated.rounds.find((r) => r.id === round.id)?.specification ?? null
                     }}
                     requestStyle={request.style}
                     onChooseStyle={() => setTab('Brief')}

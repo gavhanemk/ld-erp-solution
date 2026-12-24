@@ -142,8 +142,9 @@ export interface CrudOptions {
    * Adds to what the list and the detail send back, after reading — a value
    * worked out from another table that a relation cannot carry. Items use it
    * to send the GST rate their HSN code carries. Returns the rows to send.
+   * Given the request too, for what only some may see (a style's cost).
    */
-  afterRead?: (rows: Array<Record<string, unknown>>) => Promise<Array<Record<string, unknown>>>
+  afterRead?: (rows: Array<Record<string, unknown>>, req: AuthRequest) => Promise<Array<Record<string, unknown>>>
   /**
    * A check before a record is switched off — on DELETE, or an edit setting
    * isActive to false. Throws to refuse: "a routing still uses this process".
@@ -426,7 +427,7 @@ export function crudRouter(options: CrudOptions): Router {
 
     res.json({
       success: true,
-      data: afterRead ? await afterRead(rows) : rows,
+      data: afterRead ? await afterRead(rows, req) : rows,
       pagination: { page, limit, total, pages: Math.ceil(total / limit) || 1 },
     })
   })
@@ -434,7 +435,7 @@ export function crudRouter(options: CrudOptions): Router {
   router.get('/:id', canRead, async (req: AuthRequest, res) => {
     const row = await delegate().findUnique({ where: { id: req.params.id }, include })
     if (!row) throw new AppError(`${entityType} not found`, 404, 'NOT_FOUND')
-    res.json({ success: true, data: afterRead ? (await afterRead([row]))[0] : row })
+    res.json({ success: true, data: afterRead ? (await afterRead([row], req))[0] : row })
   })
 
   router.post('/', requirePermission(module, 'create'), async (req: AuthRequest, res) => {

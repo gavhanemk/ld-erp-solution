@@ -37,6 +37,11 @@ interface Props {
   itemLabels?: Record<string, { name: string; shade?: string; unit?: string; category?: string }>
   processLabels?: Record<string, string>
   disabled?: boolean
+  /**
+   * A separate BOM for some colours of a BOM (23 Dec 2026): the window opens on that BOM at once, to copy it for them,
+   * and its "a BOM like this exists" notice is not raised — that BOM is the one being split from, on purpose.
+   */
+  openOn?: string | null
 }
 /** Every colour a BOM is for, its first first: one style BOM covers several (8 Dec 2026). */
 const coloursOf = (b: Bom) => [...new Set([b.color ?? '', ...(b.colors ?? [])].filter((c) => c.trim()))]
@@ -49,16 +54,23 @@ const nameOf = (b: Bom) => `${b.style?.code ?? 'BOM'} · ${coloursOf(b).join(', 
  * window, so nothing is ever copied without being seen.
  */
 export const BomReusePanel = forwardRef<BomReuseHandle, Props>(function BomReusePanel(
-  { styleId, color, colours = [], lines, source, disabled, planCopy, target, onUseExisting },
+  { styleId, color, colours = [], lines, source, disabled, planCopy, target, onUseExisting, openOn },
   ref
 ) {
   const panelRef = useRef<HTMLElement>(null)
-  /** The window, and the BOM it opens on (a match), or none (the list). */
+  /** The window, and the BOM it opens on (a match, or the one a separate BOM is made from), or none (the list). */
   const [browse, setBrowse] = useState<{ open: boolean; id: string | null }>({ open: false, id: null })
   const [matches, setMatches] = useState<Match[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [dismissed, setDismissed] = useState(false)
+  const [dismissed, setDismissed] = useState(Boolean(openOn))
+  // Opened once, when the new BOM has its style and colours: the copy is matched to them.
+  const openedOn = useRef(false)
+  useEffect(() => {
+    if (!openOn || openedOn.current || !styleId || !colours.length) return
+    openedOn.current = true
+    setBrowse({ open: true, id: openOn })
+  }, [openOn, styleId, colours.length])
   const pendingSave = useRef<(() => void) | null>(null)
   const reviewed = useRef('')
   const checking = useRef(false)

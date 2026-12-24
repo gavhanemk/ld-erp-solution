@@ -20,8 +20,13 @@ import { numbersInUse } from './numberSeries'
  */
 export const BRAND_NUMBERED = new Set(['SO', 'QT', 'MO'])
 
-/** A document prefix: letters and digits, short enough that the number stays within 16 characters. */
-export const DOC_PREFIX_PATTERN = /^[A-Z0-9]{1,6}$/
+/**
+ * A document prefix: at most 4 letters (24 Dec 2026, the owner), so an MO number — LDCM-2627-MO0001, the longest
+ * a brand numbers — stays within the 16 characters a document number may have.
+ */
+export const DOC_PREFIX_PATTERN = /^[A-Z]{1,4}$/
+/** Said wherever a prefix is refused. */
+export const DOC_PREFIX_RULE = 'A document prefix is at most 4 letters (such as LDCM), so an MO number like LDCM-2627-MO0001 stays within 16 characters.'
 
 /**
  * A manufacturing order's own number carries "MO" straight before its

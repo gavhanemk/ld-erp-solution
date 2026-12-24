@@ -83,6 +83,7 @@ export const navItems: NavItem[] = [
       { label: 'Agents & Brokers', href: '/masters/brokers' },
       { label: 'Salespersons', href: '/masters/salespersons' },
       { label: 'Departments', href: '/masters/departments' },
+      { label: 'Employees', href: '/masters/employees' },
       { label: 'Routing Masters', href: '/masters/processes', also: ['/masters/workstations', '/masters/contractors', '/masters/job-work-rates'] },
       { label: 'Loss Reasons', href: '/masters/loss-reasons' },
       { label: 'Extra Charges', href: '/masters/charges' },

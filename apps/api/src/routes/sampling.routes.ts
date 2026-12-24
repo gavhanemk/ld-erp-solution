@@ -19,12 +19,17 @@ import {
   sendCells,
 } from '@ld-erp/shared'
 import { getPrintHeader } from '../lib/printData'
+import { getReaderConfig } from '../lib/aiConfig'
 import { saveTechPackDraft, techPackView } from '../services/sampleTechPack.service'
+import { latestRead, readTechPack } from '../services/techPackReader/read'
+import { fillFromRead, planOfRead, saveChecklist, techPackPlanSchema } from '../services/techPackReader/fill'
 import {
   createSampleSchema,
   sampleActionSchema,
   sampleAttachmentListSchema,
   techPackDraftSchema,
+  techPackChecklistSchema,
+  techPackFillSchema,
   sampleItemSearchSchema,
   sampleMaterialBatchSchema,
   sampleStepDoneSchema,
@@ -148,9 +153,11 @@ function withoutAmounts<E extends { action: string; detail: unknown }>(e: E, lab
   if (e.action === 'STEP_LABOUR') delete data.note
   return { ...e, detail: { ...detail, data } }
 }
-router.get('/lookups', async (_req, res) =>
-  res.json({ success: true, data: await prisma.$transaction(sampleLookups, T) })
-)
+router.get('/lookups', async (_req, res) => {
+  const [lookups, reader] = await Promise.all([prisma.$transaction(sampleLookups, T), getReaderConfig()])
+  // Whether Files offers Read: the reader is switched on and has a key to read with. Only that, never the key.
+  res.json({ success: true, data: { ...lookups, readerOn: reader.enabled && !!reader.apiKey } })
+})
 /** The company's letterhead for the tech pack's pages, with Sampling rights (the purchase one needs Purchase). */
 router.get('/print-header', async (_req, res) =>
   res.json({ success: true, data: await getPrintHeader('STP') })
@@ -708,6 +715,77 @@ router.put(
       T
     )
     res.json({ success: true, data: { draft } })
+  }
+)
+/**
+ * Reading a buyer's tech pack file with an AI model (LD-550). Read, and Read
+ * again, is a POST: each press is one paid call and keeps one new row. The
+ * newest read of the file is a GET, which costs nothing, so opening it again
+ * is free.
+ */
+router.post(
+  '/:id/attachments/:attachmentId/reads',
+  requirePermission('sampling', 'edit'),
+  async (req: AuthRequest, res) => {
+    const data = await readTechPack(req.params.id, req.params.attachmentId, req.user!)
+    res.status(201).json({ success: true, data })
+  }
+)
+router.get('/:id/attachments/:attachmentId/reads/latest', async (req, res) => {
+  res.json({ success: true, data: await latestRead(req.params.id, req.params.attachmentId) })
+})
+/**
+ * Filling the sample from a kept read (LD-550). The plan is the review list as
+ * the database has it now, so the screen and Fill always agree. Fill writes the
+ * ticked values into the request, the latest round's specification and the tech
+ * pack form in one transaction, under the request's lock, and audits each sample
+ * action like `/:id/actions` does. The checklist's ticks are kept on the read.
+ */
+router.post('/:id/tech-pack-reads/:readId/plan', async (req, res) => {
+  const d = techPackPlanSchema.parse(req.body)
+  const data = await prisma.$transaction((tx) => planOfRead(tx, req.params.id, req.params.readId, d.techPackStart), T)
+  res.json({ success: true, data })
+})
+router.post(
+  '/:id/tech-pack-reads/:readId/fill',
+  requirePermission('sampling', 'edit'),
+  async (req: AuthRequest, res) => {
+    const d = techPackFillSchema.parse(req.body)
+    const after: SampleAfterCommit = { removeObjects: [] }
+    const done = await prisma.$transaction(
+      (tx) => fillFromRead(tx, req.params.id, req.params.readId, d, req.user!, after),
+      T
+    )
+    for (const path of after.removeObjects) await removeObject(path).catch(() => {})
+    // Each sample action the Fill ran is audited as `/:id/actions` audits it.
+    for (const ran of done.ran)
+      await writeAuditLog(req, {
+        module: 'sampling',
+        action: 'UPDATE',
+        entityType: 'SampleRequest',
+        entityId: done.request.id,
+        after: { version: ran.version, action: ran.action, roundId: ran.roundId },
+      })
+    await writeAuditLog(req, {
+      module: 'sampling',
+      action: 'UPDATE',
+      entityType: 'SampleTechPackRead',
+      entityId: done.read.id,
+      after: {
+        appliedCount: Array.isArray(done.read.applied) ? done.read.applied.length : 0,
+        attachmentId: done.read.attachmentId,
+      },
+    })
+    res.json({ success: true, data: { request: visible(done.request, req), read: done.read } })
+  }
+)
+router.put(
+  '/:id/tech-pack-reads/:readId/checklist',
+  requirePermission('sampling', 'edit'),
+  async (req: AuthRequest, res) => {
+    const d = techPackChecklistSchema.parse(req.body)
+    const data = await prisma.$transaction((tx) => saveChecklist(tx, req.params.id, req.params.readId, d.done), T)
+    res.json({ success: true, data })
   }
 )
 router.get('/:id/attachments', async (req, res) => {

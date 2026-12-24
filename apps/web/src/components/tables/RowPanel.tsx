@@ -20,11 +20,14 @@ export function RowPanel({
   title,
   /** The right-hand note: "4 lines on PO-0006", and the like. */
   note,
+  /** A bar under the strip that stays put while the rows scroll: a style's colour search and filters. */
+  toolbar,
   children,
 }: {
   icon: LucideIcon
   title: string
   note?: string
+  toolbar?: React.ReactNode
   children: React.ReactNode
 }) {
   return (
@@ -34,6 +37,7 @@ export function RowPanel({
         <h4 className="text-foreground text-[11px] font-semibold">{title}</h4>
         {note && <span className="text-muted-foreground ml-auto text-[10px]">{note}</span>}
       </div>
+      {toolbar && <div className="border-border border-b px-3 py-1.5">{toolbar}</div>}
       <div className="max-h-[22rem] overflow-y-auto">{children}</div>
     </div>
   )

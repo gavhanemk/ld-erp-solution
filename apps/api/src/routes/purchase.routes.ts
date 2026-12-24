@@ -44,6 +44,7 @@ import {
   stepBackPurchaseOrderNumber,
 } from '../lib/numberSeries'
 import { ITEM_SHADE, assertInHouseBrand, itemShadeText } from '../lib/fabric'
+import { outsideBrand } from '../lib/outsideBrand'
 import { DOC_RULES, priceNote, notedQtyByGrnLine, syncBillAdjustments } from '../services/purchaseNote.service'
 import { syncEnquiryStatus } from '../services/purchaseEnquiry.service'
 import { amountInWords, getPrintHeader } from '../lib/printData'
@@ -287,6 +288,8 @@ const createSchema = z.object({
   terms: z.string().max(4000).optional().nullable(),
   // The in-house brand the purchase is for; blank for a common purchase.
   brandId: z.string().optional().nullable(),
+  // The customer's brand it is bought for (Masters → Outside Brands), a reference only.
+  outsideBrandId: z.string().optional().nullable(),
   lines: z.array(lineSchema).min(1, 'An order needs at least one line'),
 })
 
@@ -321,6 +324,7 @@ const poInclude = {
   deliveryWarehouse: { select: { id: true, name: true, address: true } },
   deliveryCustomer: { select: { id: true, name: true, code: true, gstin: true } },
   brand: { select: { id: true, name: true } },
+  outsideBrand: { select: { id: true, name: true } },
   createdBy: { select: { id: true, name: true } },
   approvedBy: { select: { id: true, name: true } },
   // A count, not the rows. The list only needs to say whether an order has
@@ -1584,6 +1588,8 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
 
     // The in-house brand the purchase is for: a reference on the order only.
     const brand = await assertInHouseBrand(tx, data.brandId)
+    // And the customer's brand it is for, if any: a reference too, never in the number.
+    const outside = data.outsideBrandId ? await outsideBrand(tx, data.outsideBrandId) : null
 
     const charges = await resolveCharges(tx, data.charges ?? [], { canOverride: userCan(req.user, 'masters', 'edit') })
 
@@ -1640,6 +1646,7 @@ router.post('/orders', requirePermission(MODULE, 'create'), async (req: AuthRequ
         notes: data.notes ?? null,
         terms: data.terms ?? null,
         brandId: brand?.id ?? null,
+        outsideBrandId: outside?.id ?? null,
         createdById: req.user!.id,
         charges: { create: priced.chargeRows },
         lines: {
@@ -1804,6 +1811,7 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
     ...(data.notes !== undefined ? { notes: data.notes ?? null } : {}),
     ...(data.terms !== undefined ? { terms: data.terms ?? null } : {}),
     ...(data.brandId !== undefined ? { brandId: data.brandId || null } : {}),
+    ...(data.outsideBrandId !== undefined ? { outsideBrandId: data.outsideBrandId || null } : {}),
   }
 
   // Sent to a customer by a header-only edit: a sample's material still has to come here.
@@ -1817,6 +1825,8 @@ router.patch('/orders/:id', requirePermission(MODULE, 'edit'), async (req: AuthR
 
   const after = await prisma.$transaction(async (tx) => {
     if (data.brandId) await assertInHouseBrand(tx, data.brandId)
+    // Checked only when changed, so an order whose outside brand was switched off since still saves.
+    if (data.outsideBrandId && data.outsideBrandId !== before.outsideBrandId) await outsideBrand(tx, data.outsideBrandId)
     if (data.lines) {
       // The delivery address is resolved again rather than carried over from
       // when the order was first raised, as a customer may have been picked or

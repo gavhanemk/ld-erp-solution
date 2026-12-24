@@ -213,7 +213,7 @@ The rule: **Sampling reads other modules' masters and writes only through their 
 
 2. **Before every PR, and each morning:**
    - `git fetch origin`, then rebase on `origin/main`;
-   - run all 18 checks;
+   - run all 20 check sets (the 18 in the loop below, and the two tech pack reader checks in §9);
    - for every other open branch, check `git merge-tree --write-tree --name-only --no-messages <yours> <theirs>`, and name any overlap in the PR text.
 3. **Migrations:**
    - Create one by writing the SQL file by hand (additive and nullable where possible). **Never** `prisma migrate dev`, `db push`, `migrate reset` or `prisma format`, and never point a shadow database at the real one.
@@ -275,20 +275,20 @@ These were applied to live on 16 Dec 2026, before the PR. A backup was taken fir
 
 **Deferred small issues (safe to pick up)**
 
-*Sample BOM*
-1. Two BOMs covering the same colour with the same item fail the draft save with "Line N" (`DUPLICATE_MATERIAL`) before the plainer "in two BOMs" message. "Make a BOM" presets every colour once all are covered.
-2. A row's expected rate stops following the BOM's rate after the first build.
-3. In a one-colour round, rows are "every colour"; adding a second colour re-keys them and loses their settings.
-4. `MAKE_SAMPLE_BOM`:
-   - can write zero-quantity lines;
-   - sets no header `totalCost`;
-   - doesn't check for a version clash;
-   - writes no Masters audit row;
-   - some typed settings don't carry over;
-   - lines for a 0-piece colour are dropped silently.
-5. A size-run change doesn't check draft BOMs' per-size quantities.
-6. If the form's copy-then-save fails, an unused next version is left behind. A new BOM joins the round only through a draft save.
-7. The handover message for an inactive own BOM says "Pick an approved BOM".
+*Sample BOM* — items 1–7 fixed in LD-547 (22 Dec 2026). Each has a check in `tools/check-sample-bom.cjs`.
+1. ~~Two BOMs covering the same colour fail the draft save with "Line N".~~ The draft saves; release names the colour ("White is in two BOMs"). Rows built from BOMs are left out of `repeatedBomLines`. "Make a BOM" presets only the colours with no BOM yet, so with every colour covered the colours are picked.
+2. ~~A row's expected rate stops following the BOM's rate.~~ A row's expected rate is its BOM line's rate whenever the line has one (Masters saves a missing rate as 0). A typed rate stands only where the line has none. The rate box is read only for such rows, and `bomsById` lines carry `rated` (not the rate).
+3. ~~Adding a second colour loses the row settings.~~ A row whose colour scope changes ("every colour" ↔ one colour) is found again and keeps its id and settings. A row it splits into keeps source and remarks, but not a quantity typed for the whole.
+4. ~~`MAKE_SAMPLE_BOM` gaps.~~ It now:
+   - refuses lines with no quantity, naming them;
+   - prices and costs the BOM with `bom.service` (header total and cost per piece);
+   - picks a version no BOM of any of its colours has, under Masters' lock;
+   - writes the Masters audit rows;
+   - keeps every typed setting on every row its BOMs give;
+   - warns, naming them, when lines for a 0-piece colour are left out.
+5. ~~A size-run change ignores draft BOMs.~~ `UPDATE_STYLE` follows the Masters rules: the run stays while a live BOM gives quantities by size (`STYLE_SIZE_RUN_IN_USE`), and a colour stays while a live BOM is for it (`STYLE_COLOUR_IN_USE`).
+6. ~~Copy-then-save leaves a version behind; a BOM joins only through a draft save.~~ The BOM form saves a new version in one call: create with `copiedFromId`, which either makes it or refuses it whole. Masters' create now treats an explicit `null` routing or base size as "none". A BOM joins the round by saving the BOM list alone (`SAVE_DRAFT {boms}`), so the rest of the draft stays as typed. The BOM panel offers the style's BOMs that are on no round ("Already in Masters for this style").
+7. ~~"Pick an approved BOM" for an obsolete own BOM.~~ Handover now says "White was made from v1.0, which is obsolete in Masters now…", or that it was deleted.
 
 *Part 1*
 8. Linking style B straight over style A leaves the grid empty.
@@ -301,3 +301,35 @@ These were applied to live on 16 Dec 2026, before the PR. A backup was taken fir
 13. Thumbnails load the full-size picture.
 14. Logo placement with a long address.
 15. Accessibility labels on a few tech pack controls.
+
+---
+
+## 9. Tech pack reader (LD-550)
+
+**What it does.** **Read**, beside a PDF, JPG or PNG in a request's Files, sends the file to an AI model through OpenRouter. A review window lists what the model read, each with its page. The merchandiser ticks what to keep and presses **Fill**. Read only stores the answer (`sample_tech_pack_reads`, every read kept); nothing reaches the sample until Fill.
+- **Fill writes typed fields only**, in one transaction through `UPDATE_REQUEST`, `SAVE_DRAFT` and `saveTechPackDraft`, so each keeps its own checks: the request (style ref, season, garment type on an exact Dropdown Lists match, brief added to), the specification (construction rows merged by area, wash notes) and the tech pack (cover description, artwork, labels, quality notes).
+- **Tick rule:** an empty field starts ticked, the same value is greyed, a different one starts unticked and is replaced only when ticked. Nothing is removed.
+- **Masters values** (colours, sizes, measurements, materials, buyer, brand, a garment type not in Dropdown Lists) are only listed as a checklist, with their ticks kept on the read. They are never written.
+
+**Where the code is**
+- Shared: `techPackReading.ts` (what the model returns, the prompt, `checkReading`, `parseModelText`, `READ_LIMITS`) and `techPackFill.ts` (`planFill`, `applyFill`; the screen and the server use the same plan).
+- API: `lib/aiConfig.ts` (`getReaderConfig`, `saveReaderConfig`); `services/techPackReader/` (`models.ts` the Auto pick, `read.ts` the read, `fill.ts` Fill and the checklist); `routes/settings.routes.ts` (`/settings/ai/reader`); `routes/sampling.routes.ts` (`/:id/attachments/:attachmentId/reads`, `…/reads/latest`, `/:id/tech-pack-reads/:readId/plan|fill|checklist`, and `readerOn` on `/lookups`).
+- Web: `settings/TechPackReaderCard.tsx` (Settings → Assistant); `sampling/techPack/TechPackReadWindow.tsx` and `TechPackReadRows.tsx`; `SampleFiles.tsx` adds Read through a new optional `actions` prop on `purchase/AttachmentsBox.tsx` (a shared file).
+- Permissions: Read, Fill and ticks need `sampling:edit`; the Settings card needs Settings view or edit.
+- Built in: files up to 20 MB, `max_tokens` 8000, 150 s limit, `data_collection: 'deny'`, `maxRetries: 0` (one press, one charge). The OpenRouter key is never returned, logged or audited.
+
+**Settings and env**
+- `app_settings` keys, kept apart from the chat's so the two never mix: `ai.openrouterApiKey` (printable, no spaces, trimmed on save), `ai.techPackModel` (a model id or `auto`), `ai.techPackAutoModel` (what Auto last picked, with its time), `ai.techPackEnabled` (on by default).
+- A reading model reads PDFs and pictures with strict JSON and costs no more than $5 per million input tokens; `:batch` variants (queued, so slow) and moving `~…-latest` names are never on the list.
+- Auto is low cost and fast (the owner, 23 Dec 2026): of the reading models at no more than $0.50 per million input tokens, it takes the first of `AUTO_TRIED_MODELS` in `models.ts` that is listed (Gemini 3.1 Flash Lite, then Gemini 3.5 Flash Lite, then GPT-6 Luna: tried on the real Vhagar tech pack at about 3 s and $0.003 a read; the trial is written up there). With none of them listed, it keeps the faster half by OpenRouter's `throughput-high-to-low` order and takes the top-ranked of those by `intelligence-high-to-low`. Without the speed order it takes the top-ranked cheap one. It looks again after 24 hours, or at once if the kept answer is one Auto would no longer take. Pinning a model overrides it and may be any reading model, for a stronger reader: the pin is used as it is when OpenRouter's list cannot be reached, and Auto is used if the list is reached and no longer holds it.
+- Env, all optional: `OPENROUTER_API_KEY` (used only when no key is saved in Settings), `OPENROUTER_BASE_URL` (default `https://openrouter.ai/api/v1`) and `TECH_PACK_READ_TIMEOUT_MS` (default 150000). The last two are read once, at load.
+
+**Checks.** `check-tech-pack-reader-pure.cjs` (no database) and `check-tech-pack-reader.cjs` (local `lderp_sampling` plus a stub OpenRouter it starts itself, pointed at by the two env vars above). **No check calls the real OpenRouter or uses a real key.** Run both along with the 18 sets above: 20 sets in all. The reader check accepts only the database on port 55439, not the scratch copy, and puts back the reader's saved settings (a key typed into the pilot, say) when it finishes.
+
+**Migration.** `20261223120000_sample_tech_pack_reads` is one new, empty, additive table. Apply it to live **before** the merge, backup first (§6). A local `migrate diff` also shows three older drift items in tables this PR never touched (the `grn_lines.packQtys` default and the foreign keys `purchase_order_lines.shortClosedById` and `supplier_payments.reversedById`): on live, look only at the `sample_tech_pack_reads` lines.
+
+**Small items left for later**
+1. Two presses can make two paid reads: the window disables Read while one runs, the server does not. A 20 MB file also takes about 100 MB of memory while it is sent, and concurrent reads are not capped.
+2. OpenRouter's model list is fetched again on every Settings open, save and Check, and on every read with a pinned model. A short in-memory cache would do.
+3. `/lookups` waits for `getReaderConfig` inside `Promise.all`; if that throws, the Sampling page returns 500. Add `.catch(() => false)`.
+4. Edges in cleaning the answer: `parseModelText` fails when prose with braces comes before unfenced JSON; a nearly full brief can gain a few stray characters.

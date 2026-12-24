@@ -31,7 +31,7 @@ async function storageLink(linkBasePath: string, f: PreviewFile) {
 }
 
 /** A picture or PDF's bytes as a page-local address, under its safe type; the caller frees it. */
-async function localCopy(linkBasePath: string, f: PreviewFile) {
+export async function localCopy(linkBasePath: string, f: PreviewFile) {
   const got = await fetch(await storageLink(linkBasePath, f))
   if (!got.ok) throw new Error(`${f.fileName} could not be read. Try again.`)
   return URL.createObjectURL(new Blob([await got.arrayBuffer()], { type: safeType(f) }))

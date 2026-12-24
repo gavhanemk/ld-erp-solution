@@ -61,6 +61,7 @@ model SampleRequest {
   closeOuts   SampleCloseOut[]
   charges     SampleCharge[]
   techPacks   SampleTechPack[]
+  techPackReads SampleTechPackRead[]
   @@index([state, createdAt])
   @@index([styleId])
   @@index([deletedAt])
@@ -291,6 +292,33 @@ model SampleTechPack {
   @@map("sample_tech_packs")
 }
 
+/// One AI read of a buyer's tech pack file (LD-550). Every read is kept, so it
+/// can be opened again for free and set beside what the person accepted: `result`
+/// is the checked answer, `applied` what Fill wrote (each value with its target
+/// and the value it replaced). Read again adds a row; a read is filled once.
+/// A file's reads go when the file is detached, and a request's when it is deleted.
+model SampleTechPackRead {
+  id            String           @id @default(cuid())
+  requestId     String
+  request       SampleRequest    @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  attachmentId  String
+  attachment    SampleAttachment @relation(fields: [attachmentId], references: [id], onDelete: Cascade)
+  model         String
+  result        Json
+  checklistDone Json             @default("[]")
+  applied       Json?
+  costUsd       Decimal?         @db.Decimal(10, 6)
+  seconds       Int
+  readById      String
+  readByName    String
+  createdAt     DateTime         @default(now())
+  appliedAt     DateTime?
+  appliedByName String?
+  @@index([requestId])
+  @@index([attachmentId, createdAt])
+  @@map("sample_tech_pack_reads")
+}
+
 /// Sample pieces sent to the buyer on a Sample Delivery Challan (the SDC
 /// series): which colours and sizes, how and to whom (DISPATCH). Samples are
 /// not stock and not a sale: nothing moves and nothing is billed. Cancelled
@@ -483,6 +511,8 @@ model SampleAttachment {
   createdAt    DateTime @default(now())
   /// A made tech pack version that keeps this file (never removed while it does).
   techPack     SampleTechPack?
+  /// The AI reads of this file; they go when it is detached.
+  reads        SampleTechPackRead[]
   @@index([requestId])
   @@index([roundId])
   @@map("sample_attachments")
@@ -1131,7 +1161,9 @@ model Brand {
   inHouseStyles       Style[]          @relation("StyleInHouseBrand")
   costCentre          CostCentre?
   purchaseOrders      PurchaseOrder[]  @relation("PurchaseOrderBrand")
-  stockRows           StockLedger[]        @relation("StockLedgerBrand")
+  /// Purchase orders bought for this customer's brand (an Outside Brand): a reference only.
+  outsideBrandPOs     PurchaseOrder[]  @relation("POOutsideBrand")
+  stockRows          StockLedger[]        @relation("StockLedgerBrand")
   stockHolds          StockReservation[]   @relation("ReservationBrand")
   stockPackages       StockPackage[]       @relation("PackageBrand")
   garments            Garment[]            @relation("GarmentBrand")
@@ -3220,6 +3252,11 @@ model PurchaseOrder {
   /// effect yet; the multi-brand allocation will earmark what arrives to it.
   brandId String?
   brand   Brand?  @relation("PurchaseOrderBrand", fields: [brandId], references: [id], onDelete: SetNull)
+  /// The customer's brand the purchase is for (Masters → Outside Brands), a
+  /// reference only beside the in-house brand (23 Dec 2026). Optional; the
+  /// order's number never comes from it.
+  outsideBrandId String?
+  outsideBrand   Brand?  @relation("POOutsideBrand", fields: [outsideBrandId], references: [id], onDelete: SetNull)
 
   @@index([deletedAt])
   @@index([brandId])
@@ -5608,12 +5645,19 @@ model CuttingOrder {
   /// 2026-12-15-opening-wip-on-floor-design.md §7): a cutting order in name only, so its bundles
   /// keep the required cutting link; it cuts nothing and its pieces are never costed as fabric.
   isOpening       Boolean            @default(false)
+  /// A batch of cut pieces received against an issue to a cutting contractor (the owner, 23 Dec 2026):
+  /// the issue it came back against, which stays open with what is still to come. Empty on the issue
+  /// itself and on a cutting received in one go.
+  receiptOfId     String?
+  receiptOf       CuttingOrder?      @relation("CuttingReceipts", fields: [receiptOfId], references: [id])
+  receipts        CuttingOrder[]     @relation("CuttingReceipts")
 
   bundles   ProductionBundle[]
   wipEvents WipEvent[]         @relation("CuttingEvents")
   layRolls  CuttingLayRoll[]
 
   @@index([layGroup])
+  @@index([receiptOfId])
   @@map("cutting_orders")
 }
 
@@ -6055,6 +6099,9 @@ model WipEvent {
   washLot        WashLot?              @relation(fields: [washLotId], references: [id], onDelete: Restrict)
   /// The bundle was scanned, not picked or typed.
   scanned        Boolean               @default(false)
+  /// How each bundle was added to the window it was saved from, by bundle id: SCANNED, PICKED (tapped on the
+  /// screen) or TYPED (24 Dec 2026). Shown in the bundle's history. Empty on events saved before.
+  addedHow       Json?
   /// The phone's clock when it was recorded; createdAt is the server's.
   capturedAt     DateTime?
   /// Entered from a paper card (docs/16 §22): the entry names the card and its version, the work date and who typed it.
@@ -6191,6 +6238,12 @@ model ProcessTransfer {
   /// Names as signed on the card.
   issuedBy       String?
   receivedBy     String?
+  /// Who handed the pieces over and who counted them in, picked from Masters → Employees (24 Dec 2026). The
+  /// names above stay as they were saved; the logged-in user is createdBy, apart from both.
+  issuedById     String?
+  issuedByEmployee Employee?        @relation("TransferIssuedBy", fields: [issuedById], references: [id], onDelete: SetNull)
+  receivedById   String?
+  receivedByEmployee Employee?      @relation("TransferReceivedBy", fields: [receivedById], references: [id], onDelete: SetNull)
   receivedAt     DateTime?
   vehicleNo      String?
   /// To an outside unit: transport and the e-way bill, as on a store challan. The check
@@ -6236,6 +6289,8 @@ model ProcessTransfer {
   @@index([toStepId, status])
   @@index([jobCardId])
   @@index([contractorId])
+  @@index([issuedById])
+  @@index([receivedById])
   @@map("process_transfers")
 }
 
@@ -6923,6 +6978,9 @@ model Employee {
 
   attendance     Attendance[]
   payrollRecords PayrollRecord[]
+  /// Floor hand-overs they made and counts they took (24 Dec 2026).
+  transfersIssued   ProcessTransfer[] @relation("TransferIssuedBy")
+  transfersReceived ProcessTransfer[] @relation("TransferReceivedBy")
 
   @@index([employeeCode])
   @@map("employees")

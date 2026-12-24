@@ -197,6 +197,20 @@ export async function actOnHandover(
       const existing = new Map<string, NonNullable<Awaited<ReturnType<typeof approvedBom>>>>()
       for (const b of chosen.filter((x) => x.bomId)) {
         const bom = await approvedBom(b.bomId!, b.colour)
+        // The BOM the colour was made from, since retired or removed in Masters: said so (LD-547).
+        if (!bom && b.bomId === ownBomOf(b.colour)) {
+          const own = await tx.bOM.findUnique({ where: { id: b.bomId! }, select: { version: true, status: true, isActive: true } })
+          if (!own)
+            fail(
+              `${b.colour} was made from a BOM that has since been deleted in Masters. Pick an approved BOM of ${style.code} for ${b.colour}, or make one from the sample.`,
+              'HANDOVER_BOM'
+            )
+          if (!own!.isActive || own!.status === 'OBSOLETE')
+            fail(
+              `${b.colour} was made from v${own!.version}, which is obsolete in Masters now. Restore it there as a new version and pick that, or pick an approved BOM of ${style.code} for ${b.colour}.`,
+              'HANDOVER_BOM'
+            )
+        }
         // A BOM for several colours (8 Dec 2026) is one of each colour's.
         if (!bom || (!bomColourless(bom) && !bomCovers(bom, b.colour)))
           fail(

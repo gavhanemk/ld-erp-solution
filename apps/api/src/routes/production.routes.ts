@@ -21,7 +21,7 @@ import { ensureJobCards, jobCardSchema, updateJobCard } from '../services/jobCar
 import { outsideBrand } from '../lib/outsideBrand'
 import { attachLateBoms, findBom, findDraftBom, materialPlan, MO_STAGES, moStages, orderForPlanning, PLANNABLE_ORDER_STATUSES, stageWhere, standardUseByColour, workStarted, type MoStage } from '../services/manufacturing.service'
 import { garmentTemplate } from '../services/openingStock.service'
-import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, updateCutterIssue } from '../services/cutting.service'
+import { breakupOf, cancelCutting, createCutting, cuttingPrep, cuttingSchema, cutterIssueDetailsSchema, piecesBeingSaved, stillWithCutter, updateCutterIssue } from '../services/cutting.service'
 import { applyRouting, routingProblem, stylesOfMo } from '../services/route.service'
 import floorRoutes from './productionFloor.routes'
 import washLotRoutes from './washLots.routes'
@@ -1823,7 +1823,7 @@ router.post('/cutting/:moId/lays', requirePermission(MODULE, 'create'), async (r
     success: true,
     message: saved.repeat
       ? `${cut.cutOrderNumber} was already saved: nothing more was recorded.`
-      : `${cut.cutOrderNumber}: ${cut.actualPieces.toLocaleString('en-IN')} pieces from ${saved.check!.rolls.length} ${saved.check!.rolls.length === 1 ? 'roll' : 'rolls'}${n ? `, tied into ${n} ${n === 1 ? 'bundle' : 'bundles'} — print the stickers` : ''}.`,
+      : `${cut.cutOrderNumber}: ${cut.actualPieces.toLocaleString('en-IN')} pieces from ${saved.check!.rolls.length} ${saved.check!.rolls.length === 1 ? 'roll' : 'rolls'}${n ? `, tied into ${n} ${n === 1 ? 'bundle' : 'bundles'} — print the stickers` : ''}.${await stillWithCutter(prisma, cut)}`,
     data: { ...cut, bundles: saved.bundles, check: saved.check, repeat: saved.repeat },
   })
 })

@@ -1,6 +1,6 @@
 'use client'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { FilePlus2, Paperclip, Shirt, UploadCloud } from 'lucide-react'
+import { FilePlus2, Paperclip, ScanText, Shirt, UploadCloud } from 'lucide-react'
 import { SAMPLE_MAX_FILES, emptyTechPackContent, type SampleAttachment } from '@ld-erp/shared'
 import { api, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
@@ -12,6 +12,7 @@ import { filesFullText } from './samplingFlow'
 import { styleColours, techPackChangedSince, techPackMaterials } from './techPackForm'
 import { techPackPrinted } from './techPackPages'
 import { TechPackWindow, type TechPackState } from './techPack/TechPackWindow'
+import { TechPackReadWindow, readableFile } from './techPack/TechPackReadWindow'
 import type { Lookups, SampleRequest } from './types'
 
 const LINKS = '/sampling/attachments'
@@ -36,6 +37,7 @@ export function SampleFiles({
   closedReason,
   post,
   onBusyChange,
+  onFilled,
   held = '',
 }: {
   request: SampleRequest
@@ -47,6 +49,8 @@ export function SampleFiles({
   closedReason: string
   post: (action: string, data: unknown, roundId?: string) => Promise<SampleRequest>
   onBusyChange: (busy: boolean) => void
+  /** The request a Fill from a read tech pack answered with: the page shows it in place of its own. */
+  onFilled: (request: SampleRequest) => void
   /** Why Make PDF waits: unsaved specification changes, which it would leave out. */
   held?: string
 }) {
@@ -63,6 +67,8 @@ export function SampleFiles({
   const [techPackOpen, setTechPackOpen] = useState(false)
   const [reloadPacks, setReloadPacks] = useState(0)
   const [madeNote, setMadeNote] = useState('')
+  // The file whose read is open (a tech pack read by an AI model, 22 Dec 2026).
+  const [reading, setReading] = useState<SampleAttachment | null>(null)
   useEffect(() => {
     let alive = true
     api
@@ -181,6 +187,14 @@ export function SampleFiles({
           besideZone={open ? createBlock : undefined}
           onOpen={(f) => setPreviewing(f)}
           leading={(f) => (isPicture(f) ? <FileThumb linkBasePath={LINKS} file={f} /> : null)}
+          // Read: only for a PDF, JPG or PNG, to whoever may edit, once the reader has a key. Opening it costs nothing.
+          actions={(f) =>
+            canEdit && lookups.readerOn && readableFile(f) ? (
+              <button type="button" className="btn-secondary h-7 gap-1 px-2 text-xs" onClick={() => setReading(f as SampleAttachment)}>
+                <ScanText size={13} /> Read
+              </button>
+            ) : null
+          }
           basePath="/sampling"
           linkBasePath={LINKS}
           recordId={request.id}
@@ -225,6 +239,19 @@ export function SampleFiles({
               setReloadPacks((n) => n + 1)
               setMadeNote(message)
             }}
+          />
+        )}
+        {reading && (
+          <TechPackReadWindow
+            request={request}
+            file={reading}
+            held={held}
+            onFilled={(updated) => {
+              // A Fill may start the tech pack's draft, which Create tech pack then offers to continue.
+              setReloadPacks((n) => n + 1)
+              onFilled(updated)
+            }}
+            onClose={() => setReading(null)}
           />
         )}
         {removing && (

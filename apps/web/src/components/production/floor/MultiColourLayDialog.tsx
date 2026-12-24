@@ -76,7 +76,20 @@ const newPart = (i: Issue): Part => {
   return { issueId: i.id, marker: '', perPly: Object.fromEntries(sizesOf(i).map((z) => [z.id, r[z.code.toUpperCase()] ? String(r[z.code.toUpperCase()]) : ''])), rows: [] }
 }
 
-export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: { moId: string; startIssueId: string; onClose: () => void; onSaved: (message: string, cuttingIds: string[]) => void }) {
+export function MultiColourLayDialog({
+  moId,
+  startIssueId,
+  onClose,
+  onSaved,
+  onBack,
+}: {
+  moId: string
+  startIssueId: string
+  onClose: () => void
+  onSaved: (message: string, cuttingIds: string[]) => void
+  /** Back to receiving only the colour it was opened from, in the same Receive cut window (23 Dec 2026). */
+  onBack?: () => void
+}) {
   const [issues, setIssues] = useState<Issue[]>([])
   const [loading, setLoading] = useState(true)
   const [parts, setParts] = useState<Part[]>([])
@@ -98,6 +111,28 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
   const scanBoxes = useRef<Record<string, HTMLInputElement | null>>({})
   const manager = can('production', 'approve')
 
+  // A colour's rolls handed over with its issue, listed to start with (23 Dec 2026): scanned once, at the
+  // store's issue, not again. Only into a colour with no rolls yet, and never a roll another colour lists.
+  const fillRolls = (issueId: string) =>
+    api
+      .get<{ data: Array<{ id: string; code: string }> }>(`/production/cutting-issues/${issueId}/rolls`)
+      .then((r) => {
+        if (!r.data.length) return
+        setParts((ps) =>
+          ps.map((p) =>
+            p.issueId === issueId && !p.rows.length
+              ? {
+                  ...p,
+                  rows: r.data
+                    .filter((x) => !ps.some((q) => q.rows.some((row) => row.packageId === x.id)))
+                    .map((x) => ({ packageId: x.id, code: x.code, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' })),
+                }
+              : p,
+          ),
+        )
+      })
+      .catch(() => {})
+
   useEffect(() => {
     api
       .get<{ data: Issue[] }>(`/production/cutting/${moId}/open-issues`)
@@ -107,6 +142,7 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
         if (start) {
           setParts([newPart(start)])
           setBundleSize(String(start.bundleSize ?? 20))
+          void fillRolls(start.id)
         }
       })
       .catch((err) => setError(err instanceof ApiError ? err.message : 'Could not read the colours with the cutter.'))
@@ -131,13 +167,16 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
   const issueOf = (id: string) => issues.find((i) => i.id === id)
   const on = (id: string) => parts.some((p) => p.issueId === id)
   // A colour added starts with the first colour's ratio and marker length (the owner, 14 Dec 2026).
-  const toggle = (i: Issue) =>
+  const toggle = (i: Issue) => {
+    const adding = !parts.some((p) => p.issueId === i.id)
     setParts((ps) => {
       if (ps.some((p) => p.issueId === i.id)) return ps.filter((p) => p.issueId !== i.id)
       const first = ps[0]
       const fresh = newPart(i)
       return [...ps, first ? { ...fresh, marker: first.marker, perPly: Object.fromEntries(Object.keys(fresh.perPly).map((id) => [id, first.perPly[id] ?? ''])) } : fresh]
     })
+    if (adding) void fillRolls(i.id)
+  }
   /** A colour laid to another marker than the first colour's: its marker length, or what a ply of it gives. */
   const differs = (p: Part) => {
     const first = parts[0]
@@ -191,7 +230,7 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
           setPreview(r.data)
           setError(null)
         })
-        .catch((err) => alive && setError(err instanceof ApiError ? err.message : 'Could not work the lay out.'))
+        .catch((err) => alive && setError(err instanceof ApiError ? err.message : 'Could not work it out.'))
         .finally(() => alive && setChecking(false))
     }, 400)
     return () => {
@@ -212,7 +251,7 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
       }
       const where = parts.find((p) => p.rows.some((r) => r.packageId === res.data.id))
       if (where) {
-        setScanErrors((e) => ({ ...e, [partId]: `${res.data.code} is already on this lay${where.issueId !== partId ? ` as ${issueOf(where.issueId)?.colour ?? 'another colour'}` : ''}.` }))
+        setScanErrors((e) => ({ ...e, [partId]: `${res.data.code} is already listed${where.issueId !== partId ? ` as ${issueOf(where.issueId)?.colour ?? 'another colour'}` : ''}.` }))
       } else {
         setParts((ps) => ps.map((p) => (p.issueId === partId ? { ...p, rows: [...p.rows, { packageId: res.data.id, code: res.data.code, plies: '', endBit: '', damage: '', damageReasonId: '', short: '' }] } : p)))
       }
@@ -231,7 +270,7 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
       const res = await api.post<{ message?: string; data: { parts: Array<{ cutId: string }> } }>(`/production/cutting/${moId}/lay-groups`, body)
       onSaved(res.message ?? 'Saved.', res.data.parts.map((p) => p.cutId))
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Could not save the lay.')
+      setError(err instanceof ApiError ? err.message : 'Could not save it.')
     } finally {
       setSaving(false)
     }
@@ -245,12 +284,12 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
   return (
     <FormFrame
       icon={Palette}
-      title="Lay of several colours"
+      title="Receive cut · several colours"
       subtitle={start ? `${start.style ?? ''} · from ${start.cutOrderNumber}${start.cutterName ? ` · ${start.cutterName}` : ''}` : undefined}
       width="max-w-6xl"
       primary={
         <button type="button" className="btn-primary" onClick={() => void save()} disabled={saving || blocked}>
-          {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save the lay{preview?.totals.pieces ? ` · ${pcs(preview.totals.pieces)} pcs` : ''}
+          {saving ? <Loader2 size={15} className="animate-spin" /> : <Boxes size={15} />} Save{preview?.totals.pieces ? ` · ${pcs(preview.totals.pieces)} pcs` : ''}
         </button>
       }
       footer={
@@ -258,6 +297,11 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
           <button type="button" className="btn-secondary" onClick={onClose} disabled={saving}>
             Cancel
           </button>
+          {onBack && (
+            <button type="button" className="btn-secondary" onClick={onBack} disabled={saving}>
+              Only this colour
+            </button>
+          )}
           {sheetIds.length > 0 && (
             <button
               type="button"
@@ -287,7 +331,7 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
       onClose={onClose}
       busy={saving}
     >
-      <Section icon={Layers} title="The lay">
+      <Section icon={Layers} title="Issue details">
         <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
           <label className="block">
             <span className="form-label">Cut on</span>
@@ -315,7 +359,7 @@ export function MultiColourLayDialog({ moId, startIssueId, onClose, onSaved }: {
         </div>
       </Section>
 
-      <Section icon={Palette} title="Colours on this lay">
+      <Section icon={Palette} title="Colours cut together">
         {loading ? (
           <p className="text-muted-foreground text-sm">Reading the colours with the cutter…</p>
         ) : (

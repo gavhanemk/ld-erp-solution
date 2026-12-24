@@ -1,5 +1,9 @@
 import type {
+  ChecklistItem,
+  FillPlan,
+  FillRow,
   MeasurementPointOption,
+  ReadFlag,
   SampleChargeKind,
   SampleCostSheet,
   SampleHandoverBom,
@@ -21,7 +25,10 @@ import type {
   SampleSpecification,
   StepExecution,
   StyleStage,
+  TechPackReading,
 } from '@ld-erp/shared'
+// The review window's own shapes (LD-550), from the shared plan and the reading: the rows come from the server.
+export type { ChecklistItem, FillPlan, FillRow, ReadFlag, TechPackReading }
 export interface Choice {
   id: string
   name: string
@@ -73,6 +80,28 @@ export interface Lookups {
   measurementPoints: MeasurementPointOption[]
   /** Masters → Dropdown Lists → Garment types in use, as the style form offers them (16 Dec 2026). */
   garmentTypes?: string[]
+  /** The tech pack reader is switched on and has a key: Files then offers Read (LD-550). Never the key itself. */
+  readerOn: boolean
+}
+/**
+ * A kept read of a tech pack file, as the server sends it (ReadView in the API's
+ * services/techPackReader/read.ts): the answer already checked, the checklist's
+ * ticks, and what Fill wrote once it has been pressed.
+ */
+export interface ReadView {
+  id: string
+  attachmentId: string
+  model: string
+  reading: TechPackReading
+  checklistDone: string[]
+  /** The lines Fill wrote ({ key, target, was, now }), or null until it is pressed. */
+  applied: unknown | null
+  costUsd: number | null
+  seconds: number
+  readByName: string
+  createdAt: string
+  appliedAt: string | null
+  appliedByName: string | null
 }
 export interface LookupOperation {
   id: string
@@ -353,7 +382,15 @@ export interface SampleBomInfo {
   colors: string[]
   color: string | null
   sampleRecord: boolean
-  lines: Array<{ componentItemId: string; itemName: string; component: string | null; qtyPerUnit: number; wastagePercent: number }>
+  lines: Array<{
+    componentItemId: string
+    itemName: string
+    component: string | null
+    qtyPerUnit: number
+    wastagePercent: number
+    /** Whether the line has a rate: a sample row from it then shows that rate (LD-547). */
+    rated?: boolean
+  }>
 }
 export interface SampleRequest {
   /** The Masters BOMs its rounds are made from, by id (16 Dec 2026, part 2). */

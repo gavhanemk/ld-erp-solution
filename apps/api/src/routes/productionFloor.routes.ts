@@ -50,15 +50,15 @@ import { orderSizes, sizeChangeHistory } from '../services/sizeChanges.service'
 import { processCode } from '../services/challanNo'
 import { stageReport } from '../services/stageReport.service'
 import { balancesOf } from '../services/wip.service'
-import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema } from '../services/cutting.service'
-import { rollsToGive } from '../services/sticker/cuttingRolls.service'
+import { contractorsFor, correctLayFabric, createCutting, cuttingContractors, cuttingSchema, cutterIssueSchema, issueToCutter, layFabricSchema, fabricOverBomPct, presetBundleQty, smallLastBundleQty, stillWithCutter } from '../services/cutting.service'
+import { rollsOnIssue, rollsToGive } from '../services/sticker/cuttingRolls.service'
 import { boardCards, ensureJobCards, fillJobCardBlanks, jobCardDetail, jobCardSchema, listJobCards, orderColourSizes, stageSheets, stageTabs, STAGES, updateJobCard, type Stage } from '../services/jobCard.service'
 import { orderBrand } from '../lib/orderBrand'
 import { FLOOR_LIVE, FLOOR_ORDERS, heldByOrder } from '../services/jobWork/floorOrders'
 import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, challanValueFor, floorTerms, rejectChallanValue } from '../services/jobWork/floorOrder.service'
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import { reasonsRequired } from '../services/sticker/floorReasons'
-import { bundleWhere } from '../services/sticker/bundleScan'
+import { bundlesEndingWith, bundleWhere } from '../services/sticker/bundleScan'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
 import { stickerAddress } from '../services/sticker/site'
 import type { NextFunction, Response } from 'express'
@@ -675,7 +675,8 @@ router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async 
 router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: AuthRequest, res) => {
   const data = receiveSchema.parse(req.body)
   // Counted in, and any pieces made as another size there, in one transaction.
-  const out = await prisma.$transaction((tx) => receiveWithSizes(tx, req.params.id, data, req.user!.id), T)
+  // More than was sent needs a production manager (24 Dec 2026): the server decides who that is.
+  const out = await prisma.$transaction((tx) => receiveWithSizes(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
   const t = await prisma.processTransfer.findUniqueOrThrow({ where: { id: req.params.id }, include: transferInclude })
   if (!out.duplicate) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: t.id, after: t })
   const got = t.lines.reduce((s, l) => s + l.receivedQty, 0)
@@ -1103,7 +1104,13 @@ router.get('/cutting-contractors', requirePermission(MODULE, 'view'), async (_re
 router.get('/bundles/scan', requirePermission(MODULE, 'view'), async (req, res) => {
   const code = text(req.query.code)
   if (!code) throw new AppError('Scan or type a bundle number.', 400, 'NO_CODE')
-  const b = await bundleWhere(prisma, code)
+  let b = await bundleWhere(prisma, code)
+  if (!b) {
+    // Typed short, as the sticker prints it large (24 Dec 2026): MO0001-B001, or B001 within a window's order.
+    const fits = await bundlesEndingWith(prisma, code, text(req.query.moId))
+    if (fits.length === 1) b = await bundleWhere(prisma, fits[0].code)
+    else if (fits.length > 1) return res.json({ success: true, data: null, matches: fits })
+  }
   if (!b) throw new AppError(`${code.trim().toUpperCase()} is not a bundle sticker. Scan the bundle's own sticker.`, 404, 'NOT_A_BUNDLE')
   res.json({ success: true, data: b })
 })
@@ -1128,6 +1135,19 @@ router.get(
  * "Done by" and the floor windows' contractor pick (docs/16 R37). By step, also the routing's own
  * contractor for it (`planned`).
  */
+/**
+ * GET /employees — who can hand pieces over or count them in, from Masters → Employees (24 Dec 2026), for
+ * the floor's windows: read with production's own permission, so the floor needs no Masters access.
+ */
+router.get('/employees', requirePermission(MODULE, 'view'), async (_req, res) => {
+  const data = await prisma.employee.findMany({
+    where: { isActive: true },
+    orderBy: { name: 'asc' },
+    select: { id: true, employeeCode: true, name: true, designation: true, department: { select: { name: true } } },
+  })
+  res.json({ success: true, data })
+})
+
 router.get('/contractors', requirePermission(MODULE, 'view'), async (req, res) => {
   const stepId = text(req.query.stepId)
   const step = stepId ? await prisma.mOStep.findUnique({ where: { id: stepId }, select: { operationId: true, contractor: { select: { id: true, name: true } } } }) : null
@@ -1146,6 +1166,16 @@ router.get('/orders/:id/cutting-rolls', requirePermission(MODULE, 'view'), async
   res.json({ success: true, data })
 })
 
+/**
+ * GET /cutting-issues/:id/rolls — the rolls handed over with an issue to a cutting contractor and still with
+ * them, in the order given: the Receive cut window lists them without a second scan (23 Dec 2026). Read only.
+ */
+router.get('/cutting-issues/:id/rolls', requirePermission(MODULE, 'view'), async (req, res) => {
+  const data = await prisma.$transaction((tx) => rollsOnIssue(tx, req.params.id))
+  // The standard bundle quantity (Settings → Stickers and floor): the window splits the good pieces by it (24 Dec 2026).
+  res.json({ success: true, data, standardBundle: await presetBundleQty(), smallLastBundle: await smallLastBundleQty(), overBomPct: await fabricOverBomPct() })
+})
+
 /** POST /orders/:id/cutting-issues — sizes issued to a cutting contractor, on the cutting sheet, with the rolls handed over. */
 router.post('/orders/:id/cutting-issues', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = cutterIssueSchema.parse(req.body)
@@ -1162,10 +1192,10 @@ router.post('/cutting/:id/receive', requirePermission(MODULE, 'create'), async (
   const data = cuttingSchema.parse({ ...req.body, fabricItemId: req.body?.fabricItemId || issue.fabricItemId || '' })
   const cut = await prisma.$transaction((tx) => createCutting(tx, issue.moId, data, req.user!.id, { mayApprove: mayApprove(req), issueId: req.params.id }), T)
   const bundles = await prisma.productionBundle.count({ where: { cuttingOrderId: cut.id } })
-  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'CuttingOrder', entityId: cut.id, after: cut })
+  await writeAuditLog(req, { module: MODULE, action: cut.receiptOfId ? 'CREATE' : 'UPDATE', entityType: 'CuttingOrder', entityId: cut.id, after: cut })
   res.json({
     success: true,
-    message: `${cut.cutOrderNumber}: ${pcs(cut.actualPieces)} pieces received from ${cut.cutterName ?? 'the contractor'}, tied into ${bundles} ${bundles === 1 ? 'bundle' : 'bundles'}. Print the stickers.`,
+    message: `${cut.cutOrderNumber}: ${pcs(cut.actualPieces)} pieces received from ${cut.cutterName ?? 'the contractor'}, tied into ${bundles} ${bundles === 1 ? 'bundle' : 'bundles'}. Print the stickers.${await stillWithCutter(prisma, cut)}`,
     data: { ...cut, bundles },
   })
 })

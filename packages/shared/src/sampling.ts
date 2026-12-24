@@ -396,9 +396,13 @@ export const SAMPLE_MEASURE_MAX_ENTRIES = SAMPLE_MEASURE_MAX_POINTS * 30
  * and material for one colour beside it (either way round) would plan, buy and
  * issue that colour's material twice, and give its production BOM the line
  * twice at handover. The later line of each pair is the one named.
+ *
+ * Rows built from Masters BOMs are left out (LD-547, 22 Dec 2026): Masters keeps
+ * one line of a material and part a colour on each BOM, so such rows repeat
+ * only when a colour is in two BOMs, and bomCoverGaps names that colour.
  */
 export function repeatedBomLines(
-  lines: Array<Pick<SampleBomLine, 'component' | 'itemId' | 'colour'>>
+  lines: Array<Pick<SampleBomLine, 'component' | 'itemId' | 'colour'> & { bomId?: string | null }>
 ): Map<number, string> {
   const exact = new Set<string>()
   // Per part and material: whether a line is for every colour, and the first one-colour line.
@@ -406,7 +410,7 @@ export function repeatedBomLines(
   const out = new Map<number, string>()
   lines.forEach((l, i) => {
     const itemId = l.itemId.trim()
-    if (!itemId) return
+    if (!itemId || l.bomId) return
     const group = `${l.component.trim().toLowerCase()}|${itemId}`
     const colour = (l.colour ?? '').trim()
     const key = `${group}|${colour.toLowerCase()}`

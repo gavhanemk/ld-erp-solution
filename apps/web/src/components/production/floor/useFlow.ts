@@ -54,6 +54,7 @@ export function bundleRows(
         code: b.code,
         size: b.size?.code ?? null,
         line: b.line ? `${b.line.style}${b.line.color ? ` ${b.line.color}` : ''}` : null,
+        colour: b.line?.color ?? null,
         available,
         bundleNo: b.bundleNo,
       }

@@ -11,6 +11,7 @@ import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
 import { captureFields, captureOf } from './sticker/floorCapture'
 import { bomByColour, linesForColour } from '../lib/bomColours'
 import { giveRolls, rollsGivenOn, rollsToGive, takeRollsBack } from './sticker/cuttingRolls.service'
+import { getNumericPreference } from '../lib/preferences'
 
 /**
  * Cutting, recorded against a manufacturing order — the cutting document.
@@ -47,8 +48,38 @@ const fabricWords = (f: { name: string; designNo: string | null; color: string |
   return shade ? `${f.name} (${shade})` : f.name
 }
 
-/** Pieces to a bundle when nothing else is said. */
-export const DEFAULT_BUNDLE_SIZE = 20
+/** Pieces to a bundle when nothing else is said and the setting cannot be read. */
+export const DEFAULT_BUNDLE_SIZE = 10
+
+/** A last bundle this small or smaller joins the one before it (Settings → Stickers and floor, 24 Dec 2026). */
+export async function smallLastBundleQty(): Promise<number> {
+  const n = Math.floor(await getNumericPreference('stickerSmallLastBundle', 3))
+  return n >= 0 ? n : 3
+}
+
+/** Receive cut warns when fabric per piece is more than this % above the BOM (Settings → Stickers and floor). */
+export async function fabricOverBomPct(): Promise<number> {
+  const n = await getNumericPreference('stickerFabricOverBomPct', 3)
+  return n >= 0 ? n : 3
+}
+
+/** India's calendar day of a moment: what "today" and an issue's date mean on the floor. */
+const indiaDay = (d: Date) => new Date(d.getTime() + 330 * 60_000).toISOString().slice(0, 10)
+
+/**
+ * What Receive cut's Pieces per bundle starts with: the number saved in Settings → Stickers and floor, or 0 to start
+ * empty (the owner, 24 Dec 2026: "if the user filled it in settings then it comes pre-filled").
+ */
+export async function presetBundleQty(): Promise<number> {
+  const n = Math.floor(await getNumericPreference('stickerStandardBundleQty', 0))
+  return n >= 1 ? n : 0
+}
+
+/** Pieces to a bundle when nothing else is said: the standard set in Settings → Stickers and floor (24 Dec 2026). */
+export async function standardBundleQty(): Promise<number> {
+  const n = Math.floor(await getNumericPreference('stickerStandardBundleQty', DEFAULT_BUNDLE_SIZE))
+  return n >= 1 ? n : DEFAULT_BUNDLE_SIZE
+}
 
 const sizeQty = z.array(z.object({ sizeId: z.string().min(1), qty: z.number().int().min(0).max(1_000_000) }))
 
@@ -88,6 +119,18 @@ export const cuttingSchema = z.object({
   panelWarehouseId: z.string().optional().nullable(),
   notes: z.string().trim().max(1000).optional().nullable(),
   clientKey: z.string().trim().min(8).max(80).optional().nullable(),
+  /**
+   * Received against an issue, and more is still to come from the contractor (23 Dec 2026): this batch is
+   * saved as a cutting of its own, linked to the issue, and the issue stays open with the rest. Left out or
+   * false, or when the batch brings all the rest, the issue is completed as before.
+   */
+  moreToCome: z.boolean().optional(),
+  /**
+   * The bundles as tied, size by size (24 Dec 2026, the owner: "pieces per bundle is not fixed"): each size's
+   * bundles add up to its good pieces, and are made as given, in this order. Left out, each size is split into
+   * bundles of bundleSize as before.
+   */
+  bundles: z.array(z.object({ sizeId: z.string().nullable(), qty: z.number().int().min(1).max(100_000) })).max(2000).optional(),
 })
 
 type Breakup = Record<string, number>
@@ -312,7 +355,7 @@ export async function cuttingPrep(db: Db, moId: string) {
       cuttingStep,
       nextBundleNo: (lastBundle._max.bundleNo ?? 0) + 1,
     },
-    defaultBundleSize: DEFAULT_BUNDLE_SIZE,
+    defaultBundleSize: await standardBundleQty(),
     fabrics,
     sizes,
     lines,
@@ -323,11 +366,17 @@ export async function cuttingPrep(db: Db, moId: string) {
 }
 
 /** Splits pieces into bundles of `size`: 45 in 20s is 20, 20, 5. */
-export function bundleSplit(pieces: number, size: number | null | undefined) {
+export function bundleSplit(pieces: number, size: number | null | undefined, smallLast = 0) {
   if (pieces <= 0) return []
   if (!size || size <= 0 || size >= pieces) return [pieces]
   const out: number[] = []
   for (let left = pieces; left > 0; left -= size) out.push(Math.min(size, left))
+  // A last bundle of a few pieces is added to the one before it (24 Dec 2026): 23 at 10 is 10 + 13. Not when the
+  // limit is half a bundle or more, where it would make one bundle too big.
+  if (out.length > 1 && smallLast > 0 && smallLast < size / 2 && out[out.length - 1] <= smallLast) {
+    const last = out.pop()!
+    out[out.length - 1] += last
+  }
   return out
 }
 
@@ -773,7 +822,9 @@ export async function createCutting(
      * in order, in place of each size tied into bundles of bundleSize. Every
      * size's pieces must add up to what was cut of it.
      */
-    bundlePlan?: Array<{ sizeId: string | null; qty: number; plyFrom: number; plyTo: number }>
+    bundlePlan?: Array<{ sizeId: string | null; qty: number; plyFrom?: number; plyTo?: number }>
+    /** A receipt with its rolls recorded (a lay): its fabric given is the rolls' metres. */
+    rolls?: boolean
   } = {},
 ) {
   await lockMo(tx, moId)
@@ -799,6 +850,16 @@ export async function createCutting(
       noOfLayers: data.noOfLayers ?? (issue.noOfLayers == null ? null : Number(issue.noOfLayers)),
       fabricItemId: data.fabricItemId || issue.fabricItemId || '',
       planned: data.planned ?? Object.entries(breakupOf(issue.plannedBreakup)).map(([sizeId, qty]) => ({ sizeId, qty: Number(qty) })),
+    }
+    // Received on (24 Dec 2026, the owner): not a day still to come, and not before the issue's own day — in India.
+    if (data.cutDate) {
+      const day = indiaDay(data.cutDate)
+      if (day > indiaDay(new Date())) throw new AppError('Received on cannot be a future date.', 400, 'BAD_DATE')
+      const issued = indiaDay(issue.cutDate)
+      if (day < issued) {
+        const text = new Date(`${issued}T00:00:00Z`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' })
+        throw new AppError(`Received on cannot be before the issue date, ${text}.`, 400, 'BAD_DATE')
+      }
     }
   }
   const prep = await cuttingPrep(tx, moId)
@@ -903,8 +964,54 @@ export async function createCutting(
   const plannedBreakup: Breakup = {}
   for (const z of data.planned ?? []) if (z.qty > 0) plannedBreakup[z.sizeId] = z.qty
 
-  const cutOrderNumber = issue?.cutOrderNumber ?? (await nextChallanNo(tx, { id: moId, moNumber: mo.moNumber }, { kind: 'CUTTING' }))
-  const bundleSize = mo.routed ? (data.bundleSize ?? DEFAULT_BUNDLE_SIZE) : null
+  /*
+   * A batch, more to come (23 Dec 2026, the owner: "users enter quantities one by one as they are received
+   * against the quantity sent"): a cutting of its own, numbered on from the issue (CUT/…/01-1) and linked to
+   * it, while the issue stays with the contractor holding what is still to come. A batch that brings all the
+   * rest is the last, and completes the issue as before. A batch gives each size at most what the issue
+   * still has of it; the last batch may differ by size, as a receipt in one go may.
+   */
+  const issueLeft = issue ? Number(issue.plannedPieces) : 0
+  const batch = !!(issue && data.moreToCome && pieces < issueLeft)
+  // Each size at most what is still with the cutter, in a batch or the last receipt alike (24 Dec 2026, the owner:
+  // "block saving unless Allow more than the order is ticked; only the production manager").
+  if (issue && !excessOk) {
+    const owed = breakupOf(issue.plannedBreakup)
+    if (Object.keys(owed).length) {
+      for (const [sizeId, q] of Object.entries(breakup)) {
+        const has = Number(owed[sizeId] ?? 0)
+        if (q > has) {
+          const code = (line?.sizes.find((x) => x.sizeId === sizeId) ?? prep.sizes.find((x) => x.sizeId === sizeId))?.code ?? 'this size'
+          throw new AppError(
+            `Size ${code}: ${has} pending on ${issue.cutOrderNumber}, ${q} received. More needs a production manager, with "Allow more than the order" ticked.`,
+            400,
+            'MORE_THAN_WITH_CUTTER',
+          )
+        }
+      }
+    }
+  }
+
+  // Bundles as typed (24 Dec 2026): each size's add up to its pieces, checked before anything is written. A lay's
+  // own plan is worked out from its plies, so it always does.
+  if (data.bundles?.length && !opts.bundlePlan && mo.routed) {
+    const parts = sized ? Object.entries(breakup).map(([sizeId, qty]) => ({ sizeId: sizeId as string | null, qty })) : [{ sizeId: null as string | null, qty: pieces }]
+    for (const part of parts) {
+      const typed = data.bundles.filter((b) => (b.sizeId ?? '') === (part.sizeId ?? '')).reduce((s, b) => s + b.qty, 0)
+      if (typed !== part.qty) {
+        const code = (line?.sizes.find((x) => x.sizeId === part.sizeId) ?? prep.sizes.find((x) => x.sizeId === part.sizeId))?.code
+        throw new AppError(`${code ? `Size ${code}` : 'The pieces'}: bundles add up to ${typed}, good pieces are ${part.qty}.`, 400, 'BUNDLES_DO_NOT_ADD_UP')
+      }
+    }
+    if (data.bundles.some((b) => !parts.some((part) => (part.sizeId ?? '') === (b.sizeId ?? '')))) {
+      throw new AppError('A bundle is for a size nothing was received of.', 400, 'BUNDLES_DO_NOT_ADD_UP')
+    }
+  }
+
+  const cutOrderNumber = batch
+    ? `${issue!.cutOrderNumber}-${(await tx.cuttingOrder.count({ where: { receiptOfId: issue!.id } })) + 1}`
+    : issue?.cutOrderNumber ?? (await nextChallanNo(tx, { id: moId, moNumber: mo.moNumber }, { kind: 'CUTTING' }))
+  const bundleSize = mo.routed ? (data.bundleSize ?? (await standardBundleQty())) : null
   const fields = {
       moLineId: line?.id ?? null,
       cutDate: data.cutDate ?? new Date(),
@@ -928,9 +1035,42 @@ export async function createCutting(
       panelItemId: panelsIn ? data.panelItemId : null,
       panelWarehouseId: panelsIn ? data.panelWarehouseId : null,
   }
-  const created = issue
-    ? await tx.cuttingOrder.update({ where: { id: issue.id }, data: fields })
-    : await tx.cuttingOrder.create({ data: { ...fields, cutOrderNumber, moId, createdById: userId } })
+  const created = batch
+    ? await tx.cuttingOrder.create({
+        data: {
+          ...fields,
+          // What this batch brought and used: a lay with rolls, the rolls' metres (their end-bits stay theirs);
+          // else what it used and wasted, the rest of the fabric staying on the issue.
+          fabricIssued: opts.rolls || opts.bundlePlan ? (data.fabricGiven ?? null) : round3(data.fabricUsed + wastage),
+          plannedBreakup: Object.keys(breakup).length ? breakup : undefined,
+          plannedPieces: pieces,
+          notes: data.notes || null,
+          receiptOfId: issue!.id,
+          cutOrderNumber,
+          moId,
+          createdById: userId,
+        },
+      })
+    : issue
+      ? await tx.cuttingOrder.update({ where: { id: issue.id }, data: fields })
+      : await tx.cuttingOrder.create({ data: { ...fields, cutOrderNumber, moId, createdById: userId } })
+  if (batch) {
+    // The issue keeps what is still to come: its sizes less this batch's, its fabric less what this batch used and wasted.
+    const left: Breakup = { ...breakupOf(issue!.plannedBreakup) }
+    for (const [sizeId, q] of Object.entries(breakup)) {
+      const now = Number(left[sizeId] ?? 0) - q
+      if (now > 0) left[sizeId] = now
+      else delete left[sizeId]
+    }
+    await tx.cuttingOrder.update({
+      where: { id: issue!.id },
+      data: {
+        ...(Object.keys(breakup).length ? { plannedBreakup: left } : {}),
+        plannedPieces: Object.keys(breakup).length ? Object.values(left).reduce((s, n) => s + Number(n), 0) : Math.max(0, issueLeft - pieces),
+        fabricIssued: issue!.fabricIssued == null ? null : Math.max(0, round3(Number(issue!.fabricIssued) - data.fabricUsed - wastage)),
+      },
+    })
+  }
   await tx.manufacturingOrder.update({ where: { id: moId }, data: { totalCutQty: { increment: pieces } } })
 
   if (mo.routed) {
@@ -939,11 +1079,14 @@ export async function createCutting(
     const cuttingStep = mo.cuttingStep
     if (!cuttingStep) throw new AppError(`${mo.moNumber}'s route has no cutting step.`, 409, 'NO_CUTTING_STEP')
     const order = line!.sizes.length ? line!.sizes.filter((z) => breakup[z.sizeId]).map((z) => ({ sizeId: z.sizeId as string | null, qty: breakup[z.sizeId] })) : [{ sizeId: null, qty: pieces }]
+    const smallLast = await smallLastBundleQty()
+    // The bundles: a lay's worked-out plan, else the ones typed, else each size split into bundles of bundleSize.
+    const plan = opts.bundlePlan ?? (data.bundles?.length ? data.bundles.map((b) => ({ sizeId: b.sizeId, qty: b.qty })) : undefined)
     const tied: Array<{ sizeId: string | null; qty: number; plyFrom?: number; plyTo?: number }> =
-      opts.bundlePlan ?? order.flatMap((part) => bundleSplit(part.qty, bundleSize).map((qty) => ({ sizeId: part.sizeId, qty })))
-    if (opts.bundlePlan) {
+      plan ?? order.flatMap((part) => bundleSplit(part.qty, bundleSize, smallLast).map((qty) => ({ sizeId: part.sizeId, qty })))
+    if (plan) {
       const inPlan = new Map<string, number>()
-      for (const b of opts.bundlePlan) inPlan.set(b.sizeId ?? '', (inPlan.get(b.sizeId ?? '') ?? 0) + b.qty)
+      for (const b of plan) inPlan.set(b.sizeId ?? '', (inPlan.get(b.sizeId ?? '') ?? 0) + b.qty)
       if (order.some((part) => (inPlan.get(part.sizeId ?? '') ?? 0) !== part.qty) || inPlan.size !== order.length) {
         throw new AppError('The bundles do not add up to the pieces cut.', 500, 'UNBALANCED')
       }
@@ -1026,6 +1169,14 @@ export async function createCutting(
 }
 
 /** Takes a cutting back: its pieces off the order, its bundles or panels with them. */
+/** A batch of an issue: what is still with the contractor on it, said after a save's message (23 Dec 2026). */
+export async function stillWithCutter(db: Db, cut: { receiptOfId: string | null; cutterName: string | null }) {
+  if (!cut.receiptOfId) return ''
+  const issue = await db.cuttingOrder.findUnique({ where: { id: cut.receiptOfId }, select: { cutOrderNumber: true, plannedPieces: true, status: true } })
+  if (!issue || issue.status !== 'IN_PROGRESS') return ''
+  return ` ${issue.plannedPieces.toLocaleString('en-IN')} pieces are still with ${cut.cutterName ?? 'the contractor'} on ${issue.cutOrderNumber}.`
+}
+
 export async function cancelCutting(tx: Db, id: string, reason: string, userId: string) {
   const head = await tx.cuttingOrder.findUnique({ where: { id }, select: { moId: true } })
   if (!head) throw new AppError('Cutting not found', 404, 'NOT_FOUND')
@@ -1075,6 +1226,23 @@ export async function cancelCutting(tx: Db, id: string, reason: string, userId: 
     where: { id },
     data: { status: 'CANCELLED', notes: [before.notes, `Cancelled: ${reason}`].filter(Boolean).join(' · ') },
   })
+  // A batch taken back while its issue is still open (23 Dec 2026): its pieces and the fabric it used are the
+  // contractor's again, on the issue. Once the issue is complete or closed, they are left to issue, as any cut taken back.
+  if (before.receiptOfId && before.status === 'COMPLETED') {
+    const parent = await tx.cuttingOrder.findUnique({ where: { id: before.receiptOfId } })
+    if (parent?.status === 'IN_PROGRESS') {
+      const back: Breakup = { ...breakupOf(parent.plannedBreakup) }
+      for (const [sizeId, q] of Object.entries(breakupOf(before.plannedBreakup))) back[sizeId] = Number(back[sizeId] ?? 0) + Number(q)
+      await tx.cuttingOrder.update({
+        where: { id: parent.id },
+        data: {
+          ...(Object.keys(back).length ? { plannedBreakup: back } : {}),
+          plannedPieces: parent.plannedPieces + before.plannedPieces,
+          fabricIssued: parent.fabricIssued == null ? null : round3(Number(parent.fabricIssued) + Number(before.fabricUsed ?? 0) + Number(before.wastage ?? 0)),
+        },
+      })
+    }
+  }
   if (cut) await syncProgress(tx, before.moId)
   return after
 }
