@@ -301,3 +301,21 @@ Built after Step 0 and before Step 1, from the owner's "Bundle picker (scan or t
 Not changed, for the barcode session: `packForReceipt`, `balancesOf`, the PACKED / PACKED_B buckets, the PACK trace links; nothing in `floor.service.ts`, `finishedGoods.routes.ts` or `production.routes.ts`; one field in `schema.prisma`; no `prisma format`.
 
 Checks, all on the test copy: picker browser check 33/33, three runs (nothing saved); picker server check 11/11 (rolled back); sticker-tracking check updated to today's codes (ITEMCODE-FY-SERIAL packages, old PK- stickers still scanning, LDCM-… pieces) 106/106; Step 0 16/16; batches 29/29; receive rules 21/21; lay figures 28/28, lay groups 28/28; floor capture 9/9, reasons 27/27, reports 16/16; sticker resolve 45/45. Opening floor 27/28: its own test brand prefix makes an MO number one character too long (ZBZSH-2627-MO0006), not from this work. Production floor and move-opening-WIP checks need the demo database and do not run on this copy.
+
+---
+
+## 10. Bundle picker quantities, sticker links, brand prefixes (24 Dec 2026, test system only)
+
+From the owner's "Bundle picker quantities" prompt and seven follow-up points. Commits 2f45d2158, 81887c4ca, e15ffa8fb on `feat/after-cutting-flow`; the branch is pushed as a backup, not merged. No new migration.
+
+| What | Where |
+|---|---|
+| One row per bundle, grouped by size: Size · Bundle (how it came) · Available or Pending pcs · the window's pieces columns · QR. Picking and pieces in step (typing pieces picks; an empty or 0 box, once left, takes it off; Pick all and size taps keep typed pieces; a repeat scan changes nothing). Over-available is kept as typed, marked red, "Only 15 pcs available for B002", Send blocked | `BundlePicker.tsx` (component name `BundlePicker`, also `pickerProblem` for a window's save check) |
+| Options for Pack cartons: `allowPart` (whole bundles only when false), `grade` (one grade's pieces, named in headings and messages), `check` and `onUnknown` (the window's own refusals), `unavailable` (reasons), `besideScan` (a control beside the scan box, the grade switch). It only picks; each window saves its own data | `BundlePicker.tsx`, passed through `BundleQtyTable` `scan` |
+| Scanner timing: keys timed by when they were pressed; a scan may pause up to 150 ms; up to 6 slow first keys are taken back out of the field; the whole run must average 50 ms or less, else it is typing and goes back to its field | `BundlePicker.tsx` |
+| Send window: the route in one heading ("Cutting → Fusing · next on the route"), the two explanations removed, the fields in one row with the note across, the order number as the only subtitle | `SendOnDialog.tsx` |
+| Part of a bundle sent: the rest stays at the stage under the same number; "N bundles have pieces left here. Print a copy sticker for them?" (same number and QR); the bundle page lists every place ("10 pcs on the way to Fusing · 5 pcs done at Cutting") | `SendOnDialog.tsx`, `lookup.ts` |
+| Sticker links follow the system: `STICKER_LINK_ADDRESS` when set; else the bare code on a copy whose database is on this computer; else (live) Settings, unchanged | `resolve.ts` `ownStickerAddress` / `stickerAddressHere`, every route that serves a QR |
+| Brand document prefix at most 4 letters, with a clear message; a new own brand whose code cannot stand in is asked for one. Live brands: LDCM and LDVH (both fit) | `brandNumber.ts` `DOC_PREFIX_PATTERN` / `DOC_PREFIX_RULE`, `master.schemas.ts`, `master.routes.ts` |
+
+Checks: picker quantities browser check 40/40 (twice), picker scanning browser check 17/17 (five runs), picker server check 21/21 (rolled back); sticker tracking 106/106, opening floor 156/156, Step 0 16/16, batches 29/29, receive rules 21/21, lay 28/28 and 28/28, floor capture 9/9, reasons 27/27, reports 16/16, sticker resolve 45/45. Production floor 120/120 and move-opening-WIP 37/37 on `lderp_demo_ac`, a throwaway copy of the local `lderp_demo` brought up to this branch's migrations (the demo loader empties a database, so it was not run on the test copy, and `lderp_demo` itself was left as it was).
