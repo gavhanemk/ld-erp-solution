@@ -7,6 +7,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyColumn, type QtyValues } from './BundleQtyTable'
+import { addedHowFor, useAddedHow } from './BundlePicker'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { newClientKey, pcs, type Flow } from './types'
@@ -84,6 +85,8 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   // Who counted for the step (R37), the bundles scanned (R20–R23), and why each lot failed or is damaged (§4.4).
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const loss = useLossReasons()
   const [why, setWhy] = useState<Record<string, { damaged?: string; rejected?: string }>>({})
   // What the process asks when goods come back from a unit (docs/16 R31).
@@ -189,6 +192,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
         clientKey,
         contractorId: contractorId || undefined,
         scanned: allScanned(lines, scanned),
+        addedHow: addedHowFor(lines.map((l) => l.bundleId), added.how),
         capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Recorded.')
@@ -202,6 +206,8 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
   const back = lines.reduce((s, l) => s + l.accepted + l.rejected + l.damaged, 0)
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={PackageOpen}
       title={`Back from ${jwo.vendor.name}`}
       subtitle={`${jwo.orderNumber} · ${step.name} for ${flow.mo.moNumber} · they hold ${pcs(jwo.held)}`}
@@ -253,7 +259,7 @@ export function VendorReturnDialog({ flow, jobWorkOrderId, onClose, onSaved }: {
           availableLabel="With them"
           fill={{ label: 'All accepted', column: 'accepted' }}
           empty={`${jwo.vendor.name} holds nothing of this order now.`}
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this return' }}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this return', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
           extraColumns={
             loss.reasons.length
               ? [

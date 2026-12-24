@@ -7,6 +7,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { allScanned, BundleQtyTable, capturedNow, type QtyValues } from './BundleQtyTable'
+import { addedHowFor, useAddedHow } from './BundlePicker'
 import { ContractorField } from './FloorPicks'
 import { bundleRows } from './useFlow'
 import { newClientKey, pcs, type Flow, type FlowStep } from './types'
@@ -34,6 +35,8 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
   const [notes, setNotes] = useState('')
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
@@ -56,6 +59,7 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
         clientKey,
         contractorId: contractorId || undefined,
         scanned: allScanned(chosen.map((r) => ({ bundleId: r.id })), scanned),
+        addedHow: addedHowFor(chosen.map((r) => r.id), added.how),
         capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Wash lot started.', res.data.id)
@@ -68,6 +72,8 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
 
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={Droplets}
       title={`Start a wash lot at ${step.name}`}
       subtitle={`${flow.mo.moNumber} · the bundles washed together, each keeping its own sticker`}
@@ -122,7 +128,7 @@ export function StartWashLotDialog({ flow, step, onClose, onSaved }: { flow: Flo
           availableLabel="In hand"
           fill={{ label: 'All of them', column: 'in' }}
           empty={`No bundle is in hand at ${step.name}${where ? ' with that unit' : ''} outside a lot. Count in what was sent here first.`}
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this wash lot' }}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this wash lot', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
         />
       </Section>
     </FormFrame>

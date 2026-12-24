@@ -2,6 +2,7 @@
 
 import { StepInput } from '@/components/ui/StepInput'
 import { BundleScanBox, type ScannedBundle } from './BundleScanBox'
+import { BundlePicker, type AddedHow, type UnavailableBundle } from './BundlePicker'
 import { pcs } from './types'
 
 /**
@@ -69,6 +70,14 @@ export interface RowScan {
   /** "this card", "this count": in the scan box's messages. */
   what?: string
   onUnknown?: (b: ScannedBundle) => { tone: 'ok' | 'info' | 'warn'; text: string } | null | Promise<{ tone: 'ok' | 'info' | 'warn'; text: string } | null>
+  /** How each bundle was added (24 Dec 2026): scanned, picked on the screen or typed — for the save. */
+  onAdded?: (rowId: string, how: AddedHow) => void
+  /** A bundle taken off again: not scanned, not added. */
+  onRemoved?: (rowId: string) => void
+  /** Bundles of the order that cannot be added here, and why ("Already at Fusing"). */
+  unavailable?: UnavailableBundle[]
+  /** The stage the window works at, for the picker's refusals. */
+  stepName?: string
 }
 
 /** Whether every bundle saved was scanned: the save's `scanned` (R23). */
@@ -127,6 +136,32 @@ export function BundleQtyTable({
   scan?: RowScan
 }) {
   const heldOf = (rowId: string) => held?.(rowId) ?? 0
+  // A window that adds bundles by scan: the bundle picker, one compact row per size (24 Dec 2026, the owner's
+  // "Bundle picker (scan or tap)"). Ticking bundles to act on several at once (the count-in's sizes) keeps the table.
+  if (scan && !select) {
+    return (
+      <BundlePicker
+        rows={rows}
+        columns={columns}
+        values={values}
+        onChange={onChange}
+        fillColumn={scan.column ?? fill?.column ?? columns[0]?.key ?? 'qty'}
+        held={held}
+        extraColumns={extraColumns}
+        availableLabel={availableLabel}
+        moId={scan.moId}
+        what={scan.what}
+        stepName={scan.stepName}
+        unavailable={scan.unavailable}
+        onUnknown={scan.onUnknown}
+        onAdded={(rowId, how) => {
+          if (how === 'SCANNED') scan.onScanned(rowId)
+          scan.onAdded?.(rowId, how)
+        }}
+        onRemoved={(rowId) => scan.onRemoved?.(rowId)}
+      />
+    )
+  }
   // A scanned bundle that is here: all it has in the scan's column.
   const scanBox = scan ? (
     <BundleScanBox

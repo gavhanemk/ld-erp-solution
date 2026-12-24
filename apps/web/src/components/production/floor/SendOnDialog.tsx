@@ -10,6 +10,7 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
 import { ContractorField } from './FloorPicks'
+import { addedHowFor, useAddedHow, type UnavailableBundle } from './BundlePicker'
 import { EmployeeField } from './EmployeeField'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { bundleRows, sendsFromHand } from './useFlow'
@@ -92,6 +93,8 @@ export function SendOnDialog({
   // Who sends (R37) and the bundles scanned onto the card (R20–R23).
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const [dests, setDests] = useState<Destination[] | null>(null)
   // The next stage of the route: the only place they can go.
   const dest = dests?.[0] ?? null
@@ -142,6 +145,31 @@ export function SendOnDialog({
   const columns = [{ key: 'qty', label: 'Sending' }]
   // No more of a bundle than the next step still takes.
   const rows = useMemo(() => (dest ? ready.map((r) => ({ ...r, available: Math.min(r.available, dest.caps[r.id] ?? 0) })).filter((r) => r.available > 0) : []), [ready, dest])
+  // The order's bundles that cannot go from here, and why (24 Dec 2026): under the sizes, closed.
+  const unavailable = useMemo<UnavailableBundle[]>(() => {
+    const here = new Set(rows.map((r) => r.id))
+    const stepOf = new Map(flow.steps.map((s) => [s.id, s]))
+    return flow.bundles
+      .filter((b) => !here.has(b.id))
+      .map((b) => {
+        const live = b.places.filter((p) => p.qty > 0 && !['PACKED', 'PACKED_B', 'SCRAPPED'].includes(p.bucket))
+        const steps = live.map((p) => stepOf.get(p.stepId)).filter((s): s is NonNullable<typeof s> => !!s)
+        const ahead = steps.filter((s) => s.sequence > from.sequence).sort((x, y) => y.sequence - x.sequence)[0]
+        const behind = steps.some((s) => s.sequence < from.sequence)
+        const reason = b.cancelled
+          ? 'Cancelled'
+          : ahead
+            ? `Already at ${ahead.name}`
+            : behind
+              ? `Not at ${from.name} yet`
+              : live.length
+                ? `Not ready at ${from.name}`
+                : b.places.some((p) => p.bucket === 'PACKED' || p.bucket === 'PACKED_B')
+                  ? 'Packed'
+                  : 'Nothing left on the floor'
+        return { id: b.id, code: b.code, size: b.size?.code ?? null, reason }
+      })
+  }, [rows, flow, from])
   const heldBack = dest ? ready.length - rows.length : 0
 
   // The next stage, read fresh from the route and what has been sent already.
@@ -342,6 +370,7 @@ export function SendOnDialog({
     clientKey,
     contractorId: contractorId || undefined,
     scanned: allScanned(chosen, scanned),
+    addedHow: addedHowFor(chosen.map((l) => l.bundleId), added.how),
     capturedAt: capturedNow(),
   })
   const preview = usePreviewConfirm<{ sheet: ProcessTransferPrint; body: ReturnType<typeof bodyOf> }>()
@@ -392,6 +421,8 @@ export function SendOnDialog({
 
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={Send}
       title={`Process transfer from ${from.name}`}
       subtitle={
@@ -654,7 +685,7 @@ export function SendOnDialog({
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
           availableLabel="Ready"
           fill={{ label: 'Send all', column: 'qty' }}
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card' }}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: from.name }}
           empty={fromHand ? `Nothing is at ${from.name} to send. Count in what was sent here first.` : `Nothing is ${from.kind === 'CUTTING' ? 'cut' : 'passed'} at ${from.name} yet.`}
         />
       </Section>

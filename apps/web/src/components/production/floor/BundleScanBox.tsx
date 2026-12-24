@@ -32,6 +32,8 @@ export interface ScannedBundle {
     sizes: Array<{ sizeId: string | null; qty: number }>
     since: string | null
   }>
+  /** Its cut receipt was undone: none of it can be sent (24 Dec 2026). */
+  cancelled?: boolean
   /** Where it is, in one sentence (R21). */
   where: string
 }

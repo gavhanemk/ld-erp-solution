@@ -166,12 +166,24 @@ async function chain() {
         check('a piece cut from a sticker is linked to it (code)', (await tx.traceLink.count({ where: { parentCode: rollPkg.code, childCode: piece.code, eventType: 'SPLIT' } })) === 1)
 
         // ── Its stickers open from one scan, however typed (S9, E26) ──
-        const no = String(Number(rollPkg.code.slice(3)))
+        // A new sticker is ITEMCODE-FY-SERIAL (17 Dec 2026): FAB-COT-004-2627-00001.
         await opens(tx, 'package', rollPkg.code, 'PACKAGE', rollPkg.id)
-        await opens(tx, 'package, bare number', no, 'PACKAGE', rollPkg.id)
-        await opens(tx, 'package, typed by hand', `pk ${no}`, 'PACKAGE', rollPkg.id)
-        await opens(tx, 'package, old six digits', `PK-${no.padStart(6, '0')}`, 'PACKAGE', rollPkg.id)
+        await opens(tx, 'package, typed by hand', ` ${rollPkg.code.toLowerCase()} `, 'PACKAGE', rollPkg.id)
         await opens(tx, 'package, phone link', stickerLink(ADDRESS, rollPkg.code), 'PACKAGE', rollPkg.id)
+        // A sticker already out keeps the old PK-0057 shape and still scans as it did: bare number, "pk 57", six digits.
+        const [oldPkg] = await createPackages(tx, {
+          spot: { itemId: fabric!.id, warehouseId: store!.id, ownership: 'OWNED', ownerCustomerId: null },
+          packType: 'ROLL', qtys: [1], sourceType: 'GRN', sourceRef: grnRef, userId: user!.id, fromPackage: true, unit, itemName: fabric!.name,
+        })
+        let n = 9999
+        while (await tx.stockPackage.count({ where: { code: { in: [`PK-${n}`, `PK-${String(n).padStart(6, '0')}`] } } })) n--
+        // As if labelled before the change: the package and its receipt's link both carry the old code.
+        await tx.stockPackage.update({ where: { id: oldPkg.id }, data: { code: `PK-${n}` } })
+        await tx.traceLink.updateMany({ where: { childKind: 'PACKAGE', childCode: oldPkg.code }, data: { childCode: `PK-${n}` } })
+        await opens(tx, 'old package sticker', `PK-${n}`, 'PACKAGE', oldPkg.id)
+        await opens(tx, 'old package sticker, bare number', String(n), 'PACKAGE', oldPkg.id)
+        await opens(tx, 'old package sticker, typed by hand', `pk ${n}`, 'PACKAGE', oldPkg.id)
+        await opens(tx, 'old package sticker, six digits', `PK-${String(n).padStart(6, '0')}`, 'PACKAGE', oldPkg.id)
         const barcode = `ZZBC${stamp}`
         await tx.stockPackage.update({ where: { id: piece.id }, data: { barcode } })
         await opens(tx, "package, the supplier's own barcode", barcode, 'PACKAGE', piece.id)
@@ -216,7 +228,9 @@ async function chain() {
         // ── One scan opens each of them (S9, E27) ──
         const g = garments[0]
         const b = bundles.find((x) => x.id === g.bundleId)!
-        await opens(tx, 'garment, typed short', `g-${Number(g.code.slice(2))}`, 'GARMENT', g.id)
+        // A piece's code is LDCM-…-YYMM-000457 (23 Dec 2026), read in any case.
+        await opens(tx, 'garment', g.code, 'GARMENT', g.id)
+        await opens(tx, 'garment, typed in small letters', g.code.toLowerCase(), 'GARMENT', g.id)
         await opens(tx, 'garment, phone link', stickerLink(ADDRESS, g.code), 'GARMENT', g.id)
         await opens(tx, 'bundle, in small letters', b.code.toLowerCase(), 'BUNDLE', b.id)
         await opens(tx, 'bundle, phone link', stickerLink(ADDRESS, b.code), 'BUNDLE', b.id)

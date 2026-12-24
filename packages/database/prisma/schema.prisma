@@ -6068,6 +6068,9 @@ model WipEvent {
   washLot        WashLot?              @relation(fields: [washLotId], references: [id], onDelete: Restrict)
   /// The bundle was scanned, not picked or typed.
   scanned        Boolean               @default(false)
+  /// How each bundle was added to the window it was saved from, by bundle id: SCANNED, PICKED (tapped on the
+  /// screen) or TYPED (24 Dec 2026). Shown in the bundle's history. Empty on events saved before.
+  addedHow       Json?
   /// The phone's clock when it was recorded; createdAt is the server's.
   capturedAt     DateTime?
   /// Entered from a paper card (docs/16 §22): the entry names the card and its version, the work date and who typed it.

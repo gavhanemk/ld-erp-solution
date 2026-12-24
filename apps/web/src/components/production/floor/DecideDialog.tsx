@@ -7,6 +7,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { allScanned, BundleQtyTable, capturedNow, overRows, type QtyValues } from './BundleQtyTable'
+import { addedHowFor, useAddedHow } from './BundlePicker'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { bundleRows } from './useFlow'
 import { isCheck, newClientKey, pcs, type Bucket, type Flow } from './types'
@@ -86,6 +87,8 @@ export function DecideDialog({
   // Who did it (R37), the bundles scanned (R20–R23), and why done pieces are faulty after all (§4.4).
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const loss = useLossReasons()
   const [why, setWhy] = useState<Record<string, string>>({})
   const faulted = from === 'DONE'
@@ -126,6 +129,7 @@ export function DecideDialog({
         clientKey,
         contractorId: contractorId || undefined,
         scanned: allScanned(lines, scanned),
+        addedHow: addedHowFor(lines.map((l) => l.bundleId), added.how),
         capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Decided.')
@@ -138,6 +142,8 @@ export function DecideDialog({
 
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={Gavel}
       title={`Decide at ${step.name}`}
       subtitle={`${flow.mo.moNumber}: what happens to pieces that are not right`}
@@ -218,7 +224,7 @@ export function DecideDialog({
           availableLabel="Here"
           fill={{ label: 'All of them', column: 'qty' }}
           empty="None here."
-          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this decision' }}
+          scan={{ moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this decision', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
           extraColumns={
             faulted && loss.reasons.length
               ? [

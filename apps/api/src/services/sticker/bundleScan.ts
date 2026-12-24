@@ -149,6 +149,8 @@ export async function bundleWhere(db: Db, input: string) {
     sizeId: b.sizeId,
     size: b.size?.code ?? null,
     places,
+    /** Its cut receipt was undone: none of it can be sent (24 Dec 2026). */
+    cancelled,
     where: whereWords(b.code, places, { cancelled }),
   }
 }

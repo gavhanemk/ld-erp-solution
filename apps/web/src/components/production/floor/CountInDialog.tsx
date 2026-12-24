@@ -11,6 +11,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, type BundleRow, type ExtraColumn, type QtyValues } from './BundleQtyTable'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { EmployeeField } from './EmployeeField'
+import { useAddedHow, type UnavailableBundle } from './BundlePicker'
 import { bundleRuns, bundleShort, newClientKey, pcs, type FlowTransfer } from './types'
 
 /**
@@ -106,8 +107,17 @@ export function CountInDialog({
     [transfer],
   )
   const lineOf = useMemo(() => new Map(transfer.lines.map((l) => [l.id, l])), [transfer])
-  // Starts at what was sent: the receiver changes only what differs.
-  const [values, setValues] = useState<QtyValues>(() => Object.fromEntries(rows.map((r) => [r.id, { qty: String(r.available) }])))
+  // Nothing counted until a bundle is added — scanned, tapped or typed — and then all it had sent (24 Dec 2026, the
+  // owner's bundle picker: "when receiving, Good starts at the pending quantity"). Pick all counts every bundle.
+  const [values, setValues] = useState<QtyValues>({})
+  // The card's bundles already counted in: listed as not available.
+  const unavailable = useMemo<UnavailableBundle[]>(
+    () =>
+      transfer.lines
+        .filter((l) => l.dispatchedQty + l.excessQty - l.receivedQty - l.shortQty <= 0)
+        .map((l) => ({ id: l.id, code: l.bundle.code, size: l.bundle.size?.code ?? null, reason: 'Already counted in' })),
+    [transfer],
+  )
   const [close, setClose] = useState(false)
   // Who counted them, from Masters → Employees (24 Dec 2026).
   const [receivedById, setReceivedById] = useState('')
@@ -143,6 +153,8 @@ export function CountInDialog({
   // Who counted for the step (R37), the bundles scanned (R20–R23), and why pieces are damaged or short (§4.4).
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const loss = useLossReasons()
   const [hurtReason, setHurtReason] = useState<Record<string, string>>({})
   const [shortWhy, setShortWhy] = useState<Record<string, string>>({})
@@ -456,6 +468,8 @@ export function CountInDialog({
           saved.map((l) => ({ bundleId: l.lineId })),
           scanned,
         ),
+        // How each bundle was added, by its bundle (the rows here are the card's lines).
+        addedHow: Object.fromEntries(saved.filter((l) => added.how[l.lineId]).map((l) => [lineOf.get(l.lineId)!.bundle.id, added.how[l.lineId]])),
         capturedAt: capturedNow(),
         ...(changes.length
           ? {
@@ -595,6 +609,8 @@ export function CountInDialog({
 
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={ClipboardCheck}
       // Named for where the pieces are counted in. The card's number begins with the department that
       // sent it (FUS/… from Fusing), so on its own it read as if the count were at the sending end.
@@ -933,7 +949,7 @@ export function CountInDialog({
           empty="Everything on this card has been counted in."
           extraColumns={[...sizeColumns, ...whyColumns]}
           // Each bundle checked off as it is scanned (R20–R22): it starts at what was sent, so a scan only marks it.
-          scan={{ moId, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card' }}
+          scan={{ moId, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: transfer.toStep.name }}
           // With sizes on, a bundle's pieces made as another size are part of its count.
           held={sizing ? madeOf : undefined}
           // As sent: every piece good (less any made as another size); Clear: nothing counted yet.
