@@ -19,10 +19,24 @@ const check = (label: string, ok: boolean, extra?: unknown) => {
 const ROLLBACK = new Error('ROLLBACK')
 const STYLE = 'TE-TS-2601'
 
+// So many grade A pieces from the order's bundles in turn (Pack cartons packs named bundles, 24 Dec 2026).
+async function bundlesFor(tx: unknown, moId: string, qty: number) {
+  const { packableBundles } = await import('../apps/api/src/services/floor.service')
+  const bundles: Array<{ bundleId: string; qty: number }> = []
+  let need = qty
+  for (const b of await packableBundles(tx as Parameters<typeof packableBundles>[0], moId)) {
+    const take = Math.min(need, b.a)
+    if (take <= 0) continue
+    bundles.push({ bundleId: b.bundleId, qty: take })
+    need -= take
+  }
+  return bundles
+}
+
 async function main() {
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
-  if (db !== 'lderp_restore_thread_test') {
+  if (db !== 'lderp_restore_thread_test' && db !== 'lderp_restore_picker_test') {
     console.error(`Refusing to run: ${db} is not the test copy.`)
     process.exitCode = 2
     return
@@ -148,7 +162,7 @@ async function main() {
         await send(CUT, await at(CUT, 'DONE'))
         await floor.recordWork(tx, mo.id, FQC, floor.workSchema.parse({ lines: (await at(FQC, 'WIP')).map((r) => ({ bundleId: r.bundleId, done: r.qty })) }), user.id)
         await send(FQC, await at(FQC, 'DONE'))
-        const box = (qty: number) => closeCarton(tx, { moId: mo.id, warehouseId: store.id, lines: [{ itemId: fg.id, sizeId: S1.id, grade: 'A', qty }] }, user.id)
+        const box = async (qty: number) => closeCarton(tx, { moId: mo.id, warehouseId: store.id, grade: 'A', bundles: await bundlesFor(tx, mo.id, qty) }, user.id)
         const A = await box(6)
         const B = await box(4)
         const C = await box(2)

@@ -59,6 +59,8 @@ export const createSchema = z
     ...captureFields,
     /** Bundles scanned in (R20): their pieces are packed first. */
     bundleIds: z.array(z.string().min(1)).max(500).optional().nullable(),
+    /** Pack cartons (24 Dec 2026): exactly which bundles the pieces come from, so many of each size. */
+    fromBundles: z.array(z.object({ bundleId: z.string().min(1), sizeId: z.string().min(1).nullable(), qty: z.number().int().positive() })).max(1000).optional().nullable(),
   })
   .superRefine((r, ctx) => {
     const seen = new Set<string>()
@@ -461,6 +463,7 @@ export async function createFgReceipt(tx: Prisma.TransactionClient, data: z.infe
       date: receiptDate,
       capture: captureOf(data),
       bundleIds: data.bundleIds ?? null,
+      fromBundles: data.fromBundles ?? null,
     })
   }
   if (created.moId) await syncMoPacked(tx, created.moId)

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { AppError } from '../middleware/errorHandler'
 import { cancelFgReceipt, createFgReceipt, createSchema as fgReceiptSchema } from '../routes/finishedGoods.routes'
 import { nextCartonCode } from './fgCarton.service'
-import { readyToPack } from './floor.service'
+import { packableBundles, readyToPack } from './floor.service'
 import { generateGarments, lockOrder, ownBrandOrder } from './garment.service'
 import { captureFields } from './sticker/floorCapture'
 import { reverseLinks, writeLinks } from './sticker/traceLinks.service'
@@ -23,11 +23,15 @@ export const closeCartonSchema = z.object({
   notes: z.string().trim().max(500).optional().nullable(),
   grossKg: z.number().positive().max(9999).optional().nullable(),
   netKg: z.number().positive().max(9999).optional().nullable(),
-  lines: z
-    .array(z.object({ itemId: z.string().min(1), sizeId: z.string().min(1), grade: z.enum(['A', 'B']), qty: z.number().int().positive('Pieces must be more than zero') }))
-    .min(1, 'Put at least one piece in the carton')
+  /** One grade a carton. */
+  grade: z.enum(['A', 'B'], { errorMap: () => ({ message: 'Pick the grade of this carton' }) }),
+  /** Every piece from a named bundle (24 Dec 2026, the owner), so many of each; part of a bundle is fine. */
+  bundles: z
+    .array(z.object({ bundleId: z.string().min(1), qty: z.number().int().positive('Pieces must be more than zero') }))
+    .min(1, 'Pick at least one bundle')
     .max(500),
-  bundleIds: z.array(z.string().min(1)).max(500).optional().nullable(),
+  /** Who packed it, from Masters → Employees. */
+  packedById: z.string().min(1).optional().nullable(),
   ...captureFields,
 })
 export type CloseCarton = z.infer<typeof closeCartonSchema>
@@ -51,44 +55,69 @@ export async function closedCarton(db: Prisma.TransactionClient, cartonId: strin
   return { cartonId: c.id, code: c.code, fgrNumber: c.fgReceipt?.fgrNumber ?? '', tagIds: c.garments.map((g) => g.id), position: await positionInOrder(db, c.id) }
 }
 
-/** A carton closed at the Packing step: into finished goods, tagged (own brand), sealed. */
-export async function closeCarton(tx: Prisma.TransactionClient, input: CloseCarton, userId: string) {
+/** Why a bundle cannot go in a carton of this grade, as the picker says it; null when it can. */
+export function packRefusal(b: { a: number; b: number; floor: number; floorAt: string | null; packedIn: string[]; cancelled: boolean }, grade: 'A' | 'B'): string | null {
+  if (b.cancelled) return 'Cancelled: its cut receipt was undone'
+  if ((grade === 'B' ? b.b : b.a) > 0) return null
+  if (grade === 'A' && b.b > 0) return `Only B-grade pieces are ready in it (${b.b} pcs): switch the carton to Grade B`
+  if (grade === 'B' && b.a > 0) return `No B-grade pieces in it: its ${b.a} pcs are grade A`
+  if (b.floor > 0) return `Not finished: ${b.floor} pcs still at ${b.floorAt ?? 'an earlier stage'}`
+  if (b.packedIn.length) return `Fully packed, in ${b.packedIn.join(', ')}`
+  return 'Nothing in it is ready to pack'
+}
+
+/**
+ * The named bundles' pieces into finished goods: today's receipt, and the floor's packing of exactly those bundles
+ * (24 Dec 2026, the owner: "every packed piece must come from a named bundle"). Each bundle's pieces go by the size
+ * they are now; the same bundle twice is added up. Refused, before anything is written, for a bundle of another
+ * order, more than a bundle has ready in the carton's grade, or a colour with no finished item.
+ */
+async function bookBundles(tx: Prisma.TransactionClient, input: CloseCarton, userId: string) {
   await lockOrder(tx, input.moId)
   const mo = await tx.manufacturingOrder.findUnique({
     where: { id: input.moId },
     select: { id: true, moNumber: true, soId: true, isJobWork: true, outsideBrandId: true, tagGarments: true },
   })
   if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+  const grade = input.grade
+  const packer = input.packedById ? await tx.employee.findUnique({ where: { id: input.packedById }, select: { name: true } }) : null
+  if (input.packedById && !packer) throw new AppError('Pick who packed it from Masters → Employees.', 400, 'NO_EMPLOYEE')
 
-  const grades = new Set(input.lines.map((l) => l.grade))
-  if (grades.size > 1) throw new AppError('A carton holds one grade: pack the B-grade pieces in a carton of their own.', 400, 'MIXED_GRADES')
-  const grade = input.lines[0].grade
-  // The same item and size typed twice is added up.
-  const merged = new Map<string, { itemId: string; sizeId: string; qty: number }>()
-  for (const l of input.lines) {
-    const k = `${l.itemId}|${l.sizeId}`
-    merged.set(k, { itemId: l.itemId, sizeId: l.sizeId, qty: (merged.get(k)?.qty ?? 0) + l.qty })
-  }
-  const lines = [...merged.values()]
-
-  // Not more than the floor has ready: said before anything is written.
-  const ready = await readyToPack(tx, mo.id)
-  for (const l of lines) {
-    const line = ready.find((r) => r.itemId === l.itemId)
-    const size = line?.sizes.find((z) => z.sizeId === l.sizeId)
-    const have = size ? (grade === 'B' ? size.b : size.a) : 0
-    if (l.qty > have) {
-      const code = line?.itemCode ?? (await tx.item.findUnique({ where: { id: l.itemId }, select: { code: true } }))?.code ?? 'that item'
-      const sizeCode = size?.code ?? (await tx.size.findUnique({ where: { id: l.sizeId }, select: { code: true } }))?.code ?? ''
+  const want = new Map<string, number>()
+  for (const b of input.bundles) want.set(b.bundleId, (want.get(b.bundleId) ?? 0) + b.qty)
+  const [bundles, ready] = await Promise.all([packableBundles(tx, mo.id), readyToPack(tx, mo.id)])
+  const byId = new Map(bundles.map((b) => [b.bundleId, b]))
+  const itemOf = new Map(ready.map((l) => [l.moLineId, l.itemId]))
+  const lines = new Map<string, { itemId: string; sizeId: string; qty: number }>()
+  const fromBundles: Array<{ bundleId: string; sizeId: string; qty: number }> = []
+  for (const [bundleId, qty] of want) {
+    const b = byId.get(bundleId)
+    if (!b) {
+      const other = await tx.productionBundle.findUnique({ where: { id: bundleId }, select: { code: true, moId: true } })
+      const on = other ? (await tx.manufacturingOrder.findUnique({ where: { id: other.moId }, select: { moNumber: true } }))?.moNumber : null
+      throw new AppError(other ? `${other.code} is from ${on ?? 'another order'}, not ${mo.moNumber}: it cannot go in this order's carton.` : 'That bundle does not exist.', 400, 'NOT_ON_ORDER')
+    }
+    const have = grade === 'B' ? b.b : b.a
+    if (qty > have) {
       throw new AppError(
-        `Only ${have} pcs of ${code} size ${sizeCode} are ready to pack (grade ${grade}); ${l.qty} can't go in this carton.`,
+        have > 0 ? `Only ${have} pcs of ${b.code} are ready to pack (grade ${grade}); ${qty} can't go in this carton.` : `${b.code} cannot go in: ${packRefusal(b, grade) ?? 'nothing in it is ready to pack'}.`,
         400,
         'NOT_READY',
       )
     }
+    const itemId = itemOf.get(b.moLineId)
+    if (!itemId) throw new AppError(`${b.style} ${b.colour} has no finished item in Masters → Items. Add it first.`, 400, 'NO_ITEM')
+    let need = qty
+    for (const p of b.parts[grade]) {
+      if (need <= 0) break
+      const take = Math.min(need, p.qty)
+      const k = `${itemId}|${p.sizeId}`
+      lines.set(k, { itemId, sizeId: p.sizeId, qty: (lines.get(k)?.qty ?? 0) + take })
+      fromBundles.push({ bundleId, sizeId: p.sizeId, qty: take })
+      need -= take
+    }
   }
 
-  // 1. Into finished goods: today's receipt, and the floor's packing of those pieces.
   const capture = Object.fromEntries(Object.keys(captureFields).map((k) => [k, (input as Record<string, unknown>)[k]]).filter(([, v]) => v !== undefined))
   const receipt = await createFgReceipt(
     tx,
@@ -99,11 +128,26 @@ export async function closeCarton(tx: Prisma.TransactionClient, input: CloseCart
       soId: mo.soId,
       moId: mo.id,
       notes: input.notes ?? null,
-      lines: lines.map((l) => ({ itemId: l.itemId, sizeId: l.sizeId, qty: l.qty, grade })),
-      bundleIds: input.bundleIds ?? null,
+      lines: [...lines.values()].map((l) => ({ ...l, grade })),
+      bundleIds: [...want.keys()],
+      fromBundles,
     }),
     userId,
   )
+  // Who packed it, on the bundles' history.
+  if (packer) await tx.wipEvent.updateMany({ where: { fgReceiptId: receipt.id, type: 'PACK' }, data: { personName: packer.name } })
+  return { mo, receipt, grade, lines: [...lines.values()] }
+}
+
+/** Put into stock without a carton (24 Dec 2026): the same named bundles into finished goods, and no carton. */
+export async function intoStock(tx: Prisma.TransactionClient, input: CloseCarton, userId: string) {
+  const { receipt, lines } = await bookBundles(tx, input, userId)
+  return { receiptId: receipt.id, fgrNumber: receipt.fgrNumber, pieces: lines.reduce((t, l) => t + l.qty, 0) }
+}
+
+/** A carton closed at the Packing step: into finished goods, tagged (own brand), sealed. */
+export async function closeCarton(tx: Prisma.TransactionClient, input: CloseCarton, userId: string) {
+  const { mo, receipt, grade, lines } = await bookBundles(tx, input, userId)
   // Whose goods they came in as: ours, or the customer's on job work.
   const ledger = await tx.stockLedger.findFirst({ where: { referenceType: 'FG_RECEIPT', referenceId: receipt.id }, select: { ownership: true, ownerCustomerId: true } })
 

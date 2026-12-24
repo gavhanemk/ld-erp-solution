@@ -35,7 +35,7 @@ const STYLE = process.argv[2] ?? 'TE-TS-2601'
 
 async function main() {
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
-  if (!['lderp_restore_thread_test', 'lderp_demo'].includes(db)) {
+  if (!['lderp_restore_thread_test', 'lderp_restore_picker_test', 'lderp_demo'].includes(db)) {
     console.error(`Refusing to run: ${db} is not a test copy.`)
     process.exitCode = 2
     return

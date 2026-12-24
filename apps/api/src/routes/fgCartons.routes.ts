@@ -5,8 +5,8 @@ import { AppError } from '../middleware/errorHandler'
 import { requireAnyPermission, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { createOnce, requestIdOf } from '../lib/onceFor'
-import { closeCarton, closeCartonSchema, closedCarton, positionInOrder, undoCarton } from '../services/fgCartonPack.service'
-import { readyToPack, sendsFromHand } from '../services/floor.service'
+import { closeCarton, closeCartonSchema, closedCarton, intoStock, packRefusal, positionInOrder, undoCarton } from '../services/fgCartonPack.service'
+import { packableBundles, readyToPack, sendsFromHand } from '../services/floor.service'
 import { isLastStep } from '../services/route.service'
 import { getPrintHeader } from '../lib/printData'
 import { assertPackCartonsOn, stickerAddress } from '../services/sticker/site'
@@ -188,8 +188,9 @@ router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) =
     },
   })
   if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
-  const [lines, packed, steps] = await Promise.all([
+  const [lines, bundles, packed, steps] = await Promise.all([
     prisma.$transaction((tx) => readyToPack(tx, mo.id)),
+    prisma.$transaction((tx) => packableBundles(tx, mo.id)),
     prisma.fgCarton.findMany({
       where: { moId: mo.id },
       orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
@@ -231,6 +232,19 @@ router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) =
         isJobWork: mo.isJobWork,
       },
       lines,
+      // The picker's rows (24 Dec 2026): each bundle with what it has ready by grade, and why it cannot go in a
+      // carton of each grade when it cannot.
+      bundles: bundles.map((b) => ({
+        id: b.bundleId,
+        code: b.code,
+        moLineId: b.moLineId,
+        colour: b.colour,
+        style: b.style,
+        size: b.size,
+        a: b.a,
+        b: b.b,
+        why: { A: packRefusal(b, 'A'), B: packRefusal(b, 'B') },
+      })),
       cartons,
       lastStepIds: last.map((s) => s.id),
       handStepIds: last.filter(sendsFromHand).map((s) => s.id),
@@ -253,11 +267,42 @@ router.post('/close', requirePermission(MODULE, 'create'), async (req: AuthReque
     load: async (id) => ({ id, ...(await closedCarton(prisma, id)) }),
     timeout: 60_000,
   })
-  const pieces = data.lines.reduce((s, l) => s + l.qty, 0)
-  if (!repeat) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FgCarton', entityId: doc.id, after: { ...doc, lines: data.lines } })
+  const pieces = data.bundles.reduce((s, l) => s + l.qty, 0)
+  if (!repeat) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FgCarton', entityId: doc.id, after: { ...doc, grade: data.grade, bundles: data.bundles } })
   res.status(repeat ? 200 : 201).json({
     success: true,
     message: `${doc.code} closed: carton ${doc.position} of the order, ${pieces} pcs into finished goods (${doc.fgrNumber})${doc.tagIds.length ? `, ${doc.tagIds.length} tags made` : ''}.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`,
+    data: doc,
+    repeat,
+  })
+})
+
+/**
+ * POST /api/fg-cartons/into-stock — Put into stock without a carton (24 Dec 2026, the owner: "every packed piece must
+ * come from a named bundle, also in Put into stock without a carton"): the bundles picked go into finished goods on
+ * today's receipt, with no carton. Once per request, so a double click books them once.
+ */
+router.post('/into-stock', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  assertPackCartonsOn()
+  const data = closeCartonSchema.parse(req.body)
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'FG_INTO_STOCK',
+    userId: req.user!.id,
+    make: async (tx) => {
+      const out = await intoStock(tx, data, req.user!.id)
+      return { id: out.receiptId, ...out }
+    },
+    load: async (id) => {
+      const r = await prisma.finishedGoodsReceipt.findUniqueOrThrow({ where: { id }, select: { fgrNumber: true, lines: { select: { qty: true } } } })
+      return { id, receiptId: id, fgrNumber: r.fgrNumber, pieces: r.lines.reduce((t, l) => t + Number(l.qty), 0) }
+    },
+    timeout: 60_000,
+  })
+  if (!repeat) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FinishedGoodsReceipt', entityId: doc.id, after: { ...doc, grade: data.grade, bundles: data.bundles } })
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message: `${doc.pieces} pcs into finished goods without a carton (${doc.fgrNumber}).${repeat ? ' (Already saved.)' : ''}`,
     data: doc,
     repeat,
   })

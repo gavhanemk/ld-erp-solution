@@ -21,6 +21,23 @@ const check = (label: string, ok: boolean, extra?: unknown) => {
 }
 
 async function pure() {
+  // Pack cartons picks named bundles (24 Dec 2026, the owner): a bundle that cannot go in says why.
+  const packMod = await import('../apps/api/src/services/fgCartonPack.service').catch(() => null)
+  type Why = { code: string; a: number; b: number; floor: number; floorAt: string | null; packedIn: string[]; cancelled: boolean }
+  const why = (packMod as { packRefusal?: (b: Why, grade: 'A' | 'B') => string | null } | null)?.packRefusal
+  const base: Why = { code: 'LDCM-2627-MO0018-B002', a: 0, b: 0, floor: 0, floorAt: null, packedIn: [], cancelled: false }
+  const w = (b: Partial<Why>, grade: 'A' | 'B') => (why ? why({ ...base, ...b }, grade) : 'not written yet')
+  check('refusal: a bundle with grade A pieces ready, packed as A → none', w({ a: 6 }, 'A') === null, w({ a: 6 }, 'A'))
+  check('refusal: cancelled → says cancelled', /cancelled/i.test(w({ cancelled: true, a: 6 }, 'A') ?? ''), w({ cancelled: true, a: 6 }, 'A'))
+  check('refusal: only B-grade left, in a grade A carton → other grade, says switch to Grade B', /grade b/i.test(w({ b: 2 }, 'A') ?? ''), w({ b: 2 }, 'A'))
+  check('refusal: no B-grade pieces, in a grade B carton → other grade', /b-grade/i.test(w({ a: 6 }, 'B') ?? ''), w({ a: 6 }, 'B'))
+  check('refusal: nothing left, packed in two cartons → fully packed, naming both cartons', /packed/i.test(w({ packedIn: ['CT-000012', 'CT-000013'] }, 'A') ?? '') && (w({ packedIn: ['CT-000012', 'CT-000013'] }, 'A') ?? '').includes('CT-000012, CT-000013'), w({ packedIn: ['CT-000012', 'CT-000013'] }, 'A'))
+  check('refusal: pieces still on the floor → not finished, naming where and how many', /not finished/i.test(w({ floor: 10, floorAt: 'Final QC' }, 'A') ?? '') && (w({ floor: 10, floorAt: 'Final QC' }, 'A') ?? '').includes('10 pcs') && (w({ floor: 10, floorAt: 'Final QC' }, 'A') ?? '').includes('Final QC'), w({ floor: 10, floorAt: 'Final QC' }, 'A'))
+  const oldShape = (packMod as { closeCartonSchema?: { safeParse: (x: unknown) => { success: boolean } } } | null)?.closeCartonSchema?.safeParse({ moId: 'm', warehouseId: 'w', lines: [{ itemId: 'i', sizeId: 's', grade: 'A', qty: 2 }] })
+  check('every piece from a named bundle: a carton by item and size alone (no bundles) is refused', oldShape?.success === false, oldShape)
+  const named = (packMod as { closeCartonSchema?: { safeParse: (x: unknown) => { success: boolean } } } | null)?.closeCartonSchema?.safeParse({ moId: 'm', warehouseId: 'w', grade: 'A', bundles: [{ bundleId: 'b', qty: 2 }], addedHow: { b: 'TYPED' }, packedById: 'e' })
+  check('a carton of named bundles, with how each was added and who packed it, is accepted', named?.success === true, named)
+
   const old = cartonCodeCandidates('CT-0045')
   check("cartonCodeCandidates: CT-0045 → the six-digit form first, then the old forms", JSON.stringify(old) === JSON.stringify(['CT-000045', 'CT-0045', 'CT-45']), old)
   const big = cartonCodeCandidates('ct 1234567')
@@ -73,7 +90,7 @@ async function refusal(run: () => Promise<unknown>): Promise<{ code?: string; me
 async function database() {
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
-  if (db !== 'lderp_restore_thread_test') {
+  if (db !== 'lderp_restore_thread_test' && db !== 'lderp_restore_picker_test') {
     console.error(`Refusing to run: ${db} is not the test copy.`)
     process.exitCode = 2
     return
@@ -226,10 +243,82 @@ async function database() {
         type Closed = { cartonId: string; code: string; fgrNumber: string; tagIds: string[]; position: number }
         const close = ((pack as { closeCarton?: unknown } | null)?.closeCarton ?? missing) as (tx: unknown, input: unknown, userId: string) => Promise<Closed>
         const undo = ((pack as { undoCarton?: unknown } | null)?.undoCarton ?? missing) as (tx: unknown, cartonId: string, reason: string, userId: string) => Promise<{ code: string; fgrNumber: string }>
-        const carton = (lines: Array<{ grade: 'A' | 'B'; qty: number }>) => ({ moId: mo.id, warehouseId: storeA.id, lines: lines.map((l) => ({ itemId: fg.id, sizeId: S1.id, ...l })) })
+        type Packable = { bundleId: string; code: string; bundleNo: number; sizeId: string | null; size: string | null; colour: string; a: number; b: number; floor: number; floorAt: string | null; packedIn: string[]; cancelled: boolean }
+        const packable = ((floor as { packableBundles?: unknown }).packableBundles ?? missing) as (db: unknown, moId: string) => Promise<Packable[]>
+        const bundlesNow = async () => (await packable(tx, mo.id).catch(() => [] as Packable[])).sort((x, y) => x.bundleNo - y.bundleNo)
+        // So many pieces of one grade from the order's bundles in turn; anything past what they hold goes on the last.
+        const carton = async (lines: Array<{ grade: 'A' | 'B'; qty: number }>) => {
+          const grade = lines[0].grade
+          let need = lines.reduce((t, l) => t + l.qty, 0)
+          const list = (await bundlesNow()).filter((b) => (grade === 'B' ? b.b : b.a) > 0)
+          const bundles: Array<{ bundleId: string; qty: number }> = []
+          for (const b of list) {
+            if (need <= 0) break
+            const take = Math.min(need, grade === 'B' ? b.b : b.a)
+            bundles.push({ bundleId: b.bundleId, qty: take })
+            need -= take
+          }
+          if (need > 0 && bundles.length) bundles[bundles.length - 1].qty += need
+          return { moId: mo.id, warehouseId: storeA.id, grade, bundles }
+        }
         const counts = async () => ({ cartons: await tx.fgCarton.count({ where: { moId: mo.id } }), receipts: await tx.finishedGoodsReceipt.count({ where: { moId: mo.id, cancelledAt: null } }) })
 
-        const c1 = await close(tx, carton([{ grade: 'A', qty: 6 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        // ── Named bundles (24 Dec 2026, the owner: "every packed piece must come from a named bundle") ──
+        const all = await bundlesNow()
+        const [B1, B2] = all
+        check(
+          `bundles: ${B1?.code} 8 A + 2 B and ${B2?.code} 10 A, each its size ${S1.code}, colour and nothing left on the floor`,
+          all.length === 2 && B1.a === 8 && B1.b === 2 && B2.a === 10 && B2.b === 0 && all.every((b) => b.sizeId === S1.id && b.size === S1.code && !!b.colour && b.floor === 0 && !b.cancelled),
+          all,
+        )
+        const dept = op('OP-PKG').departmentId!
+        const packer = await tx.employee.create({ data: { employeeCode: `ZZEMP-${stamp}`, name: `ZZTEST Packer ${stamp}`, departmentId: dept, joinDate: new Date() }, select: { id: true, name: true } })
+        const named = B2
+          ? await close(tx, { moId: mo.id, warehouseId: storeA.id, grade: 'A', bundles: [{ bundleId: B2.bundleId, qty: 4 }], addedHow: { [B2.bundleId]: 'TYPED' }, packedById: packer.id }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          : { error: 'no bundle' }
+        const afterNamed = await bundlesNow()
+        check(
+          `named bundle: 4 of ${B2?.code} → a carton of 4; ${B2?.code} has 6 left for the next carton, ${B1?.code} untouched (8)`,
+          'cartonId' in named && afterNamed.find((b) => b.bundleId === B2?.bundleId)?.a === 6 && afterNamed.find((b) => b.bundleId === B1?.bundleId)?.a === 8,
+          { named, afterNamed },
+        )
+        const packEvent = 'cartonId' in named ? await tx.wipEvent.findFirst({ where: { type: 'PACK', fgReceipt: { fgrNumber: named.fgrNumber } }, select: { addedHow: true, personName: true } }) : null
+        check(`its history: ${B2?.code} saved as Typed, and packed by ${packer.name} (Masters → Employees)`, !!B2 && (packEvent?.addedHow as Record<string, string> | null)?.[B2.bundleId] === 'TYPED' && packEvent?.personName === packer.name, packEvent)
+        check(`its bundle: ${B2?.code} now names the carton it went into`, 'cartonId' in named && !!afterNamed.find((b) => b.bundleId === B2?.bundleId)?.packedIn.includes(named.code), afterNamed.find((b) => b.bundleId === B2?.bundleId))
+        if ('cartonId' in named) await undo(tx, named.cartonId, 'named-bundle check', user.id)
+        const over = B2 ? await refuses(() => close(tx, { moId: mo.id, warehouseId: storeA.id, grade: 'A', bundles: [{ bundleId: B2.bundleId, qty: 11 }] }, user.id)) : { message: 'no bundle' }
+        check(`over a bundle: 11 of ${B2?.code}'s 10 → refused NOT_READY, naming the bundle and its 10`, over.code === 'NOT_READY' && !!B2 && over.message.includes(B2.code) && over.message.includes('10'), over)
+        const otherGrade = B2 ? await refuses(() => close(tx, { moId: mo.id, warehouseId: storeA.id, grade: 'B', bundles: [{ bundleId: B2.bundleId, qty: 1 }] }, user.id)) : { message: 'no bundle' }
+        check(`other grade: ${B2?.code} (no B-grade pieces) in a grade B carton → refused, saying so`, otherGrade.code === 'NOT_READY' && /b-grade/i.test(otherGrade.message), otherGrade)
+        const stranger = await tx.productionBundle.findFirst({ where: { moId: { not: mo.id } }, select: { id: true, code: true } })
+        if (stranger) {
+          const wrong = await refuses(() => close(tx, { moId: mo.id, warehouseId: storeA.id, grade: 'A', bundles: [{ bundleId: stranger.id, qty: 1 }] }, user.id))
+          check(`other order: ${stranger.code} in this order's carton → refused NOT_ON_ORDER, naming it`, wrong.code === 'NOT_ON_ORDER' && wrong.message.includes(stranger.code), wrong)
+        } else console.log('  (skipped: no other bundle on this copy)')
+        const twice = B1 ? await close(tx, { moId: mo.id, warehouseId: storeA.id, grade: 'A', bundles: [{ bundleId: B1.bundleId, qty: 1 }, { bundleId: B1.bundleId, qty: 2 }] }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : { error: 'no bundle' }
+        const twiceCarton = 'cartonId' in twice ? await tx.fgCarton.findUnique({ where: { id: twice.cartonId }, select: { lines: { select: { qty: true } } } }) : null
+        check(`the same bundle twice (1 + 2 of ${B1?.code}) → added up, a carton of 3`, (twiceCarton?.lines.reduce((t, l) => t + l.qty, 0) ?? 0) === 3, { twice, twiceCarton })
+        if ('cartonId' in twice) await undo(tx, twice.cartonId, 'same-bundle check', user.id)
+
+        // Put into stock without a carton: the same named bundles, no carton.
+        const intoStock = ((pack as { intoStock?: unknown } | null)?.intoStock ?? missing) as (tx: unknown, input: unknown, userId: string) => Promise<{ fgrNumber: string; receiptId: string; pieces: number }>
+        const cartonsBefore = await tx.fgCarton.count({ where: { moId: mo.id } })
+        const loose = B1 ? await intoStock(tx, { moId: mo.id, warehouseId: storeA.id, grade: 'A', bundles: [{ bundleId: B1.bundleId, qty: 2 }], addedHow: { [B1.bundleId]: 'SCANNED' }, scanned: true }, user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` })) : { error: 'no bundle' }
+        const afterLoose = await bundlesNow()
+        check(
+          `into stock without a carton: 2 of ${B1?.code} → a receipt of 2, no carton made, ${B1?.code} down to 6`,
+          'fgrNumber' in loose && loose.pieces === 2 && (await tx.fgCarton.count({ where: { moId: mo.id } })) === cartonsBefore && afterLoose.find((b) => b.bundleId === B1?.bundleId)?.a === 6,
+          { loose, afterLoose },
+        )
+        if ('receiptId' in loose) {
+          const { cancelFgReceipt } = await import('../apps/api/src/routes/finishedGoods.routes')
+          await cancelFgReceipt(tx, loose.receiptId, 'into-stock check', user.id)
+        }
+        const restored = await sizeReady()
+        check('after the named-bundle checks: back to 18 grade A and 2 grade B', restored.a === 18 && restored.b === 2, restored)
+
+
+        const c1 = await close(tx, await carton([{ grade: 'A', qty: 6 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
         const made = 'cartonId' in c1 ? await tx.fgCarton.findUnique({ where: { id: c1.cartonId }, select: { packedAtStep: true, fgReceiptId: true, moId: true, garments: { select: { status: true, grade: true } } } }) : null
         check(
           'close: 6 grade A → carton CT-+6 digits, packed at the step, its receipt made, 6 tags sealed in it, carton 1 of the order',
@@ -238,22 +327,20 @@ async function database() {
         )
         check('close: ready grade A down to 12', (await sizeReady()).a === 12, await sizeReady())
         const before13 = await counts()
-        const tooMany = await refuses(() => close(tx, carton([{ grade: 'A', qty: 13 }]), user.id))
-        check('more than ready: 13 grade A → refused NOT_READY, naming the item and size; no carton or receipt made', tooMany.code === 'NOT_READY' && tooMany.message.includes(fg.code) && tooMany.message.includes(S1.code) && JSON.stringify(await counts()) === JSON.stringify(before13), tooMany)
-        const mixed = await refuses(() => close(tx, carton([{ grade: 'A', qty: 1 }, { grade: 'B', qty: 1 }]), user.id))
-        check('mixed grades: 1 A + 1 B in one carton → refused MIXED_GRADES', mixed.code === 'MIXED_GRADES', mixed)
-        const cb = await close(tx, carton([{ grade: 'B', qty: 2 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const tooMany = await refuses(async () => close(tx, await carton([{ grade: 'A', qty: 13 }]), user.id))
+        check('more than ready: 13 grade A → refused NOT_READY, naming the bundle; no carton or receipt made', tooMany.code === 'NOT_READY' && /-B\d{3}/.test(tooMany.message) && JSON.stringify(await counts()) === JSON.stringify(before13), tooMany)
+        const cb = await close(tx, await carton([{ grade: 'B', qty: 2 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
         const bCarton = 'cartonId' in cb ? await tx.fgCarton.findUnique({ where: { id: cb.cartonId }, select: { lines: { select: { grade: true } }, garments: { select: { grade: true } } } }) : null
         check('grade B carton: 2 B → its line is grade B and its 2 tags are marked B', !!bCarton && bCarton.lines.every((l) => l.grade === 'B') && bCarton.garments.length === 2 && bCarton.garments.every((g) => g.grade === 'B'), cb)
 
         const outside = await tx.brand.findFirst({ where: { isActive: true, type: 'CUSTOM' }, select: { id: true, name: true } })
         if (outside) {
           await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { outsideBrandId: outside.id, tagGarments: false } })
-          const cc = await close(tx, carton([{ grade: 'A', qty: 1 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+          const cc = await close(tx, await carton([{ grade: 'A', qty: 1 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
           check(`customer-brand order (${outside.name}): a carton closes with no tags and nothing asked`, 'cartonId' in cc && cc.tagIds.length === 0, cc)
         } else console.log('  (skipped: no outside brand on this copy)')
         await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { outsideBrandId: null, tagGarments: false } })
-        const ct = await close(tx, carton([{ grade: 'A', qty: 1 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const ct = await close(tx, await carton([{ grade: 'A', qty: 1 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
         check('tags off: an own-brand order with "Tag garments" off → a carton closes with no tags', 'cartonId' in ct && ct.tagIds.length === 0, ct)
         await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { tagGarments: true } })
 
@@ -271,7 +358,7 @@ async function database() {
         type Out = { code: string; out: number; inside: number; status: string }
         const takeOut = ((cartons as { takeOut?: unknown }).takeOut ?? missing) as (tx: unknown, id: string, input: unknown, userId: string) => Promise<Out>
         const moveCarton = ((cartons as { moveCarton?: unknown }).moveCarton ?? missing) as (tx: unknown, id: string, input: unknown, userId: string) => Promise<{ pieces: number }>
-        const c2 = await close(tx, carton([{ grade: 'A', qty: 6 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const c2 = await close(tx, await carton([{ grade: 'A', qty: 6 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
         const tags2 = 'cartonId' in c2 ? await tx.garment.findMany({ where: { cartonId: c2.cartonId }, select: { id: true, code: true }, orderBy: { code: 'asc' } }) : []
         const sealedA = async () => (await cartons.packedBySpot(tx, [fg.id])).get(`${fg.id}|${storeA.id}|${S1.id}|A`) ?? 0
         const sealedBefore = await sealedA()
@@ -339,7 +426,7 @@ async function database() {
           const scrap = await refuses(() => moves.requestScrap(tx, { codes: [sealedTag], reason: 'torn at the seam' }, user.id))
           check(`sealed tag: ${sealedTag} written off by itself → refused, saying it is sealed in carton ${'code' in c2 ? c2.code : ''}`, scrap.code === 'CANNOT_SCRAP' && 'code' in c2 && scrap.message.includes(`sealed in carton ${c2.code}`), scrap)
         }
-        const c3 = await close(tx, carton([{ grade: 'A', qty: 2 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
+        const c3 = await close(tx, await carton([{ grade: 'A', qty: 2 }]), user.id).catch((e: Error & { code?: string }) => ({ error: `${e.code}: ${e.message}` }))
         if ('cartonId' in c3) {
           const { cancelFgReceipt } = await import('../apps/api/src/routes/finishedGoods.routes')
           const rid = (await tx.fgCarton.findUniqueOrThrow({ where: { id: c3.cartonId }, select: { fgReceiptId: true } })).fgReceiptId!

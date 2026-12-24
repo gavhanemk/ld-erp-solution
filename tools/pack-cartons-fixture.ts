@@ -17,6 +17,20 @@ import { writeFileSync } from 'node:fs'
 const DB = 'lderp_restore_cartons_test'
 const OWNER_COPY = 'lderp_restore_live'
 
+// So many grade A pieces from the order's bundles in turn (Pack cartons packs named bundles, 24 Dec 2026).
+async function bundlesFor(tx: unknown, moId: string, qty: number) {
+  const { packableBundles } = await import('../apps/api/src/services/floor.service')
+  const bundles: Array<{ bundleId: string; qty: number }> = []
+  let need = qty
+  for (const b of await packableBundles(tx as Parameters<typeof packableBundles>[0], moId)) {
+    const take = Math.min(need, b.a)
+    if (take <= 0) continue
+    bundles.push({ bundleId: b.bundleId, qty: take })
+    need -= take
+  }
+  return bundles
+}
+
 async function main() {
   const [mode, file] = process.argv.slice(2)
   if (mode !== 'make' || !file) throw new Error('Usage: pack-cartons-fixture.ts make <file.json> [--owner-copy]')
@@ -124,7 +138,7 @@ async function main() {
     packed = await prisma.$transaction(
       async (tx) => {
         const box = async (qty: number) => {
-          const c = (await closeCarton(tx, { moId: out.own.moId, warehouseId: store.id, lines: [{ itemId: out.own.itemId, sizeId: S1.id, grade: 'A', qty }] }, user.id)) as { cartonId: string; code: string }
+          const c = (await closeCarton(tx, { moId: out.own.moId, warehouseId: store.id, grade: 'A', bundles: await bundlesFor(tx, out.own.moId, qty) }, user.id)) as { cartonId: string; code: string }
           return { id: c.cartonId, code: c.code }
         }
         const A = await box(6)
