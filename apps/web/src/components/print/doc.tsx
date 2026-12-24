@@ -975,6 +975,7 @@ export function DocumentSheet({
   bare = false,
   landscape = false,
   paper = 'A4',
+  aside,
   children,
 }: {
   company: CompanyInfo
@@ -1013,6 +1014,8 @@ export function DocumentSheet({
   tagline?: string | null
   /** More rows under the letterhead's contact column: [label, value] — "State", "Maharashtra, code 27". */
   extraContact?: Array<[string, string | null | undefined]>
+  /** Beside the title, top right, under the number: the cutting sheet's QR code. */
+  aside?: React.ReactNode
   children: React.ReactNode
 }) {
   // In a form's preview (sheetMode): the sheet alone — no toolbar, no options,
@@ -1125,6 +1128,7 @@ export function DocumentSheet({
                 {label} : <strong>{value || <Dash />}</strong>
               </div>
             ))}
+            {aside}
           </div>
         </div>
         </>
