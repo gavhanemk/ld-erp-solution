@@ -19,7 +19,7 @@ const LOCAL_DB = 'postgresql://postgres:demo@localhost:5433/lderp_restore_live?s
 const LIVE_ADDRESS = 'https://ld-erp.vercel.app'
 
 function as(env: Record<string, string | undefined>) {
-  for (const k of ['DATABASE_URL', 'VERCEL_ENV', 'ERP_TEST_SITE', 'STICKER_LINK_ADDRESS', 'NODE_ENV']) delete process.env[k]
+  for (const k of ['DATABASE_URL', 'VERCEL_ENV', 'ERP_TEST_SITE', 'STICKER_LINK_ADDRESS', 'NODE_ENV', 'PACK_CARTONS']) delete process.env[k]
   for (const [k, v] of Object.entries(env)) if (v !== undefined) process.env[k] = v
 }
 
@@ -53,6 +53,26 @@ async function main() {
     as({ DATABASE_URL: LIVE_DB, ERP_TEST_SITE: '1' })
     check('ERP_TEST_SITE=1: a test system', site.isTestSite() === true)
   }
+
+  // Pack cartons stays off on live until its new bundle scanning is ready (owner, 24 Dec 2026).
+  const pack = site as null | { packCartonsOn?: () => boolean; assertPackCartonsOn?: () => void }
+  const on = () => (pack?.packCartonsOn ? pack.packCartonsOn() : 'not written yet')
+  as({ DATABASE_URL: LIVE_DB, VERCEL_ENV: 'production', NODE_ENV: 'production' })
+  check('Pack cartons on live: off', on() === false, on())
+  let refused = 'not refused'
+  try {
+    pack?.assertPackCartonsOn?.()
+    if (!pack?.assertPackCartonsOn) refused = 'not written yet'
+  } catch (e) {
+    refused = (e as { code?: string }).code ?? 'refused'
+  }
+  check('Pack cartons on live: closing a carton is refused PACK_CARTONS_OFF', refused === 'PACK_CARTONS_OFF', refused)
+  as({ DATABASE_URL: LIVE_DB, VERCEL_ENV: 'production', PACK_CARTONS: 'on' })
+  check('Pack cartons on live with PACK_CARTONS=on (the day the new scanning is ready): on', on() === true, on())
+  as({ DATABASE_URL: LOCAL_DB })
+  check('Pack cartons on a test system: on, for testing', on() === true, on())
+  as({ DATABASE_URL: LOCAL_DB, PACK_CARTONS: 'off' })
+  check('Pack cartons with PACK_CARTONS=off: off anywhere, so a test system can show live\'s screen', on() === false, on())
 
   // A roll sticker printed before keeps the address it was printed with — on live; on a test system never live's.
   const pkg = { code: 'PK-0057', printedLinkAddress: LIVE_ADDRESS, printCount: 1 }

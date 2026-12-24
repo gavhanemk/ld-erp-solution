@@ -1,8 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { api } from '@/lib/api'
-import { setTestSite } from '@/lib/site'
+import { setTestSite, siteInfo } from '@/lib/site'
 
 /**
  * Asks the API, once, whether this is a test system, before any print page draws (24 Dec 2026): then every sticker
@@ -13,13 +12,10 @@ export function PrintSiteGate({ children }: { children: React.ReactNode }) {
   const [ready, setReady] = useState(false)
   useEffect(() => {
     let gone = false
-    api
-      .get<{ data: { test: boolean } }>('/site')
-      .then((r) => setTestSite(r.data.test === true))
-      .catch(() => setTestSite(false))
-      .finally(() => {
-        if (!gone) setReady(true)
-      })
+    void siteInfo().then((s) => {
+      setTestSite(s.test)
+      if (!gone) setReady(true)
+    })
     return () => {
       gone = true
     }

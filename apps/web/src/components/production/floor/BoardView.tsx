@@ -25,6 +25,7 @@ import {
 import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
+import { usePackCartons } from '@/lib/site'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 import { Pagination } from '@/components/tables/Pagination'
@@ -120,6 +121,8 @@ interface Handlers {
   settle: (transferId: string) => void
   takeBack: (item: Passed) => void
   intoGoods: () => void
+  /** Pack cartons is switched on here; off (live, until its new scanning is ready), the last step goes into finished goods. */
+  packCartons: boolean
 }
 
 const todayIso = () => new Date().toISOString().slice(0, 10)
@@ -151,7 +154,7 @@ export function todosOf(c: BoardCard, h: Handlers): Todo[] {
       !wrongPlace.has(s.id) &&
       out.push(
         s.last
-          ? { key: `fg-${s.id}`, tone: 'act', text: `Put ${pcs(n)} ${what} pcs from ${s.name} into finished goods`, action: mayCreate ? { label: 'Pack cartons', icon: PackageCheck, primary: true, run: h.intoGoods } : undefined }
+          ? { key: `fg-${s.id}`, tone: 'act', text: `Put ${pcs(n)} ${what} pcs from ${s.name} into finished goods`, action: mayCreate ? { label: h.packCartons ? 'Pack cartons' : 'Into finished goods', icon: PackageCheck, primary: true, run: h.intoGoods } : undefined }
           : { key: `send-${s.id}`, tone: 'act', text: `Send ${pcs(n)} ${what} pcs from ${s.name} to ${to}`, action: mayCreate && s.next ? { label: `Send to ${s.next.name}`, icon: Send, primary: true, run: () => h.send(s.id) } : undefined },
       )
     for (const t of c.short.filter((x) => x.toStepId === s.id)) {
@@ -498,6 +501,7 @@ export function BoardView({
   onSaved: (message: string) => void
 }) {
   const { rowsPerPage } = useAppSettings()
+  const packCartons = usePackCartons()
   const [rows, setRows] = useState<BoardCard[] | null>(null)
   const [total, setTotal] = useState(0)
   const [page, setPage] = useState(1)
@@ -590,7 +594,8 @@ export function BoardView({
     count: (id) => void withTransfer(id, 'count'),
     settle: (id) => void withTransfer(id, 'settle'),
     takeBack: (item) => setOpen({ kind: 'takeBack', item }),
-    intoGoods: () => window.location.assign(`/inventory/cartons?pack=${c.mo.id}`),
+    intoGoods: () => window.location.assign(packCartons ? `/inventory/cartons?pack=${c.mo.id}` : `/inventory/finished-goods?mo=${c.mo.id}`),
+    packCartons,
   })
 
   return (

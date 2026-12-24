@@ -1,14 +1,15 @@
 import { Router } from 'express'
-import { isTestSite } from '../services/sticker/site'
+import { isTestSite, packCartonsOn } from '../services/sticker/site'
 
 /*
- * GET /api/site — what the print pages need to know about this system (24 Dec 2026): whether it is a test
- * system, so every sticker made here says TEST. Live answers { test: false } and prints as it always has.
+ * GET /api/site — what the screens need to know about this system (24 Dec 2026): whether it is a test system, so
+ * every sticker made here says TEST, and whether Pack cartons is switched on. Live answers { test: false,
+ * packCartons: false } until Pack cartons' new scanning is ready.
  */
 const router = Router()
 
 router.get('/', (_req, res) => {
-  res.json({ success: true, data: { test: isTestSite() } })
+  res.json({ success: true, data: { test: isTestSite(), packCartons: packCartonsOn() } })
 })
 
 export default router

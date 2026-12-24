@@ -1,3 +1,5 @@
+import { AppError } from '../../middleware/errorHandler'
+
 /**
  * Which system this is, for what its stickers carry (owner, 24 Dec 2026: "a test label never opens live … on live,
  * the sticker link must stay exactly the same … print the word TEST on every sticker made outside live").
@@ -25,4 +27,22 @@ export function isTestSite(): boolean {
 export function stickerAddress(saved: string | null | undefined): string | null {
   if (!isTestSite()) return saved ?? null
   return (process.env.STICKER_LINK_ADDRESS ?? '').trim() || null
+}
+
+/**
+ * Whether Pack cartons is switched on here (owner, 24 Dec 2026: "keep Pack cartons switched off on live until the new
+ * scanning is ready"): PACK_CARTONS=on or off says so anywhere; otherwise on for a test system, off on live. Off, the
+ * Packing step offers Into finished goods, as live does today.
+ */
+export function packCartonsOn(): boolean {
+  if (process.env.PACK_CARTONS === 'on') return true
+  if (process.env.PACK_CARTONS === 'off') return false
+  return isTestSite()
+}
+
+/** Refused while Pack cartons is switched off here. */
+export function assertPackCartonsOn(): void {
+  if (!packCartonsOn()) {
+    throw new AppError('Pack cartons is switched off here until its new bundle scanning is ready. Put the pieces into finished goods from Finished Goods In.', 409, 'PACK_CARTONS_OFF')
+  }
 }

@@ -9,7 +9,7 @@ import { closeCarton, closeCartonSchema, closedCarton, positionInOrder, undoCart
 import { readyToPack, sendsFromHand } from '../services/floor.service'
 import { isLastStep } from '../services/route.service'
 import { getPrintHeader } from '../lib/printData'
-import { stickerAddress } from '../services/sticker/site'
+import { assertPackCartonsOn, stickerAddress } from '../services/sticker/site'
 import { draftPackingList, packingListDoc } from '../services/packingList.service'
 import { scanOntoChallan } from '../services/garmentMove.service'
 import { looseOnChallan } from '../services/fgCartonHooks.service'
@@ -172,6 +172,7 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
 
 /** Pack cartons at the Packing step (barcodes Phase 3): what the order has ready to pack, and its cartons so far. */
 router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) => {
+  assertPackCartonsOn()
   const mo = await prisma.manufacturingOrder.findUnique({
     where: { id: req.params.moId },
     select: {
@@ -239,6 +240,7 @@ router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) =
 
 /** A carton closed at the Packing step: its pieces into finished goods, tagged (own brand), sealed. Sent once. */
 router.post('/close', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  assertPackCartonsOn()
   const data = closeCartonSchema.parse(req.body)
   const { doc, repeat } = await createOnce({
     requestId: requestIdOf(req.body),
