@@ -198,11 +198,16 @@ export default function StickerPage() {
               <Route size={15} /> Track &amp; trace
             </Link>
           )}
-          {s.screen && (
-            <Link href={s.screen} className="btn-secondary min-h-[44px]">
-              <ExternalLink size={15} /> Open the {s.title.toLowerCase()} screen
-            </Link>
-          )}
+          {s.screen &&
+            (s.screen.startsWith('/print/') ? (
+              <a href={s.screen} target="_blank" rel="noreferrer" className="btn-secondary min-h-[44px]">
+                <Printer size={15} /> Print the {s.title.toLowerCase()}
+              </a>
+            ) : (
+              <Link href={s.screen} className="btn-secondary min-h-[44px]">
+                <ExternalLink size={15} /> Open the {s.title.toLowerCase()} screen
+              </Link>
+            ))}
           {print && (
             <a href={print(s.id)} target="_blank" rel="noreferrer" className="btn-ghost min-h-[44px]">
               <Printer size={15} /> Print its sticker again

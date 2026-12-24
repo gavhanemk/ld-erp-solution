@@ -392,7 +392,7 @@ export const packingListRegister: ReportDefinition = {
     { key: 'dcNumber', label: 'Challan', type: 'text', width: 15 },
     { key: 'customer', label: 'Customer', type: 'text', width: 28 },
     { key: 'soNumber', label: 'Order', type: 'text', width: 15 },
-    { key: 'cartons', label: 'Cartons', type: 'qty', total: 'sum' },
+    { key: 'cartons', label: 'Cartons', type: 'integer', total: 'sum' },
     { key: 'pieces', label: 'Pieces', type: 'qty', total: 'sum' },
     { key: 'invoice', label: 'Invoice', type: 'text', width: 15 },
     { key: 'status', label: 'Status', type: 'badge', badges: PL_STATUS_WORDS, badgeTones: PL_STATUS_TONE, width: 12 },

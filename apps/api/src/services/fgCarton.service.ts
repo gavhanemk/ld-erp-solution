@@ -3,7 +3,7 @@ import { AppError } from '../middleware/errorHandler'
 import { lockedBalanceOf, balanceOf, transferStock } from './stock.service'
 import { normaliseGarmentCode } from './garment.service'
 import { movePieces } from './cartonSteps'
-import { linkTail } from './package.service'
+import { cartonCodeCandidates, looksLikeCarton } from './sticker/resolve'
 import { dispatchChallan, loadOpenOrder, writeChallan } from '../routes/challan.routes'
 
 /*
@@ -23,15 +23,8 @@ export async function nextCartonCode(tx: Prisma.TransactionClient): Promise<stri
   return `CT-${String(Number(row.n)).padStart(6, '0')}`
 }
 
-/** "ct 12", "CT12", "CT-000012", "CT-0012", or a phone's link to it: the codes a typed or scanned carton number may be. */
-export function cartonCodeCandidates(raw: string): string[] {
-  const t = linkTail(raw).toUpperCase().replace(/\s+/g, '')
-  const m = t.match(/^CT-?(\d+)$/)
-  if (!m) return [t]
-  const n = String(Number(m[1]))
-  return [...new Set([`CT-${n.padStart(6, '0')}`, `CT-${n.padStart(4, '0')}`, `CT-${n}`])]
-}
-export const looksLikeCarton = (raw: string) => /^CT-?\d{1,8}$/i.test(raw.trim().replace(/\s+/g, ''))
+// The carton-code reader lives with the scan code reader; kept here too for the code that imports it from cartons.
+export { cartonCodeCandidates, looksLikeCarton }
 
 export const cartonInclude = {
   warehouse: { select: { id: true, name: true } },

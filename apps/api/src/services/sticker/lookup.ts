@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient, TraceKind } from '@prisma/client'
 import { normaliseBuyerBarcode } from '@ld-erp/shared'
 import { scanWhere } from '../package.service'
-import { cartonCodeCandidates } from '../fgCarton.service'
+import { cartonCodeCandidates } from './resolve'
 import { PACKAGE_STATUS } from '../trace.service'
 import { PLACE, TERMINAL } from '../wip.service'
 import { resolveCode, type Resolved } from './resolve'
@@ -550,7 +550,8 @@ async function documentOf(db: Db, code: string): Promise<Sticker | null> {
       order: pl.so ? { kind: 'so', id: pl.so.id, number: pl.so.soNumber } : null,
     })
     // Its challan, and what it lists.
-    return { ...card, details: [...card.details, pl.dc.dcNumber, `${cartons} ${cartons === 1 ? 'carton' : 'cartons'}, ${t?.pieces ?? 0} pcs`] }
+    const pieces = t?.pieces ?? 0
+    return { ...card, details: [...card.details, pl.dc.dcNumber, `${cartons} ${cartons === 1 ? 'carton' : 'cartons'}, ${pieces} ${pieces === 1 ? 'pc' : 'pcs'}`] }
   }
   return null
 }

@@ -578,6 +578,17 @@ async function main() {
           !!readers && lets(['sales:view']) === 'let in' && lets(['inventory:view']) === 'let in' && lets(['purchase:view']) === 'refused 403',
           readers ? { sales: lets(['sales:view']), inventory: lets(['inventory:view']), purchase: lets(['purchase:view']) } : 'packingListReaders not written yet',
         )
+
+        // ── The owner's "fix all" (24 Dec): the review's small items ──
+        const listO = dcO ? await tx.packingList.findUnique({ where: { dcId: dcO }, select: { plNumber: true } }) : null
+        const cardO = listO ? await findSticker(tx, listO.plNumber) : null
+        check(`scan: one piece reads "1 carton, 1 pc" (${listO?.plNumber ?? 'its list'})`, !!cardO && cardO.details.includes('1 carton, 1 pc'), cardO?.details)
+        const cartonCol = reg?.columns.find((c) => c.key === 'cartons')
+        check('register: the Cartons column is a count, not a quantity', cartonCol?.type === 'integer', cartonCol)
+        const otherCustomer = await tx.customer.findFirst({ where: { id: { not: customer.id }, isActive: true }, select: { id: true } })
+        const byCust = await runReg({ customerId: customer.id, q: so.soNumber })
+        const byOther = otherCustomer ? await runReg({ customerId: otherCustomer.id, q: so.soNumber }) : null
+        check(`register: customer filter — the order's customer finds its ${mine.length} lists; another customer none`, byCust?.rows.length === mine.length && byOther?.rows.length === 0, { byCust: byCust?.rows.length, byOther: byOther?.rows.length })
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 20_000 },

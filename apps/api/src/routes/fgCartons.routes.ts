@@ -1,6 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { prisma, type Prisma } from '@ld-erp/database'
+import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
 import { requireAnyPermission, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
