@@ -454,7 +454,7 @@ export async function writeSetOffs(
   )
   if (askedTotal > left) {
     throw new AppError(
-      `Only ${inr(left)} of ${advance.paymentNumber} is left to set off; ${inr(askedTotal)} was asked for.`,
+      `Only ${inr(left)} of ${advance.paymentNumber}'s balance can be set off; ${inr(askedTotal)} was asked for.`,
       400,
       'MORE_THAN_LEFT'
     )

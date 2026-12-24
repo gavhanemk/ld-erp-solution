@@ -383,7 +383,7 @@ async function run({ S, S2, admin, item, section, otherPo, cash }: Ctx) {
 
   // ── Set off 4,000 against bill A ────────────────────────────────────────────
   const s1 = await setOff(adv1.id, [[A, 4000]])
-  check('set-off 4,000 against A → 200', s1.status === 200 && s1.body?.message === `${adv1.paymentNumber} set off against ${A.billNumber}. ${inr(6000)} still left.`, short(s1))
+  check('set-off 4,000 against A → 200', s1.status === 200 && s1.body?.message === `${adv1.paymentNumber} set off against ${A.billNumber}. ${inr(6000)} stays as advance.`, short(s1))
   const a1now = await billNow(A.id)
   check('A paid +4,000, balance −4,000, PARTIAL', a1now.paid === 4000 && a1now.balance === 1000 && a1now.status === 'PARTIAL', a1now)
   check('advance left 6,000 (GET /payments/advances)', (await leftOf(adv1.id))?.left === 6000)
@@ -446,8 +446,8 @@ async function run({ S, S2, admin, item, section, otherPo, cash }: Ctx) {
   const figuresBefore = JSON.stringify(await Promise.all(watched.map((b) => billNow(b.id))))
   const refused = async (name: string, r: Res, status: number, code: string, message?: string) =>
     check(name, r.status === status && r.body?.code === code && (message === undefined || r.body?.message === message), short(r))
-  await refused('MORE_THAN_LEFT: 2,500 from an advance with 2,000 left', await setOff(adv3.id, [[G, 2500]]), 400, 'MORE_THAN_LEFT', `Only ${inr(2000)} of ${adv3.paymentNumber} is left to set off; ${inr(2500)} was asked for.`)
-  await refused('one paisa over is refused (2,000.01 of 2,000 left)', await setOff(adv3.id, [[G, 2000.01]]), 400, 'MORE_THAN_LEFT', `Only ${inr(2000)} of ${adv3.paymentNumber} is left to set off; ${inr(2000.01)} was asked for.`)
+  await refused('MORE_THAN_LEFT: 2,500 from an advance with 2,000 left', await setOff(adv3.id, [[G, 2500]]), 400, 'MORE_THAN_LEFT', `Only ${inr(2000)} of ${adv3.paymentNumber}'s balance can be set off; ${inr(2500)} was asked for.`)
+  await refused('one paisa over is refused (2,000.01 of 2,000 left)', await setOff(adv3.id, [[G, 2000.01]]), 400, 'MORE_THAN_LEFT', `Only ${inr(2000)} of ${adv3.paymentNumber}'s balance can be set off; ${inr(2000.01)} was asked for.`)
   await refused('OVER_BILL: 1,500 against A, which owes 1,000', await setOff(adv3.id, [[A, 1500]]), 400, 'OVER_BILL', `Only ${inr(1000)} is owed on ${A.billNumber}; ${inr(1500)} was asked to be set off.`)
   await refused("OTHER_SUPPLIER: another supplier's bill", await setOff(adv3.id, [[X, 500]]), 400, 'OTHER_SUPPLIER')
   await refused('BILL_CANCELLED: a cancelled bill', await setOff(adv3.id, [[E, 500]]), 409, 'BILL_CANCELLED')
@@ -504,7 +504,7 @@ async function run({ S, S2, admin, item, section, otherPo, cash }: Ctx) {
   made.voucherIds.add(receipt.id)
   const after = await leftOf(adv2.id)
   check('money settled elsewhere: a posted Accounts Receipt against the advance takes 1,000 off what is left (9,000)', after?.left === 9000 && after?.elsewhere === 1000, after)
-  await refused('money settled elsewhere is not set off again (the old full 10,000 refused)', await setOff(adv2.id, [[K, 10000]]), 400, 'MORE_THAN_LEFT', `Only ${inr(9000)} of ${adv2.paymentNumber} is left to set off; ${inr(10000)} was asked for.`)
+  await refused('money settled elsewhere is not set off again (the old full 10,000 refused)', await setOff(adv2.id, [[K, 10000]]), 400, 'MORE_THAN_LEFT', `Only ${inr(9000)} of ${adv2.paymentNumber}'s balance can be set off; ${inr(10000)} was asked for.`)
   await sameOutstanding('a refund entered in Accounts')
 
   // ── A closed period ─────────────────────────────────────────────────────────

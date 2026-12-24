@@ -34,7 +34,7 @@ export function AdvanceBillText({ left, reversed }: { left: number; reversed: bo
     <>
       <span className="text-foreground">Advance</span>
       {!reversed && (
-        <span className="text-muted-foreground tabular-nums"> · {left > 0 ? `Balance ₹${money(left)}` : 'nothing left'}</span>
+        <span className="text-muted-foreground tabular-nums"> · {left > 0 ? `Balance ₹${money(left)}` : 'no balance'}</span>
       )}
     </>
   )

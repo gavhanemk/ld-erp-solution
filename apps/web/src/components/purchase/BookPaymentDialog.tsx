@@ -604,7 +604,7 @@ export function BookPaymentDialog({
     const problem = oldRowProblem(o.billNo)
     if (problem) return problem
     const left = o.owed - Number(typed)
-    return near(left, 0) ? 'Fully paid' : `Partly paid · ₹${money(left)} left`
+    return near(left, 0) ? 'Fully paid' : `Partly paid · Balance ₹${money(left)}`
   }
 
   return createPortal(

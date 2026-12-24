@@ -222,7 +222,7 @@ export function SetOffAdvanceDialog({
   })
   if (chosen && over > 0.005) {
     missing.push({
-      what: `₹${money(total)} is more than the ₹${money(left)} left on ${chosen.paymentNumber}`,
+      what: `₹${money(total)} is more than the ₹${money(left)} balance on ${chosen.paymentNumber}`,
       focus: oldLines.length
         ? oldAmountId(oldBills.indexOf(oldLines[oldLines.length - 1].bill))
         : lines[lines.length - 1]
@@ -297,7 +297,7 @@ export function SetOffAdvanceDialog({
     }
   }
 
-  const advanceLabel = (a: OpenAdvance) => `${a.paymentNumber} · ₹${money(a.left)} left`
+  const advanceLabel = (a: OpenAdvance) => `${a.paymentNumber} · Balance ₹${money(a.left)}`
 
   return (
     <>
@@ -560,7 +560,7 @@ export function SetOffAdvanceDialog({
                         {chosen && (
                           <span className="text-muted-foreground block text-[11px]">
                             {over > 0.005
-                              ? `₹${money(over)} more than is left on ${chosen.paymentNumber}`
+                              ? `₹${money(over)} more than the ₹${money(left)} balance on ${chosen.paymentNumber}`
                               : `₹${money(round2(left - total))} stays as advance on ${chosen.paymentNumber}`}
                           </span>
                         )}

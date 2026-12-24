@@ -259,7 +259,7 @@ export function SupplierPaymentDocument({ data }: { data: SupplierPaymentPayload
                 <SubLine>
                   {advanceLeft > 0
                     ? `₹${money(advanceLeft)} still on account, to be set against bills to come.`
-                    : 'Nothing is left on account.'}
+                    : 'Nothing remains on account.'}
                 </SubLine>
               </>
             ) : (
