@@ -30,6 +30,7 @@ const TABLES = {
   jobWorkProposal: 'job_work_proposals',
   jobWorkCharge: 'job_work_charges',
   jobWorkBillRequest: 'job_work_bill_requests',
+  supplierPayment: 'supplier_payments',
 } as const
 
 /**

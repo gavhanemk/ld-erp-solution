@@ -863,6 +863,8 @@ model User {
   createdBills         PurchaseInvoice[]           @relation("BillCreatedBy")
   createdPayments      SupplierPayment[]           @relation("PaymentCreatedBy")
   reversedPayments     SupplierPayment[]           @relation("PaymentReversedBy")
+  /// Set-offs this person recorded against a supplier advance (Supplier Advances Part A, 23 Dec 2026).
+  advanceSetOffsMade  SupplierAdvanceSetOff[]      @relation("AdvanceSetOffsMade")
   uploadedFiles        PurchaseOrderAttachment[]   @relation("AttachmentUploadedBy")
   uploadedSalesFiles   SalesOrderAttachment[]      @relation("SOAttachmentUploadedBy")
   salesInvoicesRaised    SalesInvoice[]            @relation("SICreatedBy")
@@ -1302,6 +1304,8 @@ model TdsSection {
   suppliers Supplier[]
   items     Item[]
   bills     PurchaseInvoice[]
+  /// Advances deducted under this section instead of on a bill (Supplier Advances Part A, 23 Dec 2026).
+  advancePayments SupplierPayment[] @relation("PaymentTdsSection")
 
   pendingTds PendingTds[] @relation("PendingTds")
   @@unique([companyId, section, label])
@@ -3240,6 +3244,8 @@ model PurchaseOrder {
   invoices      PurchaseInvoice[]
   attachments   PurchaseOrderAttachment[]
   purchaseNotes PurchaseNote[]
+  /// Advances paid naming this order as a reference (Supplier Advances Part A, 23 Dec 2026).
+  advancePayments SupplierPayment[] @relation("AdvancePO")
 
   @@index([poNumber])
   @@index([supplierId])
@@ -3798,6 +3804,8 @@ model PurchaseInvoice {
   /// Goods sent back against this bill, on a return challan each.
   returns     PurchaseReturn[]
   debitNotes  DebitNote[]
+  /// Advance money set off against this bill (Supplier Advances Part A, 23 Dec 2026).
+  advanceSetOffs SupplierAdvanceSetOff[] @relation("BillAdvanceSetOffs")
 
   /// The same supplier bill must never be booked twice — a duplicate claims the
   /// input credit a second time, which is the mistake a GST notice is written
@@ -3830,6 +3838,20 @@ model SupplierPayment {
   /// to reconcile it to.
   invoiceId      String?
   invoice        PurchaseInvoice? @relation(fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// The old bill this settles (Supplier Old Bills Part B, 24 Dec 2026): the
+  /// number of a supplier's bill still unpaid from the old books, brought in
+  /// through Accounts → Opening as an opening bill reference — not a row in
+  /// this database. Set only on a payment with no `invoiceId`; such a payment
+  /// settles that bill number in the books instead of being an advance.
+  ///
+  /// An advance is now a payment with neither this nor `invoiceId` set —
+  /// `advanceWhere` / `isAdvance` in `supplierAdvance.service.ts`.
+  openingBillNo  String?
+  /// The purchase order an advance is for (Supplier Advances Part A, 23 Dec 2026).
+  /// Reference and suggestion only — it does not reserve or settle anything;
+  /// a set-off still names the bill it clears, never this order directly.
+  purchaseOrderId String?
+  purchaseOrder   PurchaseOrder? @relation("AdvancePO", fields: [purchaseOrderId], references: [id], onDelete: Restrict)
   /// Which of our places the payment is booked at — the old ERP's "Location",
   /// empty meaning head office. Kept on the payment rather than read from the
   /// bill because a unit can settle a bill the head office raised.
@@ -3847,6 +3869,12 @@ model SupplierPayment {
   /// the supplier. Only ever set when the bill did not already record TDS —
   /// deducting in both places would pay the supplier twice short.
   tdsAmount      Decimal          @default(0) @db.Decimal(12, 2)
+  /// The section this advance's TDS was deducted under (Supplier Advances
+  /// Part A, 23 Dec 2026) — an advance has no bill to take it from, so Pay
+  /// Advance has its own section box. `SetNull`: a section retired later must
+  /// not block the payment it was once used on.
+  tdsSectionId   String?
+  tdsSectionRef  TdsSection?      @relation("PaymentTdsSection", fields: [tdsSectionId], references: [id], onDelete: SetNull)
   mode           PaymentMode
   referenceNo    String?
   /// Its own column rather than borrowed from `referenceNo`, which already sat
@@ -3872,9 +3900,13 @@ model SupplierPayment {
   createdAt      DateTime         @default(now())
 
   attachments SupplierPaymentAttachment[]
+  /// This payment's own set-offs, where it is the advance (Supplier Advances
+  /// Part A, 23 Dec 2026).
+  advanceSetOffs SupplierAdvanceSetOff[] @relation("AdvanceSetOffs")
 
   pendingTds PendingTds[] @relation("PendingTds")
   @@index([supplierId])
+  @@index([supplierId, openingBillNo])
   @@map("supplier_payments")
 }
 
@@ -3895,6 +3927,42 @@ model SupplierPaymentAttachment {
 
   @@index([paymentId])
   @@map("supplier_payment_attachments")
+}
+
+/// "This advance cleared ₹X of this bill" (Supplier Advances Part A, 23 Dec
+/// 2026) — one row per advance-and-bill pair; setting off more of the same
+/// pair updates that row rather than adding another.
+///
+/// `invoiceId` is the purchase-bill case, used from Part A. `openingBillNo`
+/// is an old bill's number, an Accounts opening reference rather than a row
+/// in this database — Part B, built into the table now so it needs no later
+/// migration. A migration CHECK keeps exactly one of the two set; neither
+/// column is read by anything until Part B switches the second case on.
+///
+/// How much of an advance is left is always worked out from these rows plus
+/// the books, never stored — see `supplierAdvanceMath.ts`.
+model SupplierAdvanceSetOff {
+  id        String          @id @default(cuid())
+  /// The advance — a supplier payment with no bill.
+  paymentId String
+  payment   SupplierPayment @relation("AdvanceSetOffs", fields: [paymentId], references: [id], onDelete: Restrict)
+  /// The purchase bill this clears. Null when `openingBillNo` is set instead.
+  invoiceId String?
+  invoice   PurchaseInvoice? @relation("BillAdvanceSetOffs", fields: [invoiceId], references: [id], onDelete: Restrict)
+  /// The old bill number this clears (Part B) — not a row in this database.
+  openingBillNo String?
+  amount        Decimal     @db.Decimal(12, 2)
+  /// Defaults to today on the form; cannot be before the advance or the bill.
+  setOffDate    DateTime
+  note          String?
+  createdById   String
+  createdBy     User        @relation("AdvanceSetOffsMade", fields: [createdById], references: [id], onDelete: Restrict)
+  createdAt     DateTime    @default(now())
+
+  @@unique([paymentId, invoiceId])
+  @@unique([paymentId, openingBillNo])
+  @@index([invoiceId])
+  @@map("supplier_advance_set_offs")
 }
 
 // ═══════════════════════════════════════════

@@ -87,6 +87,8 @@ async function wipe() {
     ['bill lines', () => prisma.purchaseInvoiceLine.deleteMany()],
     ['debit note lines', () => prisma.debitNoteLine.deleteMany()],
     ['debit notes', () => prisma.debitNote.deleteMany()],
+    // Advance set-offs point at both a payment and a bill: they go first.
+    ['advance set-offs', () => prisma.supplierAdvanceSetOff.deleteMany()],
     ['supplier payments', () => prisma.supplierPayment.deleteMany()],
     ['purchase bills', () => prisma.purchaseInvoice.deleteMany()],
     ['inward QC', () => prisma.inwardQC.deleteMany()],
