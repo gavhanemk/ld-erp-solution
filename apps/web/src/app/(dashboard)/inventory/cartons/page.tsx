@@ -531,9 +531,10 @@ function DispatchCartons({ onDone }: { onDone: (d: Done) => void }) {
                       {available.map((c) => (
                         <tr key={c.id} className="border-border border-t">
                           <td className="max-w-0 px-3 py-2">
-                            <span className="text-foreground font-mono font-semibold">{c.code}</span>
-                            <span className="text-muted-foreground"> · {c.store.name}</span>
-                            <div className="text-muted-foreground truncate text-xs">{c.items.map((it) => `${it.code} ${it.colour ?? ''} ${sizesLine(it.sizes)}`).join(' | ')}</div>
+                            <div className="text-foreground font-mono font-semibold">{c.code}</div>
+                            <div className="text-muted-foreground truncate text-xs">
+                              {c.store.name} · {c.items.map((it) => `${it.code} ${it.colour ?? ''} ${sizesLine(it.sizes)}`).join(' | ')}
+                            </div>
                           </td>
                           <td className="text-foreground px-3 py-2 text-right font-semibold">{c.inside ?? c.pieces}</td>
                           <td className="px-3 py-1.5 text-right">
