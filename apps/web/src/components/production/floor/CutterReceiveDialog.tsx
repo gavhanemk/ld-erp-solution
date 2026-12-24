@@ -10,6 +10,7 @@ import { StepInput } from '@/components/ui/StepInput'
 import { itemShade, type ShadeFields } from '@/lib/items'
 import { fabricQty, newClientKey, pcs, type JobCardCutting, type JobCardDetail } from './types'
 import { MoreToComeChoice } from './MoreToComeChoice'
+import { bundlesOf } from './bundleSplit'
 import { ColourFabricRule, colourFabricProblem, notOwnFabric, ownFirst, type CutLine } from './ColourFabricRule'
 
 /**
@@ -31,7 +32,6 @@ interface Fabric extends ShadeFields {
   left: number
 }
 
-const DEFAULT_BUNDLE = 20
 const num = (v: string | number | null | undefined) => (v == null || v === '' ? '' : String(Number(v)))
 
 export function CutterReceiveDialog({
@@ -49,7 +49,8 @@ export function CutterReceiveDialog({
   const sizes = (d.line?.sizes ?? []).filter((z) => planned[z.id] || !Object.keys(planned).length)
   const [qty, setQty] = useState<Record<string, string>>(Object.fromEntries(sizes.map((z) => [z.id, planned[z.id] ? String(planned[z.id]) : ''])))
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
-  const [bundleSize, setBundleSize] = useState(String(DEFAULT_BUNDLE))
+  // Each size's bundles as tied: "12+13"; empty = one bundle of the size's pieces (24 Dec 2026: not a fixed size).
+  const [split, setSplit] = useState<Record<string, string>>({})
   const [fabrics, setFabrics] = useState<Fabric[]>([])
   const [fabricItemId, setFabricItemId] = useState(issue.fabricItem?.id ?? '')
   // This colour's own fabrics (a colour-wise BOM), and a manager's reason for another than the lay went with.
@@ -94,11 +95,9 @@ export function CutterReceiveDialog({
 
   const n = (v: string | undefined) => Number(v) || 0
   const total = sizes.reduce((s, z) => s + n(qty[z.id]), 0)
-  const bundles = sizes.reduce((s, z) => {
-    const q = n(qty[z.id])
-    const b = n(bundleSize)
-    return s + (q <= 0 ? 0 : b > 0 ? Math.ceil(q / b) : 1)
-  }, 0)
+  const splitOf = (sizeId: string) => bundlesOf(split[sizeId] ?? '', n(qty[sizeId]))
+  const bundles = sizes.reduce((s, z) => s + splitOf(z.id).qtys.length, 0)
+  const badBundles = sizes.filter((z) => n(qty[z.id]) > 0 && splitOf(z.id).error).map((z) => z.code)
   const manager = can('production', 'approve')
   const fabric = fabrics.find((f) => f.itemId === fabricItemId)
   const unit = fabric?.uom ?? issue.fabricItem?.uom?.symbol ?? ''
@@ -125,6 +124,7 @@ export function CutterReceiveDialog({
   /** What is wrong as filled, each shown under its own box; Save goes to the first. */
   const problems: Array<{ at: string; text: string }> = [
     ...(!total ? [{ at: 'receive-pieces', text: 'Enter the pieces received cut, by size.' }] : []),
+    ...(badBundles.length ? [{ at: 'receive-pieces', text: `Size ${badBundles.join(', ')}: the bundles do not add up to the pieces received.` }] : []),
     ...(!fabricItemId ? [{ at: 'receive-fabric', text: 'Say which fabric was cut.' }] : []),
     ...(fabricRule ? [{ at: 'receive-fabric', text: fabricRule }] : []),
   ]
@@ -149,7 +149,7 @@ export function CutterReceiveDialog({
         fabricGiven: given,
         fabricUsed: n(fabricUsed),
         wastage: n(wastage),
-        bundleSize: n(bundleSize),
+        bundles: sizes.flatMap((z) => splitOf(z.id).qtys.map((q) => ({ sizeId: z.id, qty: q }))),
         planned: Object.entries(planned).map(([sizeId, q]) => ({ sizeId, qty: Number(q) })),
         sizes: sizes.map((z) => ({ sizeId: z.id, qty: n(qty[z.id]) })).filter((z) => z.qty > 0),
         allowExcess: allowExcess && manager,
@@ -208,10 +208,6 @@ export function CutterReceiveDialog({
             <span className="form-label">Received on</span>
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
-          <label className="block">
-            <span className="form-label">Pieces per bundle</span>
-            <StepInput className="form-input text-right tabular-nums" value={bundleSize} placeholder="0 = one per size" onValueChange={setBundleSize} aria-label="Pieces to a bundle" />
-          </label>
           <label className="block sm:col-span-2" id="receive-fabric">
             <span className="form-label">Fabric</span>
             <SmartSelect className="form-input" value={fabricItemId} onChange={(e) => setFabricItemId(e.target.value)} aria-label="Fabric">
@@ -263,19 +259,24 @@ export function CutterReceiveDialog({
           <div className="border-border overflow-x-auto rounded-lg border">
             <table className="data-table w-full table-fixed text-sm">
               <colgroup>
-                <col style={{ width: '30%' }} />
+                <col style={{ width: '22%' }} />
                 <col />
                 <col style={{ width: '10rem' }} />
+                <col style={{ width: '14rem' }} />
               </colgroup>
               <thead>
                 <tr className="bg-secondary">
                   <th>Size</th>
                   <th style={{ textAlign: 'right' }}>With cutter</th>
                   <th style={{ textAlign: 'right' }}>Received</th>
+                  <th title="The pieces in each bundle, as tied: 12+13. Empty: one bundle of all the size's pieces.">Bundles</th>
                 </tr>
               </thead>
               <tbody data-grid data-grid-arrows data-grid-enter="next" data-grid-end="next">
-                {sizes.map((z) => (
+                {sizes.map((z) => {
+                  const s = splitOf(z.id)
+                  const got = n(qty[z.id])
+                  return (
                   <tr key={z.id} data-grid-row>
                     <td className="font-semibold">{z.code}</td>
                     <td className="text-right tabular-nums">{pcs(Number(planned[z.id] ?? 0))}</td>
@@ -288,8 +289,24 @@ export function CutterReceiveDialog({
                         aria-label={`Size ${z.code} received`}
                       />
                     </td>
+                    <td>
+                      <input
+                        className={`form-input h-9 w-full text-sm tabular-nums ${s.error && got > 0 ? 'border-red-400' : ''}`}
+                        value={split[z.id] ?? ''}
+                        placeholder={got ? String(got) : 'One bundle'}
+                        maxLength={200}
+                        onChange={(e) => setSplit((p) => ({ ...p, [z.id]: e.target.value }))}
+                        aria-label={`Size ${z.code} bundles`}
+                      />
+                      {got > 0 && (
+                        <span className={`mt-0.5 block text-xs ${s.error ? 'text-red-400' : 'text-muted-foreground'}`}>
+                          {s.error ?? (s.qtys.length === 1 ? '1 bundle' : `${s.qtys.length} bundles`)}
+                        </span>
+                      )}
+                    </td>
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             </table>
           </div>

@@ -94,6 +94,12 @@ export const cuttingSchema = z.object({
    * false, or when the batch brings all the rest, the issue is completed as before.
    */
   moreToCome: z.boolean().optional(),
+  /**
+   * The bundles as tied, size by size (24 Dec 2026, the owner: "pieces per bundle is not fixed"): each size's
+   * bundles add up to its good pieces, and are made as given, in this order. Left out, each size is split into
+   * bundles of bundleSize as before.
+   */
+  bundles: z.array(z.object({ sizeId: z.string().nullable(), qty: z.number().int().min(1).max(100_000) })).max(2000).optional(),
 })
 
 type Breakup = Record<string, number>
@@ -779,7 +785,9 @@ export async function createCutting(
      * in order, in place of each size tied into bundles of bundleSize. Every
      * size's pieces must add up to what was cut of it.
      */
-    bundlePlan?: Array<{ sizeId: string | null; qty: number; plyFrom: number; plyTo: number }>
+    bundlePlan?: Array<{ sizeId: string | null; qty: number; plyFrom?: number; plyTo?: number }>
+    /** A receipt with its rolls recorded (a lay): its fabric given is the rolls' metres. */
+    rolls?: boolean
   } = {},
 ) {
   await lockMo(tx, moId)
@@ -935,6 +943,22 @@ export async function createCutting(
     }
   }
 
+  // Bundles as typed (24 Dec 2026): each size's add up to its pieces, checked before anything is written. A lay's
+  // own plan is worked out from its plies, so it always does.
+  if (data.bundles?.length && !opts.bundlePlan && mo.routed) {
+    const parts = sized ? Object.entries(breakup).map(([sizeId, qty]) => ({ sizeId: sizeId as string | null, qty })) : [{ sizeId: null as string | null, qty: pieces }]
+    for (const part of parts) {
+      const typed = data.bundles.filter((b) => (b.sizeId ?? '') === (part.sizeId ?? '')).reduce((s, b) => s + b.qty, 0)
+      if (typed !== part.qty) {
+        const code = (line?.sizes.find((x) => x.sizeId === part.sizeId) ?? prep.sizes.find((x) => x.sizeId === part.sizeId))?.code
+        throw new AppError(`${code ? `Size ${code}` : 'The pieces'}: the bundles come to ${typed}, but ${part.qty} pieces were received.`, 400, 'BUNDLES_DO_NOT_ADD_UP')
+      }
+    }
+    if (data.bundles.some((b) => !parts.some((part) => (part.sizeId ?? '') === (b.sizeId ?? '')))) {
+      throw new AppError('A bundle is for a size nothing was received of.', 400, 'BUNDLES_DO_NOT_ADD_UP')
+    }
+  }
+
   const cutOrderNumber = batch
     ? `${issue!.cutOrderNumber}-${(await tx.cuttingOrder.count({ where: { receiptOfId: issue!.id } })) + 1}`
     : issue?.cutOrderNumber ?? (await nextChallanNo(tx, { id: moId, moNumber: mo.moNumber }, { kind: 'CUTTING' }))
@@ -968,7 +992,7 @@ export async function createCutting(
           ...fields,
           // What this batch brought and used: a lay with rolls, the rolls' metres (their end-bits stay theirs);
           // else what it used and wasted, the rest of the fabric staying on the issue.
-          fabricIssued: opts.bundlePlan ? (data.fabricGiven ?? null) : round3(data.fabricUsed + wastage),
+          fabricIssued: opts.rolls || opts.bundlePlan ? (data.fabricGiven ?? null) : round3(data.fabricUsed + wastage),
           plannedBreakup: Object.keys(breakup).length ? breakup : undefined,
           plannedPieces: pieces,
           notes: data.notes || null,
@@ -1006,11 +1030,13 @@ export async function createCutting(
     const cuttingStep = mo.cuttingStep
     if (!cuttingStep) throw new AppError(`${mo.moNumber}'s route has no cutting step.`, 409, 'NO_CUTTING_STEP')
     const order = line!.sizes.length ? line!.sizes.filter((z) => breakup[z.sizeId]).map((z) => ({ sizeId: z.sizeId as string | null, qty: breakup[z.sizeId] })) : [{ sizeId: null, qty: pieces }]
+    // The bundles: a lay's worked-out plan, else the ones typed, else each size split into bundles of bundleSize.
+    const plan = opts.bundlePlan ?? (data.bundles?.length ? data.bundles.map((b) => ({ sizeId: b.sizeId, qty: b.qty })) : undefined)
     const tied: Array<{ sizeId: string | null; qty: number; plyFrom?: number; plyTo?: number }> =
-      opts.bundlePlan ?? order.flatMap((part) => bundleSplit(part.qty, bundleSize).map((qty) => ({ sizeId: part.sizeId, qty })))
-    if (opts.bundlePlan) {
+      plan ?? order.flatMap((part) => bundleSplit(part.qty, bundleSize).map((qty) => ({ sizeId: part.sizeId, qty })))
+    if (plan) {
       const inPlan = new Map<string, number>()
-      for (const b of opts.bundlePlan) inPlan.set(b.sizeId ?? '', (inPlan.get(b.sizeId ?? '') ?? 0) + b.qty)
+      for (const b of plan) inPlan.set(b.sizeId ?? '', (inPlan.get(b.sizeId ?? '') ?? 0) + b.qty)
       if (order.some((part) => (inPlan.get(part.sizeId ?? '') ?? 0) !== part.qty) || inPlan.size !== order.length) {
         throw new AppError('The bundles do not add up to the pieces cut.', 500, 'UNBALANCED')
       }

@@ -75,6 +75,8 @@ export const laySchema = z.object({
    * plies, and the pieces tied into bundles of bundleSize. The same roll checks and balance as a lay by plies.
    */
   byMetres: z.boolean().optional(),
+  /** Entered in metres: each size's bundles as tied (24 Dec 2026). Left out, one bundle a size, or bundles of bundleSize. */
+  bundles: z.array(z.object({ sizeId: z.string().nullable(), qty: z.number().int().min(1).max(100_000) })).max(2000).optional(),
 })
 export type LayInput = z.infer<typeof laySchema>
 
@@ -265,7 +267,22 @@ async function checkLay(tx: Db, moId: string, data: LayInput, opts: { lock: bool
 
   const bundleSize = mo.routed ? (data.bundleSize ?? prep.defaultBundleSize) : null
   // Entered in metres there are no plies to tie by: the save ties each size into bundles of bundleSize.
-  const bundles = !data.byMetres && mo.routed && bundleSize ? bundlePlan(figures, pieces.sizes, bundleSize, oneRoll) : []
+  let bundles: PlannedBundle[] = []
+  if (!data.byMetres) bundles = mo.routed && bundleSize ? bundlePlan(figures, pieces.sizes, bundleSize, oneRoll) : []
+  else if (data.bundles?.length) {
+    // As typed, size by size: each size's bundles add up to its good pieces.
+    for (const z of pieces.sizes) {
+      const typed = data.bundles.filter((b) => (b.sizeId ?? '') === (z.sizeId ?? '')).reduce((s, b) => s + b.qty, 0)
+      if (z.good > 0 && typed !== z.good) problems.push(`${z.code ? `Size ${z.code}` : 'The pieces'}: the bundles come to ${typed}, but ${z.good} good pieces were received.`)
+    }
+    if (data.bundles.some((b) => !pieces.sizes.some((z) => z.good > 0 && (z.sizeId ?? '') === (b.sizeId ?? '')))) problems.push('A bundle is for a size with no good pieces.')
+    const part = new Map<string, number>()
+    bundles = data.bundles.map((b) => {
+      const k = b.sizeId ?? ''
+      part.set(k, (part.get(k) ?? 0) + 1)
+      return { sizeId: b.sizeId, sizeCode: b.sizeId ? (sizeCode.get(b.sizeId) ?? '') : '', part: part.get(k)!, plyFrom: 0, plyTo: 0, qty: b.qty, rolls: [] }
+    })
+  }
   const lots = lotWarning(figures, oneRoll)
   if (lots) warnings.push(lots)
 
@@ -353,7 +370,13 @@ export async function saveLay(tx: Db, moId: string, data: LayInput, userId: stri
       ...(contractor ? { contractorId: contractor.id } : {}),
     } as Parameters<typeof createCutting>[2],
     userId,
-    { mayApprove: opts.mayApprove, issueId: opts.issueId ?? undefined, bundlePlan: check.bundles.length ? check.bundles : undefined },
+    {
+      mayApprove: opts.mayApprove,
+      issueId: opts.issueId ?? undefined,
+      rolls: true,
+      // Bundles typed for a receipt in metres have no plies: made without a ply range.
+      bundlePlan: check.bundles.length ? (data.byMetres ? check.bundles.map((b) => ({ sizeId: b.sizeId, qty: b.qty })) : check.bundles) : undefined,
+    },
   )
   const rejected: Record<string, number> = {}
   for (const z of check.sizes) if (z.rejected > 0) rejected[z.sizeId ?? ''] = z.rejected
