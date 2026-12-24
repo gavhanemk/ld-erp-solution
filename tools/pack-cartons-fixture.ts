@@ -41,7 +41,7 @@ async function main() {
   }
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
-  const allowed = process.argv.includes('--owner-copy') ? [DB, OWNER_COPY] : [DB]
+  const allowed = process.argv.includes('--owner-copy') ? [DB, OWNER_COPY] : [DB, 'lderp_restore_pickercartons_test']
   if (!allowed.includes(db)) throw new Error(`Refusing to run: ${db} is not ${allowed.join(' or ')}.`)
   const { createMo, createMoSchema, releaseMo } = await import('../apps/api/src/routes/production.routes')
   const { createSalesOrderSchema, prepareOrder } = await import('../apps/api/src/routes/sales.routes')

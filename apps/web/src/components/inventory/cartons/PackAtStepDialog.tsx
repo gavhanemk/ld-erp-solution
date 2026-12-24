@@ -9,14 +9,20 @@ import { Section } from '@/components/purchase/Section'
 import { CheckPanel } from './CheckPanel'
 import { StepInput } from '@/components/ui/StepInput'
 import { SmartSelect } from '@/components/ui/SmartSelect'
-import { BundleScanBox, type ScannedBundle } from '@/components/production/floor/BundleScanBox'
-import { ContractorField } from '@/components/production/floor/FloorPicks'
+import { type ScannedBundle } from '@/components/production/floor/BundleScanBox'
+import { BundleQtyTable, allScanned, capturedNow, overRows, type BundleRow, type QtyValues } from '@/components/production/floor/BundleQtyTable'
+import { addedHowFor, useAddedHow, type UnavailableBundle } from '@/components/production/floor/BundlePicker'
+import { EmployeeField } from '@/components/production/floor/EmployeeField'
+import { bundleTail } from '@ld-erp/shared'
 
 type ReadyLine = { moLineId: string; itemId: string | null; itemCode: string | null; color: string; style: string; sizes: Array<{ sizeId: string; code: string; a: number; b: number }> }
+/** A bundle of the order: what it has ready by grade, and why it cannot go in a carton of each grade. */
+type ReadyBundle = { id: string; code: string; moLineId: string; colour: string; style: string; size: string | null; a: number; b: number; why: { A: string | null; B: string | null } }
 type PackedCarton = { id: string; code: string; status: string; packedAtStep: boolean; grade: string; pieces: number; tags: number; canUndo: boolean; position: number }
 type Ready = {
   mo: { id: string; moNumber: string; soId?: string | null; soNumber: string | null; poRef: string | null; customer: string | null; brand: string; ownBrand: boolean; tags: boolean; isJobWork: boolean }
   lines: ReadyLine[]
+  bundles: ReadyBundle[]
   cartons: PackedCarton[]
   lastStepIds: string[]
   handStepIds: string[]
@@ -24,28 +30,33 @@ type Ready = {
 type Closed = { cartonId: string; code: string; tagIds: string[]; position: number; message: string }
 
 const today = () => new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10)
-const key = (moLineId: string, sizeId: string) => `${moLineId}|${sizeId}`
 
 /**
- * Pack cartons at the Packing step (barcodes Phase 3, 23 Dec 2026): what the order has ready on the left, the carton
- * being filled on the right. Closing it books its pieces into finished goods, makes our tags for them (own-brand
- * orders) and seals the carton; then its label and tags print, and the next carton starts. Customers' goods get no
- * stickers and nothing is asked about them.
+ * Pack cartons at the Packing step (barcodes Phase 3, 23 Dec 2026): bundles picked into the carton with the floor's
+ * own bundle picker (24 Dec 2026, the owner: scan, tap or type, every piece from a named bundle, part of a bundle
+ * allowed). Closing it books its pieces into finished goods, makes our tags for them (own-brand orders) and seals the
+ * carton; then its label and tags print, and the next carton starts. Customers' goods get no stickers and nothing is
+ * asked about them. The same bundles can go into stock without a carton instead.
  */
 export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onClose: () => void; onDone: (message: string) => void }) {
   const [data, setData] = useState<Ready | null>(null)
   const [stores, setStores] = useState<Array<{ id: string; name: string }>>([])
   const [storeId, setStoreId] = useState('')
   const [date, setDate] = useState(today())
-  const [contractorId, setContractorId] = useState('')
+  const [packedById, setPackedById] = useState('')
   const [note, setNote] = useState('')
   const [grade, setGrade] = useState<'A' | 'B'>('A')
-  const [qty, setQty] = useState<Record<string, string>>({})
+  const [gradeNote, setGradeNote] = useState<string | null>(null)
+  // The bundles picked and their pieces, as the picker holds them; and which were scanned, and how each came in.
+  const [values, setValues] = useState<QtyValues>({})
+  const [scanned, setScanned] = useState<Set<string>>(new Set())
+  const added = useAddedHow()
   const [grossKg, setGrossKg] = useState('')
   const [netKg, setNetKg] = useState('')
-  const [bundleIds, setBundleIds] = useState<Set<string>>(new Set())
-  const [preview, setPreview] = useState(false)
+  // Close the carton, or put the same bundles into stock without one: checked first, then confirmed.
+  const [preview, setPreview] = useState<'carton' | 'stock' | null>(null)
   const [closed, setClosed] = useState<Closed | null>(null)
+  const [stocked, setStocked] = useState<string | null>(null)
   const [undoing, setUndoing] = useState<{ id: string; code: string; reason: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -72,29 +83,55 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [moId])
 
-  const readyOf = (s: { a: number; b: number }) => (grade === 'B' ? s.b : s.a)
-  const lines = useMemo(
+  // The picker's rows: this grade's pieces only; the order's other bundles listed with why they cannot go in.
+  const rows = useMemo<BundleRow[]>(
     () =>
-      (data?.lines ?? []).flatMap((l) =>
-        l.sizes
-          .map((z) => ({ line: l, size: z, n: Math.floor(Number(qty[key(l.moLineId, z.sizeId)]) || 0) }))
-          .filter((x) => x.n > 0),
-      ),
-    [data, qty],
+      (data?.bundles ?? [])
+        .filter((x) => (grade === 'B' ? x.b : x.a) > 0)
+        .map((x) => ({ id: x.id, code: x.code, size: x.size, line: `${x.style} ${x.colour}`.trim(), colour: x.colour, available: grade === 'B' ? x.b : x.a })),
+    [data, grade],
   )
-  const total = lines.reduce((s, x) => s + x.n, 0)
-  const kind = !lines.length ? null : new Set(lines.map((x) => x.line.moLineId)).size > 1 ? 'Mixed' : lines.length > 1 ? 'Ratio' : 'Solid'
+  const unavailable = useMemo<UnavailableBundle[]>(
+    () => (data?.bundles ?? []).filter((x) => x.why[grade]).map((x) => ({ id: x.id, code: x.code, size: x.size, reason: x.why[grade]! })),
+    [data, grade],
+  )
+  const columns = [{ key: 'qty', label: 'Pack pcs' }]
+  const chosen = rows.map((r) => ({ row: r, n: Math.floor(Number(values[r.id]?.qty) || 0) })).filter((x) => x.n > 0)
+  const total = chosen.reduce((t, x) => t + x.n, 0)
+  const over = overRows(rows, values, columns)
+  const kind = !chosen.length ? null : new Set(chosen.map((x) => x.row.colour)).size > 1 ? 'Mixed' : new Set(chosen.map((x) => x.row.size)).size > 1 ? 'Ratio' : 'Solid'
   const nextPosition = Math.max(0, ...(data?.cartons ?? []).map((c) => c.position)) + 1
   const tagWord = !data ? '' : data.mo.tags ? `our tags: ${total}` : data.mo.ownBrand ? 'no tags ("Tag garments" is off for this order)' : 'no tags: customer goods'
 
+  // The pieces first (what is on the screen in red), then the store.
   const check = (): string | null => {
+    if (!total) return 'Scan, tap or type the bundles that go in. Every piece comes from a named bundle.'
+    if (over.length) return `Only ${over[0].available} pcs of ${bundleTail(over[0].code)} are ready (grade ${grade}). Lower its Pack pcs.`
+    const line = data?.lines.find((l) => chosen.some((x) => data.bundles.find((b) => b.id === x.row.id)?.moLineId === l.moLineId) && !l.itemId)
+    if (line) return `${line.style} ${line.color} has no finished item in Masters → Items. Add it first.`
     if (!storeId) return 'Pick the finished-goods store first.'
-    if (!total) return 'Type how many pieces of each size go in this carton, or scan bundles.'
-    const over = lines.find((x) => x.n > readyOf(x.size))
-    if (over) return `Only ${readyOf(over.size)} pcs of ${over.line.itemCode ?? over.line.color} size ${over.size.code} are ready (grade ${grade}).`
-    const noItem = lines.find((x) => !x.line.itemId)
-    if (noItem) return `${noItem.line.style} ${noItem.line.color} has no finished item in Masters → Items. Add it first.`
     return null
+  }
+  const body = () => {
+    const lines = chosen.map((x) => ({ bundleId: x.row.id, qty: x.n }))
+    return {
+      moId,
+      warehouseId: storeId,
+      receiptDate: date,
+      notes: note.trim() || null,
+      grade,
+      bundles: lines,
+      packedById: packedById || null,
+      scanned: allScanned(lines, scanned),
+      addedHow: addedHowFor(lines.map((l) => l.bundleId), added.how),
+      capturedAt: capturedNow(),
+      requestId: requestId.current,
+    }
+  }
+  const clearPicked = () => {
+    setValues({})
+    setScanned(new Set())
+    for (const id of Object.keys(added.how)) added.onRemoved(id)
   }
 
   const closeCarton = async () => {
@@ -103,24 +140,36 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
     setError(null)
     try {
       const res = await api.post<{ message: string; data: Omit<Closed, 'message'> }>('/fg-cartons/close', {
-        moId,
-        warehouseId: storeId,
-        receiptDate: date,
-        notes: note.trim() || null,
+        ...body(),
         grossKg: Number(grossKg) > 0 ? Number(grossKg) : null,
         netKg: Number(netKg) > 0 ? Number(netKg) : null,
-        lines: lines.map((x) => ({ itemId: x.line.itemId, sizeId: x.size.sizeId, grade, qty: x.n })),
-        bundleIds: [...bundleIds],
-        contractorId: contractorId || null,
-        scanned: bundleIds.size > 0,
-        requestId: requestId.current,
       })
       setClosed({ ...res.data, message: res.message })
-      setPreview(false)
+      setPreview(null)
       void load()
     } catch (err) {
-      setPreview(false)
+      setPreview(null)
       setError(err instanceof ApiError ? err.message : 'Could not close the carton.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Put into stock without a carton: the same picked bundles, no carton made.
+  const intoStock = async () => {
+    if (!data) return
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await api.post<{ message: string }>('/fg-cartons/into-stock', body())
+      setPreview(null)
+      clearPicked()
+      setStocked(res.message)
+      requestId.current = newRequestId()
+      void load()
+    } catch (err) {
+      setPreview(null)
+      setError(err instanceof ApiError ? err.message : 'Could not put the pieces into stock.')
     } finally {
       setBusy(false)
     }
@@ -128,11 +177,11 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
 
   const nextCarton = () => {
     setClosed(null)
-    setQty({})
+    clearPicked()
     setGrossKg('')
     setNetKg('')
-    setBundleIds(new Set())
     setError(null)
+    setStocked(null)
     requestId.current = newRequestId()
   }
 
@@ -157,42 +206,24 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
     }
   }
 
-  // A scanned bundle: what it has ready (for this carton's grade) goes in, size by size, as the server counts it.
-  async function addBundle(b: ScannedBundle): Promise<{ tone: 'ok' | 'info' | 'warn'; text: string }> {
-    if (!data) return { tone: 'warn', text: 'Still opening the order.' }
-    if (b.moId !== moId) return { tone: 'warn', text: `${b.code} is on ${b.moNumber}, not ${data.mo.moNumber}. ${b.where}` }
-    if (bundleIds.has(b.id)) return { tone: 'info', text: `${b.code} is already in this carton.` }
-    const last = new Set(data.lastStepIds)
-    const hand = new Set(data.handStepIds)
-    const add: Record<string, number> = {}
-    let n = 0
-    for (const p of b.places) {
-      if (p.vendorId || p.qty <= 0) continue
-      const ok = grade === 'B' ? p.bucket === 'B_GRADE' : (p.bucket === 'DONE' && last.has(p.stepId)) || (p.bucket === 'WIP' && hand.has(p.stepId))
-      if (!ok) continue
-      for (const part of p.sizes.length ? p.sizes : [{ sizeId: b.sizeId, qty: p.qty }]) {
-        if (!part.sizeId || part.qty <= 0) continue
-        add[part.sizeId] = (add[part.sizeId] ?? 0) + part.qty
-        n += part.qty
-      }
-    }
-    if (!n) return { tone: 'warn', text: `${b.where} Nothing of it is ready to pack as grade ${grade}.` }
-    setQty((q) => {
-      const next = { ...q }
-      for (const [sizeId, v] of Object.entries(add)) next[key(b.moLineId, sizeId)] = String((Number(next[key(b.moLineId, sizeId)]) || 0) + v)
-      return next
-    })
-    setBundleIds((s) => new Set(s).add(b.id))
-    return { tone: 'ok', text: `${b.code} added: ${n} pcs.` }
+  // A bundle of this order that is not in the list: why it cannot go in a carton of this grade.
+  const whyNot = (b: ScannedBundle): { tone: 'warn'; text: string } | null => {
+    const x = data?.bundles.find((y) => y.id === b.id)
+    const why = x?.why[grade]
+    return why ? { tone: 'warn', text: `${bundleTail(b.code)} cannot go in: ${why}.` } : null
   }
 
   const primary = closed ? (
     <button type="button" className="btn-primary" onClick={nextCarton} disabled={busy}>
       <Boxes size={15} /> Next carton
     </button>
-  ) : preview ? (
+  ) : preview === 'carton' ? (
     <button type="button" className="btn-primary" onClick={() => void closeCarton()} disabled={busy}>
       {busy ? <Loader2 size={15} className="animate-spin" /> : <PackageCheck size={15} />} Confirm: close carton
+    </button>
+  ) : preview === 'stock' ? (
+    <button type="button" className="btn-primary" onClick={() => void intoStock()} disabled={busy}>
+      {busy ? <Loader2 size={15} className="animate-spin" /> : <PackageCheck size={15} />} Confirm: into stock · {total} pcs
     </button>
   ) : (
     <button
@@ -201,7 +232,7 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
       onClick={() => {
         const why = check()
         setError(why)
-        if (!why) setPreview(true)
+        if (!why) setPreview('carton')
       }}
       disabled={busy || !data}
     >
@@ -209,11 +240,17 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
     </button>
   )
 
+  // One grade a carton: it cannot change while the carton has pieces in it.
   const switchGrade = (g: 'A' | 'B') => {
+    if (g === grade) return
+    if (total > 0) {
+      setGradeNote(`This carton has ${total} grade ${grade} pcs. Clear them first to pack grade ${g}.`)
+      return
+    }
+    setGradeNote(null)
     setGrade(g)
-    setQty({})
-    setBundleIds(new Set())
-    setPreview(false)
+    clearPicked()
+    setPreview(null)
   }
   const weights = [Number(grossKg) > 0 ? `gross ${grossKg} kg` : null, Number(netKg) > 0 ? `net ${netKg} kg` : null].filter(Boolean).join(', ')
   const packingListHref = `/print/packing-list?${data?.mo.soId ? `soId=${data.mo.soId}` : `moId=${moId}`}`
@@ -237,7 +274,7 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
           Done
         </button>
       }
-      footerNote={closed ? closed.message : total ? `Carton ${nextPosition} of the order · ${total} pcs · grade ${grade}` : 'One grade a carton'}
+      footerNote={closed ? closed.message : stocked ? stocked : total ? `Carton ${nextPosition} of the order · ${total} pcs · grade ${grade}` : 'One grade a carton'}
     >
       {!data ? (
         !error && (
@@ -253,11 +290,9 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
                 <span className="form-label">Date</span>
                 <input type="date" className="form-input" value={date} max={today()} onChange={(e) => setDate(e.target.value)} />
               </label>
-              {data.lastStepIds[0] ? (
-                <div className="min-w-0">
-                  <ContractorField stepId={data.lastStepIds[0]} value={contractorId} onChange={setContractorId} label="Packed by" ariaLabel="Packed by" />
-                </div>
-              ) : null}
+              <div className="min-w-0">
+                <EmployeeField label="Packed by" value={packedById} onChange={setPackedById} placeholder="Select" />
+              </div>
               <label className="block min-w-0">
                 <span className="form-label">Store</span>
                 <SmartSelect className="form-input" value={storeId} onChange={(e) => setStoreId(e.target.value)} aria-label="Store">
@@ -296,98 +331,88 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
             </div>
           )}
 
+          {stocked && !closed && (
+            <div className="flex items-center gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/5 px-4 py-3" role="status">
+              <CheckCircle2 size={18} className="shrink-0 text-emerald-600" />
+              <p className="text-foreground text-sm font-semibold">{stocked}</p>
+            </div>
+          )}
+
           {preview && !closed && (
             <CheckPanel
-              title="Check before closing"
-              facts={[
-                ['Carton', `${nextPosition} of the order`],
-                ['Grade', grade],
-                ['Pieces', `${total} pcs`],
-                ['Kind', kind ?? '—'],
-                ['Tags', tagWord],
-                ['Weight', weights || '—'],
-              ]}
-              onBack={() => setPreview(false)}
-              backLabel="Back to the carton"
+              title={preview === 'stock' ? 'Check before putting into stock without a carton' : 'Check before closing'}
+              facts={
+                preview === 'stock'
+                  ? [
+                      ['Carton', 'none'],
+                      ['Grade', grade],
+                      ['Pieces', `${total} pcs`],
+                      ['Bundles', String(chosen.length)],
+                    ]
+                  : [
+                      ['Carton', `${nextPosition} of the order`],
+                      ['Grade', grade],
+                      ['Pieces', `${total} pcs`],
+                      ['Kind', kind ?? '—'],
+                      ['Tags', tagWord],
+                      ['Weight', weights || '—'],
+                    ]
+              }
+              onBack={() => setPreview(null)}
+              backLabel={preview === 'stock' ? 'Back' : 'Back to the carton'}
               busy={busy}
             >
-              {lines.map((x) => `${x.line.itemCode ?? x.line.color} ${x.size.code} × ${x.n}`).join(' · ')}
+              {chosen.map((x) => `${bundleTail(x.row.code)}${x.row.size ? ` ${x.row.size}` : ''} × ${x.n}`).join(' · ')}
             </CheckPanel>
           )}
 
-          <Section
-            icon={PackageCheck}
-            title={`This carton · carton ${nextPosition} of the order`}
-            actions={
-              <div className="border-border bg-secondary inline-flex rounded-lg border p-0.5" role="group" aria-label="Grade of this carton">
-                {(['A', 'B'] as const).map((g) => (
-                  <button
-                    key={g}
-                    type="button"
-                    className={cn('h-7 rounded-md px-3 text-[13px] font-semibold', grade === g ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground')}
-                    onClick={() => switchGrade(g)}
-                    disabled={busy || !!closed}
-                    aria-pressed={grade === g}
-                  >
-                    Grade {g}
-                  </button>
-                ))}
-              </div>
-            }
-          >
+          <Section icon={PackageCheck} title={`This carton · carton ${nextPosition} of the order`}>
             <div className="space-y-3">
-              <BundleScanBox rows={[]} scanned={bundleIds} onAdd={() => {}} what="this carton" onUnknown={addBundle} />
-              <div className="border-border overflow-x-auto rounded-lg border">
-                <table className="sheet-table w-full min-w-[560px] table-fixed text-sm tabular-nums" aria-label="Ready to pack">
-                  <colgroup>
-                    <col />
-                    <col className="w-[22%]" />
-                    <col className="w-[9%]" />
-                    <col className="w-[13%]" />
-                    <col className="w-[13%]" />
-                    <col className="w-[16%]" />
-                  </colgroup>
-                  <thead className="bg-secondary/60 text-muted-foreground text-[11px] uppercase tracking-wide">
-                    <tr>
-                      <th className="px-3 py-2 text-left font-semibold">Colour</th>
-                      <th className="px-3 py-2 text-left font-semibold">Item</th>
-                      <th className="px-3 py-2 text-left font-semibold">Size</th>
-                      <th className={cn('px-3 py-2 text-right font-semibold', grade === 'A' && 'text-primary')}>Grade A ready</th>
-                      <th className={cn('px-3 py-2 text-right font-semibold', grade === 'B' && 'text-primary')}>Grade B ready</th>
-                      <th className="px-3 py-2 text-right font-semibold">Pieces</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {data.lines.flatMap((l) =>
-                      l.sizes.map((z) => (
-                        <tr key={key(l.moLineId, z.sizeId)} className="border-border border-t">
-                          <td className="text-foreground truncate px-3 py-2">{l.color}</td>
-                          <td className="truncate px-3 py-2 font-mono text-xs">{l.itemCode ?? '—'}</td>
-                          <td className="text-foreground px-3 py-2 font-semibold">{z.code}</td>
-                          <td className={cn('px-3 py-2 text-right', grade === 'A' ? 'text-foreground font-semibold' : 'text-muted-foreground')}>{z.a}</td>
-                          <td className={cn('px-3 py-2 text-right', grade === 'B' ? 'text-foreground font-semibold' : 'text-muted-foreground')}>{z.b}</td>
-                          <td className="px-3 py-1.5">
-                            <StepInput
-                              className="form-input h-8 text-right"
-                              value={qty[key(l.moLineId, z.sizeId)] ?? ''}
-                              onValueChange={(v) => setQty((q) => ({ ...q, [key(l.moLineId, z.sizeId)]: v }))}
-                              aria-label={`Pieces of ${l.itemCode ?? l.color} size ${z.code}`}
-                            />
-                          </td>
-                        </tr>
-                      )),
-                    )}
-                  </tbody>
-                  <tfoot>
-                    <tr className="border-border bg-secondary/40 border-t">
-                      <td className="text-foreground px-3 py-2 font-semibold" colSpan={5}>
-                        {kind ? `${kind} carton` : 'Nothing in it yet'}
-                      </td>
-                      <td className="text-foreground px-3 py-2 text-right font-semibold">{total} pcs</td>
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
+              <BundleQtyTable
+                rows={rows}
+                columns={columns}
+                values={values}
+                onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
+                availableLabel="Available pcs"
+                fill={{ label: 'Pick all', column: 'qty' }}
+                empty={grade === 'B' ? 'No B-grade pieces are ready to pack on this order.' : 'Nothing is ready to pack on this order yet: the pieces are still on the floor.'}
+                scan={{
+                  moId,
+                  scanned,
+                  onScanned: (id) => setScanned((x) => new Set(x).add(id)),
+                  what: 'this carton',
+                  repeat: 'Already in this carton.',
+                  unavailable,
+                  onUnknown: whyNot,
+                  onAdded: added.onAdded,
+                  onRemoved: (id) => {
+                    added.onRemoved(id)
+                    setScanned((x) => {
+                      const next = new Set(x)
+                      next.delete(id)
+                      return next
+                    })
+                  },
+                  grade: grade === 'B' ? 'B-grade' : undefined,
+                  besideScan: (
+                    <div className="border-border bg-secondary inline-flex shrink-0 rounded-lg border p-0.5" role="group" aria-label="Grade of this carton">
+                      {(['A', 'B'] as const).map((g) => (
+                        <button
+                          key={g}
+                          type="button"
+                          className={cn('h-7 rounded-md px-3 text-[13px] font-semibold', grade === g ? 'bg-card text-primary shadow-sm' : 'text-muted-foreground hover:text-foreground')}
+                          onClick={() => switchGrade(g)}
+                          disabled={busy || !!closed}
+                          aria-pressed={grade === g}
+                        >
+                          Grade {g}
+                        </button>
+                      ))}
+                    </div>
+                  ),
+                }}
+              />
+              {gradeNote && <p className="warn-text text-xs">{gradeNote}</p>}
               <div className="grid grid-cols-1 items-end gap-x-4 gap-y-3 sm:grid-cols-[repeat(2,minmax(0,12rem))_1fr]">
                 <label className="block min-w-0">
                   <span className="form-label">Gross weight (kg)</span>
@@ -397,12 +422,21 @@ export function PackAtStepDialog({ moId, onClose, onDone }: { moId: string; onCl
                   <span className="form-label">Net weight (kg)</span>
                   <StepInput className="form-input text-right" value={netKg} decimals onValueChange={setNetKg} aria-label="Net weight in kg" placeholder="Optional" />
                 </label>
-                <p className="text-muted-foreground text-[13px] sm:text-right">
-                  Not packing these in a carton?{' '}
-                  <a className="text-primary font-medium hover:underline" href={`/inventory/finished-goods?mo=${moId}`}>
-                    Put into stock without a carton
-                  </a>
-                </p>
+                <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+                  <span className="text-muted-foreground text-[13px]">Not packing these in a carton?</span>
+                  <button
+                    type="button"
+                    className="btn-secondary h-8"
+                    onClick={() => {
+                      const why = check()
+                      setError(why)
+                      if (!why) setPreview('stock')
+                    }}
+                    disabled={busy || !!closed}
+                  >
+                    Put into stock without a carton{total ? ` · ${total} pcs` : ''}
+                  </button>
+                </div>
               </div>
             </div>
           </Section>

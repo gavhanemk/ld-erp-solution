@@ -149,6 +149,7 @@ export function BundlePicker({
   check,
   grade,
   besideScan,
+  repeatWords,
   moId,
   what = 'this window',
   stepName,
@@ -179,6 +180,8 @@ export function BundlePicker({
   grade?: string
   /** A control of the window's own beside the scan box (a grade switch). */
   besideScan?: ReactNode
+  /** What a bundle scanned again says (default "Already added."). */
+  repeatWords?: string
   /** The window's order: a bundle of another order is refused with its MO number. */
   moId?: string
   what?: string
@@ -290,7 +293,7 @@ export function BundlePicker({
   const add = (row: BundleRow, way: AddedHow) => {
     if (picked(row.id)) {
       // A repeat never takes it off, adds it twice or changes its pieces.
-      refuse('Already added.', 'info')
+      refuse(repeatWords ?? 'Already added.', 'info')
       bring(row)
       return
     }

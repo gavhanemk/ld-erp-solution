@@ -88,6 +88,8 @@ export interface RowScan {
   grade?: string
   /** A control of the window's own beside the scan box (a grade switch). */
   besideScan?: React.ReactNode
+  /** What a bundle scanned again says, when not "Already added." (Pack cartons: "Already in this carton."). */
+  repeat?: string
 }
 
 /** Whether every bundle saved was scanned: the save's `scanned` (R23). */
@@ -166,6 +168,7 @@ export function BundleQtyTable({
         check={scan.check}
         grade={scan.grade}
         besideScan={scan.besideScan}
+        repeatWords={scan.repeat}
         moId={scan.moId}
         what={scan.what}
         stepName={scan.stepName}
