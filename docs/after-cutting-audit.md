@@ -351,3 +351,33 @@ The owner: "complete step 1 then continue with step 2 … do all steps now onwar
 Not changed: `packForReceipt`, `balancesOf`, the PACKED / PACKED_B buckets, the PACK trace links. Left for later in Step 2's list: errors beside every box in every window (G19 — done in the Send, Acknowledge and return windows), the same words and main button everywhere (G20, G21), and in-house "is the contractor named" for contractor logins (My Work keeps the planned contractor).
 
 Checks (test copy unless said): Step 1 server 22/22 and browser 20/20; Step 2 server 15/15 and browser 7/7; production floor 123/123 and move-opening-WIP 37/37 on `lderp_demo_ac`; picker 40/40 and scanning 17/17; contractor box 6/6; sticker tracking 106/106; opening floor 156/156; floor capture 9/9, reasons 27/27, reports 16/16; sticker resolve 45/45; batches 29/29; receive rules 21/21.
+
+## 12. Steps 3 and 4 as built (24 Dec 2026, test system only)
+
+Commits e4e327810 (Step 3), 837c67e4d and 355d4fd99 (Step 4) on `feat/after-cutting-flow`, local. Migration `20261224190000_transfer_trims` (adds one table) applied on `lderp_restore_production` and `lderp_demo_ac`; not on live.
+
+### Step 3 — trims with the contractor (G17; decision 9)
+
+| What | Where |
+|---|---|
+| The Send window suggests the trims the receiving department needs for the pieces sent, from the BOM (size by size, rounded up), and gives no more than the store issued to that department on the order's requisition, less what other cards already took | `sticker/challanTrims.service.ts` `trimsFor`, `attachTrims`; `SendOnDialog.tsx` "Trims going with it" |
+| No second stock record: issued trims are already out of stock; a card holds what went with it | `process_transfer_trims` |
+| The card prints its trims ("Trims with this card") | `ProcessTransferDocument.tsx` |
+| The card's page lists the trims with the contractor; "Settle trims": used, returned, damaged, short — never more than they still have; returned trims go back into the store on the requisition's floor return, at the rate they went out at | `TransferFacts.tsx`, `TrimsSettleDialog.tsx`; `sticker/trimSettle.service.ts` |
+| A card whose trims are partly settled cannot be cancelled | `floor.service.ts` cancelTransfer (TRIMS_SETTLED) |
+
+Our own floor only. Trims to an outside unit go on a store job-work challan (Job Work Out), so GST counts them as the unit's inputs; the Send window says so.
+
+### Step 4 — the later stages (G6 High; decision 11; and the window rules G19, G20, G21 left from Step 2)
+
+| What | Where |
+|---|---|
+| A wash lot the washer mixed is counted out by colour, size **and fabric lot**: bundles of different fabric lots are never merged, and each new bundle keeps its lot. One row for a size of two lots is refused, naming them | `sticker/washLot.service.ts` regroup; `CloseWashLotDialog.tsx` |
+| Fusing and Embroidery: Contractor by default comes from the order's stage, set from Masters → Processes "Usually done" when the routing is made (test copy: all processes are still In-house — the owner's setting); Parts sent on every send since Step 2 | — |
+| Save stays on in every window after cutting: a click with something missing turns the words red and goes to the first box marked wrong | `saveAttempt.tsx` |
+| One main button with the quantity: "Send · 120 pcs", "Receive · 120 pcs", "Record · 15 pcs", "Count out · 120 pcs" | the floor windows |
+| The owner's words on the floor: Receive (was Count in), Good and Rejected at a check (were Passed and Failed), Pending (was Balance), "Send from Cutting" | the floor windows, sheets, board, My Work, the floor's messages, the bundle history |
+
+Not changed: Job Work Out and Sampling keep "Due back" and "Count in" (other modules); the store's package hand-over keeps "Counted in".
+
+Checks (test copy unless said): Step 3 server 15/15, browser 11/11; Step 4 server 16/16 — MO0001's 120 pcs through Stitching, Kaj Button, Washing (a wash lot with two fabric lots of one size, mixed), Finishing and Final QC, rolled back — and browser 4/4 and 8/8; picker 41/41, scanning 17/17, Steps 1–2 browser 20/20 and 7/7, contractor box 6/6; on `lderp_demo_ac`: production floor 123/123, opening floor 156/156, floor capture 9/9, reasons 27/27, wash lots 49/49, paper cards 82/82, size change 47/47, process fields 56/56. Four of those older checks were brought up to Step 1 (they now scan stickers before sending) and Step 2 (an overdue lot is sent two days ago, as a due date is never before the sent date).
