@@ -1,4 +1,5 @@
 import type { Metadata } from 'next'
+import { PrintSiteGate } from '@/components/print/PrintSiteGate'
 
 export const metadata: Metadata = {
   title: 'Print',
@@ -30,7 +31,10 @@ export default function PrintLayout({ children }: { children: React.ReactNode })
           .print-surface { background: #fff !important; padding: 0 !important; min-height: 0 !important; }
         }
       `}</style>
-      <div className="print-surface">{children}</div>
+      {/* Whether this is a test system, asked before anything draws: every sticker made outside live says TEST (24 Dec 2026). */}
+      <div className="print-surface">
+        <PrintSiteGate>{children}</PrintSiteGate>
+      </div>
     </>
   )
 }

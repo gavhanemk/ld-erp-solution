@@ -29,8 +29,13 @@ export function CartonCard({ c }: { c: Carton }) {
             </span>
           </div>
           <h2 className="text-xl font-semibold leading-tight text-foreground">
-            {c.pieces} pcs{c.order ? ` for ${c.order.customer ?? c.order.soNumber}` : ''}
+            {(c.out ?? 0) > 0 ? `${c.inside} of ${c.pieces} pcs inside` : `${c.pieces} pcs`}
+            {c.order ? ` for ${c.order.customer ?? c.order.soNumber}` : ''}
           </h2>
+          {(c.out ?? 0) > 0 && <p className="text-sm text-muted-foreground">{c.out} taken out, loose in the store</p>}
+          {(c.grossKg != null || c.netKg != null) && (
+            <p className="text-sm text-muted-foreground">{[c.grossKg != null ? `Gross ${c.grossKg} kg` : null, c.netKg != null ? `net ${c.netKg} kg` : null].filter(Boolean).join(', ')}</p>
+          )}
           <p className="text-sm text-muted-foreground">
             {c.order ? (
               <>
@@ -59,7 +64,7 @@ export function CartonCard({ c }: { c: Carton }) {
             </p>
           )}
         </div>
-        {c.status === 'PACKED' && (
+        {(c.status === 'PACKED' || c.status === 'OPEN') && (
           <button type="button" className="btn-secondary shrink-0 self-start" onClick={() => printCartons([c.id], openPrintTab())}>
             <Printer size={15} /> Print sticker
           </button>
@@ -75,6 +80,8 @@ export function CartonCard({ c }: { c: Carton }) {
               <th>Item Description</th>
               <th>Sizes</th>
               <th style={{ textAlign: 'right' }}>Pcs</th>
+              {(c.out ?? 0) > 0 && <th style={{ textAlign: 'right' }}>Taken out</th>}
+              {(c.out ?? 0) > 0 && <th style={{ textAlign: 'right' }}>Inside</th>}
             </tr>
           </thead>
           <tbody>
@@ -89,6 +96,8 @@ export function CartonCard({ c }: { c: Carton }) {
                 <td className="text-sm text-muted-foreground">{it.description ?? '—'}</td>
                 <td className="font-mono text-sm">{sizesLine(it.sizes)}</td>
                 <td className="text-right font-semibold tabular-nums">{it.pieces}</td>
+                {(c.out ?? 0) > 0 && <td className="text-right tabular-nums">{it.sizes.reduce((s, z) => s + (z.out ?? 0), 0)}</td>}
+                {(c.out ?? 0) > 0 && <td className="text-right tabular-nums">{it.sizes.reduce((s, z) => s + (z.inside ?? z.qty), 0)}</td>}
               </tr>
             ))}
           </tbody>

@@ -7,6 +7,7 @@ import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, type BundleRow, type QtyColumn, type QtyValues } from './BundleQtyTable'
+import { addedHowFor, useAddedHow } from './BundlePicker'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
 import { ProcessFieldsForm } from './ProcessFieldsForm'
 import { newClientKey, pcs, type Flow, type FlowStep, type FlowWashLot } from './types'
@@ -47,6 +48,7 @@ export function CloseWashLotDialog({
           code: b.code,
           size: b.size?.code ?? null,
           line: b.line ? `${b.line.style}${b.line.color ? ` ${b.line.color}` : ''}` : null,
+          colour: b.line?.color ?? null,
           available: b.places.filter((p) => p.stepId === lot.stepId && p.bucket === 'WIP' && (p.vendorId ?? null) === (lot.vendor?.id ?? null)).reduce((s, p) => s + p.qty, 0),
           lineId: b.line?.id ?? '',
           sizeId: b.size?.id ?? '',
@@ -87,6 +89,8 @@ export function CloseWashLotDialog({
   const [weightKg, setWeightKg] = useState('')
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [clientKey] = useState(newClientKey)
@@ -177,6 +181,7 @@ export function CloseWashLotDialog({
         clientKey,
         contractorId: contractorId || undefined,
         scanned: !mixed && allScanned(lines.map((l) => ({ bundleId: l.id })), scanned),
+        addedHow: addedHowFor(lines.map((l) => l.id), added.how),
         capturedAt: capturedNow(),
       })
       onSaved(res.message ?? 'Counted out.', res.data.madeIds ?? [])
@@ -209,6 +214,8 @@ export function CloseWashLotDialog({
 
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={Droplets}
       title={`Count out ${lot.code}`}
       subtitle={`${flow.mo.moNumber} · ${step.name}${lot.vendor ? ` at ${lot.vendor.name}` : ''} · ${lot.bundles.length} bundles, ${pcs(lot.pieces)} in`}
@@ -278,10 +285,10 @@ export function CloseWashLotDialog({
           columns={columns}
           values={values}
           onChange={(row, col, v) => setValues((x) => ({ ...x, [row]: { ...x[row], [col]: v } }))}
-          availableLabel="In the wash"
+          availableLabel="Pending pcs"
           fill={{ label: 'All out', column: 'out' }}
           empty="Nothing of this lot is left in the wash."
-          scan={mixed ? undefined : { moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this lot', column: 'out' }}
+          scan={mixed ? undefined : { moId: flow.mo.id, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this lot', column: 'out', onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: step.name }}
           extraColumns={loss.reasons.length ? [{ key: 'why', label: 'Why', width: 'w-48', cell: reasonCell }] : []}
         />
         {mixed && preview.length > 0 && (

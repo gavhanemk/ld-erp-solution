@@ -3,7 +3,7 @@ import { api, type Single } from './api'
 /** Types and calls for the Settings screens. */
 
 export interface Company {
-  /** Retail labels: the GS1 prefix their EAN-13s are built from, and their legal lines. */
+  /** Retail labels' legal lines. (The GS1 prefix is kept on the company but no longer used: our own codes, no GS1.) */
   gs1Prefix?: string | null
   countryOfOrigin?: string | null
   customerCare?: string | null

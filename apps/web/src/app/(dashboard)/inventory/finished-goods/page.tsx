@@ -6,7 +6,7 @@ import { api, ApiError, can, type Paginated } from '@/lib/api'
 import { Pagination } from '@/components/tables/Pagination'
 import { ActionMenu, type RowAction } from '@/components/tables/ActionMenu'
 import { RowPanel } from '@/components/tables/RowPanel'
-import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { useAppSettings } from '@/lib/appSettings'
 import { formatDate, formatRupees } from '@/lib/utils'
 import { SmartSelect } from '@/components/ui/SmartSelect'
@@ -22,6 +22,9 @@ interface Receipt {
   cancelReason: string | null
   warehouse: { id: string; name: string }
   so: { id: string; soNumber: string; customer: { name: string } } | null
+  mo?: { id: string; moNumber: string } | null
+  /** The carton it was packed in at the Packing step, if any. */
+  fgCarton?: { id: string; code: string } | null
   createdBy: { name: string }
   cancelledBy: { name: string } | null
   lines: Array<{
@@ -37,6 +40,10 @@ interface Receipt {
 }
 
 const pcs = (n: number | string) => Number(n).toLocaleString('en-IN', { maximumFractionDigits: 2 })
+/** A cell's first line, and the small grey line under it — the purchase lists' two. */
+const main = 'text-foreground text-[13px] leading-snug'
+const under = 'text-muted-foreground text-[11px] leading-tight mt-0.5'
+const ACTIONS_WIDTH = 64
 
 /** Where a piece's stock value came from. */
 const RATE_FROM: Record<string, string> = {
@@ -314,25 +321,29 @@ export default function FinishedGoodsPage() {
             </div>
 
             <div className="list-rows w-full">
-              <ScrollableTable>
-                <table className="data-table min-w-full">
+              <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
+                <table className="data-table table-compact min-w-full">
                   <thead>
                     <tr className="bg-secondary">
-                      <th style={{ width: 30 }} />
+                      <th style={{ width: 44 }} />
                       <th className="whitespace-nowrap">Receipt no.</th>
                       <th className="whitespace-nowrap">Date</th>
+                      <th className="whitespace-nowrap">Order</th>
+                      <th className="whitespace-nowrap">MO</th>
+                      <th>Customer</th>
+                      <th>Item</th>
+                      <th>Colour</th>
+                      <th>Sizes</th>
+                      <th className="text-right whitespace-nowrap">Pieces</th>
+                      <th className="text-right whitespace-nowrap">Value</th>
                       <th>Store</th>
-                      <th className="whitespace-nowrap">Sales order</th>
-                      <th>Items</th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
-                        Pieces
-                      </th>
-                      <th className="whitespace-nowrap" style={{ textAlign: 'right' }}>
-                        Value
-                      </th>
-                      <th>Status</th>
+                      <th className="whitespace-nowrap">Carton</th>
                       <th className="whitespace-nowrap">Received by</th>
-                      <th className="border-border bg-secondary sticky right-0 z-10 border-l" />
+                      {/* Pinned beside the actions, as on Purchase Orders. */}
+                      <th className="border-border bg-secondary sticky z-10 border-l" style={{ right: ACTIONS_WIDTH }}>
+                        Status
+                      </th>
+                      <th className="border-border bg-secondary sticky right-0 z-10 border-l" style={{ width: ACTIONS_WIDTH }} />
                     </tr>
                   </thead>
                   <tbody>
@@ -345,41 +356,54 @@ export default function FinishedGoodsPage() {
                           <tr data-row tabIndex={ri === 0 ? 0 : -1}>
                             <td>
                               <button
+                                type="button"
                                 data-row-open
-                                className="btn-ghost p-1"
+                                className="bg-primary/10 text-primary hover:bg-primary/20 flex h-7 w-7 items-center justify-center rounded-lg transition-colors"
                                 onClick={() => setOpen(expanded ? null : r.id)}
+                                title={expanded ? 'Hide what came in' : 'Show what came in, size by size'}
                                 aria-label={`${expanded ? 'Hide' : 'Show'} the sizes on ${r.fgrNumber}`}
                                 aria-expanded={expanded}
                               >
-                                {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                                {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
                               </button>
                             </td>
                             <td className="whitespace-nowrap">
-                              <span className="text-primary font-mono text-xs font-semibold">{r.fgrNumber}</span>
+                              <span className="teal-ink font-mono text-[12.5px] font-semibold">{r.fgrNumber}</span>
                             </td>
-                            <td className="whitespace-nowrap text-sm">{formatDate(r.receiptDate)}</td>
-                            <td className="whitespace-nowrap text-sm">{r.warehouse.name}</td>
-                            <td className="text-sm">
-                              {r.so ? (
-                                <>
-                                  <div className="whitespace-nowrap font-mono text-xs">{r.so.soNumber}</div>
-                                  <div className="text-muted-foreground text-xs">{r.so.customer.name}</div>
-                                </>
-                              ) : (
-                                <span className="text-muted-foreground">For stock</span>
-                              )}
+                            <td className={`${main} whitespace-nowrap`}>{formatDate(r.receiptDate)}</td>
+                            <td className="whitespace-nowrap">
+                              {r.so ? <span className="text-foreground font-mono text-[12.5px]">{r.so.soNumber}</span> : <span className="text-muted-foreground text-[13px]">For stock</span>}
                             </td>
-                            <td className="min-w-[16rem]">
-                              <div className="text-foreground text-sm font-medium leading-snug">
+                            <td className="whitespace-nowrap">
+                              {r.mo ? <span className="text-foreground font-mono text-[12.5px]">{r.mo.moNumber}</span> : <span className="text-muted-foreground text-[13px]">—</span>}
+                            </td>
+                            <td>
+                              <div className={`${main} max-w-[12rem] truncate`} title={r.so?.customer.name}>
+                                {r.so?.customer.name ?? <span className="text-muted-foreground">—</span>}
+                              </div>
+                            </td>
+                            <td>
+                              <div className={`${main} max-w-[14rem] truncate font-medium`} title={items[0].item.name}>
                                 {items[0].item.name}
-                                {items[0].item.color ? <span className="text-muted-foreground font-normal"> · {items[0].item.color}</span> : null}
                                 {items.length > 1 && <span className="text-muted-foreground font-normal"> +{items.length - 1} more</span>}
                               </div>
-                              <div className="text-muted-foreground text-xs tabular-nums">{items.length === 1 ? sizeRun(items[0]) : `${items.length} items`}</div>
+                              <div className={`${under} font-mono`}>{items[0].item.code}</div>
                             </td>
-                            <td className="whitespace-nowrap text-right font-semibold tabular-nums">{pcs(r.pieces)} pcs</td>
-                            <td className="whitespace-nowrap text-right tabular-nums">{formatRupees(r.value)}</td>
+                            <td className={`${main} whitespace-nowrap`}>{items[0].item.color ?? <span className="text-muted-foreground">—</span>}</td>
+                            <td className="max-w-[12rem]">
+                              <div className={`${main} truncate tabular-nums`} title={items.map((g) => sizeRun(g)).join(' | ')}>
+                                {sizeRun(items[0])}
+                              </div>
+                              {items.length > 1 && <div className={under}>{items.length} items</div>}
+                            </td>
+                            <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">{pcs(r.pieces)}</td>
+                            <td className="text-right tabular-nums text-[13px] whitespace-nowrap">{formatRupees(r.value)}</td>
+                            <td className={`${main} whitespace-nowrap`}>{r.warehouse.name}</td>
                             <td className="whitespace-nowrap">
+                              {r.fgCarton ? <span className="text-foreground font-mono text-[12.5px]">{r.fgCarton.code}</span> : <span className="text-muted-foreground text-[13px]">—</span>}
+                            </td>
+                            <td className={`${main} whitespace-nowrap`}>{r.createdBy.name}</td>
+                            <td className="border-border bg-card sticky z-10 whitespace-nowrap border-l" style={{ right: ACTIONS_WIDTH }}>
                               {r.cancelledAt ? (
                                 <span className="badge-neutral" title={`Cancelled ${formatDate(r.cancelledAt)}${r.cancelledBy ? ` by ${r.cancelledBy.name}` : ''}: ${r.cancelReason ?? ''}`}>
                                   Cancelled
@@ -388,7 +412,6 @@ export default function FinishedGoodsPage() {
                                 <span className="badge-success">In stock</span>
                               )}
                             </td>
-                            <td className="whitespace-nowrap text-sm">{r.createdBy.name}</td>
                             <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right">
                               {actions.length > 0 ? (
                                 <ActionMenu label={`Actions for ${r.fgrNumber}`} items={actions} />
@@ -400,8 +423,8 @@ export default function FinishedGoodsPage() {
 
                           {expanded && (
                             <tr>
-                              <td colSpan={10} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
-                                <div className="w-full space-y-2">
+                              <td colSpan={14} className="bg-secondary/40 !px-2 !pb-2 !pt-0">
+                                <div className="sticky left-2 max-w-[64rem] space-y-2">
                                   <RowPanel icon={PackageCheck} title="What came in" note={`${r.lines.length} ${r.lines.length === 1 ? 'line' : 'lines'} on ${r.fgrNumber}`}>
                                     <table className="subtable w-full table-fixed">
                                       <colgroup>
@@ -469,6 +492,7 @@ export default function FinishedGoodsPage() {
                                   )}
                                 </div>
                               </td>
+                              <td className="border-border bg-card sticky z-10 border-l" style={{ right: ACTIONS_WIDTH }} />
                               <td className="border-border bg-card sticky right-0 z-10 border-l" />
                             </tr>
                           )}

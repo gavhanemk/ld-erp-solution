@@ -209,6 +209,7 @@ const receiptInclude = {
   warehouse: { select: { id: true, name: true } },
   so: { select: { id: true, soNumber: true, customer: { select: { name: true } } } },
   mo: { select: { id: true, moNumber: true } },
+  fgCarton: { select: { id: true, code: true } },
   createdBy: { select: { id: true, name: true } },
   cancelledBy: { select: { id: true, name: true } },
   lines: {
@@ -274,7 +275,13 @@ router.get('/:id', requirePermission(MODULE, 'view'), async (req, res) => {
 })
 
 /** The database half of the route below, so it can run inside any transaction (and a rolled-back test). */
-export async function createFgReceipt(tx: Prisma.TransactionClient, data: z.infer<typeof createSchema>, userId: string) {
+export async function createFgReceipt(
+  tx: Prisma.TransactionClient,
+  data: z.infer<typeof createSchema>,
+  userId: string,
+  /** Pack cartons only (inside the API, never from a request): exactly which bundles the pieces come from. */
+  opts: { fromBundles?: Array<{ bundleId: string; sizeId: string | null; qty: number }> | null } = {},
+) {
   const receiptDate = data.receiptDate ?? new Date()
 
   const warehouse = await tx.warehouse.findUnique({ where: { id: data.warehouseId }, select: { name: true, isActive: true } })
@@ -461,6 +468,7 @@ export async function createFgReceipt(tx: Prisma.TransactionClient, data: z.infe
       date: receiptDate,
       capture: captureOf(data),
       bundleIds: data.bundleIds ?? null,
+      fromBundles: opts.fromBundles ?? null,
     })
   }
   if (created.moId) await syncMoPacked(tx, created.moId)
@@ -503,56 +511,59 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
  */
 router.post('/:id/cancel', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = reasonSchema.parse(req.body)
-
-  const { before, after } = await prisma.$transaction(
-    async (tx) => {
-      // Two clicks at once would both find it open and take its pieces out twice.
-      await lockRow(tx, 'fgReceipt', req.params.id)
-      const before = await tx.finishedGoodsReceipt.findUnique({ where: { id: req.params.id }, include: receiptInclude })
-      if (!before) throw new AppError('Finished goods receipt not found', 404, 'NOT_FOUND')
-      if (before.cancelledAt) throw new AppError(`${before.fgrNumber} is already cancelled`, 409, 'ALREADY_CANCELLED')
-      // Pieces already sent out cannot be taken back a second time.
-      await assertStockUnused(tx, { referenceId: before.id, label: before.fgrNumber, suggestion: 'Bring the pieces back first, or correct the stock with a stock adjustment.' })
-
-      // What came in is what goes out: the same owner, size and grade.
-      const ins = await tx.stockLedger.findMany({ where: { referenceType: 'FG_RECEIPT', referenceId: before.id, inQty: { gt: 0 } } })
-      for (const row of ins) {
-        await recordMovement(tx, {
-          // Out of the share they came in on.
-          brandId: row.brandId,
-          itemId: row.itemId,
-          warehouseId: row.warehouseId,
-          sizeId: row.sizeId,
-          grade: row.grade,
-          ownership: row.ownership,
-          ownerCustomerId: row.ownerCustomerId,
-          transactionType: 'ADJUSTMENT',
-          direction: 'OUT',
-          qty: Number(row.inQty),
-          referenceType: 'FG_RECEIPT_CANCEL',
-          referenceId: before.id,
-          notes: `Cancelled ${before.fgrNumber}: ${reason}`,
-          earlierDate: 'move-up',
-        })
-      }
-      const after = await tx.finishedGoodsReceipt.update({
-        where: { id: before.id },
-        data: { cancelledAt: new Date(), cancelledById: req.user!.id, cancelReason: reason },
-        include: receiptInclude,
-      })
-      // Its pieces' garment tags go with them; refused if any are packed or sent.
-      await voidForCancelledReceipt(tx, before.id, `Cancelled ${before.fgrNumber}: ${reason}`, req.user!.id)
-      // On an order with a route, the pieces go back to the step they were packed from.
-      await unpackForReceipt(tx, before.id, `Cancelled ${before.fgrNumber}: ${reason}`, req.user!.id)
-      // Its pieces come off the manufacturing order's packed again.
-      if (after.moId) await syncMoPacked(tx, after.moId)
-      return { before, after }
-    },
-    { timeout: 30_000 },
-  )
-
+  const { before, after } = await prisma.$transaction((tx) => cancelFgReceipt(tx, req.params.id, reason, req.user!.id), { timeout: 30_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FinishedGoodsReceipt', entityId: after.id, before, after })
   res.json({ success: true, message: `${after.fgrNumber} cancelled; its pieces are out of stock again`, data: after })
 })
+
+/** A receipt cancelled: its pieces out of stock, its tags withdrawn, back to the floor's step. Also Undo carton's. */
+export async function cancelFgReceipt(tx: Prisma.TransactionClient, id: string, reason: string, userId: string) {
+  // Two clicks at once would both find it open and take its pieces out twice.
+  await lockRow(tx, 'fgReceipt', id)
+  const before = await tx.finishedGoodsReceipt.findUnique({ where: { id }, include: receiptInclude })
+  if (!before) throw new AppError('Finished goods receipt not found', 404, 'NOT_FOUND')
+  if (before.cancelledAt) throw new AppError(`${before.fgrNumber} is already cancelled`, 409, 'ALREADY_CANCELLED')
+  // Packed as a carton at the Packing step (barcodes Phase 3): undone with its carton, or once its pieces are out of it.
+  const sealedIn = await tx.fgCarton.findUnique({ where: { fgReceiptId: id }, select: { code: true, lines: { select: { qty: true, outQty: true } } } })
+  if (sealedIn && sealedIn.lines.some((l) => l.qty > l.outQty)) {
+    throw new AppError(`${before.fgrNumber} was packed as carton ${sealedIn.code}: undo the carton in Pack cartons, or take its pieces out of it first.`, 409, 'IN_A_CARTON')
+  }
+  // Pieces already sent out cannot be taken back a second time.
+  await assertStockUnused(tx, { referenceId: before.id, label: before.fgrNumber, suggestion: 'Bring the pieces back first, or correct the stock with a stock adjustment.' })
+
+  // What came in is what goes out: the same owner, size and grade.
+  const ins = await tx.stockLedger.findMany({ where: { referenceType: 'FG_RECEIPT', referenceId: before.id, inQty: { gt: 0 } } })
+  for (const row of ins) {
+    await recordMovement(tx, {
+      // Out of the share they came in on.
+      brandId: row.brandId,
+      itemId: row.itemId,
+      warehouseId: row.warehouseId,
+      sizeId: row.sizeId,
+      grade: row.grade,
+      ownership: row.ownership,
+      ownerCustomerId: row.ownerCustomerId,
+      transactionType: 'ADJUSTMENT',
+      direction: 'OUT',
+      qty: Number(row.inQty),
+      referenceType: 'FG_RECEIPT_CANCEL',
+      referenceId: before.id,
+      notes: `Cancelled ${before.fgrNumber}: ${reason}`,
+      earlierDate: 'move-up',
+    })
+  }
+  const after = await tx.finishedGoodsReceipt.update({
+    where: { id: before.id },
+    data: { cancelledAt: new Date(), cancelledById: userId, cancelReason: reason },
+    include: receiptInclude,
+  })
+  // Its pieces' garment tags go with them; refused if any are packed or sent.
+  await voidForCancelledReceipt(tx, before.id, `Cancelled ${before.fgrNumber}: ${reason}`, userId)
+  // On an order with a route, the pieces go back to the step they were packed from.
+  await unpackForReceipt(tx, before.id, `Cancelled ${before.fgrNumber}: ${reason}`, userId)
+  // Its pieces come off the manufacturing order's packed again.
+  if (after.moId) await syncMoPacked(tx, after.moId)
+  return { before, after }
+}
 
 export default router

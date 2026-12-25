@@ -6,6 +6,7 @@ import { dispatchChallan, loadOpenOrder, writeChallan } from '../routes/challan.
 import { createAdjustment, createTransfer } from '../routes/inventory.routes'
 import { createCreditNote } from '../routes/creditNote.routes'
 import { event } from './garmentHooks.service'
+import { addCartonToChallan, assertLoadedMatches, cartonCodeCandidates, looksLikeCarton, rebuildDispatchChallan } from './fgCarton.service'
 
 /*
  * Garments moved by scanning: onto a challan and out, to another store, back
@@ -22,6 +23,7 @@ const garmentSelect = {
   id: true,
   code: true,
   status: true,
+  carton: { select: { code: true } },
   grade: true,
   itemId: true,
   sizeId: true,
@@ -55,6 +57,8 @@ async function lockPieces(tx: Prisma.TransactionClient, codes: string[]): Promis
 
 /** Why a piece cannot move now, or null when it can. */
 function blocker(g: Piece, ownChallan?: string): string | null {
+  // Sealed in a carton (barcodes Phase 3): it goes with its carton, or is taken out of it first.
+  if (g.status === 'PACKED') return `${label(g)} is sealed in ${g.carton ? `carton ${g.carton.code}` : 'a carton'}: take it out of the carton first.`
   if (g.status === 'DISPATCHED') return `${label(g)} was despatched on ${g.dc?.dcNumber ?? 'a challan'}${g.dc?.dispatchedAt ? ` on ${day(g.dc.dispatchedAt)}` : ''}.`
   if (g.status === 'SCRAPPED') return `${label(g)} was written off.`
   if (g.status === 'VOID') return `${g.code}'s tag was withdrawn.`
@@ -80,51 +84,6 @@ async function availableNow(tx: Prisma.TransactionClient, pieces: Piece[], wareh
 // ── Despatch ────────────────────────────────────────────────────────────────
 
 /**
- * Rewrites a draft challan's lines from the pieces scanned onto it, through
- * the challan's own checks: sizes on the order, nothing more than it wants.
- */
-async function rebuildChallan(tx: Prisma.TransactionClient, dcId: string, userId: string) {
-  const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId } })
-  const order = await loadOpenOrder(tx, dc.soId)
-  const pieces = await tx.garment.findMany({ where: { dcId, status: 'IN_STOCK' }, select: { itemId: true, sizeId: true, grade: true } })
-  const groups = new Map<string, { soLineId: string; grade: 'A' | 'B'; sizes: Map<string, number>; qty: number }>()
-  for (const p of pieces) {
-    const line = order.lines.find((l) => l.itemId === p.itemId)
-    if (!line) throw new AppError(`That item is not on ${order.soNumber}.`, 400, 'NOT_ON_ORDER')
-    const grade = p.grade === 'B' ? 'B' : 'A'
-    const key = `${line.id}|${grade}`
-    const g = groups.get(key) ?? { soLineId: line.id, grade, sizes: new Map(), qty: 0 }
-    if (p.sizeId) g.sizes.set(p.sizeId, (g.sizes.get(p.sizeId) ?? 0) + 1)
-    else g.qty += 1
-    groups.set(key, g)
-  }
-  await writeChallan(
-    tx,
-    order,
-    {
-      soId: dc.soId,
-      warehouseId: dc.warehouseId!,
-      dcDate: dc.dcDate,
-      deliveryAddress: dc.deliveryAddress,
-      transporter: dc.transporter,
-      vehicleNumber: dc.vehicleNumber,
-      lrNumber: dc.lrNumber,
-      eWayBillNumber: dc.eWayBillNumber,
-      cartons: dc.cartons,
-      packingNote: dc.packingNote,
-      notes: dc.notes,
-      lines: [...groups.values()].map((g) => ({
-        soLineId: g.soLineId,
-        grade: g.grade,
-        ...(g.sizes.size ? { sizes: [...g.sizes].map(([sizeId, qty]) => ({ sizeId, qty })) } : { qty: g.qty }),
-      })),
-    },
-    { id: dc.id },
-    userId,
-  )
-}
-
-/**
  * A scanned piece put on a challan. With no challan yet, the first piece
  * starts a draft for the order, from the store the piece is in. Each piece is
  * then held for this challan until it is dispatched or taken off.
@@ -144,7 +103,6 @@ export async function addToChallan(
     if (dc.soId !== data.soId) throw new AppError(`${dc.dcNumber} is for another order.`, 400, 'WRONG_ORDER')
     if (g.dcId === dcId) throw new AppError(`${label(g)} is already on ${dc.dcNumber}.`, 409, 'ALREADY_ON')
     if (dc.warehouseId !== g.warehouseId) throw new AppError(`${label(g)} is in ${g.warehouse.name}; ${dc.dcNumber} sends from another store.`, 400, 'WRONG_STORE')
-    if (await tx.fgCarton.count({ where: { dcId } })) throw new AppError(`${dc.dcNumber} is loaded with cartons: scan tagged pieces onto a challan of their own.`, 400, 'MIXED')
   }
   const why = blocker(g)
   if (why) throw new AppError(why, 409, 'CANNOT_DISPATCH')
@@ -171,7 +129,8 @@ export async function addToChallan(
     dcId = created.id
   }
   await tx.garment.update({ where: { id: g.id }, data: { dcId } })
-  await rebuildChallan(tx, dcId, userId)
+  // Cartons and loose pieces may share a challan (barcodes Phase 4).
+  await rebuildDispatchChallan(tx, dcId, userId)
   const dc = await tx.deliveryChallan.findUniqueOrThrow({ where: { id: dcId }, select: { dcNumber: true } })
   await event(tx, [g.id], 'ON_CHALLAN', { type: 'DELIVERY_CHALLAN', id: dcId, number: dc.dcNumber }, userId)
   return { dcId, piece: g }
@@ -187,24 +146,29 @@ export async function removeFromChallan(tx: Prisma.TransactionClient, dcId: stri
   if (!g || g.dcId !== dcId) throw new AppError(`That piece is not on ${dc.dcNumber}.`, 400, 'NOT_ON')
   await tx.garment.update({ where: { id: g.id }, data: { dcId: null } })
   await event(tx, [g.id], 'OFF_CHALLAN', { type: 'DELIVERY_CHALLAN', id: dcId, number: dc.dcNumber }, userId)
-  const left = await tx.garment.count({ where: { dcId } })
-  if (left) {
-    await rebuildChallan(tx, dcId, userId)
-    return { emptied: false, dcNumber: dc.dcNumber }
-  }
-  // Nothing left to send: the draft goes, rather than sitting empty.
-  await tx.deliveryChallanLine.deleteMany({ where: { dcId } })
-  await tx.deliveryChallan.update({
-    where: { id: dcId },
-    data: { status: 'CANCELLED', cancelledAt: new Date(), cancelledById: userId, cancelReason: 'Every scanned piece was taken off' },
-  })
-  return { emptied: true, dcNumber: dc.dcNumber }
+  // The rest stays on it (cartons and loose pieces); with nothing left the draft goes.
+  const { emptied } = await rebuildDispatchChallan(tx, dcId, userId)
+  return { emptied, dcNumber: dc.dcNumber }
 }
 
 /**
  * Dispatching a scanned challan: refused unless its lines are exactly the
  * pieces scanned onto it, so stock drops by those pieces and nothing else.
  */
+/**
+ * One scan onto a challan (Cartons → Dispatch): a carton's code, or a piece's tag. A code that looks like a carton's
+ * is read as one, so a mistyped carton number says so.
+ */
+export async function scanOntoChallan(tx: Prisma.TransactionClient, data: { soId: string; dcId?: string | null; code: string }, userId: string) {
+  const carton = await tx.fgCarton.findFirst({ where: { code: { in: cartonCodeCandidates(data.code) } }, select: { id: true } })
+  if (carton || looksLikeCarton(data.code)) {
+    const c = await addCartonToChallan(tx, data, userId)
+    return { dcId: c.dcId, code: c.carton.code }
+  }
+  const p = await addToChallan(tx, data, userId)
+  return { dcId: p.dcId, code: p.piece.code }
+}
+
 export async function dispatchScanned(
   tx: Prisma.TransactionClient,
   dcId: string,
@@ -219,15 +183,12 @@ export async function dispatchScanned(
   if (!dc) throw new AppError('That challan does not exist.', 404, 'NOT_FOUND')
   if (dc.status !== 'DRAFT') throw new AppError(`${dc.dcNumber} is already ${dc.status.toLowerCase()}.`, 409, 'NOT_DRAFT')
   const pieces = await tx.garment.findMany({ where: { dcId, status: 'IN_STOCK' }, select: garmentSelect })
-  const onLines = Math.round(dc.lines.reduce((s, l) => s + Number(l.qty), 0))
+  const cartonsOn = await tx.fgCarton.count({ where: { dcId, status: { in: ['PACKED', 'OPEN'] } } })
+  // This screen counts and reports pieces: a challan with cartons on it is sent where its cartons are counted too.
+  if (cartonsOn) throw new AppError(`${dc.dcNumber} is loaded with cartons: dispatch it from Inventory → Finished Goods → Cartons → Dispatch.`, 409, 'HAS_CARTONS')
   if (!pieces.length) throw new AppError(`Nothing is scanned onto ${dc.dcNumber}.`, 400, 'NOTHING_SCANNED')
-  if (onLines !== pieces.length) {
-    throw new AppError(
-      `${dc.dcNumber} lists ${onLines} pieces but ${pieces.length} are scanned onto it — it was changed on the Sales screen. Scan the rest, or dispatch it from there.`,
-      409,
-      'COUNT_MISMATCH',
-    )
-  }
+  // Its lines must still be what is scanned onto it.
+  await assertLoadedMatches(tx, dcId)
   await tx.deliveryChallan.update({
     where: { id: dcId },
     data: {

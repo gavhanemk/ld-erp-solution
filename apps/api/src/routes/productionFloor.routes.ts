@@ -4,7 +4,7 @@ import type { Prisma, TransferStatus } from '@prisma/client'
 import { z } from 'zod'
 import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, userCan, type AuthRequest } from '../middleware/auth'
+import { requireAnyPermission, requirePermission, userCan, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
 import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
@@ -58,8 +58,9 @@ import { FLOOR_LIVE, FLOOR_ORDERS, heldByOrder } from '../services/jobWork/floor
 import { approveChallanValue, askChallanValue, askValueSchema, bomValueUpTo, challanValueFor, floorTerms, rejectChallanValue } from '../services/jobWork/floorOrder.service'
 import { lossReasonsFor } from '../services/jobWork/lossReasons'
 import { reasonsRequired } from '../services/sticker/floorReasons'
-import { bundleWhere } from '../services/sticker/bundleScan'
+import { bundlesEndingWith, bundleWhere } from '../services/sticker/bundleScan'
 import { NOT_YOUR_STEP } from '../services/sticker/scope'
+import { stickerAddress } from '../services/sticker/site'
 import type { NextFunction, Response } from 'express'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
@@ -674,7 +675,8 @@ router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async 
 router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: AuthRequest, res) => {
   const data = receiveSchema.parse(req.body)
   // Counted in, and any pieces made as another size there, in one transaction.
-  const out = await prisma.$transaction((tx) => receiveWithSizes(tx, req.params.id, data, req.user!.id), T)
+  // More than was sent needs a production manager (24 Dec 2026): the server decides who that is.
+  const out = await prisma.$transaction((tx) => receiveWithSizes(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
   const t = await prisma.processTransfer.findUniqueOrThrow({ where: { id: req.params.id }, include: transferInclude })
   if (!out.duplicate) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProcessTransfer', entityId: t.id, after: t })
   const got = t.lines.reduce((s, l) => s + l.receivedQty, 0)
@@ -1099,10 +1101,16 @@ router.get('/cutting-contractors', requirePermission(MODULE, 'view'), async (_re
  * GET /bundles/scan?code= — a scanned bundle and where its pieces are (docs/16 R20–R22), for a
  * floor window to add it when it is where the window works, or refuse it with where it is (R21).
  */
-router.get('/bundles/scan', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/bundles/scan', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req, res) => {
   const code = text(req.query.code)
   if (!code) throw new AppError('Scan or type a bundle number.', 400, 'NO_CODE')
-  const b = await bundleWhere(prisma, code)
+  let b = await bundleWhere(prisma, code)
+  if (!b) {
+    // Typed short, as the sticker prints it large (24 Dec 2026): MO0001-B001, or B001 within a window's order.
+    const fits = await bundlesEndingWith(prisma, code, text(req.query.moId))
+    if (fits.length === 1) b = await bundleWhere(prisma, fits[0].code)
+    else if (fits.length > 1) return res.json({ success: true, data: null, matches: fits })
+  }
   if (!b) throw new AppError(`${code.trim().toUpperCase()} is not a bundle sticker. Scan the bundle's own sticker.`, 404, 'NOT_A_BUNDLE')
   res.json({ success: true, data: b })
 })
@@ -1127,6 +1135,19 @@ router.get(
  * "Done by" and the floor windows' contractor pick (docs/16 R37). By step, also the routing's own
  * contractor for it (`planned`).
  */
+/**
+ * GET /employees — who can hand pieces over or count them in, from Masters → Employees (24 Dec 2026), for
+ * the floor's windows: read with production's own permission, so the floor needs no Masters access.
+ */
+router.get('/employees', requirePermission(MODULE, 'view'), async (_req, res) => {
+  const data = await prisma.employee.findMany({
+    where: { isActive: true },
+    orderBy: { name: 'asc' },
+    select: { id: true, employeeCode: true, name: true, designation: true, department: { select: { name: true } } },
+  })
+  res.json({ success: true, data })
+})
+
 router.get('/contractors', requirePermission(MODULE, 'view'), async (req, res) => {
   const stepId = text(req.query.stepId)
   const step = stepId ? await prisma.mOStep.findUnique({ where: { id: stepId }, select: { operationId: true, contractor: { select: { id: true, name: true } } } }) : null
@@ -1304,7 +1325,7 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
   return {
     company: company?.name ?? '',
     // Where the QR points (docs/16 R19, R28): <address>/s/<code>; empty, the bare code.
-    linkAddress: company?.stickerLinkAddress ?? null,
+    linkAddress: stickerAddress(company?.stickerLinkAddress),
     mo,
     missing: { bundles: ids.filter((id) => !found.has(id)).length, cuttings: cuts.filter((id) => !cutsThere.has(id)).length, takenBack: takenBack.size },
     bundles: bundles
@@ -1332,7 +1353,7 @@ export async function bundleStickers(db: Prisma.TransactionClient | typeof prism
 }
 
 /** GET /orders/:id/stickers?cutting=&line=&ids=a,b — what each bundle's sticker says (bundleStickers). */
-router.get('/orders/:id/stickers', requirePermission(MODULE, 'view'), async (req, res) => {
+router.get('/orders/:id/stickers', requireAnyPermission([[MODULE, 'view'], ['inventory', 'view']]), async (req, res) => {
   res.json({ success: true, data: await bundleStickers(prisma, req.params.id, { cutting: text(req.query.cutting), line: text(req.query.line), ids: String(req.query.ids ?? '') }) })
 })
 

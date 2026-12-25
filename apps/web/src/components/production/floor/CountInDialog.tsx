@@ -2,7 +2,7 @@
 
 import { useMemo, useRef, useState } from 'react'
 import { ArrowLeftRight, Boxes, ClipboardCheck, Loader2, X } from 'lucide-react'
-import { api, ApiError } from '@/lib/api'
+import { api, ApiError, can } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -10,6 +10,8 @@ import { SmartSelect } from '@/components/ui/SmartSelect'
 import { StepInput } from '@/components/ui/StepInput'
 import { allScanned, BundleQtyTable, capturedNow, type BundleRow, type ExtraColumn, type QtyValues } from './BundleQtyTable'
 import { ContractorField, ReasonPick, useLossReasons } from './FloorPicks'
+import { EmployeeField } from './EmployeeField'
+import { useAddedHow, type UnavailableBundle } from './BundlePicker'
 import { bundleRuns, bundleShort, newClientKey, pcs, type FlowTransfer } from './types'
 
 /**
@@ -105,10 +107,24 @@ export function CountInDialog({
     [transfer],
   )
   const lineOf = useMemo(() => new Map(transfer.lines.map((l) => [l.id, l])), [transfer])
-  // Starts at what was sent: the receiver changes only what differs.
-  const [values, setValues] = useState<QtyValues>(() => Object.fromEntries(rows.map((r) => [r.id, { qty: String(r.available) }])))
+  // Nothing counted until a bundle is added — scanned, tapped or typed — and then all it had sent (24 Dec 2026, the
+  // owner's bundle picker: "when receiving, Good starts at the pending quantity"). Pick all counts every bundle.
+  const [values, setValues] = useState<QtyValues>({})
+  // The card's bundles already counted in: listed as not available.
+  const unavailable = useMemo<UnavailableBundle[]>(
+    () =>
+      transfer.lines
+        .filter((l) => l.dispatchedQty + l.excessQty - l.receivedQty - l.shortQty <= 0)
+        .map((l) => ({ id: l.id, code: l.bundle.code, size: l.bundle.size?.code ?? null, reason: 'Already counted in' })),
+    [transfer],
+  )
   const [close, setClose] = useState(false)
-  const [receivedBy, setReceivedBy] = useState('')
+  // Who counted them, from Masters → Employees (24 Dec 2026).
+  const [receivedById, setReceivedById] = useState('')
+  // More counted than was sent (24 Dec 2026, the owner): only a production manager accepts it, with a reason.
+  const manager = can('production', 'approve')
+  const [acceptOver, setAcceptOver] = useState(false)
+  const [overReason, setOverReason] = useState('')
   const [date, setDate] = useState(new Date().toISOString().slice(0, 10))
   const [notes, setNotes] = useState('')
   const [saving, setSaving] = useState(false)
@@ -137,6 +153,8 @@ export function CountInDialog({
   // Who counted for the step (R37), the bundles scanned (R20–R23), and why pieces are damaged or short (§4.4).
   const [contractorId, setContractorId] = useState('')
   const [scanned, setScanned] = useState<Set<string>>(new Set())
+  // How each bundle was added — scanned, picked on the screen, typed — saved with it (24 Dec 2026).
+  const added = useAddedHow()
   const loss = useLossReasons()
   const [hurtReason, setHurtReason] = useState<Record<string, string>>({})
   const [shortWhy, setShortWhy] = useState<Record<string, string>>({})
@@ -188,7 +206,15 @@ export function CountInDialog({
         ? `${hurtUnexplained.code}: say why the ${damagedOf(hurtUnexplained.id)} ${damagedOf(hurtUnexplained.id) === 1 ? 'piece is' : 'pieces are'} damaged.`
         : hurtMissing
           ? 'Say what was wrong with the damaged pieces.'
-          : null))
+          : overBy > 0
+            ? !manager
+              ? `${pcs(overBy)} more than was sent: only a production manager can accept it.`
+              : !acceptOver
+                ? `${pcs(overBy)} more than was sent: tick “Accept more than was sent” and say why.`
+                : overReason.trim().length < 5
+                  ? 'Say why more came than was sent.'
+                  : null
+            : null))
 
   // The card's sizes as cut and as made, beside the order's plan — followed as changes are made.
   const sizeTable = (sizes ?? [])
@@ -432,7 +458,8 @@ export function CountInDialog({
         // Each bundle's whole count, whatever size its pieces are made as; closing, why it is short when known.
         lines: saved.map((l) => ({ ...l, shortReasonId: close ? shortWhy[l.lineId] || null : null })),
         close,
-        receivedBy: receivedBy.trim() || null,
+        receivedById: receivedById || null,
+        ...(overBy > 0 && acceptOver && manager ? { excess: { reason: overReason.trim() } } : {}),
         receivedAt: date,
         notes: notes.trim() || null,
         clientKey,
@@ -441,6 +468,8 @@ export function CountInDialog({
           saved.map((l) => ({ bundleId: l.lineId })),
           scanned,
         ),
+        // How each bundle was added, by its bundle (the rows here are the card's lines).
+        addedHow: Object.fromEntries(saved.filter((l) => added.how[l.lineId]).map((l) => [lineOf.get(l.lineId)!.bundle.id, added.how[l.lineId]])),
         capturedAt: capturedNow(),
         ...(changes.length
           ? {
@@ -580,6 +609,8 @@ export function CountInDialog({
 
   return (
     <FormFrame
+      // The main button once, in the footer (24 Dec 2026, the owner).
+      primaryInHeader={false}
       icon={ClipboardCheck}
       // Named for where the pieces are counted in. The card's number begins with the department that
       // sent it (FUS/… from Fusing), so on its own it read as if the count were at the sending end.
@@ -628,10 +659,7 @@ export function CountInDialog({
             <span className="form-label">Counted on</span>
             <input type="date" className="form-input" value={date} onChange={(e) => setDate(e.target.value)} />
           </label>
-          <label className="block">
-            <span className="form-label">Received by</span>
-            <input className="form-input" value={receivedBy} maxLength={120} placeholder="Who counted them" onChange={(e) => setReceivedBy(e.target.value)} />
-          </label>
+          <EmployeeField label="Received by" value={receivedById} onChange={setReceivedById} placeholder="Who counted them" />
           <ContractorField stepId={transfer.toStep.id} value={contractorId} onChange={setContractorId} />
           <label className="block">
             <span className="form-label">Note</span>
@@ -915,13 +943,13 @@ export function CountInDialog({
               return { ...x, [row]: { ...cur, damaged: v, qty: String(Math.max(0, (Number(cur.qty) || 0) - moved)) } }
             })
           }
-          availableLabel="Sent, not counted"
+          availableLabel="Pending pcs"
           fill={{ label: 'As sent', column: 'qty' }}
           allowOver
           empty="Everything on this card has been counted in."
           extraColumns={[...sizeColumns, ...whyColumns]}
           // Each bundle checked off as it is scanned (R20–R22): it starts at what was sent, so a scan only marks it.
-          scan={{ moId, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card' }}
+          scan={{ moId, scanned, onScanned: (id) => setScanned((s) => new Set(s).add(id)), what: 'this card', unavailable, onAdded: added.onAdded, onRemoved: (id) => { added.onRemoved(id); setScanned((s) => { const next = new Set(s); next.delete(id); return next }) }, stepName: transfer.toStep.name }}
           // With sizes on, a bundle's pieces made as another size are part of its count.
           held={sizing ? madeOf : undefined}
           // As sent: every piece good (less any made as another size); Clear: nothing counted yet.
@@ -932,6 +960,31 @@ export function CountInDialog({
           }}
           select={sizing ? { on: (id) => ticked.includes(id), can: mayChange, onTick: tick, onAll: tickAll } : undefined}
         />
+        {overBy > 0 && (
+          <div className="mt-3 space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-sm" id="count-over">
+            <p className="warn-text font-medium">
+              {pcs(overBy)} more counted than was sent. {manager ? 'Accept it only if more really came, and say why.' : 'Only a production manager can accept more than was sent: count again, or ask the production manager.'}
+            </p>
+            {manager && (
+              <>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" className="accent-primary h-4 w-4" checked={acceptOver} onChange={(e) => setAcceptOver(e.target.checked)} />
+                  Accept more than was sent (production manager)
+                </label>
+                {acceptOver && (
+                  <input
+                    className={`form-input ${tried && overReason.trim().length < 5 ? 'border-destructive' : ''}`}
+                    value={overReason}
+                    maxLength={500}
+                    placeholder="Why did more come than was sent?"
+                    onChange={(e) => setOverReason(e.target.value)}
+                    aria-label="Why more than was sent"
+                  />
+                )}
+              </>
+            )}
+          </div>
+        )}
         {damagedTotal > 0 && (
           <label className="mt-3 block sm:max-w-lg">
             <span className="form-label">

@@ -5,7 +5,13 @@ import { api, ApiError } from '@/lib/api'
 import { isAdminRole, useAccess } from '@/lib/access'
 import { ReasonDialog } from '@/components/ui/ReasonDialog'
 
-export type DeleteTarget = { kind: 'bill' | 'expense' | 'payment' | 'return'; id: string; number: string }
+export type DeleteTarget = {
+  kind: 'bill' | 'expense' | 'payment' | 'return'
+  id: string
+  number: string
+  /** A payment with no bill — an advance (Supplier Advances, 24 Dec 2026). It paid no bill, so none is owed again. */
+  advance?: boolean
+}
 
 type BillCheck = {
   billNumber: string
@@ -44,6 +50,10 @@ const CONSEQUENCE: Record<DeleteTarget['kind'], string> = {
   return:
     'If it is still standing, its goods go back into stock first. Its accounts entry is cancelled and the audit log keeps a full copy.',
 }
+
+/** An advance paid no bill: deleting it takes it off what is held with the supplier instead. */
+const ADVANCE_CONSEQUENCE =
+  'It no longer counts as an advance with the supplier. Its accounts entry is cancelled and the audit log keeps a full copy.'
 
 export function PurchaseDeleteDialog({
   target,
@@ -111,7 +121,9 @@ export function PurchaseDeleteDialog({
   return (
     <ReasonDialog
       title={`Delete ${target.number}?`}
-      description={`This removes the ${WHAT[target.kind]} for good. It cannot be undone. ${CONSEQUENCE[target.kind]}`}
+      description={`This removes the ${WHAT[target.kind]} for good. It cannot be undone. ${
+        target.kind === 'payment' && target.advance ? ADVANCE_CONSEQUENCE : CONSEQUENCE[target.kind]
+      }`}
       confirmLabel={blocked ? 'Cannot delete yet' : 'Delete anyway'}
       cancelLabel="Keep it"
       danger

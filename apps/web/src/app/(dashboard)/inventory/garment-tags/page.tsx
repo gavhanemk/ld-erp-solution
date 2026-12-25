@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { AlertTriangle, Barcode, CheckCircle2, ChevronDown, ChevronRight, Loader2, Printer, RefreshCw, ScanLine, Search, Shirt, Tags, X } from 'lucide-react'
 import { api, ApiError, can } from '@/lib/api'
-import { ScrollableTable } from '@/components/tables/ScrollableTable'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { BuyerLabelsDialog } from '@/components/inventory/BuyerLabelsDialog'
 
 interface Order {
@@ -12,6 +12,8 @@ interface Order {
   moNumber: string
   status: string
   tagGarments: boolean
+  /** A customer-brand or job-work order is false: it carries the customer's stickers, never our tags. */
+  ownBrand: boolean
   planned: number
   soNumber: string | null
   customerPORef: string | null
@@ -26,6 +28,7 @@ interface OrderDetail {
   id: string
   moNumber: string
   tagGarments: boolean
+  ownBrand: boolean
   rows: Array<{
     key: string
     itemId: string
@@ -189,19 +192,23 @@ export default function GarmentTagsPage() {
             {loading ? 'Loading…' : q ? 'No order matches that.' : 'No order has pieces in finished goods yet. Pieces are tagged once they are received there.'}
           </div>
         ) : (
-          <ScrollableTable>
+          <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={EASY_SIDEWAYS_BAR}>
             <table className="data-table table-compact min-w-full">
               <thead>
                 <tr className="bg-secondary">
-                  <th className="w-8" />
-                  <th>Manufacturing order</th>
-                  <th>For</th>
-                  <th>Style · colour</th>
-                  <th>Garment tags</th>
-                  <th style={{ textAlign: 'right' }}>Received</th>
-                  <th style={{ textAlign: 'right' }}>Tagged</th>
-                  <th style={{ textAlign: 'right' }}>Printed</th>
-                  <th />
+                  <th style={{ width: 44 }} />
+                  <th className="whitespace-nowrap">MO</th>
+                  <th>Customer</th>
+                  <th className="whitespace-nowrap">Sales order</th>
+                  <th className="whitespace-nowrap">Buyer PO</th>
+                  <th>Styles</th>
+                  <th className="whitespace-nowrap">Garment tags</th>
+                  <th className="text-right">Received</th>
+                  <th className="text-right">Tagged</th>
+                  <th className="text-right whitespace-nowrap">To tag</th>
+                  <th className="text-right">Printed</th>
+                  {/* Pinned to the right edge, as on Goods Receipt. */}
+                  <th className="border-border bg-secondary sticky right-0 z-10 border-l" />
                 </tr>
               </thead>
               <tbody>
@@ -211,31 +218,42 @@ export default function GarmentTagsPage() {
                   return (
                     <Fragment key={o.id}>
                       <tr className={`cursor-pointer ${isOpen ? 'bg-primary/5' : ''}`} onClick={() => void toggleOpen(o)} data-row tabIndex={i === 0 ? 0 : -1}>
-                        <td className="text-muted-foreground">{isOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}</td>
-                        <td className="whitespace-nowrap font-mono text-sm font-semibold text-foreground">{o.moNumber}</td>
                         <td>
-                          <div className="text-sm text-foreground">{o.customer ?? 'For stock'}</div>
-                          <div className="text-xs text-muted-foreground">
-                            {o.soNumber ?? ''}
-                            {o.customerPORef ? ` · PO ${o.customerPORef}` : ''}
+                          <span className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${isOpen ? 'bg-primary/20 text-primary' : 'bg-primary/10 text-primary'}`} aria-hidden>
+                            {isOpen ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                          </span>
+                        </td>
+                        <td className="teal-ink whitespace-nowrap font-mono text-[12.5px] font-semibold">{o.moNumber}</td>
+                        <td>
+                          <div className="text-foreground max-w-[12rem] truncate text-[13px]" title={o.customer ?? undefined}>
+                            {o.customer ?? <span className="text-muted-foreground">For stock</span>}
                           </div>
                         </td>
-                        <td className="max-w-[260px] truncate text-sm" title={o.styles.join(', ')}>
+                        <td className="text-foreground whitespace-nowrap font-mono text-[12.5px]">{o.soNumber ?? <span className="text-muted-foreground">—</span>}</td>
+                        <td className="text-foreground whitespace-nowrap font-mono text-[12.5px]">{o.customerPORef ?? <span className="text-muted-foreground">—</span>}</td>
+                        <td className="text-foreground max-w-[16rem] truncate text-[13px]" title={o.styles.join(', ')}>
                           {o.styles.join(', ')}
                         </td>
                         <td onClick={(e) => e.stopPropagation()}>
                           <Switch
                             on={o.tagGarments}
-                            disabled={!editor || busy === `switch-${o.id}`}
+                            // A customer's order can only be switched off (one switched on before the rule, 23 Dec 2026).
+                            disabled={!editor || (!o.ownBrand && !o.tagGarments) || busy === `switch-${o.id}`}
                             onChange={(v) => void switchTags(o, v)}
                             label={`Garment tags for ${o.moNumber}`}
                           />
+                          {!o.ownBrand && (
+                            <div className="mt-0.5 text-xs text-muted-foreground" title={NOT_OURS}>
+                              Customer's stickers
+                            </div>
+                          )}
                         </td>
-                        <td className="whitespace-nowrap text-right tabular-nums">{n(o.received)}</td>
-                        <td className="whitespace-nowrap text-right font-semibold tabular-nums">{n(o.tagged)}</td>
-                        <td className="whitespace-nowrap text-right tabular-nums">{n(o.printed)}</td>
-                        <td className="whitespace-nowrap text-right" onClick={(e) => e.stopPropagation()}>
-                          {o.tagGarments && toTag > 0 && creator && (
+                        <td className="whitespace-nowrap text-right text-[13px] tabular-nums">{n(o.received)}</td>
+                        <td className="whitespace-nowrap text-right text-[13px] font-semibold tabular-nums">{n(o.tagged)}</td>
+                        <td className="whitespace-nowrap text-right text-[13px] tabular-nums">{toTag ? <span className="text-amber-600 font-semibold">{n(toTag)}</span> : <span className="text-muted-foreground">—</span>}</td>
+                        <td className="whitespace-nowrap text-right text-[13px] tabular-nums">{n(o.printed)}</td>
+                        <td className="border-border bg-card sticky right-0 z-10 whitespace-nowrap border-l text-right" onClick={(e) => e.stopPropagation()}>
+                          {o.ownBrand && o.tagGarments && toTag > 0 && creator && (
                             <button className="btn-primary h-8" disabled={busy !== null} onClick={() => void generate(o.id)}>
                               {busy === `gen-${o.id}-all` ? <Loader2 size={14} className="animate-spin" /> : <Tags size={14} />} Tag {n(toTag)}
                             </button>
@@ -255,7 +273,7 @@ export default function GarmentTagsPage() {
                       </tr>
                       {isOpen && (
                         <tr>
-                          <td colSpan={9} className="p-0">
+                          <td colSpan={12} className="p-0">
                             <OrderPanel
                               order={o}
                               detail={detail?.id === o.id ? detail : null}
@@ -334,10 +352,14 @@ function OrderPanel({
           {detail.receipts.filter((r) => !r.cancelled).map((r) => `${r.fgrNumber} (${r.pieces})`).join(' · ')}
         </span>
       </div>
-      {!detail.tagGarments && (
-        <p className="border-t border-border px-4 py-2 text-sm warn-text">
-          Switch <span className="font-semibold">Garment tags</span> on for {order.moNumber} to give its pieces their codes.
-        </p>
+      {!detail.ownBrand ? (
+        <p className="border-t border-border px-4 py-2 text-sm text-muted-foreground">{NOT_OURS}</p>
+      ) : (
+        !detail.tagGarments && (
+          <p className="border-t border-border px-4 py-2 text-sm warn-text">
+            Switch <span className="font-semibold">Garment tags</span> on for {order.moNumber} to give its pieces their codes.
+          </p>
+        )
       )}
       <div className="overflow-x-auto border-t border-border bg-card">
         <table className="data-table table-compact w-full [&>tbody>tr>td]:py-1.5">
@@ -373,7 +395,7 @@ function OrderPanel({
                   <td className="text-right tabular-nums">{n(r.printed)}</td>
                   <td className={`text-right tabular-nums ${toTag ? 'warn-text font-semibold' : 'text-muted-foreground'}`}>{toTag ? n(toTag) : '—'}</td>
                   <td className="whitespace-nowrap text-right">
-                    {toTag > 0 && detail.tagGarments && creator && (
+                    {toTag > 0 && detail.ownBrand && detail.tagGarments && creator && (
                       <button className="btn-primary h-7 text-xs" disabled={busy !== null} onClick={() => onGenerate(part, r.key)}>
                         {busy === `gen-${order.id}-${r.key}` ? <Loader2 size={13} className="animate-spin" /> : <Tags size={13} />} Tag {n(toTag)}
                       </button>
@@ -407,6 +429,9 @@ function Figure({ value, label }: { value: number; label: string }) {
     </span>
   )
 }
+
+/** Why a customer-brand or job-work order's switch stays off (23 Dec 2026, the owner). */
+const NOT_OURS = "Customer's brand or job work: the customer's stickers, not our tags."
 
 /** An on/off switch. */
 function Switch({ on, onChange, disabled, label }: { on: boolean; onChange: (v: boolean) => void; disabled?: boolean; label: string }) {

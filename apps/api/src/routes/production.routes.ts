@@ -32,6 +32,7 @@ import { moChanges, moHistory, orderJourney } from '../services/moHistory.servic
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
+import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
 
 /**
@@ -861,6 +862,8 @@ export async function createMo(tx: Prisma.TransactionClient, data: z.infer<typeo
       purpose,
       customerId,
       isJobWork,
+      // Our piece tags on for an own-brand order; a customer-brand or job-work order carries the customer's stickers.
+      tagGarments: ownBrandOrder({ isJobWork, outsideBrandId }),
       plannedStartDate: data.plannedStartDate ?? null,
       plannedEndDate: data.plannedEndDate ?? so?.deliveryDate ?? null,
       totalPlannedQty: total,
@@ -1102,6 +1105,9 @@ export async function editMo(tx: Prisma.TransactionClient, id: string, data: z.i
       lines: { create },
     },
   })
+  // Our tags follow: off for an order now under a customer's brand or job work (refused once its pieces carry them),
+  // on for one that has become ours.
+  await applyTagRule(tx, before.id, ownBrandOrder(before))
   // A direct draft moved to another brand takes that brand's prefix.
   if (!before.soId && data.brandId) await rebrandDraftMos(tx, { id: before.id }, data.brandId)
   // A different routing is copied afresh; the same one is checked against
@@ -1408,6 +1414,71 @@ router.get('/direct/item-template', requirePermission(MODULE, 'view'), async (re
   res.json({ success: true, data: { values, copiedFrom, rateFrom, bom: picked ? { version: picked.version, color: picked.color } : null } })
 })
 
+/** A direct order linked to a sales order, inside the caller's transaction (POST /orders/:id/link). Exported for the checks that roll it back. */
+export async function linkMoToOrder(tx: Prisma.TransactionClient, moId: string, soId: string) {
+  const mo = await tx.manufacturingOrder.findUnique({
+    where: { id: moId },
+    select: {
+      id: true,
+      moNumber: true,
+      status: true,
+      soId: true,
+      brandId: true,
+      customerId: true,
+      isJobWork: true,
+      outsideBrandId: true,
+      customer: { select: { name: true } },
+      lines: { select: { id: true, styleId: true, color: true, totalQty: true, style: { select: { code: true } } } },
+    },
+  })
+  if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
+  if (mo.soId) throw new AppError(`${mo.moNumber} is already for a sales order.`, 409, 'HAS_ORDER')
+  if (mo.status === 'COMPLETED' || mo.status === 'CLOSED') throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}: its pieces are in stock, and go out on the order's challans from there.`, 409, 'MO_DONE')
+  await assertNotCancelling(tx, soId, 'nothing more is planned for it')
+  const { so, lines } = await orderForPlanning(tx, soId)
+  if (!(PLANNABLE_ORDER_STATUSES as readonly string[]).includes(so.status)) {
+    throw new AppError(so.status === 'DRAFT' ? `${so.soNumber} is still a draft. Confirm it first.` : `${so.soNumber} is ${so.status.toLowerCase().replace(/_/g, ' ')}, so nothing more is made for it.`, 409, 'ORDER_NOT_OPEN')
+  }
+  // Job work on both or on neither: what the MO makes is the customer's, or ours, either way.
+  if (so.isJobWork !== mo.isJobWork) {
+    throw new AppError(
+      so.isJobWork
+        ? `${so.soNumber} is job work, made from the customer's own material: ${mo.moNumber} is made from ours, so it cannot become it.`
+        : `${mo.moNumber} is made from ${mo.customer?.name ?? 'the customer'}'s own material; ${so.soNumber} is not a job-work order, so it cannot be made for it.`,
+      400,
+      'JOB_WORK',
+    )
+  }
+  if (mo.customerId && so.customerId !== mo.customerId) {
+    throw new AppError(`${mo.moNumber} is made for ${mo.customer?.name}; ${so.soNumber} is ${so.customer.name}'s.`, 400, 'OTHER_CUSTOMER')
+  }
+  const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase()
+  const matched = mo.lines.map((l) => {
+    const line = lines.find((x) => x.style?.id === l.styleId && same(x.color, l.color))
+    if (!line) throw new AppError(`${l.style.code}${l.color ? ` ${l.color}` : ''} is not on ${so.soNumber}, so ${mo.moNumber} cannot be made for it.`, 400, 'NOT_ON_ORDER')
+    return { l, line }
+  })
+  // The order's brand becomes this one's: none of its styles may be another own brand's.
+  await assertOneBrand(tx, { id: so.brandId, name: so.brand.name }, mo.lines.map((l) => ({ styleId: l.styleId, label: l.style.code })), 'order')
+  for (const { l, line } of matched) await tx.mOLine.update({ where: { id: l.id }, data: { soLineId: line.soLineId } })
+  await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { soId: so.id, brandId: so.brandId } })
+  // A customer's brand on the sales order comes with it, as it does on an order made from that sales order; our
+  // tags follow: switched off, or the link refused once its pieces carry them (garment.service applyTagRule).
+  const theirs = (await tx.salesOrder.findUnique({ where: { id: so.id }, select: { outsideBrandId: true } }))?.outsideBrandId ?? null
+  let tags: 'ON' | 'OFF' | null = null
+  if (theirs && !mo.outsideBrandId) {
+    await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { outsideBrandId: theirs } })
+    tags = await applyTagRule(tx, mo.id, ownBrandOrder(mo))
+  }
+  // Still a draft, it takes the order's brand's prefix too.
+  await rebrandDraftMos(tx, { id: mo.id }, so.brandId)
+  // Pieces already tagged, still in the store: kept for the order.
+  const kept = await tx.garment.updateMany({ where: { moId: mo.id, soId: null, status: { in: ['IN_STOCK', 'PACKED'] } }, data: { soId: so.id } })
+  if (mo.status !== 'DRAFT') await tx.salesOrder.updateMany({ where: { id: so.id, status: 'CONFIRMED' }, data: { status: 'IN_PRODUCTION' } })
+  const extra = matched.reduce((t, { l, line }) => t + Math.max(0, l.totalQty - line.remaining), 0)
+  return { mo, so, kept: kept.count, extra, brandChanged: mo.brandId !== so.brandId, brand: so.brand.name, tags }
+}
+
 /**
  * POST /orders/:id/link — a direct order taken over by a sales order: each of
  * its lines to the order's line of the same finished item. It takes the
@@ -1417,70 +1488,16 @@ router.get('/direct/item-template', requirePermission(MODULE, 'view'), async (re
  */
 router.post('/orders/:id/link', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { soId } = z.object({ soId: z.string().min(1, 'Pick the sales order') }).parse(req.body)
-  const out = await prisma.$transaction(
-    async (tx) => {
-      const mo = await tx.manufacturingOrder.findUnique({
-        where: { id: req.params.id },
-        select: {
-          id: true,
-          moNumber: true,
-          status: true,
-          soId: true,
-          brandId: true,
-          customerId: true,
-          isJobWork: true,
-          customer: { select: { name: true } },
-          lines: { select: { id: true, styleId: true, color: true, totalQty: true, style: { select: { code: true } } } },
-        },
-      })
-      if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
-      if (mo.soId) throw new AppError(`${mo.moNumber} is already for a sales order.`, 409, 'HAS_ORDER')
-      if (mo.status === 'COMPLETED' || mo.status === 'CLOSED') throw new AppError(`${mo.moNumber} is ${mo.status.toLowerCase()}: its pieces are in stock, and go out on the order's challans from there.`, 409, 'MO_DONE')
-      await assertNotCancelling(tx, soId, 'nothing more is planned for it')
-      const { so, lines } = await orderForPlanning(tx, soId)
-      if (!(PLANNABLE_ORDER_STATUSES as readonly string[]).includes(so.status)) {
-        throw new AppError(so.status === 'DRAFT' ? `${so.soNumber} is still a draft. Confirm it first.` : `${so.soNumber} is ${so.status.toLowerCase().replace(/_/g, ' ')}, so nothing more is made for it.`, 409, 'ORDER_NOT_OPEN')
-      }
-      // Job work on both or on neither: what the MO makes is the customer's, or ours, either way.
-      if (so.isJobWork !== mo.isJobWork) {
-        throw new AppError(
-          so.isJobWork
-            ? `${so.soNumber} is job work, made from the customer's own material: ${mo.moNumber} is made from ours, so it cannot become it.`
-            : `${mo.moNumber} is made from ${mo.customer?.name ?? 'the customer'}'s own material; ${so.soNumber} is not a job-work order, so it cannot be made for it.`,
-          400,
-          'JOB_WORK',
-        )
-      }
-      if (mo.customerId && so.customerId !== mo.customerId) {
-        throw new AppError(`${mo.moNumber} is made for ${mo.customer?.name}; ${so.soNumber} is ${so.customer.name}'s.`, 400, 'OTHER_CUSTOMER')
-      }
-      const same = (a: string | null | undefined, b: string | null | undefined) => (a ?? '').trim().toLowerCase() === (b ?? '').trim().toLowerCase()
-      const matched = mo.lines.map((l) => {
-        const line = lines.find((x) => x.style?.id === l.styleId && same(x.color, l.color))
-        if (!line) throw new AppError(`${l.style.code}${l.color ? ` ${l.color}` : ''} is not on ${so.soNumber}, so ${mo.moNumber} cannot be made for it.`, 400, 'NOT_ON_ORDER')
-        return { l, line }
-      })
-      // The order's brand becomes this one's: none of its styles may be another own brand's.
-      await assertOneBrand(tx, { id: so.brandId, name: so.brand.name }, mo.lines.map((l) => ({ styleId: l.styleId, label: l.style.code })), 'order')
-      for (const { l, line } of matched) await tx.mOLine.update({ where: { id: l.id }, data: { soLineId: line.soLineId } })
-      await tx.manufacturingOrder.update({ where: { id: mo.id }, data: { soId: so.id, brandId: so.brandId } })
-      // Still a draft, it takes the order's brand's prefix too.
-      await rebrandDraftMos(tx, { id: mo.id }, so.brandId)
-      // Pieces already tagged, still in the store: kept for the order.
-      const kept = await tx.garment.updateMany({ where: { moId: mo.id, soId: null, status: { in: ['IN_STOCK', 'PACKED'] } }, data: { soId: so.id } })
-      if (mo.status !== 'DRAFT') await tx.salesOrder.updateMany({ where: { id: so.id, status: 'CONFIRMED' }, data: { status: 'IN_PRODUCTION' } })
-      const extra = matched.reduce((t, { l, line }) => t + Math.max(0, l.totalQty - line.remaining), 0)
-      return { mo, so, kept: kept.count, extra, brandChanged: mo.brandId !== so.brandId, brand: so.brand.name }
-    },
-    { timeout: 30_000 },
-  )
+  const out = await prisma.$transaction((tx) => linkMoToOrder(tx, req.params.id, soId), { timeout: 30_000 })
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: out.mo.id, after: { linkedTo: out.so.soNumber, garmentsKept: out.kept } })
+  if (out.tags) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: out.mo.id, after: { tagGarments: out.tags === 'ON' } })
   res.json({
     success: true,
     message:
       `${out.mo.moNumber} is now made for ${out.so.soNumber} (${out.so.customer.name})` +
       `${out.brandChanged ? `, under ${out.brand}` : ''}` +
       `${out.kept ? `; ${out.kept} ${out.kept === 1 ? 'piece' : 'pieces'} already tagged kept for it` : ''}` +
+      `${out.tags === 'OFF' ? "; garment tags switched off (the order's customer brand)" : ''}` +
       `${out.extra ? `. ${out.extra.toLocaleString('en-IN')} pcs more than the order still needs go to stock` : ''}.`,
   })
 })

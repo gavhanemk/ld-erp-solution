@@ -7,6 +7,8 @@ import { keyedLedgerId, partyLedgerId } from './chart.service'
 import { allocationJournal, runDay } from './allocation.service'
 import { bankDatesOf, bankKey, booksSettings, checkBalancedNow, dayText, dayValue, istDay, r2, type BooksSettings } from './books.service'
 import { keepRevision } from './revision.service'
+import { advanceRefs } from '../supplierAdvanceMath'
+import { isAdvance } from '../supplierAdvance.service'
 
 /**
  * Sales and Purchase documents into the books.
@@ -577,36 +579,107 @@ async function planPurchaseBill(tx: Tx, id: string): Promise<Plan | null> {
   }
 }
 
+/**
+ * The day each old bill was raised, by its number exactly as the books keep it
+ * (Supplier Old Bills Part B, 24 Dec 2026): the date of its old raising
+ * reference — no voucher line, NEW_REF — on the supplier's own ledger, as
+ * Accounts → Opening brought it in. One query; none at all when there is no
+ * old bill to date, as for every payment and advance before Part B.
+ */
+async function oldBillDays(tx: Tx, ledgerId: string, billNos: string[]): Promise<Map<string, string>> {
+  const days = new Map<string, string>()
+  if (!billNos.length) return days
+  const raised = await tx.billRef.findMany({
+    where: { ledgerId, lineId: null, kind: 'NEW_REF', billNo: { in: [...new Set(billNos)] } },
+    orderBy: [{ billDate: 'asc' }, { id: 'asc' }],
+    select: { billNo: true, billDate: true },
+  })
+  // The import never brings one number in twice; were it to, the earlier date, as oldBills.service reads it.
+  for (const r of raised) if (!days.has(r.billNo)) days.set(r.billNo, istDay(r.billDate))
+  return days
+}
+
 async function planSupplierPayment(tx: Tx, id: string): Promise<Plan | null> {
   const p = await tx.supplierPayment.findUnique({
     where: { id },
     include: {
       supplier: { select: { name: true, tdsSection: { select: { id: true, section: true } } } },
       invoice: { select: { billNumber: true, supplierInvoiceNo: true, billDate: true, supplierInvoiceDate: true, tdsSectionRef: { select: { id: true, section: true } } } },
+      // An advance's own TDS section, and the bills it has been set off against
+      // (Supplier Advances, 23 Dec 2026). A payment against a bill has neither.
+      tdsSectionRef: { select: { id: true, section: true } },
+      advanceSetOffs: {
+        orderBy: [{ setOffDate: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }],
+        select: { amount: true, openingBillNo: true, invoice: { select: { billNumber: true, supplierInvoiceNo: true, billDate: true, supplierInvoiceDate: true } } },
+      },
     },
   })
   if (!p) return null
   const date = istDay(p.paymentDate)
   const amount = n(p.amount)
   const tds = n(p.tdsAmount)
-  const ref: PlanRef = p.invoice
-    ? {
-        kind: 'AGAINST_REF',
-        billNo: supplierBillNo(p.invoice),
-        billDate: istDay(p.invoice.supplierInvoiceDate ?? p.invoice.billDate),
-        dueDate: null,
-        amount: r2(amount + tds),
-      }
-    : { kind: 'ADVANCE', billNo: p.paymentNumber, billDate: date, dueDate: null, amount: r2(amount + tds) }
+  const supplierLedger = await party(tx, 'SUPPLIER', p.supplierId)
+  // An advance has neither a purchase bill nor an old bill. A payment of an old
+  // bill (Part B) has no purchase bill, only the old bill's number, and settles
+  // that number in the books — it is not an advance.
+  const advance = isAdvance(p)
+  const oldBillNo: string | null = !p.invoice && !advance ? p.openingBillNo : null
+  // Only an advance is ever set off: against a bill in this database, or an old bill by its number.
+  const oldSetOffNos = advance ? p.advanceSetOffs.flatMap((s) => (!s.invoice && s.openingBillNo != null ? [s.openingBillNo] : [])) : []
+  const days = await oldBillDays(tx, supplierLedger, oldBillNo !== null ? [oldBillNo, ...oldSetOffNos] : oldSetOffNos)
+  // Never a wrong date: an old bill not in the books stops the posting. A
+  // reversed payment's voucher is only cancelled, never written, so for it the
+  // date is never used and a gone old bill does not hold it up.
+  const oldBillDay = (billNo: string): string => {
+    const day = days.get(billNo)
+    if (day) return day
+    if (p.status === 'REVERSED') return date
+    throw new AppError(
+      `${p.paymentNumber} settles old bill ${billNo}, but ${p.supplier.name} has no old bill ${billNo} in Accounts → Opening, so it cannot go into the books.`,
+      409,
+      'OLD_BILL_NOT_IN_BOOKS',
+    )
+  }
+  const setOffs = advance
+    ? p.advanceSetOffs.flatMap((s) =>
+        s.invoice
+          ? [{ billNo: supplierBillNo(s.invoice), billDate: istDay(s.invoice.supplierInvoiceDate ?? s.invoice.billDate), amount: n(s.amount), old: false }]
+          : s.openingBillNo != null
+            ? [{ billNo: s.openingBillNo, billDate: oldBillDay(s.openingBillNo), amount: n(s.amount), old: true }]
+            : [],
+      )
+    : []
+  // A payment on account settles the bills it has been set off against, and is
+  // an advance for the rest — as Sales rewrites a receipt applied to invoices.
+  // With none set off, that is one ADVANCE line for the whole, as before.
+  const refs: PlanRef[] = p.invoice
+    ? [
+        {
+          kind: 'AGAINST_REF',
+          billNo: supplierBillNo(p.invoice),
+          billDate: istDay(p.invoice.supplierInvoiceDate ?? p.invoice.billDate),
+          dueDate: null,
+          amount: r2(amount + tds),
+        },
+      ]
+    : oldBillNo !== null
+      ? [{ kind: 'AGAINST_REF', billNo: oldBillNo, billDate: oldBillDay(oldBillNo), dueDate: null, amount: r2(amount + tds) }]
+      : advanceRefs({ paymentNumber: p.paymentNumber, date, gross: r2(amount + tds) }, setOffs)
   const L = new Lines()
-  L.add(await party(tx, 'SUPPLIER', p.supplierId), r2(amount + tds), null, [ref])
+  L.add(supplierLedger, r2(amount + tds), null, refs)
   L.add(await moneyLedger(tx, p.bankAccountId, p.bankAccountId ? p.mode : 'CASH'), -amount)
-  if (tds > 0) L.add(await tdsPayable(tx, p.invoice?.tdsSectionRef ?? p.supplier.tdsSection ?? null), -tds)
+  // An old-bill payment, like an advance, has no bill to take a section from: its own, else the supplier's.
+  if (tds > 0) L.add(await tdsPayable(tx, p.invoice?.tdsSectionRef ?? p.tdsSectionRef ?? p.supplier.tdsSection ?? null), -tds)
+  // Words unchanged for an advance not yet set off, or set off against purchase bills only.
+  const billNos = setOffs.filter((s) => !s.old).map((s) => s.billNo)
+  const oldNos = setOffs.filter((s) => s.old).map((s) => s.billNo)
+  const against = [billNos.length ? `bill ${billNos.join(', ')}` : '', oldNos.length ? `old bill ${oldNos.join(', ')}` : ''].filter(Boolean).join(' and ')
+  const onAccount = setOffs.length ? ` on account, set off against ${against}` : ' on account'
   return {
     kind: 'PAYMENT',
     voucherNo: p.paymentNumber,
     date,
-    narration: `Paid to ${p.supplier.name}${p.invoice ? ` against bill ${supplierBillNo(p.invoice)}` : ' on account'}`,
+    narration: `Paid to ${p.supplier.name}${p.invoice ? ` against bill ${supplierBillNo(p.invoice)}` : oldBillNo !== null ? ` against old bill ${oldBillNo}` : onAccount}`,
     mode: p.mode,
     referenceNo: p.referenceNo,
     chequeNo: p.chequeNo,
@@ -904,15 +977,31 @@ let savepoints = 0
  * wrong is rolled back to just before posting began and logged, and the
  * document saves without its voucher; Accounts then shows it as not yet in
  * the books, to be posted again once the fault is put right.
+ *
+ * An old bill missing from the books stops the save too (Supplier Old Bills
+ * Part B, 24 Dec 2026): a payment of an old bill, or an advance set off
+ * against one, that cannot be posted would otherwise save with no voucher, or
+ * keep a voucher that no longer matches it, and the old bill would read owed
+ * when it is not. Only `planSupplierPayment` raises that code, and only for
+ * such a payment, so nothing posted before Part B is affected.
+ *
+ * `strict` stops the save on any failure. Purchase reads what is owed on an
+ * old bill only from the books, so a payment or set-off of an old bill that
+ * saved without its voucher would leave the bill reading owed in full, and it
+ * could be paid twice. Only those saves pass it; every other caller is as before.
  */
-export async function postWithin(tx: Tx, sourceType: SourceType, sourceId: string, userId?: string | null): Promise<void> {
+export async function postWithin(tx: Tx, sourceType: SourceType, sourceId: string, userId?: string | null, opts?: { strict?: boolean }): Promise<void> {
   const name = `acc_post_${++savepoints}`
   await tx.$executeRawUnsafe(`SAVEPOINT ${name}`)
   try {
     await postDocument(tx, sourceType, sourceId, userId)
     await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`)
   } catch (err) {
-    if (err instanceof AppError && err.code === 'PERIOD_LOCKED') throw err
+    if (err instanceof AppError && (err.code === 'PERIOD_LOCKED' || err.code === 'OLD_BILL_NOT_IN_BOOKS')) throw err
+    if (opts?.strict) {
+      logger.error(`Could not post ${sourceType} ${sourceId} to the books: ${(err as Error).message}`)
+      throw new AppError('This could not be recorded in the books, so it was not saved. Try again, or tell the accounts team.', 500, 'NOT_POSTED')
+    }
     await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${name}`)
     await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${name}`)
     logger.error(`Could not post ${sourceType} ${sourceId} to the books: ${(err as Error).message}`)

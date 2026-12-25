@@ -49,6 +49,12 @@ async function wipe() {
   console.log('🧹 Clearing existing data...')
 
   const order: Array<[string, () => Promise<{ count: number }>]> = [
+    // Finished-goods cartons and packing lists (barcodes): ahead of the challans, orders and receipts they name.
+    ['packing lists', () => prisma.packingList.deleteMany()],
+    ['carton moves', () => prisma.fgCartonMove.deleteMany()],
+    ['carton lines', () => prisma.fgCartonLine.deleteMany()],
+    ['FG cartons', () => prisma.fgCarton.deleteMany()],
+
     // Production
     ['cartons', () => prisma.carton.deleteMany()],
     ['packing orders', () => prisma.packingOrder.deleteMany()],
@@ -81,6 +87,8 @@ async function wipe() {
     ['bill lines', () => prisma.purchaseInvoiceLine.deleteMany()],
     ['debit note lines', () => prisma.debitNoteLine.deleteMany()],
     ['debit notes', () => prisma.debitNote.deleteMany()],
+    // Advance set-offs point at both a payment and a bill: they go first.
+    ['advance set-offs', () => prisma.supplierAdvanceSetOff.deleteMany()],
     ['supplier payments', () => prisma.supplierPayment.deleteMany()],
     ['purchase bills', () => prisma.purchaseInvoice.deleteMany()],
     ['inward QC', () => prisma.inwardQC.deleteMany()],

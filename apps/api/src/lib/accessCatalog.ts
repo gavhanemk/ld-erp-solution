@@ -124,6 +124,8 @@ export const ACCESS_CATALOG: AccessModule[] = [
       s('masters.brokers', 'Agents & Brokers', MASTER, ['/masters/brokers'], ['/api/masters/brokers']),
       s('masters.salespersons', 'Salespersons', MASTER, ['/masters/salespersons'], ['/api/masters/salespersons']),
       s('masters.departments', 'Departments', MASTER, ['/masters/departments'], ['/api/masters/departments']),
+      // Who hands pieces over on the floor and who counts them in (24 Dec 2026).
+      s('masters.employees', 'Employees', MASTER, ['/masters/employees'], ['/api/masters/employees']),
       // Why fabric or pieces were lost, and who bears it (docs/16 Phase 2).
       s('masters.loss-reasons', 'Loss Reasons', MASTER, ['/masters/loss-reasons'], ['/api/masters/loss-reasons']),
       s(

@@ -134,62 +134,6 @@ export default function CompanySettingsPage() {
 
 // ── Company profile ──────────────────────────────────────────────────────────
 
-/**
- * Sizes carrying internal barcodes (starting 200) once a GS1 prefix is saved: changed
- * to GS1 ones in one press. Shows nothing while there are none, or while there is no
- * GS1 prefix: internal barcodes are the company's own, not a stop-gap (22 Dec 2026).
- */
-function StoreBarcodes({ gs1Prefix }: { gs1Prefix: string | null | undefined }) {
-  const [count, setCount] = useState(0)
-  const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
-
-  const load = useCallback(async () => {
-    try {
-      const res = await api.get<{ data: { count: number } }>('/retail/store-barcodes')
-      setCount(res.data.count)
-    } catch {
-      setCount(0)
-    }
-  }, [])
-
-  useEffect(() => {
-    void load()
-  }, [load, gs1Prefix])
-
-  const change = async () => {
-    const what = count === 1 ? '1 internal barcode' : `${count} internal barcodes`
-    if (!confirm(`Change ${what} to GS1 ones? Tags already printed carry the old numbers and will need printing again.`)) return
-    setBusy(true)
-    setMessage(null)
-    try {
-      const res = await api.post<{ message: string }>('/retail/store-barcodes/to-gs1', {})
-      setMessage({ kind: 'success', text: res.message })
-      await load()
-    } catch (err) {
-      setMessage({ kind: 'error', text: err instanceof ApiError ? err.message : 'Could not change the barcodes.' })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  if (!count || !gs1Prefix) return message ? <Notice kind={message.kind}>{message.text}</Notice> : null
-  const sizes = count === 1 ? '1 size has an internal barcode' : `${count} sizes have internal barcodes`
-  return (
-    <div className="space-y-2">
-      {message && <Notice kind={message.kind}>{message.text}</Notice>}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-secondary px-3 py-2 text-sm">
-        <span>
-          {sizes} <span className="text-muted-foreground">(starting 200).</span>
-        </span>
-        <button type="button" className="btn-primary h-9" onClick={() => void change()} disabled={busy}>
-          {busy ? 'Changing…' : 'Change to GS1 barcodes'}
-        </button>
-      </div>
-    </div>
-  )
-}
-
 function CompanyProfile() {
   const [company, setCompany] = useState<Company | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
@@ -242,7 +186,7 @@ function CompanyProfile() {
       'name', 'legalName', 'manufacturerOf', 'gstin', 'stateCode', 'pan', 'tan', 'msmeNumber',
       'phone', 'email', 'website',
       'address', 'address2', 'city', 'state', 'pincode', 'currentFY',
-      'gs1Prefix', 'countryOfOrigin', 'customerCare', 'stickerLinkAddress', 'phoneCountryCode', 'timeZone',
+      'countryOfOrigin', 'customerCare', 'stickerLinkAddress', 'phoneCountryCode', 'timeZone',
     ]
     for (const key of editable) {
       const raw = (values[key] ?? '').trim()
@@ -442,18 +386,10 @@ function CompanyProfile() {
       <SettingsCard
         icon={Tag}
         title="Retail labels"
-        description="Tags carry our own internal EAN-13 barcodes, starting 200, one for every colour and size, for tracking inside the company. A GS1 prefix is needed only to sell through outside shops or marketplaces."
+        description="What a garment's shop tag prints from the company."
       >
         <div className="space-y-4">
           <FieldGrid>
-            <Field
-              label="GS1 company prefix"
-              htmlFor="gs1Prefix"
-              error={errors.gs1Prefix}
-              help="Optional: 7 to 10 digits, from a GS1 India certificate. Leave empty to keep internal barcodes"
-            >
-              {text('gs1Prefix', { mono: true, placeholder: 'e.g. 8901234', digits: true, maxLength: 10 })}
-            </Field>
             <Field label="Country of origin" htmlFor="countryOfOrigin" error={errors.countryOfOrigin}>
               {text('countryOfOrigin', { placeholder: 'India' })}
             </Field>
@@ -466,7 +402,6 @@ function CompanyProfile() {
               {text('customerCare', { placeholder: 'care@ldcottonmills.com · +91 98765 43210' })}
             </Field>
           </FieldGrid>
-          <StoreBarcodes gs1Prefix={company?.gs1Prefix} />
         </div>
       </SettingsCard>
 

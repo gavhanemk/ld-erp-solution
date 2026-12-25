@@ -191,6 +191,8 @@ export interface EventInput {
   plannedStepId?: string | null
   /** The bundle was scanned, not picked or typed. */
   scanned?: boolean
+  /** How each bundle was added, by bundle id (24 Dec 2026). */
+  addedHow?: Record<string, 'SCANNED' | 'PICKED' | 'TYPED'>
   /** The phone's clock when it was recorded; createdAt is the server's. */
   capturedAt?: Date | null
   /** The process's own fields, checked and kept with their labels (docs/16 R31; captureFields.ts snapshotOf). */
@@ -413,6 +415,7 @@ export async function postEvent(tx: Db, e: EventInput) {
       contractorId,
       contractorSource,
       scanned: e.scanned ?? false,
+      ...(e.addedHow && Object.keys(e.addedHow).length ? { addedHow: e.addedHow } : {}),
       capturedAt: e.capturedAt ?? null,
       ...(e.data != null ? { data: e.data } : {}),
       washLotId: e.washLotId ?? null,

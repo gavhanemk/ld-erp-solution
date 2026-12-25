@@ -1,11 +1,12 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertCircle, ArrowRight, ChevronRight, Search } from 'lucide-react'
+import { AlertCircle, ExternalLink, Search } from 'lucide-react'
 import { api, ApiError, type Paginated } from '@/lib/api'
 import { formatDate } from '@/lib/utils'
 import { useAppSettings } from '@/lib/appSettings'
 import { Pagination } from '@/components/tables/Pagination'
+import { EASY_SIDEWAYS_BAR, ScrollableTable, TABLE_FOOT_ROOM } from '@/components/tables/ScrollableTable'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { pcs, type Stage, type StepFigures } from './types'
 import { moCustomer } from '@/components/production/moCustomer'
@@ -37,6 +38,11 @@ export interface StageRow {
 }
 
 type Tone = 'act' | 'warn' | 'info' | 'done' | 'muted'
+/** A cell's first line, and the small grey line under it — the purchase lists' two. */
+const main = 'text-foreground text-[13px] leading-snug'
+const under = 'text-muted-foreground text-[11px] leading-tight mt-0.5'
+const TONE_TEXT: Record<Tone, string> = { act: 'text-foreground font-medium', warn: 'text-destructive', info: 'text-muted-foreground', done: 'text-muted-foreground', muted: 'text-muted-foreground' }
+const todayIso = () => new Date().toISOString().slice(0, 10)
 const DOT: Record<Tone, string> = { act: 'bg-primary', warn: 'bg-destructive', info: 'bg-foreground/50', done: 'bg-primary/50', muted: 'bg-muted-foreground/40' }
 
 /** What is waiting at this stage for this job card, in words, most urgent first. */
@@ -191,69 +197,93 @@ export function StageList({ operationId, stage, onOpen, refreshKey }: { operatio
         </p>
       ) : (
         <>
-          {/* Wide screens: a table, its column names kept in view while it scrolls. */}
-          <div className="hidden max-h-[65vh] overflow-auto md:block">
-            <table className="data-table table-compact w-full">
-              <thead className="sticky top-0 z-10 [&_th]:whitespace-nowrap [&_th]:bg-secondary">
+          {/* Wide screens: a table laid out as the purchase lists are (24 Dec 2026, the owner: "all important fields in
+              separate columns … like our other modules"), its column names kept in view while it scrolls. */}
+          <ScrollableTable fitScreen={TABLE_FOOT_ROOM} className={`hidden md:block ${EASY_SIDEWAYS_BAR}`}>
+            <table className="data-table table-compact min-w-full">
+              <thead className="sticky top-0 z-20 [&_th]:whitespace-nowrap [&_th]:bg-secondary">
                 <tr>
                   <th>Work card</th>
-                  <th>Style · colour</th>
-                  <th>Order</th>
+                  <th>MO</th>
+                  <th>Customer</th>
+                  <th>Style</th>
+                  <th>Colour</th>
+                  <th className="text-right">Qty</th>
                   <th>Due</th>
-                  <th style={{ minWidth: 200 }}>What to do now</th>
+                  <th style={{ minWidth: 240 }}>What to do now</th>
                   {columns.map((c) => (
-                    <th key={c.label} style={{ textAlign: 'right' }}>
+                    <th key={c.label} className="text-right">
                       {c.label}
                     </th>
                   ))}
-                  <th>{cutting ? 'Goes next' : 'From → next'}</th>
-                  <th />
+                  {!cutting && <th>From</th>}
+                  <th>Goes next</th>
+                  <th className="border-border sticky right-0 z-10 border-l" style={{ width: 120 }} />
                 </tr>
               </thead>
               <tbody>
-                {rows.map((r, i) => (
-                  <tr key={`${r.card.id}|${r.step.id}`} className="cursor-pointer" onClick={() => onOpen(r)} title={`Open ${r.card.jobCardNumber} at ${r.step.name}`} data-row tabIndex={i === 0 ? 0 : -1}>
-                    <td className="whitespace-nowrap">
-                      <span className="text-primary font-mono text-xs font-semibold">{r.card.jobCardNumber}</span>
-                      {r.card.designNo && <span className="text-muted-foreground block text-[11px]">design {r.card.designNo}</span>}
-                    </td>
-                    <td>
-                      <span className="text-foreground whitespace-nowrap text-sm font-semibold">{r.card.line.style.code}</span>
-                      {r.card.mo.held && <span className="badge-warning ml-2">On hold</span>}
-                      <span className="text-muted-foreground block text-[11px]">{r.card.line.color}</span>
-                    </td>
-                    <td>
-                      <span className="whitespace-nowrap font-mono text-xs">{moWithRef(r.card.mo)}</span>
-                      <span className="text-muted-foreground block text-[11px]">
-                        {moCustomer(r.card.mo) ? `${moCustomer(r.card.mo)} · ` : ''}
-                        {pcs(r.card.line.totalQty)} pcs
-                      </span>
-                    </td>
-                    <td className="whitespace-nowrap text-xs">{r.card.mo.due ? formatDate(r.card.mo.due) : '—'}</td>
-                    <td>
-                      <Waits r={r} />
-                    </td>
-                    {columns.map((c) => {
-                      const n = c.of(r)
-                      return (
-                        <td key={c.label} className="text-right tabular-nums">
-                          {n ? <span className={c.warn ? 'text-destructive font-semibold' : 'text-foreground'}>{pcs(n)}</span> : <span className="text-muted-foreground">—</span>}
-                        </td>
-                      )
-                    })}
-                    <td className="whitespace-nowrap text-xs">
-                      {!cutting && <span className="text-muted-foreground">{r.from.length ? r.from.join(' / ') : 'Start'}</span>}
-                      {!cutting && <ArrowRight size={10} className="text-muted-foreground mx-1 inline" />}
-                      <span className="text-foreground">{r.next?.name ?? 'Finished goods'}</span>
-                    </td>
-                    <td className="text-right">
-                      <ChevronRight size={16} className="text-muted-foreground inline" aria-label="Open" />
-                    </td>
-                  </tr>
-                ))}
+                {rows.map((r, i) => {
+                  const waits = whatWaits(r)
+                  const late = !!r.card.mo.due && r.card.mo.due.slice(0, 10) < todayIso() && r.figures.state !== 'DONE'
+                  const customer = r.card.mo.so?.customer.name ?? moCustomer(r.card.mo)
+                  return (
+                    <tr key={`${r.card.id}|${r.step.id}`} className="cursor-pointer" onClick={() => onOpen(r)} title={`Open ${r.card.jobCardNumber} at ${r.step.name}`} data-row tabIndex={i === 0 ? 0 : -1}>
+                      <td className="whitespace-nowrap">
+                        <span className="teal-ink font-mono text-[12.5px] font-semibold">{r.card.jobCardNumber}</span>
+                        {r.card.designNo && <div className={under}>Design {r.card.designNo}</div>}
+                        {r.card.mo.held && <span className="badge-warning mt-0.5 inline-block">On hold</span>}
+                      </td>
+                      <td className="text-foreground whitespace-nowrap font-mono text-[12.5px]">{moWithRef(r.card.mo)}</td>
+                      <td>
+                        <div className={`${main} max-w-[12rem] truncate`} title={customer ?? undefined}>
+                          {customer ?? <span className="text-muted-foreground">For stock</span>}
+                        </div>
+                        {r.card.mo.so && <div className={`${under} whitespace-nowrap font-mono`}>{r.card.mo.so.soNumber}</div>}
+                      </td>
+                      <td className="whitespace-nowrap">
+                        <div className="text-foreground font-mono text-[12.5px] font-semibold">{r.card.line.style.code}</div>
+                        <div className={`${under} max-w-[11rem] truncate`} title={r.card.line.style.name}>
+                          {r.card.line.style.name}
+                        </div>
+                      </td>
+                      <td className={`${main} whitespace-nowrap`}>{r.card.line.color}</td>
+                      <td className="text-right tabular-nums text-[13px] font-semibold whitespace-nowrap">{pcs(r.card.line.totalQty)}</td>
+                      <td className="whitespace-nowrap">
+                        <div className={main}>{r.card.mo.due ? formatDate(r.card.mo.due) : '—'}</div>
+                        {late && <span className="badge-danger mt-0.5 inline-block">Late</span>}
+                      </td>
+                      <td className="max-w-[22rem]">
+                        <div className={`line-clamp-2 text-[13px] leading-snug ${TONE_TEXT[waits[0].tone]}`}>{waits[0].text}</div>
+                        {waits.length > 1 && (
+                          <div className={under} title={waits.slice(1).map((w) => w.text).join('\n')}>
+                            +{waits.length - 1} more
+                          </div>
+                        )}
+                      </td>
+                      {columns.map((c) => {
+                        const n = c.of(r)
+                        return (
+                          <td key={c.label} className="text-right tabular-nums text-[13px] whitespace-nowrap">
+                            {n ? <span className={c.warn ? 'text-destructive font-semibold' : 'text-foreground'}>{pcs(n)}</span> : <span className="text-muted-foreground">—</span>}
+                          </td>
+                        )
+                      })}
+                      {!cutting && <td className={`${main} whitespace-nowrap`}>{r.from.length ? r.from.join(' / ') : <span className="text-muted-foreground">Start</span>}</td>}
+                      <td className={`${main} whitespace-nowrap`}>
+                        {r.next?.name ?? 'Finished goods'}
+                        {r.next?.execution === 'OUTSOURCED' && <div className={under}>Outside unit</div>}
+                      </td>
+                      <td className="border-border bg-card sticky right-0 z-10 border-l text-right" onClick={(e) => e.stopPropagation()}>
+                        <button type="button" className="btn-secondary h-8 whitespace-nowrap px-3 text-xs" onClick={() => onOpen(r)} aria-label={`Open ${r.card.jobCardNumber} at ${r.step.name}`}>
+                          <ExternalLink size={14} /> Open sheet
+                        </button>
+                      </td>
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
-          </div>
+          </ScrollableTable>
 
           {/* Phones: a card each. */}
           <div className="divide-border/60 divide-y md:hidden">

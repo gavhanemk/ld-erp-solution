@@ -1,19 +1,36 @@
 import { Router } from 'express'
 import { z } from 'zod'
-import { prisma, type Prisma } from '@ld-erp/database'
+import { prisma } from '@ld-erp/database'
 import { AppError } from '../middleware/errorHandler'
-import { requirePermission, type AuthRequest } from '../middleware/auth'
+import { requireAnyPermission, requirePermission, type AuthRequest } from '../middleware/auth'
 import { writeAuditLog } from '../lib/audit'
+import { createOnce, requestIdOf } from '../lib/onceFor'
+import { closeCarton, closeCartonSchema, closedCarton, intoStock, packRefusal, positionInOrder, undoCarton } from '../services/fgCartonPack.service'
+import { packableBundles, readyToPack, sendsFromHand } from '../services/floor.service'
+import { isLastStep } from '../services/route.service'
+import { getPrintHeader } from '../lib/printData'
+import { assertPackCartonsOn, stickerAddress } from '../services/sticker/site'
+import { draftPackingList, packingListDoc } from '../services/packingList.service'
+import { scanOntoChallan } from '../services/garmentMove.service'
+import { looseOnChallan } from '../services/fgCartonHooks.service'
+import { ownBrandOrder } from '../services/garment.service'
 import {
-  addCartonToChallan,
   cartonCodeCandidates,
+  cartonCounts,
+  cartonListWhere,
+  cartonsFreeFor,
   cartonInclude,
   dispatchCartons,
+  cartonContents,
+  moveCarton,
   openCarton,
+  OURS,
+  takeOut,
   packCarton,
   packedBySpot,
   removeCartonFromChallan,
   type CartonFull,
+  type CartonOwner,
 } from '../services/fgCarton.service'
 
 /*
@@ -30,7 +47,7 @@ const OPEN = ['CONFIRMED', 'IN_PRODUCTION', 'PARTIALLY_DISPATCHED'] as const
 function shape(c: CartonFull) {
   const pieces = c.lines.reduce((t, l) => t + l.qty, 0)
   // Each item once, its sizes in run order: "LD-SH-2601 · SHI-007 White · 38×5 40×10".
-  const items = new Map<string, { itemId: string; code: string; name: string; description: string | null; colour: string | null; style: string | null; styleName: string | null; grade: string; sizes: Array<{ sizeId: string; code: string; qty: number }>; pieces: number }>()
+  const items = new Map<string, { itemId: string; code: string; name: string; description: string | null; colour: string | null; style: string | null; styleName: string | null; grade: string; sizes: Array<{ sizeId: string; code: string; qty: number; out: number; inside: number }>; pieces: number }>()
   for (const l of c.lines) {
     const k = `${l.itemId}|${l.grade}`
     const it = items.get(k) ?? {
@@ -45,7 +62,7 @@ function shape(c: CartonFull) {
       sizes: [],
       pieces: 0,
     }
-    it.sizes.push({ sizeId: l.sizeId, code: l.size.code, qty: l.qty })
+    it.sizes.push({ sizeId: l.sizeId, code: l.size.code, qty: l.qty, out: l.outQty, inside: l.qty - l.outQty })
     it.pieces += l.qty
     items.set(k, it)
   }
@@ -65,6 +82,12 @@ function shape(c: CartonFull) {
     packedBy: c.createdBy?.name ?? null,
     createdAt: c.createdAt,
     pieces,
+    // Taken out since it was packed, and what is still inside (barcodes Phase 3).
+    out: c.lines.reduce((t, l) => t + l.outQty, 0),
+    inside: c.lines.reduce((t, l) => t + l.qty - l.outQty, 0),
+    grossKg: c.grossKg == null ? null : Number(c.grossKg),
+    netKg: c.netKg == null ? null : Number(c.netKg),
+    packedAtStep: c.packedAtStep,
     items: [...items.values()],
   }
 }
@@ -72,28 +95,13 @@ function shape(c: CartonFull) {
 /** The cartons: in the store by default, or dispatched, opened, or all. */
 router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
   const str = (k: string) => (typeof req.query[k] === 'string' ? (req.query[k] as string).trim() : '')
-  const status = str('status') || 'PACKED'
-  const q = str('q')
-  const where: Prisma.FgCartonWhereInput = {
-    ...(status !== 'ALL' ? { status: status as 'PACKED' } : {}),
-    ...(str('warehouseId') ? { warehouseId: str('warehouseId') } : {}),
-    ...(str('soId') ? { soId: str('soId') } : {}),
-    ...(q
-      ? {
-          OR: [
-            { code: { in: cartonCodeCandidates(q) } },
-            { code: { contains: q, mode: 'insensitive' } },
-            { so: { soNumber: { contains: q, mode: 'insensitive' } } },
-            { lines: { some: { item: { OR: [{ code: { contains: q, mode: 'insensitive' } }, { name: { contains: q, mode: 'insensitive' } }, { style: { code: { contains: q, mode: 'insensitive' } } }] } } } },
-          ],
-        }
-      : {}),
-  }
+  const where = await cartonListWhere(prisma, { status: str('status') || 'PACKED', q: str('q'), warehouseId: str('warehouseId') || undefined, soId: str('soId') || undefined })
   const [rows, counts] = await Promise.all([
     prisma.fgCarton.findMany({ where, include: cartonInclude, orderBy: { createdAt: 'desc' }, take: 300 }),
-    prisma.fgCarton.groupBy({ by: ['status'], _count: { _all: true } }),
+    // Beside each status, how many the search finds there (barcodes Phase 5).
+    cartonCounts(prisma, { q: str('q'), warehouseId: str('warehouseId') || undefined, soId: str('soId') || undefined }),
   ])
-  res.json({ success: true, data: rows.map(shape), counts: Object.fromEntries(counts.map((c) => [c.status, c._count._all])) })
+  res.json({ success: true, data: rows.map(shape), counts })
 })
 
 /**
@@ -103,10 +111,15 @@ router.get('/', requirePermission(MODULE, 'view'), async (req, res) => {
 router.get('/stock', requirePermission(MODULE, 'view'), async (req, res) => {
   const warehouseId = typeof req.query.warehouseId === 'string' ? req.query.warehouseId : ''
   if (!warehouseId) throw new AppError('Pick the store.', 400, 'NO_STORE')
+  // For a job-work order, the customer's own goods (23 Dec 2026); otherwise ours.
+  const soId = typeof req.query.soId === 'string' ? req.query.soId : ''
+  const jobWork = soId ? await prisma.salesOrder.findUnique({ where: { id: soId }, select: { isJobWork: true, customerId: true } }) : null
+  const owner: CartonOwner = jobWork?.isJobWork ? { ownership: 'CUSTOMER_OWNED', ownerCustomerId: jobWork.customerId } : OURS
   const rows = await prisma.$queryRaw<Array<{ itemId: string; sizeId: string; grade: string; qty: number }>>`
     SELECT l."itemId", l."sizeId", l.grade, SUM(l."inQty" - l."outQty")::float8 AS qty
     FROM ld_erp.stock_ledger l JOIN ld_erp.items i ON i.id = l."itemId"
-    WHERE l."warehouseId" = ${warehouseId} AND l.ownership::text = 'OWNED' AND l."sizeId" IS NOT NULL AND i.type::text = 'FINISHED_GOOD'
+    WHERE l."warehouseId" = ${warehouseId} AND l.ownership::text = ${owner.ownership} AND l."ownerCustomerId" IS NOT DISTINCT FROM ${owner.ownerCustomerId}::text
+      AND l."sizeId" IS NOT NULL AND i.type::text = 'FINISHED_GOOD'
     GROUP BY 1, 2, 3
     HAVING SUM(l."inQty" - l."outQty") > 0`
   const itemIds = [...new Set(rows.map((r) => r.itemId))]
@@ -116,7 +129,7 @@ router.get('/stock', requirePermission(MODULE, 'view'), async (req, res) => {
       select: { id: true, code: true, name: true, description: true, color: true, style: { select: { id: true, code: true, name: true } } },
     }),
     prisma.size.findMany({ where: { id: { in: [...new Set(rows.map((r) => r.sizeId))] } }, select: { id: true, code: true, sequence: true } }),
-    packedBySpot(prisma, itemIds),
+    packedBySpot(prisma, itemIds, undefined, owner),
   ])
   const sizeOf = new Map(sizes.map((z) => [z.id, z]))
   const out = items
@@ -157,9 +170,185 @@ router.post('/', requirePermission(MODULE, 'create'), async (req: AuthRequest, r
   res.status(201).json({ success: true, message: `${carton.code} packed: ${out.pieces} pcs${soNumber ? ` for ${soNumber}` : ''}, ready to print its sticker.`, data: out })
 })
 
+/** Pack cartons at the Packing step (barcodes Phase 3): what the order has ready to pack, and its cartons so far. */
+router.get('/ready/:moId', requirePermission(MODULE, 'view'), async (req, res) => {
+  assertPackCartonsOn()
+  const mo = await prisma.manufacturingOrder.findUnique({
+    where: { id: req.params.moId },
+    select: {
+      id: true,
+      moNumber: true,
+      isJobWork: true,
+      outsideBrandId: true,
+      tagGarments: true,
+      brand: { select: { name: true } },
+      outsideBrand: { select: { name: true } },
+      customer: { select: { name: true } },
+      so: { select: { id: true, soNumber: true, customerPORef: true, customer: { select: { name: true } } } },
+    },
+  })
+  if (!mo) throw new AppError('That manufacturing order does not exist', 404, 'NOT_FOUND')
+  const [lines, bundles, packed, steps] = await Promise.all([
+    prisma.$transaction((tx) => readyToPack(tx, mo.id), { timeout: 30_000 }),
+    prisma.$transaction((tx) => packableBundles(tx, mo.id), { timeout: 30_000 }),
+    prisma.fgCarton.findMany({
+      where: { moId: mo.id },
+      orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+      select: { id: true, code: true, status: true, packedAtStep: true, dcId: true, createdAt: true, warehouseId: true, lines: { select: { qty: true, outQty: true, grade: true } }, _count: { select: { garments: true, moves: true } } },
+    }),
+    prisma.mOStep.findMany({ where: { moId: mo.id }, orderBy: { sequence: 'asc' }, select: { id: true, sequence: true, name: true, kind: true, isQcStep: true, execution: true, skippedAt: true } }),
+  ])
+  // The last steps, for "Packed by" and for counting a scanned bundle's pieces the way the server does.
+  const last = steps.filter((s) => isLastStep(steps, s.id))
+  // Each carton's place in the order (positionInOrder's rule), from one read: the order's cartons, oldest first.
+  const inOrder = await prisma.fgCarton.findMany({
+    where: mo.so ? { soId: mo.so.id } : { moId: mo.id },
+    orderBy: [{ createdAt: 'asc' }, { code: 'asc' }],
+    select: { id: true },
+  })
+  const placeOf = new Map(inOrder.map((c, i) => [c.id, i + 1]))
+  const cartons = packed.map((c) => ({
+      id: c.id,
+      code: c.code,
+      status: c.status,
+      packedAtStep: c.packedAtStep,
+      grade: c.lines[0]?.grade ?? 'A',
+      pieces: c.lines.reduce((s, l) => s + l.qty, 0),
+      tags: c._count.garments,
+      // Undo only while nothing in it has moved on.
+      canUndo: c.packedAtStep && c.status === 'PACKED' && !c.dcId && !c._count.moves && c.lines.every((l) => l.outQty === 0),
+      position: placeOf.get(c.id) ?? 1,
+      warehouseId: c.warehouseId,
+      createdAt: c.createdAt,
+    }))
+  res.json({
+    success: true,
+    data: {
+      mo: {
+        id: mo.id,
+        moNumber: mo.moNumber,
+        soId: mo.so?.id ?? null,
+        soNumber: mo.so?.soNumber ?? null,
+        poRef: mo.so?.customerPORef ?? null,
+        customer: mo.so?.customer.name ?? mo.customer?.name ?? null,
+        brand: mo.outsideBrand?.name ?? mo.brand.name,
+        // Our tags only on our own goods with tags on; customers' goods get nothing (spec §16).
+        ownBrand: ownBrandOrder(mo),
+        tags: ownBrandOrder(mo) && mo.tagGarments,
+        isJobWork: mo.isJobWork,
+      },
+      lines,
+      // The picker's rows (24 Dec 2026): each bundle with what it has ready by grade, and why it cannot go in a
+      // carton of each grade when it cannot.
+      bundles: bundles.map((b) => ({
+        id: b.bundleId,
+        code: b.code,
+        moLineId: b.moLineId,
+        colour: b.colour,
+        style: b.style,
+        size: b.size,
+        // A bundle holding two sizes names both in that grade's list ("S + M").
+        sizes: b.sizes,
+        a: b.a,
+        b: b.b,
+        why: { A: packRefusal(b, 'A'), B: packRefusal(b, 'B') },
+      })),
+      cartons,
+      lastStepIds: last.map((s) => s.id),
+      handStepIds: last.filter(sendsFromHand).map((s) => s.id),
+    },
+  })
+})
+
+/** A carton closed at the Packing step: its pieces into finished goods, tagged (own brand), sealed. Sent once. */
+router.post('/close', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  assertPackCartonsOn()
+  const data = closeCartonSchema.parse(req.body)
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'FG_CARTON_CLOSE',
+    userId: req.user!.id,
+    make: async (tx) => {
+      const out = await closeCarton(tx, data, req.user!.id)
+      return { id: out.cartonId, ...out }
+    },
+    load: async (id) => ({ id, ...(await closedCarton(prisma, id)) }),
+    timeout: 60_000,
+  })
+  const pieces = data.bundles.reduce((s, l) => s + l.qty, 0)
+  if (!repeat) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FgCarton', entityId: doc.id, after: { ...doc, grade: data.grade, bundles: data.bundles } })
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message: `${doc.code} closed: carton ${doc.position} of the order, ${pieces} pcs into finished goods (${doc.fgrNumber})${doc.tagIds.length ? `, ${doc.tagIds.length} tags made` : ''}.${repeat ? ' (That was the same request again: nothing more was saved.)' : ''}`,
+    data: doc,
+    repeat,
+  })
+})
+
+/**
+ * POST /api/fg-cartons/into-stock — Put into stock without a carton (24 Dec 2026, the owner: "every packed piece must
+ * come from a named bundle, also in Put into stock without a carton"): the bundles picked go into finished goods on
+ * today's receipt, with no carton. Once per request, so a double click books them once.
+ */
+router.post('/into-stock', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  assertPackCartonsOn()
+  const data = closeCartonSchema.parse(req.body)
+  const { doc, repeat } = await createOnce({
+    requestId: requestIdOf(req.body),
+    kind: 'FG_INTO_STOCK',
+    userId: req.user!.id,
+    make: async (tx) => {
+      const out = await intoStock(tx, data, req.user!.id)
+      return { id: out.receiptId, ...out }
+    },
+    load: async (id) => {
+      const r = await prisma.finishedGoodsReceipt.findUniqueOrThrow({ where: { id }, select: { fgrNumber: true, lines: { select: { qty: true } } } })
+      return { id, receiptId: id, fgrNumber: r.fgrNumber, pieces: r.lines.reduce((t, l) => t + Number(l.qty), 0) }
+    },
+    timeout: 60_000,
+  })
+  if (!repeat) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'FinishedGoodsReceipt', entityId: doc.id, after: { ...doc, grade: data.grade, bundles: data.bundles } })
+  res.status(repeat ? 200 : 201).json({
+    success: true,
+    message: `${doc.pieces} pcs into finished goods without a carton (${doc.fgrNumber}).${repeat ? ' (Already saved.)' : ''}`,
+    data: doc,
+    repeat,
+  })
+})
+
+/** Pieces taken out of a carton, loose in its store: by their tags, or how many of each for a carton without tags. */
+router.post('/:id/take-out', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = z
+    .object({
+      garmentCodes: z.array(z.string().trim().min(1).max(80)).max(2000).optional().nullable(),
+      lines: z.array(z.object({ itemId: z.string().min(1), sizeId: z.string().min(1), grade: z.enum(['A', 'B']), qty: z.number().int().min(0) })).max(500).optional().nullable(),
+      note: z.string().trim().max(300).optional().nullable(),
+    })
+    .parse(req.body)
+  const out = await prisma.$transaction((tx) => takeOut(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { takeOut: data, ...out } })
+  res.json({ success: true, message: `${out.out} pcs taken out of ${out.code}; ${out.inside ? `${out.inside} still inside` : 'it is empty now'}.`, data: out })
+})
+
+/** A carton moved whole to another store, without opening it. */
+router.post('/:id/move', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const data = z.object({ toWarehouseId: z.string().min(1, 'Pick the store it goes to'), note: z.string().trim().max(300).optional().nullable() }).parse(req.body)
+  const out = await prisma.$transaction((tx) => moveCarton(tx, req.params.id, data, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: req.params.id, after: { move: data, ...out } })
+  res.json({ success: true, message: `${out.code} moved from ${out.from} to ${out.to} with its ${out.pieces} pcs.`, data: out })
+})
+
+/** A carton closed by mistake, undone while nothing in it has moved on. */
+router.post('/:id/undo', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
+  const { reason } = z.object({ reason: z.string().trim().min(3, 'Say why, in a few words').max(300) }).parse(req.body)
+  const out = await prisma.$transaction((tx) => undoCarton(tx, req.params.id, reason, req.user!.id), { timeout: 60_000 })
+  await writeAuditLog(req, { module: MODULE, action: 'DELETE', entityType: 'FgCarton', entityId: req.params.id, before: { ...out, reason } })
+  res.json({ success: true, message: `${out.code} undone: ${out.fgrNumber} cancelled, its tags withdrawn and its pieces back at the Packing step.`, data: out })
+})
+
 router.post('/:id/open', requirePermission(MODULE, 'edit'), async (req: AuthRequest, res) => {
   const { reason } = z.object({ reason: z.string().trim().min(3, 'Say why the carton is opened') }).parse(req.body)
-  const carton = await prisma.$transaction((tx) => openCarton(tx, req.params.id, reason))
+  const carton = await prisma.$transaction((tx) => openCarton(tx, req.params.id, reason, req.user!.id))
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'FgCarton', entityId: carton.id, after: { code: carton.code, opened: reason } })
   res.json({ success: true, message: `${carton.code} opened: its pieces are loose in ${carton.warehouse.name} again.`, data: shape(carton) })
 })
@@ -169,7 +358,9 @@ router.get('/scan/:code', requirePermission(MODULE, 'view'), async (req, res) =>
   const raw = decodeURIComponent(req.params.code)
   const c = await prisma.fgCarton.findFirst({ where: { code: { in: cartonCodeCandidates(raw) } }, include: cartonInclude })
   if (!c) throw new AppError(`No carton with the code ${raw.trim().toUpperCase()}. Check the sticker.`, 404, 'NOT_FOUND')
-  res.json({ success: true, data: shape(c) })
+  // Packed, taken out and inside, and what happened to it (barcodes Phase 3, §8.6).
+  const [contents, tags] = await Promise.all([cartonContents(prisma, c.id), prisma.garment.count({ where: { cartonId: c.id, status: 'PACKED' } })])
+  res.json({ success: true, data: { ...shape(c), contents, tags } })
 })
 
 /** Carton stickers to print: the company, and each carton's buyer, order and contents. */
@@ -178,15 +369,37 @@ router.get('/labels', requirePermission(MODULE, 'view'), async (req, res) => {
   if (!ids.length) throw new AppError('Choose the cartons to print', 400, 'NO_IDS')
   const [company, rows] = await Promise.all([
     prisma.company.findFirst({ select: { name: true, logoUrl: true, stickerLinkAddress: true } }),
-    prisma.fgCarton.findMany({ where: { id: { in: ids }, status: 'PACKED' }, include: cartonInclude, orderBy: { code: 'asc' } }),
+    prisma.fgCarton.findMany({ where: { id: { in: ids }, status: { in: ['PACKED', 'OPEN'] } }, include: cartonInclude, orderBy: { code: 'asc' } }),
   ])
-  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: company?.stickerLinkAddress ?? null, cartons: rows.map(shape) } })
+  const cartons = await Promise.all(rows.map(async (c) => ({ ...shape(c), position: await positionInOrder(prisma, c.id) })))
+  res.json({ success: true, data: { company: company?.name ?? '', logo: company?.logoUrl ?? null, linkAddress: stickerAddress(company?.stickerLinkAddress), cartons } })
 })
 
 router.post('/printed', requirePermission(MODULE, 'view'), async (req, res) => {
   const { ids } = z.object({ ids: z.array(z.string().min(1)).min(1).max(300) }).parse(req.body)
   await prisma.fgCarton.updateMany({ where: { id: { in: ids } }, data: { printCount: { increment: 1 }, lastPrintedAt: new Date() } })
   res.json({ success: true })
+})
+
+// ── The packing list (barcodes Phase 4) ─────────────────────────────────
+
+/** Who may read a packing list: the store that packs and sends it, and Sales, whose register links to it (Phase 5). */
+export const packingListReaders = requireAnyPermission([
+  [MODULE, 'view'],
+  ['sales', 'view'],
+])
+
+/** The draft for an order, for an inspector before dispatch: its cartons not yet dispatched. */
+router.get('/packing-list', packingListReaders, async (req, res) => {
+  const where = z.object({ soId: z.string().min(1).optional(), moId: z.string().min(1).optional() }).parse(req.query)
+  const [header, list] = await Promise.all([getPrintHeader('PL'), draftPackingList(prisma, where)])
+  res.json({ success: true, data: { ...header, list: { ...list, id: null, invoiceNumbers: [], cancelReason: null } } })
+})
+
+/** An issued packing list, as it was at dispatch. */
+router.get('/packing-lists/:id', packingListReaders, async (req, res) => {
+  const [header, list] = await Promise.all([getPrintHeader('PL'), packingListDoc(prisma, req.params.id)])
+  res.json({ success: true, data: { ...header, list } })
 })
 
 // ── Loading cartons onto a delivery challan ──────────────────────────────
@@ -200,10 +413,10 @@ router.get('/dispatch/orders', requirePermission('sales', 'view'), async (_req, 
       orderBy: { soNumber: 'desc' },
       take: 500,
     }),
-    prisma.fgCarton.groupBy({ by: ['soId'], where: { status: 'PACKED', dcId: null, soId: { not: null } }, _count: { _all: true } }),
+    prisma.fgCarton.groupBy({ by: ['soId'], where: { status: { in: ['PACKED', 'OPEN'] }, dcId: null, soId: { not: null } }, _count: { _all: true } }),
     prisma.deliveryChallan.findMany({
-      where: { status: 'DRAFT', fgCartons: { some: {} } },
-      select: { id: true, dcNumber: true, soId: true, warehouse: { select: { name: true } }, _count: { select: { fgCartons: true } } },
+      where: { status: 'DRAFT', OR: [{ fgCartons: { some: {} } }, { garments: { some: {} } }] },
+      select: { id: true, dcNumber: true, soId: true, warehouse: { select: { name: true } }, _count: { select: { fgCartons: true, garments: true } } },
     }),
   ])
   res.json({
@@ -216,7 +429,7 @@ router.get('/dispatch/orders', requirePermission('sales', 'view'), async (_req, 
       // Its items, so a carton packed for it offers only them.
       itemIds: [...new Set(o.lines.map((l) => l.itemId).filter(Boolean))],
       packed: packedFor.find((p) => p.soId === o.id)?._count._all ?? 0,
-      drafts: drafts.filter((d) => d.soId === o.id).map((d) => ({ dcId: d.id, dcNumber: d.dcNumber, store: d.warehouse?.name ?? '', cartons: d._count.fgCartons })),
+      drafts: drafts.filter((d) => d.soId === o.id).map((d) => ({ dcId: d.id, dcNumber: d.dcNumber, store: d.warehouse?.name ?? '', cartons: d._count.fgCartons, loose: d._count.garments })),
     })),
   })
 })
@@ -225,29 +438,29 @@ router.get('/dispatch/orders', requirePermission('sales', 'view'), async (_req, 
 router.get('/dispatch/available', requirePermission('sales', 'view'), async (req, res) => {
   const soId = typeof req.query.soId === 'string' ? req.query.soId : ''
   if (!soId) throw new AppError('Pick the order.', 400, 'NO_ORDER')
-  const order = await prisma.salesOrder.findUnique({ where: { id: soId }, select: { lines: { select: { itemId: true } } } })
-  if (!order) throw new AppError('Sales order not found', 404, 'NOT_FOUND')
-  const onOrder = new Set(order.lines.map((l) => l.itemId).filter(Boolean) as string[])
-  const rows = await prisma.fgCarton.findMany({
-    where: { status: 'PACKED', dcId: null, OR: [{ soId }, { soId: null }], lines: { some: { itemId: { in: [...onOrder] } } } },
-    include: cartonInclude,
-    orderBy: { code: 'asc' },
-    take: 500,
-  })
-  res.json({ success: true, data: rows.filter((c) => c.lines.every((l) => onOrder.has(l.itemId))).map(shape) })
+  res.json({ success: true, data: (await cartonsFreeFor(prisma, soId)).map(shape) })
 })
 
-/** What is loaded on a challan: its cartons and pieces by size. */
+/** What is loaded on a challan: its cartons in loading order (1, 2, …) with what is inside, its loose pieces, and pieces by size. */
 async function loading(dcId: string) {
   const dc = await prisma.deliveryChallan.findUnique({
     where: { id: dcId },
     select: { id: true, dcNumber: true, status: true, soId: true, warehouse: { select: { id: true, name: true } } },
   })
   if (!dc) return null
-  const cartons = await prisma.fgCarton.findMany({ where: { dcId }, include: cartonInclude, orderBy: { code: 'asc' } })
-  const shaped = cartons.map(shape)
+  const [cartons, pieces] = await Promise.all([
+    prisma.fgCarton.findMany({ where: { dcId }, include: cartonInclude, orderBy: [{ loadedAt: { sort: 'asc', nulls: 'last' } }, { code: 'asc' }] }),
+    prisma.garment.findMany({
+      where: looseOnChallan(dcId),
+      select: { id: true, code: true, grade: true, size: { select: { code: true } }, item: { select: { code: true, name: true, color: true, style: { select: { code: true } } } } },
+      orderBy: { code: 'asc' },
+    }),
+  ])
+  const shaped = cartons.map((c, i) => ({ ...shape(c), n: i + 1 }))
+  const loose = pieces.map((g) => ({ id: g.id, code: g.code, grade: g.grade, size: g.size?.code ?? '', what: `${g.item.style?.code ?? g.item.name} · ${g.item.code} ${g.item.color ?? ''}`.trim() }))
   const bySize = new Map<string, number>()
-  for (const c of shaped) for (const it of c.items) for (const s of it.sizes) bySize.set(s.code, (bySize.get(s.code) ?? 0) + s.qty)
+  for (const c of shaped) for (const it of c.items) for (const s of it.sizes) if (s.inside > 0) bySize.set(s.code, (bySize.get(s.code) ?? 0) + s.inside)
+  for (const g of loose) bySize.set(g.size, (bySize.get(g.size) ?? 0) + 1)
   return {
     dcId: dc.id,
     dcNumber: dc.dcNumber,
@@ -255,7 +468,8 @@ async function loading(dcId: string) {
     soId: dc.soId,
     store: dc.warehouse,
     cartons: shaped,
-    pieces: shaped.reduce((t, c) => t + c.pieces, 0),
+    loose,
+    pieces: shaped.reduce((t, c) => t + c.inside, 0) + loose.length,
     bySize: [...bySize].map(([code, qty]) => ({ code, qty })),
   }
 }
@@ -266,10 +480,11 @@ router.get('/dispatch/:dcId', requirePermission('sales', 'view'), async (req, re
   res.json({ success: true, data: out })
 })
 
+/** A scan onto the challan: a carton's code, or a piece's tag (loose, not sealed in a carton). */
 router.post('/dispatch/scan', requirePermission('sales', 'create'), async (req: AuthRequest, res) => {
   const data = z.object({ soId: z.string().min(1, 'Pick the order'), dcId: z.string().nullable().optional(), code: z.string().trim().min(1) }).parse(req.body)
-  const r = await prisma.$transaction((tx) => addCartonToChallan(tx, data, req.user!.id), { timeout: 60_000, maxWait: 20_000 })
-  res.json({ success: true, message: `${r.carton.code} on the challan.`, data: await loading(r.dcId) })
+  const r = await prisma.$transaction((tx) => scanOntoChallan(tx, data, req.user!.id), { timeout: 60_000, maxWait: 20_000 })
+  res.json({ success: true, message: `${r.code} on the challan.`, data: await loading(r.dcId) })
 })
 
 router.delete('/dispatch/:dcId/cartons/:cartonId', requirePermission('sales', 'create'), async (req: AuthRequest, res) => {
@@ -287,7 +502,13 @@ router.post('/dispatch/:dcId/dispatch', requirePermission('sales', 'create'), as
     .parse(req.body ?? {})
   const r = await prisma.$transaction((tx) => dispatchCartons(tx, req.params.dcId, data, req.user!.id), { timeout: 120_000, maxWait: 20_000 })
   await writeAuditLog(req, { module: 'sales', action: 'UPDATE', entityType: 'DeliveryChallan', entityId: req.params.dcId, after: { dispatched: true, cartons: r.cartons, pieces: r.pieces } })
-  res.json({ success: true, message: `${r.dcNumber} dispatched: ${r.cartons} ${r.cartons === 1 ? 'carton' : 'cartons'}, ${r.pieces} pcs.`, data: { dcId: req.params.dcId, dcNumber: r.dcNumber } })
+  // Its packing list, issued with the dispatch.
+  const packingList = await prisma.packingList.findUnique({ where: { dcId: req.params.dcId }, select: { id: true, plNumber: true } })
+  res.json({
+    success: true,
+    message: `${r.dcNumber} dispatched: ${r.cartons} ${r.cartons === 1 ? 'carton' : 'cartons'}, ${r.pieces} pcs${packingList ? `; packing list ${packingList.plNumber}` : ''}.`,
+    data: { dcId: req.params.dcId, dcNumber: r.dcNumber, packingList },
+  })
 })
 
 export default router

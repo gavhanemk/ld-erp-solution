@@ -46,6 +46,7 @@ const SERIES_TABLES: Record<string, Array<[delegate: string, field: string, wher
   QT: [['salesQuotation', 'quoteNumber']],
   INV: [['salesInvoice', 'invoiceNumber']],
   DC: [['deliveryChallan', 'dcNumber']],
+  PL: [['packingList', 'plNumber']],
   RCPT: [['paymentReceipt', 'receiptNumber']],
   CN: [['creditNote', 'noteNumber']],
   ENQ: [['purchaseEnquiry', 'enquiryNumber']],

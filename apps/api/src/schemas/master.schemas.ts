@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { countryCode } from '../lib/phone'
+import { DOC_PREFIX_PATTERN, DOC_PREFIX_RULE } from '../lib/brandNumber'
 import { isWashSymbol, sameGarment } from '@ld-erp/shared'
 import { checkRegistration, fromGstin, stateName } from '../lib/gstStates'
 import { RETURN_REASONS } from './purchase-return.schemas'
@@ -418,6 +419,10 @@ export const createStyleSchema = z.object({
   // brandType alone is still taken, from an import or an older screen.
   brandId: z.string().min(1).optional().nullable(),
   brandType: BrandTypeEnum.optional(),
+  // The brand of ours its pieces are coded under (VHA-SH-2701-…), for a style
+  // under a customer's brand; one of our own brands is its own. Empty: the
+  // default (lib/productCode).
+  inHouseBrandId: z.string().optional().nullable(),
   category: z.string().max(100).optional().nullable(),
   collarType: z.string().max(100).optional().nullable(),
   sleeveType: z.string().max(100).optional().nullable(),
@@ -1029,7 +1034,7 @@ export const createBrandSchema = z.object({
     .string()
     .trim()
     .transform((v) => v.toUpperCase())
-    .refine((v) => v === '' || /^[A-Z0-9]{1,6}$/.test(v), 'A document prefix is up to 6 letters or digits, so the number stays within 16 characters')
+    .refine((v) => v === '' || DOC_PREFIX_PATTERN.test(v), DOC_PREFIX_RULE)
     .optional()
     .nullable(),
   type: BrandTypeEnum,
@@ -1253,6 +1258,23 @@ const salespersonFields = z.object({
 })
 export const createSalespersonSchema = salespersonFields
 export const updateSalespersonSchema = salespersonFields.partial()
+
+/**
+ * An employee as Masters → Employees asks for it (24 Dec 2026, the owner: "make Issued by a dropdown, from a
+ * list under Masters"): who hands floor pieces over and who counts them in, picked on the floor's windows
+ * instead of typed each time. The table is the one HR will use; its pay and bank fields are left to HR.
+ */
+const employeeFields = z.object({
+  // Left out on a new record: the server makes one up (EMP-001).
+  employeeCode: z.string().trim().max(30).optional(),
+  name,
+  departmentId: z.string().min(1, 'Pick the department'),
+  designation: z.string().trim().max(100).optional().nullable(),
+  phone,
+  isActive,
+})
+export const createEmployeeSchema = employeeFields
+export const updateEmployeeSchema = employeeFields.partial()
 
 /**
  * A loss reason (docs/16 R33, R34): why fabric or pieces were lost, damaged,

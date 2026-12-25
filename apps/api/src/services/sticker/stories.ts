@@ -41,6 +41,12 @@ const pcs = (n: number) => `${n} ${n === 1 ? 'pc' : 'pcs'}`
  * (openingSteps): "Opening: 10 at Stitching" with the opening stock entry,
  * "Opening taken back: …" with the change that took it back.
  */
+/** How a bundle was added to the window it was saved from (24 Dec 2026): "Scanned", "Picked by hand", "Typed". */
+function howWords(addedHow: unknown, bundleId: string): string | null {
+  const how = addedHow && typeof addedHow === 'object' ? (addedHow as Record<string, string>)[bundleId] : undefined
+  return how === 'SCANNED' ? 'Scanned' : how === 'PICKED' ? 'Picked by hand' : how === 'TYPED' ? 'Typed' : null
+}
+
 async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Promise<Step[]> {
   if (!bundleIds.length) return []
   const entries = await db.wipEntry.findMany({
@@ -48,6 +54,7 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
     select: {
       qty: true,
       bucket: true,
+      bundleId: true,
       bundle: { select: { code: true } },
       step: { select: { name: true } },
       event: {
@@ -59,6 +66,7 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
           ...CONTRACTOR_SELECT,
           reason: true,
           data: true,
+          addedHow: true,
           reversedAt: true,
           reversalOf: { select: { type: true } },
           createdBy: { select: { name: true } },
@@ -93,7 +101,7 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
       at: ev.eventDate,
       phase: kind.phase,
       title: kind.title,
-      detail: [oneBundle ? null : bundles.length > 1 ? `${bundles.length} bundles` : bundles[0], where || null, ev.vendor ? `with ${ev.vendor.name}` : null, ev.reason, dataWords(ev.data)].filter(Boolean).join(' · ') || null,
+      detail: [oneBundle ? null : bundles.length > 1 ? `${bundles.length} bundles` : bundles[0], where || null, ev.vendor ? `with ${ev.vendor.name}` : null, ev.reason, dataWords(ev.data), oneBundle ? howWords(ev.addedHow, list[0].bundleId) : null].filter(Boolean).join(' · ') || null,
       ref: ev.transfer?.transferNumber ?? ev.cuttingOrder?.cutOrderNumber ?? ev.fgReceipt?.fgrNumber ?? ev.jobWorkOrder?.orderNumber ?? null,
       // The contractor ("planned, not confirmed" when nobody named them), who was there, who saved it.
       by: [contractorLabel(ev), ev.personName, ev.createdBy?.name].filter(Boolean).join(' · ') || null,
