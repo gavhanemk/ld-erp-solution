@@ -1795,6 +1795,125 @@ export const eventLabel = (action: string, data?: unknown) =>
     ? 'Line needed again'
     : (SAMPLE_EVENT_LABEL[action] ?? action.replaceAll('_', ' ').toLowerCase())
 
+// ── Activity (LD-578, owner 25 Dec 2026: "who did what and when") ─────────────
+
+/** The page step an activity entry belongs to; `whole` is the request's own (cancel, bin, restore). */
+export type ActivityStep = 'request' | 'materials' | 'making' | 'buyer' | 'whole'
+export const ACTIVITY_STEP_LABEL: Record<ActivityStep, string> = {
+  request: 'Request & Spec',
+  materials: 'Materials',
+  making: 'Making & QC',
+  buyer: 'Buyer & Handover',
+  whole: 'Whole request',
+}
+const ACTIVITY_STEPS: Record<Exclude<ActivityStep, 'whole'>, string[]> = {
+  request: [
+    'CREATE', 'UPDATE_REQUEST', 'SAVE_DRAFT', 'SAVE_SPEC', 'RELEASE', 'ATTACH', 'DETACH',
+    'MAKE_TECH_PACK', 'CREATE_STYLE', 'LINK_STYLE', 'UPDATE_STYLE',
+  ],
+  materials: ['MATERIAL', 'WAIVE_MATERIAL', 'CLOSE_MATERIAL'],
+  making: [
+    'STAGE', 'STEP_WORK', 'STEP_SEND', 'STEP_RECEIVE', 'JOB_SEND', 'JOB_RETURN', 'STEP_LABOUR',
+    'JOB_CHARGE', 'MAKING_UNDO', 'QC',
+  ],
+  // Costing and a revision's new round come from the buyer's tab, as the page has them.
+  buyer: [
+    'SUBMIT', 'DISPATCH', 'DISPATCH_CANCEL', 'DECIDE', 'DROP_COLOUR', 'ADD_CHARGE', 'REMOVE_CHARGE',
+    'DISPATCH_CHARGE', 'FINALISE_COST', 'REOPEN_COST', 'NEW_ROUND', 'HANDOVER', 'ACCEPT_HANDOVER',
+  ],
+}
+export const activityStep = (action: string): ActivityStep =>
+  (Object.keys(ACTIVITY_STEPS) as Array<keyof typeof ACTIVITY_STEPS>).find((s) => ACTIVITY_STEPS[s].includes(action)) ??
+  'whole'
+
+/** The entries that move a sample on, drawn larger than routine saves. */
+const MILESTONES = new Set([
+  'CREATE', 'RELEASE', 'QC', 'DISPATCH', 'DECIDE', 'FINALISE_COST', 'NEW_ROUND', 'HANDOVER', 'ACCEPT_HANDOVER', 'CANCEL',
+])
+export const isMilestone = (action: string) => MILESTONES.has(action)
+
+/** Who an entry was by, as the entry names them. */
+export const activityBy = (e: Pick<SampleEvent, 'detail'>) => e.detail.by?.trim() || 'Someone'
+
+const WEEKDAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** "4:42 pm", written out so every browser shows the same. */
+const clockTime = (d: Date) => {
+  const h = d.getHours() % 12 || 12
+  return `${h}:${String(d.getMinutes()).padStart(2, '0')} ${d.getHours() < 12 ? 'am' : 'pm'}`
+}
+/** An entry's time of day on its own, as the Activity tab shows it. */
+export const activityTime = (iso: string) => clockTime(new Date(iso))
+const sameDay = (a: Date, b: Date) =>
+  a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate()
+
+/** Activity by day in this computer's time, newest first: "Today · 25 Dec 2026", "Yesterday · …", "Wed 23 Dec 2026". */
+export function activityDays<E extends Pick<SampleEvent, 'createdAt'>>(events: E[], now = new Date()) {
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+  const days: Array<{ key: string; label: string; entries: Array<{ event: E; time: string }> }> = []
+  const sorted = [...events].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt))
+  for (const event of sorted) {
+    const d = new Date(event.createdAt)
+    const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+    let day = days[days.length - 1]
+    if (day?.key !== key) {
+      const date = `${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}`
+      const label = sameDay(d, now)
+        ? `Today · ${date}`
+        : sameDay(d, yesterday)
+          ? `Yesterday · ${date}`
+          : `${WEEKDAY[d.getDay()]} ${date}`
+      day = { key, label, entries: [] }
+      days.push(day)
+    }
+    day.entries.push({ event, time: clockTime(d) })
+  }
+  return days
+}
+
+/** The request fields an edit names, in the words the request window uses. */
+export const REQUEST_FIELD_LABEL: Record<string, string> = {
+  title: 'Title',
+  customerId: 'Buyer',
+  brandId: 'Brand',
+  buyerRef: 'Buyer reference',
+  owner: 'Owner',
+  brief: 'Brief',
+  requiredAt: 'Required by',
+  buyerStyleRef: 'Buyer style reference',
+  season: 'Season',
+  garmentCategory: 'Garment category',
+}
+type Named = Array<{ id: string; name: string }>
+/** One value of a request edit as a person reads it: names for the buyer and brand, a date as "1 Dec 2026". */
+export function requestFieldValue(key: string, raw: unknown, lookups: { customers: Named; brands: Named }) {
+  // Values are as the entry recorded them: text, or nothing.
+  const value = typeof raw === 'string' && raw ? raw : null
+  if (key === 'customerId') return lookups.customers.find((c) => c.id === value)?.name ?? value ?? IN_HOUSE_LABEL
+  if (key === 'brandId') return lookups.brands.find((b) => b.id === value)?.name ?? value ?? '—'
+  if (key === 'requiredAt' && value) {
+    // A plain date is read off its text, so no time zone moves the day; a full time, in this computer's day.
+    const plain = value.match(/^(\d{4})-(\d{2})-(\d{2})$/)
+    if (plain) return `${+plain[3]} ${MONTH[+plain[2] - 1]} ${plain[1]}`
+    const d = new Date(value)
+    if (!Number.isNaN(+d)) return `${d.getDate()} ${MONTH[d.getMonth()]} ${d.getFullYear()}`
+  }
+  return value ?? '—'
+}
+
+/** The people an activity names, sorted. */
+export const activityPeople = (events: Array<Pick<SampleEvent, 'detail'>>) =>
+  [...new Set(events.map(activityBy))].sort((a, b) => a.localeCompare(b))
+
+/** Activity narrowed to one step and/or one person; either left out means all. */
+export const filterActivity = <E extends Pick<SampleEvent, 'action' | 'detail'>>(
+  events: E[],
+  by: { step?: ActivityStep; person?: string }
+) =>
+  events.filter(
+    (e) => (!by.step || activityStep(e.action) === by.step) && (!by.person || activityBy(e) === by.person)
+  )
+
 const STYLE_FIELDS = [
   ['name', 'Name'],
   ['category', 'Garment category'],

@@ -41,7 +41,8 @@ import {
   colourGrid,
   colourSummary,
   eventLabel,
-  eventNote,
+  activityBy,
+  activityTime,
   makingOf,
   closeOutBlocker,
   coverOf,
@@ -85,6 +86,7 @@ import { SampleRequestEditor } from './SampleRequestEditor'
 import { SampleFiles } from './SampleFiles'
 import { IssueAllWindow, UseAllWindow, type BatchLine } from './SampleMaterialBatch'
 import { SampleStyleCard } from './SampleStyleCard'
+import { SampleActivity } from './SampleActivity'
 import { SampleMaking } from './SampleMaking'
 import { SampleCosting } from './SampleCost'
 import { SampleHandoverSection } from './SampleHandover'
@@ -736,8 +738,10 @@ export function SampleWorkspace({
           {/* A step is named by its tab and toggle; Activity, reached from the top bar, by its heading. */}
           {tab === 'History' && (
             <div>
-              <h2 className="text-lg font-semibold">Activity & request actions</h2>
-              <p className="text-muted-foreground mt-1 text-sm">Everything recorded on this request, newest first.</p>
+              <h2 className="text-lg font-semibold">Activity</h2>
+              <p className="text-muted-foreground mt-1 text-sm">
+                Who did what and when on this sample, newest first. Entries stay as they were recorded.
+              </p>
             </div>
           )}
           <fieldset disabled={busy || filing} className="min-w-0">
@@ -834,7 +838,7 @@ export function SampleWorkspace({
                               {eventLabel(e.action, e.detail.data)}
                             </p>
                             <p className="text-muted-foreground">
-                              {e.detail.by ?? 'User'} · {formatDate(e.createdAt)}
+                              {activityBy(e)} · {formatDate(e.createdAt)} · {activityTime(e.createdAt)}
                             </p>
                           </li>
                         ))}
@@ -1568,58 +1572,15 @@ export function SampleWorkspace({
               />
             )}
             {tab === 'History' && (
-              <div className="space-y-3">
-                <p className="text-muted-foreground">
-                  Every saved action is retained. Closed rounds cannot be rewritten.
-                </p>
-                {request.events.map((e) => (
-                  <div key={e.id} className="glass-card p-3">
-                    <p>
-                      {eventLabel(e.action, e.detail.data)} · {e.detail.by ?? 'User'} · {formatDate(e.createdAt)}
-                    </p>
-                    <EventNoteLine text={eventNote(e, request.rounds, sizeRunName)} />
-                    {e.action === 'UPDATE_REQUEST' && (
-                      <div className="mt-2 space-y-2 text-sm">
-                        <p>{e.detail.data?.reason}</p>
-                        {Object.entries(e.detail.data?.after ?? {})
-                          .filter(
-                            ([key, value]) =>
-                              (value || null) !== (e.detail.data?.before?.[key] || null)
-                          )
-                          .map(([key, value]) => (
-                            <p key={key} className="text-muted-foreground">
-                              <span className="font-medium">
-                                {(
-                                  {
-                                    title: 'Title',
-                                    customerId: 'Buyer',
-                                    brandId: 'Brand',
-                                    buyerRef: 'Buyer reference',
-                                    owner: 'Owner',
-                                    brief: 'Brief',
-                                    requiredAt: 'Required by',
-                                    buyerStyleRef: 'Buyer style reference',
-                                    season: 'Season',
-                                    garmentCategory: 'Garment category',
-                                  } as Record<string, string>
-                                )[key] ?? key}
-                                :
-                              </span>{' '}
-                              {requestChangeValue(key, e.detail.data?.before?.[key], lookups)} →{' '}
-                              {requestChangeValue(key, value, lookups)}
-                            </p>
-                          ))}
-                      </div>
-                    )}
-                  </div>
-                ))}
+              <div className="space-y-6">
+                <SampleActivity request={request} lookups={lookups} sizeRunName={sizeRunName} />
+                {/* The request's own action, kept apart from what has been recorded. */}
                 {approve && !request.cancelledAt && !request.rounds.some((r) => r.handover) && (
                   <ReasonAction
                     label="Cancel request"
                     save={(reason) => void act('CANCEL', reason)}
                   />
-                )}{' '}
-                {request.cancelledAt && <p>Cancelled: {request.cancelReason}</p>}
+                )}
               </div>
             )}
           </fieldset>
@@ -2327,18 +2288,6 @@ function MaterialWindow({
       </form>
     </FormFrame>
   )
-}
-/** What a file or style entry in the activity did, under its heading. */
-function EventNoteLine({ text }: { text: string | null }) {
-  return text ? <p className="text-muted-foreground mt-1 text-sm">{text}</p> : null
-}
-function requestChangeValue(key: string, raw: unknown, lookups: Lookups) {
-  // Values are as the event recorded them: text, or nothing.
-  const value = typeof raw === 'string' ? raw : null
-  if (key === 'customerId')
-    return lookups.customers.find((c) => c.id === value)?.name ?? value ?? IN_HOUSE_LABEL
-  if (key === 'brandId') return lookups.brands.find((b) => b.id === value)?.name ?? value ?? '—'
-  return value || '—'
 }
 function ReasonAction({ label, save }: { label: string; save: (s: string) => void }) {
   const [reason, setReason] = useState('')

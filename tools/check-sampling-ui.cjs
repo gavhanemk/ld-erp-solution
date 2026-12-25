@@ -4159,6 +4159,93 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     ])
       assert.doesNotMatch(readSrc(p), /used, wasted|use, waste|Used and wasted|wasted or returned|wasted and returned/, p)
   })
+
+  // LD-578 (owner, 25 Dec 2026): Activity reads as who did what and when.
+  check('every kind of activity belongs to one of the page’s steps', () => {
+    const steps = new Set(['request', 'materials', 'making', 'buyer', 'whole'])
+    for (const action of Object.keys(flow.SAMPLE_EVENT_LABEL)) assert.ok(steps.has(flow.activityStep(action)), action)
+    assert.equal(flow.activityStep('CREATE'), 'request')
+    assert.equal(flow.activityStep('MAKE_TECH_PACK'), 'request')
+    assert.equal(flow.activityStep('MATERIAL'), 'materials')
+    assert.equal(flow.activityStep('CLOSE_MATERIAL'), 'materials')
+    assert.equal(flow.activityStep('STEP_WORK'), 'making')
+    assert.equal(flow.activityStep('QC'), 'making')
+    assert.equal(flow.activityStep('DISPATCH'), 'buyer')
+    assert.equal(flow.activityStep('FINALISE_COST'), 'buyer')
+    assert.equal(flow.activityStep('ACCEPT_HANDOVER'), 'buyer')
+    assert.equal(flow.activityStep('CANCEL'), 'whole')
+    // Only the request's own actions are outside the four steps; anything unknown is too.
+    const whole = Object.keys(flow.SAMPLE_EVENT_LABEL).filter((a) => flow.activityStep(a) === 'whole')
+    assert.deepEqual(whole.sort(), ['BIN', 'CANCEL', 'RESTORE'])
+    assert.equal(flow.activityStep('SOMETHING_NEW'), 'whole')
+    // Named as the page's tabs name them.
+    assert.equal(flow.ACTIVITY_STEP_LABEL.making, 'Making & QC')
+    assert.equal(flow.ACTIVITY_STEP_LABEL.buyer, 'Buyer & Handover')
+  })
+  check('the turning points stand out from routine saves', () => {
+    for (const a of ['RELEASE', 'QC', 'DISPATCH', 'DECIDE', 'FINALISE_COST', 'HANDOVER', 'ACCEPT_HANDOVER', 'CANCEL'])
+      assert.equal(flow.isMilestone(a), true, a)
+    for (const a of ['SAVE_DRAFT', 'STEP_WORK', 'ATTACH', 'MATERIAL']) assert.equal(flow.isMilestone(a), false, a)
+  })
+  check('activity is grouped by day, newest first, each entry with its time', () => {
+    const at = (id, y, m, d, h, min, by = 'Sapna') => ({
+      id,
+      action: 'SAVE_DRAFT',
+      createdAt: new Date(y, m - 1, d, h, min).toISOString(),
+      detail: { by },
+    })
+    const now = new Date(2026, 11, 25, 18, 0)
+    const days = flow.activityDays(
+      [at('a', 2026, 12, 23, 9, 5), at('b', 2026, 12, 25, 16, 42), at('c', 2026, 12, 24, 0, 7), at('d', 2026, 12, 25, 12, 0)],
+      now
+    )
+    assert.deepEqual(
+      days.map((d) => d.label),
+      ['Today · 25 Dec 2026', 'Yesterday · 24 Dec 2026', 'Wed 23 Dec 2026']
+    )
+    assert.deepEqual(days[0].entries.map((e) => [e.event.id, e.time]), [['b', '4:42 pm'], ['d', '12:00 pm']])
+    assert.deepEqual(days[1].entries.map((e) => e.time), ['12:07 am'])
+    assert.equal(days[2].entries[0].time, '9:05 am')
+    // A new year: the year changes in the label, not just the day.
+    assert.equal(flow.activityDays([at('e', 2025, 12, 31, 23, 59)], now)[0].label, 'Wed 31 Dec 2025')
+    assert.deepEqual(flow.activityDays([], now), [])
+    // The same clock wherever an entry's time is shown on its own.
+    assert.equal(flow.activityTime(new Date(2026, 11, 25, 0, 0).toISOString()), '12:00 am')
+    assert.equal(flow.activityTime(new Date(2026, 11, 25, 13, 9).toISOString()), '1:09 pm')
+  })
+  check('activity can be narrowed to one step or one person', () => {
+    const e = (id, action, by) => ({ id, action, createdAt: '2026-12-25T10:00:00.000Z', detail: by ? { by } : {} })
+    const all = [e('1', 'CREATE', 'Sapna'), e('2', 'QC', 'Mahesh Gavhane'), e('3', 'STEP_WORK', 'Sapna'), e('4', 'BIN')]
+    // People as the entries name them, sorted; an entry with no name is "Someone".
+    assert.deepEqual(flow.activityPeople(all), ['Mahesh Gavhane', 'Sapna', 'Someone'])
+    assert.deepEqual(flow.filterActivity(all, {}).map((x) => x.id), ['1', '2', '3', '4'])
+    assert.deepEqual(flow.filterActivity(all, { step: 'making' }).map((x) => x.id), ['2', '3'])
+    assert.deepEqual(flow.filterActivity(all, { person: 'Sapna' }).map((x) => x.id), ['1', '3'])
+    assert.deepEqual(flow.filterActivity(all, { step: 'making', person: 'Sapna' }).map((x) => x.id), ['3'])
+    assert.deepEqual(flow.filterActivity(all, { person: 'Someone' }).map((x) => x.id), ['4'])
+  })
+  check('a request edit names its values in words', () => {
+    const lookups = { customers: [{ id: 'c1', name: 'Raymond' }], brands: [{ id: 'b1', name: 'Petrol' }] }
+    assert.equal(flow.requestFieldValue('requiredAt', '2026-12-01', lookups), '1 Dec 2026')
+    assert.equal(flow.requestFieldValue('requiredAt', '2026-12-09T00:00:00.000Z', lookups), '9 Dec 2026')
+    assert.equal(flow.requestFieldValue('requiredAt', null, lookups), '—')
+    assert.equal(flow.requestFieldValue('customerId', 'c1', lookups), 'Raymond')
+    assert.equal(flow.requestFieldValue('customerId', null, lookups), flow.IN_HOUSE_LABEL)
+    assert.equal(flow.requestFieldValue('brandId', 'b1', lookups), 'Petrol')
+    assert.equal(flow.requestFieldValue('brandId', null, lookups), '—')
+    assert.equal(flow.requestFieldValue('season', 'SS27', lookups), 'SS27')
+    assert.equal(flow.REQUEST_FIELD_LABEL.requiredAt, 'Required by')
+  })
+  check('the Activity tab is the timeline, not a box per entry', () => {
+    const page = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    assert.match(page, /<SampleActivity\b/)
+    assert.doesNotMatch(page, /Every saved action is retained/)
+    assert.doesNotMatch(page, /Activity & request actions/)
+    const view = readSrc('apps/web/src/components/sampling/SampleActivity.tsx')
+    assert.match(view, /activityDays\(/)
+    assert.match(view, /filterActivity\(/)
+    assert.match(view, /<time\b/)
+  })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {
   console.error(e)
