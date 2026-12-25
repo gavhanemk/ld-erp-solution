@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { useEffect, useId, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import Link from 'next/link'
@@ -296,11 +297,7 @@ function ProfileDialog({ onClose, onChangePassword }: { onClose: () => void; onC
   useEscape(onClose)
   useDialogFocus(cardRef)
   useEffect(() => {
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [])
 
   // Read fresh: the copy kept in this browser may be from before an

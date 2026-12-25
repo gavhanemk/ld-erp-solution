@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { packsFor } from '@ld-erp/shared'
 import { useQtyRules } from '@/lib/qtyRules'
 import { QtyProblem } from '@/components/ui/QtyProblem'
@@ -1731,11 +1732,7 @@ export function PurchaseEnquiryDialog({
   // The page behind does not scroll; Tab goes round inside, and focus goes
   // back to the button that opened it.
   useEffect(() => {
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [])
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocus(dialogRef)

@@ -24,6 +24,7 @@ import {
   colourOutcomes,
   handoverReady,
   lineRequiredQty,
+  perPieceAverage,
   type SampleCloseOutKind,
   type SampleItemOption,
   type SampleNeed,
@@ -57,9 +58,15 @@ import {
   MATERIAL_KIND_LABEL,
   groupEntry,
   groupOf,
+  averagePerPiece,
+  averageText,
   groupStanding,
+  IN_HOUSE_LABEL,
   openingStep,
+  piecesForLine,
+  roundHasWaste,
   roundIdFor,
+  stepAddress,
   SAMPLE_GROUPS,
   STEP_SHORT,
   roundItems,
@@ -73,7 +80,7 @@ import {
   type StepDoneResult,
   type SampleSection,
 } from './samplingFlow'
-import { limitDecimals, materialCost, MATERIAL_COST_LABEL, plural, rateFigure } from './specRules'
+import { limitDecimals, materialCost, MATERIAL_COST_LABEL, plural, rateFigure, type SpecTab } from './specRules'
 import { SampleRequestEditor } from './SampleRequestEditor'
 import { SampleFiles } from './SampleFiles'
 import { IssueAllWindow, UseAllWindow, type BatchLine } from './SampleMaterialBatch'
@@ -105,6 +112,8 @@ export function SampleWorkspace({
   onItemsFound,
   initialStep,
   initialRound,
+  initialRead,
+  initialNote,
 }: {
   initial: SampleRequest
   lookups: Lookups
@@ -114,6 +123,10 @@ export function SampleWorkspace({
   /** The step and round the address names (`?step=`, `&round=`); else where the flow says. */
   initialStep?: SampleSection | null
   initialRound?: number | null
+  /** The file a new request was made with (`?read=`): its tech pack reader opens on it, once (LD-559). */
+  initialRead?: string
+  /** What the page has to say on opening, such as a file that did not upload; stays until the next action. */
+  initialNote?: string
 }) {
   const [request, setRequest] = useState(initial),
     [selected, setSelected] = useState(() => roundIdFor(initial, initialRound)),
@@ -125,6 +138,8 @@ export function SampleWorkspace({
   // Bumped when the style changes, so the draft specification reopens as the
   // server refitted it rather than as it was on screen.
   const [specEpoch, setSpecEpoch] = useState(0)
+  // The part of the draft specification to unfold and scroll to, asked for by the tech pack window (LD-559); held until the editor has shown it.
+  const [reveal, setReveal] = useState<{ key: SpecTab; n: number } | null>(null)
   // The version every action is sent with. Read from here, not from the
   // request on screen: several files are filed one after another, each
   // moving the version on before the screen has drawn the last.
@@ -144,8 +159,16 @@ export function SampleWorkspace({
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [message, setMessage] = useState(''),
-    // What the server allowed but wants said, such as a route with no check.
-    [warnings, setWarnings] = useState<string[]>([])
+    // What the server allowed but wants said, such as a route with no check; or what the page opened with.
+    [warnings, setWarnings] = useState<string[]>(() => (initialNote ? [initialNote] : []))
+  // The "did not upload" note goes once a file is added in Files: the merchandiser did what it asked.
+  const filesAtOpen = useRef(initial.attachments?.length ?? 0)
+  useEffect(() => {
+    if (initialNote && (request.attachments?.length ?? 0) > filesAtOpen.current)
+      setWarnings((w) => w.filter((x) => x !== initialNote))
+  }, [initialNote, request.attachments?.length])
+  // The file to start reading on opening: offered to Files once, then let go, so coming back to this step opens nothing.
+  const [readFirst, setReadFirst] = useState(initialRead ?? '')
   // A "saved" line fades after a few seconds (owner, 12 Dec 2026: less text): the
   // Next bar and the badges already show what changed. Errors and warnings stay.
   useEffect(() => {
@@ -175,6 +198,11 @@ export function SampleWorkspace({
   const [preparing, setPreparing] = useState(false)
   const round = request.rounds.find((x) => x.id === selected) ?? request.rounds[0],
     latest = request.rounds[0].id === round.id
+  // The address follows the step and round on screen: a reload opens here, not on the step the page was opened at.
+  useEffect(() => {
+    const next = stepAddress(window.location.search, tab, latest ? null : round.revision)
+    if (next !== window.location.search) window.history.replaceState(null, '', `${window.location.pathname}${next}`)
+  }, [tab, latest, round.revision])
   // The materials the round's lines name, offered by its editor with the page's list.
   const ownItems = useMemo(() => roundItems(round), [round])
   const edit = can('sampling', 'edit') && !request.cancelledAt,
@@ -187,8 +215,9 @@ export function SampleWorkspace({
   const makingSteps = round.stages.length
     ? made.map((s) => ({ name: s.name, done: s.complete }))
     : round.specification.route.map((s) => ({ name: s.name, done: false }))
-  const changeRound = (id: string) => {
-    if (dirty && !window.confirm('Discard the unsaved specification changes?')) return
+  /** Shows another round; false when unsaved specification changes were kept instead. */
+  const changeRound = (id: string): boolean => {
+    if (dirty && !window.confirm('Discard the unsaved specification changes?')) return false
     setDirty(false)
     setSelected(id)
     setRecording('')
@@ -202,6 +231,19 @@ export function SampleWorkspace({
     setError('')
     setMessage('')
     setWarnings([])
+    return true
+  }
+  /**
+   * The tech pack's Open Specification buttons (LD-559): the latest round's Technical step, with that part
+   * unfolded. The tech pack is the latest round's, so a round shown before is changed for it first (which asks
+   * about unsaved changes itself). A latest round whose specification is read only (SpecView: released, or no
+   * right to edit) has no parts to unfold, so only its step is shown.
+   */
+  const openSpec = (part: SpecTab) => {
+    const newest = request.rounds[0]
+    if (newest.id !== round.id && !changeRound(newest.id)) return
+    setTab('Technical')
+    if (newest.state === 'DRAFT' && edit) setReveal({ key: part, n: Date.now() })
   }
   /**
    * One action on the request, with the latest version, and the warnings the
@@ -395,6 +437,7 @@ export function SampleWorkspace({
     // Once making has started (usageRows): before then what is held is still to be made with.
     canUseAll = canRecord && usageRows(round).length > 0
   const showValue = round.materials.some((m) => m.issuedValue !== undefined)
+  const withWaste = roundHasWaste(round)
   const sizeRunName = (id: string) => lookups.sizeGroups.find((g) => g.id === id)?.name ?? id
   const sizeName = (id: string) => lookups.sizes.find((z) => z.id === id)?.code ?? 'Size no longer in use'
   // Each colour of the round: QC, what went to the buyer, the buyer's word (colourOutcomes).
@@ -475,7 +518,7 @@ export function SampleWorkspace({
               </span>
             </div>
             <p className="text-muted-foreground mt-1 text-sm">
-              {request.customer?.name ?? 'Internal development'} · {request.brand.name} · Owner{' '}
+              {request.customer?.name ?? IN_HOUSE_LABEL} · {request.brand.name} · Owner{' '}
               {request.owner}
               {request.requiredAt ? ` · Due ${formatDate(request.requiredAt)}` : ''}
             </p>
@@ -677,8 +720,9 @@ export function SampleWorkspace({
           {error}
         </p>
       )}
+      {/* Floating, so what is under it stays where the pointer is when it fades (24 Dec 2026). */}
       {message && (
-        <p role="status" className="text-primary">
+        <p role="status" className="bg-card border-border text-primary fixed bottom-4 left-1/2 z-40 max-w-[90vw] -translate-x-1/2 rounded-lg border px-4 py-2.5 text-sm shadow-xl">
           {message}
         </p>
       )}
@@ -721,6 +765,9 @@ export function SampleWorkspace({
                       setSpecEpoch((n) => n + 1)
                     }}
                     held={dirty ? 'Save the technical draft first: the tech pack is made from the saved specification.' : ''}
+                    initialReading={readFirst || undefined}
+                    onInitialReadingOpened={() => setReadFirst('')}
+                    onOpenSpec={openSpec}
                   />
                   <SampleStyleCard
                     request={request}
@@ -748,7 +795,7 @@ export function SampleWorkspace({
                   <Section icon={FileText} title="Request">
                     <dl className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
                       <InfoRow label="Request no." value={<span className="font-mono">{request.number}</span>} />
-                      <InfoRow label="Buyer" value={request.customer?.name ?? 'Internal development'} />
+                      <InfoRow label="Buyer" value={request.customer?.name ?? IN_HOUSE_LABEL} />
                       <InfoRow label="Brand" value={request.brand.name} />
                       <InfoRow label="Sampling owner" value={request.owner} />
                       <InfoRow
@@ -826,6 +873,8 @@ export function SampleWorkspace({
                     onItemsFound={onItemsFound}
                     busy={busy}
                     onDirtyChange={setDirty}
+                    reveal={reveal}
+                    onRevealed={() => setReveal(null)}
                     save={async (s) => {
                       const updated = await act('SAVE_DRAFT', s)
                       return updated?.rounds.find((r) => r.id === round.id)?.specification ?? null
@@ -1088,7 +1137,9 @@ export function SampleWorkspace({
                           <th className="text-right">Required</th>
                           <th className="text-right">Issued</th>
                           <th className="text-right">Used</th>
-                          <th className="text-right">Waste</th>
+                          {/* What a piece took, worked out from the use (LD-559); Waste only where some was recorded before. */}
+                          <th className="text-right">Average</th>
+                          {withWaste && <th className="text-right">Waste</th>}
                           <th className="text-right">Returned</th>
                           <th className="text-right">Held</th>
                           <th>Store</th>
@@ -1103,6 +1154,7 @@ export function SampleWorkspace({
                       <tbody>
                         {round.materials.map((m, i) => {
                           const allowed = materialActions(round, m)
+                          const share = piecesForLine(round, m.colour)
                           return (
                             // A list row of the ERP: ↑/↓ move between lines, Enter issues.
                             <tr key={m.id} data-row tabIndex={i === 0 ? 0 : -1}>
@@ -1154,7 +1206,19 @@ export function SampleWorkspace({
                               </td>
                               <td className="text-right tabular-nums">{+m.issuedQty}</td>
                               <td className="text-right tabular-nums">{+m.usedQty}</td>
-                              <td className="text-right tabular-nums">{+m.wasteQty}</td>
+                              <td className="whitespace-nowrap text-right tabular-nums">
+                                {+m.usedQty > 0 ? (
+                                  <>
+                                    {averageText(averagePerPiece(+m.usedQty, share.pieces), m.item?.uom?.symbol ?? '')}
+                                    {share.planned && (
+                                      <span className="text-muted-foreground block text-xs">on planned pieces</span>
+                                    )}
+                                  </>
+                                ) : (
+                                  '—'
+                                )}
+                              </td>
+                              {withWaste && <td className="text-right tabular-nums">{+m.wasteQty}</td>}
                               <td className="text-right tabular-nums">{+m.returnedQty}</td>
                               <td className="text-right font-semibold tabular-nums">{held(m)}</td>
                               <td>
@@ -1860,8 +1924,9 @@ function SpecView({ round, lookups }: { round: SampleRound; lookups: Lookups }) 
               <th>Part</th>
               <th>Material</th>
               <th>Colour</th>
-              <th className="text-right">Per piece</th>
-              <th className="text-right">Wastage</th>
+              <th className="text-right" title="What one piece uses, wastage included.">
+                Avg / pc
+              </th>
               <th className="text-right">Required</th>
               <th>Source</th>
               <th className="text-right">Expected rate</th>
@@ -1885,10 +1950,7 @@ function SpecView({ round, lookups }: { round: SampleRound; lookups: Lookups }) 
                     </td>
                     <td>{lineColour(l.colour)}</td>
                     <td className="text-right tabular-nums">
-                      {l.qtyPerPiece ? figure(l.qtyPerPiece) : '—'}
-                    </td>
-                    <td className="text-right tabular-nums">
-                      {l.wastagePct ? `${figure(l.wastagePct)}%` : '—'}
+                      {l.qtyPerPiece ? figure(perPieceAverage(l.qtyPerPiece, l.wastagePct)) : '—'}
                     </td>
                     <td className="whitespace-nowrap text-right tabular-nums">
                       {figure(lineRequiredQty(l, s))}{' '}
@@ -1911,7 +1973,7 @@ function SpecView({ round, lookups }: { round: SampleRound; lookups: Lookups }) 
               })
             ) : (
               <tr>
-                <td colSpan={8} className="text-muted-foreground">
+                <td colSpan={7} className="text-muted-foreground">
                   No materials yet.
                 </td>
               </tr>
@@ -2274,7 +2336,7 @@ function requestChangeValue(key: string, raw: unknown, lookups: Lookups) {
   // Values are as the event recorded them: text, or nothing.
   const value = typeof raw === 'string' ? raw : null
   if (key === 'customerId')
-    return lookups.customers.find((c) => c.id === value)?.name ?? value ?? 'Internal development'
+    return lookups.customers.find((c) => c.id === value)?.name ?? value ?? IN_HOUSE_LABEL
   if (key === 'brandId') return lookups.brands.find((b) => b.id === value)?.name ?? value ?? '—'
   return value || '—'
 }

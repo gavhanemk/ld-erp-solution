@@ -147,7 +147,7 @@ export async function actOnCost(tx: Tx, action: CostAction, ctx: CostContext): P
       )
       if (held)
         fail(
-          `Round ${held.revision} still holds material: record what was used, wasted or returned first.`,
+          `Round ${held.revision} still holds material: record what was used or returned first.`,
           'MATERIAL_HELD'
         )
       // Final as soon as the sample is made, so the buyer can have the final

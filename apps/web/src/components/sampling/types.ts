@@ -15,6 +15,7 @@ import type {
   MakingReturnCell,
   MakingWorkCell,
   ProcessKind,
+  BrandType,
   SampleAttachment,
   SampleItemOption,
   SampleMaterialSource,
@@ -46,7 +47,8 @@ export type LookupStyle = Choice & {
 }
 export interface Lookups {
   customers: Choice[]
-  brands: Choice[]
+  /** Each with its type: an in-house sample offers only our own brands (LD-559). */
+  brands: Array<Choice & { type?: BrandType }>
   /** Stores in use, sample stores first (purpose SAMPLING: material bought for samples). */
   warehouses: Array<Choice & { purpose?: 'GENERAL' | 'SAMPLING' }>
   styles: LookupStyle[]
@@ -414,7 +416,7 @@ export interface SampleRequest {
     billingState?: string | null
     billingPincode?: string | null
   } | null
-  brand: { name: string }
+  brand: { id: string; name: string; type?: BrandType }
   owner: string
   brief: string
   requiredAt: string | null

@@ -3,7 +3,7 @@ import { Printer } from 'lucide-react'
 import type { FloorStanding } from '@ld-erp/shared'
 import { formatDate } from '@/lib/utils'
 import { SamplingList } from './SamplingList'
-import { isLate, sampleHref, stateBadge } from './samplingFlow'
+import { IN_HOUSE_LABEL, isLate, sampleHref, stateBadge } from './samplingFlow'
 
 /**
  * The Making & QC section's tabs (11 Dec 2026): rounds on the floor, the
@@ -24,7 +24,7 @@ interface FloorRow {
 }
 
 const none = <span className="text-muted-foreground">—</span>
-const buyerOf = (b: string | null) => b ?? <span className="text-muted-foreground">Internal development</span>
+const buyerOf = (b: string | null) => b ?? <span className="text-muted-foreground">{IN_HOUSE_LABEL}</span>
 const requiredOf = (requiredAt: string | null) => {
   if (!requiredAt) return none
   const late = isLate({ requiredAt, cancelledAt: null, rounds: [{}] })

@@ -294,6 +294,16 @@ export function piecesFor(
     : spec.colours
   return rows.reduce((t, r) => t + r.sizes.reduce((s, z) => s + num(z.qty), 0), 0)
 }
+/**
+ * What one piece uses with its wastage already in it (LD-559, owner 24 Dec 2026): the "Avg / pc" a merchandiser
+ * quotes for a sample line, 1.35 m for 1.25 m and 8% wastage. To four places, as a BOM keeps a quantity. A missing,
+ * negative or unreadable wastage is none, and the answer is never NaN (an unreadable quantity is 0).
+ */
+export function perPieceAverage(qtyPerPiece: number, wastagePct: number): number {
+  const qty = Number.isFinite(qtyPerPiece) ? qtyPerPiece : 0
+  const wastage = Number.isFinite(wastagePct) && wastagePct > 0 ? wastagePct : 0
+  return Math.round(qty * (1 + wastage / 100) * 10000) / 10000
+}
 export function totalPieces(spec: Pick<SampleSpecification, 'colours'>): number {
   return piecesFor(spec, null)
 }

@@ -130,7 +130,8 @@ round.stages[0].completedAt = '2026-11-14'
 round.stages[0].doneQty = 2
 check('surplus return after cutting does not block stitching', () => {
   assert.equal(makingBlocker(round), '')
-  assert.equal(sampleFlow(request).title, 'Count in pieces at Stitching')
+  // Step done counts them in as it records the work, so the Next bar names what that button does (24 Dec 2026).
+  assert.equal(sampleFlow(request).title, 'Record work at Stitching')
   assert.equal(sampleFlow(request).description, 'Stitching: 2 pieces sent from Cutting to count in.')
 })
 round.transfers[0].receivedCells = [{ colour: 'White', sizeId: 'm', qty: 2 }]
@@ -1749,7 +1750,7 @@ check('what each material line can record, and why not', () => {
   // Issued in part: the store is fixed, the rest is issued from there, and returns go back.
   Object.assign(line, { issuedQty: '3', warehouseId: 'w1', warehouse: { name: 'Example Store' } })
   a = flow.materialActions(set, line)
-  assert.deepEqual(a.kinds, ['ISSUE', 'USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(a.kinds, ['ISSUE', 'USE', 'RETURN'])
   assert.deepEqual([a.remaining, a.held, a.needsStore], [2.2, 3, false])
   assert.equal(
     flow.storeNote(line),
@@ -1761,7 +1762,7 @@ check('what each material line can record, and why not', () => {
   )
   // Making has started: no more issues, only what is held.
   set.stages[0].completedAt = '2026-11-16'
-  assert.deepEqual(flow.materialActions(set, line).kinds, ['USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(set, line).kinds, ['USE', 'RETURN'])
   assert.match(
     flow.materialActions(set, { ...line, issuedQty: '0' }).why,
     /^Issue materials before making starts/
@@ -2419,11 +2420,11 @@ check('leftovers are closed out once the buyer has decided or the request is can
   // A line returned before making is issued again; a waived one counts as prepared.
   const back = { id: 'm', itemId: 'fab', plannedQty: '5', issuedQty: '5', usedQty: '0', wasteQty: '0', returnedQty: '1' }
   const open = { state: 'RELEASED', stages: [{ completedAt: null }], handover: null, materials: [] }
-  assert.deepEqual(flow.materialActions(open, back).kinds, ['ISSUE', 'USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(open, back).kinds, ['ISSUE', 'USE', 'RETURN'])
   assert.equal(flow.materialActions(open, back).remaining, 1)
   // A line issued from a general store before sample stores is not issued from it again.
   const legacy = { ...back, issuedQty: '2', returnedQty: '0', warehouseId: 'g', warehouse: { name: 'Example Store', purpose: 'GENERAL' } }
-  assert.deepEqual(flow.materialActions(open, legacy).kinds, ['USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(open, legacy).kinds, ['USE', 'RETURN'])
   assert.match(flow.materialActions(open, { ...legacy, issuedQty: '2', usedQty: '2' }).why, /^Issued from Example Store/)
   // Once nothing of it is out, it is issued again, from a sample store it picks.
   const settled = flow.materialActions(open, { ...legacy, returnedQty: '2' })
@@ -2553,9 +2554,9 @@ check('a store line issues again from its main store', () => {
     id: 's1', itemId: 'fab', source: 'STORE', plannedQty: '5', issuedQty: '2', returnedQty: '0', usedQty: '0', wasteQty: '0',
     warehouseId: 'main', warehouse: { id: 'main', name: 'Main Store', purpose: 'GENERAL' }, waivedAt: null,
   }
-  assert.deepEqual(flow.materialActions(released, line).kinds, ['ISSUE', 'USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(released, line).kinds, ['ISSUE', 'USE', 'RETURN'])
   // An old bought line tied to a general store still returns there first.
-  assert.deepEqual(flow.materialActions(released, { ...line, source: 'PURCHASE' }).kinds, ['USE', 'WASTE', 'RETURN'])
+  assert.deepEqual(flow.materialActions(released, { ...line, source: 'PURCHASE' }).kinds, ['USE', 'RETURN'])
 })
 check('a store line needs nothing bought', () => {
   const s = flow.lineSourcing({ source: 'STORE', itemId: 'fab', plannedQty: '2', issuedQty: '0', orders: [] })
@@ -2920,16 +2921,15 @@ check('Record use: every line holding material, all of it used unless typed othe
   assert.deepEqual(flow.usageRows({ ...bulkOpen, materials: [held, empty] }), [])
   const making = { ...bulkOpen, stages: [{ completedAt: '2026-12-12' }] }
   const rows = flow.usageRows({ ...making, materials: [held, empty] })
-  assert.deepEqual(rows.map((r) => [r.line.id, r.held, r.used, r.waste]), [['b', 4, '4', '']])
-  assert.deepEqual(flow.usageBatch([{ line: held, held: 4, used: '3.5', waste: '0.5' }]), {
-    lines: [
-      { materialId: 'b', kind: 'USE', qty: 3.5 },
-      { materialId: 'b', kind: 'WASTE', qty: 0.5 },
-    ],
+  // LD-559: no waste box; what is not returned counts as used.
+  assert.deepEqual(rows.map((r) => [r.line.id, r.held, r.used]), [['b', 4, '4']])
+  assert.equal('waste' in rows[0], false)
+  assert.deepEqual(flow.usageBatch([{ line: held, held: 4, used: '3.5' }]), {
+    lines: [{ materialId: 'b', kind: 'USE', qty: 3.5 }],
     problem: '',
   })
-  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '4', waste: '1' }]).problem, 'Body: no more than the 4 m it holds.')
-  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '', waste: '' }]).problem, 'Fill in what was used.')
+  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '5' }]).problem, 'Body: no more than the 4 m it holds.')
+  assert.equal(flow.usageBatch([{ line: held, held: 4, used: '' }]).problem, 'Fill in what was used.')
 })
 // Step done (12 Dec 2026): what one click does at a step of our own floor.
 check('Step done: what one click takes in, works and hands on at each step', () => {
@@ -3803,6 +3803,361 @@ check('a view-only user is offered neither + New point nor Add all', () => {
     const s = { ...sample(), colours: [{ colour: 'White', sizes: [{ sizeId: 'm', qty: 2 }, { sizeId: 'l', qty: 1 }] }], materials: [{ ...sample().materials[0], id: 'r1', colour: null, qtyPerPiece: 1.5, wastagePct: 0, requiredOverride: false, requiredQty: 4.8, bomId: 'b1', sizeQty: { l: 1.8 } }] }
     const out = spec2.toSpec(spec2.fromSpec(s, { runSizeIds: run })).materials[0]
     assert.deepEqual([out.requiredQty, out.bomId, out.sizeQty], [4.8, 'b1', { l: 1.8 }])
+  })
+  // LD-559: the merchandiser's first test (24 Dec 2026).
+  const readSrc = (p) => require('node:fs').readFileSync(require('node:path').join(__dirname, '..', p), 'utf8')
+  check('In-house or client: which brands, which buyer fields', () => {
+    const brands = [{ id: 'own', name: 'LD', type: 'LD_COTTON_MILLS' }, { id: 'out', name: 'MILANGE', type: 'CUSTOM' }, { id: 'old', name: 'No type' }]
+    assert.equal(flow.IN_HOUSE_LABEL, 'In-house')
+    assert.equal(flow.sampleForOf(null), 'IN_HOUSE')
+    assert.equal(flow.sampleForOf('  '), 'IN_HOUSE')
+    assert.equal(flow.sampleForOf('cust-1'), 'CLIENT')
+    assert.deepEqual(flow.brandsFor(brands, 'IN_HOUSE').map((b) => b.id), ['own', 'old'])
+    assert.deepEqual(flow.brandsFor(brands, 'CLIENT').map((b) => b.id), ['own', 'out', 'old'])
+    assert.equal(flow.keptBrand('out', brands, 'IN_HOUSE'), '')
+    assert.equal(flow.keptBrand('own', brands, 'IN_HOUSE'), 'own')
+    assert.equal(flow.keptBrand('out', brands, 'CLIENT'), 'out')
+    assert.equal(flow.partyProblem('CLIENT', ''), 'Pick the buyer, or choose In-house.')
+    assert.equal(flow.partyProblem('CLIENT', 'c'), '')
+    assert.equal(flow.partyProblem('IN_HOUSE', ''), '')
+    assert.deepEqual(flow.partyFields('IN_HOUSE', { customerId: 'c', buyerRef: 'PO 7', buyerStyleRef: 'BY-1', title: 't' }), { customerId: null, buyerRef: '', buyerStyleRef: '', title: 't' })
+    const client = { customerId: 'c', buyerRef: 'PO 7', buyerStyleRef: 'BY-1' }
+    assert.deepEqual(flow.partyFields('CLIENT', client), client)
+  })
+  check('In-house: the words replace "Internal development" everywhere', () => {
+    const fs = require('node:fs'), path = require('node:path')
+    const hits = []
+    const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (/\.tsx?$/.test(e.name) && fs.readFileSync(p, 'utf8').includes('Internal development')) hits.push(p) } }
+    walk(path.join(__dirname, '..', 'apps/web/src'))
+    walk(path.join(__dirname, '..', 'apps/api/src'))
+    assert.deepEqual(hits, [])
+    const register = readSrc('apps/web/src/components/sampling/SampleRegister.tsx')
+    assert.match(register, /<SampleForChoice value=\{sampleFor\}/)
+    assert.match(register, /partyFields\(sampleFor/)
+    assert.match(register, /hideBuyerStyleRef=\{!client\}/)
+    const editor = readSrc('apps/web/src/components/sampling/SampleRequestEditor.tsx')
+    assert.match(editor, /Sample for/)
+    assert.match(editor, /Client or party/)
+    assert.match(editor, /role="radiogroup"/)
+    assert.match(editor, /sampleForOf\(request\.customerId\)/)
+    assert.match(editor, /Saving clears the buyer, buyer reference and buyer style reference\./)
+    assert.match(editor, /hideBuyerStyleRef/)
+  })
+  check('New request: opens on the tech pack it was given', () => {
+    // sampleHref writes step, round, read, uploadFailed in that order (URLSearchParams in insertion order).
+    assert.equal(flow.sampleHref('SMP-2627-0009', { step: 'Brief', read: 'att-1' }), '/sampling/requests/SMP-2627-0009?step=Brief&read=att-1')
+    assert.equal(flow.sampleHref('SMP-2627-0009', { step: 'Brief', uploadFailed: true }), '/sampling/requests/SMP-2627-0009?step=Brief&uploadFailed=1')
+    assert.equal(flow.sampleHref('SMP-2627-0009', { step: 'Brief', round: 2, read: 'att-1' }), '/sampling/requests/SMP-2627-0009?step=Brief&round=2&read=att-1')
+    assert.equal(flow.sampleHref('SMP-2627-0009', { read: '', uploadFailed: false }), '/sampling/requests/SMP-2627-0009')
+    const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
+    assert.match(files, /Add the buyer's tech pack when you have it, or create our own\./)
+    assert.match(files, /initialReading/)
+    const register = readSrc('apps/web/src/components/sampling/SampleRegister.tsx')
+    assert.match(register, /'Create request'/)
+    assert.doesNotMatch(register, /Create & add tech pack/)
+    assert.doesNotMatch(register, /The tech pack is attached in the next step/)
+    assert.match(register, /Or leave them for Read to fill from the tech pack\./)
+    assert.match(register, /attachSampleFile/)
+    assert.match(register, /can\('sampling', 'edit'\)/) // the upload box only for people who may attach
+    assert.match(readSrc('apps/web/src/components/sampling/techPack/TechPackReadWindow.tsx'), /startNow/)
+  })
+  check('New request: one upload path, the failed-upload note, and a read that starts once', () => {
+    // The two steps of a file's upload are written once, in the shared box, and the sampling pieces call them.
+    const box = readSrc('apps/web/src/components/purchase/AttachmentsBox.tsx')
+    assert.match(box, /export async function sendRecordFile\(/)
+    assert.match(box, /sendRecordFile\(basePath, id, file, uploadBody\)/)
+    assert.doesNotMatch(box, /sendSampleFile|attachSampleFile/) // Purchase shares this box: nothing of Sampling in it
+    const upload = readSrc('apps/web/src/components/sampling/sampleUpload.ts')
+    assert.match(upload, /export async function sendSampleFile\(/)
+    assert.match(upload, /sendRecordFile\('\/sampling', requestId, file, body\)/)
+    assert.match(upload, /export async function attachSampleFile\(/)
+    assert.match(upload, /action: 'ATTACH'/)
+    const win = readSrc('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+    assert.match(win, /sendSampleFile\(request\.id, new File\(\[bytes\], fileName, \{ type: 'application\/pdf' \}\), \{ forTechPack: true \}\)/)
+    assert.doesNotMatch(win, /attachments\/upload-url/)
+    // The register keeps Create busy through the upload, and a failed upload still opens the request.
+    const register = readSrc('apps/web/src/components/sampling/SampleRegister.tsx')
+    assert.match(register, /attachSampleFile\(r\.data, pack\)[\s\S]*?done\(r\.data, \{ readId, uploadError \}\)/) // done only after the upload settles
+    assert.match(register, /const canAttach = can\('sampling', 'edit'\)/)
+    assert.match(register, /\{canAttach && \(\s*<Section icon=\{Paperclip\} title="Tech pack">/) // no box without edit
+    assert.match(register, /if \(pack && canAttach\)/) // and no upload; Create still works
+    assert.match(register, /accept="\.pdf,\.jpg,\.jpeg,\.png"/)
+    assert.match(register, /readId/)
+    assert.match(register, /uploadError/)
+    assert.match(register, /uploadFailed: !!uploadError/)
+    assert.match(register, /lookups\.readerOn && readableFile\(/)
+    // The address carries only the file's id and a flag; the workspace says the sentence.
+    const page = readSrc('apps/web/src/app/(dashboard)/sampling/requests/[ref]/page.tsx')
+    assert.match(page, /search\.get\('read'\)/)
+    assert.match(page, /search\.get\('uploadFailed'\) === '1'/)
+    assert.match(page, /The request was made, but the tech pack did not upload\. Upload it in Files\./)
+    // Taken once, then let go of the address, so a reload neither reads again nor repeats the note.
+    assert.match(page, /q\.delete\('read'\)/)
+    assert.match(page, /window\.history\.replaceState\(/)
+    const workspace = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    assert.match(workspace, /initialRead/)
+    assert.match(workspace, /initialNote/)
+    assert.match(workspace, /initialReading=\{/)
+    const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
+    assert.match(files, /canEdit && lookups\.readerOn && readableFile\(/)
+    assert.match(files, /startNow=\{/)
+    const reader = readSrc('apps/web/src/components/sampling/techPack/TechPackReadWindow.tsx')
+    assert.match(reader, /startNow\?: boolean/)
+  })
+  check('New request: a link alone never starts a paid read; only the request just made does', () => {
+    // The address names the file, so opening a link may show its Read window but never calls the model.
+    // The start is kept in this browser tab by the Create window, and taken once by Files.
+    const register = readSrc('apps/web/src/components/sampling/SampleRegister.tsx')
+    assert.match(register, /markReadOnOpen\(/)
+    assert.match(register, /readId = attachment\.id[\s\S]*?markReadOnOpen\(readId\)[\s\S]*?done\(r\.data, \{ readId, uploadError \}\)/) // marked only when readId is set, before it navigates
+    const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
+    assert.match(files, /takeReadOnOpen\(/)
+    assert.match(files, /setReadStarts\(takeReadOnOpen\(made\.id\)\)/)
+    assert.doesNotMatch(files, /setReadStarts\(true\)/) // the address alone never starts a read
+    const upload = readSrc('apps/web/src/components/sampling/sampleUpload.ts')
+    assert.match(upload, /sessionStorage/)
+    assert.match(upload, /export function markReadOnOpen\(/)
+    assert.match(upload, /export function takeReadOnOpen\(/)
+    // The hint points to Read, which only whoever may edit has (and only with the reader on).
+    assert.match(register, /\{canAttach && lookups\.readerOn && \(\s*<p [^>]*>Or leave them for Read to fill from the tech pack\./)
+  })
+  check('Average per piece: what was used over the pieces made, else planned', () => {
+    const spec = { colours: [{ colour: 'Navy', sizes: [{ sizeId: 'M', qty: 2 }] }, { colour: 'White', sizes: [{ sizeId: 'M', qty: 3 }] }] }
+    const stitching = { id: 'st', sequence: 1, name: 'Stitching', execution: 'IN_HOUSE', departmentId: null, vendorId: null, completedAt: null, doneQty: null, rejectedQty: null }
+    const fresh = { specification: spec, stages: [stitching], works: [], transfers: [], jobWorks: [] }
+    // Nothing made yet: the pieces planned, the colour matched however it is spelt.
+    assert.deepEqual(flow.piecesForLine(fresh, 'navy '), { pieces: 2, planned: true })
+    assert.deepEqual(flow.piecesForLine(fresh, null), { pieces: 5, planned: true })
+    // The last step recorded 2 Navy pieces done: those count, as the sample cost counts them.
+    const made = { ...fresh, works: [{ id: 'w', stageId: 'st', cells: [{ colour: 'Navy', sizeId: 'M', done: 2, rejected: 0 }] }] }
+    assert.deepEqual(flow.piecesForLine(made, 'Navy'), { pieces: 2, planned: false })
+    assert.deepEqual(flow.piecesForLine(made, null), { pieces: 2, planned: false })
+    // No White made yet: White still divides by its planned pieces.
+    assert.deepEqual(flow.piecesForLine(made, 'White'), { pieces: 3, planned: true })
+    // A round with no pieces at all.
+    assert.deepEqual(flow.piecesForLine({ ...fresh, specification: { colours: [] } }, null), { pieces: 0, planned: true })
+    assert.equal(flow.averagePerPiece(2.7, 2), 1.35)
+    assert.equal(flow.averagePerPiece(1, 3), 0.333)
+    assert.equal(flow.averagePerPiece(2, 0), null)
+    assert.equal(flow.averagePerPiece(-1, 2), null)
+    assert.equal(flow.averageText(1.35, 'm'), '1.35 m/pc')
+    assert.equal(flow.averageText(1.35, ''), '1.35 /pc')
+    assert.equal(flow.averageText(null, 'm'), '—')
+    assert.equal(flow.roundHasWaste({ materials: [{ wasteQty: '0' }, { wasteQty: '0.5' }] }), true)
+    assert.equal(flow.roundHasWaste({ materials: [{ wasteQty: '0' }] }), false)
+    const batch = readSrc('apps/web/src/components/sampling/SampleMaterialBatch.tsx')
+    assert.match(batch, /Average per piece/)
+    assert.doesNotMatch(batch, /'waste'/)
+    assert.match(batch, /What is not used stays on the line, to return to the store from its own Record button\./)
+    const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    assert.match(ws, /roundHasWaste\(/)
+    assert.match(ws, /<th className="text-right">Average<\/th>/)
+  })
+  check('Tech pack construction: editable only where it can be saved', () => {
+    assert.equal(flow.constructionLock({ canEdit: false, roundState: 'DRAFT', revision: 1, specHeld: false }), 'Changing construction needs the right to edit samples.')
+    assert.equal(flow.constructionLock({ canEdit: true, roundState: 'RELEASED', revision: 2, specHeld: false }), 'Fixed for round 2; start a new round to change it.')
+    assert.equal(flow.constructionLock({ canEdit: true, roundState: 'DRAFT', revision: 1, specHeld: true }), 'Save or discard the specification first.')
+    assert.equal(flow.constructionLock({ canEdit: true, roundState: 'DRAFT', revision: 1, specHeld: false }), null)
+    assert.deepEqual(flow.SPEC_PART_OF, { construction: 'style', materials: 'materials', colourways: 'style', measurements: 'measurements' })
+    const parts = readSrc('apps/web/src/components/sampling/techPack/TechPackParts.tsx')
+    assert.match(parts, /Upload picture/)
+    assert.match(parts, /Save construction/)
+    assert.match(parts, /Open Specification → /)
+    assert.match(parts, /The bill of materials is the sample’s BOM/)
+    const win = readSrc('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+    assert.match(win, /canAttach/) // Upload picture only for people who may attach
+    assert.match(win, /'SAVE_DRAFT'/)
+    assert.match(win, /onSpecSaved/)
+    assert.match(readSrc('apps/web/src/components/sampling/SampleSpecEditor.tsx'), /reveal/)
+  })
+  check('Tech pack construction: what counts as an unsaved change, and where each button leads', () => {
+    const row = (area, seam = '') => ({ area, seam, spi: null, finish: '', notes: '' })
+    const saved = { rows: [row('Collar'), row('Sleeve', '301 lockstitch')], notes: 'Top-stitch all round' }
+    // Typed the same as saved: nothing to save, whatever keys the rows carry.
+    assert.equal(flow.constructionEdited({ rows: saved.rows.map((r, i) => ({ ...r, key: `k${i}` })), notes: saved.notes }, saved), false)
+    // A stitch, a row, a row less, the notes: each is a change.
+    assert.equal(flow.constructionEdited({ rows: [row('Collar', '401 chainstitch'), saved.rows[1]], notes: saved.notes }, saved), true)
+    assert.equal(flow.constructionEdited({ rows: [...saved.rows, row('Cuff')], notes: saved.notes }, saved), true)
+    assert.equal(flow.constructionEdited({ rows: [saved.rows[0]], notes: saved.notes }, saved), true)
+    assert.equal(flow.constructionEdited({ rows: saved.rows, notes: 'Top-stitch 1/16 in' }, saved), true)
+    assert.equal(flow.constructionEdited({ rows: [{ ...saved.rows[0], spi: 12 }, saved.rows[1]], notes: saved.notes }, saved), true)
+    const win = readSrc('apps/web/src/components/sampling/techPack/TechPackWindow.tsx')
+    // Sent to the latest round's specification, as a draft save, and the page reopens its editor on it.
+    assert.match(win, /post\(\s*'SAVE_DRAFT',\s*\{ constructionRows: .*construction: typed\.notes \},\s*round\.id\s*\)/)
+    assert.match(win, /onSpecSaved\(updated\)/)
+    // A refusal keeps what was typed and says the server's sentence.
+    assert.match(win, /setConstructionError\(apiErrorMessage\(e,/)
+    assert.match(win, /setTyped\(null\)\s*\n?\s*\/\/[^\n]*\n?\s*onSpecSaved/) // typed is let go only after the save went through
+    // Unsaved construction counts as unsaved: Close and the Open Specification buttons ask first; a PDF waits for it.
+    assert.match(win, /const dirty = \(!!content && JSON\.stringify\(content\) !== saved\) \|\| constructionChanged/)
+    assert.match(win, /const leave = \(then: \(\) => void\) =>/)
+    assert.match(win, /const close = \(\) => leave\(onClose\)/)
+    assert.match(win, /leave\(\(\) => \{\s*onClose\(\)\s*onOpenSpec\(SPEC_PART_OF\[s\]\)/)
+    assert.match(win, /constructionChanged \? 'Save the construction first/)
+    // It can be saved only where it is not locked, and Upload picture is given only to whoever may attach.
+    assert.match(win, /if \(!typed \|\| lock !== null\) return/)
+    // The reason starts from the right to edit, never from "files are open": someone who may edit is never told they may not.
+    assert.match(win, /constructionLock\(\{ canEdit: canChange, roundState: round\.state, revision: round\.revision, specHeld: !!held \}\)/)
+    assert.doesNotMatch(win, /canEdit: canAttach/)
+    assert.match(win, /\(canAttach \? null : closedReason \|\|/) // a closed request with a draft round says why it is closed
+    // The order when several apply: the right, then the round, then the specification behind.
+    assert.equal(flow.constructionLock({ canEdit: false, roundState: 'RELEASED', revision: 2, specHeld: true }), 'Changing construction needs the right to edit samples.')
+    assert.equal(flow.constructionLock({ canEdit: true, roundState: 'RELEASED', revision: 2, specHeld: true }), 'Fixed for round 2; start a new round to change it.')
+    assert.match(win, /onUpload=\{canAttach \? uploadPicture : undefined\}/)
+    // A refused upload is shown at the window's error line, which is scrolled into view.
+    assert.match(win, /const showError = \(message: string\) => \{\s*setError\(message\)\s*const body = top\.current\?\.closest\('\.sheet-body'\)\s*if \(body\) body\.scrollTo\(\{ top: 0, behavior: 'smooth' \}\)/)
+    assert.match(win, /if \(full\) return showError\(full\)/)
+    assert.match(win, /showError\(apiErrorMessage\(e, 'The picture could not be added\. Try again\.'\)\)/)
+    assert.doesNotMatch(win, /setError\(apiErrorMessage\(e, 'The picture could not be added/)
+    assert.match(win, /sendSampleFile\(request\.id, file\)/)
+    assert.match(win, /post\('ATTACH', \{ fileName: sent\.fileName, storagePath: sent\.storagePath \}, round\.id\)/)
+    // The three fed sections and construction each open their own part.
+    for (const s of ['construction', 'materials', 'colourways', 'measurements']) assert.match(win, new RegExp(`onOpen=\\{openIn\\('${s}'\\)\\}`))
+    const parts = readSrc('apps/web/src/components/sampling/techPack/TechPackParts.tsx')
+    // Upload picture sits inside the part's `!readOnly` branch, beside Add sketch: never on a read-only part
+    assert.match(parts, /\{!readOnly && \(\s*<div className="flex flex-wrap items-center gap-2">\s*<button[\s\S]*?<Plus size=\{14\} \/> Add sketch[\s\S]*?\{onUpload && \([\s\S]*?Upload picture/)
+    assert.match(parts, /accept="image\/\*"/)
+    assert.match(parts, /Add a picture here or in Files to use it\./)
+    // With rows, the bill of materials still says it is the sample's BOM.
+    assert.match(parts, /<FromSpec part="Materials" source="the sample’s BOM"/)
+    assert.match(parts, /From \{source\}\. Change it in Specification → \{part\}\./)
+    // The workspace goes to the latest round first (its round change asks about unsaved edits itself), switches to
+    // the Technical step, and unfolds the part only where that round's specification has an editor.
+    const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    assert.match(ws, /const changeRound = \(id: string\): boolean => \{\s*if \(dirty && !window\.confirm\('Discard the unsaved specification changes\?'\)\) return false/)
+    assert.match(ws, /const openSpec = \(part: SpecTab\) => \{\s*const newest = request\.rounds\[0\]\s*if \(newest\.id !== round\.id && !changeRound\(newest\.id\)\) return\s*setTab\('Technical'\)\s*if \(newest\.state === 'DRAFT' && edit\) setReveal\(\{ key: part, n: Date\.now\(\) \}\)/)
+    assert.match(ws, /onOpenSpec=\{openSpec\}/)
+    assert.match(ws, /reveal=\{reveal\}/)
+    assert.match(ws, /onRevealed=\{\(\) => setReveal\(null\)\}/)
+    const files = readSrc('apps/web/src/components/sampling/SampleFiles.tsx')
+    assert.match(files, /canAttach=\{open\}/)
+    assert.match(files, /canChange=\{canEdit\}/) // the right itself, not "open"
+    assert.match(files, /closedReason=\{closedReason\}/)
+    assert.match(files, /onSpecSaved=\{\(updated\) => onFilled\(updated\)\}/)
+    assert.match(files, /onOpenSpec=\{onOpenSpec\}/)
+    // The editor shows a reveal whenever one is set, as it opens too (the round was just switched), and says it was
+    // shown so the page lets it go: a reopening after a save has none to show again.
+    const editor = readSrc('apps/web/src/components/sampling/SampleSpecEditor.tsx')
+    assert.match(editor, /useEffect\(\(\) => \{\s*if \(!reveal\) return\s*const key = reveal\.key\s*setOpen\(\(was\) => new Set\(\[\.\.\.was, key\]\)\)/)
+    assert.match(editor, /onRevealed\?\.\(\)/)
+    assert.doesNotMatch(editor, /revealed = useRef/)
+  })
+  // Final review (24 Dec 2026): what Edit details keeps, the brand on a switch, and the average over all use.
+  check('Edit details: the buyer fields are cleared only on a switch to In-house', () => {
+    const refs = { customerId: null, buyerRef: 'PO 7', buyerStyleRef: 'VH-FT26A', title: 't' }
+    // Already in-house, with a style ref the reader filled: kept on any other edit.
+    assert.deepEqual(flow.partyEdits(null, 'IN_HOUSE', refs), refs)
+    // Switched from a client: the buyer, its reference and style reference go.
+    assert.deepEqual(flow.partyEdits('c', 'IN_HOUSE', { ...refs, customerId: 'c' }), { customerId: null, buyerRef: '', buyerStyleRef: '', title: 't' })
+    const client = { customerId: 'c', buyerRef: 'PO 7', buyerStyleRef: 'BY-1' }
+    assert.deepEqual(flow.partyEdits('c', 'CLIENT', client), client)
+    assert.deepEqual(flow.partyEdits(null, 'CLIENT', client), client)
+    const editor = readSrc('apps/web/src/components/sampling/SampleRequestEditor.tsx')
+    assert.match(editor, /save\(partyEdits\(request\.customerId, sampleFor, draft\)\)/)
+    assert.doesNotMatch(editor, /save\(partyFields\(/)
+    assert.doesNotMatch(editor, /text-amber-500/)
+    assert.match(editor, /warn-text/)
+  })
+  check('Edit details: an outside brand stays only where it cannot or need not change', () => {
+    const brands = [{ id: 'own', name: 'LD', type: 'LD_COTTON_MILLS' }, { id: 'out', name: 'MILANGE', type: 'CUSTOM' }, { id: 'out2', name: 'Other', type: 'CUSTOM' }]
+    // Locked, or saved in-house: the saved outside brand stays offered and kept.
+    assert.deepEqual(flow.editBrands(brands, 'IN_HOUSE', { id: 'out', keep: true }).map((b) => b.id), ['own', 'out'])
+    assert.equal(flow.editBrandAfter('out', brands, 'IN_HOUSE', { id: 'out', keep: true }), 'out')
+    assert.equal(flow.editBrandAfter('out2', brands, 'IN_HOUSE', { id: 'out', keep: true }), 'out')
+    // A free switch from a client to in-house: only our own brands, and Save asks for one.
+    assert.deepEqual(flow.editBrands(brands, 'IN_HOUSE', { id: 'out', keep: false }).map((b) => b.id), ['own'])
+    assert.equal(flow.editBrandAfter('out', brands, 'IN_HOUSE', { id: 'out', keep: false }), '')
+    assert.equal(flow.editBrandAfter('own', brands, 'IN_HOUSE', { id: 'out', keep: false }), 'own')
+    assert.deepEqual(flow.editBrands(brands, 'CLIENT', { id: 'out', keep: false }).map((b) => b.id), ['own', 'out', 'out2'])
+    const editor = readSrc('apps/web/src/components/sampling/SampleRequestEditor.tsx')
+    assert.match(editor, /editBrandAfter\(/)
+    assert.match(editor, /Choose a brand for this request\./)
+  })
+  check('Average per piece: over everything the line used, earlier use included', () => {
+    assert.equal(flow.averageAfterUse({ usedQty: '1' }, 4, 2), 2.5)
+    assert.equal(flow.averageAfterUse({ usedQty: '0' }, 2.7, 2), 1.35)
+    assert.equal(flow.averageAfterUse({ usedQty: '1' }, 0, 2), 0.5)
+    assert.equal(flow.averageAfterUse({ usedQty: '1' }, 1, 0), null)
+    assert.match(readSrc('apps/web/src/components/sampling/SampleMaterialBatch.tsx'), /averageAfterUse\(m, used, p\.pieces\)/)
+    const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    // The table's average says when it is over planned pieces, as the window does.
+    assert.match(ws, /on planned pieces/)
+    // The "did not upload" note goes once a file is added.
+    assert.match(ws, /setWarnings\(\(w\) => w\.filter\(\(x\) => x !== initialNote\)\)/)
+  })
+  // The merchandiser's walk through Making, QC, the buyer and handover (24 Dec 2026).
+  // The page would not scroll: the BOM window locked it twice and unlocked in the
+  // wrong order, so the page stayed locked after it closed, on every screen after.
+  check('Windows share one page lock: the page scrolls again once the last closes, in any order', () => {
+    const { lockBodyScroll } = require('../apps/web/src/lib/scrollLock.ts')
+    const page = { style: { overflow: '' } }
+    const outer = lockBodyScroll(page)
+    const inner = lockBodyScroll(page)
+    assert.equal(page.style.overflow, 'hidden')
+    // The BOM window's order: the frame inside lets go first, then the window around it.
+    inner()
+    assert.equal(page.style.overflow, 'hidden')
+    outer()
+    assert.equal(page.style.overflow, '')
+    const a = lockBodyScroll(page)
+    const b = lockBodyScroll(page)
+    a()
+    b()
+    assert.equal(page.style.overflow, '')
+    // A release counts once, however often it is called.
+    const c = lockBodyScroll(page)
+    const d = lockBodyScroll(page)
+    c()
+    c()
+    assert.equal(page.style.overflow, 'hidden')
+    d()
+    assert.equal(page.style.overflow, '')
+    // What the page had before the first window comes back.
+    const own = { style: { overflow: 'auto' } }
+    const e = lockBodyScroll(own)
+    e()
+    assert.equal(own.style.overflow, 'auto')
+  })
+  check('No window locks the page on its own: every one takes the shared lock', () => {
+    const fs = require('node:fs')
+    const path = require('node:path')
+    const root = path.join(__dirname, '..', 'apps/web/src')
+    const own = path.join(root, 'lib', 'scrollLock.ts')
+    const offenders = []
+    const walk = (dir) => {
+      for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+        const p = path.join(dir, f.name)
+        if (f.isDirectory()) walk(p)
+        else if (/\.tsx?$/.test(f.name) && p !== own && /body\.style\.overflow/.test(fs.readFileSync(p, 'utf8')))
+          offenders.push(path.relative(root, p))
+      }
+    }
+    walk(root)
+    assert.deepEqual(offenders, [])
+    assert.match(readSrc('apps/web/src/components/ui/FormFrame.tsx'), /lockBodyScroll\(\)/)
+  })
+  check('The address follows the step, so a reload opens where the merchandiser was', () => {
+    assert.equal(flow.stepAddress('?step=Making', 'Quality', null), '?step=Quality')
+    assert.equal(flow.stepAddress('?step=Making&round=2', 'Costing', null), '?step=Costing')
+    assert.equal(flow.stepAddress('', 'Handover', 1), '?step=Handover&round=1')
+    assert.equal(flow.stepAddress('?step=Making&x=1', 'History', 3), '?step=History&x=1&round=3')
+    assert.equal(flow.parseStep(new URLSearchParams(flow.stepAddress('', 'Buyer review', null)).get('step')), 'Buyer review')
+    assert.match(readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx'), /stepAddress\(/)
+  })
+  check('A saved note fades without moving what is under it', () => {
+    const ws = readSrc('apps/web/src/components/sampling/SampleWorkspace.tsx')
+    // Floating, so the buttons below stay where the pointer is when it goes.
+    assert.match(ws, /\{message && \(\s*<p role="status" className="[^"]*\bfixed\b/)
+  })
+  check('No word of waste where it can no longer be recorded', () => {
+    for (const p of [
+      'apps/web/src/components/sampling/samplingFlow.ts',
+      'apps/web/src/components/sampling/SampleHandover.tsx',
+      'apps/web/src/components/sampling/SampleCost.tsx',
+      'apps/api/src/services/sampleCost.service.ts',
+      'apps/api/src/services/sampleHandover.service.ts',
+    ])
+      assert.doesNotMatch(readSrc(p), /used, wasted|use, waste|Used and wasted|wasted or returned|wasted and returned/, p)
   })
   console.log(`${passed} Sampling UI workflow checks passed.`)
 })().catch((e) => {

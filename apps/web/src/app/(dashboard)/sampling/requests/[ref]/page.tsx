@@ -16,8 +16,13 @@ import type { Lookups, SampleRequest } from '@/components/sampling/types'
  * One sample at its own address (11 Dec 2026): /sampling/requests/SMP-2627-0001,
  * with `?step=` and `&round=` to open it where a list row points. The page
  * loads the request and the sampling lists itself, so a link from anywhere
- * (another tab, another module, a bookmark) opens it.
+ * (another tab, another module, a bookmark) opens it. The New sample request
+ * window adds `&read=<file id>` (open the tech pack reader on it) and
+ * `&uploadFailed=1` (the file chosen there did not upload) (LD-559).
  */
+/** Said on opening when the file chosen while making the request did not upload; the address carries only a flag. */
+const UPLOAD_FAILED_NOTE = 'The request was made, but the tech pack did not upload. Upload it in Files.'
+
 /** The list this sample was opened from, if the register remembered one. */
 function storedReturn() {
   try {
@@ -53,6 +58,19 @@ function SamplePage() {
     }
   }, [number])
 
+  // The workspace takes `read` and `uploadFailed` as it opens; the address then lets them go, so a reload or a
+  // Back to this page neither reads the file again nor repeats a note about an upload that may since have been made.
+  const ready = !!request && !!lookups
+  useEffect(() => {
+    if (!ready) return
+    const q = new URLSearchParams(window.location.search)
+    if (!q.has('read') && !q.has('uploadFailed')) return
+    q.delete('read')
+    q.delete('uploadFailed')
+    const rest = q.toString()
+    window.history.replaceState(null, '', `${window.location.pathname}${rest ? `?${rest}` : ''}`)
+  }, [ready])
+
   if (error)
     return (
       <div className="glass-card space-y-3 p-5">
@@ -73,6 +91,10 @@ function SamplePage() {
       lookups={lookups}
       initialStep={parseStep(search.get('step'))}
       initialRound={Number(search.get('round')) || null}
+      // From the New sample request window (LD-559): the file to read, and that the file chosen there did not upload.
+      // The address carries only the file's id and a flag; the sentence is said here.
+      initialRead={search.get('read') ?? undefined}
+      initialNote={search.get('uploadFailed') === '1' ? UPLOAD_FAILED_NOTE : undefined}
       // Back to the list it was opened from, as it was left; to Sample Requests
       // when opened by a link. Never out of the ERP.
       back={() => router.push(backTarget(storedReturn()))}

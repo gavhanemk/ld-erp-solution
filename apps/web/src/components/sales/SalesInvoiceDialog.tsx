@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { ChargeTaxDetails, taxOverridePayload } from '../purchase/ChargeTaxDetails'
 import { chargeConfigOf, savedChargeConfig, type ChargeMasterConfig, type ChargeTaxSnapshot } from '@ld-erp/shared'
 
@@ -282,11 +283,7 @@ export function SalesInvoiceDialog({
   }, open)
   useEffect(() => {
     if (!open) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [open])
   // Tab goes round inside the form, and focus goes back to the button that opened it.
   const dialogRef = useRef<HTMLDivElement>(null)

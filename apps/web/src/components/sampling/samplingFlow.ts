@@ -25,9 +25,12 @@ import {
   sampleToBuy,
   type SampleLineCover,
   type SampleOrderLine,
+  sameColour,
   sizesInUse,
   totalPieces,
   type SampleAttachment,
+  type SampleConstructionRow,
+  type BrandType,
   type SampleItemOption,
   type SampleMaterialType,
   type SampleRequestStyle,
@@ -42,7 +45,7 @@ import type {
   SampleRequest,
   SampleRound,
 } from './types'
-import { gapsByTab, joinAnd, plural, pointsOf, releaseGaps, SPEC_PARTS } from './specRules'
+import { gapsByTab, joinAnd, plural, pointsOf, releaseGaps, SPEC_PARTS, type SpecTab } from './specRules'
 
 export const SAMPLE_SECTIONS = [
   {
@@ -140,12 +143,19 @@ export function groupEntry(group: (typeof SAMPLE_GROUPS)[number], steps: StepSta
 }
 /**
  * A sample's own address (11 Dec 2026): its number, and optionally the step
- * and the round to open on, as the Sampling tabs link to it.
+ * and the round to open on, as the Sampling tabs link to it. `read` names a
+ * file to open the tech pack reader on, and `uploadFailed` says the file chosen
+ * while making the request did not upload (LD-559): the request opens either way.
  */
-export function sampleHref(number: string, opts: { step?: SampleSection; round?: number } = {}) {
+export function sampleHref(
+  number: string,
+  opts: { step?: SampleSection; round?: number; read?: string; uploadFailed?: boolean } = {}
+) {
   const query = new URLSearchParams()
   if (opts.step) query.set('step', opts.step)
   if (opts.round) query.set('round', String(opts.round))
+  if (opts.read) query.set('read', opts.read)
+  if (opts.uploadFailed) query.set('uploadFailed', '1')
   const q = query.toString()
   return `/sampling/requests/${encodeURIComponent(number)}${q ? `?${q}` : ''}`
 }
@@ -153,6 +163,18 @@ export function sampleHref(number: string, opts: { step?: SampleSection; round?:
 export function parseStep(raw: string | null | undefined): SampleSection | null {
   if (raw === 'History') return 'History'
   return SAMPLE_SECTIONS.find((s) => s.key === raw)?.key ?? null
+}
+/**
+ * The address for the step and round on screen (no round for the latest), keeping
+ * whatever else it carries, so a reload or a copied link opens there (24 Dec 2026).
+ */
+export function stepAddress(search: string, step: SampleSection, revision: number | null) {
+  const q = new URLSearchParams(search)
+  q.set('step', step)
+  if (revision) q.set('round', String(revision))
+  else q.delete('round')
+  const s = q.toString()
+  return s ? `?${s}` : ''
 }
 /** The round an address names by its revision; the latest when it names none or one not on the request. */
 export function roundIdFor(request: Pick<SampleRequest, 'rounds'>, revision: number | null | undefined) {
@@ -454,10 +476,11 @@ export function makingNext(round: MakingRoundView, steps = makingOf(round)) {
     const next = round.stages[i + 1]
     const kind = doable[0].kind
     return {
+      // Step done counts pieces in as it records the work, and Count in sits under More (24 Dec 2026).
       title:
-        kind === 'RECEIVE'
+        kind === 'RECEIVE' && !stepDoneNow(round, steps, i)
           ? `Count in pieces at ${name}`
-          : kind === 'WORK'
+          : kind === 'WORK' || kind === 'RECEIVE'
             ? `Record work at ${name}`
             : kind === 'SEND'
               ? `Hand pieces on to ${next?.name ?? 'the next step'}`
@@ -608,7 +631,7 @@ export function sampleFlow(
       section = 'Materials'
       targetRoundId = unreconciled.id
       title = `Reconcile material on round ${unreconciled.revision}`
-      description = 'Record used, wasted and returned quantities before the costs are finalised.'
+      description = 'Record what was used and returned before the costs are finalised.'
     } else if (leftovers(request).length) {
       section = 'Materials'
       title = 'Close out what is left in the sample store'
@@ -682,7 +705,7 @@ export function sampleFlow(
       section = 'Materials'
       targetRoundId = unreconciled.id
       title = `Reconcile material on round ${unreconciled.revision}`
-      description = 'Record used, wasted and returned quantities before preparing the handover.'
+      description = 'Record what was used and returned before preparing the handover.'
     } else if (!round.handover && !request.costFinalisedAt && leftovers(request).length) {
       // Closed out before the costs are final: a leftover used in the sample is a cost.
       section = 'Materials'
@@ -1203,7 +1226,9 @@ export const MATERIAL_KIND_LABEL: Record<MaterialKind, string> = {
 /**
  * What can be recorded against one line now, by the rules MATERIAL applies:
  * an issue up to the plan while the round is released and making has not
- * started; use, waste or a return of what the line still holds. `why` says
+ * started; use or a return of what the line still holds. Waste is not offered
+ * (LD-559): what is not returned counts as used, and the average per piece
+ * shows it; the server still takes a WASTE from an older client. `why` says
  * why nothing can, for the line's row; `needsStore` that this issue is the
  * line's first and names its store.
  */
@@ -1227,7 +1252,7 @@ export function materialActions(
   const kinds: MaterialKind[] = []
   if (!round.handover) {
     if (m.itemId && issueOpen && remaining > 0 && !m.waivedAt && !generalStore) kinds.push('ISSUE')
-    if (held > 0) kinds.push('USE', 'WASTE', 'RETURN')
+    if (held > 0) kinds.push('USE', 'RETURN')
   }
   const why = kinds.length
     ? ''
@@ -1346,7 +1371,7 @@ export type IssueRow = {
   hint: string
 }
 /** A row of the Record use window: one line holding material. */
-export type UseRow = { line: SampleMaterial; held: number; used: string; waste: string }
+export type UseRow = { line: SampleMaterial; held: number; used: string }
 /** Batch lines for POST /sampling/:id/materials, or why they cannot be saved yet. */
 type MaterialBatch = {
   lines: Array<{ materialId: string; kind: MaterialKind; qty: number; warehouseId?: string }>
@@ -1499,24 +1524,53 @@ export function usageRows(
     .filter((m) => materialActions(round, m).kinds.includes('USE'))
     .map((m) => {
       const held = materialHeld(m)
-      return { line: m, held, used: String(held), waste: '' }
+      return { line: m, held, used: String(held) }
     })
 }
-/** The Record use rows as batch lines: a use and a waste per line, nothing for a blank. */
+/** The Record use rows as batch lines: a use per line, nothing for a blank. */
 export function usageBatch(rows: UseRow[]): MaterialBatch {
   const lines: MaterialBatch['lines'] = []
   for (const r of rows) {
     const used = Number(r.used) || 0
-    const waste = Number(r.waste) || 0
-    if (round3(used + waste) > r.held + 1e-9)
+    if (round3(used) > r.held + 1e-9)
       return {
         lines: [],
         problem: `${partOf(r.line)}: no more than the ${r.held} ${unitOf(r.line)} it holds.`,
       }
     if (used > 0) lines.push({ materialId: r.line.id, kind: 'USE', qty: used })
-    if (waste > 0) lines.push({ materialId: r.line.id, kind: 'WASTE', qty: waste })
   }
   return lines.length ? { lines, problem: '' } : { lines, problem: 'Fill in what was used.' }
+}
+/**
+ * The pieces a line's use is spread over, counted as the sample cost counts
+ * them (LD-559): what the last step finished in the line's colour, or in the
+ * whole round for a line for every colour. Until making has recorded any, the
+ * pieces planned, and said so.
+ */
+export function piecesForLine(round: MakingRoundView, colour: string | null): { pieces: number; planned: boolean } {
+  const last = makingOf(round).at(-1)
+  const made = !last
+    ? 0
+    : colour?.trim()
+      ? last.cells.filter((c) => sameColour(c.colour, colour)).reduce((t, c) => t + c.done, 0)
+      : last.total.done
+  return made > 0 ? { pieces: made, planned: false } : { pieces: piecesFor(round.specification, colour), planned: true }
+}
+/** What a piece took: the quantity used over the pieces, to 3 places; none without pieces. */
+export function averagePerPiece(used: number, pieces: number): number | null {
+  return pieces > 0 && used >= 0 ? Math.round((used / pieces) * 1000) / 1000 : null
+}
+/** A line's average once this use is saved: everything it used, earlier use included, over its pieces. */
+export function averageAfterUse(line: Pick<SampleMaterial, 'usedQty'>, used: number, pieces: number): number | null {
+  return averagePerPiece(round3((+line.usedQty || 0) + used), pieces)
+}
+/** An average as the merchandiser reads it: "1.35 m/pc", or "—" without one. */
+export function averageText(avg: number | null, unit: string): string {
+  return avg === null ? '—' : `${avg} ${unit}/pc`
+}
+/** A round with waste already recorded keeps its Waste column, so old records are not hidden. */
+export function roundHasWaste(round: Pick<SampleRound, 'materials'>): boolean {
+  return round.materials.some((m) => +m.wasteQty > 0)
 }
 
 // ── Sourcing (phase 3) ────────────────────────────────────────────────────────
@@ -1682,7 +1736,7 @@ export function finaliseBlocker(request: SampleRequest) {
   }
   const held = request.rounds.find((r) => r.materials.some((m) => materialHeld(m) > 0))
   if (held)
-    return `Round ${held.revision} still holds material: record what was used, wasted or returned in Material preparation first.`
+    return `Round ${held.revision} still holds material: record what was used or returned in Material preparation first.`
   // A leftover in the sample store is not counted, so it does not hold the costs up.
   return ''
 }
@@ -2013,4 +2067,105 @@ export function lookupsCache<T>(read: () => Promise<T>, freshMs = 30_000) {
       if (held !== null) held = change(held)
     },
   }
+}
+
+/*
+ * In-house or for a client (LD-559, 24 Dec 2026). Many samples are our own
+ * development, with no buyer: a request with no buyer is in-house, as it has
+ * always been stored (customerId null). An in-house sample is made under one
+ * of our own brands, so its Brand list leaves out customers' outside brands.
+ */
+export const IN_HOUSE_LABEL = 'In-house'
+export type SampleFor = 'IN_HOUSE' | 'CLIENT'
+export type BrandChoice = { id: string; name: string; type?: BrandType }
+export function sampleForOf(customerId: string | null | undefined): SampleFor {
+  return customerId?.trim() ? 'CLIENT' : 'IN_HOUSE'
+}
+/** The brands a request may pick: our own for in-house (a brand with no type counts as ours), all of them for a client. */
+export function brandsFor(brands: BrandChoice[], sampleFor: SampleFor): BrandChoice[] {
+  return sampleFor === 'IN_HOUSE' ? brands.filter((b) => b.type !== 'CUSTOM') : brands
+}
+/** The picked brand while it is still offered; otherwise none, so Save asks for one. */
+export function keptBrand(brandId: string, brands: BrandChoice[], sampleFor: SampleFor): string {
+  return brandsFor(brands, sampleFor).some((b) => b.id === brandId) ? brandId : ''
+}
+/** What stops Save on the party: a client sample needs its buyer. */
+export function partyProblem(sampleFor: SampleFor, customerId: string): string {
+  return sampleFor === 'CLIENT' && !customerId.trim() ? 'Pick the buyer, or choose In-house.' : ''
+}
+/** What is saved for the party: an in-house sample has no buyer, buyer reference or buyer style reference. */
+export function partyFields<T extends { customerId: string | null; buyerRef: string; buyerStyleRef: string }>(
+  sampleFor: SampleFor,
+  fields: T
+): T {
+  return sampleFor === 'IN_HOUSE' ? { ...fields, customerId: null, buyerRef: '', buyerStyleRef: '' } : fields
+}
+/**
+ * What Edit request details saves for the party: the buyer fields are cleared
+ * only when a client request is switched to In-house. A request already in-house
+ * keeps its buyer reference and style reference (the tech pack reader's Fill
+ * writes the style reference), so an unrelated edit never drops them.
+ */
+export function partyEdits<T extends { customerId: string | null; buyerRef: string; buyerStyleRef: string }>(
+  savedCustomerId: string | null,
+  sampleFor: SampleFor,
+  fields: T
+): T {
+  if (sampleFor === 'CLIENT') return fields
+  return sampleForOf(savedCustomerId) === 'CLIENT' ? partyFields('IN_HOUSE', fields) : { ...fields, customerId: null }
+}
+/**
+ * The brands Edit request details offers. The saved brand stays offered when it
+ * cannot change (a style is set, or the request is released) or the request was
+ * already in-house; otherwise an in-house request offers our own brands only.
+ */
+export function editBrands(brands: BrandChoice[], sampleFor: SampleFor, saved: { id: string; keep: boolean }): BrandChoice[] {
+  const offered = brandsFor(brands, sampleFor)
+  return saved.keep && !offered.some((b) => b.id === saved.id)
+    ? [...offered, ...brands.filter((b) => b.id === saved.id)]
+    : offered
+}
+/** The brand after Sample for changes in Edit request details: kept while offered, else the saved one where it stays, else none (Save then asks). */
+export function editBrandAfter(brandId: string, brands: BrandChoice[], sampleFor: SampleFor, saved: { id: string; keep: boolean }): string {
+  if (editBrands(brands, sampleFor, saved).some((b) => b.id === brandId)) return brandId
+  return saved.keep ? saved.id : ''
+}
+
+/*
+ * The tech pack window, from scratch (LD-559, 24 Dec 2026). Construction is the
+ * specification's, so it can be changed in the tech pack only where the save
+ * cannot clash with anything: a draft round, by someone who may edit samples,
+ * with no unsaved specification changes open in the workspace behind.
+ */
+/** Why construction cannot be changed in the tech pack; null when it can. */
+export function constructionLock(o: { canEdit: boolean; roundState: string; revision: number; specHeld: boolean }): string | null {
+  if (!o.canEdit) return 'Changing construction needs the right to edit samples.'
+  if (o.roundState !== 'DRAFT') return `Fixed for round ${o.revision}; start a new round to change it.`
+  if (o.specHeld) return 'Save or discard the specification first.'
+  return null
+}
+/**
+ * Whether construction typed in the tech pack differs from the specification's:
+ * every row as the specification keeps it (a new round starts with rows that
+ * name only an area), and the notes as typed.
+ */
+export function constructionEdited(
+  typed: { rows: SampleConstructionRow[]; notes: string },
+  saved: { rows: SampleConstructionRow[]; notes: string }
+): boolean {
+  return (
+    typed.notes !== saved.notes ||
+    typed.rows.length !== saved.rows.length ||
+    typed.rows.some((r, i) => {
+      const s = saved.rows[i]
+      return r.area !== s.area || r.seam !== s.seam || r.spi !== s.spi || r.finish !== s.finish || r.notes !== s.notes
+    })
+  )
+}
+/** The part of the specification each fed-from-elsewhere tech pack section is changed in. */
+export const SPEC_PART_OF: Record<'construction' | 'materials' | 'colourways' | 'measurements', SpecTab> = {
+  construction: 'style',
+  materials: 'materials',
+  colourways: 'style',
+  measurements: 'measurements',
 }

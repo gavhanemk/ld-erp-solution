@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { qtyProblem } from '@ld-erp/shared'
 import { QtyProblem } from '@/components/ui/QtyProblem'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
@@ -358,11 +359,7 @@ export function ManufacturingOrderDetailDialog({
   }, Boolean(moId))
   useEffect(() => {
     if (!moId) return
-    const previous = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = previous
-    }
+    return lockBodyScroll()
   }, [moId])
 
   const refresh = async (msg: string) => {

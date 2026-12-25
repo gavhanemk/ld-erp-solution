@@ -1,5 +1,6 @@
 'use client'
 
+import { lockBodyScroll } from '@/lib/scrollLock'
 import { Component, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, ArrowLeft, Check, FileSearch, Loader2, RotateCw, X } from 'lucide-react'
@@ -99,11 +100,7 @@ function PreviewWindow<T>({
   useDialogFocus(cardRef)
   // The page behind stays put while the preview is up.
   useEffect(() => {
-    const before = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    return () => {
-      document.body.style.overflow = before
-    }
+    return lockBodyScroll()
   }, [])
 
   const ready = Boolean(header) && !drawError

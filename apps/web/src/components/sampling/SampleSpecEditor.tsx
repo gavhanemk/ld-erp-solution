@@ -67,6 +67,8 @@ export function SampleSpecEditor({
   bomsById = {},
   makeBom,
   saveBoms,
+  reveal = null,
+  onRevealed,
 }: {
   /** A round of typed lines made into Masters BOMs (MAKE_SAMPLE_BOM); the saved specification back. */
   makeBom?: () => Promise<SampleSpecification | null>
@@ -96,6 +98,14 @@ export function SampleSpecEditor({
   hasBuyer: boolean
   /** The materials the round's own lines name that are still in use (roundItems). */
   roundItems: SampleItemOption[]
+  /**
+   * A part to open from outside (LD-559: the tech pack's Open Specification buttons): whenever one is
+   * set, including as the editor opens (it may be opened for the round just switched to), that part
+   * unfolds and scrolls into view, and `onRevealed` says it was shown so the page lets it go. A reveal
+   * is never kept, so an editor reopened after a save cannot show an old one again.
+   */
+  reveal?: { key: SpecTab; n: number } | null
+  onRevealed?: () => void
   /**
    * Materials found or added from a line, kept with the page's lists so they
    * stay offered when the editor opens again (a style change, another round,
@@ -173,6 +183,16 @@ export function SampleSpecEditor({
   useEffect(() => {
     if (!gaps.length) setReleaseNote('')
   }, [gaps.length])
+
+  useEffect(() => {
+    if (!reveal) return
+    const key = reveal.key
+    setOpen((was) => new Set([...was, key]))
+    // After the part has unfolded, as tryRelease does below; not cancelled when the page lets the reveal go.
+    setTimeout(() => partRefs.current[key]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+    onRevealed?.()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- onRevealed is the page's own inline closure
+  }, [reveal])
 
   const [confirming, setConfirming] = useState(false)
   const tryRelease = () => {

@@ -54,6 +54,37 @@ export interface AttachmentsBoxHandle {
 const MAX_FILE_MB = 50
 const MAX_FILES = 5
 
+/**
+ * The first two of a file's three steps, for a record that is already saved:
+ * ask `${basePath}/${recordId}/attachments/upload-url` for the one-use link
+ * (`body` is sent with the name and size), then PUT the file to it. What comes
+ * back is what the third step files. Written once so the box and a window that
+ * sends a file of its own (a sample's tech pack, LD-559) cannot drift apart.
+ */
+export async function sendRecordFile(
+  basePath: string,
+  recordId: string,
+  file: File,
+  body?: Record<string, unknown>
+): Promise<{ fileName: string; storagePath: string }> {
+  const signed = await api.post<{ data: { uploadUrl: string; storagePath: string } }>(
+    `${basePath}/${recordId}/attachments/upload-url`,
+    { fileName: file.name, sizeBytes: file.size, ...body }
+  )
+
+  // The token is in the URL's query string, which is the whole
+  // authorisation. No header, and deliberately not our own API token.
+  const put = await fetch(signed.data.uploadUrl, {
+    method: 'PUT',
+    headers: { 'Content-Type': file.type || 'application/octet-stream' },
+    body: file,
+  })
+  if (!put.ok) {
+    throw new Error(`${file.name} could not be sent. Check your connection and try again.`)
+  }
+  return { fileName: file.name, storagePath: signed.data.storagePath }
+}
+
 export const AttachmentsBox = forwardRef<
   AttachmentsBoxHandle,
   {
@@ -212,26 +243,11 @@ export const AttachmentsBox = forwardRef<
   }, [basePath, recordId])
 
   const uploadOne = async (file: File, id: string): Promise<Attachment | void> => {
-    const signed = await api.post<{ data: { uploadUrl: string; storagePath: string } }>(
-      `${basePath}/${id}/attachments/upload-url`,
-      { fileName: file.name, sizeBytes: file.size, ...uploadBody }
-    )
-
-    // The token is in the URL's query string, which is the whole
-    // authorisation. No header, and deliberately not our own API token.
-    const put = await fetch(signed.data.uploadUrl, {
-      method: 'PUT',
-      headers: { 'Content-Type': file.type || 'application/octet-stream' },
-      body: file,
-    })
-    if (!put.ok) {
-      throw new Error(`${file.name} could not be sent. Check your connection and try again.`)
-    }
-
-    if (register) return register(id, { fileName: file.name, storagePath: signed.data.storagePath })
+    const sent = await sendRecordFile(basePath, id, file, uploadBody)
+    if (register) return register(id, sent)
     const saved = await api.post<{ data: Attachment }>(`${basePath}/${id}/attachments`, {
-      fileName: file.name,
-      storagePath: signed.data.storagePath,
+      fileName: sent.fileName,
+      storagePath: sent.storagePath,
       ...extraBody,
     })
     return saved.data

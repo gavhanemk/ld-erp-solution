@@ -94,6 +94,7 @@ export function TechPackReadWindow({
   request,
   file,
   held,
+  startNow = false,
   onFilled,
   onClose,
 }: {
@@ -101,6 +102,11 @@ export function TechPackReadWindow({
   file: SampleAttachment
   /** Why the specification cannot take a Fill yet: unsaved changes in its editor, which a Fill would write over. */
   held: string
+  /**
+   * Opened from the New sample request window (LD-559): when opening finds no kept read of the file, Read runs once
+   * without a press. A kept read is shown, never read again; a look-up that failed starts nothing.
+   */
+  startNow?: boolean
   /** The request Fill answered with, for the page to show. */
   onFilled: (request: SampleRequest) => void
   onClose: () => void
@@ -224,6 +230,17 @@ export function TechPackReadWindow({
       if (live.current) setPhase('idle')
     }
   }
+
+  // Opened from the New sample request window: when its first opening ends with the server saying there is no kept
+  // read, Read runs once, as if pressed. The ref is spent at that moment, so a re-render, a refreshed request or a
+  // later Open again never reads a second time; `running` still stops a press that lands in the same moment.
+  const autoRead = useRef(startNow)
+  useEffect(() => {
+    if (!autoRead.current || phase !== 'idle') return
+    autoRead.current = false
+    if (notRead && !read) void readNow()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the first opening ends
+  }, [phase])
 
   const fillNow = async () => {
     if (running.current || !read || !plan || plan.frozen || held || filled || !ticked.size) return
