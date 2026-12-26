@@ -152,6 +152,8 @@ interface PlanRow {
   styleName: string | null
   required: number
   inStock: number
+  /** Of inStock's own total, how much another order has already asked for (pending, not yet approved). */
+  claimedElsewhere: number
   requested: number
   toRequest: number
   short: number
@@ -1167,7 +1169,14 @@ export function ManufacturingOrderDetailDialog({
                                                 <td className="text-right text-xs tabular-nums">
                                                   {qty(r.required)} {r.item.uom ?? ''}
                                                 </td>
-                                                <td className="text-right text-xs tabular-nums">{qty(r.inStock)}</td>
+                                                <td className="text-right text-xs tabular-nums">
+                                                  {qty(r.inStock)}
+                                                  {r.claimedElsewhere > 0 && (
+                                                    <span className="warn-text ml-1 text-[10px]" title={`${qty(r.claimedElsewhere)} ${r.item.uom ?? ''} of this is already asked for on another order, not yet approved — so it may not stay free`}>
+                                                      ⚠
+                                                    </span>
+                                                  )}
+                                                </td>
                                                 <td className="text-right text-xs tabular-nums">{r.requested > 0 ? qty(r.requested) : '—'}</td>
                                                 <td className={`text-right text-xs tabular-nums ${r.issued > 0 && r.issued >= r.required - 1e-9 ? 'text-primary' : ''}`} title={r.required > 0 ? `${Math.round((r.issued / r.required) * 100)}% of what is needed` : undefined}>
                                                   {r.issued > 0 ? qty(r.issued) : '—'}
