@@ -31,6 +31,7 @@ import { assertNotCancelling } from '../services/orderCancel.service'
 import { moChanges, moHistory, orderJourney } from '../services/moHistory.service'
 import { laySchema, previewLay, saveLay, undoLay } from '../services/sticker/lay.service'
 import { assertNoRollsOnFloor } from '../services/sticker/custody.service'
+import { assertNoMaterialPending } from '../services/materialReady.service'
 import { binMo, binnedMos, deleteMoForGood, restoreMo, undoCancelMo } from '../services/moBin.service'
 import { applyTagRule, ownBrandOrder } from '../services/garment.service'
 import { bomFiguresFor, COLOUR_FIGURES } from '../lib/bomColours'
@@ -1646,6 +1647,8 @@ export async function closeMo(tx: Prisma.TransactionClient, id: string, userId: 
   const before = await tx.manufacturingOrder.findUnique({ where: { id }, include: moInclude })
   if (!before) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
   if (before.status === 'CLOSED') throw new AppError(`${before.moNumber} is already closed`, 409, 'ALREADY_CLOSED')
+  // Work allowed ahead of its material (Material pending) is issued for first (26 Dec 2026, the owner).
+  await assertNoMaterialPending(tx, before.id, before.moNumber)
   // Rolls issued for it and still on the floor (docs/16 E32) come back, are laid or are declared waste first.
   await assertNoRollsOnFloor(tx, { moId: before.id }, before.moNumber)
   // What is still asked of the store for it is no longer wanted: those
@@ -1699,6 +1702,8 @@ export async function completeShortMo(tx: Prisma.TransactionClient, id: string, 
   if (before.status === 'DRAFT' || before.status === 'CLOSED' || before.status === 'COMPLETED') {
     throw new AppError(`${before.moNumber} is ${before.status.toLowerCase()}, so it cannot be completed short`, 409, 'NOT_OPEN')
   }
+  // Work allowed ahead of its material (Material pending) is issued for first (26 Dec 2026, the owner).
+  await assertNoMaterialPending(tx, before.id, before.moNumber, 'completed short')
   if (before.totalPackedQty <= 0) {
     throw new AppError(`Nothing is packed on ${before.moNumber} yet. Close it instead if it is called off.`, 409, 'NOTHING_PACKED')
   }

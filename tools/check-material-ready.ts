@@ -258,6 +258,43 @@ async function workChecks(tx: Tx, moId: string) {
   })
 }
 
+/** Closing (Task 5): refused while Material pending is open. */
+async function closeChecks(tx: Tx, moId: string) {
+  const floor = await import('../apps/api/src/services/floor.service')
+  const prod = await import('../apps/api/src/routes/production.routes')
+  const user = await tx.user.findFirstOrThrow({ where: { email: 'test.admin@ldcm.test' }, select: { id: true } })
+  const stitching = await tx.mOStep.findFirstOrThrow({ where: { moId, name: 'Stitching' }, select: { id: true } })
+  const card = await tx.processTransfer.findFirstOrThrow({ where: { transferNumber: 'FUS/2627-MO0001/01' }, include: { lines: true } })
+  const mr3 = await tx.materialRequisition.findFirstOrThrow({ where: { mrNumber: 'MR-2627-0003' }, include: { lines: { include: { item: true } } } })
+  const codeOf = async (run: () => Promise<unknown>) => {
+    await tx.$executeRawUnsafe('SAVEPOINT sp_close')
+    try {
+      await run()
+      await tx.$executeRawUnsafe('RELEASE SAVEPOINT sp_close')
+      return { code: 'DONE', message: '' }
+    } catch (e) {
+      await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sp_close')
+      return { code: (e as { code?: string }).code ?? 'ERR', message: (e as Error).message }
+    }
+  }
+  await scenario(tx, 'closing', async () => {
+    // Everything issued but the wash care; 15 pcs allowed without it.
+    for (const l of mr3.lines) await tx.materialRequisitionLine.update({ where: { id: l.id }, data: { issuedQty: l.item.code === 'RAW-001' ? 0 : l.requestedQty } })
+    const b = card.lines[0]
+    await floor.receive(tx, card.id, floor.receiveSchema.parse({ lines: [{ lineId: b.id, qty: b.dispatchedQty }] }), user.id, { mayApprove: true })
+    await floor.recordWork(tx, moId, stitching.id, floor.workSchema.parse({ lines: [{ bundleId: b.bundleId, done: 15 }], materialReason: 'Store closed today' }), user.id, { mayApprove: true })
+    const close = await codeOf(() => prod.closeMo(tx, moId, user.id, 'Called off (check)'))
+    check('Close with wash care pending: refused MATERIAL_PENDING', close.code === 'MATERIAL_PENDING', close)
+    check('… "cannot be closed: material is pending at Stitching — WASH CARE, 15 … short (allowed by …: "Store closed today"). Issue it on MR-2627-0003 first."', /cannot be closed: material is pending at Stitching — WASH CARE, 15 \S* ?short \(allowed by .+ on \d+ \w+: "Store closed today"\)\. Issue it on MR-2627-0003 first\./i.test(close.message), close.message)
+    const short = await codeOf(() => prod.completeShortMo(tx, moId, user.id, 'Finishing short (check)'))
+    check('Complete short: refused the same', short.code === 'MATERIAL_PENDING' && /cannot be completed short/.test(short.message), short)
+    const wash = mr3.lines.find((l) => l.item.code === 'RAW-001')!
+    await tx.materialRequisitionLine.update({ where: { id: wash.id }, data: { issuedQty: wash.requestedQty } })
+    const after = await codeOf(() => prod.closeMo(tx, moId, user.id, 'Called off (check)'))
+    check('the wash care issued: Close is no longer stopped by material', after.code !== 'MATERIAL_PENDING', after)
+  })
+}
+
 async function database() {
   const { prisma } = await import('../packages/database/src/index')
   const [{ db }] = await prisma.$queryRaw<{ db: string }[]>`SELECT current_database() AS db`
@@ -289,6 +326,7 @@ async function database() {
 
         await readyChecks(tx, mo.id, bomId)
         await workChecks(tx, mo.id)
+        await closeChecks(tx, mo.id)
         throw ROLLBACK
       },
       { timeout: 300_000, maxWait: 30_000 },

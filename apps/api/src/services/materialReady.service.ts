@@ -462,6 +462,27 @@ export async function syncMaterialPending(tx: Tx, moId: string | null | undefine
   return done.length
 }
 
+/**
+ * An order cannot be closed, nor completed short, while Material pending is open (26 Dec 2026, the owner): each
+ * allowance named with its stage, item, how much is short, who allowed it and why, and the requisition to issue.
+ */
+export async function assertNoMaterialPending(tx: Tx, moId: string, moNumber: string, doing: 'closed' | 'completed short' = 'closed') {
+  await syncMaterialPending(tx, moId)
+  const ready = await materialReady(tx, moId)
+  if (!ready.pendingOpen) return
+  const day = (d: Date) => d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' })
+  const parts = ready.stages.flatMap((s) =>
+    s.pending.map((p) => {
+      const it = [s.inHouse, ...s.units].flatMap((x) => x.items).find((i) => i.itemId === p.itemId)
+      const unit = it?.unit ? ` ${it.unit}` : ''
+      const mrs = it?.mrNumbers.length ? ` Issue it on ${it.mrNumbers.join(', ')} first.` : ' Raise and issue its requisition first.'
+      const who = p.allowedBy ? `allowed by ${p.allowedBy} on ${day(p.createdAt)}: "${p.reason}"` : `${p.reason}, on ${day(p.createdAt)}`
+      return `${s.name} — ${p.itemName}, ${r3(p.shortQty)}${unit} short (${who}).${mrs}`
+    }),
+  )
+  throw new AppError(`${moNumber} cannot be ${doing}: material is pending at ${parts.join(' · ')}`, 409, 'MATERIAL_PENDING')
+}
+
 /** The allowances still open on an order, as its stages show them. */
 export async function openPending(db: Db, moId: string) {
   return (await materialReady(db, moId)).stages.flatMap((s) => s.pending.map((p) => ({ ...p, stage: s.name })))
