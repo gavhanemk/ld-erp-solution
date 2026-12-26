@@ -22,6 +22,7 @@ import { assertNotCancelling, soOfMo } from '../services/orderCancel.service'
 import { createNoteSchema } from '../schemas/purchase-note.schemas'
 import * as customerMaterialImport from '../services/customerMaterialImport.service'
 import * as openingStock from '../services/openingStock.service'
+import * as countSheet from '../services/openingCountSheet.service'
 import * as openingControl from '../services/openingControl.service'
 import * as processStock from '../services/processStock.service'
 import { processLadder } from '../services/processFloor.service'
@@ -8639,6 +8640,57 @@ router.get('/opening-stock/lines/:id/packages', requirePermission(MODULE, 'view'
  * lines, so it is checked and brought in exactly as an upload is. Without
  * confirm it only checks; with it, everything goes in at once or nothing.
  */
+/*
+ * The count sheet for raw materials (26 Dec 2026, the owner's 12 points): the items to load by category (or one
+ * search), the Excel count sheet to fill offline and its upload checked row by row, and drafts on the server.
+ * None of these moves stock: the lines are saved through the entry below, as every entry is.
+ */
+const idList = (v: unknown) => String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 200)
+router.get('/opening-stock/count-items', requirePermission(MODULE, 'create'), async (req, res) => {
+  res.json({ success: true, data: await countSheet.countItems({ categoryIds: idList(req.query.categoryIds), q: typeof req.query.q === 'string' ? req.query.q : null, ids: idList(req.query.ids) }) })
+})
+router.get('/opening-stock/count-sheet', requirePermission(MODULE, 'create'), async (req, res) => {
+  const store = typeof req.query.storeId === 'string' && req.query.storeId ? await prisma.warehouse.findUnique({ where: { id: req.query.storeId }, select: { name: true } }) : null
+  const { items } = await countSheet.countItems({ categoryIds: idList(req.query.categoryIds) })
+  const file = await countSheet.buildCountSheet(items, store?.name ?? '')
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  res.setHeader('Content-Disposition', `attachment; filename="Opening stock count sheet ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.xlsx"`)
+  res.send(file)
+})
+// The sheet of exactly the rows picked on screen (26 Dec 2026): their ids in the body, too many for an address.
+router.post('/opening-stock/count-sheet', requirePermission(MODULE, 'create'), async (req, res) => {
+  const { ids, storeId } = zod.object({ ids: zod.array(zod.string().min(1).max(40)).min(1).max(5000), storeId: zod.string().max(40).optional() }).parse(req.body)
+  const store = storeId ? await prisma.warehouse.findUnique({ where: { id: storeId }, select: { name: true } }) : null
+  const { items } = await countSheet.countItems({ ids })
+  const file = await countSheet.buildCountSheet(items, store?.name ?? '')
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  res.setHeader('Content-Disposition', `attachment; filename="Opening stock count sheet ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.xlsx"`)
+  res.send(file)
+})
+router.post('/opening-stock/count-sheet/check', requirePermission(MODULE, 'create'), async (req, res) => {
+  const { file } = zod.object({ file: zod.string().min(10).max(20_000_000), fileName: zod.string().max(200).optional() }).parse(req.body)
+  res.json({ success: true, data: await countSheet.checkCountSheet(Buffer.from(file, 'base64')) })
+})
+const draftBody = zod.object({ kind: zod.enum(['RM']), data: zod.record(zod.string(), zod.unknown()) })
+router.get('/opening-stock/drafts', requirePermission(MODULE, 'create'), async (req, res) => {
+  res.json({ success: true, data: await countSheet.listDrafts(String(req.query.kind ?? 'RM')) })
+})
+router.post('/opening-stock/drafts', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { kind, data } = draftBody.parse(req.body)
+  res.status(201).json({ success: true, data: await countSheet.createDraft(kind, data, req.user?.id ?? null) })
+})
+router.get('/opening-stock/drafts/:id', requirePermission(MODULE, 'create'), async (req, res) => {
+  res.json({ success: true, data: await countSheet.getDraft(req.params.id) })
+})
+router.put('/opening-stock/drafts/:id', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { data, version } = zod.object({ data: zod.record(zod.string(), zod.unknown()), version: zod.number().int().min(1) }).parse(req.body)
+  res.json({ success: true, data: await countSheet.saveDraft(req.params.id, data, version, req.user?.id ?? null) })
+})
+router.delete('/opening-stock/drafts/:id', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  await countSheet.closeDraft(req.params.id, req.user?.id ?? null)
+  res.json({ success: true, message: 'Draft thrown away.' })
+})
+
 const openingEntryLine = zod.object({ pack: packInputSchema.nullish() }).catchall(zod.union([zod.string().max(300), zod.number(), zod.null()]))
 
 const openingEntryBody = zod.object({
@@ -8648,22 +8700,45 @@ const openingEntryBody = zod.object({
   /** The names the screen gives its boxes, for the problems. */
   labels: zod.record(zod.string(), zod.string().max(60)).optional(),
   notes: zod.string().max(500).nullish(),
-  lines: zod.array(openingEntryLine).min(1, 'Add at least one line').max(openingStock.MAX_ROWS),
+  lines: zod.array(openingEntryLine).max(openingStock.MAX_ROWS),
+  /** Counted, none found (the count sheet, 26 Dec 2026): a line of nought each, no stock. */
+  zeros: zod.array(zod.object({ code: zod.string().min(1).max(80), location: zod.string().min(1).max(120), date: zod.string().min(1).max(20) })).max(openingStock.MAX_ROWS).optional(),
+  /** The uploaded count sheet's fingerprint: the same file is not saved twice. */
+  fileHash: zod.string().min(16).max(128).optional(),
+  /** The draft on the server it was typed in: closed once it is saved. */
+  draftId: zod.string().min(1).max(40).optional(),
 })
 router.post('/opening-stock/entry', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const { lines, notes, confirm, kind, requestKey, labels } = openingEntryBody.parse(req.body)
+  const { lines, notes, confirm, kind, requestKey, labels, zeros, fileHash, draftId } = openingEntryBody.parse(req.body)
+  if (!lines.length && !zeros?.length) throw new AppError('Add at least one line', 400, 'NO_LINES')
   const again = confirm ? await openingStock.savedFor(requestKey) : null
   if (again) {
     res.json({ success: true, message: `${again.number}: already saved — nothing posted twice.`, data: again })
     return
   }
-  const resolved = await openingStock.planImport(openingStock.rowsFromEntry(lines), { rowWord: 'line', kind, labels: labels as Record<string, string> | undefined })
+  const resolved = lines.length ? await openingStock.planImport(openingStock.rowsFromEntry(lines), { rowWord: 'line', kind, labels: labels as Record<string, string> | undefined }) : []
+  // More added to stock already counted in that store, on purpose: why, by line (rows are numbered from 1).
+  const addMore = new Map(lines.flatMap((l, i) => (typeof l.addMore === 'string' && l.addMore.trim() ? [[i + 1, l.addMore.trim()] as [number, string]] : [])))
+  await openingStock.refuseCountedAgain(resolved, addMore)
+  const z = await openingStock.resolveZeros(zeros ?? [])
   const summary = openingStock.summarise(resolved)
   if (!confirm) {
-    res.json({ success: true, data: { summary, rows: resolved.map((r) => r.plan) } })
+    res.json({ success: true, data: { summary, rows: resolved.map((r) => r.plan), zeros: z.zeros.length, zeroProblems: z.problems } })
     return
   }
-  const done = await openingStock.runImport(resolved, { fileName: null, notes, userId: req.user?.id ?? null, kind: kind ?? null, requestKey: requestKey ?? null })
+  if (z.problems.length) throw new AppError(`Some lines counted as nought have problems: ${z.problems.slice(0, 3).join(' ')}`, 400, 'ZERO_PROBLEMS')
+  const done = await openingStock.runImport(resolved, {
+    fileName: null,
+    notes,
+    userId: req.user?.id ?? null,
+    kind: kind ?? null,
+    requestKey: requestKey ?? null,
+    zeros: z.zeros,
+    addMore,
+    fileHash: fileHash ?? null,
+  })
+  // Typed in a draft on the server: it is done now.
+  if (draftId) await prisma.openingStockDraft.updateMany({ where: { id: draftId, closedAt: null }, data: { closedAt: new Date(), openingStockId: done.id, updatedById: req.user?.id ?? null } })
   await writeAuditLog(req, {
     module: MODULE,
     action: 'CREATE',

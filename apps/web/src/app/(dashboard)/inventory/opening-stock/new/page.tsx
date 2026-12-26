@@ -1,6 +1,6 @@
 'use client'
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from 'react'
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Link from 'next/link'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { AlertCircle, ArrowLeft, ArrowRight, CheckCircle2, ClipboardList, FileSpreadsheet, Loader2, Printer, RotateCcw } from 'lucide-react'
@@ -15,6 +15,7 @@ import { packInputOf } from '@/components/packages/PackagingEditor'
 import { Banner, ChoiceCard, DoneCard, FormField, PageHead, Panel, StatTile, Stats } from '@/components/inventory/opening/Frame'
 import { Section } from '@/components/purchase/Section'
 import { StickersReady } from '@/components/packages/StickersReady'
+import { CountSheet, emptySheet, sheetLines, type SheetState } from '@/components/inventory/opening/CountSheet'
 
 /*
  * Inventory → Opening Stock → Add Opening Stock: a guided entry, one kind at
@@ -51,7 +52,18 @@ interface Draft {
   customerId?: string
   garments: Garment[]
   materials: Material[]
+  /** Raw materials (26 Dec 2026): the count sheet, a row per stock code. */
+  sheet?: SheetState
   savedAt: number
+}
+/** A raw-material count in progress, on the server: who changed it last, and how far it has got. */
+interface OpenDraft {
+  id: string
+  by: string | null
+  startedBy: string | null
+  updatedAt: string
+  rows: number
+  entered: number
 }
 interface PlanRow {
   row: number
@@ -104,9 +116,12 @@ const fresh = (kind: Kind): Draft => ({
   customerId: '',
   garments: [],
   materials: [],
+  ...(kind === 'RM' ? { sheet: emptySheet() } : {}),
   savedAt: 0,
 })
 const readDraft = (k: Kind): Draft | null => {
+  // Raw materials are kept on the server (26 Dec 2026), not on this computer.
+  if (k === 'RM') return null
   try {
     const raw = localStorage.getItem(DRAFT(k))
     const d = raw ? (JSON.parse(raw) as Draft) : null
@@ -196,6 +211,17 @@ function AddOpeningStock() {
   const [keptAt, setKeptAt] = useState<number | null>(null)
   const [printing, setPrinting] = useState(false)
   const mayAdd = can('inventory', 'create')
+  // Raw materials: the count kept on the server as it is typed (26 Dec 2026), so it is not lost with one computer and
+  // anyone who may enter opening stock can carry it on. Its version is read in a ref: saves follow one another.
+  const [serverDraft, setServerDraftState] = useState<{ id: string; version: number } | null>(null)
+  const serverRef = useRef<{ id: string; version: number } | null>(null)
+  const setServerDraft = (v: { id: string; version: number } | null) => {
+    serverRef.current = v
+    setServerDraftState(v)
+  }
+  const [openDrafts, setOpenDrafts] = useState<OpenDraft[] | null>(null)
+  const [draftStopped, setDraftStopped] = useState(false)
+  const draftSaving = useRef(false)
 
   const loadOptions = useCallback(async () => {
     try {
@@ -224,9 +250,41 @@ function AddOpeningStock() {
     setProblems(new Map())
     setSaved(null)
     setError(null)
+    setServerDraft(null)
+    setDraftStopped(false)
+    setOpenDrafts(null)
+    if (kind === 'RM')
+      void api
+        .get<{ data: OpenDraft[] }>('/inventory/opening-stock/drafts?kind=RM')
+        .then((r) => setOpenDrafts(r.data))
+        .catch(() => setOpenDrafts([]))
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setServerDraft is this component's own
   }, [kind])
   useEffect(() => {
     if (!draft || step === 'saved') return
+    if (draft.kind === 'RM') {
+      // On the server, about a second after typing stops; one save at a time, each over the version it read.
+      if (draftStopped || !draft.sheet?.rows.length) return
+      const t = setTimeout(async () => {
+        while (draftSaving.current) await new Promise((r) => setTimeout(r, 150))
+        draftSaving.current = true
+        const data = { ...draft, savedAt: Date.now() }
+        try {
+          const had = serverRef.current
+          const r = had
+            ? await api.put<{ data: { id: string; version: number } }>(`/inventory/opening-stock/drafts/${had.id}`, { data, version: had.version })
+            : await api.post<{ data: { id: string; version: number } }>('/inventory/opening-stock/drafts', { kind: 'RM', data })
+          setServerDraft({ id: r.data.id, version: r.data.version })
+          setKeptAt(Date.now())
+        } catch (err) {
+          setDraftStopped(true)
+          setError(err instanceof ApiError ? `${err.message} Until then this count is not kept.` : 'Could not keep the draft on the server.')
+        } finally {
+          draftSaving.current = false
+        }
+      }, 1000)
+      return () => clearTimeout(t)
+    }
     const t = setTimeout(() => {
       try {
         // Everything removed: nothing is kept, so nothing comes back as an unsaved entry.
@@ -258,7 +316,18 @@ function AddOpeningStock() {
     const lines: EntryLine[] = []
     const refs: Array<{ key: string; label: string; style?: string; colour?: string }> = []
     let value = 0
-    if (!draft || !options) return { lines, refs, value, pieces: 0 }
+    const none = { zeros: [] as Array<{ code: string; location: string; date: string }>, entered: 0, total: 0 }
+    if (!draft || !options) return { lines, refs, value, pieces: 0, ...none }
+    if (draft.kind === 'RM') {
+      const sheetOut = sheetLines(draft.sheet ?? emptySheet(), {
+        date: draft.date,
+        status: draft.status,
+        storeId: draft.storeId,
+        storeName: (id) => options.stores.find((x) => x.id === id)?.name ?? '',
+        customer: draft.customerId ?? '',
+      })
+      return { lines: sheetOut.lines as EntryLine[], refs: sheetOut.refs, value: sheetOut.value, pieces: 0, zeros: sheetOut.zeros, entered: sheetOut.entered, total: sheetOut.total }
+    }
     // A fixed asset may be at a department: its place is kept as "dept:<id>".
     const storeName = draft.storeId.startsWith('dept:')
       ? (options.departments?.find((d) => `dept:${d.id}` === draft.storeId)?.name ?? '')
@@ -268,7 +337,7 @@ function AddOpeningStock() {
     const base = { date: draft.date, status: draft.status, ...(customer ? { customer } : {}) }
     const rateOf = (r: string) => (customer ? '' : r)
     let pieces = 0
-    for (const g of draft.kind === 'RM' ? [] : draft.garments) {
+    for (const g of draft.garments) {
       const st = options.styles.find((x) => x.id === g.styleId)
       if (!st) continue
       const process = draft.kind === 'SFG' ? (options.processes.find((p) => p.id === g.processId) ?? st.route?.find((p) => p.id === g.processId)) : null
@@ -298,7 +367,7 @@ function AddOpeningStock() {
         }
       }
     }
-    for (const m of draft.kind === 'RM' || draft.kind === 'FA' ? draft.materials : []) {
+    for (const m of draft.kind === 'FA' ? draft.materials : []) {
       const it = options.items.find((x) => x.id === m.itemId)
       if (!it) continue
       const asset = draft.kind === 'FA'
@@ -333,19 +402,26 @@ function AddOpeningStock() {
         refs.push({ key: l.key, label: `${it.code}${l.lot.trim() ? ` lot ${l.lot.trim()}` : ''}${l.bundle.trim() ? ` · ${l.bundle.trim()}` : ''}` })
       }
     }
-    return { lines, refs, value, pieces }
+    return { lines, refs, value, pieces, ...none }
   }, [draft, options])
 
   const review = async () => {
     if (!draft) return
     if (draft.kind !== 'SFG' && !draft.storeId) return setError(draft.kind === 'FA' ? 'Pick where the assets are: a store or a department.' : 'Pick the store the stock is in.')
-    if (!built.lines.length) {
-      return setError(draft.kind === 'RM' ? 'Enter a quantity for at least one lot or roll.' : 'Enter pieces for at least one colour and size.')
+    if (!built.lines.length && !built.zeros.length) {
+      return setError(draft.kind === 'RM' ? 'Enter a count on at least one row. A blank row is not counted; type 0 for counted, none found.' : 'Enter pieces for at least one colour and size.')
     }
     setBusy(true)
     setError(null)
     try {
-      const res = await api.post<{ data: { rows: PlanRow[] } }>('/inventory/opening-stock/entry', { lines: built.lines, kind: draft.kind, labels: LABELS[draft.kind], notes: draft.notes })
+      const res = await api.post<{ data: { rows: PlanRow[]; zeroProblems?: string[] } }>('/inventory/opening-stock/entry', {
+        lines: built.lines,
+        kind: draft.kind,
+        labels: LABELS[draft.kind],
+        notes: draft.notes,
+        ...(built.zeros.length ? { zeros: built.zeros } : {}),
+      })
+      if (res.data.zeroProblems?.length) return setError(res.data.zeroProblems.join(' '))
       const byKey = new Map<string, string[]>()
       for (const r of res.data.rows) {
         const ref = built.refs[r.row - 1]
@@ -374,8 +450,13 @@ function AddOpeningStock() {
         notes: draft.notes,
         confirm: true,
         requestKey: draft.requestKey,
+        ...(built.zeros.length ? { zeros: built.zeros } : {}),
+        ...(draft.sheet?.fileHash ? { fileHash: draft.sheet.fileHash } : {}),
+        ...(serverRef.current ? { draftId: serverRef.current.id } : {}),
       })
       dropDraft(draft.kind)
+      // Saved: the server closed its draft.
+      setServerDraft(null)
       setSaved({ ...res.data, message: res.message, value: built.value, customer: customerName })
       setStep('saved')
       // Stickers made as it came in: here they are to print.
@@ -388,8 +469,27 @@ function AddOpeningStock() {
     }
   }
 
+  /** A raw-material count in progress, carried on from where it was left (by anyone). */
+  const continueDraft = async (id: string) => {
+    setError(null)
+    try {
+      const r = await api.get<{ data: { id: string; version: number; data: Draft } }>(`/inventory/opening-stock/drafts/${id}`)
+      setDraft({ ...fresh('RM'), ...r.data.data, kind: 'RM' })
+      setServerDraft({ id: r.data.id, version: r.data.version })
+      setOpenDrafts(null)
+      setDraftStopped(false)
+      setKeptAt(Date.now())
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not open the draft.')
+    }
+  }
+
   const startAgain = () => {
     if (!kind) return
+    // Thrown away: its draft on the server too (a saved one is closed already).
+    if (kind === 'RM' && serverRef.current) void api.delete(`/inventory/opening-stock/drafts/${serverRef.current.id}`).catch(() => {})
+    setServerDraft(null)
+    setDraftStopped(false)
     dropDraft(kind)
     setDraft(fresh(kind))
     setRestored(false)
@@ -410,7 +510,12 @@ function AddOpeningStock() {
 
   return (
     <div className="space-y-5">
-      <PageHead title={`Add Opening Stock${k ? ` — ${k.label}` : ''}`} subtitle={STEP_LINE[stepIndex]} steps={STEPS} current={stepIndex} />
+      <PageHead
+        title={`Add Opening Stock${k ? ` — ${k.label}` : ''}`}
+        subtitle={kind === 'RM' && stepIndex === 1 ? 'Kept on the server as you type: anyone who may enter opening stock can carry it on.' : STEP_LINE[stepIndex]}
+        steps={STEPS}
+        current={stepIndex}
+      />
 
       {!mayAdd && <Banner tone="warn">Adding opening stock needs Inventory → create. Ask an administrator for it.</Banner>}
       {error && <Banner tone="bad">{error}</Banner>}
@@ -476,12 +581,31 @@ function AddOpeningStock() {
             </Banner>
           )}
 
+          {kind === 'RM' && step === 'enter' && !serverDraft && (openDrafts?.length ?? 0) > 0 && (
+            <Banner tone="info">
+              <span className="block space-y-1.5" data-open-drafts>
+                {openDrafts!.map((d) => (
+                  <span key={d.id} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <span>
+                      A count is in progress: <b className="text-foreground">{d.entered} of {d.rows}</b> entered, last changed{d.by ? ` by ${d.by}` : ''} at{' '}
+                      {new Date(d.updatedAt).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.
+                    </span>
+                    <button type="button" className="text-primary text-sm font-semibold hover:underline" onClick={() => void continueDraft(d.id)}>
+                      Carry it on
+                    </button>
+                  </span>
+                ))}
+                <span className="text-muted-foreground block text-xs">Or start a new count below.</span>
+              </span>
+            </Banner>
+          )}
+
           {step === 'enter' && (kind === 'SFG' || kind === 'FG') && (
             <Readiness kind={kind} other={{ href: `/inventory/opening-stock/import?type=${kind}`, label: 'A lot to enter? Import it from Excel instead →' }} />
           )}
 
           {step === 'review' && plan && (
-            <ReviewPanel kind={kind} plan={plan} lines={built.lines} bad={bad} problems={problems} value={built.value} pieces={built.pieces} customer={customerName} />
+            <ReviewPanel kind={kind} plan={plan} lines={built.lines} bad={bad} problems={problems} value={built.value} pieces={built.pieces} customer={customerName} zeros={built.zeros.length} />
           )}
 
           {/* min-w-0: a fieldset is as wide as its widest table by default; this one keeps to the page, and a wide card scrolls inside. */}
@@ -587,6 +711,8 @@ function AddOpeningStock() {
               }
               if (kind === 'FG') return <FinishedGoods {...shared} garments={draft.garments} onChange={(garments) => set({ garments })} />
               if (kind === 'SFG') return <SemiFinished {...shared} garments={draft.garments} onChange={(garments) => set({ garments })} />
+              if (kind === 'RM')
+                return <CountSheet sheet={draft.sheet ?? emptySheet()} onChange={(sheet) => set({ sheet })} storeId={draft.storeId} noRates={Boolean(customerName)} problems={problems} />
               return <RawMaterials {...shared} asset={kind === 'FA'} materials={draft.materials} onChange={(materials) => set({ materials })} />
             })()}
           </fieldset>
@@ -598,17 +724,28 @@ function AddOpeningStock() {
               <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
                 <p className="text-muted-foreground flex items-center gap-1.5 text-xs">
                   <span className={cn('h-2 w-2 rounded-full', keptAt ? 'bg-emerald-500' : 'bg-muted-foreground/40')} aria-hidden />
-                  {keptAt ? `Draft kept on this computer · ${new Date(keptAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}` : built.lines.length ? 'Draft not kept yet' : 'Nothing entered yet'}
+                  {keptAt
+                    ? `Draft kept ${kind === 'RM' ? 'on the server' : 'on this computer'} · ${new Date(keptAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`
+                    : built.lines.length || built.zeros.length || (kind === 'RM' && (draft.sheet?.rows.length ?? 0) > 0)
+                      ? 'Draft not kept yet'
+                      : 'Nothing entered yet'}
                 </p>
-                {built.lines.length > 0 && (
+                {kind === 'RM' && (draft.sheet?.rows.length ?? 0) > 0 && (
+                  <dl className="flex items-center gap-5 text-sm" aria-label="Entry summary">
+                    <Stat label="Entered" value={`${built.entered} of ${built.total}`} />
+                    <Stat label="Lines" value={String(built.lines.length + built.zeros.length)} />
+                    <Stat label="Stock value" value={customerName ? 'Not valued' : money(built.value)} />
+                  </dl>
+                )}
+                {kind !== 'RM' && built.lines.length > 0 && (
                   <dl className="flex items-center gap-5 text-sm" aria-label="Entry summary">
                     <Stat
-                      label={kind === 'RM' ? 'Materials' : kind === 'FA' ? 'Assets' : 'Styles'}
+                      label={kind === 'FA' ? 'Assets' : 'Styles'}
                       // A parent's grid of variants is one material.
-                      value={String(kind === 'RM' || kind === 'FA' ? new Set(draft.materials.map((m) => m.group ?? m.key)).size : draft.garments.length)}
+                      value={String(kind === 'FA' ? new Set(draft.materials.map((m) => m.group ?? m.key)).size : draft.garments.length)}
                     />
                     <Stat label="Lines" value={String(built.lines.length)} />
-                    {kind !== 'RM' && <Stat label="Pieces" value={num(built.pieces)} />}
+                    <Stat label="Pieces" value={num(built.pieces)} />
                     <Stat label="Stock value" value={customerName ? 'Not valued' : money(built.value)} />
                   </dl>
                 )}
@@ -628,7 +765,7 @@ function AddOpeningStock() {
                       </span>
                     ) : (
                       <>
-                        {built.lines.length > 0 && (
+                        {(built.lines.length > 0 || (kind === 'RM' && (draft.sheet?.rows.length ?? 0) > 0)) && (
                           <button type="button" className="btn-ghost text-muted-foreground h-9 text-sm" onClick={() => setThrowing(true)}>
                             Throw away
                           </button>
@@ -728,6 +865,7 @@ function ReviewPanel({
   value,
   pieces,
   customer = null,
+  zeros = 0,
 }: {
   kind: Kind
   plan: PlanRow[]
@@ -738,6 +876,8 @@ function ReviewPanel({
   pieces: number
   /** The customer whose material the entry is; null for our own stock. */
   customer?: string | null
+  /** Stock codes counted as nought (none found): kept on the entry, no stock. */
+  zeros?: number
 }) {
   if (bad) {
     return (
@@ -773,7 +913,7 @@ function ReviewPanel({
       icon={CheckCircle2}
       title={
         <span className="text-emerald-500">
-          All {plan.length} {plan.length === 1 ? 'line is' : 'lines are'} right. Check them, then confirm.
+          All {plan.length + zeros} {plan.length + zeros === 1 ? 'line is' : 'lines are'} right. Check them, then confirm.
         </span>
       }
       description={
@@ -786,6 +926,7 @@ function ReviewPanel({
             </span>
           ))}
           {!garments && stickers > 0 && ` · ${stickers} stickers to print`}
+          {zeros > 0 && ` · ${zeros} counted as nought (none found): kept on the entry, no stock`}
           {plan.some((r) => r.valuationPending) && ` · ${plan.filter((r) => r.valuationPending).length} without a rate: valuation pending, set later in Opening Stock`}
           {customer && (
             <>
@@ -799,7 +940,7 @@ function ReviewPanel({
       bodyClassName="space-y-4"
     >
       <Stats label="Review figures">
-        <StatTile label="Lines" value={num(plan.length)} tone="good" />
+        <StatTile label="Lines" value={num(plan.length + zeros)} tone="good" />
         <StatTile label={garments ? 'Pieces' : 'Places'} value={garments ? num(pieces) : num(places.length)} />
         {customer ? <StatTile label="Customer" value={<span className="text-base">{customer}</span>} /> : <StatTile label="Stock value" value={money(value)} />}
         <StatTile label="Stickers to print" value={garments ? '—' : num(stickers)} />

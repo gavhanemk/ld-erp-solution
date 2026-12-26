@@ -21,7 +21,8 @@ import { ColourSizeGrid } from '@/components/sales/ColourSizeGrid'
 import { BomLinks, OrderBomWindow, type OrderBomAsk } from '@/components/masters/OrderBomWindow'
 import { newRequestId } from '@/lib/utils'
 import { PreviewConfirmDialog, usePreviewConfirm } from '@/components/print/preview'
-import { MoSummaryCard, type MoSummary } from '@/components/production/MoSummaryCard'
+import type { MoSummary } from '@/components/production/MoSummaryCard'
+import { ManufacturingOrderDocument } from '@/components/print/docs/ManufacturingOrderDocument'
 
 interface Plannable {
   id: string
@@ -1068,13 +1069,13 @@ export function ManufacturingOrderDialog({
         docName="Manufacturing Order"
         docType="MO"
         number={saved?.moNumber}
-        plain
         actionNote={
           preview.value?.release ? 'Saves the order and releases it to the floor.' : saved ? 'Saves the changes to this order.' : 'Saves the order as a draft.'
         }
         onConfirm={(a) => save(a.release, a.body)}
       >
-        {(_header, a) => <MoSummaryCard data={a.sheet} />}
+        {/* Laid out as the sales order's preview is (26 Dec 2026, the owner): the letterhead, who it is for, the lines. */}
+        {(header, a) => <ManufacturingOrderDocument header={header} data={a.sheet} />}
       </PreviewConfirmDialog>
     </div>,
     document.body
