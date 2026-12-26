@@ -1,7 +1,7 @@
 import type { Prisma, PrismaClient, WipEventType } from '@prisma/client'
 import { openingSteps, type Phase, type Step } from '../trace.service'
 import { PLACE } from '../wip.service'
-import { CONTRACTOR_SELECT, contractorLabel } from './floorCapture'
+import { CONTRACTOR_SELECT, contractorLabel, manualWhy } from './floorCapture'
 import { dataWords } from './captureFields'
 
 /*
@@ -41,9 +41,16 @@ const pcs = (n: number) => `${n} ${n === 1 ? 'pc' : 'pcs'}`
  * (openingSteps): "Opening: 10 at Stitching" with the opening stock entry,
  * "Opening taken back: …" with the change that took it back.
  */
-/** How a bundle was added to the window it was saved from (24 Dec 2026): "Scanned", "Picked by hand", "Typed". */
-function howWords(addedHow: unknown, bundleId: string): string | null {
-  const how = addedHow && typeof addedHow === 'object' ? (addedHow as Record<string, string>)[bundleId] : undefined
+/**
+ * How a bundle was added to the window it was saved from (24 Dec 2026): "Scanned", "Picked by hand", "Typed" — or
+ * "Added without scanning: No scanner here" (26 Dec 2026).
+ */
+function howWords(addedHow: unknown, bundleId: string, savedAt?: Date): string | null {
+  const how = addedHow && typeof addedHow === 'object' ? (addedHow as Record<string, unknown>)[bundleId] : undefined
+  const why = manualWhy(how)
+  // With the time it was saved: the step's date is the day the work was done (26 Dec 2026, the owner: "reason, user,
+  // date and time").
+  if (why) return `Added without scanning${savedAt ? ` at ${savedAt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}` : ''}: ${why}`
   return how === 'SCANNED' ? 'Scanned' : how === 'PICKED' ? 'Picked by hand' : how === 'TYPED' ? 'Typed' : null
 }
 
@@ -62,6 +69,7 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
           id: true,
           type: true,
           eventDate: true,
+          createdAt: true,
           personName: true,
           ...CONTRACTOR_SELECT,
           reason: true,
@@ -101,7 +109,7 @@ async function floorSteps(db: Db, bundleIds: string[], oneBundle: boolean): Prom
       at: ev.eventDate,
       phase: kind.phase,
       title: kind.title,
-      detail: [oneBundle ? null : bundles.length > 1 ? `${bundles.length} bundles` : bundles[0], where || null, ev.vendor ? `with ${ev.vendor.name}` : null, ev.reason, dataWords(ev.data), oneBundle ? howWords(ev.addedHow, list[0].bundleId) : null].filter(Boolean).join(' · ') || null,
+      detail: [oneBundle ? null : bundles.length > 1 ? `${bundles.length} bundles` : bundles[0], where || null, ev.vendor ? `with ${ev.vendor.name}` : null, ev.reason, dataWords(ev.data), oneBundle ? howWords(ev.addedHow, list[0].bundleId, ev.createdAt) : null].filter(Boolean).join(' · ') || null,
       ref: ev.transfer?.transferNumber ?? ev.cuttingOrder?.cutOrderNumber ?? ev.fgReceipt?.fgrNumber ?? ev.jobWorkOrder?.orderNumber ?? null,
       // The contractor ("planned, not confirmed" when nobody named them), who was there, who saved it.
       by: [contractorLabel(ev), ev.personName, ev.createdBy?.name].filter(Boolean).join(' · ') || null,

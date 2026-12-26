@@ -8,7 +8,7 @@ import { requireAnyPermission, requirePermission, userCan, type AuthRequest } fr
 import { writeAuditLog } from '../lib/audit'
 import { getPrintHeader } from '../lib/printData'
 import { dryRun } from '../lib/dryRun'
-import { PREVIEW_NUMBER, shortBundleNo, mayReplaceCutRole } from '@ld-erp/shared'
+import { PREVIEW_NUMBER, bundleTail, shortBundleNo, mayReplaceCutRole } from '@ld-erp/shared'
 import { ITEM_SHADE } from '../lib/fabric'
 import { applyRouting, assertSameStages, editRoute, editRouteSchema, passedBy, routeFromRouting, routeStepSchema, routingsFor } from '../services/route.service'
 import {
@@ -27,6 +27,8 @@ import {
   receive,
   receiveSchema,
   receiveWithSizes,
+  dispatchWithSizes,
+  joinableAt,
   recordWork,
   resumeMo,
   reworkDone,
@@ -46,7 +48,7 @@ import {
   workSchema,
 } from '../services/floor.service'
 import { flowSummary } from '../services/floorView.service'
-import { orderSizes, sizeChangeHistory } from '../services/sizeChanges.service'
+import { intoBundlesOf, orderSizes, sizeChangeHistory } from '../services/sizeChanges.service'
 import { processCode } from '../services/challanNo'
 import { stageReport } from '../services/stageReport.service'
 import { balancesOf } from '../services/wip.service'
@@ -763,7 +765,7 @@ router.post('/orders/:id/transfers/preview', requirePermission(MODULE, 'create')
   const data = dispatchSchema.parse(req.body)
   const sheet = await dryRun(async (tx) => {
     const ordersBefore = await tx.jobWorkOrder.count()
-    const out = await dispatch(tx, req.params.id, data, req.user!.id)
+    const out = await dispatchWithSizes(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) })
     // The same request again: it went through, and its answer was lost on the way back.
     if (out.duplicate) throw new AppError('This was already saved.', 409, 'ALREADY_SAVED')
     if ('sameDepartment' in out && out.sameDepartment) return null
@@ -778,7 +780,7 @@ router.post('/orders/:id/transfers/preview', requirePermission(MODULE, 'create')
 
 router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = dispatchSchema.parse(req.body)
-  const out = await prisma.$transaction((tx) => dispatch(tx, req.params.id, data, req.user!.id), T)
+  const out = await prisma.$transaction((tx) => dispatchWithSizes(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
   const t = await prisma.processTransfer.findUniqueOrThrow({ where: { id: out.transfer.id }, include: transferInclude })
   if (!out.duplicate) await writeAuditLog(req, { module: MODULE, action: 'CREATE', entityType: 'ProcessTransfer', entityId: t.id, after: t })
   const total = t.lines.reduce((s, l) => s + l.dispatchedQty, 0)
@@ -790,7 +792,9 @@ router.post('/orders/:id/transfers', requirePermission(MODULE, 'create'), async 
         ? `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent to ${t.vendor.name} for ${t.toStep.name}, on ${t.jobWorkOrder?.orderNumber}. Print the job-work challan to go with them.`
         : t.fromStep.departmentId === t.toStep.departmentId
           ? `${pcs(total)} pieces moved on to ${t.toStep.name}. Both are ${t.toStep.department.name}, so they are there now: nothing to receive, no card to print.`
-          : `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent from ${t.fromStep.name} to ${t.toStep.name}, waiting to be received.`,
+          : `${t.transferNumber}: ${pcs(total)} pieces in ${t.lines.length} ${t.lines.length === 1 ? 'bundle' : 'bundles'} sent from ${t.fromStep.name} to ${t.toStep.name}, waiting to be received.${
+              out.sizes?.moves.length ? ` Sizes changed first: ${sizeMoves(out.sizes.moves)}.` : ''
+            }`,
     data: t,
   })
 })
@@ -822,7 +826,7 @@ router.post('/transfers/:id/receive', floorOrOwnStep(transferStep), async (req: 
       : `${t.transferNumber}: ${pcs(got)} received at ${t.toStep.name}.${excess ? ` ${pcs(excess)} more than was sent — taken off ${t.fromStep.name}.` : ''}${short ? ` ${pcs(short)} short, to be settled.` : t.status === 'PARTLY_RECEIVED' ? ' The rest is still on its way.' : ''}${
           out.damaged ? ` ${pcs(out.damaged)} arrived damaged: decide on the ${t.toStep.name} sheet — rework, B-grade or write off.` : ''
         }${
-          out.sizes?.moves?.length ? ` Sizes changed: ${sizeMoves(out.sizes.moves)}, in their own bundles.${wholeNote(out.sizes.whole)}` : ''
+          out.sizes?.moves?.length ? ` Sizes changed: ${sizeMoves(out.sizes.moves)}.${putInto(out.sizes.moves)}` : ''
         }`,
     // A contractor's login gets the words only: never another step's record (R36).
     data: req.user?.contractorId ? undefined : t,
@@ -931,10 +935,9 @@ router.post('/events/:id/undo', requirePermission(MODULE, 'edit'), async (req: A
 
 /** "20 pcs M → L, 50 pcs XL → XXL": a size change in a line. */
 /** Bundles every piece of which changed size: the same bundle, now the new size, its sticker printed again. */
-const wholeNote = (codes: string[] | undefined) =>
-  codes?.length
-    ? ` ${codes.map((c) => c.split('-').pop()).join(', ')} ${codes.length === 1 ? 'is' : 'are'} wholly the new size now: print ${codes.length === 1 ? 'its sticker' : 'their stickers'} again.`
-    : ''
+/** After a size change (26 Dec 2026, the owner): where the pieces go now — "Put 5 pcs into bundle B002." */
+const putInto = (moves: Array<{ into: string; qty: number; made?: boolean }> | undefined) =>
+  moves?.length ? ` ${moves.map((m) => `Put ${pcs(m.qty)} pcs into bundle ${bundleTail(m.into)}${m.made ? ', a new bundle: print its sticker' : ''}.`).join(' ')}` : ''
 
 const sizeMoves = (moves: Array<{ fromSize: string; toSize: string; qty: number }>) => {
   const by = new Map<string, number>()
@@ -948,8 +951,9 @@ async function auditSizeChangeUndo(req: AuthRequest, eventId: string, moId: stri
     where: { eventId },
     select: { qty: true, step: { select: { name: true } }, fromBundle: { select: { code: true } }, toBundle: { select: { code: true } }, fromSize: { select: { code: true } }, toSize: { select: { code: true } } },
   })
-  // A change since 12 Nov 2026 stays in its bundle: from and to are the same bundle.
-  const moves = rows.map((r) => ({ from: r.fromBundle.code, fromSize: r.fromSize.code, to: r.toBundle?.code ?? r.fromBundle.code, toSize: r.toSize.code, qty: r.qty }))
+  // Into the bundle the pieces joined (since 26 Dec 2026); 12 Nov – 26 Dec in their own bundle, from and to the same.
+  const into = (await intoBundlesOf(prisma, [eventId])).get(eventId)
+  const moves = rows.map((r) => ({ from: r.fromBundle.code, fromSize: r.fromSize.code, to: into?.code ?? r.toBundle?.code ?? r.fromBundle.code, toSize: r.toSize.code, qty: r.qty }))
   await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ManufacturingOrder', entityId: moId, after: { sizeChangeUndone: { eventId, step: rows[0]?.step.name ?? null, reason, moves } } })
   return moves
 }
@@ -966,27 +970,41 @@ router.get('/orders/:id/colour-size', requirePermission(MODULE, 'view'), async (
 })
 
 /**
- * POST /orders/:id/size-changes — pieces made as another size at stitching
- * (a size jump), in their own bundles: the bundle count stays as cut. Anyone
- * who records the floor's work may, with a reason. A bundle every piece of
- * which changed has its sticker printed again, in its new size.
+ * POST /orders/:id/size-changes — pieces of another size at stitching (a size
+ * jump), moved into a bundle of that size at the same stage (26 Dec 2026): no
+ * bundle or sticker is made. Anyone who records the floor's work may, with a
+ * reason; only a production manager may make a bundle for them when none of
+ * that size is there.
  */
 router.post('/orders/:id/size-changes', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
   const data = sizeChangeSchema.parse(req.body)
-  const out = await prisma.$transaction((tx) => changeSizes(tx, req.params.id, data, req.user!.id), T)
-  if (out.duplicate) return res.json({ success: true, message: 'That was already saved.', data: { eventId: out.eventId, bundleIds: out.bundleIds } })
+  const out = await prisma.$transaction((tx) => changeSizes(tx, req.params.id, data, req.user!.id, { mayApprove: mayApprove(req) }), T)
+  if (out.duplicate) return res.json({ success: true, message: 'That was already saved.', data: { eventIds: out.eventIds, bundleIds: out.bundleIds } })
   await writeAuditLog(req, {
     module: MODULE,
     action: 'UPDATE',
     entityType: 'ManufacturingOrder',
     entityId: req.params.id,
-    after: { sizeChange: { eventId: out.eventId, step: out.step, reason: data.reason, moves: out.moves } },
+    after: { sizeChange: { eventIds: out.eventIds, step: out.step, reason: data.reason ?? null, moves: out.moves } },
   })
   res.status(201).json({
     success: true,
-    message: `Sizes changed at ${out.step}: ${sizeMoves(out.moves!)}, in their own bundles.${wholeNote(out.whole)}`,
-    data: { eventId: out.eventId, bundleIds: out.bundleIds },
+    message: `Sizes changed at ${out.step}: ${sizeMoves(out.moves)}.${putInto(out.moves)}`,
+    data: { eventIds: out.eventIds, bundleIds: out.bundleIds },
   })
+})
+
+/**
+ * GET /orders/:id/steps/:stepId/joinable?moLineId= — the bundles of one work card at a stage that pieces of another
+ * size may join: their size, pieces here, fabric lot and who holds them (26 Dec 2026).
+ */
+router.get('/orders/:id/steps/:stepId/joinable', requirePermission(MODULE, 'view'), async (req, res) => {
+  const bundleId = String(req.query.bundleId ?? '')
+  const moLineId =
+    String(req.query.moLineId ?? '') ||
+    (bundleId ? ((await prisma.productionBundle.findFirst({ where: { id: bundleId, moId: req.params.id }, select: { moLineId: true } }))?.moLineId ?? '') : '')
+  if (!moLineId) throw new AppError('Say which work card.', 400, 'NO_LINE')
+  res.json({ success: true, data: await joinableAt(prisma, req.params.id, req.params.stepId, moLineId) })
 })
 
 /** POST /size-changes/:eventId/undo — the pieces go back to their bundles, while still where the change put them. production:edit, like every undo. */
@@ -1532,12 +1550,14 @@ router.post('/bundles/printed', requirePermission(MODULE, 'view'), async (req: A
  * one confirmed already changes nothing.
  */
 router.post('/bundles/confirm', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const d = z.object({ code: z.string().trim().min(1).max(300), moId: z.string().min(1).optional() }).parse(req.body)
+  // why: confirmed without a scan (26 Dec 2026, the owner), with the reason; kept in the history below.
+  const d = z.object({ code: z.string().trim().min(1).max(300), moId: z.string().min(1).optional(), why: z.string().trim().min(3, 'Say why it is confirmed without a scan').max(200).optional() }).parse(req.body)
   const out = await prisma.$transaction((tx) => confirmSticker(tx, d, req.user!.id))
-  if (!out.already) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: out.bundle.id, after: { stickerConfirmed: out.bundle.code, how: 'SCANNED' } })
+  const how = out.bundle.confirmedHow === 'MANUAL' ? 'MANUAL' : 'SCANNED'
+  if (!out.already) await writeAuditLog(req, { module: MODULE, action: 'UPDATE', entityType: 'ProductionBundle', entityId: out.bundle.id, after: { stickerConfirmed: out.bundle.code, how, ...(how === 'MANUAL' ? { why: d.why } : {}) } })
   res.json({
     success: true,
-    message: out.already ? 'Already confirmed.' : `${shortBundleNo(out.bundle.code)} confirmed.`,
+    message: out.already ? 'Already confirmed.' : how === 'MANUAL' ? `${shortBundleNo(out.bundle.code)} confirmed without scan.` : `${shortBundleNo(out.bundle.code)} confirmed.`,
     data: { id: out.bundle.id, code: out.bundle.code, size: out.bundle.size?.code ?? null, qty: out.bundle.qty, confirmedAt: out.bundle.confirmedAt, confirmedHow: out.bundle.confirmedHow, already: out.already },
   })
 })

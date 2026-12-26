@@ -69,10 +69,13 @@ export interface BundlePage {
   replaces?: string | null
   splitFrom?: string | null
   splitInto?: Array<{ code: string; qty: number }>
-  sticker: { how: 'SCANNED' | 'EXISTING' | null; words: string; at: string | null; by: string | null; printCount: number; lastPrintedAt: string | null }
+  /** why: the reason, when it was confirmed without a scan (26 Dec 2026). */
+  sticker: { how: 'SCANNED' | 'EXISTING' | 'MANUAL' | null; words: string; why?: string | null; at: string | null; by: string | null; printCount: number; lastPrintedAt: string | null }
   rebundledInto: Array<{ code: string; lot: string }>
   /** Packed (Step 7): the carton each part went into, or the receipt when it went into stock without one. */
   packed?: Array<{ qty: number; grade: 'A' | 'B'; carton: string | null; receipt: string; on: string }>
+  /** Cut against now (26 Dec 2026): what it was cut with, what it holds now, and pieces moved out or in by size changes. */
+  pieces?: { cut: number; now: number; out: Array<{ code: string; size: string; qty: number; step: string }>; in: Array<{ code: string; size: string; qty: number; step: string }> }
 }
 
 /** How each kind is named on screen. */

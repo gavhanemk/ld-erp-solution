@@ -2,6 +2,7 @@ import type { Prisma, WipBucket, WipEventType } from '@prisma/client'
 import { AppError } from '../middleware/errorHandler'
 import { currentContractorLogin, currentPaperEntry } from '../lib/requestContext'
 import { refusePaperDouble } from './sticker/paperGuard'
+import type { AddedOne } from './sticker/floorCapture'
 
 /**
  * The production ledger: where the pieces of every bundle are, step by step.
@@ -193,8 +194,8 @@ export interface EventInput {
   plannedStepId?: string | null
   /** The bundle was scanned, not picked or typed. */
   scanned?: boolean
-  /** How each bundle was added, by bundle id (24 Dec 2026). */
-  addedHow?: Record<string, 'SCANNED' | 'PICKED' | 'TYPED'>
+  /** How each bundle was added, by bundle id (24 Dec 2026); added without scanning, with why (26 Dec 2026). */
+  addedHow?: Record<string, AddedOne>
   /** The phone's clock when it was recorded; createdAt is the server's. */
   capturedAt?: Date | null
   /** The process's own fields, checked and kept with their labels (docs/16 R31; captureFields.ts snapshotOf). */
@@ -221,9 +222,10 @@ export async function postEvent(tx: Db, e: EventInput) {
   }
   // Pieces move, they do not appear: every bundle's moves net to nothing,
   // except where a cutting makes them, a split hands them to a new bundle, or
-  // an undo takes back what a cutting made. A size change (12 Nov 2026) moves
-  // no piece at all: in its own bundle and where they lie, pieces go out of
-  // the size they were cut in and into the one they are made as.
+  // an undo takes back what a cutting made. A size change moves pieces out of
+  // the size they were cut in and into their new one, where they lie: since
+  // 26 Dec 2026 into another bundle of that size (12 Nov – 26 Dec, in their
+  // own bundle), so every place keeps its count, as in a split.
   const splits = e.type === 'SPLIT'
   // A re-bundling of a wash lot's mixed bundles (docs/16 §4.2): like a split, every place keeps its count.
   const regroup = e.type === 'REGROUP'
@@ -233,8 +235,11 @@ export async function postEvent(tx: Db, e: EventInput) {
   } else if (e.type === 'SIZE_CHANGE') {
     if (moves.some((m) => !m.sizeId)) throw new AppError('A size change says the size of every piece it moves.', 500, 'UNBALANCED')
     const place = new Map<string, number>()
-    for (const m of moves) place.set(keyOf(m), (place.get(keyOf(m)) ?? 0) + m.qty)
-    if ([...place.values()].some((q) => q !== 0)) throw new AppError('A size change keeps every piece in its bundle and where it is.', 500, 'UNBALANCED')
+    for (const m of moves) {
+      const k = `${m.stepId}|${m.vendorId ?? ''}|${m.bucket}|${m.reworkStepId ?? ''}`
+      place.set(k, (place.get(k) ?? 0) + m.qty)
+    }
+    if ([...place.values()].some((q) => q !== 0)) throw new AppError('A size change keeps every piece where it is.', 500, 'UNBALANCED')
   } else if (splits || regroup) {
     // A split hands pieces over where they lie: every place keeps its count.
     const place = new Map<string, number>()
@@ -397,6 +402,13 @@ export async function postEvent(tx: Db, e: EventInput) {
         : e.contractorId !== undefined
           ? ('PICKED' as const)
           : ('PLANNED' as const)
+  // A sticker confirmed without a scan becomes "Scanned" at its first real scan (26 Dec 2026, the owner).
+  const scannedIds = Object.entries(e.addedHow ?? {})
+    .filter(([, v]) => v === 'SCANNED')
+    .map(([id]) => id)
+  if (scannedIds.length) {
+    await tx.productionBundle.updateMany({ where: { id: { in: scannedIds }, confirmedHow: 'MANUAL' }, data: { confirmedHow: 'SCANNED', confirmedAt: new Date(), confirmedById: e.createdById } })
+  }
   return tx.wipEvent.create({
     data: {
       moId: e.moId,

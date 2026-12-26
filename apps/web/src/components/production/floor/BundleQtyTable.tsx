@@ -3,6 +3,7 @@
 import { StepInput } from '@/components/ui/StepInput'
 import { BundleScanBox, type ScannedBundle } from './BundleScanBox'
 import { BundlePicker, type AddedHow, type UnavailableBundle } from './BundlePicker'
+import type { ComponentProps } from 'react'
 import { pcs } from './types'
 
 /**
@@ -73,7 +74,7 @@ export interface RowScan {
   what?: string
   onUnknown?: (b: ScannedBundle) => { tone: 'ok' | 'info' | 'warn'; text: string } | null | Promise<{ tone: 'ok' | 'info' | 'warn'; text: string } | null>
   /** How each bundle was added (24 Dec 2026): scanned, picked on the screen or typed — for the save. */
-  onAdded?: (rowId: string, how: AddedHow) => void
+  onAdded?: (rowId: string, how: AddedHow, why?: string) => void
   /** A bundle taken off again: not scanned, not added. */
   onRemoved?: (rowId: string) => void
   /** Bundles of the order that cannot be added here, and why ("Already at Fusing"). */
@@ -90,6 +91,8 @@ export interface RowScan {
   besideScan?: React.ReactNode
   /** What a bundle scanned again says, when not "Already added." (Pack cartons: "Already in this carton."). */
   repeat?: string
+  /** The picker's lines under rows, row buttons, size words and buttons, and the bundles kept on (size changes). */
+  extras?: Pick<ComponentProps<typeof BundlePicker>, 'rowBelow' | 'rowAction' | 'groupWords' | 'groupAction' | 'groupBelow' | 'canRemove' | 'saveWord'>
 }
 
 /** Whether every bundle saved was scanned: the save's `scanned` (R23). */
@@ -174,11 +177,12 @@ export function BundleQtyTable({
         stepName={scan.stepName}
         unavailable={scan.unavailable}
         onUnknown={scan.onUnknown}
-        onAdded={(rowId, how) => {
+        onAdded={(rowId, how, why) => {
           if (how === 'SCANNED') scan.onScanned(rowId)
-          scan.onAdded?.(rowId, how)
+          scan.onAdded?.(rowId, how, why)
         }}
         onRemoved={(rowId) => scan.onRemoved?.(rowId)}
+        {...scan.extras}
       />
     )
   }

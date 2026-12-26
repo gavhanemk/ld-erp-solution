@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
+import { intoBundlesOf } from './sizeChanges.service'
 
 type Db = PrismaClient | Prisma.TransactionClient
 
@@ -81,11 +82,13 @@ export async function stageReport(db: Db, q: StageReportQuery) {
         select: { eventId: true, qty: true, fromBundle: { select: { bundleNo: true } }, toBundle: { select: { bundleNo: true } }, fromSize: { select: { code: true } }, toSize: { select: { code: true } } },
       })
     : []
+  const joined = await intoBundlesOf(db, changeIds)
   const bNo = (n: number) => `B${String(n).padStart(3, '0')}`
   const movesOf = new Map<string, Array<{ from: string; fromSize: string; to: string; toSize: string; qty: number }>>()
   for (const c of changes) {
-    // Since 12 Nov 2026 the pieces stay in their own bundle: from and to are the same bundle.
-    movesOf.set(c.eventId, [...(movesOf.get(c.eventId) ?? []), { from: bNo(c.fromBundle.bundleNo), fromSize: c.fromSize.code, to: bNo((c.toBundle ?? c.fromBundle).bundleNo), toSize: c.toSize.code, qty: c.qty }])
+    // Since 26 Dec 2026 into the bundle they joined; 12 Nov – 26 Dec in their own bundle, from and to the same.
+    const to = joined.get(c.eventId) ?? c.toBundle ?? c.fromBundle
+    movesOf.set(c.eventId, [...(movesOf.get(c.eventId) ?? []), { from: bNo(c.fromBundle.bundleNo), fromSize: c.fromSize.code, to: bNo(to.bundleNo), toSize: c.toSize.code, qty: c.qty }])
   }
 
   const byEvent = new Map<string, typeof entries>()

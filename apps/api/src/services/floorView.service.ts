@@ -4,7 +4,7 @@ import { balancesOf, keyOf, sizeBalancesOf } from './wip.service'
 import { isLastStep, nextStepAfter } from './route.service'
 import { heldByOrder, isFloorLive } from './jobWork/floorOrders'
 import { stepFigures } from './floor.service'
-import { netSizeChanges } from './sizeChanges.service'
+import { intoBundlesOf, netSizeChanges } from './sizeChanges.service'
 import { CONTRACTOR_SELECT, contractorLabel } from './sticker/floorCapture'
 import { dataWords, readTemplate } from './sticker/captureFields'
 import { bundleStageSums } from './sticker/stageSum'
@@ -239,11 +239,14 @@ export async function flowSummary(db: Db, moId: string, only?: { moLineId: strin
 
   // Bundles holding pieces made as another size in them (since 12 Nov 2026): what each was made as,
   // and, where its pieces are, how many of each size — the size they were cut in is the bundle's own.
-  const inBundle = await db.sizeChange.findMany({
+  const kept = await db.sizeChange.findMany({
     where: { moId: mo.id, toBundleId: null, undoneAt: null },
     orderBy: { createdAt: 'asc' },
-    select: { fromBundleId: true, toSizeId: true, qty: true, toSize: { select: { code: true } } },
+    select: { eventId: true, fromBundleId: true, toSizeId: true, qty: true, toSize: { select: { code: true } } },
   })
+  // Since 26 Dec 2026 the pieces move into another bundle of their new size: those bundles hold one size.
+  const joined = await intoBundlesOf(db, kept.map((c) => c.eventId))
+  const inBundle = kept.filter((c) => !joined.has(c.eventId))
   const madeAsOf = new Map<string, Array<{ sizeId: string; size: string; qty: number }>>()
   for (const c of inBundle) {
     const list = madeAsOf.get(c.fromBundleId) ?? []
