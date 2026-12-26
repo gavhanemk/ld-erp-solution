@@ -442,7 +442,7 @@ export function BundlePicker({
   const skip = () => {
     if (!asking) return
     setWaiting((w) => w.filter((id) => id !== asking.id))
-    setNote({ tone: 'info', text: `${bundleTail(asking.code)} left out.` })
+    setNote({ tone: 'info', text: `${bundleTail(asking.code)} skipped.` })
   }
   const stopAsking = () => {
     setWaiting([])

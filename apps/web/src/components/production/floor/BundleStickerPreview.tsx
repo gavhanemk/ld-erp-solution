@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import { Camera, Loader2, Printer, ScanLine, X } from 'lucide-react'
+import { Camera, Loader2, Printer, ScanLine, SkipForward, X } from 'lucide-react'
 import { shortBundleNo } from '@ld-erp/shared'
 import { api, ApiError } from '@/lib/api'
 import { StickerFace, STICKER_FACE_CSS, type StickerPayload } from './BundleStickerFace'
@@ -10,7 +10,7 @@ import { findBundle } from './BundleScanBox'
 /**
  * A bundle's sticker on the screen (24 Dec 2026, the owner: "the sticker preview on the screen must match the
  * printed one, so the user can compare them"): the very sticker the print page draws, from the same data, so a
- * phone can scan its QR from the screen. "Print again" opens the print page for it alone: the same number, and
+ * phone can scan its QR from the screen. "Print" (or "Reprint") opens the print page for it alone: the same number, and
  * the print counted as a reprint when the print box opens.
  */
 export function BundleStickerPreview({
@@ -101,14 +101,14 @@ export function BundleStickerPreview({
             </div>
             <div className="mt-3 flex items-center justify-between gap-3">
               <span className="text-muted-foreground text-xs">
-                {b.printCount ? `Printed ${b.printCount} ${b.printCount === 1 ? 'time' : 'times'} so far.` : 'Not printed yet.'} Printing again keeps the same number.
+                {b.printCount ? `Printed ${b.printCount} ${b.printCount === 1 ? 'time' : 'times'}. A reprint keeps the same number.` : 'Not printed yet.'}
               </span>
               <button
                 type="button"
                 className="btn-secondary h-9 shrink-0"
                 onClick={() => window.open(`/print/bundles?mo=${encodeURIComponent(data.moId)}&ids=${encodeURIComponent(data.id)}`, '_blank', 'noopener')}
               >
-                <Printer size={14} /> Print again
+                <Printer size={14} /> {b.printCount ? 'Reprint' : 'Print'}
               </button>
             </div>
           </>
@@ -123,7 +123,7 @@ export function BundleStickerPreview({
             )}
             {ask.onSkip && (
               <button type="button" className="btn-secondary h-9" onClick={ask.onSkip}>
-                Skip this one
+                <SkipForward size={14} /> Skip bundle
               </button>
             )}
           </div>
