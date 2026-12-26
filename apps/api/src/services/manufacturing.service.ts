@@ -2,7 +2,7 @@ import type { MOStatus, Prisma, PrismaClient } from '@prisma/client'
 import { offeredStock, issuingStore } from './availability.service'
 import { qtyPlaces, roundUpToPlaces } from '@ld-erp/shared'
 import { AppError } from '../middleware/errorHandler'
-import { ITEM_SHADE } from '../lib/fabric'
+import { ITEM_SHADE, isFabricCategory } from '../lib/fabric'
 import { bomColourless, bomCovers, linesForColour } from '../lib/bomColours'
 import { netSizeChanges } from './sizeChanges.service'
 import { openingPiecesAt } from './openingFloor.service'
@@ -870,16 +870,25 @@ export async function standardUseByColour(db: Db, moId: string) {
                 orderBy: { sortOrder: 'asc' },
                 select: {
                   effectiveQty: true,
+                  wastagePercent: true,
                   colors: true,
                   sizes: { select: { sizeId: true, effectiveQty: true } },
-                  componentItem: { select: { id: true, code: true, name: true, ...ITEM_SHADE, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } } } },
+                  componentItem: {
+                    select: {
+                      id: true, code: true, name: true, ...ITEM_SHADE, decimalPlaces: true,
+                      uom: { select: { symbol: true, decimalPlaces: true } },
+                      category: { select: { name: true, parent: { select: { name: true } } } },
+                    },
+                  },
                 },
               },
             },
           },
         },
       },
-      cuttingOrders: { where: { status: { not: 'CANCELLED' } }, select: { moLineId: true, actualPieces: true, sizeBreakup: true } },
+      // fabricUsed/wastage/isOpening: so a colour's actual cutting wastage can be set beside its
+      // BOM's own wastage% (26 Dec 2026 audit) — not just the metres already shown in Style Costing.
+      cuttingOrders: { where: { status: { not: 'CANCELLED' } }, select: { moLineId: true, actualPieces: true, sizeBreakup: true, fabricUsed: true, wastage: true, isOpening: true } },
     },
   })
   if (!mo) throw new AppError('Manufacturing order not found', 404, 'NOT_FOUND')
@@ -921,6 +930,24 @@ export async function standardUseByColour(db: Db, moId: string) {
       m.cut = round3(m.cut + cutUse)
       materials.set(it.id, m)
     }
+
+    /*
+     * Planned vs actual wastage, fabric only (26 Dec 2026 audit: wastage% was
+     * tracked actual-only, with nothing to set it beside). Planned is the
+     * colour's own fabric line(s), weighted by how much each draws — a BOM
+     * with one contrast fabric reads as one blended figure here, same as the
+     * cost side already does. Actual is this colour's own cutting, net of
+     * opening records (no lay was made for those, so they carry no wastage of
+     * their own — same exclusion Style Costing's wastage figure already uses).
+     */
+    const fabricLines = lines.filter((b) => isFabricCategory(b.componentItem.category))
+    const fabricWeight = fabricLines.reduce((t, b) => t + Number(b.effectiveQty), 0)
+    const plannedWastagePercent = fabricWeight > 0 ? round3(fabricLines.reduce((t, b) => t + Number(b.effectiveQty) * Number(b.wastagePercent), 0) / fabricWeight) : null
+    const ownCuts = cuts.filter((c) => !c.isOpening)
+    const actualUsed = ownCuts.reduce((t, c) => t + Number(c.fabricUsed ?? 0), 0)
+    const actualWastage = ownCuts.reduce((t, c) => t + Number(c.wastage ?? 0), 0)
+    const actualWastagePercent = actualUsed > 0.0005 ? round3((actualWastage / actualUsed) * 100) : null
+
     return {
       lineId: l.id,
       colour: l.color,
@@ -929,6 +956,8 @@ export async function standardUseByColour(db: Db, moId: string) {
       planned: l.totalQty,
       cut,
       materials: [...materials.values()],
+      plannedWastagePercent,
+      actualWastagePercent,
     }
   })
 }

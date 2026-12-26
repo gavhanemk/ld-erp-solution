@@ -36,7 +36,13 @@ interface ColourUse {
   planned: number
   cut: number
   materials: Material[]
+  /** The colour's own fabric line(s), blended by how much each draws. Null: no fabric line on this colour's BOM. */
+  plannedWastagePercent: number | null
+  /** This colour's own cutting so far, net of opening records. Null: nothing cut yet. */
+  actualWastagePercent: number | null
 }
+
+const pct = (n: number) => `${n.toLocaleString('en-IN', { maximumFractionDigits: 1 })}%`
 
 /** A quantity in its unit's places: a whole-number unit (pieces) rounded up, as the materials plan asks for it. */
 const amount = (n: number, places: number) =>
@@ -84,8 +90,21 @@ export function MoStandardUse({ moId }: { moId: string }) {
                     {c.bomVersion ? ` · BOM v${c.bomVersion}` : ' · no BOM yet'}
                   </span>
                 </span>
-                <span className="text-muted-foreground text-xs tabular-nums">
-                  {c.planned.toLocaleString('en-IN')} planned · {c.cut.toLocaleString('en-IN')} cut
+                <span className="text-muted-foreground flex flex-wrap items-center gap-x-3 text-xs tabular-nums">
+                  <span>
+                    {c.planned.toLocaleString('en-IN')} planned · {c.cut.toLocaleString('en-IN')} cut
+                  </span>
+                  {c.plannedWastagePercent != null && (
+                    <span title="This colour's fabric: the BOM's own wastage%, against what cutting has actually wasted so far">
+                      Wastage: {pct(c.plannedWastagePercent)} planned
+                      {c.actualWastagePercent != null && (
+                        <>
+                          {' · '}
+                          <span className={c.actualWastagePercent > c.plannedWastagePercent + 0.5 ? 'warn-text font-semibold' : ''}>{pct(c.actualWastagePercent)} actual</span>
+                        </>
+                      )}
+                    </span>
+                  )}
                 </span>
               </div>
               {c.materials.length === 0 ? (

@@ -230,13 +230,6 @@ async function styleOrders(
     damagedValue: number
     rejectedValue: number
     scrappedValue: number
-    /**
-     * The material difference (actual − estimated), in two parts: Quantity —
-     * more or less used than the plan, at the BOM's rate; Rate — what was
-     * issued, at a price other than the BOM's. Set where the plan was read.
-     */
-    matQtyVar: number
-    matRateVar: number
     /** The material estimate came from the plan, size by size: its difference splits into quantity and price. */
     sizeWise: boolean
   }
@@ -294,8 +287,6 @@ async function styleOrders(
         damagedValue: 0,
         rejectedValue: 0,
         scrappedValue: 0,
-        matQtyVar: 0,
-        matRateVar: 0,
         sizeWise: false,
       } satisfies Row)
     if (l.color && !row.colours.includes(l.color)) row.colours.push(l.color)
@@ -408,9 +399,10 @@ async function styleOrders(
   // The material estimate from the plan (15 Dec 2026, the owner: "we issue as
   // per the BOM"): the BOM's quantities size by size, as the plan and the issue
   // take them, at the BOM's rates — not one base-size cost a piece × pieces, so
-  // the sizes ordered never show as a difference. And the difference split in
-  // two: quantity (used more or less than the plan) and rate (issued at a
-  // price other than the BOM's).
+  // the sizes ordered never show as a difference. (A quantity/rate variance
+  // was worked out here until the 26 Dec 2026 audit: nothing ever read it —
+  // Style Costing itself is actual cost only, and Sales → profit per order
+  // reads `estimate` alone — so it was dropped rather than kept unused.)
   const materials = opts.materials === false ? [] : await styleMaterials(styleCode, orders)
   if (materials.length) {
     const rateOf = new Map<string, number>()
@@ -424,8 +416,6 @@ async function styleOrders(
       let fabric = 0
       let trims = 0
       let packing = 0
-      let qtyVar = 0
-      let rateVar = 0
       for (const m of mine) {
         const rate = rateOf.get(`${o.id}|${m.item.id}`) ?? 0
         const est = m.planned * rate
@@ -433,19 +423,12 @@ async function styleOrders(
         if (kind === 'FABRIC') fabric += est
         else if (kind === 'PACKING') packing += est
         else trims += est
-        if (rate > 0) {
-          const issueRate = m.issued > 0.0005 ? m.value / m.issued : rate
-          qtyVar += (m.issued - m.planned) * rate
-          rateVar += m.issued * (issueRate - rate)
-        } else qtyVar += m.value // Not priced on the BOM: all of it more than planned.
       }
       o.estFabric = round2(fabric)
       o.estTrims = round2(trims)
       o.estPacking = round2(packing)
       o.estMaterial = round2(fabric + trims + packing)
       o.estimate = round2(o.estMaterial + o.estLabour + o.estJobWork + o.estOverhead)
-      o.matQtyVar = round2(qtyVar)
-      o.matRateVar = round2(rateVar)
       o.sizeWise = true
     }
   }
