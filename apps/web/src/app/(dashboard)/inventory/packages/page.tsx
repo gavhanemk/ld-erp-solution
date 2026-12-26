@@ -50,6 +50,9 @@ interface ToLabel {
     perPack: number | null
     /** When stock of it last came in: the list puts what was just added first. */
     lastIn: string | null
+    /** The lot this part of it came in with (one row a lot); its stickers carry it. */
+    lotNo?: string | null
+    lotLocked?: boolean
   }>
 }
 
@@ -85,7 +88,8 @@ function PackagesScreen() {
   const [message, setMessage] = useState<string | null>(null)
   // The packages just labelled, so a closed print tab is one click from coming back.
   const [lastBatch, setLastBatch] = useState<string[]>([])
-  const [labelling, setLabelling] = useState<LabelTarget | null>(null)
+  /** The stock the sticker window is open on: one row, or several ticked. */
+  const [labelling, setLabelling] = useState<LabelTarget[] | null>(null)
   // Finding one item among dozens waiting: searched and filtered here, without a reload.
   const [lq, setLq] = useState('')
   const [lstore, setLstore] = useState('')
@@ -337,7 +341,8 @@ function PackagesScreen() {
             loading={loading}
             grnFilter={grnFilter}
             creator={creator}
-            onLabel={setLabelling}
+            onLabel={(t) => setLabelling([t])}
+            onLabelMany={setLabelling}
             onClearGrn={() => go('label', 'grn')}
           />
         )}
@@ -396,7 +401,7 @@ function PackagesScreen() {
       )}
       {labelling && (
         <InwardStickers
-          targets={[labelling]}
+          targets={labelling}
           onClose={() => setLabelling(null)}
           onDone={(m, ids) => {
             setLastBatch(ids)
@@ -808,10 +813,32 @@ const rackTarget = (l: RackRow): LabelTarget => ({
   ownership: l.ownership,
   ownerCustomerId: l.ownerCustomerId,
   owner: l.owner,
+  lotNo: l.lotNo ?? null,
+  lotLocked: !!l.lotLocked,
   packType: l.packType,
   perPack: l.perPack,
   max: l.qty,
 })
+
+/** A row's place in the ticks: a GRN line, or an item, store, owner and lot on the racks. */
+const grnKey = (l: GrnRow) => `g:${l.grnLineId}`
+const rackKey = (l: RackRow) => `r:${l.itemId}-${l.warehouseId}-${l.ownerCustomerId ?? ''}-${l.lotNo ?? ''}`
+
+/** A tick box the size the tables read at. */
+function Tick({ on, label, onChange, some = false }: { on: boolean; label: string; onChange: () => void; some?: boolean }) {
+  return (
+    <input
+      type="checkbox"
+      className="h-4 w-4 cursor-pointer accent-[hsl(var(--primary))]"
+      checked={on}
+      ref={(el) => {
+        if (el) el.indeterminate = some && !on
+      }}
+      onChange={onChange}
+      aria-label={label}
+    />
+  )
+}
 
 /**
  * Stock waiting for stickers, one list at a time: what came in on a GRN, or
@@ -828,6 +855,7 @@ function ToLabelView({
   grnFilter,
   creator,
   onLabel,
+  onLabelMany,
   onClearGrn,
 }: {
   todo: ToLabel | null
@@ -839,8 +867,38 @@ function ToLabelView({
   grnFilter: string
   creator: boolean
   onLabel: (t: LabelTarget) => void
+  /** Several rows ticked (26 Dec 2026, the owner): their stickers made one item after another. */
+  onLabelMany: (t: LabelTarget[]) => void
   onClearGrn: () => void
 }) {
+  const [ticked, setTicked] = useState<Set<string>>(new Set())
+  // A tick belongs to the list it was made on.
+  useEffect(() => setTicked(new Set()), [from])
+  const flip = (key: string) =>
+    setTicked((t) => {
+      const n = new Set(t)
+      if (n.has(key)) n.delete(key)
+      else n.add(key)
+      return n
+    })
+  const flipAll = (keys: string[]) => setTicked((t) => (keys.every((k) => t.has(k)) ? new Set([...t].filter((k) => !keys.includes(k))) : new Set([...t, ...keys])))
+  /** What the ticks are on, in the list's order: what the sticker window goes through. */
+  const tickedTargets = from === 'grn' ? grnRows.filter((l) => ticked.has(grnKey(l))).map(grnTarget) : rackRows.filter((l) => ticked.has(rackKey(l))).map(rackTarget)
+  /** Over the list, once something is ticked: how many, and the one button. */
+  const tickBar =
+    creator && tickedTargets.length > 0 ? (
+      <div className="flex flex-wrap items-center gap-3 border-b border-border bg-primary/5 px-4 py-2">
+        <span className="text-sm font-medium text-foreground">
+          {tickedTargets.length} {tickedTargets.length === 1 ? 'item' : 'items'} ticked
+        </span>
+        <button className="btn-primary h-9" onClick={() => onLabelMany(tickedTargets)}>
+          <Tags size={14} /> Make stickers ({tickedTargets.length})
+        </button>
+        <button className="btn-ghost h-9 text-sm" onClick={() => setTicked(new Set())}>
+          Clear
+        </button>
+      </div>
+    ) : null
   if (!todo) return <p className="p-6 text-center text-sm text-muted-foreground">{loading ? 'Loading…' : ''}</p>
   if (!todo.tracked) {
     return (
@@ -869,12 +927,14 @@ function ToLabelView({
           <p className="p-6 text-center text-sm text-muted-foreground">{searching ? 'Nothing received matches that.' : 'Everything received is labelled.'}</p>
         ) : (
           <>
+          {tickBar}
           {/* On a phone: one card per line received, its button at the foot. */}
           <ul className="divide-y divide-border md:hidden">
             {grnRows.map((l) => (
               <li key={l.grnLineId} className="space-y-2 px-4 py-3">
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
+                  {creator && <Tick on={ticked.has(grnKey(l))} onChange={() => flip(grnKey(l))} label={`Tick ${l.item}`} />}
+                  <div className="min-w-0 flex-1">
                     <div className="font-medium leading-snug text-foreground">{l.item}</div>
                     {itemShade(l) && <div className="text-xs text-muted-foreground">{itemShade(l)}</div>}
                     <div className="font-mono text-xs text-muted-foreground">{l.itemCode}</div>
@@ -904,6 +964,16 @@ function ToLabelView({
             <table className="data-table table-compact min-w-full">
               <thead>
                 <tr className="bg-secondary">
+                  {creator && (
+                    <th className="w-10">
+                      <Tick
+                        on={grnRows.length > 0 && grnRows.every((l) => ticked.has(grnKey(l)))}
+                        some={grnRows.some((l) => ticked.has(grnKey(l)))}
+                        onChange={() => flipAll(grnRows.map(grnKey))}
+                        label="Tick them all"
+                      />
+                    </th>
+                  )}
                   <th>GRN</th>
                   <th>Date</th>
                   <th>Supplier</th>
@@ -918,7 +988,12 @@ function ToLabelView({
               </thead>
               <tbody>
                 {grnRows.map((l, i) => (
-                  <tr key={l.grnLineId} data-row tabIndex={i === 0 ? 0 : -1}>
+                  <tr key={l.grnLineId} data-row tabIndex={i === 0 ? 0 : -1} className={ticked.has(grnKey(l)) ? 'bg-primary/5' : undefined}>
+                    {creator && (
+                      <td>
+                        <Tick on={ticked.has(grnKey(l))} onChange={() => flip(grnKey(l))} label={`Tick ${l.item}`} />
+                      </td>
+                    )}
                     <td className="whitespace-nowrap">
                       <span className="teal-ink font-mono text-[12.5px] font-semibold">{l.grnNumber}</span>
                     </td>
@@ -964,12 +1039,14 @@ function ToLabelView({
         <p className="p-6 text-center text-sm text-muted-foreground">{searching ? 'Nothing on the racks matches that.' : 'All the stock of these items is in labelled packages.'}</p>
       ) : (
         <>
+        {tickBar}
         {/* On a phone: one card per item and store, its button at the foot. */}
         <ul className="divide-y divide-border md:hidden">
           {rackRows.map((l) => (
-            <li key={`${l.itemId}-${l.warehouseId}-${l.ownerCustomerId ?? ''}`} className="space-y-2 px-4 py-3">
+            <li key={rackKey(l)} className="space-y-2 px-4 py-3">
               <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
+                {creator && <Tick on={ticked.has(rackKey(l))} onChange={() => flip(rackKey(l))} label={`Tick ${l.item}`} />}
+                <div className="min-w-0 flex-1">
                   <div className="font-medium leading-snug text-foreground">{l.item}</div>
                   {itemShade(l) && <div className="text-xs text-muted-foreground">{itemShade(l)}</div>}
                   <div className="font-mono text-xs text-muted-foreground">{l.itemCode}</div>
@@ -983,6 +1060,7 @@ function ToLabelView({
               </div>
               <div className="text-xs text-muted-foreground">
                 {l.store} · {l.owner ?? 'Ours'} · came in {l.lastIn ? day(l.lastIn) : '—'}
+                {l.lotNo ? ` · Lot ${l.lotNo}` : ''}
               </div>
               {creator && (
                 <button className="btn-secondary h-10 w-full justify-center" onClick={() => onLabel(rackTarget(l))}>
@@ -996,8 +1074,19 @@ function ToLabelView({
           <table className="data-table table-compact min-w-full">
             <thead>
               <tr className="bg-secondary">
+                {creator && (
+                  <th className="w-10">
+                    <Tick
+                      on={rackRows.length > 0 && rackRows.every((l) => ticked.has(rackKey(l)))}
+                      some={rackRows.some((l) => ticked.has(rackKey(l)))}
+                      onChange={() => flipAll(rackRows.map(rackKey))}
+                      label="Tick them all"
+                    />
+                  </th>
+                )}
                 <th>Item</th>
                 <th>Design · Colour</th>
+                <th>Lot</th>
                 <th>Store</th>
                 <th>Owner</th>
                 <th className="whitespace-nowrap">Came in</th>
@@ -1007,12 +1096,18 @@ function ToLabelView({
             </thead>
             <tbody>
               {rackRows.map((l, i) => (
-                <tr key={`${l.itemId}-${l.warehouseId}-${l.ownerCustomerId ?? ''}`} data-row tabIndex={i === 0 ? 0 : -1}>
+                <tr key={rackKey(l)} data-row tabIndex={i === 0 ? 0 : -1} className={ticked.has(rackKey(l)) ? 'bg-primary/5' : undefined}>
+                  {creator && (
+                    <td>
+                      <Tick on={ticked.has(rackKey(l))} onChange={() => flip(rackKey(l))} label={`Tick ${l.item}`} />
+                    </td>
+                  )}
                   <td>
                     <div className={`${cMain} max-w-[14rem] truncate font-medium`} title={l.item}>{l.item}</div>
                     <div className={`${cUnder} font-mono`}>{l.itemCode}</div>
                   </td>
                   <td className={`${cMain} max-w-[14rem] truncate`} title={itemShade(l) || undefined}>{itemShade(l) || none}</td>
+                  <td className={`${cCode} whitespace-nowrap`}>{l.lotNo ?? none}</td>
                   <td className={`${cMain} whitespace-nowrap`}>{l.store}</td>
                   <td className={`${cMain} whitespace-nowrap`}>{l.owner ?? 'Ours'}</td>
                   <td className={`${cMain} whitespace-nowrap`}>{l.lastIn ? day(l.lastIn) : '—'}</td>
