@@ -8648,22 +8648,45 @@ const openingEntryBody = zod.object({
   /** The names the screen gives its boxes, for the problems. */
   labels: zod.record(zod.string(), zod.string().max(60)).optional(),
   notes: zod.string().max(500).nullish(),
-  lines: zod.array(openingEntryLine).min(1, 'Add at least one line').max(openingStock.MAX_ROWS),
+  lines: zod.array(openingEntryLine).max(openingStock.MAX_ROWS),
+  /** Counted, none found (the count sheet, 26 Dec 2026): a line of nought each, no stock. */
+  zeros: zod.array(zod.object({ code: zod.string().min(1).max(80), location: zod.string().min(1).max(120), date: zod.string().min(1).max(20) })).max(openingStock.MAX_ROWS).optional(),
+  /** The uploaded count sheet's fingerprint: the same file is not saved twice. */
+  fileHash: zod.string().min(16).max(128).optional(),
+  /** The draft on the server it was typed in: closed once it is saved. */
+  draftId: zod.string().min(1).max(40).optional(),
 })
 router.post('/opening-stock/entry', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
-  const { lines, notes, confirm, kind, requestKey, labels } = openingEntryBody.parse(req.body)
+  const { lines, notes, confirm, kind, requestKey, labels, zeros, fileHash, draftId } = openingEntryBody.parse(req.body)
+  if (!lines.length && !zeros?.length) throw new AppError('Add at least one line', 400, 'NO_LINES')
   const again = confirm ? await openingStock.savedFor(requestKey) : null
   if (again) {
     res.json({ success: true, message: `${again.number}: already saved — nothing posted twice.`, data: again })
     return
   }
-  const resolved = await openingStock.planImport(openingStock.rowsFromEntry(lines), { rowWord: 'line', kind, labels: labels as Record<string, string> | undefined })
+  const resolved = lines.length ? await openingStock.planImport(openingStock.rowsFromEntry(lines), { rowWord: 'line', kind, labels: labels as Record<string, string> | undefined }) : []
+  // More added to stock already counted in that store, on purpose: why, by line (rows are numbered from 1).
+  const addMore = new Map(lines.flatMap((l, i) => (typeof l.addMore === 'string' && l.addMore.trim() ? [[i + 1, l.addMore.trim()] as [number, string]] : [])))
+  await openingStock.refuseCountedAgain(resolved, addMore)
+  const z = await openingStock.resolveZeros(zeros ?? [])
   const summary = openingStock.summarise(resolved)
   if (!confirm) {
-    res.json({ success: true, data: { summary, rows: resolved.map((r) => r.plan) } })
+    res.json({ success: true, data: { summary, rows: resolved.map((r) => r.plan), zeros: z.zeros.length, zeroProblems: z.problems } })
     return
   }
-  const done = await openingStock.runImport(resolved, { fileName: null, notes, userId: req.user?.id ?? null, kind: kind ?? null, requestKey: requestKey ?? null })
+  if (z.problems.length) throw new AppError(`Some lines counted as nought have problems: ${z.problems.slice(0, 3).join(' ')}`, 400, 'ZERO_PROBLEMS')
+  const done = await openingStock.runImport(resolved, {
+    fileName: null,
+    notes,
+    userId: req.user?.id ?? null,
+    kind: kind ?? null,
+    requestKey: requestKey ?? null,
+    zeros: z.zeros,
+    addMore,
+    fileHash: fileHash ?? null,
+  })
+  // Typed in a draft on the server: it is done now.
+  if (draftId) await prisma.openingStockDraft.updateMany({ where: { id: draftId, closedAt: null }, data: { closedAt: new Date(), openingStockId: done.id, updatedById: req.user?.id ?? null } })
   await writeAuditLog(req, {
     module: MODULE,
     action: 'CREATE',

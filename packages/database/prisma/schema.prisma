@@ -4242,6 +4242,8 @@ model OpeningStock {
   /// The key the screen sends with a save: the same save sent again (a retry,
   /// a second click, a refresh) finds this entry instead of posting twice.
   requestKey  String?  @unique
+  /// The uploaded count sheet's fingerprint (26 Dec 2026): the same file is not saved twice.
+  fileHash    String?
   createdById String?
   createdBy   User?    @relation("OpeningStockCreatedBy", fields: [createdById], references: [id])
   createdAt   DateTime @default(now())
@@ -4262,7 +4264,28 @@ model OpeningStock {
   mos     ManufacturingOrder[] @relation("OpeningEntryMO")
 
   @@index([lotNo])
+  @@index([fileHash])
   @@map("opening_stocks")
+}
+
+/// An opening stock entry being typed, kept on the server (26 Dec 2026, the owner): not lost with one computer,
+/// and anyone who may enter opening stock can carry it on. Closed when it is saved or thrown away.
+model OpeningStockDraft {
+  id             String    @id @default(cuid())
+  kind           String
+  data           Json
+  /// Raised on every save: a save over a newer version is refused.
+  version        Int       @default(1)
+  createdById    String?
+  updatedById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  closedAt       DateTime?
+  /// The entry it became, once saved.
+  openingStockId String?
+
+  @@index([kind, closedAt])
+  @@map("opening_stock_drafts")
 }
 
 /// One row of the opening-stock sheet: the 19 columns as typed, and the item,
@@ -4352,6 +4375,8 @@ model OpeningStockLine {
   dedupeKey      String       @unique
   /// Came in without a rate (valued at nought): its value is to be set.
   valuationPending Boolean    @default(false)
+  /// More added to stock already counted in this store (26 Dec 2026): why, as it was given.
+  addMoreReason  String?
   /// The stock movement this line posted, for a later revaluation or correction.
   ledgerId       String?
   /// The own brand the stock is earmarked for (multi-brand phase 5); blank is central.

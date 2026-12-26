@@ -2138,10 +2138,79 @@ function floorDone(placed: Array<{ bundle: { id: string; code: string; moId: str
   }
 }
 
+/** A stock code counted and none found (26 Dec 2026, the owner: "0 means counted, none found"): kept on the entry, no stock moved. */
+export interface ZeroCount {
+  itemId: string
+  warehouseId: string
+  date: Date
+  code: string
+  colour: string | null
+  sizeText: string | null
+  location: string
+}
+
+/** The lines of nought an entry was sent with, each checked: a stock code (not an item with variants), a store, a day. */
+export async function resolveZeros(zeros: Array<{ code: string; location: string; date: string }>): Promise<{ zeros: ZeroCount[]; problems: string[] }> {
+  const out: ZeroCount[] = []
+  const problems: string[] = []
+  if (!zeros.length) return { zeros: out, problems }
+  const codes = [...new Set(zeros.map((z) => z.code.trim()))]
+  const [items, stores] = await Promise.all([
+    prisma.item.findMany({
+      where: { OR: codes.map((code) => ({ code: { equals: code, mode: 'insensitive' as const } })) },
+      select: { id: true, code: true, color: true, size: true, _count: { select: { variants: true } } },
+    }),
+    prisma.warehouse.findMany({ where: { isActive: true }, select: { id: true, name: true, code: true } }),
+  ])
+  for (const z of zeros) {
+    const it = items.find((i) => low(i.code) === low(z.code))
+    const w = stores.find((x) => x.id === z.location || squash(x.name) === squash(z.location) || squash(x.code) === squash(z.location))
+    const day = parseDay(z.date)
+    if (!it) problems.push(`${z.code}: not in Items & Products.`)
+    else if (it._count.variants) problems.push(`${z.code} comes in variants: count each of them, not the item itself.`)
+    else if (!w) problems.push(`${z.code}: there is no store "${z.location}".`)
+    else if (!day || day === 'bad') problems.push(`${z.code}: the opening date "${z.date}" is not a date.`)
+    else out.push({ itemId: it.id, warehouseId: w.id, date: day, code: it.code, colour: it.color, sizeText: it.size, location: w.name })
+  }
+  return { zeros: out, problems }
+}
+
+/**
+ * Raw materials counted once (26 Dec 2026, the owner): a stock code with opening stock in that store, on an entry
+ * not reversed, is not counted again — unless more is added to it on purpose ("Add more to it"), with the reason.
+ * Another store is another count.
+ */
+export async function refuseCountedAgain(resolved: Resolved[], addMore: Map<number, string>) {
+  const rows = resolved.filter((r) => r.ready && r.ready.warehouseId && !r.ready.itemId.startsWith('new:') && r.plan.group === 'RAW_MATERIALS')
+  if (!rows.length) return
+  const had = await prisma.openingStockLine.findMany({
+    where: { qty: { gt: 0 }, openingStock: { reversedAt: null }, OR: rows.map((r) => ({ itemId: r.ready!.itemId, warehouseId: r.ready!.warehouseId! })) },
+    select: { itemId: true, warehouseId: true, warehouse: { select: { name: true } }, openingStock: { select: { number: true } } },
+  })
+  const where = new Map(had.map((h) => [`${h.itemId}|${h.warehouseId}`, h]))
+  for (const r of rows) {
+    const h = where.get(`${r.ready!.itemId}|${r.ready!.warehouseId}`)
+    if (h && !(addMore.get(r.plan.row) ?? '').trim())
+      r.plan.problems.push(`Already has opening stock in ${h.warehouse.name} (${h.openingStock.number}). Tick "Add more to it" and say why, or leave it out.`)
+  }
+}
+
 /** Brought in, all or nothing. No file name: entered by hand on the screen. */
 export async function runImport(
   resolved: Resolved[],
-  opts: { fileName: string | null; notes?: string | null; userId: string | null; kind?: OsKind | null; requestKey?: string | null },
+  opts: {
+    fileName: string | null
+    notes?: string | null
+    userId: string | null
+    kind?: OsKind | null
+    requestKey?: string | null
+    /** Counted, none found: lines of nought, no stock (26 Dec 2026). */
+    zeros?: ZeroCount[]
+    /** Why more was added to stock already counted, by line. */
+    addMore?: Map<number, string>
+    /** The count sheet's fingerprint: the same file is not saved twice. */
+    fileHash?: string | null
+  },
 ) {
   const byHand = !opts.fileName
   if (resolved.some((r) => r.plan.problems.length > 0)) {
@@ -2152,7 +2221,11 @@ export async function runImport(
     )
   }
   const rows = resolved.filter((r) => r.ready)
-  if (!rows.length) throw new AppError(byHand ? 'Nothing to save: enter a quantity on at least one line.' : 'The sheet has no rows to bring in.', 400, 'NOTHING_TO_IMPORT')
+  if (!rows.length && !opts.zeros?.length) throw new AppError(byHand ? 'Nothing to save: enter a quantity on at least one line.' : 'The sheet has no rows to bring in.', 400, 'NOTHING_TO_IMPORT')
+  if (opts.fileHash) {
+    const was = await prisma.openingStock.findFirst({ where: { fileHash: opts.fileHash, reversedAt: null }, select: { number: true } })
+    if (was) throw new AppError(`This sheet was already saved as ${was.number}. Nothing was saved twice.`, 409, 'FILE_ALREADY_SAVED')
+  }
   const undecided = new Set(rows.filter((r) => r.ready!.newItem && !r.plan.newItem?.approved).map((r) => r.ready!.newItem!.key))
   if (undecided.size) {
     throw new AppError(
@@ -2175,10 +2248,11 @@ export async function runImport(
 async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1], byHand: boolean) {
   return prisma.$transaction(
     async (tx) => {
-      const latest = rows.reduce((d, r) => (r.ready!.date > d ? r.ready!.date : d), rows[0].ready!.date)
+      const dates = [...rows.map((r) => r.ready!.date), ...(opts.zeros ?? []).map((z) => z.date)]
+      const latest = dates.reduce((d, x) => (x > d ? x : d), dates[0])
       const number = await nextDocumentNumber(tx, 'OPS', latest)
       const doc = await tx.openingStock.create({
-        data: { number, fileName: opts.fileName, notes: opts.notes?.trim() || null, kind: opts.kind ?? null, requestKey: opts.requestKey ?? null, createdById: opts.userId },
+        data: { number, fileName: opts.fileName, notes: opts.notes?.trim() || null, kind: opts.kind ?? null, requestKey: opts.requestKey ?? null, fileHash: opts.fileHash ?? null, createdById: opts.userId },
       })
 
       // Floors for the processes that have none yet.
@@ -2353,6 +2427,7 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
             dedupeKey: dedupeKey(d, d.warehouseId!),
             // In without a rate: valued at nought until its rate is set. A customer's is never valued.
             valuationPending: d.rate === 0 && !d.ownerCustomerId,
+            addMoreReason: opts.addMore?.get(r.plan.row)?.trim() || null,
             ledgerId: posted?.ledgerId ?? null,
             // On the floor: the order and bundle its pieces became, in place of a stock movement.
             moId: placed?.moId ?? null,
@@ -2389,6 +2464,32 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
           if (pkgs[0]) await tx.openingStockLine.update({ where: { id: line.id }, data: { packageId: pkgs[0].id } })
         }
       }
+      // Counted, none found (26 Dec 2026): a line of nought after the stock lines — no movement, no sticker, no lot.
+      let zeroRow = rows.reduce((n, r) => Math.max(n, r.plan.row), 0)
+      for (const z of opts.zeros ?? []) {
+        zeroRow += 1
+        await tx.openingStockLine.create({
+          data: {
+            openingStockId: doc.id,
+            rowNo: zeroRow,
+            openingDate: z.date,
+            processText: 'Store',
+            locationText: z.location,
+            warehouseId: z.warehouseId,
+            itemId: z.itemId,
+            itemCodeText: z.code,
+            colour: z.colour,
+            sizeText: z.sizeText,
+            qty: 0,
+            unitRate: 0,
+            value: 0,
+            status: 'OK',
+            grade: 'A',
+            remarks: 'Counted: none found.',
+            dedupeKey: `zero:${doc.id}:${zeroRow}`,
+          },
+        })
+      }
       // Each bundle once, in row order, with the order it is on: printed from the order's stickers.
       const floor = floorDone(
         floorRows.flatMap((r) => {
@@ -2397,7 +2498,7 @@ async function postImport(rows: Resolved[], opts: Parameters<typeof runImport>[1
           return p && mo ? [{ bundle: { id: p.bundleId, code: p.code, moId: p.moId, cuttingId: p.cuttingId }, mo, departmentId: r.ready!.departmentId }] : []
         }),
       )
-      return { id: doc.id, number, lines: rows.length, stickers, kept, floorsMade: made, itemsMade, ...floor }
+      return { id: doc.id, number, lines: rows.length + (opts.zeros?.length ?? 0), stickers, kept, floorsMade: made, itemsMade, ...floor }
     },
     { timeout: 300_000, maxWait: 20_000 },
   )
