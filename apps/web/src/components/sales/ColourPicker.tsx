@@ -84,6 +84,12 @@ export function ColourPicker({
             sideOffset={4}
             collisionPadding={8}
             onEscapeKeyDown={(e) => e.preventDefault()}
+            // Escape closes the list only, never the order it sits in.
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape') return
+              e.stopPropagation()
+              setOpen(false)
+            }}
             className="bg-popover border-border z-[1000] flex max-h-[min(24rem,var(--radix-popover-content-available-height))] w-[max(var(--radix-popover-trigger-width),18rem)] max-w-[calc(100vw-1rem)] flex-col overflow-hidden rounded-lg border shadow-xl"
           >
             {panel}
