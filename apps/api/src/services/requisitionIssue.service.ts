@@ -6,7 +6,7 @@ import type { issueAllSchema } from '../schemas/inventory.schemas'
 import { AppError } from '../middleware/errorHandler'
 import type { AuthRequest } from '../middleware/auth'
 import { issueRequisition } from '../routes/inventory.routes'
-import { checkFifo, lockPackage, packageRules, positionOf, replacementsOf, round3, scanWhere, takeFromPackage } from './package.service'
+import { checkFifo, lockPackage, packageRules, positionOf, replacementsOf, round3, scanWhere, stickerDefaultsFrom, takeFromPackage } from './package.service'
 import { issueToFloor, onFloorRules, receiverFor } from './sticker/custody.service'
 
 type Db = Prisma.TransactionClient
@@ -23,9 +23,16 @@ type Db = Prisma.TransactionClient
 export async function stickerFacts(db: Db, mrId: string) {
   const lines = await db.materialRequisitionLine.findMany({
     where: { mrId },
-    select: { id: true, itemId: true, ownership: true, ownerCustomerId: true, item: { select: { categoryId: true } } },
+    select: {
+      id: true,
+      itemId: true,
+      ownership: true,
+      ownerCustomerId: true,
+      item: { select: { categoryId: true, packType: true, packQty: true, uom: { select: { symbol: true, name: true } } } },
+    },
   })
-  if (!lines.length) return { bySticker: [] as string[], loose: [] as Array<{ lineId: string; warehouseId: string; store: string; qty: number }> }
+  type Loose = { lineId: string; warehouseId: string; store: string; qty: number; packType: string; perPack: number | null }
+  if (!lines.length) return { bySticker: [] as string[], loose: [] as Loose[] }
   const rule = await packageRules(db)
   const itemIds = [...new Set(lines.map((l) => l.itemId))]
   // The stores each item is in: by its stock on the ledger, and by stickers still on a rack.
@@ -40,13 +47,16 @@ export async function stickerFacts(db: Db, mrId: string) {
   ])
   const hasStickers = new Set(stickered.map((s) => s.itemId))
   const bySticker = lines.filter((l) => hasStickers.has(l.itemId) || (l.item.categoryId ? rule(l.item.categoryId).tracked : false)).map((l) => l.id)
-  const loose: Array<{ lineId: string; warehouseId: string; store: string; qty: number }> = []
+  const loose: Loose[] = []
   for (const l of lines) {
     if (!bySticker.includes(l.id)) continue
     const spots = held.filter((h) => h.itemId === l.itemId && h.ownership === l.ownership && (h.ownerCustomerId ?? null) === (l.ownerCustomerId ?? null))
     for (const s of spots) {
       const pos = await positionOf(db, { itemId: l.itemId, warehouseId: s.warehouseId, ownership: l.ownership, ownerCustomerId: l.ownerCustomerId ?? null })
-      if (pos.loose > 0.0005) loose.push({ lineId: l.id, warehouseId: s.warehouseId, store: s.store, qty: pos.loose })
+      if (pos.loose <= 0.0005) continue
+      // How its stickers are made by default, as Packaging pending makes them: the kind of package and how much on each.
+      const d = stickerDefaultsFrom(l.item, l.item.categoryId ? rule(l.item.categoryId) : { tracked: true, packType: null, category: '' })
+      loose.push({ lineId: l.id, warehouseId: s.warehouseId, store: s.store, qty: pos.loose, packType: d.packType, perPack: d.perPack ?? null })
     }
   }
   return { bySticker, loose }

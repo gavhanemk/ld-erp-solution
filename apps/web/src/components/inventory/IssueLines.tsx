@@ -1,0 +1,441 @@
+'use client'
+
+import { Fragment, useEffect, useState } from 'react'
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronUp, Loader2, Plus, Tags, X } from 'lucide-react'
+import { api, ApiError } from '@/lib/api'
+import { itemShade } from '@/lib/items'
+import { StepInput } from '@/components/ui/StepInput'
+import { Scanner } from '@/components/packages/Scanner'
+import { FifoOverride } from '@/components/packages/FifoOverride'
+import { r3, type PlanRow } from './processPlan'
+import type { IssueCart } from './issueCart'
+
+/** Stock of a line's item in one store with no sticker yet (GET …/fulfil `stickers.loose`). */
+export interface LooseStock {
+  lineId: string
+  warehouseId: string
+  store: string
+  qty: number
+  packType: string
+  perPack: number | null
+}
+
+/** A sticker on a store's rack, oldest first, as GET /packages/pick lists them. */
+interface RackSticker {
+  id: string
+  code: string
+  qty: number
+  rack: string | null
+  lotNo: string | null
+  receivedOn: string | null
+  takeFirst?: boolean
+}
+
+interface Receivers {
+  department: { id: string; name: string }
+  contractors: Array<{ id: string; label: string; onOrder: boolean }>
+}
+
+const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : null)
+
+/** The query for a line's stickers in one store, as the pick list reads them. */
+const pickQuery = (mrId: string, r: PlanRow, warehouseId: string) =>
+  new URLSearchParams({
+    itemId: r.l.item.id,
+    warehouseId,
+    ownership: r.theirs ? 'CUSTOMER_OWNED' : 'OWNED',
+    ...(r.theirs && r.l.ownerCustomer?.id ? { ownerCustomerId: r.l.ownerCustomer.id } : {}),
+    mrId,
+  }).toString()
+
+/**
+ * A line's stickers onto the list, oldest first in each store, until what is
+ * still owed is covered — after Make stickers, or "Add oldest first". Stops at
+ * the first sticker the server will not take; the scan bar says why.
+ */
+export async function fillLine(mrId: string, cart: IssueCart, r: PlanRow, storeIds: string[]) {
+  for (const w of storeIds) {
+    const res = await api.get<{ data: { packages: RackSticker[] } }>(`/packages/pick?${pickQuery(mrId, r, w)}`)
+    for (const p of res.data.packages) {
+      if (cart.onList(r.l.id) >= r.owed - 1e-9) return
+      if (cart.picks.some((x) => x.packageId === p.id)) continue
+      const c = await cart.scan(p.code)
+      if (!c || !c.ok) return
+    }
+  }
+}
+
+/**
+ * The Issue tab of the requisition window (26 Dec 2026, the owner: scan and
+ * issue quickly; make stickers here for stock that has none). One scan bar,
+ * then the lines: what each still needs, what is on the list for it, what the
+ * store has, and the one thing to do next — Pick sticker, Make stickers, a
+ * typed quantity, or Buy. Nothing is issued until Review & Issue, below.
+ */
+export function IssueLines({
+  mrId,
+  rows,
+  cart,
+  bySticker,
+  loose,
+  canIssue,
+  blockedWhy,
+  onMakeStickers,
+  onBuy,
+}: {
+  mrId: string
+  rows: PlanRow[]
+  cart: IssueCart
+  bySticker: Set<string>
+  loose: LooseStock[]
+  /** False: nothing here can be issued by this person, or yet; `blockedWhy` says why. */
+  canIssue: boolean
+  blockedWhy?: string | null
+  onMakeStickers: (r: PlanRow, stock: LooseStock) => void
+  onBuy: (lineId: string) => void
+}) {
+  /** The line whose stickers are listed under it. */
+  const [openLine, setOpenLine] = useState<string | null>(null)
+  const [rack, setRack] = useState<Record<string, RackSticker[] | 'loading'>>({})
+  const [filling, setFilling] = useState<string | null>(null)
+  const [receivers, setReceivers] = useState<Receivers | null>(null)
+  const needReceivers = cart.picks.some((p) => p.onFloor)
+
+  useEffect(() => {
+    if (!needReceivers || receivers) return
+    api
+      .get<{ data: Receivers }>(`/packages/requisitions/${mrId}/receivers`)
+      .then((r) => setReceivers(r.data))
+      .catch(() => setReceivers({ department: { id: '', name: 'the department' }, contractors: [] }))
+  }, [needReceivers, receivers, mrId])
+
+  /** The stores where a line has stickers to give. */
+  const stickerStores = (r: PlanRow) => r.stores.filter((s) => s.packN > 0 && s.free > 0)
+
+  const openStickers = async (r: PlanRow) => {
+    if (openLine === r.l.id) return setOpenLine(null)
+    setOpenLine(r.l.id)
+    setRack((m) => ({ ...m, [r.l.id]: 'loading' }))
+    try {
+      const lists = await Promise.all(stickerStores(r).map((s) => api.get<{ data: { packages: RackSticker[] } }>(`/packages/pick?${pickQuery(mrId, r, s.id)}`)))
+      setRack((m) => ({ ...m, [r.l.id]: lists.flatMap((x) => x.data.packages) }))
+    } catch (err) {
+      setRack((m) => ({ ...m, [r.l.id]: [] }))
+      cart.setSay({ tone: 'bad', text: err instanceof ApiError ? err.message : 'Could not list its stickers.' })
+    }
+  }
+
+  const fill = async (r: PlanRow) => {
+    setFilling(r.l.id)
+    try {
+      await fillLine(mrId, cart, r, stickerStores(r).map((s) => s.id))
+    } finally {
+      setFilling(null)
+    }
+  }
+
+  const small = 'text-[11px] text-muted-foreground'
+  const btn = 'btn-secondary h-8 px-2.5 text-xs'
+
+  /** What is on the list for a line: its stickers (each with its quantity), or its typed quantity. */
+  const onListCell = (r: PlanRow) => {
+    if (r.owed <= 0) return <span className={small}>—</span>
+    if (!bySticker.has(r.l.id)) {
+      const most = r3(Math.min(r.owed, r.free))
+      return (
+        <StepInput
+          decimals={r.places > 0}
+          className="form-input h-8 w-28 text-right tabular-nums"
+          value={cart.typed[r.l.id] ?? ''}
+          max={most}
+          placeholder="0"
+          disabled={!canIssue || r.free <= 0}
+          onValueChange={(v) => cart.setTyped(r.l.id, v)}
+          aria-label={`${r.l.item.name} quantity to issue`}
+        />
+      )
+    }
+    const mine = cart.picks.filter((p) => p.lineId === r.l.id)
+    if (!mine.length) return <span className={small}>Nothing yet</span>
+    const total = cart.onList(r.l.id)
+    const floor = mine.some((p) => p.onFloor)
+    return (
+      <div className="space-y-1">
+        {mine.map((p) => (
+          <div key={p.packageId} className="flex items-center gap-1.5">
+            <span className="min-w-0 truncate font-mono text-[11px] text-foreground" title={`${p.code} holds ${fmt(p.max)} ${p.unit}`}>
+              {p.code}
+            </span>
+            <StepInput
+              decimals
+              className="form-input h-7 w-20 px-1.5 text-right text-xs tabular-nums"
+              value={p.qty}
+              max={p.max}
+              onValueChange={(v) => cart.setPickQty(p.packageId, v)}
+              aria-label={`How much of ${p.code}`}
+            />
+            <span className={small}>{p.unit}</span>
+            <button type="button" className="btn-ghost p-1 text-muted-foreground hover:text-destructive" onClick={() => cart.remove(p.packageId)} aria-label={`Take ${p.code} off the list`} title="Take it off the list">
+              <X size={13} />
+            </button>
+          </div>
+        ))}
+        {mine.length > 1 && (
+          <div className="text-[11px] font-semibold tabular-nums text-foreground">
+            = {fmt(total)} {r.unit}
+          </div>
+        )}
+        {floor && receivers && receivers.contractors.length > 0 && (
+          <label className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+            Goes to
+            <select className="form-input h-7 px-1.5 text-xs" value={cart.receiver[r.l.id] ?? ''} onChange={(e) => cart.setReceiver(r.l.id, e.target.value)} aria-label={`${r.l.item.name} goes to`}>
+              <option value="">{receivers.department.name} department</option>
+              {receivers.contractors.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.label}
+                  {c.onOrder ? ' (on this order)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+    )
+  }
+
+  /** What the store has of it: free stock, its stickers, and any without a sticker. */
+  const inStoreCell = (r: PlanRow) => {
+    const packN = r.stores.reduce((t, s) => t + (s.free > 0 ? s.packN : 0), 0)
+    const mine = loose.filter((x) => x.lineId === r.l.id)
+    return (
+      <div>
+        <span className={r.free > 0 ? 'font-semibold text-foreground' : 'text-muted-foreground'}>{fmt(r.free)}</span> <span className={small}>{r.unit}</span>
+        {packN > 0 && <div className={small}>{packN === 1 ? '1 sticker' : `${packN} stickers`}</div>}
+        {mine.map((x) => (
+          <div key={x.warehouseId} className="warn-text text-[11px]">
+            {fmt(x.qty)} {r.unit} without a sticker
+          </div>
+        ))}
+        {r.stores.length > 1 && <div className={small}>{r.stores.filter((s) => s.free > 0).map((s) => s.name).join(', ')}</div>}
+      </div>
+    )
+  }
+
+  /** The one thing to do next on a line, in words, with its button. */
+  const actionCell = (r: PlanRow) => {
+    if (r.owed <= 0)
+      return (
+        <span className="badge-success inline-flex items-center gap-1">
+          <CheckCircle2 size={12} /> Issued in full
+        </span>
+      )
+    if (!canIssue) return <span className={small}>{blockedWhy}</span>
+    const short = r3(Math.max(0, r.owed - r.free))
+    const buy = short > 0 && !r.theirs && (
+      <button type="button" className="text-[11px] font-medium text-primary hover:underline" onClick={() => onBuy(r.l.id)}>
+        {r.free > 0 ? `Short ${fmt(short)} ${r.unit} · Buy` : 'Not in store · Buy'}
+      </button>
+    )
+    const theirsShort = short > 0 && r.theirs && <span className="warn-text text-[11px]">Short {fmt(short)} {r.unit}: the customer sends it</span>
+    if (!bySticker.has(r.l.id)) {
+      return (
+        <div className="space-y-1">
+          {r.free > 0 ? <span className={small}>Type how much to issue</span> : <span className={small}>Nothing in store</span>}
+          <div>{buy || theirsShort}</div>
+        </div>
+      )
+    }
+    const left = r3(r.owed - cart.onList(r.l.id))
+    const stores = stickerStores(r)
+    const mine = loose.filter((x) => x.lineId === r.l.id)
+    return (
+      <div className="flex flex-col items-start gap-1.5">
+        {left <= 1e-9 ? (
+          <span className="badge-success inline-flex items-center gap-1">
+            <CheckCircle2 size={12} /> On the list
+          </span>
+        ) : (
+          <>
+            {stores.length > 0 && (
+              <button type="button" className={btn} onClick={() => void openStickers(r)} aria-expanded={openLine === r.l.id}>
+                {openLine === r.l.id ? <ChevronUp size={13} /> : <ChevronDown size={13} />} Pick sticker
+              </button>
+            )}
+            {mine.map((x) => (
+              <div key={x.warehouseId} className="space-y-1">
+                <p className="warn-text flex items-start gap-1 text-[11px] leading-snug">
+                  <AlertTriangle size={12} className="mt-px shrink-0" />
+                  {fmt(x.qty)} {r.unit} in {x.store} {x.qty === 1 ? 'has' : 'have'} no sticker yet
+                </p>
+                <button type="button" className={btn} onClick={() => onMakeStickers(r, x)}>
+                  <Tags size={13} /> Make stickers
+                </button>
+              </div>
+            ))}
+            {!stores.length && !mine.length && r.free <= 0 && <span className={small}>Nothing in store</span>}
+          </>
+        )}
+        {buy || theirsShort}
+      </div>
+    )
+  }
+
+  /** Under a line: its stickers on the racks, oldest first, to add one by one or oldest first. */
+  const stickersPanel = (r: PlanRow) => {
+    const list = rack[r.l.id]
+    return (
+      <div className="rounded-lg border border-border bg-card">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2">
+          <p className="text-xs font-semibold text-foreground">
+            Stickers of {r.l.item.name} in store <span className="font-normal text-muted-foreground">· oldest first</span>
+          </p>
+          <button type="button" className={btn} onClick={() => void fill(r)} disabled={filling === r.l.id || cart.busy}>
+            {filling === r.l.id ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />} Add oldest first
+          </button>
+        </div>
+        {list === 'loading' || !list ? (
+          <p className="px-3 py-3 text-xs text-muted-foreground">Reading its stickers…</p>
+        ) : !list.length ? (
+          <p className="px-3 py-3 text-xs text-muted-foreground">No sticker of it is in store now.</p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {list.slice(0, 30).map((p, i) => {
+              const on = cart.picks.some((x) => x.packageId === p.id)
+              return (
+                <li key={p.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 text-xs">
+                  <span className="w-5 text-right tabular-nums text-muted-foreground">{i + 1}</span>
+                  <span className="font-mono text-foreground">{p.code}</span>
+                  <span className="tabular-nums text-foreground">
+                    {fmt(p.qty)} {r.unit}
+                  </span>
+                  <span className="text-muted-foreground">{[p.rack ? `rack ${p.rack}` : null, p.lotNo ? `lot ${p.lotNo}` : null, day(p.receivedOn) ? `came in ${day(p.receivedOn)}` : null].filter(Boolean).join(' · ')}</span>
+                  <span className="ml-auto">
+                    {on ? (
+                      <span className="text-[11px] font-medium text-emerald-600">On the list</span>
+                    ) : (
+                      <button type="button" className="btn-ghost h-7 px-2 text-xs font-medium text-primary" onClick={() => void cart.scan(p.code)} disabled={cart.busy}>
+                        Add
+                      </button>
+                    )}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </div>
+    )
+  }
+
+  const nameCell = (r: PlanRow, i: number) => (
+    <div className="min-w-0">
+      <div className="font-medium text-foreground">
+        <span className="mr-1.5 tabular-nums text-muted-foreground">{i + 1}.</span>
+        {r.l.item.name}
+      </div>
+      {itemShade(r.l.item) && <div className={small}>{itemShade(r.l.item)}</div>}
+      <div className="font-mono text-[11px] text-muted-foreground">{r.l.item.code}</div>
+      {r.theirs && <div className="text-[11px] text-sky-600">Customer&apos;s own{r.l.ownerCustomer ? ` · ${r.l.ownerCustomer.name}` : ''}</div>}
+    </div>
+  )
+
+  return (
+    <div className="space-y-3">
+      {canIssue && rows.some((r) => r.owed > 0 && bySticker.has(r.l.id)) && (
+        <div className="space-y-2">
+          <Scanner compact onCode={(c) => void cart.scan(c)} busy={cart.busy} placeholder="Scan a sticker, or type the code under its bars" submitLabel="Add" cameraLabel="Scan sticker" ariaLabel="Sticker code" />
+          {cart.say?.tone === 'fifo' && cart.say.code ? (
+            // A newer sticker than one on the rack: the older goes first, unless the store manager lets this one go, with a reason.
+            <FifoOverride message={cart.say.text} busy={cart.busy} onAllow={(reason) => void cart.scan(cart.say!.code!, reason)} />
+          ) : (
+            cart.say && (
+              <div role="status" className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-sm ${cart.say.tone === 'ok' ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-destructive/30 bg-destructive/5'}`}>
+                {cart.say.tone === 'ok' ? <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-emerald-600" /> : <AlertTriangle size={16} className="mt-0.5 shrink-0 text-destructive" />}
+                <p className="min-w-0 flex-1 text-foreground">{cart.say.text}</p>
+                <button type="button" className="btn-ghost p-1 text-muted-foreground" onClick={() => cart.setSay(null)} aria-label="Dismiss">
+                  <X size={13} />
+                </button>
+              </div>
+            )
+          )}
+        </div>
+      )}
+
+      {/* At a desk: one table, the purchase order's look. */}
+      <div className="hidden overflow-x-auto rounded-lg border border-border md:block">
+        <table className="sheet-table w-full min-w-[960px] table-fixed border-collapse text-sm">
+          <thead>
+            <tr className="bg-secondary">
+              {[
+                ['Item', ''],
+                ['Still needed', 'w-28 text-right'],
+                ['Issued', 'w-24 text-right'],
+                ['To issue now', 'w-64'],
+                ['In store', 'w-36'],
+                ['Next', 'w-56'],
+              ].map(([label, cls]) => (
+                <th key={label} className={`${cls} border-b border-border px-3 py-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground ${cls.includes('right') ? '' : 'text-left'}`}>
+                  {label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody data-grid>
+            {rows.map((r, i) => (
+              <Fragment key={r.l.id}>
+                <tr data-grid-row className={`${i % 2 ? 'zebra-row' : 'bg-card'} [&>td]:px-3 [&>td]:py-2.5 [&>td]:align-top`}>
+                  <td>{nameCell(r, i)}</td>
+                  <td className="text-right tabular-nums">
+                    <span className="font-semibold text-foreground">{fmt(r.owed)}</span> <span className={small}>{r.unit}</span>
+                    {r.issued > 0 && <div className={small}>of {fmt(r.asked)}</div>}
+                  </td>
+                  <td className="text-right tabular-nums">{r.issued > 0 ? <span className="text-foreground">{fmt(r.issued)}</span> : <span className={small}>—</span>}</td>
+                  <td>{onListCell(r)}</td>
+                  <td>{inStoreCell(r)}</td>
+                  <td>{actionCell(r)}</td>
+                </tr>
+                {openLine === r.l.id && (
+                  <tr className={i % 2 ? 'zebra-row' : 'bg-card'}>
+                    <td colSpan={6} className="px-3 pb-3 pt-0">
+                      {stickersPanel(r)}
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      {/* On a phone: a card per item. */}
+      <div className="space-y-2 md:hidden">
+        {rows.map((r, i) => (
+          <div key={r.l.id} className="space-y-2 rounded-lg border border-border bg-card p-3">
+            {nameCell(r, i)}
+            <div className="grid grid-cols-3 gap-2 text-sm">
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Still needed</div>
+                <span className="font-semibold text-foreground">{fmt(r.owed)}</span> <span className={small}>{r.unit}</span>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Issued</div>
+                {r.issued > 0 ? fmt(r.issued) : '—'}
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">In store</div>
+                {inStoreCell(r)}
+              </div>
+            </div>
+            <div>
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">To issue now</div>
+              {onListCell(r)}
+            </div>
+            {actionCell(r)}
+            {openLine === r.l.id && stickersPanel(r)}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}

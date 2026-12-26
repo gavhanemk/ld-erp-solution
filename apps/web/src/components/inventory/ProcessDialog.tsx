@@ -12,9 +12,10 @@ import { QtyProblem } from '@/components/ui/QtyProblem'
 import { fitsPlaces, placesMessage } from '@ld-erp/shared'
 import { formatDate, newRequestId } from '@/lib/utils'
 import type { OutwardRef } from '@/components/packages/packageTypes'
-import { ScanIssue } from '@/components/packages/ScanIssue'
-import { ScanIssueModal, scanBlockOf, type ScanBlock } from '@/components/packages/ScanIssueModal'
-import { StickerToUse } from '@/components/packages/StickerToUse'
+import { InwardStickers, type LabelTarget } from '@/components/packages/InwardStickers'
+import { openPrintTab, printLabels } from '@/components/packages/packageTypes'
+import { useIssueCart, type IssueAllBody } from './issueCart'
+import { IssueLines, fillLine, type LooseStock } from './IssueLines'
 import { LinkMoBox } from './LinkMoBox'
 import { noBuyBox, planRows, r3, shortOf, spread, startingQty, coveredByPo, type FulfilData, type FulfilOrder, type ProcessLine } from './processPlan'
 import { isAdminRole } from '@/lib/access'
@@ -83,7 +84,7 @@ const when = (d: string) =>
   new Date(d).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', timeZone: 'Asia/Kolkata' })
 
 const TABS: Array<{ key: ProcessTab; label: string; short: string; icon: LucideIcon; what: string; button: string }> = [
-  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Hand items over to the department: scan or select each sticker, check how much is on it, enter how much to issue and confirm. Items without a sticker: type how much and press Review & Issue.', button: 'Review & Issue' },
+  { key: 'issue', label: 'Issue from store', short: 'Issue', icon: PackageCheck, what: 'Scan each sticker, or press Pick sticker; type how much of the items without stickers. Nothing leaves the store until you press Review & Issue and confirm.', button: 'Review & Issue' },
   { key: 'reserve', label: 'Reserve stock', short: 'Reserve', icon: Lock, what: 'Keep items aside in the store for this order, so nobody else is given them. Issuing later uses them up.', button: 'Keep aside' },
   { key: 'buy', label: 'Raise indent', short: 'Indent', icon: ShoppingCart, what: 'Put what the store cannot give on the indent. The buyer raises the PO from Purchase Orders → New order → Select from indent.', button: 'Save indent' },
 ]
@@ -123,12 +124,16 @@ export function ProcessDialog({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  // Stickered items asked for by a typed quantity: not scanned, so they are
-  // issued in the warning window over this one, sticker by sticker.
-  const [scanning, setScanning] = useState<ScanBlock[] | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  // The last scan-issue's words: the scan box says them itself while it is showing.
-  const [scanNotice, setScanNotice] = useState<string | null>(null)
+  /**
+   * The Issue tab's list (26 Dec 2026, the owner: "scan, then confirm once"):
+   * stickers scanned or picked, and typed quantities, issued together.
+   */
+  const cart = useIssueCart(mr.id)
+  /** Stock with no sticker, its stickers being made over this window, and the line they go onto. */
+  const [labelFor, setLabelFor] = useState<{ r: Row; stock: LooseStock; target: LabelTarget } | null>(null)
+  /** After an issue: stickers part used (to print with their balance) and stickers cut off a roll (to print). */
+  const [toPrint, setToPrint] = useState<{ balance: string[]; fresh: string[] } | null>(null)
   const [qty, setQty] = useState<Record<ProcessTab, Record<string, string>>>({ issue: {}, reserve: {}, buy: {} })
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const [showHistory, setShowHistory] = useState(false)
@@ -159,14 +164,14 @@ export function ProcessDialog({
   /** One item's figures, the same on every tab. */
   const rows = useMemo(() => (data ? planRows(mr.lines, data) : []), [mr.lines, data])
   type Row = (typeof rows)[number]
+  /** The lines issued by their sticker — the category says so, or there are stickers — as the server decides it. */
+  const bySticker = useMemo(() => new Set(data?.stickers?.bySticker ?? []), [data])
+  /** Stock of those lines with no sticker yet: offered Make stickers, never a typed box the server would refuse. */
+  const loose: LooseStock[] = data?.stickers?.loose ?? []
   /** Stickered: issued only by scanning or selecting its sticker, never by a typed quantity. */
-  const isStickered = (r: Row) => r.stores.some((s) => s.packN > 0)
+  const isStickered = (r: Row) => bySticker.has(r.l.id) || r.stores.some((s) => s.packN > 0)
 
-  // A sticker chosen by "Use this" on a sticker card: the scan box reads it as if scanned.
-  const [pick, setPick] = useState<{ code: string; n: number } | null>(null)
-  // Each line's sticker to use first, as its card found it: what the row's Select sticker takes.
-  const [firstCodes, setFirstCodes] = useState<Record<string, string | null>>({})
-  // When the scan box here last issued: a change the next look finds just after is its own, not a phone's.
+  // When an issue here was last saved: a change the next look finds just after is its own, not a phone's.
   const scannedHereAt = useRef(0)
   /*
    * A phone issuing this requisition — the sticker on this screen, or the
@@ -195,20 +200,13 @@ export function ProcessDialog({
       // The next look tries again.
     }
   }
-  // Paused under the sticker window, which watches its own line.
-  const watching = tab === 'issue' && !scanning && !needsMo && canIssue && rows.some((r) => r.owed > 0)
+  // Paused while stickers are being made over the window.
+  const watching = tab === 'issue' && !labelFor && !needsMo && canIssue && rows.some((r) => r.owed > 0)
   useEffect(() => {
     if (!watching) return
     const id = window.setInterval(() => void watch.current(), 5000)
     return () => window.clearInterval(id)
   }, [watching])
-  /** Each item still owed that has a stickered packet to give: the store FIFO takes it from first. */
-  const firsts = rows.flatMap((r) => {
-    const s = r.owed > 0 ? r.stores.find((x) => x.oldestCode && x.free > 0) : undefined
-    return s ? [{ r, s }] : []
-  })
-
-
   // Each tab starts filled in: issue what stock covers, the reservation as it
   // stands, and the indent as it stands (or what stock cannot cover). Stickered
   // stock is never typed in: it goes by its sticker alone (the server refuses a
@@ -280,7 +278,7 @@ export function ProcessDialog({
   const issueId = useRef(newRequestId())
   /** The slip is being drawn on the server for the preview. */
   const [drawing, setDrawing] = useState(false)
-  const preview = usePreviewConfirm<{ sheet: MaterialIssuePrint; body: ReturnType<typeof issueBody> }>()
+  const preview = usePreviewConfirm<{ sheet: MaterialIssuePrint; body: IssueAllBody }>()
 
   /**
    * Issue: the checks, then the material issue slip as it will print with
@@ -290,52 +288,72 @@ export function ProcessDialog({
    * what was previewed. Shared by the bottom Review & Issue button (every row
    * with a quantity) and each row's own Issue button (just that one).
    */
-  const attemptLines = async (work: Array<{ r: Row; v: number }>) => {
+  const attemptLines = async (_work: Array<{ r: Row; v: number }>) => attemptAll()
+
+  /**
+   * Review & Issue on the Issue tab (26 Dec 2026): what stops the list, said
+   * in words; else the slip as it will print with the whole list on it — the
+   * server runs the issue and rolls it back to draw it, so what it would refuse
+   * is said here, before any preview.
+   */
+  const attemptAll = async () => {
     if (saving || drawing) return
     setError(null)
     setNotice(null)
+    setToPrint(null)
+    const wrong = needsMo ? `Link ${mr.mrNumber} to its MO first, at the top.` : !canIssue ? 'You raised or approved this requisition, so somebody else in the store issues it.' : cart.problemOf(rows, bySticker)?.text
+    if (wrong) return setError(wrong)
+    const body = cart.body(rows, bySticker)
     setDrawing(true)
-    const body = issueBody(work)
-    // A stickered item typed here was not scanned: the warning window opens on
-    // it to pick its exact stickers. The server names one such line per refusal,
-    // so each is set aside and the rest asked again, and the window opens once
-    // on all of them — not once per press. Items kept without stickers wait for
-    // the next press, after the stickered ones are done.
-    const blocks: ScanBlock[] = []
-    let lines = body.lines
     try {
-      for (;;) {
-        try {
-          const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue/preview`, { lines, requestId: issueId.current })
-          if (blocks.length) return setScanning(blocks)
-          preview.open({ sheet: res.data, body: { lines } })
-          return
-        } catch (err) {
-          // Issued already — its answer got lost on the way back: the issue itself answers with it.
-          if (err instanceof ApiError && err.code === 'ALREADY_SAVED') {
-            await save({ lines })
-            return
-          }
-          const block = scanBlockOf(err)
-          if (!block) throw err
-          blocks.push(block)
-          const before = lines.length
-          lines = lines.filter((l) => l.lineId !== block.lineId)
-          if (!lines.length || lines.length === before) return setScanning(blocks)
-        }
-      }
+      const res = await api.post<{ data: MaterialIssuePrint }>(`/inventory/requisitions/${mr.id}/issue-all/preview`, { ...body, requestId: issueId.current })
+      preview.open({ sheet: res.data, body })
     } catch (err) {
+      // Issued already — its answer got lost on the way back: the issue itself answers with it.
+      if (err instanceof ApiError && err.code === 'ALREADY_SAVED') return void saveAll(body)
       setError(err instanceof ApiError ? err.message : 'Could not prepare the preview.')
+      // The stock may have moved since the window read it (a sticker issued from a phone, stock now without a sticker).
+      void read()
     } finally {
       setDrawing(false)
     }
   }
 
+  /** Confirm & Save: the whole list in one save, exactly as previewed. */
+  const saveAll = async (body: IssueAllBody) => {
+    setError(null)
+    setSaving(true)
+    try {
+      const res = await api.post<{ message?: string; data: { issued: Array<{ pkgId: string; left: number; newSticker: { id: string } | null }> } }>(`/inventory/requisitions/${mr.id}/issue-all`, {
+        ...body,
+        requestId: issueId.current,
+      })
+      issueId.current = newRequestId()
+      scannedHereAt.current = Date.now()
+      const message = res.message ?? 'Issued.'
+      const issued = res.data?.issued ?? []
+      const balance = issued.filter((x) => x.left > 0 && !x.newSticker).map((x) => x.pkgId)
+      const fresh = issued.flatMap((x) => (x.newSticker ? [x.newSticker.id] : []))
+      setToPrint(balance.length || fresh.length ? { balance, fresh } : null)
+      // A typed hand-over's own lines, for its labels window; stickers already said which they were.
+      const outward: OutwardRef | undefined = body.lines.length
+        ? { type: 'MR', id: mr.id, q: body.lines.map((l) => `${l.lineId}:${l.issueQty}:${l.warehouseId}`).join(',') }
+        : undefined
+      cart.reset()
+      setNotice(message)
+      onDone(message, outward)
+      await read()
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not issue. Nothing was issued; try again.')
+      void read()
+    } finally {
+      setSaving(false)
+    }
+  }
+
   const attempt = async () => {
     if (tab !== 'issue') return void save()
-    const wrong = problem()
-    if (wrong) return setError(wrong)
-    await attemptLines(check.work)
+    await attemptAll()
   }
 
   /** Which row's own Issue button was pressed — so only that one shows a spinner, not every ready row. */
@@ -392,8 +410,6 @@ export function ProcessDialog({
       onDone(message, outward)
       await read()
     } catch (err) {
-      const block = scanBlockOf(err)
-      if (block) return setScanning([block])
       setError(err instanceof ApiError ? err.message : 'Could not save. Try again.')
     } finally {
       setSaving(false)
@@ -856,8 +872,7 @@ export function ProcessDialog({
     const stickered = canIssueNow && isStickered(r)
     // Stickered: its sticker to use first goes straight into the issue step above, the same as
     // scanning it. Only when that sticker is not known yet does the full sticker window open.
-    const first = firstCodes[r.l.id]
-    const press = () => (stickered && first ? setPick({ code: first, n: Date.now() }) : void attemptLine(r))
+    const press = () => void attemptLine(r)
     return (
       <>
         {canIssueNow ? (
@@ -1056,6 +1071,7 @@ export function ProcessDialog({
       title={mr.mrNumber}
       subtitle={`${mr.department.name} asked for ${mr.lines.length} ${mr.lines.length === 1 ? 'item' : 'items'}${mo ? ` for ${mo.moNumber}` : ''}${mr.so ? ` · ${mr.so.customer.name}` : ''}`}
       width="max-w-none"
+      sheet
       primary={saveButton}
       primaryInHeader={false}
       footer={
@@ -1064,7 +1080,13 @@ export function ProcessDialog({
         </button>
       }
       footerNote={
-        check.problems[0] ??
+        tab === 'issue' && data
+          ? (() => {
+              const what = cart.summary(rows, bySticker)
+              const stop = cart.problemOf(rows, bySticker)
+              return what && !stop ? `${what} will be issued when you press Review & Issue.` : (stop?.text ?? null)
+            })()
+          : check.problems[0] ??
         (check.work.length
           ? `${
               check.work.length <= 2
@@ -1135,74 +1157,43 @@ export function ProcessDialog({
             <span className="text-foreground">{note}</span>
           </p>
         )}
-        {/* Where it stands: how much was asked for, across how many items; then those items, counted —
-            the same row-of-facts treatment as above, not a second shelf of separately boxed cards. */}
-        {data && (
-          <div className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 border-t border-border pt-4 sm:grid-cols-3 lg:grid-cols-5 lg:gap-x-0 lg:divide-x lg:divide-border">
-            <div className="col-span-2 flex items-center gap-3 lg:col-span-1 lg:pr-4">
-              <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/15 text-primary">
-                <ClipboardList size={19} />
-              </span>
-              <div className="min-w-0">
-                {/* One shared unit: one number. Different units don't add up to anything
-                    meaningful ("1.2 roll + 121 pcs"), so the count of items leads instead,
-                    and each item's own quantity is listed below it. */}
-                <div className="break-words text-xl font-bold leading-tight tabular-nums text-foreground">
-                  {requested.length === 0 ? '—' : requested.length === 1 ? (
-                    <>
-                      {fmt(requested[0].q)} <span className="text-sm font-semibold text-muted-foreground">{requested[0].u}</span>
-                    </>
-                  ) : (
-                    summary.items
-                  )}
-                </div>
-                <div className="text-sm font-semibold text-foreground">Requested qty</div>
-                {requested.length <= 1 ? (
-                  <div className={small}>
-                    across {summary.items} {itemsWord(summary.items)}
-                  </div>
-                ) : (
-                  <div className={`space-y-0.5 ${small}`}>
-                    {rows.slice(0, 3).map((r) => (
-                      <div key={r.l.id} className="whitespace-nowrap">
-                        {r.l.item.name}: {fmt(r.asked)} {r.unit}
-                      </div>
-                    ))}
-                    {rows.length > 3 && <div>+{rows.length - 3} more</div>}
-                  </div>
+        {/* Where it stands, in one line (26 Dec 2026, the owner: one progress line, not five boxes). */}
+        {data && (() => {
+          const live = rows.filter((r) => r.owed > 0)
+          const needsStickers = live.filter((r) => loose.some((x) => x.lineId === r.l.id) && !r.stores.some((s) => s.packN > 0 && s.free > 0)).length
+          const short = live.filter((r) => r.free + 1e-9 < r.owed).length
+          const bar = totals.unit && totals.asked > 0 ? totals.issued / totals.asked : summary.items ? summary.done / summary.items : 0
+          const bits: Array<{ n: number; text: string; dot: string }> = [
+            { n: summary.ready, text: `of ${summary.items} ${itemsWord(summary.items)} in store, in full`, dot: 'bg-emerald-500' },
+            { n: needsStickers, text: needsStickers === 1 ? 'needs stickers' : 'need stickers', dot: 'bg-amber-500' },
+            { n: short, text: 'short', dot: 'bg-red-500' },
+            { n: summary.withPurchase, text: 'with Purchase', dot: 'bg-sky-500' },
+            { n: summary.done, text: 'issued in full', dot: 'bg-primary' },
+          ]
+          return (
+            <div className="mt-4 border-t border-border pt-3">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-sm">
+                {bits
+                  .filter((b, i) => i === 0 || b.n > 0)
+                  .map((b) => (
+                    <span key={b.text} className="inline-flex items-center gap-1.5">
+                      <span className={`h-2 w-2 rounded-full ${b.n > 0 ? b.dot : 'bg-secondary'}`} aria-hidden />
+                      <b className="font-semibold tabular-nums text-foreground">{b.n}</b>
+                      <span className="text-muted-foreground">{b.text}</span>
+                    </span>
+                  ))}
+                {totals.unit && (
+                  <span className="ml-auto text-xs tabular-nums text-muted-foreground">
+                    {fmt(totals.issued)} of {fmt(totals.asked)} {totals.unit} issued
+                  </span>
                 )}
+              </div>
+              <div className="mt-2 h-1 overflow-hidden rounded-full bg-secondary" aria-hidden>
+                <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, Math.round(bar * 100))}%` }} />
               </div>
             </div>
-            {boxes.map((b) => (
-              <div key={b.label} className="relative flex items-center gap-3 lg:px-4">
-                <span className={`hidden h-10 w-10 shrink-0 items-center justify-center rounded-full sm:flex ${b.n > 0 ? b.tint : 'bg-secondary text-muted-foreground'}`}>
-                  <b.icon size={19} />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-baseline gap-1">
-                    <span className={`text-xl font-bold leading-tight tabular-nums ${b.n > 0 ? b.num : 'text-foreground'}`}>{b.unit ? fmt(b.n) : b.n}</span>
-                    <span className="text-xs text-muted-foreground">{b.unit ?? `of ${summary.items} ${itemsWord(summary.items)}`}</span>
-                  </div>
-                  <div className="text-sm font-semibold text-foreground">{b.label}</div>
-                  <div className={small}>
-                    {b.buy && b.n > 0 && tab !== 'buy' ? (
-                      <button type="button" className="font-medium text-primary hover:underline" onClick={() => setTab('buy')}>
-                        Put them on the indent →
-                      </button>
-                    ) : (
-                      b.note
-                    )}
-                  </div>
-                </div>
-                {b.bar != null && (
-                  <div className="absolute inset-x-0 bottom-0 h-1 bg-secondary" aria-hidden>
-                    <div className="h-full bg-emerald-500" style={{ width: `${Math.min(100, Math.round(b.bar * 100))}%` }} />
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
+          )
+        })()}
       </Section>
 
       {/* The work: three forms, one tab each, heading the items they act on. */}
@@ -1272,10 +1263,22 @@ export function ProcessDialog({
             )
           })()}
           {/* A scan's own confirmation is the scan box's green panel; said here only once that box has gone (all issued). */}
-          {(notice || (scanNotice && !scanShown)) && (
-            <p className="flex items-start gap-2.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-foreground">
-              <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-600" /> {notice ?? scanNotice}
-            </p>
+          {notice && (
+            <div className="flex flex-wrap items-start gap-x-3 gap-y-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-foreground">
+              <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-emerald-600" />
+              <span className="min-w-0 flex-1">{notice}</span>
+              {/* A sticker part used keeps its code with less on it; a part cut off a roll has a sticker of its own. */}
+              {toPrint && toPrint.balance.length > 0 && (
+                <button type="button" className="btn-secondary h-8 px-2.5 text-xs" onClick={() => printLabels(toPrint.balance, openPrintTab())}>
+                  Reprint with balance ({toPrint.balance.length})
+                </button>
+              )}
+              {toPrint && toPrint.fresh.length > 0 && (
+                <button type="button" className="btn-secondary h-8 px-2.5 text-xs" onClick={() => printLabels(toPrint.fresh, openPrintTab())}>
+                  Print new stickers ({toPrint.fresh.length})
+                </button>
+              )}
+            </div>
           )}
           {tab === 'issue' &&
             data &&
@@ -1315,60 +1318,49 @@ export function ProcessDialog({
             ))}
         </div>
 
-        {/* Package scanning / issuing: the primary way to hand material over, shown
-            up front rather than below the table it is for. */}
-        {scanShown && (
-          <div className="space-y-3 border-b border-border px-4 py-3">
-            {mo && <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />}
-            <ScanIssue
-              mrId={mr.id}
-              mrNumber={mr.mrNumber}
-              itemIds={mr.lines.map((l) => l.item.id)}
-              pick={pick}
-              onIssued={(message) => {
-                scannedHereAt.current = Date.now()
-                setNotice(null)
-                setScanNotice(message)
-                onDone(message)
-                void read()
-              }}
-            />
-            {/* The same sticker as on the roll to use first, item by item: scanned off the screen with a phone, or Use this. */}
-            {firsts.length > 0 && (
-              <div className="space-y-2">
-                <p className="text-xs font-semibold text-muted-foreground">{firsts.length === 1 ? 'Sticker to use first' : `Stickers to use first — one for each item (${firsts.length})`}</p>
-                <div className={`grid gap-3 ${firsts.length > 1 ? 'xl:grid-cols-2' : ''}`}>
-                  {firsts.map(({ r, s }) => (
-                    <StickerToUse
-                      key={r.l.id}
-                      mrId={mr.id}
-                      itemId={r.l.item.id}
-                      warehouseId={s.id}
-                      ownership={r.theirs ? 'CUSTOMER_OWNED' : 'OWNED'}
-                      ownerCustomerId={r.theirs ? (r.l.ownerCustomer?.id ?? null) : null}
-                      item={r.l.item.name}
-                      shade={itemShade(r.l.item) || null}
-                      unit={r.unit}
-                      store={s.name}
-                      owner={r.theirs ? (r.l.ownerCustomer?.name ?? null) : null}
-                      refreshKey={`${s.oldestCode}:${s.oldestQty}:${r.issued}`}
-                      onUse={(code) => setPick({ code, n: Date.now() })}
-                      onFirst={(code) => setFirstCodes((m) => (m[r.l.id] === code ? m : { ...m, [r.l.id]: code }))}
-                    />
-                  ))}
-                </div>
-              </div>
-            )}
-            <p className="text-xs text-muted-foreground">
-              Scan the sticker on the material — or the same sticker shown here — or press Use this; check the quantity and confirm. Nothing is issued until you
-              press Confirm issue.
-              {rows.some((r) => r.owed > 0 && !isStickered(r) && !lockOf(r)) && ' Items without a sticker: type how much in the table below and press Review & Issue.'}
-            </p>
+        {tab === 'issue' && data && !needsMo && canIssue && mo && (
+          <div className="border-b border-border px-4 py-3">
+            <MoMaterialWarning moNumber={mo.moNumber} out={moOut.filter((x) => rows.some((r) => r.owed > 0 && r.l.item.id === x.itemId))} about="jobWork" />
           </div>
         )}
-
         {!data ? (
           <p className="px-3 py-10 text-center text-sm text-muted-foreground">Reading the stock…</p>
+        ) : tab === 'issue' ? (
+          <div className="px-4 py-3">
+            <IssueLines
+              mrId={mr.id}
+              rows={rows}
+              cart={cart}
+              bySticker={bySticker}
+              loose={loose}
+              canIssue={canIssue && !needsMo}
+              blockedWhy={needsMo ? 'Link it to its MO first' : 'Someone else in the store issues it'}
+              onBuy={() => setTab('buy')}
+              onMakeStickers={(r, stock) =>
+                setLabelFor({
+                  r,
+                  stock,
+                  target: {
+                    itemId: r.l.item.id,
+                    item: r.l.item.name,
+                    itemCode: r.l.item.code,
+                    designNo: r.l.item.designNo,
+                    color: r.l.item.color,
+                    styleId: r.l.item.styleId,
+                    unit: r.unit,
+                    warehouseId: stock.warehouseId,
+                    store: stock.store,
+                    ownership: r.theirs ? 'CUSTOMER_OWNED' : 'OWNED',
+                    ownerCustomerId: r.theirs ? (r.l.ownerCustomer?.id ?? null) : null,
+                    owner: r.theirs ? (r.l.ownerCustomer?.name ?? null) : null,
+                    packType: stock.packType,
+                    perPack: stock.perPack,
+                    max: stock.qty,
+                  },
+                })
+              }
+            />
+          </div>
         ) : (
           <>
             <div className="hidden overflow-x-auto md:block">
@@ -1491,7 +1483,7 @@ export function ProcessDialog({
         )}
         <p className="border-t border-border px-4 py-2 text-[11px] text-muted-foreground">
           {tab === 'issue'
-            ? 'Stock kept aside for this requisition goes first; the store each quantity comes from shows under the box.'
+            ? 'Stickers go oldest first in each store; a newer one goes first only with the store manager\'s reason.'
             : tab === 'reserve'
               ? 'Reserve stock is the total to hold for the item. Change it, or set 0 to let it go.'
               : 'The indent quantity is the total to buy for the item. It replaces what is on the indent, and cannot go below what is already on a PO.'}
@@ -1558,19 +1550,23 @@ export function ProcessDialog({
         docType="MR"
         number={mr.mrNumber}
         actionNote="Hands the material over: it leaves the store now."
-        onConfirm={(a) => save(a.body)}
+        onConfirm={(a) => saveAll(a.body)}
       >
         {(_header, a) => <MaterialIssueDocument data={a.sheet} />}
       </PreviewConfirmDialog>
-      {scanning && (
-        <ScanIssueModal
-          blocks={scanning}
-          onIssued={(message) => {
+      {/* Stock with no sticker yet: its stickers made over this window (26 Dec 2026, the owner), printed,
+          and put on the line straight after, oldest first. */}
+      {labelFor && (
+        <InwardStickers
+          targets={[labelFor.target]}
+          onClose={() => setLabelFor(null)}
+          onDone={(message) => {
+            const { r, stock } = labelFor
+            setLabelFor(null)
             setNotice(message)
             onDone(message)
-            void read()
+            void read().then(() => fillLine(mr.id, cart, r, [stock.warehouseId]))
           }}
-          onClose={() => setScanning(null)}
         />
       )}
     </FormFrame>

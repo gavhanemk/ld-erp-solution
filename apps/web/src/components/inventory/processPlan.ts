@@ -71,6 +71,15 @@ export interface FulfilData {
     oldestCode: string | null
     oldestQty: number | null
   }>
+  /**
+   * Which lines go by their sticker (the category says so, or there are
+   * stickers), and their stock in each store with no sticker yet — what the
+   * window offers to make stickers for (26 Dec 2026).
+   */
+  stickers?: {
+    bySticker: string[]
+    loose: Array<{ lineId: string; warehouseId: string; store: string; qty: number; packType: string; perPack: number | null }>
+  }
 }
 
 export const r3 = (v: number) => Math.round(v * 1000) / 1000
