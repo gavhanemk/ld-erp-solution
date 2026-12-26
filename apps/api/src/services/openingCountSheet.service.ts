@@ -50,7 +50,7 @@ export async function countCategories() {
 }
 
 /** The stock codes of some categories (or one search), for the count sheet: never an item with variants itself. */
-export async function countItems(opts: { categoryIds?: string[]; q?: string | null }) {
+export async function countItems(opts: { categoryIds?: string[]; q?: string | null; ids?: string[] }) {
   const cats = await countCategories()
   const ids = opts.categoryIds?.length ? cats.filter((c) => opts.categoryIds!.includes(c.id)).map((c) => c.id) : cats.map((c) => c.id)
   const q = (opts.q ?? '').trim()
@@ -59,6 +59,7 @@ export async function countItems(opts: { categoryIds?: string[]; q?: string | nu
       isActive: true,
       categoryId: { in: ids },
       variants: { none: {} },
+      ...(opts.ids?.length ? { id: { in: opts.ids } } : {}),
       ...(q ? { OR: [{ code: { contains: q, mode: 'insensitive' } }, { name: { contains: q, mode: 'insensitive' } }, { parentItem: { code: { contains: q, mode: 'insensitive' } } }] } : {}),
     },
     select: {
@@ -114,7 +115,9 @@ export async function countItems(opts: { categoryIds?: string[]; q?: string | nu
     lastAt: rateOf.get(i.id)?.at ?? null,
     counted: counted.filter((c) => c.itemId === i.id).map((c) => ({ warehouseId: c.warehouseId, store: c.warehouse.name, number: c.openingStock.number })),
   }))
-  return { items: out, categories: cats, usualStores: await usualStores(ids) }
+  // The stores, with what kind of place each is: a raw material in a finished-goods store is warned about.
+  const stores = await prisma.warehouse.findMany({ where: { isActive: true, departmentId: null }, select: { id: true, name: true, kind: true }, orderBy: { name: 'asc' } })
+  return { items: out, categories: cats, usualStores: await usualStores(ids), stores }
 }
 
 /** Where each category's stock is kept now (stickers in store), most first: what a row's store is checked against. */

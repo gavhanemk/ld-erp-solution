@@ -8647,7 +8647,7 @@ router.get('/opening-stock/lines/:id/packages', requirePermission(MODULE, 'view'
  */
 const idList = (v: unknown) => String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 200)
 router.get('/opening-stock/count-items', requirePermission(MODULE, 'create'), async (req, res) => {
-  res.json({ success: true, data: await countSheet.countItems({ categoryIds: idList(req.query.categoryIds), q: typeof req.query.q === 'string' ? req.query.q : null }) })
+  res.json({ success: true, data: await countSheet.countItems({ categoryIds: idList(req.query.categoryIds), q: typeof req.query.q === 'string' ? req.query.q : null, ids: idList(req.query.ids) }) })
 })
 router.get('/opening-stock/count-sheet', requirePermission(MODULE, 'create'), async (req, res) => {
   const store = typeof req.query.storeId === 'string' && req.query.storeId ? await prisma.warehouse.findUnique({ where: { id: req.query.storeId }, select: { name: true } }) : null
