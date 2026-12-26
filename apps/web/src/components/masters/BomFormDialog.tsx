@@ -2083,7 +2083,7 @@ function BomFormWindow({
       const gone = l.colors.filter((c) => !colours.some((b) => colourKey(b) === colourKey(c)))
       if (gone.length) issues.push({ group: g, text: `${label}: for ${gone.join(', ')}, which this BOM is not for any more`, stops: true })
     }
-    if (ls.some((l) => priceOfLine(l).needsProcess)) issues.push({ group: g, text: `${name}: no process`, stops: false })
+    if (ls.some((l) => priceOfLine(l).needsProcess)) issues.push({ group: g, text: `${name}: no process (optional)`, stops: false })
     // Every colour line on the one item: it is one material for all colours, not by colour.
     if (wise && ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast))
       issues.push({ group: g, text: `${name}: every colour has the same item — make it one line for all colours`, stops: false })
@@ -2792,9 +2792,9 @@ function BomFormWindow({
         value={l.departmentId}
         disabled={frozen}
         aria-label={`${name} process`}
-        // Not refused — a BOM can be costed before this is decided — but a
-        // production order will not be able to ask the store for it until it is.
-        title={needs ? 'Which department uses this? Production orders will need it to ask the store.' : undefined}
+        // Optional (26 Dec 2026, the owner): left empty, each order's Materials
+        // step suggests the process that asks the store for it.
+        title={needs ? 'Optional: which department uses this? Left empty, each order suggests one on its Materials step.' : undefined}
         onChange={(e) => {
           const departmentId = e.target.value
           setLines((cur) => cur.map((x) => (x.group === g ? { ...x, departmentId } : x)))

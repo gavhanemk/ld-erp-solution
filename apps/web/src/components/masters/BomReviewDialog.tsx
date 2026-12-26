@@ -93,7 +93,7 @@ export function BomReviewDialog({
     const noProcess = lines.filter((l) => !l.departmentId)
     if (noProcess.length) {
       warnings.push(
-        `${noProcess.length} component${noProcess.length === 1 ? ' has' : 's have'} no process: ${names(noProcess)}. The MO will not know which department asks the store for ${noProcess.length === 1 ? 'it' : 'them'}.`,
+        `${noProcess.length} component${noProcess.length === 1 ? ' has' : 's have'} no process: ${names(noProcess)}. That is fine: the process is optional, and each order's Materials step suggests one, which can be changed there.`,
       )
     }
     if (bom.sellingPrice === null) warnings.push('No selling price yet, so sales orders and quotations will not fill a rate from it. Set it on the Pricing step.')
