@@ -6306,12 +6306,38 @@ model ProcessTransferTrim {
   returnedQty  Decimal                 @default(0) @db.Decimal(12, 3)
   damagedQty   Decimal                 @default(0) @db.Decimal(12, 3)
   shortQty     Decimal                 @default(0) @db.Decimal(12, 3)
+  /// Its value a unit on the challan (GST): the rate it left the store at, set when it was sent (24 Dec 2026).
+  valuePerUnit Decimal?                @db.Decimal(12, 4)
   createdAt    DateTime                @default(now())
   updatedAt    DateTime                @updatedAt
+  settles      ProcessTransferTrimSettle[]
 
   @@index([transferId])
   @@index([mrLineId])
   @@map("process_transfer_trims")
+}
+
+/// Each time a card's trims are settled with its contractor or unit (24 Dec 2026): what was used, returned, damaged or
+/// short, on which day, and at an outside unit its own challan number — ITC-04 Table 5A reads these.
+model ProcessTransferTrimSettle {
+  id             String              @id @default(cuid())
+  trimId         String
+  trim           ProcessTransferTrim @relation(fields: [trimId], references: [id], onDelete: Cascade)
+  usedQty        Decimal             @default(0) @db.Decimal(12, 3)
+  returnedQty    Decimal             @default(0) @db.Decimal(12, 3)
+  damagedQty     Decimal             @default(0) @db.Decimal(12, 3)
+  shortQty       Decimal             @default(0) @db.Decimal(12, 3)
+  /// The unit's own challan the trims came back on.
+  theirChallanNo String?
+  settledOn      DateTime            @default(now())
+  /// The store's floor return the returned trims went back in on.
+  floorReturnNo  String?
+  createdById    String
+  createdAt      DateTime            @default(now())
+
+  @@index([trimId])
+  @@index([settledOn])
+  @@map("process_transfer_trim_settles")
 }
 
 model ProcessTransferLine {

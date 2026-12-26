@@ -88,6 +88,8 @@ interface TrimRow {
   available: number
   mrLineId: string | null
   mrNumber: string | null
+  /** Its value a unit on a job-work challan: the rate it left the store at. */
+  rate?: number | null
 }
 
 export function SendOnDialog({
@@ -353,8 +355,10 @@ export function SendOnDialog({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosenKey, to?.id, flow.mo.id])
-  const trimsGoing = outside ? [] : trims.filter((x) => x.mrLineId && Number(trimQty[x.itemId]) > 0).map((x) => ({ mrLineId: x.mrLineId!, qty: Number(trimQty[x.itemId]), suggested: x.suggested }))
-  const trimOver = outside ? undefined : trims.find((x) => Number(trimQty[x.itemId]) > x.available + 1e-9)
+  // To our own contractors and to outside units alike (24 Dec 2026): to a unit they go on the job-work challan.
+  const trimsGoing = trims.filter((x) => x.mrLineId && Number(trimQty[x.itemId]) > 0).map((x) => ({ mrLineId: x.mrLineId!, qty: Number(trimQty[x.itemId]), suggested: x.suggested }))
+  const trimOver = trims.find((x) => Number(trimQty[x.itemId]) > x.available + 1e-9)
+  const trimsValue = Math.round(trims.reduce((s, x) => s + (x.mrLineId ? (Number(trimQty[x.itemId]) || 0) * (x.rate ?? 0) : 0), 0) * 100) / 100
   const total = chosen.reduce((s, l) => s + l.qty, 0)
   const over = overRows(rows, values, columns)
 
@@ -369,7 +373,8 @@ export function SendOnDialog({
 
   // Whether the consignment needs an e-way bill, asked of Send out's own check a moment after the pieces stop changing.
   const perPiece = terms?.value?.perPiece ?? (terms?.asked?.approved ? terms.asked.perPiece : null)
-  const consignment = perPiece != null ? Math.round(perPiece * total * 100) / 100 : 0
+  // The trims on the same challan count too.
+  const consignment = perPiece != null ? Math.round((perPiece * total + trimsValue) * 100) / 100 : 0
   const eWayStore = terms?.eWay?.toWarehouseId ?? ''
   const eWayItems = terms?.eWay?.itemIds.join(',') ?? ''
   const eWayKnown = !!terms?.eWay
@@ -776,11 +781,9 @@ export function SendOnDialog({
         />
       </Section>
       {to && trims.length > 0 && (
-        <Section icon={Boxes} title={outside ? 'Trims' : 'Trims going with it'}>
-          {outside ? (
-            <p className="text-muted-foreground text-sm">Trims to an outside unit go on a store job-work challan (Job Work Out), so GST counts them as the unit's inputs.</p>
-          ) : (
-            <div className="border-border rounded-lg border">
+        <Section icon={Boxes} title="Trims going with it">
+          {(
+            <div className="border-border overflow-x-auto rounded-lg border">
               <table className="w-full border-collapse text-sm">
                 <thead>
                   <tr className="text-muted-foreground border-border border-b text-left text-xs">
@@ -788,6 +791,7 @@ export function SendOnDialog({
                     <th className="px-2 py-1.5 text-right font-medium">From the BOM</th>
                     <th className="px-2 py-1.5 text-right font-medium">Issued, left to give</th>
                     <th className="w-28 px-2 py-1.5 text-right font-medium">Giving</th>
+                    {outside && <th className="px-2 py-1.5 text-right font-medium">Value (₹)</th>}
                   </tr>
                 </thead>
                 <tbody>
@@ -824,11 +828,21 @@ export function SendOnDialog({
                           />
                           {over && <span className="mt-0.5 block text-[11px] text-red-400">Only {x.available} left</span>}
                         </td>
+                        {outside && (
+                          <td className="px-2 py-1 text-right tabular-nums" title={x.rate != null ? `₹${x.rate} a ${x.unit ?? 'unit'}, the rate it left the store at` : undefined}>
+                            {x.rate != null && Number(trimQty[x.itemId]) > 0 ? (Number(trimQty[x.itemId]) * x.rate).toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—'}
+                          </td>
+                        )}
                       </tr>
                     )
                   })}
                 </tbody>
               </table>
+              {outside && (
+                <p className="text-muted-foreground border-border border-t px-2 py-1.5 text-xs" data-trims-on-challan>
+                  On the job-work challan with the bundles, at the rate they left the store at{trimsValue ? ` — ₹${trimsValue.toLocaleString('en-IN', { maximumFractionDigits: 2 })}, counted in the challan's value` : ''}. Settle them on the challan's page when the unit sends back what is left.
+                </p>
+              )}
             </div>
           )}
         </Section>

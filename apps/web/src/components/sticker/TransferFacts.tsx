@@ -86,7 +86,7 @@ export function TransferFacts({ id }: { id: string }) {
         ))}
       {(v.trims ?? []).length > 0 && (
         <div className="space-y-2" data-card-trims>
-          <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">Trims with {v.contractor ?? 'the contractor'}</p>
+          <p className="text-muted-foreground text-xs font-medium uppercase tracking-wide">Trims with {v.outside ? (v.vendor ?? 'the unit') : (v.contractor ?? 'the contractor')}</p>
           <div className="border-border overflow-x-auto rounded-lg border">
             <table className="w-full border-collapse text-sm">
               <thead>
@@ -128,8 +128,9 @@ export function TransferFacts({ id }: { id: string }) {
         <TrimsSettleDialog
           transferId={v.id}
           card={v.transferNumber}
-          contractor={v.contractor ?? null}
+          contractor={v.outside ? v.vendor : (v.contractor ?? null)}
           trims={v.trims ?? []}
+          outside={v.outside}
           onClose={() => setSettling(false)}
           onSaved={(m) => {
             setSettling(false)

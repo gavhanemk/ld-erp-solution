@@ -10,7 +10,7 @@ import type { settleTrimsSchema } from './challanTrims.service'
  * they went out at; the rest were out of stock already. Never more than the contractor still has.
  */
 export async function settleTrims(tx: Prisma.TransactionClient, transferId: string, d: z.infer<typeof settleTrimsSchema>, userId: string) {
-  const t = await tx.processTransfer.findUnique({ where: { id: transferId }, select: { id: true, transferNumber: true, status: true, contractor: { select: { name: true } } } })
+  const t = await tx.processTransfer.findUnique({ where: { id: transferId }, select: { id: true, transferNumber: true, status: true, contractor: { select: { name: true } }, vendor: { select: { name: true } } } })
   if (!t) throw new AppError('Transfer not found', 404, 'NOT_FOUND')
   if (t.status === 'CANCELLED') throw new AppError(`${t.transferNumber} was cancelled: its trims did not go.`, 409, 'CANCELLED')
   await tx.$queryRaw`SELECT id FROM ld_erp.process_transfer_trims WHERE "transferId" = ${t.id} FOR UPDATE`
@@ -18,7 +18,8 @@ export async function settleTrims(tx: Prisma.TransactionClient, transferId: stri
     where: { transferId: t.id },
     select: { id: true, issuedQty: true, usedQty: true, returnedQty: true, damagedQty: true, shortQty: true, mrLine: { select: { id: true, mrId: true, warehouseId: true, item: { select: { name: true, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } } } } } } },
   })
-  const who = t.contractor?.name ?? 'the contractor'
+  const who = t.vendor?.name ?? t.contractor?.name ?? 'the contractor'
+  const on = d.settledOn ?? new Date()
   const backs: string[] = []
   let settled = 0
   for (const l of d.lines) {
@@ -43,6 +44,10 @@ export async function settleTrims(tx: Prisma.TransactionClient, transferId: stri
       )
       backs.push(back.returnNumber)
     }
+    // Kept, dated (ITC-04 Table 5A reads these for an outside unit's challans).
+    await tx.processTransferTrimSettle.create({
+      data: { trimId: r.id, usedQty: l.used, returnedQty: l.returned, damagedQty: l.damaged, shortQty: l.short, theirChallanNo: d.theirChallanNo?.trim() || null, settledOn: on, floorReturnNo: l.returned > 0 ? backs[backs.length - 1] : null, createdById: userId },
+    })
     await tx.processTransferTrim.update({
       where: { id: r.id },
       data: { usedQty: { increment: l.used }, returnedQty: { increment: l.returned }, damagedQty: { increment: l.damaged }, shortQty: { increment: l.short } },

@@ -17,7 +17,7 @@ import { cleanEWayNo, eWayFor } from './jobWork/eway'
 import { assertTheirChallanNew } from './jobWork/theirChallan'
 import { givenTo } from './sticker/givenTo'
 import { confirmOnSend } from './sticker/confirm.service'
-import { attachTrims, trimLinesField } from './sticker/challanTrims.service'
+import { attachTrims, checkTrims, trimLinesField } from './sticker/challanTrims.service'
 import { causedAtFor } from './sticker/causedAt'
 
 /**
@@ -411,7 +411,9 @@ export async function dispatch(tx: Tx, moId: string, d: z.infer<typeof dispatchS
     jobWorkOrderId = order.id
     value = await challanValue(tx, { mo, moLineId: bundles[0].moLineId, fromStepId: from.id })
     const eWayNo = cleanEWayNo(d.eWayBillNo)
-    const eWay = await challanEWay(tx, { steps: mo.steps, fromStepId: from.id, vendorId, bundleId: bundles[0].id, value: value.valuePerPiece * lines.reduce((s, l) => s + l.qty, 0), eWayNo, refuse: true })
+    // The trims going with them are on the same challan (24 Dec 2026): their value counts in its e-way bill check.
+    const trimValue = (await checkTrims(tx, { moId, toStepId: to.id }, d.trims)).value
+    const eWay = await challanEWay(tx, { steps: mo.steps, fromStepId: from.id, vendorId, bundleId: bundles[0].id, value: value.valuePerPiece * lines.reduce((s, l) => s + l.qty, 0) + trimValue, eWayNo, refuse: true })
     toUnit = {
       transporter: d.transporter || null,
       lrNumber: d.lrNumber || null,

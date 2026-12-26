@@ -48,7 +48,7 @@ export interface ProcessTransferPrint {
   /** This system's sticker link address: the card's QR opens it in the ERP (Step 2, 24 Dec 2026). */
   linkAddress?: string | null
   /** The trims that went with it to the contractor (Step 3). */
-  trims?: Array<{ code: string; name: string; unit: string | null; issued: number }>
+  trims?: Array<{ code: string; name: string; unit: string | null; issued: number; hsn?: string | null; rate?: number | null; value?: number | null }>
   template: { title: string; footerNote: string | null; declaration: string | null }
   goods: Array<{ style: string; color: string; item: string | null; hsnCode: string | null; rate: number }>
   /** A rework challan: the first challan its pieces went to the unit on, which its GST year runs from. */
@@ -208,6 +208,32 @@ export function ProcessTransferDocument({
         },
       }
     })
+    // The trims that went with the pieces (24 Dec 2026): inputs on the same challan, at the rate they left the store at.
+    const trimRows = (data.trims ?? []).map((x, i) => ({
+      key: `trim-${x.code}-${i}`,
+      value: x.value ?? 0,
+      cells: {
+        sn: rows.length + i + 1,
+        desc: (
+          <>
+            <div style={{ fontWeight: 600 }}>{x.name}</div>
+            <SubLine>
+              {x.code} · trims with the pieces, for {t.toStep.name.toLowerCase()}
+            </SubLine>
+          </>
+        ),
+        hsn: x.hsn ?? '—',
+        sizes: '—',
+        qty: (
+          <strong>
+            {qty(x.issued)} {x.unit ?? ''}
+          </strong>
+        ),
+        rate: x.rate ? money(x.rate) : '—',
+        value: x.value ? money(x.value) : '—',
+      },
+    }))
+    rows.push(...trimRows)
     const total = rows.reduce((s, r) => s + r.value, 0)
     const v = t.vendor
     const totals: TotalLine[] = [

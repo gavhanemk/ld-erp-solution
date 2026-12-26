@@ -27,13 +27,35 @@ export interface CardTrim {
   damaged: number
   short: number
   withContractor: number
+  /** On a job-work challan: its HSN, value a unit and value. */
+  hsn?: string | null
+  rate?: number | null
+  value?: number | null
 }
 
 const KEYS = ['used', 'returned', 'damaged', 'short'] as const
 const WORDS: Record<(typeof KEYS)[number], string> = { used: 'Used', returned: 'Returned', damaged: 'Damaged', short: 'Short' }
 const r3 = (v: number) => Math.round(v * 1000) / 1000
 
-export function TrimsSettleDialog({ transferId, card, contractor, trims, onClose, onSaved }: { transferId: string; card: string; contractor: string | null; trims: CardTrim[]; onClose: () => void; onSaved: (message: string) => void }) {
+export function TrimsSettleDialog({
+  transferId,
+  card,
+  contractor,
+  trims,
+  outside = false,
+  onClose,
+  onSaved,
+}: {
+  transferId: string
+  card: string
+  contractor: string | null
+  trims: CardTrim[]
+  /** At an outside unit: the unit's challan number is asked, for ITC-04. */
+  outside?: boolean
+  onClose: () => void
+  onSaved: (message: string) => void
+}) {
+  const [theirChallanNo, setTheirChallanNo] = useState('')
   const open = trims.filter((t) => t.withContractor > 0)
   const [v, setV] = useState<Record<string, Record<string, string>>>({})
   const [reason, setReason] = useState('')
@@ -53,6 +75,7 @@ export function TrimsSettleDialog({ transferId, card, contractor, trims, onClose
       const r = await api.post<{ message?: string }>(`/production/transfers/${transferId}/trims/settle`, {
         lines: open.filter((t) => taking(t) > 0).map((t) => ({ trimId: t.id, used: num(t.id, 'used'), returned: num(t.id, 'returned'), damaged: num(t.id, 'damaged'), short: num(t.id, 'short') })),
         reason: reason.trim() || null,
+        theirChallanNo: outside ? theirChallanNo.trim() || null : null,
       })
       onSaved(r.message ?? 'Trims settled.')
     } catch (err) {
@@ -129,6 +152,13 @@ export function TrimsSettleDialog({ transferId, card, contractor, trims, onClose
             </tbody>
           </table>
         </div>
+        {outside && (
+          <label className="mt-3 block">
+            <span className="form-label">Their challan no.</span>
+            <input className="form-input" value={theirChallanNo} maxLength={60} placeholder="The unit's challan the trims came back on" onChange={(e) => setTheirChallanNo(e.target.value)} />
+            <span className="text-muted-foreground mt-1 block text-[11px]">For ITC-04: trims returned unused, or damaged or short, are declared against it.</span>
+          </label>
+        )}
         <label className="mt-3 block">
           <span className="form-label">Note</span>
           <input className="form-input" value={reason} maxLength={300} placeholder="Optional" onChange={(e) => setReason(e.target.value)} />

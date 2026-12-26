@@ -2,6 +2,7 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { z } from 'zod'
 import { AppError } from '../../middleware/errorHandler'
 import { linesForColour } from '../../lib/bomColours'
+import { returnShares } from '../brandStock.service'
 
 /*
  * Trims with the contractor (Step 3 of the after-cutting work, 24 Dec 2026; the owner's decision 9): buttons,
@@ -14,8 +15,9 @@ import { linesForColour } from '../../lib/bomColours'
  * process's own materials, not fabric — and can be changed. Returned trims go back to the store through the
  * requisition's floor return (inventory: returnFromFloor), at the rate they went out at.
  *
- * Our own floor's contractors only for now: trims to an outside unit are a job worker's inputs for GST (ITC-04,
- * the challan's value), which this does not yet carry.
+ * To an outside unit (24 Dec 2026, the owner: "as per standard practices"; GST rule 45) they are the job worker's
+ * inputs: listed on the same job-work challan as the bundles, each at the rate it left the store at, counted in the
+ * challan's value (and so its e-way bill check), and in ITC-04 — sent, then returned unused or lost when settled.
  */
 
 type Db = Prisma.TransactionClient | PrismaClient
@@ -40,6 +42,19 @@ export interface TrimSuggestion {
   /** The requisition line it is drawn from; null when nothing was issued for it. */
   mrLineId: string | null
   mrNumber: string | null
+  /** Its value a unit on a challan: the rate it left the store at; null when nothing was issued. */
+  rate: number | null
+}
+
+type RateLine = { id: string; mrId: string; itemId: string; ownership: string; ownerCustomerId: string | null; mr: { mo: { brandId: string | null } | null } }
+const RATE_LINE_SELECT = { id: true, mrId: true, itemId: true, ownership: true, ownerCustomerId: true, mr: { select: { mo: { select: { brandId: true } } } } } as const
+
+/** A requisition line's value a unit: the rate its issues went out at, share by share, for the quantity going (4 places). */
+async function rateOf(db: Db, line: RateLine, qty: number) {
+  if (!(qty > 0)) return null
+  const parts = await returnShares(db as Prisma.TransactionClient, { mrId: line.mrId, itemId: line.itemId, ownership: line.ownership, ownerCustomerId: line.ownerCustomerId, qty, brandFirst: line.ownership === 'OWNED' ? (line.mr.mo?.brandId ?? null) : null })
+  const q = parts.reduce((s, p) => s + p.qty, 0)
+  return q > 0 ? Math.round((parts.reduce((s, p) => s + p.qty * p.rate, 0) / q) * 10_000) / 10_000 : null
 }
 
 /** What a requisition line has left to give on a card: issued, less returned, less what cards not cancelled gave and still hold. */
@@ -112,10 +127,10 @@ export async function trimsFor(db: Db, moId: string, toStepId: string, lines: Ar
   // What was issued to the receiving department for this order, item by item.
   const mrLines = await db.materialRequisitionLine.findMany({
     where: { itemId: { in: [...wanted.keys()] }, mr: { moId, departmentId: step.departmentId } },
-    select: { id: true, itemId: true, mr: { select: { mrNumber: true } } },
+    select: { ...RATE_LINE_SELECT, mr: { select: { mrNumber: true, mo: { select: { brandId: true } } } } },
   })
   const left = await leftOnLines(db, mrLines.map((l) => l.id))
-  return [...wanted.values()].map(({ item, qty }) => {
+  const out = [...wanted.values()].map(({ item, qty }) => {
     const places = item.decimalPlaces ?? item.uom?.decimalPlaces ?? 3
     const mine = mrLines.filter((l) => l.itemId === item.id).sort((a, z) => (left.get(z.id) ?? 0) - (left.get(a.id) ?? 0))
     const best = mine[0]
@@ -129,8 +144,13 @@ export async function trimsFor(db: Db, moId: string, toStepId: string, lines: Ar
       available: mine.reduce((s, l) => s + (left.get(l.id) ?? 0), 0),
       mrLineId: best && (left.get(best.id) ?? 0) > 0 ? best.id : null,
       mrNumber: best?.mr.mrNumber ?? null,
+      rate: null as number | null,
+      best,
+      want: roundUp(qty, places),
     }
   })
+  for (const o of out) if (o.best && o.mrLineId) o.rate = await rateOf(db, o.best, Math.min(o.available, o.want) || o.available)
+  return out.map(({ best: _b, want: _w, ...o }) => o)
 }
 
 export const trimLinesField = z
@@ -138,15 +158,17 @@ export const trimLinesField = z
   .max(100)
   .optional()
 
-/** The trims a card gives its contractor, checked against what was issued for them; in the send's own transaction. */
-export async function attachTrims(tx: Prisma.TransactionClient, t: { id: string; moId: string; toStepId: string; vendorId: string | null }, trims: z.infer<typeof trimLinesField>) {
+/**
+ * The trims a send gives, checked against what was issued for them, each with its value a unit; nothing written.
+ * The send's e-way bill check counts their value before the challan is made (24 Dec 2026).
+ */
+export async function checkTrims(tx: Prisma.TransactionClient, t: { moId: string; toStepId: string }, trims: z.infer<typeof trimLinesField>) {
   const wanted = (trims ?? []).filter((x) => x.qty > 0)
-  if (!wanted.length) return 0
-  if (t.vendorId) throw new AppError('Trims go with cards on our own floor for now: to an outside unit they go on a store job-work challan, for GST.', 400, 'TRIMS_OUTSIDE')
+  if (!wanted.length) return { rows: [] as Array<{ mrLineId: string; qty: number; suggested: number | null; valuePerUnit: number | null }>, value: 0 }
   const step = await tx.mOStep.findUniqueOrThrow({ where: { id: t.toStepId }, select: { departmentId: true, name: true } })
   const lines = await tx.materialRequisitionLine.findMany({
     where: { id: { in: wanted.map((x) => x.mrLineId) } },
-    select: { id: true, mr: { select: { moId: true, departmentId: true, mrNumber: true } }, item: { select: { name: true, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } } } } },
+    select: { ...RATE_LINE_SELECT, mr: { select: { moId: true, departmentId: true, mrNumber: true, mo: { select: { brandId: true } } } }, item: { select: { name: true, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } } } } },
   })
   // Two sends at once draw on the same requisition lines: one waits for the other.
   await tx.$queryRaw`SELECT id FROM ld_erp.material_requisition_lines WHERE id = ANY(${lines.map((l) => l.id)}) FOR UPDATE`
@@ -168,8 +190,17 @@ export async function attachTrims(tx: Prisma.TransactionClient, t: { id: string;
     }
     left.set(line.id, can - w.qty)
   }
-  await tx.processTransferTrim.createMany({ data: wanted.map((w) => ({ transferId: t.id, mrLineId: w.mrLineId, issuedQty: w.qty, suggestedQty: w.suggested ?? null })) })
-  return wanted.length
+  const rows = []
+  for (const w of wanted) rows.push({ mrLineId: w.mrLineId, qty: w.qty, suggested: w.suggested ?? null, valuePerUnit: await rateOf(tx, lines.find((l) => l.id === w.mrLineId)!, w.qty) })
+  return { rows, value: Math.round(rows.reduce((s, r) => s + r.qty * (r.valuePerUnit ?? 0), 0) * 100) / 100 }
+}
+
+/** The trims a card gives its contractor or unit, checked and valued; in the send's own transaction. */
+export async function attachTrims(tx: Prisma.TransactionClient, t: { id: string; moId: string; toStepId: string; vendorId: string | null }, trims: z.infer<typeof trimLinesField>) {
+  const { rows } = await checkTrims(tx, t, trims)
+  if (!rows.length) return 0
+  await tx.processTransferTrim.createMany({ data: rows.map((r) => ({ transferId: t.id, mrLineId: r.mrLineId, issuedQty: r.qty, suggestedQty: r.suggested, valuePerUnit: r.valuePerUnit })) })
+  return rows.length
 }
 
 export const settleTrimsSchema = z.object({
@@ -187,6 +218,10 @@ export const settleTrimsSchema = z.object({
     )
     .min(1, 'Say what became of the trims'),
   reason: z.string().trim().max(300).nullish(),
+  /** From an outside unit: its own challan the trims came back on (ITC-04). */
+  theirChallanNo: z.string().trim().max(60).nullish(),
+  /** The day they were settled: today when not said. */
+  settledOn: z.coerce.date().optional(),
 })
 
 /** A card's trims as they stand: issued, used, returned, damaged, short, and what the contractor still has. */
@@ -202,7 +237,8 @@ export async function trimsOn(db: Db, transferId: string) {
       returnedQty: true,
       damagedQty: true,
       shortQty: true,
-      mrLine: { select: { id: true, warehouseId: true, mr: { select: { id: true, mrNumber: true } }, item: { select: { code: true, name: true, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } } } } } },
+      valuePerUnit: true,
+      mrLine: { select: { id: true, warehouseId: true, mr: { select: { id: true, mrNumber: true } }, item: { select: { code: true, name: true, hsnCode: true, decimalPlaces: true, uom: { select: { symbol: true, decimalPlaces: true } } } } } },
     },
   })
   return rows.map((r) => {
@@ -222,6 +258,10 @@ export async function trimsOn(db: Db, transferId: string) {
       damaged: n(r.damagedQty),
       short: n(r.shortQty),
       withContractor: Math.round((issued - settled) * 1000) / 1000,
+      // On a job-work challan (24 Dec 2026): its HSN, value a unit and value.
+      hsn: r.mrLine.item.hsnCode ?? null,
+      rate: r.valuePerUnit == null ? null : n(r.valuePerUnit),
+      value: r.valuePerUnit == null ? null : Math.round(issued * n(r.valuePerUnit) * 100) / 100,
     }
   })
 }
