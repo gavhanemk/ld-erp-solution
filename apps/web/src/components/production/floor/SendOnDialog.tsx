@@ -272,14 +272,20 @@ export function SendOnDialog({
   }
   const rowAction = (r: BundleRow) =>
     mayChange(r) && baseOf(r.id) > 0 && !sz.moves.some((m) => m.fromRowId === r.id) && !sz.open ? (
-      <button type="button" className="btn-secondary h-8 px-2.5 text-xs whitespace-nowrap" onClick={() => sz.setOpen({ rowId: r.id })}>
+      <button type="button" className="text-primary inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium hover:underline" onClick={() => sz.setOpen({ rowId: r.id })}>
         <ArrowLeftRight size={12} /> Change size
       </button>
     ) : null
   const groupAction = (size: string, list: BundleRow[]) =>
     list.filter(mayChange).length > 1 && !sz.open ? (
-      <button type="button" className="text-primary whitespace-nowrap text-[11px] font-medium hover:underline" onClick={() => sz.setOpen({ size })} aria-label={`Change size of size ${size} bundles`}>
-        Change size
+      <button
+        type="button"
+        className="text-primary hover:bg-primary/10 ml-0.5 inline-flex h-6 w-6 items-center justify-center rounded-md"
+        onClick={() => sz.setOpen({ size })}
+        aria-label={`Change size of size ${size} bundles`}
+        title={`Change size of several size ${size} bundles together`}
+      >
+        <ArrowLeftRight size={13} />
       </button>
     ) : null
   const groupBelow = (size: string, list: BundleRow[]) => (sz.open?.size === size ? panelFor(list.filter(mayChange).map(moveFrom).filter((x) => x.max > 0)) : null)
@@ -915,7 +921,7 @@ export function SendOnDialog({
             },
             stepName: from.name,
             check: (row, how) => (how !== 'SCANNED' && how !== 'MANUAL' && unconfirmed.has(row.id) ? `Scan ${bundleTail(row.code)}'s sticker: it has not been confirmed yet, and a scan confirms it.` : null),
-            extras: offerSizes ? { rowBelow, rowAction, groupWords: (size: string) => `${pcs(fig.sizeNow(size))} pcs`, groupAction, groupBelow } : undefined,
+            extras: offerSizes ? { rowBelow, rowAction, groupWords: (size: string) => `${pcs(fig.sizeNow(size))} pcs`, groupAction, groupBelow, saveWord: 'Send' } : { saveWord: 'Send' },
           }}
           empty={fromHand ? `Nothing is at ${from.name} to send. Receive what was sent here first.` : from.kind === 'CUTTING' ? `Nothing is cut at ${from.name} yet.` : `Nothing at ${from.name} is ready to send yet.`}
         />

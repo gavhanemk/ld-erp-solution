@@ -92,7 +92,7 @@ export interface RowScan {
   /** What a bundle scanned again says, when not "Already added." (Pack cartons: "Already in this carton."). */
   repeat?: string
   /** The picker's lines under rows, row buttons, size words and buttons, and the bundles kept on (size changes). */
-  extras?: Pick<ComponentProps<typeof BundlePicker>, 'rowBelow' | 'rowAction' | 'groupWords' | 'groupAction' | 'groupBelow' | 'canRemove'>
+  extras?: Pick<ComponentProps<typeof BundlePicker>, 'rowBelow' | 'rowAction' | 'groupWords' | 'groupAction' | 'groupBelow' | 'canRemove' | 'saveWord'>
 }
 
 /** Whether every bundle saved was scanned: the save's `scanned` (R23). */

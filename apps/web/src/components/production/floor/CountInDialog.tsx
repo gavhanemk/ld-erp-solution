@@ -228,7 +228,7 @@ export function CountInDialog({
   }
   const rowAction = (r: BundleRow) =>
     mayChange(r) && goodOf(r.id) > 0 && !sz.moves.some((m) => m.fromRowId === r.id) && !sz.open ? (
-      <button type="button" className="btn-secondary h-8 px-2.5 text-xs whitespace-nowrap" onClick={() => sz.setOpen({ rowId: r.id })}>
+      <button type="button" className="text-primary inline-flex items-center gap-1 whitespace-nowrap text-xs font-medium hover:underline" onClick={() => sz.setOpen({ rowId: r.id })}>
         <ArrowLeftRight size={12} /> Change size
       </button>
     ) : null
@@ -236,8 +236,14 @@ export function CountInDialog({
   const receivedOfSize = (list: BundleRow[]) => list.filter((r) => mayChange(r) && goodOf(r.id) > 0)
   const groupAction = (size: string, list: BundleRow[]) =>
     receivedOfSize(list).length > 1 && !sz.open ? (
-      <button type="button" className="text-primary whitespace-nowrap text-[11px] font-medium hover:underline" onClick={() => sz.setOpen({ size })} aria-label={`Change size of size ${size} bundles`}>
-        Change size
+      <button
+        type="button"
+        className="text-primary hover:bg-primary/10 ml-0.5 inline-flex h-6 w-6 items-center justify-center rounded-md"
+        onClick={() => sz.setOpen({ size })}
+        aria-label={`Change size of size ${size} bundles`}
+        title={`Change size of several size ${size} bundles together`}
+      >
+        <ArrowLeftRight size={13} />
       </button>
     ) : null
   const groupBelow = (size: string, list: BundleRow[]) => (sz.open?.size === size ? panelFor(receivedOfSize(list).map(moveFrom).filter((f) => f.max > 0)) : null)
@@ -329,7 +335,7 @@ export function CountInDialog({
   }
 
   // Why: a damaged lot's reason, and — closing short — why each bundle is short, when it is known.
-  const whyColumns: ExtraColumn[] = loss.reasons.length
+  const whyColumns: ExtraColumn[] = loss.reasons.length && (damagedTotal > 0 || (close && shortBy > 0))
     ? [
         {
           key: 'why',
@@ -484,8 +490,9 @@ export function CountInDialog({
                   groupAction,
                   groupBelow,
                   canRemove,
+                  saveWord: 'Receive',
                 }
-              : undefined,
+              : { saveWord: 'Receive' },
           }}
         />
         {/* One line for the size changes, the size table behind it, closed until asked for. */}

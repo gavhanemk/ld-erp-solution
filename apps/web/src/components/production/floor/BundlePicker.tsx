@@ -116,6 +116,7 @@ export function BundlePicker({
   groupAction,
   groupBelow,
   canRemove,
+  saveWord = 'Save',
 }: {
   rows: BundleRow[]
   columns: QtyColumn[]
@@ -164,6 +165,8 @@ export function BundlePicker({
   groupBelow?: (size: string, rows: BundleRow[]) => ReactNode
   /** The window's refusal to take a bundle off ("B002 has 5 pcs from B001: undo that first"); null lets it go. */
   canRemove?: (row: BundleRow) => string | null
+  /** The window's save button, as the line names it: "8 bundles added. Press Receive to save." */
+  saveWord?: string
 }) {
   const heldOf = (rowId: string) => held?.(rowId) ?? 0
   const total = (rowId: string) => columns.reduce((s, c) => s + n(values[rowId]?.[c.key]), 0)
@@ -470,7 +473,8 @@ export function BundlePicker({
     setWaiting((w) => w.filter((id) => !list.some((r) => r.id === id)))
     if (refused.length) return refuse(refused.join(' '))
     const one = list.length === 1 ? list[0] : null
-    setNote({ tone: 'ok', text: one ? `${bundleTail(one.code)}${sizeWords(one)} · Added without scanning · ${pcs(fullOf(one))} pcs` : `${added} bundles added without scanning.` })
+    // Said as a scan would be: the reason is kept in the bundle's history and the manager's list, not here.
+    setNote({ tone: 'ok', text: `${one ? `${bundleTail(one.code)}${sizeWords(one)} · ${pcs(fullOf(one))} pcs added` : `${added} ${added === 1 ? 'bundle' : 'bundles'} added`}. Press ${saveWord} to save.` })
     if (one) bring(one)
   }
   const remainingRows = waiting.map((id) => rows.find((r) => r.id === id)).filter((r): r is BundleRow => !!r && !picked(r.id))
@@ -508,7 +512,7 @@ export function BundlePicker({
   const availHead = grade ? `${availableLabel} · ${grade}` : availableLabel
   // Tighter on a phone, so Size, Bundle, Available, Send pcs and the QR fit its width.
   const cell = 'px-1.5 py-1 sm:px-2'
-  const foot = 'bg-secondary border-border sticky bottom-0 z-10 border-t px-1.5 py-2 sm:px-2'
+  const foot = `bg-secondary border-border ${rows.length > 12 ? 'sticky bottom-0 z-10' : ''} border-t px-1.5 py-2 sm:px-2`
   // A window with several pieces columns (Work, Count in) is wider than a phone: there its table scrolls sideways.
   const wide = columns.length + extraColumns.length > 1
 
@@ -593,7 +597,7 @@ export function BundlePicker({
           <thead>
             <tr className="text-muted-foreground border-border border-b text-left text-xs">
               {showColour && <th className={`${cell} font-medium`}>Colour</th>}
-              <th className={`${cell} font-medium ${groupWords || groupAction ? 'w-16 sm:w-20' : 'w-10 sm:w-14'}`}>Size</th>
+              <th className={`${cell} font-medium ${groupWords || groupAction ? 'w-28 sm:w-32' : 'w-10 sm:w-14'}`}>Size</th>
               <th className={`${cell} font-medium`}>Bundle</th>
               <th className={`${cell} text-right font-medium`}>{availHead}</th>
               {columns.map((c) => (
@@ -650,9 +654,13 @@ export function BundlePicker({
                 </button>
               )
               const sizeCell = (
-                <div className="flex flex-col items-start gap-0.5">
+                <div className="flex items-center gap-1 whitespace-nowrap">
                   {sizeButton}
-                  {groupWords && <span className="text-muted-foreground whitespace-nowrap text-xs tabular-nums" data-size-pcs={g.size}>{groupWords(g.size, g.rows)}</span>}
+                  {groupWords && (
+                    <span className="text-muted-foreground text-xs tabular-nums">
+                      · <span data-size-pcs={g.size}>{groupWords(g.size, g.rows)}</span>
+                    </span>
+                  )}
                   {groupAction?.(g.size, g.rows)}
                 </div>
               )
@@ -727,12 +735,10 @@ export function BundlePicker({
                                 {on && <Check size={13} />}
                                 {bundleTail(r.code)}
                               </button>
-                              {on && how[r.id] === 'MANUAL' ? (
-                                <span className="rounded border border-amber-500/50 px-1.5 text-[10px] font-medium text-amber-600" title="Added without scanning">
-                                  Not scanned
+                              {on && (how[r.id] === 'MANUAL' || how[r.id] === 'SCANNED') && (
+                                <span className="border-border text-muted-foreground rounded border px-1.5 text-[10px] font-medium" data-added-how title={HOW_WORDS[how[r.id]]}>
+                                  {how[r.id] === 'MANUAL' ? 'Manual' : 'Scanned'}
                                 </span>
-                              ) : (
-                                on && how[r.id] && <span className="text-muted-foreground hidden text-xs sm:inline">{HOW_WORDS[how[r.id]]}</span>
                               )}
                               {r.note && <span className="text-muted-foreground truncate text-xs">{r.note}</span>}
                             </div>
