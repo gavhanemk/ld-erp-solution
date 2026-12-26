@@ -37,6 +37,8 @@ interface Receivers {
 }
 
 const fmt = (v: number) => v.toLocaleString('en-IN', { maximumFractionDigits: 3 })
+/** A sticker's own number, its item's code left off when it starts with it: "2627-00642" for BUT-001/14L-BR-2627-00642. */
+const ownNumber = (code: string, itemCode: string) => (code.startsWith(`${itemCode}-`) ? `No. ${code.slice(itemCode.length + 1)}` : code)
 const day = (d: string | null) => (d ? new Date(d).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', timeZone: 'Asia/Kolkata' }) : null)
 
 /** The query for a line's stickers in one store, as the pick list reads them. */
@@ -165,7 +167,7 @@ export function IssueLines({
         {mine.map((p) => (
           <div key={p.packageId} className="flex items-center gap-1.5">
             <span className="min-w-0 truncate font-mono text-[11px] text-foreground" title={`${p.code} holds ${fmt(p.max)} ${p.unit}`}>
-              {p.code}
+              {ownNumber(p.code, r.l.item.code)}
             </span>
             <StepInput
               decimals
@@ -207,16 +209,10 @@ export function IssueLines({
   /** What the store has of it: free stock, its stickers, and any without a sticker. */
   const inStoreCell = (r: PlanRow) => {
     const packN = r.stores.reduce((t, s) => t + (s.free > 0 ? s.packN : 0), 0)
-    const mine = loose.filter((x) => x.lineId === r.l.id)
     return (
       <div>
         <span className={r.free > 0 ? 'font-semibold text-foreground' : 'text-muted-foreground'}>{fmt(r.free)}</span> <span className={small}>{r.unit}</span>
         {packN > 0 && <div className={small}>{packN === 1 ? '1 sticker' : `${packN} stickers`}</div>}
-        {mine.map((x) => (
-          <div key={x.warehouseId} className="warn-text text-[11px]">
-            {fmt(x.qty)} {r.unit} without a sticker
-          </div>
-        ))}
         {r.stores.length > 1 && <div className={small}>{r.stores.filter((s) => s.free > 0).map((s) => s.name).join(', ')}</div>}
       </div>
     )
