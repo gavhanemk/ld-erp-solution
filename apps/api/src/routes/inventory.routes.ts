@@ -93,6 +93,7 @@ import { assertNoVariantParents } from '../lib/variants'
 import { afterChallanRollsBack, afterChallanRollsSent, assertNoRollsOnFloor, onFloorRules, rollsSentOn, undoEndBitReturns } from '../services/sticker/custody.service'
 import { lotTakenBy, moveBackMoved, PUT_BACK_REF, putBackOnStickers, takeBackPutBacks } from '../services/sticker/putBack.service'
 import { assertNoExpenseItems } from '../services/itemGroups.service'
+import { stickerFacts } from '../services/requisitionIssue.service'
 import { dryRun } from '../lib/dryRun'
 import { receiveOf, unnumbered } from '../services/jobWork/receive.service'
 import { PREVIEW_NUMBER } from '@ld-erp/shared'
@@ -1966,7 +1967,10 @@ router.get('/requisitions/:id/fulfil', requirePermission(MODULE, 'view'), async 
     toBuy: a.toBuy,
   }))
 
-  res.json({ success: true, data: { lines, bought, stock, handovers, events, itemBuys, reservations, packs } })
+  // Which lines go by their sticker, and their stock with none yet: the window offers Make stickers for it (26 Dec 2026).
+  const stickers = await stickerFacts(prisma, id)
+
+  res.json({ success: true, data: { lines, bought, stock, handovers, events, itemBuys, reservations, packs, stickers } })
 })
 
 /**
