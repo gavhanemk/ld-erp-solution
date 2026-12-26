@@ -1494,6 +1494,14 @@ model Item {
   /// names it ("24L"), beside its colour in `color` — kept on the item so every
   /// screen, print and report that shows an item's colour shows its size too.
   size         String?
+  /// A packing item's own dimensions, in inches — length × width, and height
+  /// for a carton (26 Dec 2026 audit: "Poly Bag 10x14" had its size typed into
+  /// the name, where nothing else could read it). Set on a Packing Material
+  /// item; left blank on anything else, and blank on a flat item (a label, a
+  /// poly bag) that has no height of its own.
+  lengthIn     Decimal?     @db.Decimal(8, 2)
+  widthIn      Decimal?     @db.Decimal(8, 2)
+  heightIn     Decimal?     @db.Decimal(8, 2)
   /// The item this is a variant of (30 Nov 2026): one colour and size of it,
   /// from the Parameter Master — BUT-005/BK-24L under BUT-005, as RM0186/BK was
   /// under RM0186 in the old ERP. A variant is an item in every other way, so

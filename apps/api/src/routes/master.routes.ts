@@ -4908,6 +4908,21 @@ router.patch(
       )
     }
 
+    // No department means no floor knows to draw it from the store (26 Dec
+    // 2026 audit): the UI has nudged for this for a while, but a draft could
+    // still be approved — and frozen — with a component nobody's department.
+    // Checked here, the same way as the rate above, rather than on every
+    // save, so a BOM in progress is never blocked from being saved as you go.
+    const unDeparted = before.lines.filter((l) => !l.departmentId)
+    if (unDeparted.length > 0) {
+      const names = unDeparted.map((l) => itemNamed(l.componentItem)).join(', ')
+      throw new AppError(
+        `${unDeparted.length} component${unDeparted.length === 1 ? ' has' : 's have'} no department yet — ${names}. Say which department draws it ("Used by" on the line) before approving.`,
+        409,
+        'BOM_NO_DEPARTMENT',
+      )
+    }
+
     // A BOM whose lines differ by colour (21 Dec 2026, the owner): every colour needs its fabric — a
     // common fabric line or one of its own — or that colour would be cut from nothing it names.
     if (bomByColour(before.lines)) {

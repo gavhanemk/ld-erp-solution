@@ -343,6 +343,11 @@ export const createItemSchema = z
     color: z.string().min(1, 'Choose a colour').max(50).optional().nullable(),
     // A fabric's design number (lib/fabric). Only for an item filed under Fabric.
     designNo: z.string().trim().max(40).optional().nullable(),
+    // A packing item's own size, in inches (26 Dec 2026 audit). Only for an
+    // item of type PACKING_MATERIAL; heightIn stays blank on a flat item.
+    lengthIn: nonNegativeDecimal,
+    widthIn: nonNegativeDecimal,
+    heightIn: nonNegativeDecimal,
     // On an expense head: the TDS section a bill for it usually falls under.
     tdsSectionId: z.string().min(1).optional().nullable(),
     // A mould, die, printing screen or embroidery frame: sent for job work, no section 143 deadline (R11).

@@ -47,6 +47,8 @@ function filedUnder(re: RegExp, v: Record<string, unknown>, rows: Record<string,
 }
 const isFabric = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/fabric/i, v, rows)
 const isThread = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/thread/i, v, rows)
+/** A poly bag, carton or tape — its own size is set here (26 Dec 2026 audit), not typed into its name. */
+const isPacking = (v: Record<string, unknown>, rows: Record<string, Record<string, unknown>[]>) => filedUnder(/packing/i, v, rows)
 /** Whether any colour or size is ticked on the form (variantField). */
 /** Colour × size cells ticked on the form (an array of combinations), or values ticked the older way. */
 const hasTicks = (t: unknown) =>
@@ -357,6 +359,32 @@ export const itemFormFields: FormField[] = [
     placeholder: '1164',
     showIf: (v, rows) => isFabric(v, rows),
     help: "As written on the supplier's challan — printed just as typed",
+  },
+  {
+    name: 'lengthIn',
+    label: 'Length (in)',
+    type: 'number',
+    section: 'Identity',
+    placeholder: '10',
+    showIf: (v, rows) => isPacking(v, rows),
+    help: 'A poly bag, carton or label — its own size, so it can be found and compared, not just typed into its name',
+  },
+  {
+    name: 'widthIn',
+    label: 'Width (in)',
+    type: 'number',
+    section: 'Identity',
+    placeholder: '14',
+    showIf: (v, rows) => isPacking(v, rows),
+  },
+  {
+    name: 'heightIn',
+    label: 'Height (in)',
+    type: 'number',
+    section: 'Identity',
+    placeholder: '12',
+    showIf: (v, rows) => isPacking(v, rows),
+    help: 'A carton only — leave blank for a flat item like a poly bag or a label',
   },
   {
     name: 'fabricColour',

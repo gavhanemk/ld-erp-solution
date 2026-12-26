@@ -76,6 +76,11 @@ export const ITEM_SHADE = {
   color: true,
   size: true,
   styleId: true,
+  // A packing item's own size, in inches (26 Dec 2026 audit): "10x14" stops
+  // living only in the item's name.
+  lengthIn: true,
+  widthIn: true,
+  heightIn: true,
   parameterValues: {
     where: { parameter: { code: { notIn: ['COLOUR', 'SIZE'] as string[] } } },
     orderBy: { parameter: { sortOrder: 'asc' } },
@@ -86,21 +91,42 @@ export const ITEM_SHADE = {
 /** A variant's other parameters, as ITEM_SHADE selects them: Width 58 inch. */
 export type ShadeParameters = ReadonlyArray<{ parameter: { name: string }; value: { name: string } }> | null | undefined
 
+/** A packing item's own size, read out: "10 × 14 in" (flat) or "24 × 16 × 12 in" (a carton, with height). */
+export function packDimensionsText(i: { lengthIn?: unknown; widthIn?: unknown; heightIn?: unknown } | null | undefined): string {
+  if (!i || !i.lengthIn || !i.widthIn) return ''
+  const parts = [i.lengthIn, i.widthIn, i.heightIn].filter((v) => v != null).map((v) => Number(v))
+  return `${parts.join(' × ')} in`
+}
+
 /**
  * "Design No: 120 · Colour: Navy"; a thread "Colour: White"; a button
  * "Colour: Black · Size: 24L"; a fabric variant "Colour: Navy · Width: 58 inch";
- * '' for anything else. Exactly as typed in the Items master. The same words
- * as the web's itemShade (apps/web/src/lib/items.ts), for reports, exports and
- * trace text.
+ * a poly bag "Dimensions: 10 × 14 in"; '' for anything else. Exactly as typed
+ * in the Items master. The same words as the web's itemShade
+ * (apps/web/src/lib/items.ts), for reports, exports and trace text.
  */
 export function itemShadeText(
-  i: { designNo?: string | null; color?: string | null; size?: string | null; styleId?: string | null; parameterValues?: ShadeParameters } | null | undefined,
+  i:
+    | {
+        designNo?: string | null
+        color?: string | null
+        size?: string | null
+        styleId?: string | null
+        parameterValues?: ShadeParameters
+        lengthIn?: unknown
+        widthIn?: unknown
+        heightIn?: unknown
+      }
+    | null
+    | undefined,
 ): string {
   if (!i || i.styleId) return ''
+  const dims = packDimensionsText(i)
   return [
     i.designNo ? `Design No: ${i.designNo}` : null,
     i.color ? `Colour: ${i.color}` : null,
     i.size ? `Size: ${i.size}` : null,
+    dims ? `Dimensions: ${dims}` : null,
     ...(i.parameterValues ?? []).map((p) => `${p.parameter.name}: ${p.value.name}`),
   ]
     .filter(Boolean)

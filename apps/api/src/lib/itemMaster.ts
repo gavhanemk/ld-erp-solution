@@ -306,6 +306,20 @@ async function itemRules(
   await assertItemFitsCategory(data, before)
 
   /*
+   * A packing item's own size, in inches (26 Dec 2026 audit): set only on a
+   * PACKING_MATERIAL item, same rule as a fabric's Design No. below. Moving
+   * an item out of Packing Material clears whatever size it had.
+   */
+  const packing = String(data.type ?? before?.type ?? '') === 'PACKING_MATERIAL'
+  const hasADimension = (v: unknown) => v !== undefined && v !== null && v !== ''
+  if (!packing && (hasADimension(data.lengthIn) || hasADimension(data.widthIn) || hasADimension(data.heightIn))) {
+    throw new AppError('Length, width and height are for packing materials. File the item under Packing Material, or clear them.', 400, 'DIMENSIONS_NOT_PACKING')
+  }
+  if (!packing && (before?.lengthIn || before?.widthIn || before?.heightIn)) {
+    data = { ...data, lengthIn: null, widthIn: null, heightIn: null }
+  }
+
+  /*
    * A variant (lib/variants): its colour, size and design come from its
    * parent and its Parameter Master values, never typed here, and it stays in
    * its parent's category. A parent with variants keeps its category too:
