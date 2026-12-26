@@ -22,6 +22,7 @@ import { assertNotCancelling, soOfMo } from '../services/orderCancel.service'
 import { createNoteSchema } from '../schemas/purchase-note.schemas'
 import * as customerMaterialImport from '../services/customerMaterialImport.service'
 import * as openingStock from '../services/openingStock.service'
+import * as countSheet from '../services/openingCountSheet.service'
 import * as openingControl from '../services/openingControl.service'
 import * as processStock from '../services/processStock.service'
 import { processLadder } from '../services/processFloor.service'
@@ -8639,6 +8640,47 @@ router.get('/opening-stock/lines/:id/packages', requirePermission(MODULE, 'view'
  * lines, so it is checked and brought in exactly as an upload is. Without
  * confirm it only checks; with it, everything goes in at once or nothing.
  */
+/*
+ * The count sheet for raw materials (26 Dec 2026, the owner's 12 points): the items to load by category (or one
+ * search), the Excel count sheet to fill offline and its upload checked row by row, and drafts on the server.
+ * None of these moves stock: the lines are saved through the entry below, as every entry is.
+ */
+const idList = (v: unknown) => String(v ?? '').split(',').map((x) => x.trim()).filter(Boolean).slice(0, 200)
+router.get('/opening-stock/count-items', requirePermission(MODULE, 'create'), async (req, res) => {
+  res.json({ success: true, data: await countSheet.countItems({ categoryIds: idList(req.query.categoryIds), q: typeof req.query.q === 'string' ? req.query.q : null }) })
+})
+router.get('/opening-stock/count-sheet', requirePermission(MODULE, 'create'), async (req, res) => {
+  const store = typeof req.query.storeId === 'string' && req.query.storeId ? await prisma.warehouse.findUnique({ where: { id: req.query.storeId }, select: { name: true } }) : null
+  const { items } = await countSheet.countItems({ categoryIds: idList(req.query.categoryIds) })
+  const file = await countSheet.buildCountSheet(items, store?.name ?? '')
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  res.setHeader('Content-Disposition', `attachment; filename="Opening stock count sheet ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.xlsx"`)
+  res.send(file)
+})
+router.post('/opening-stock/count-sheet/check', requirePermission(MODULE, 'create'), async (req, res) => {
+  const { file } = zod.object({ file: zod.string().min(10).max(20_000_000), fileName: zod.string().max(200).optional() }).parse(req.body)
+  res.json({ success: true, data: await countSheet.checkCountSheet(Buffer.from(file, 'base64')) })
+})
+const draftBody = zod.object({ kind: zod.enum(['RM']), data: zod.record(zod.string(), zod.unknown()) })
+router.get('/opening-stock/drafts', requirePermission(MODULE, 'create'), async (req, res) => {
+  res.json({ success: true, data: await countSheet.listDrafts(String(req.query.kind ?? 'RM')) })
+})
+router.post('/opening-stock/drafts', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { kind, data } = draftBody.parse(req.body)
+  res.status(201).json({ success: true, data: await countSheet.createDraft(kind, data, req.user?.id ?? null) })
+})
+router.get('/opening-stock/drafts/:id', requirePermission(MODULE, 'create'), async (req, res) => {
+  res.json({ success: true, data: await countSheet.getDraft(req.params.id) })
+})
+router.put('/opening-stock/drafts/:id', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  const { data, version } = zod.object({ data: zod.record(zod.string(), zod.unknown()), version: zod.number().int().min(1) }).parse(req.body)
+  res.json({ success: true, data: await countSheet.saveDraft(req.params.id, data, version, req.user?.id ?? null) })
+})
+router.delete('/opening-stock/drafts/:id', requirePermission(MODULE, 'create'), async (req: AuthRequest, res) => {
+  await countSheet.closeDraft(req.params.id, req.user?.id ?? null)
+  res.json({ success: true, message: 'Draft thrown away.' })
+})
+
 const openingEntryLine = zod.object({ pack: packInputSchema.nullish() }).catchall(zod.union([zod.string().max(300), zod.number(), zod.null()]))
 
 const openingEntryBody = zod.object({

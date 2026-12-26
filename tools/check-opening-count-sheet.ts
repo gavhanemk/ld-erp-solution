@@ -62,6 +62,79 @@ async function main() {
   const parent = await post({ kind: 'RM', lines: [], zeros: [{ code: 'BUT-002', location: other.name, date: day }] })
   check('a nought for an item with variants (BUT-002): said, not saved', (parent.body.data?.zeroProblems ?? []).some((p) => p.includes('variants')), parent.body)
 
+  const call = async (method: string, path: string, body?: unknown) => {
+    const r = await fetch(`${API}/inventory${path}`, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.accessToken}` }, body: body === undefined ? undefined : JSON.stringify(body) })
+    return { status: r.status, body: (await r.json()) as { code?: string; message?: string; data?: any } }
+  }
+
+  // ── Items to load: stock codes only, last rate, what is already counted ──
+  const buttons = await prisma.itemCategory.findFirstOrThrow({ where: { name: 'Buttons & Fasteners' }, select: { id: true } })
+  const fabricCat = await prisma.itemCategory.findFirstOrThrow({ where: { name: 'Fabric', parentId: { not: null } }, select: { id: true } })
+  const loaded = await call('GET', `/opening-stock/count-items?categoryIds=${buttons.id},${fabricCat.id}`)
+  const its: Array<{ code: string; parent: unknown; lastRate: number | null; counted: Array<{ store: string; number: string }>; fabric: boolean }> = loaded.body.data?.items ?? []
+  check('Load items: stock codes of the categories ticked, never an item with variants itself', its.some((i) => i.code === 'BUT-001/14L-WT') && its.some((i) => i.code === 'FAB-026/WT') && !its.some((i) => i.code === 'BUT-001' || i.code === 'BUT-002'), its.map((i) => i.code).slice(0, 12))
+  const wt = its.find((i) => i.code === 'BUT-001/14L-WT')
+  check('… with its last purchase rate (BUT-001/14L-WT)', !!wt && wt.lastRate !== null && wt.lastRate > 0, wt)
+  const demo = its.find((i) => i.code === 'BUT-002/WT')
+  check(`… and where it is already counted (BUT-002/WT: ${counted.warehouse.name}, ${counted.openingStock.number})`, !!demo?.counted.some((c) => c.store === counted.warehouse.name && c.number === counted.openingStock.number), demo)
+  check('… fabric marked as fabric (counted by the roll)', its.find((i) => i.code === 'FAB-026/WT')?.fabric === true)
+
+  // ── The Excel count sheet: downloaded, filled, checked ──
+  const ExcelJS = (await import('exceljs')).default
+  const dl = await fetch(`${API}/inventory/opening-stock/count-sheet?categoryIds=${buttons.id},${fabricCat.id}`, { headers: { Authorization: `Bearer ${login.accessToken}` } })
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(Buffer.from(await dl.arrayBuffer()) as unknown as ArrayBuffer)
+  const itemsTab = wb.getWorksheet('Items')
+  const rollsTab = wb.getWorksheet('Fabric rolls')
+  check('Download sheet: an Items tab and a Fabric rolls tab', dl.status === 200 && !!itemsTab && !!rollsTab, { status: dl.status, tabs: wb.worksheets.map((w) => w.name) })
+  const rowWith = (sheet: typeof itemsTab, code: string) => {
+    let at = 0
+    sheet?.eachRow((r, n) => {
+      if (String(r.getCell(1).value) === code) at = n
+    })
+    return at
+  }
+  check('… the Items tab lists the buttons with their last rate; fabric is on the rolls tab', rowWith(itemsTab, 'BUT-001/14L-WT') > 1 && rowWith(itemsTab, 'FAB-026/WT') === 0 && rowWith(rollsTab, 'FAB-026/WT') > 1)
+  itemsTab!.getRow(rowWith(itemsTab, 'BUT-001/14L-WT')).getCell(8).value = 100
+  itemsTab!.getRow(rowWith(itemsTab, 'BUT-001/14L-NY')).getCell(8).value = 0
+  itemsTab!.addRow(['ZZ-NOT-AN-ITEM', 'Made up', '', '', 'pcs', '', '', 5, '', ''])
+  itemsTab!.addRow(['BUT-001', 'BUTTON', '', '', 'pcs', '', '', 3, '', ''])
+  const roll = rollsTab!.getRow(rowWith(rollsTab, 'FAB-026/WT'))
+  roll.getCell(6).value = 'L-1'
+  roll.getCell(7).value = 'R-1'
+  roll.getCell(8).value = 50
+  rollsTab!.addRow(['FAB-026/WT', 'DEMO POPLIN FABRIC', 'WHITE', 'mtr', '', 'L-1', 'R-2', 'abc', '', ''])
+  const itemsBefore = await prisma.item.count()
+  const filled = Buffer.from(await wb.xlsx.writeBuffer())
+  const checked = await call('POST', '/opening-stock/count-sheet/check', { file: filled.toString('base64'), fileName: 'count.xlsx' })
+  const d = checked.body.data ?? {}
+  check('Upload: the counted rows are good (100, and 0 = counted none found)', d.items?.length === 2 && d.items.some((x: { code: string; qty: number }) => x.code === 'BUT-001/14L-WT' && x.qty === 100) && d.items.some((x: { code: string; qty: number }) => x.code === 'BUT-001/14L-NY' && x.qty === 0), d.items)
+  check('… a roll is good with its lot and roll number', d.rolls?.length === 1 && d.rolls[0].lot === 'L-1' && d.rolls[0].roll === 'R-1' && d.rolls[0].qty === 50, d.rolls)
+  const reasons = (d.errors ?? []).map((e: { code: string; problem: string }) => `${e.code}: ${e.problem}`)
+  check('… error rows with their reason: an unknown code, an item with variants, metres not a number', reasons.some((r: string) => r.startsWith('ZZ-NOT-AN-ITEM') && r.includes('not in Items')) && reasons.some((r: string) => r.startsWith('BUT-001:') && r.includes('variants')) && reasons.some((r: string) => r.includes('"abc" is not a number')), reasons)
+  check('… and no item was made from the sheet', (await prisma.item.count()) === itemsBefore)
+  check('… its fingerprint, and not saved before', typeof d.fileHash === 'string' && d.fileHash.length === 64 && d.savedAs === null, { fileHash: d.fileHash, savedAs: d.savedAs })
+
+  // ── Drafts on the server ──
+  const drafts: string[] = []
+  try {
+    const made1 = await call('POST', '/opening-stock/drafts', { kind: 'RM', data: { rows: [{ itemId: 'x', qty: '' }] } })
+    if (made1.body.data?.id) drafts.push(made1.body.data.id)
+    const id = made1.body.data?.id
+    const v2 = await call('PUT', `/opening-stock/drafts/${id}`, { data: { rows: [{ itemId: 'x', qty: '5' }] }, version: 1 })
+    check('Draft: kept on the server, and saved over its version', made1.status === 201 && v2.status === 200 && v2.body.data?.version === 2, { made1: made1.body, v2: v2.body })
+    const stale = await call('PUT', `/opening-stock/drafts/${id}`, { data: { rows: [] }, version: 1 })
+    check('… a save over an older version is refused, saying who changed it', stale.status === 409 && stale.body.code === 'DRAFT_CHANGED' && /changed this draft/.test(stale.body.message ?? ''), stale.body)
+    const list = await call('GET', '/opening-stock/drafts?kind=RM')
+    check('… listed for anyone to carry on: 1 of 1 rows entered', (list.body.data ?? []).some((x: { id: string; entered: number; rows: number }) => x.id === id && x.entered === 1 && x.rows === 1), list.body.data)
+    await call('DELETE', `/opening-stock/drafts/${id}`)
+    const gone = await call('GET', `/opening-stock/drafts/${id}`)
+    check('… thrown away, it is no longer open', gone.status === 404 && gone.body.code === 'DRAFT_GONE', gone.body)
+  } finally {
+    // Only the drafts this run made.
+    if (drafts.length) await prisma.openingStockDraft.deleteMany({ where: { id: { in: drafts } } })
+  }
+
   const made: string[] = []
   try {
     const hash = randomBytes(32).toString('hex')
