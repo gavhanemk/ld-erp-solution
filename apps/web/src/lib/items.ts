@@ -1,3 +1,4 @@
+import { Box, CircleDot, Cylinder, Package, Scissors, Shirt, Tag, type LucideIcon } from 'lucide-react'
 import { fetchEveryPage } from '@/lib/export'
 
 /**
@@ -88,6 +89,22 @@ export function isExpenseItem(it: { category?: { name?: string; itemGroup?: stri
   if (!c) return false
   const main = c.parent ?? c
   return (main.itemGroup ?? c.itemGroup) === 'EXPENSES' || /expense/i.test(main.name ?? '')
+}
+
+/**
+ * A picture of what kind of material something is, from its category name
+ * (and an item's own type, where the caller has one) — so a long list of
+ * materials groups and scans at a glance instead of reading every name.
+ */
+export function categoryIcon(text: string): LucideIcon {
+  const kind = text.toLowerCase()
+  if (kind.includes('fabric')) return Shirt
+  if (kind.includes('thread')) return Cylinder
+  if (kind.includes('button') || kind.includes('fastener')) return CircleDot
+  if (kind.includes('label') || kind.includes('tag')) return Tag
+  if (kind.includes('pack')) return Package
+  if (kind.includes('trim')) return Scissors
+  return Box
 }
 
 export async function everyItem<T>(

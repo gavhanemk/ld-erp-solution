@@ -24,11 +24,6 @@ import {
   FileText,
   Save,
   Shirt,
-  Cylinder,
-  CircleDot,
-  Tag,
-  Package,
-  Scissors,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -53,7 +48,7 @@ import { bomStageFor, bomStageOptions, perPieceAverage } from '@ld-erp/shared'
 import { api, ApiError, can, masterResource, type Paginated } from '@/lib/api'
 import { cn, formatDate, formatRupees } from '@/lib/utils'
 import { fetchEveryPage } from '@/lib/export'
-import { itemShade, type ShadeFields } from '@/lib/items'
+import { categoryIcon, itemShade, type ShadeFields } from '@/lib/items'
 import { SmartSelect } from '@/components/ui/SmartSelect'
 import { FormFrame } from '@/components/ui/FormFrame'
 import { Section } from '@/components/purchase/Section'
@@ -650,14 +645,7 @@ const plain = (v: unknown) => (v === null || v === undefined || v === '' ? '' : 
  * anything unrecognised gets a plain box.
  */
 function itemIcon(item?: ItemOption): LucideIcon {
-  const kind = `${item?.category?.name ?? ''} ${item?.type ?? ''}`.toLowerCase()
-  if (kind.includes('fabric')) return Shirt
-  if (kind.includes('thread')) return Cylinder
-  if (kind.includes('button') || kind.includes('fastener')) return CircleDot
-  if (kind.includes('label') || kind.includes('tag')) return Tag
-  if (kind.includes('pack')) return Package
-  if (kind.includes('trim')) return Scissors
-  return Box
+  return categoryIcon(`${item?.category?.name ?? ''} ${item?.type ?? ''}`)
 }
 
 /** The same three of the six fixed status colours the BOM list uses. */

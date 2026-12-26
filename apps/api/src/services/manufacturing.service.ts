@@ -944,7 +944,7 @@ export async function standardUseByColour(db: Db, moId: string) {
     }
     const cut = cuts.reduce((t, c) => t + c.actualPieces, 0)
     const lines = l.bom ? linesForColour(l.bom.lines, l.color) : []
-    const materials = new Map<string, { itemId: string; code: string; name: string; designNo: string | null; color: string | null; styleId: string | null; uom: string | null; places: number; own: boolean; perPiece: number; planned: number; cut: number }>()
+    const materials = new Map<string, { itemId: string; code: string; name: string; designNo: string | null; color: string | null; styleId: string | null; uom: string | null; places: number; category: string | null; own: boolean; perPiece: number; planned: number; cut: number }>()
     for (const b of lines) {
       const each = (sizeId: string) => Number(b.sizes.find((z) => z.sizeId === sizeId)?.effectiveQty ?? b.effectiveQty)
       const planned = l.sizes.length ? l.sizes.reduce((t, z) => t + z.qty * each(z.sizeId), 0) : l.totalQty * Number(b.effectiveQty)
@@ -959,6 +959,8 @@ export async function standardUseByColour(db: Db, moId: string) {
         styleId: it.styleId,
         uom: it.uom?.symbol ?? null,
         places: qtyPlaces(it),
+        // The group a material is shown under — its own category, main over sub (26 Dec 2026, Standard Use redesign).
+        category: it.category?.name ?? it.category?.parent?.name ?? null,
         own: false,
         perPiece: 0,
         planned: 0,
