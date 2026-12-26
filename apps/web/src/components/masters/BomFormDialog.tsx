@@ -445,7 +445,7 @@ interface EditLine {
    * the fabric does not exist yet. It waits, amber, for the variant to be made
    * in the item's own Variants window.
    */
-  pending?: { parentId: string; parentCode: string; colour: string }
+  pending?: { parentId: string; parentCode: string; colour: string; size?: string }
 }
 
 /** A labour, job work or overhead row while it is being typed. */
@@ -1334,7 +1334,12 @@ function BomFormWindow({
 
   // Under each item, its stock and last purchase rate (owner's review, 22 Dec 2026): read once per new item.
   const [guide, setGuide] = useState<Record<string, { onHand: number; lastRate: number | null; lastAt: string | null; lastPo: string | null }>>({})
-  const guideIds = [...new Set(lines.map((l) => l.componentItemId).filter(Boolean))].sort().join(',')
+  const familyIdsOnBom = new Set(lines.map((l) => items.find((i) => i.id === l.componentItemId)?.parentItemId ?? l.pending?.parentId).filter(Boolean))
+  const guideIds = [
+    ...new Set([...lines.map((l) => l.componentItemId).filter(Boolean), ...items.filter((i) => i.parentItemId && familyIdsOnBom.has(i.parentItemId)).map((i) => i.id)]),
+  ]
+    .sort()
+    .join(',')
   useEffect(() => {
     if (!open || !guideIds) return
     const wanted = guideIds.split(',').filter((id) => !(id in guide))
@@ -1467,6 +1472,152 @@ function BomFormWindow({
   /** That item's own variant in a colour, among the items read. */
   const familyVariant = (parentId: string, colour: string) =>
     items.find((i) => i.parentItemId === parentId && !!i.color && colourKey(i.color) === colourKey(colour)) ?? null
+
+  /*
+   * One item in its colours and sizes (26 Dec 2026, the owner: "BUT-001 — BUTTON, shown once", a size, and a button
+   * colour on each row). The family is the parent item (BUT-001); its variants are the stock codes a line saves
+   * (BUT-001/14L-WT), exactly as before.
+   */
+  const sizeKey = (z: string | null | undefined) => (z ?? '').trim().toLowerCase()
+  /** A family's variants: the items read, and any looked up since (Split by colour's own list). */
+  const variantsOfFamily = (parentId: string) => {
+    const out = items.filter((i) => i.parentItemId === parentId)
+    for (const v of variantList.current.get(parentId) ?? []) if (!out.some((x) => x.id === v.id)) out.push(v)
+    return out
+  }
+  /** The family itself, from one of its variants (or a line waiting for one). */
+  const familyById = (parentId: string): { id: string; code: string; name: string } | null => {
+    const own = variantsOfFamily(parentId)[0]?.parentItem
+    if (own) return own
+    const waiting = lines.map((l) => l.pending).find((p) => p?.parentId === parentId)
+    return waiting ? { id: parentId, code: waiting.parentCode, name: waiting.parentCode } : null
+  }
+  /** The sizes it comes in, in order (14L before 18L); none for an item without sizes. */
+  const familySizes = (parentId: string) =>
+    [...new Map(variantsOfFamily(parentId).filter((v) => v.size?.trim()).map((v) => [sizeKey(v.size), v.size!.trim()])).values()].sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true }),
+    )
+  /** The colours it comes in, in a size (any size for an item without sizes), in the order they were made. */
+  const familyColours = (parentId: string, size: string) =>
+    [
+      ...new Map(
+        variantsOfFamily(parentId)
+          .filter((v) => v.color?.trim() && (!size || sizeKey(v.size) === sizeKey(size)))
+          .map((v) => [colourKey(v.color!), v.color!.trim()]),
+      ).values(),
+    ]
+  /** Its variant in a colour and a size; with no colours (a size-only item), the size's own. */
+  const variantOf = (parentId: string, colour: string, size: string) => {
+    const coloured = familyColours(parentId, '').length > 0
+    const sized = familySizes(parentId).length > 0
+    if (coloured && !colour) return null
+    return (
+      variantsOfFamily(parentId).find((v) => (!coloured || (!!v.color && colourKey(v.color) === colourKey(colour))) && (!sized || sizeKey(v.size) === sizeKey(size))) ?? null
+    )
+  }
+  /** The size a material's lines are in: the one they all share, else '' (none yet, or mixed). */
+  const groupSize = (g: string) => {
+    const zs = [...new Set(linesOf(g).map((l) => sizeKey(itemsById.get(l.componentItemId)?.size ?? l.pending?.size)).filter(Boolean))]
+    if (zs.length !== 1) return ''
+    const fam = familyOf(g)
+    return (fam && familySizes(fam.id).find((z) => sizeKey(z) === zs[0])) || zs[0].toUpperCase()
+  }
+  /** What a line's colour is called on screen: "Button colour", "Thread colour", "Zip colour"; else "Item colour". */
+  const colourWordOf = (fam: { name: string } | null, l: EditLine) => {
+    const sub = categories.find((c) => c.id === l.subCategoryId)?.name ?? ''
+    const m = `${fam?.name ?? ''} ${sub}`.match(/\b(button|thread|zipper|zip|label|tape|lace|elastic|fabric|cord|velcro|rivet|snap|eyelet|hook|interlining)s?\b/i)
+    const w = (m?.[1] ?? 'item').toLowerCase()
+    return `${w[0].toUpperCase()}${w.slice(1)} colour`
+  }
+  /** The families a line can be picked from: those with variants in its category and sub-category. */
+  const familiesFor = (l: EditLine) => {
+    const m = new Map<string, { id: string; code: string; name: string; n: number }>()
+    for (const i of itemOptions) {
+      if (!i.parentItemId || !i.parentItem || !fits(i.id, l.categoryId, l.subCategoryId)) continue
+      const had = m.get(i.parentItemId)
+      m.set(i.parentItemId, { ...i.parentItem, n: (had?.n ?? 0) + 1 })
+    }
+    return [...m.values()].sort((a, b) => a.code.localeCompare(b.code))
+  }
+  /** The last purchase rate of a stock code, as the rate a line starts with (7); blank uses its standard rate. */
+  const rateFrom = (id: string) => (canCost && guide[id]?.lastRate != null ? String(guide[id].lastRate) : '')
+  /**
+   * Another colour on a line on purpose (3: the user can change the match): a trim of another colour is marked a
+   * contrast by itself. A fabric is not: another colour's fabric is still asked about.
+   */
+  const contrastFor = (l: EditLine, v: ItemOption | undefined) => {
+    const c = v?.color?.trim()
+    const cs = coversOf(l)
+    return !!v && !isFabricItem(v) && !!c && l.colors.length > 0 && cs.length > 0 && !cs.every((x) => colourKey(x) === colourKey(c))
+  }
+  /**
+   * A line put on a family's variant in a colour and a size: its exact stock code, rate from the last purchase,
+   * process with it; a colour not made in that size keeps the line, waiting (4, 5), with what it wants.
+   */
+  const toVariant = (l: EditLine, fam: { id: string; code: string }, size: string, colour: string): EditLine => {
+    const v = variantOf(fam.id, colour, size)
+    const kept = { ...nothingCarried, wastagePercent: l.carried.wastagePercent }
+    if (!v) return { ...l, componentItemId: '', unitCost: '', carried: kept, contrast: false, pending: { parentId: fam.id, parentCode: fam.code, colour, size } }
+    const at = placeOf(v)
+    return {
+      ...l,
+      ...withProcess(l, { componentItemId: v.id, ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}) }),
+      componentItemId: v.id,
+      unitCost: v.id === l.componentItemId ? l.unitCost : rateFrom(v.id),
+      carried: v.id === l.componentItemId ? l.carried : kept,
+      contrast: contrastFor(l, v),
+      pending: undefined,
+    }
+  }
+  /** The colour a line is after: its item's, else what it waits for, else (a colour line) its shirt's. */
+  const wantedColour = (l: EditLine) => itemColour(itemsById.get(l.componentItemId)) ?? (l.pending?.colour || coversOf(l)[0] || '')
+  /** Every line of a material onto a family in a size (1, 5): each keeps its colour, or takes its shirt's. */
+  const putFamily = (g: string, fam: { id: string; code: string }, size: string, colourOf: (l: EditLine) => string) =>
+    setLines((cur) => cur.map((l) => (l.group === g ? toVariant(l, fam, size, colourOf(l)) : l)))
+  /** The Item picked above the table: every colour line its shirt's colour in it (3), in the size it was in, or its first. */
+  const chooseFamily = (g: string, parentId: string) => {
+    const fam = familyById(parentId)
+    if (!fam) return
+    const zs = familySizes(parentId)
+    const size = zs.find((z) => sizeKey(z) === sizeKey(groupSize(g))) ?? zs[0] ?? ''
+    const wise = isColourWise(linesOf(g))
+    putFamily(g, fam, size, (l) => (wise ? (coversOf(l).length === 1 ? coversOf(l)[0] : wantedColour(l)) : (itemColour(itemsById.get(l.componentItemId)) ?? '')))
+    const missing = linesOf(g).filter((l) => wise && !variantOf(parentId, coversOf(l)[0] ?? '', size)).length
+    flash(`${fam.code}${size ? ` ${size}` : ''} on every line.${missing ? ` ${missing} ${missing === 1 ? 'colour is' : 'colours are'} not made in it: pick another colour, or add it.` : ''}`)
+  }
+  /** The Size changed (5): the same colours found again in it; the ones it does not have are marked. */
+  const chooseSize = (g: string, size: string) => {
+    const fam = familyOf(g)
+    if (!fam) return
+    const ls = linesOf(g)
+    const gone = ls.filter((l) => wantedColour(l) && !variantOf(fam.id, wantedColour(l), size)).map(wantedColour)
+    putFamily(g, fam, size, wantedColour)
+    flash(gone.length ? `${size}: ${[...new Set(gone)].join(', ')} ${gone.length === 1 ? 'is' : 'are'} not made in ${size}. Pick another colour, or add it.` : `Every line now in ${size}.`)
+  }
+  /** One row's colour (2), or the one colour of an All colours line (10). */
+  const chooseColour = (l: EditLine, colour: string) => {
+    const fam = familyOf(l.group)
+    if (!fam) return
+    const next = toVariant(l, fam, groupSize(l.group) || (l.pending?.size ?? ''), colour)
+    setLines((cur) => cur.map((x) => (x.rowKey === l.rowKey ? next : x)))
+  }
+  /** Add another size (11): the material copied below in a size it is not in yet, for that size's own quantity. */
+  const addAnotherSize = (g: string) => {
+    const fam = familyOf(g)
+    if (!fam) return
+    const used = new Set(groupOrder.filter((x) => familyOf(x)?.id === fam.id).map((x) => sizeKey(groupSize(x))))
+    const next = familySizes(fam.id).find((z) => !used.has(sizeKey(z)))
+    if (!next) return flash(`${fam.code} is on this BOM in every size it comes in.`)
+    const group = newGroup()
+    const copies = linesOf(g).map((l) => toVariant({ ...l, rowKey: nextRowKey++, group, qtyPerUnit: '' }, fam, next, wantedColour(l)))
+    setMenu(null)
+    setLines((cur) => {
+      const last = cur.map((l) => l.group).lastIndexOf(g)
+      return [...cur.slice(0, last + 1), ...copies, ...cur.slice(last + 1)]
+    })
+    openMaterial(group)
+    flash(`${fam.code} ${next} added below, with the same colours: type its quantity.`)
+  }
   /** A material's name: its item's — without the colour for one of several colours — else what it waits for. */
   const materialName = (ls: EditLine[]) => {
     const it = itemsById.get(ls.find((l) => l.componentItemId)?.componentItemId ?? '')
@@ -1604,12 +1755,14 @@ function BomFormWindow({
     }
     const byColour = (await variantsByColour(parentId)).get(colourKey(colour))
     // Its own size in the other colour (18L stays 18L, 22 Dec 2026), where the item comes in sizes; else any in that colour.
-    const sized = item?.size
-      ? (variantList.current.get(parentId) ?? []).find((x) => x.color && colourKey(x.color) === colourKey(colour) && (x.size ?? '').trim().toLowerCase() === item.size!.trim().toLowerCase())
+    // The size a family was picked in counts too (26 Dec 2026): never another size's (it mixes sizes).
+    const size = item?.size ?? base.pending?.size
+    const sized = size
+      ? (variantList.current.get(parentId) ?? []).find((x) => x.color && colourKey(x.color) === colourKey(colour) && (x.size ?? '').trim().toLowerCase() === size.trim().toLowerCase())
       : undefined
-    const v = sized ?? byColour
+    const v = size ? sized : byColour
     const parentCode = item?.parentItem?.code ?? base.pending?.parentCode ?? item?.code.split('/')[0] ?? ''
-    if (!v) return { ...fresh, componentItemId: '', pending: { parentId, parentCode, colour } }
+    if (!v) return { ...fresh, componentItemId: '', pending: { parentId, parentCode, colour, ...(size ? { size } : {}) } }
     const at = placeOf(v)
     return {
       ...fresh,
@@ -1823,10 +1976,11 @@ function BomFormWindow({
         rowKey: nextRowKey++,
         componentItemId: assignItem,
         ...(at.main ? { categoryId: at.main, subCategoryId: at.sub } : {}),
-        unitCost: assignItem === base.componentItemId ? base.unitCost : '',
+        unitCost: assignItem === base.componentItemId ? base.unitCost : rateFrom(assignItem),
         carried: assignItem === base.componentItemId ? base.carried : nothingCarried,
         colors: cs,
         pending: undefined,
+        contrast: contrastFor({ ...base, colors: cs }, itemsById.get(assignItem)),
       })
       setLines((cur) => inColourOrder(cur.flatMap((l) => (l.rowKey === base.rowKey ? [merged] : chosen.includes(l) ? [] : [l])), g))
       // The one line they became stays ticked, in place of the lines that went into it.
@@ -1966,8 +2120,13 @@ function BomFormWindow({
   /** After that item's Variants window saves: each of its waiting lines takes its colour's new variant. */
   const fillPending = async (parentId: string) => {
     const found = await variantsByColour(parentId, true)
+    const all = variantList.current.get(parentId) ?? []
     const variantFor = (l: EditLine) =>
-      !l.pending || l.pending.parentId !== parentId || l.componentItemId ? undefined : found.get(colourKey(l.pending.colour))
+      !l.pending || l.pending.parentId !== parentId || l.componentItemId || !l.pending.colour
+        ? undefined
+        : l.pending.size
+          ? all.find((v) => !!v.color && colourKey(v.color) === colourKey(l.pending!.colour) && sizeKey(v.size) === sizeKey(l.pending!.size))
+          : found.get(colourKey(l.pending.colour))
     const filled = lines.filter((l) => variantFor(l)).length
     setLines((ls) =>
       ls.map((l) => {
@@ -2070,7 +2229,14 @@ function BomFormWindow({
       const p = priceOfLine(l)
       const it = itemsById.get(l.componentItemId)
       const wrong = wrongFor(l)
-      if (l.pending && !l.componentItemId) issues.push({ group: g, text: `${label}: ${l.pending.parentCode} has no ${l.pending.colour} variant yet — add it on its line`, stops: true })
+      if (l.pending && !l.componentItemId)
+        issues.push({
+          group: g,
+          text: l.pending.colour
+            ? `${label}: ${l.pending.parentCode} has no ${l.pending.colour}${l.pending.size ? ` in ${l.pending.size}` : ''} — pick another colour, or add it on its line`
+            : `${label}: pick its colour`,
+          stops: true,
+        })
       else if (!l.componentItemId) issues.push({ group: g, text: `${label}: ${l.qtyPerUnit.trim() || wise ? `pick ${wise ? `${coversOf(l).join(' and ')}'s own` : 'its'} item` : 'pick its item'}`, stops: wise || !!l.qtyPerUnit.trim() })
       // Another colour's fabric on this colour's line: it would be planned and cut from it. A trim of another colour is only a check.
       else if (wrong.length && !l.contrast)
@@ -2083,7 +2249,7 @@ function BomFormWindow({
       const gone = l.colors.filter((c) => !colours.some((b) => colourKey(b) === colourKey(c)))
       if (gone.length) issues.push({ group: g, text: `${label}: for ${gone.join(', ')}, which this BOM is not for any more`, stops: true })
     }
-    if (ls.some((l) => priceOfLine(l).needsProcess)) issues.push({ group: g, text: `${name}: no process`, stops: false })
+    if (ls.some((l) => priceOfLine(l).needsProcess)) issues.push({ group: g, text: `${name}: no process (optional)`, stops: false })
     // Every colour line on the one item: it is one material for all colours, not by colour.
     if (wise && ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast))
       issues.push({ group: g, text: `${name}: every colour has the same item — make it one line for all colours`, stops: false })
@@ -2792,9 +2958,9 @@ function BomFormWindow({
         value={l.departmentId}
         disabled={frozen}
         aria-label={`${name} process`}
-        // Not refused — a BOM can be costed before this is decided — but a
-        // production order will not be able to ask the store for it until it is.
-        title={needs ? 'Which department uses this? Production orders will need it to ask the store.' : undefined}
+        // Optional (26 Dec 2026, the owner): left empty, each order's Materials
+        // step suggests the process that asks the store for it.
+        title={needs ? 'Optional: which department uses this? Left empty, each order suggests one on its Materials step.' : undefined}
         onChange={(e) => {
           const departmentId = e.target.value
           setLines((cur) => cur.map((x) => (x.group === g ? { ...x, departmentId } : x)))
@@ -3053,9 +3219,9 @@ function BomFormWindow({
             {labelled(
               'Item',
               <>
-                {itemBox(l, name)}
-                {it && [itemShade(it), guideText(it)].filter(Boolean).length > 0 && (
-                  <span className="truncate text-[11px] text-muted-foreground">{[itemShade(it), guideText(it)].filter(Boolean).join(' · ')}</span>
+                {commonItemBox(g, l, name) ?? itemBox(l, name)}
+                {it && [it.parentItemId ? it.code : itemShade(it), guideText(it)].filter(Boolean).length > 0 && (
+                  <span className="truncate text-[11px] text-muted-foreground">{[it.parentItemId ? it.code : itemShade(it), guideText(it)].filter(Boolean).join(' · ')}</span>
                 )}
               </>,
             )}
@@ -3122,14 +3288,291 @@ function BomFormWindow({
               <Ruler size={12} /> {differ > 0 ? `${differ} by size` : 'By size'}
             </button>
           )}
+          {(() => {
+            // Add another size (11): this line copied in a size it is not on the BOM in yet.
+            const fam = familyOf(g)
+            if (!fam || frozen) return null
+            const used = new Set(groupOrder.filter((x) => familyOf(x)?.id === fam.id).map((x) => sizeKey(groupSize(x))))
+            const next = familySizes(fam.id).find((z) => !used.has(sizeKey(z)))
+            return next ? (
+              <button type="button" className="flex items-center gap-1 font-medium text-primary hover:underline" onClick={() => addAnotherSize(g)} data-add-size>
+                <Plus size={12} /> Add another size ({next})
+              </button>
+            ) : null
+          })()}
         </div>
         {sized && sizesOpen.has(l.rowKey) && sizesPanel(l, name, p)}
       </>
     )
   }
 
+  /** Another colour's item on a colour's line: a slip, or a contrast on purpose (ticked). */
+  const contrastBox = (l: EditLine, label: string, it: ItemOption | undefined, cs: string[]) =>
+    (wrongFor(l).length > 0 || otherColourOf(l)) && (
+                  // Another colour's item on this colour's line: a slip, or a contrast on purpose.
+                  <label className={cn('mt-1 flex items-start gap-1.5 text-[11px]', l.contrast ? 'text-muted-foreground' : 'warn-text font-medium')} data-grid-skip>
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-3.5 w-3.5"
+                      checked={l.contrast}
+                      disabled={frozen}
+                      aria-label={`${label}: a contrast, on purpose`}
+                      onChange={(e) => setLine(l.rowKey, { contrast: e.target.checked })}
+                    />
+                    <span>
+                      {l.contrast
+                        ? `Contrast: ${itemColour(it)} on ${cs.join(', ')}, on purpose.`
+                        : wrongFor(l).length
+                          ? `${itemColour(it)} ${isFabricItem(it) ? 'fabric' : 'item'} on ${wrongFor(l).join(', ')}. Pick ${wrongFor(l).join(' and ')}'s own, or tick if it is a contrast on purpose.`
+                          : `${itemColour(it)} is not one of this BOM's colours. Check it is right for ${cs.join(' and ')}, or tick if it is a contrast on purpose.`}
+                    </span>
+                  </label>
+    )
+
+  /**
+   * A colour line of one item in its colours (26 Dec 2026, the owner): its colour picked from those made in the
+   * material's size (2), matched to the shirt at first (3); a colour not made in it keeps the row, with another
+   * colour to pick or the variant to add (4); the stock code and stock under it, in one line (8).
+   */
+  const familyCell = (g: string, l: EditLine, fam: { id: string; code: string; name: string }, label: string, cs: string[]) => {
+    const it = itemsById.get(l.componentItemId)
+    const size = groupSize(g) || l.pending?.size || ''
+    const choices = familyColours(fam.id, size)
+    const word = colourWordOf(fam, l)
+    const now = it ? (itemColour(it) ?? '') : ''
+    const waiting = !it && l.pending?.colour ? l.pending.colour : ''
+    if (!familyColours(fam.id, '').length)
+      // An item in sizes only (12): no colour to pick, its stock code as it is.
+      return (
+        <p className="text-sm text-foreground">
+          {it ? <span className="font-mono">{it.code}</span> : <span className="text-accent">Pick the size above</span>}
+          {it && guideText(it) ? <span className="text-[11px] text-muted-foreground"> · {guideText(it)}</span> : null}
+        </p>
+      )
+    return (
+      <>
+        <SmartSelect
+          className={cn(field, 'min-w-0', !it && 'border-accent')}
+          value={choices.find((c) => colourKey(c) === colourKey(now)) ?? ''}
+          disabled={frozen}
+          aria-label={`${label} ${word.toLowerCase()}`}
+          onChange={(e) => e.target.value && chooseColour(l, e.target.value)}
+        >
+          <option value="">{waiting ? 'Pick another colour…' : `Pick the ${word.toLowerCase()}…`}</option>
+          {choices.map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </SmartSelect>
+        {it ? (
+          <p className="mt-1 truncate text-[11px] text-muted-foreground" title={[it.code, guideText(it)].filter(Boolean).join(' · ')} data-row-stock>
+            <span className="font-mono text-foreground/80">{it.code}</span>
+            {guideText(it) ? ` · ${guideText(it)}` : ''}
+            {l.contrast ? ' · contrast' : ''}
+          </p>
+        ) : waiting ? (
+          <p className="warn-text mt-1 text-[11px]" data-row-missing>
+            {waiting} is not made{size ? ` in ${size}` : ''}.{' '}
+            {mayAddItem && !frozen ? (
+              <button type="button" className="font-semibold underline" onClick={() => setVariantsFor({ id: fam.id, code: fam.code, colour: waiting, rowKey: l.rowKey })}>
+                Add the {waiting} variant
+              </button>
+            ) : (
+              'Pick another colour.'
+            )}
+          </p>
+        ) : null}
+        {isFabricItem(it) && contrastBox(l, label, it, cs)}
+      </>
+    )
+  }
+
+  /**
+   * Above a colour-wise material's table (26 Dec 2026, the owner): the item shown once (1), its size, and a
+   * quantity and waste that fill every row; a row can still be changed by itself. Add another size (11).
+   */
+  const familyBar = (g: string, ls: EditLine[], name: string) => {
+    const first = ls[0]
+    const fam = familyOf(g)
+    const fams = familiesFor(first)
+    if (!fam && !fams.length) return null
+    const sizes = fam ? familySizes(fam.id) : []
+    const size = groupSize(g)
+    const mixed = !size && ls.some((l) => itemsById.get(l.componentItemId)?.size)
+    const qtys = [...new Set(ls.map((l) => l.qtyPerUnit.trim()))]
+    const wastes = [...new Set(ls.map((l) => l.wastageText ?? (l.carried.wastagePercent ? String(l.carried.wastagePercent) : '')))]
+    const used = new Set(groupOrder.filter((x) => x !== g && fam && familyOf(x)?.id === fam.id).map((x) => sizeKey(groupSize(x))))
+    const another = fam ? sizes.find((z) => !used.has(sizeKey(z)) && sizeKey(z) !== sizeKey(size)) : undefined
+    const offered = [...(fam && !fams.some((f) => f.id === fam.id) ? [{ ...fam, n: 0 }] : []), ...fams]
+    return (
+      <div className="rounded-lg border border-border bg-secondary/30 p-3" data-family-bar>
+        <div className="grid grid-cols-2 gap-3 lg:grid-cols-12" data-grid-row>
+          <div className="col-span-2 min-w-0 lg:col-span-5">
+            {labelled(
+              'Item',
+              <SmartSelect
+                className={cn(field, 'min-w-0', !fam && 'border-accent')}
+                value={fam?.id ?? ''}
+                disabled={frozen}
+                aria-label={`${name} item`}
+                onChange={(e) => e.target.value && chooseFamily(g, e.target.value)}
+              >
+                <option value="">Pick the item: each colour takes its own…</option>
+                {offered.map((f) => (
+                  <option key={f.id} value={f.id} data-sub={[`${familyColours(f.id, '').length} colours`, familySizes(f.id).length ? `sizes ${familySizes(f.id).join(', ')}` : ''].filter(Boolean).join(' · ')}>
+                    {f.code} — {f.name}
+                  </option>
+                ))}
+              </SmartSelect>,
+            )}
+          </div>
+          {fam && sizes.length > 0 && (
+            <div className="min-w-0 lg:col-span-2">
+              {labelled(
+                'Size',
+                <SmartSelect
+                  className={cn(field, !size && 'border-accent')}
+                  value={sizes.find((z) => sizeKey(z) === sizeKey(size)) ?? ''}
+                  disabled={frozen}
+                  aria-label={`${name} size`}
+                  onChange={(e) => e.target.value && chooseSize(g, e.target.value)}
+                >
+                  <option value="">{mixed ? 'Mixed — pick one' : 'Pick the size…'}</option>
+                  {sizes.map((z) => (
+                    <option key={z} value={z}>
+                      {z}
+                    </option>
+                  ))}
+                </SmartSelect>,
+              )}
+            </div>
+          )}
+          <div className="min-w-0 lg:col-span-2">
+            {labelled(
+              sampleBom ? 'Avg / pc' : 'Qty / pc',
+              <StepInput
+                decimals
+                step={0.01}
+                className={cn(field, 'text-right tabular-nums')}
+                value={qtys.length === 1 ? qtys[0] : ''}
+                placeholder={qtys.length > 1 ? 'varies' : ''}
+                disabled={frozen}
+                aria-label={`${name}: ${sampleBom ? 'average' : 'quantity'} per piece for every colour`}
+                onValueChange={(v) => setLines((cur) => cur.map((l) => (l.group === g ? { ...l, qtyPerUnit: v } : l)))}
+              />,
+            )}
+          </div>
+          {!sampleBom && (
+            <div className="min-w-0 lg:col-span-2">
+              {labelled(
+                'Waste %',
+                <StepInput
+                  decimals
+                  className={cn(field, 'text-right tabular-nums')}
+                  value={wastes.length === 1 ? wastes[0] : ''}
+                  placeholder={wastes.length > 1 ? 'varies' : '0'}
+                  disabled={frozen}
+                  aria-label={`${name}: wastage % for every colour`}
+                  onValueChange={(v) =>
+                    setLines((cur) =>
+                      cur.map((l) => (l.group === g ? { ...l, wastageText: v, carried: { ...l.carried, wastagePercent: Math.min(100, Math.max(0, Number(v) || 0)) } } : l)),
+                    )
+                  }
+                />,
+              )}
+            </div>
+          )}
+        </div>
+        <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground">
+          <span>These fill every row; a row can still be changed by itself.</span>
+          {fam && another && !frozen && (
+            <button type="button" className="flex items-center gap-1 font-semibold text-primary hover:underline" onClick={() => addAnotherSize(g)} data-add-size>
+              <Plus size={11} /> Add another size ({another})
+            </button>
+          )}
+        </p>
+      </div>
+    )
+  }
+
+  /**
+   * An All colours line of one item in its colours (10): the item once, its size, and one colour for every
+   * shirt. Items with no colours or sizes are picked as before, in the same box. Null: no such items here.
+   */
+  const commonItemBox = (g: string, l: EditLine, name: string) => {
+    const fam = familyOf(g)
+    const fams = familiesFor(l)
+    if (!fam && !fams.length) return null
+    const standalone = itemsFor(l).filter((i) => !i.parentItemId)
+    const offered = [...(fam && !fams.some((f) => f.id === fam.id) ? [{ ...fam, n: 0 }] : []), ...fams]
+    const sizes = fam ? familySizes(fam.id) : []
+    const size = groupSize(g)
+    const choices = fam ? familyColours(fam.id, size) : []
+    const it = itemsById.get(l.componentItemId)
+    const word = colourWordOf(fam, l)
+    const now = it ? (itemColour(it) ?? '') : ''
+    return (
+      <div className={cn('grid grid-cols-1 gap-2', fam && 'sm:grid-cols-[minmax(0,1fr)_7rem_minmax(0,10rem)]')} data-common-family>
+        <SmartSelect
+          className={cn(field, 'min-w-0', !l.componentItemId && !fam && 'border-accent')}
+          value={fam ? `fam:${fam.id}` : l.componentItemId}
+          disabled={frozen}
+          autoFocus={l.rowKey === addedKey}
+          aria-label={`${name} item`}
+          createNoun="item"
+          onCreate={mayAddItem && !frozen ? (typed) => setAddingItem({ rowKey: l.rowKey, typed }) : undefined}
+          onChange={(e) => {
+            const v = e.target.value
+            if (v.startsWith('fam:')) chooseFamily(g, v.slice(4))
+            else putItem(l, v)
+          }}
+        >
+          <option value="">Select item...</option>
+          {offered.map((f) => (
+            <option key={f.id} value={`fam:${f.id}`} data-sub={[`${familyColours(f.id, '').length} colours`, familySizes(f.id).length ? `sizes ${familySizes(f.id).join(', ')}` : ''].filter(Boolean).join(' · ')}>
+              {f.code} — {f.name}
+            </option>
+          ))}
+          {standalone.map((i) => (
+            <option key={i.id} value={i.id} data-sub={itemShade(i) || undefined}>
+              {i.code} — {i.name}
+            </option>
+          ))}
+        </SmartSelect>
+        {fam && sizes.length > 0 && (
+          <SmartSelect className={cn(field, !size && 'border-accent')} value={sizes.find((z) => sizeKey(z) === sizeKey(size)) ?? ''} disabled={frozen} aria-label={`${name} size`} onChange={(e) => e.target.value && chooseSize(g, e.target.value)}>
+            <option value="">Size…</option>
+            {sizes.map((z) => (
+              <option key={z} value={z}>
+                {z}
+              </option>
+            ))}
+          </SmartSelect>
+        )}
+        {fam && choices.length > 0 && (
+          <SmartSelect
+            className={cn(field, 'min-w-0', !it && 'border-accent')}
+            value={choices.find((c) => colourKey(c) === colourKey(now)) ?? ''}
+            disabled={frozen}
+            aria-label={`${name} ${word.toLowerCase()}`}
+            onChange={(e) => e.target.value && chooseColour(l, e.target.value)}
+          >
+            <option value="">{word}…</option>
+            {choices.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </SmartSelect>
+        )}
+      </div>
+    )
+  }
+
   /** One colour line of a colour-wise material: its colours, item and how it was found, quantity, rate, cost. */
   const colourRow = (g: string, l: EditLine, name: string) => {
+    const fam = familyOf(g)
     const p = priceOfLine(l)
     const it = itemsById.get(l.componentItemId)
     const cs = coversOf(l)
@@ -3171,7 +3614,9 @@ function BomFormWindow({
             </span>
           </td>
           <td className="px-2.5 py-2.5 align-middle">
-            {l.pending && !l.componentItemId ? (
+            {fam ? (
+              familyCell(g, l, fam, label, cs)
+            ) : l.pending && !l.componentItemId ? (
               <p className="warn-text flex flex-wrap items-center gap-x-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs">
                 <span className="rounded-full bg-accent/10 px-2 py-0.5 text-[11px] font-semibold text-accent">Missing</span>
                 <span>
@@ -3217,59 +3662,7 @@ function BomFormWindow({
                     </p>
                   )
                 })()}
-                {(wrongFor(l).length > 0 || otherColourOf(l)) && (
-                  // Another colour's item on this colour's line: a slip, or a contrast on purpose.
-                  <label className={cn('mt-1 flex items-start gap-1.5 text-[11px]', l.contrast ? 'text-muted-foreground' : 'warn-text font-medium')} data-grid-skip>
-                    <input
-                      type="checkbox"
-                      className="mt-0.5 h-3.5 w-3.5"
-                      checked={l.contrast}
-                      disabled={frozen}
-                      aria-label={`${label}: a contrast, on purpose`}
-                      onChange={(e) => setLine(l.rowKey, { contrast: e.target.checked })}
-                    />
-                    <span>
-                      {l.contrast
-                        ? `Contrast: ${itemColour(it)} on ${cs.join(', ')}, on purpose.`
-                        : wrongFor(l).length
-                          ? `${itemColour(it)} ${isFabricItem(it) ? 'fabric' : 'item'} on ${wrongFor(l).join(', ')}. Pick ${wrongFor(l).join(' and ')}'s own, or tick if it is a contrast on purpose.`
-                          : `${itemColour(it)} is not one of this BOM's colours. Check it is right for ${cs.join(' and ')}, or tick if it is a contrast on purpose.`}
-                    </span>
-                  </label>
-                )}
-                {(() => {
-                  // The material's own fabric in this colour (21 Dec 2026): used if it is there, else added to that
-                  // fabric as a colour — never set up as another item.
-                  const fam = cs.length === 1 && !frozen ? familyOf(g) : null
-                  if (!fam) return null
-                  const own = familyVariant(fam.id, cs[0])
-                  if (own?.id === l.componentItemId) return null
-                  if (own)
-                    return (
-                      <p className="mt-1 text-[11px] text-muted-foreground" data-grid-skip>
-                        {own.code} is {fam.code} in {cs[0]}.{' '}
-                        <button type="button" className="font-semibold text-primary hover:underline" onClick={() => putItem(l, own.id, own)}>
-                          Use {own.code}
-                        </button>
-                      </p>
-                    )
-                  return (
-                    <p className="mt-1 text-[11px] text-muted-foreground" data-grid-skip>
-                      {fam.name} has no {cs[0]} yet.{' '}
-                      {mayAddItem ? (
-                        <button
-                          type="button"
-                          className="font-semibold text-primary hover:underline"
-                          onClick={() => setVariantsFor({ id: fam.id, code: fam.code, colour: cs[0], rowKey: l.rowKey })}
-                        >
-                          Add {cs[0]} to {fam.code}
-                        </button>
-                      ) : (
-                        `Someone who may add items adds it as a colour of ${fam.code}.`
-                      )}
-                    </p>
-                  )
-                })()}
+                {contrastBox(l, label, it, cs)}
               </>
             )}
           </td>
@@ -3382,6 +3775,7 @@ function BomFormWindow({
           </div>
         </div>
         {stageLine(g, first, name)}
+        {familyBar(g, ls, name)}
         {ls.length > 1 && ls.every((l) => l.componentItemId && l.componentItemId === ls[0].componentItemId) && !ls.some((l) => l.contrast) && !frozen && (
           <p className="rounded-md bg-secondary/70 px-2.5 py-1.5 text-xs text-muted-foreground">
             Every colour has the same item.{' '}
@@ -3411,7 +3805,26 @@ function BomFormWindow({
               value={applyRate}
               onValueChange={setApplyRate}
             />
-            {/* Only items in the ticked rows' colours, or with no colour (22 Dec 2026, the owner). */}
+            {familyOf(g) && familyColours(familyOf(g)!.id, '').length ? (
+              // One item in its colours (26 Dec 2026): one colour for every row ticked, in the material's size.
+              <SmartSelect
+                className={cn(field, 'h-8 w-56 py-1 text-xs')}
+                value={assignItem}
+                aria-label={`${colourWordOf(familyOf(g), first)} for the selected lines`}
+                onChange={(e) => setAssignItem(e.target.value)}
+              >
+                <option value="">One {colourWordOf(familyOf(g), first).toLowerCase()} for them…</option>
+                {familyColours(familyOf(g)!.id, groupSize(g)).map((c) => {
+                  const v = variantOf(familyOf(g)!.id, c, groupSize(g))
+                  return v ? (
+                    <option key={v.id} value={v.id} data-sub={v.code}>
+                      {c}
+                    </option>
+                  ) : null
+                })}
+              </SmartSelect>
+            ) : (
+            /* Only items in the ticked rows' colours, or with no colour (22 Dec 2026, the owner). */
             <SmartSelect className={cn(field, 'h-8 w-64 py-1 text-xs')} value={assignItem} aria-label="Item to assign to the selected lines" onChange={(e) => setAssignItem(e.target.value)}>
               <option value="">One item for them (optional)…</option>
               {itemsFor({ ...first, componentItemId: '' })
@@ -3425,6 +3838,7 @@ function BomFormWindow({
                   </option>
                 ))}
             </SmartSelect>
+            )}
             <button type="button" className="btn-primary h-8 px-3 text-xs" onClick={() => applyToPicked(g)}>
               Apply
             </button>
@@ -3495,7 +3909,7 @@ function BomFormWindow({
                   />
                 </th>
                 <th className={cn(th, 'text-left')}>Colours</th>
-                <th className={cn(th, 'text-left')}>Item</th>
+                <th className={cn(th, 'text-left')}>{familyOf(g) && familyColours(familyOf(g)!.id, '').length ? colourWordOf(familyOf(g), first) : 'Item'}</th>
                 <th className={cn(th, 'text-right')} title={sampleBom ? 'What one piece uses, wastage included.' : undefined}>
                   {sampleBom ? 'Avg / pc' : 'Qty / pc'}
                 </th>
@@ -3597,6 +4011,7 @@ function BomFormWindow({
             <span className="min-w-0">
               <span className="block truncate text-[15px] font-semibold tracking-tight text-foreground" title={name}>
                 {name}
+                {familyOf(g) && groupSize(g) ? <span className="font-normal text-muted-foreground"> · {groupSize(g)}</span> : null}
               </span>
               <span className="mt-0.5 block truncate text-xs text-muted-foreground">{place || 'Pick its category and item'}</span>
             </span>
@@ -5183,7 +5598,12 @@ function BomFormWindow({
               .then(async (n) => {
                 // Opened for one colour of one line: that line takes the colour's new variant.
                 const line = rowKey != null ? lines.find((l) => l.rowKey === rowKey) : undefined
-                const v = colour && line ? (await variantsByColour(parentId, true)).get(colourKey(colour)) : undefined
+                const byColour = colour && line ? (await variantsByColour(parentId, true)).get(colourKey(colour)) : undefined
+                // In the line's own size, where it waits in one (26 Dec 2026).
+                const want = line?.pending?.size
+                const v = want
+                  ? (variantList.current.get(parentId) ?? []).find((x) => !!x.color && colourKey(x.color) === colourKey(colour ?? '') && sizeKey(x.size) === sizeKey(want))
+                  : byColour
                 if (v && line) {
                   putItem(line, v.id, v)
                   return `${message} ${colour}'s line now has ${v.code}.`
