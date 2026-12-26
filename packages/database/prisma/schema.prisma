@@ -1489,11 +1489,29 @@ model Item {
   /// A fabric's design number (27 Nov 2026), with its colour in `color`: set in
   /// the Items master for an item filed under Fabric, one design and colour per
   /// item, and shown on every purchase order that picks it.
+  ///
+  /// Deliberately a plain column, not a Parameter Master parameter (26 Dec
+  /// 2026 audit raised this): the Parameter Master always generates variants —
+  /// ticking a parameter on a category turns its items into parents, each
+  /// value a separate child item. A fabric's design number is not a variant
+  /// axis in that sense; "D.No 1164" and "D.No 1165" are two independent
+  /// items from the start (set up one item per design and colour), never a
+  /// parent split after the fact. Making it a parameter would turn every
+  /// fabric item into a variant parent for no reason, so it stays a column,
+  /// the same as a fabric or thread item's one colour in `color`.
   designNo     String?
   /// A variant's size (30 Nov 2026), as its Size value in the Parameter Master
   /// names it ("24L"), beside its colour in `color` — kept on the item so every
   /// screen, print and report that shows an item's colour shows its size too.
   size         String?
+  /// A packing item's own dimensions, in inches — length × width, and height
+  /// for a carton (26 Dec 2026 audit: "Poly Bag 10x14" had its size typed into
+  /// the name, where nothing else could read it). Set on a Packing Material
+  /// item; left blank on anything else, and blank on a flat item (a label, a
+  /// poly bag) that has no height of its own.
+  lengthIn     Decimal?     @db.Decimal(8, 2)
+  widthIn      Decimal?     @db.Decimal(8, 2)
+  heightIn     Decimal?     @db.Decimal(8, 2)
   /// The item this is a variant of (30 Nov 2026): one colour and size of it,
   /// from the Parameter Master — BUT-005/BK-24L under BUT-005, as RM0186/BK was
   /// under RM0186 in the old ERP. A variant is an item in every other way, so
@@ -10019,6 +10037,12 @@ model MaterialExtra {
 /// kept in one place and picked from, never typed item by item. A category
 /// says which parameters its items have; a variant item carries one value of
 /// each, and its values' codes make its SKU (BUT-005/BK-24L).
+///
+/// Every parameter here generates variants (ticking it on a category makes
+/// its items variant parents). A fabric's Design No. (Item.designNo) and a
+/// packing item's own size (Item.lengthIn/widthIn/heightIn) are deliberately
+/// NOT parameters, for the same reason (26 Dec 2026 audit): they describe an
+/// item that already exists on its own, not an axis a parent is split by.
 model Parameter {
   id        String   @id @default(cuid())
   /// "Colour", "Size".

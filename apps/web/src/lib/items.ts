@@ -23,19 +23,31 @@ export interface ShadeFields {
   parameterValues?: Array<{ parameter: { name: string }; value: { name: string } }> | null
   /** Set on a finished good, whose colour is already in its name. */
   styleId?: string | null
+  /** A packing item's own size, in inches (26 Dec 2026 audit). */
+  lengthIn?: number | string | null
+  widthIn?: number | string | null
+  heightIn?: number | string | null
+}
+
+/** A packing item's own size, read out: "10 × 14 in" (flat) or "24 × 16 × 12 in" (a carton, with height). */
+export function packDimensions(i: ShadeFields | null | undefined): string {
+  if (!i || !i.lengthIn || !i.widthIn) return ''
+  return [i.lengthIn, i.widthIn, i.heightIn].filter((v) => v != null && v !== '').map(Number).join(' × ') + ' in'
 }
 
 /**
  * "Design No: 120 · Colour: Navy"; a thread "Colour: White"; a variant
- * "Colour: Black · Size: 24L" or "Colour: Navy · Width: 58 inch"; '' for
- * anything else.
+ * "Colour: Black · Size: 24L" or "Colour: Navy · Width: 58 inch"; a poly bag
+ * "Dimensions: 10 × 14 in"; '' for anything else.
  */
 export function itemShade(i: ShadeFields | null | undefined): string {
   if (!i || i.styleId) return ''
+  const dims = packDimensions(i)
   return [
     i.designNo ? `Design No: ${i.designNo}` : null,
     i.color ? `Colour: ${i.color}` : null,
     i.size ? `Size: ${i.size}` : null,
+    dims ? `Dimensions: ${dims}` : null,
     ...(i.parameterValues ?? []).map((p) => `${p.parameter.name}: ${p.value.name}`),
   ]
     .filter(Boolean)

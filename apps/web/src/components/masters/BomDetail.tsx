@@ -505,7 +505,7 @@ export function BomDetail({ bom, inSheet = false }: { bom: Bom; /** In a window:
               <div className="space-y-2">
               <p className="text-[13px] text-muted-foreground">
                 What one piece costs beyond its material. A percentage overhead is worked out on
-                material and labour together.
+                material, labour and job work together.
               </p>
 
               {costLines.length === 0 ? (
