@@ -8657,6 +8657,16 @@ router.get('/opening-stock/count-sheet', requirePermission(MODULE, 'create'), as
   res.setHeader('Content-Disposition', `attachment; filename="Opening stock count sheet ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.xlsx"`)
   res.send(file)
 })
+// The sheet of exactly the rows picked on screen (26 Dec 2026): their ids in the body, too many for an address.
+router.post('/opening-stock/count-sheet', requirePermission(MODULE, 'create'), async (req, res) => {
+  const { ids, storeId } = zod.object({ ids: zod.array(zod.string().min(1).max(40)).min(1).max(5000), storeId: zod.string().max(40).optional() }).parse(req.body)
+  const store = storeId ? await prisma.warehouse.findUnique({ where: { id: storeId }, select: { name: true } }) : null
+  const { items } = await countSheet.countItems({ ids })
+  const file = await countSheet.buildCountSheet(items, store?.name ?? '')
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  res.setHeader('Content-Disposition', `attachment; filename="Opening stock count sheet ${new Date(Date.now() + 330 * 60_000).toISOString().slice(0, 10)}.xlsx"`)
+  res.send(file)
+})
 router.post('/opening-stock/count-sheet/check', requirePermission(MODULE, 'create'), async (req, res) => {
   const { file } = zod.object({ file: zod.string().min(10).max(20_000_000), fileName: zod.string().max(200).optional() }).parse(req.body)
   res.json({ success: true, data: await countSheet.checkCountSheet(Buffer.from(file, 'base64')) })

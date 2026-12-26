@@ -115,6 +115,18 @@ async function main() {
   check('… and no item was made from the sheet', (await prisma.item.count()) === itemsBefore)
   check('… its fingerprint, and not saved before', typeof d.fileHash === 'string' && d.fileHash.length === 64 && d.savedAs === null, { fileHash: d.fileHash, savedAs: d.savedAs })
 
+  // The sheet of the rows picked only (sent as ids in the body).
+  const two = its.filter((i) => i.code === 'BUT-001/14L-WT' || i.code === 'FAB-026/WT') as unknown as Array<{ id: string; code: string }>
+  const picked = await fetch(`${API}/inventory/opening-stock/count-sheet`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${login.accessToken}` },
+    body: JSON.stringify({ ids: two.map((x) => x.id) }),
+  })
+  const pw = new ExcelJS.Workbook()
+  await pw.xlsx.load(Buffer.from(await picked.arrayBuffer()) as unknown as ArrayBuffer)
+  const rowsIn = (name: string) => Math.max(0, (pw.getWorksheet(name)?.rowCount ?? 1) - 1)
+  check('Download sheet of the rows picked: just those two (one button, one fabric roll row)', picked.status === 200 && rowsIn('Items') === 1 && rowsIn('Fabric rolls') === 1, { status: picked.status, items: rowsIn('Items'), rolls: rowsIn('Fabric rolls') })
+
   // ── Drafts on the server ──
   const drafts: string[] = []
   try {

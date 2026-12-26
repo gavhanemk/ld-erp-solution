@@ -76,7 +76,7 @@ export async function countItems(opts: { categoryIds?: string[]; q?: string | nu
       parentItem: { select: { id: true, code: true, name: true } },
     },
     orderBy: [{ category: { name: 'asc' } }, { code: 'asc' }],
-    take: q ? 60 : 3000,
+    take: q ? 60 : 5000,
   })
   const itemIds = items.map((i) => i.id)
   const [rates, counted] = await Promise.all([
